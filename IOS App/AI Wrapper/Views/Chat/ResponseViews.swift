@@ -8,6 +8,7 @@ struct ResponseGroupView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.conversationScroll) private var conversationScroll
     @Environment(\.trailingEditorHeight) private var trailingEditorHeight
+    @Environment(\.conversationTopInset) private var topInset
     let block: ConversationBlock
     let onSelectionChange: (AskSelection?) -> Void
 
@@ -122,27 +123,22 @@ struct ResponseGroupView: View {
                 .padding(.top, 18)
                 .padding(.horizontal, ReaderFriendlyMarkdownView.readingInset)
                 .padding(.bottom, 8)
-                // Scrolling to an id stops at the content margin, so this lands the responses
-                // just below the overlay header, like the web row's scroll margin.
-                .overlay(alignment: .top) {
-                    Color.clear.frame(height: 1).id(Self.topAnchor(block.conversationBlockId)).allowsHitTesting(false)
-                }
                 .overlay(alignment: .bottom) {
                     LiftedBottomAnchor(id: Self.endAnchor(block.conversationBlockId), lift: trailingEditorHeight)
                 }
                 .background(swipe.isDragging ? Self.dragTint : .clear)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { swipe.pageHeight = $0 }
                 .onGeometryChange(for: Bool.self) { proxy in
-                    proxy.frame(in: .scrollView(axis: .vertical)).minY < mobileHeaderHeight - 0.5
+                    proxy.frame(in: .scrollView(axis: .vertical)).minY < topInset - 0.5
                 } action: { startsAboveView = $0 }
                 .onGeometryChange(for: Bool.self) { proxy in
                     guard let viewport = proxy.bounds(of: .scrollView(axis: .vertical))?.height else { return false }
-                    let visible = viewport - mobileHeaderHeight - trailingEditorHeight
-                    return proxy.frame(in: .scrollView(axis: .vertical)).maxY < mobileHeaderHeight + visible / 4
+                    let visible = viewport - topInset - trailingEditorHeight
+                    return proxy.frame(in: .scrollView(axis: .vertical)).maxY < topInset + visible / 4
                 } action: { endsHigh = $0 }
                 .onGeometryChange(for: Bool.self) { proxy in
                     guard let viewport = proxy.bounds(of: .scrollView(axis: .vertical))?.height else { return false }
-                    return proxy.size.height <= viewport - mobileHeaderHeight - trailingEditorHeight
+                    return proxy.size.height <= viewport - topInset - trailingEditorHeight
                 } action: { fitsInView = $0 }
                 .onGeometryChange(for: Bool.self) { proxy in
                     guard let viewport = proxy.bounds(of: .scrollView(axis: .vertical))?.height else { return false }
@@ -166,6 +162,12 @@ struct ResponseGroupView: View {
             }
         }
         .frame(maxWidth: .infinity)
+        // Scrolling to an id stops at the content margin, so this lands the responses just
+        // below the overlay header, like the web row's scroll margin, with the vendor
+        // buttons above them in view.
+        .overlay(alignment: .top) {
+            Color.clear.frame(height: 1).id(Self.topAnchor(block.conversationBlockId)).allowsHitTesting(false)
+        }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .task(id: TurnLearnedMemory.key(for: block.responseMessages)) {
             await learnedMemory.update(conversationId: conversation.conversationId, messages: block.responseMessages, auth: auth)
@@ -370,6 +372,9 @@ struct ResponseCardView: View {
     private var endsConversation: Bool { conversation.blocks.last?.conversationBlockId == block.conversationBlockId }
 
     private var hasAnyValidApiKey: Bool { auth.aiVendorAPIKeyStatusList.contains { $0.isAPIKeyValid == true } }
+    /// Regenerate, Follow up and Ask post into this conversation, so a view-only viewer gets none
+    /// of them; Fork stays, since it makes the viewer's own copy.
+    private var canGenerate: Bool { isLastResponseBlock && conversation.conversationRole != .view }
     /// The answer area's own placeholder: loading with no text yet. The activity panel
     /// never looks at the text (see ActivityPanel).
     private var isAwaitingText: Bool { message.isLoading && message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -381,7 +386,7 @@ struct ResponseCardView: View {
     }
 
     private var canAsk: Bool {
-        isLastResponseBlock && hasAnyValidApiKey && !message.isLoading && !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        canGenerate && hasAnyValidApiKey && !message.isLoading && !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
@@ -447,7 +452,7 @@ struct ResponseCardView: View {
             if let learnedMemory, !isSwipeNeighbor {
                 LearnedMemoryLine(memory: learnedMemory)
             }
-            if !isSwipeNeighbor, message.isLoading || isLastResponseBlock || canFork {
+            if !isSwipeNeighbor, message.isLoading || canGenerate || canFork {
                 actionBar
             }
         }
@@ -510,14 +515,14 @@ struct ResponseCardView: View {
                     conversation.stopGenerating(blockId: block.conversationBlockId, vendor: message.aiVendor)
                 }
             } else {
-                if isLastResponseBlock {
+                if canGenerate {
                     ActionPill(label: L("conversation.response.regenerate"), icon: "refresh-icon", disabled: !hasAnyValidApiKey) {
                         Task {
                             await conversation.generateResponsesStream(blockId: block.conversationBlockId, vendorToRegenerate: message.aiVendor)
                         }
                     }
                 }
-                if isLastResponseBlock, !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if canGenerate, !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     ActionPill(
                         label: isSelected ? L("conversation.response.selected") : L("conversation.response.followUp"),
                         icon: isSelected ? nil : "send-icon",

@@ -57,6 +57,13 @@ class Source:
         return d
 
 
+# state_patch key for a tool that can no longer succeed this turn because its
+# provider refused the account (out of credits, invalid key): it maps the
+# tool's name to the message the host answers the tool's later calls with,
+# instead of running it again.
+UNAVAILABLE_TOOLS_KEY = "unavailable_tools"
+
+
 @dataclass
 class ToolResult:
     """What a tool hands back to the model (content + cited sources) and to the
@@ -71,7 +78,8 @@ class ToolResult:
     state_patch — key/values the host merges into its free-form run state
                 (the graph's scratch channel). How keys are merged is the
                 host's policy; tools just declare what changed (e.g. a todo
-                list, a file-index entry). Never carries secrets.
+                list, a file-index entry, UNAVAILABLE_TOOLS_KEY). Never
+                carries secrets.
     usage     — LLM token usage this tool itself incurred (a tool that runs a
                 sub-agent reports the child's spend here), accumulated by the
                 host into the run's usage accounting. None for ordinary tools.

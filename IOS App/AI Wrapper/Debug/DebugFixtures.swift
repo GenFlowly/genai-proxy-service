@@ -88,6 +88,10 @@ enum DebugFixtures {
         ]
     }
 
+    /// `--mock-shared-view`: who shared the canned conversation with you.
+    static let sharedOwner = SharedItemOwner(ownerCustomerId: "mock-owner", ownerUsername: "ada", ownerName: "Ada Lovelace", canBlock: true, canRemove: true, alreadyReported: false)
+    static let sharedSender = MessageSender(customerId: "mock-owner", name: "Ada Lovelace", picture: nil)
+
     /// `--mock-short-conversation`: one turn whose only response is a line long.
     static var shortConversation: [ConversationBlock] {
         conversation.map { block in

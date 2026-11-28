@@ -17,7 +17,7 @@ testable and the depth/budget policy stays in one place.
 import logging
 import re
 
-from graph_tools.base import Artifact, GraphTool, Source, ToolContext, ToolResult
+from graph_tools.base import UNAVAILABLE_TOOLS_KEY, Artifact, GraphTool, Source, ToolContext, ToolResult
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +144,10 @@ class SpawnAgentTool(GraphTool):
             "subagent_trace": (out.get("trace") or [])[:_MAX_CHILD_TRACE_ENTRIES],
         }
         artifacts = [Artifact(**a) for a in out.get("artifacts") or []]
+        # A provider that refused this account in the child refuses it for
+        # the parent too, so the parent stops calling that tool as well.
+        unavailable = out.get(UNAVAILABLE_TOOLS_KEY) or {}
+        state_patch = {UNAVAILABLE_TOOLS_KEY: unavailable} if unavailable else {}
 
         if out.get("error") and not out.get("content"):
             return ToolResult(
@@ -154,6 +158,7 @@ class SpawnAgentTool(GraphTool):
                 ),
                 usage=out.get("usage"),
                 details=details,
+                state_patch=state_patch,
             )
         if not out.get("content"):
             return ToolResult(
@@ -163,6 +168,7 @@ class SpawnAgentTool(GraphTool):
                 ),
                 usage=out.get("usage"),
                 details=details,
+                state_patch=state_patch,
             )
         report, sources = _cited_sources(out["content"], out.get("sources") or [])
         return ToolResult(
@@ -171,4 +177,5 @@ class SpawnAgentTool(GraphTool):
             artifacts=artifacts,
             sources=sources,
             details=details,
+            state_patch=state_patch,
         )

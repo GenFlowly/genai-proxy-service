@@ -19,16 +19,25 @@ struct ReportSheet: View {
     private var isConversation: Bool { moderation.item?.isConversation ?? true }
     private var ownerLabel: String { moderation.owner?.label ?? L("moderation.theOwner") }
 
+    private static let actionsId = "report-actions"
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                if phase == .sent { confirmation } else { fields }
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if phase == .sent { confirmation } else { fields }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 28)
+                .padding(.bottom, 20)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 28)
-            .padding(.bottom, 20)
+            .scrollDismissesKeyboard(.interactively)
+            // Details is the only field that raises the keyboard; keep Send report and Cancel above it.
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                guard phase != .sent else { return }
+                withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(Self.actionsId, anchor: .bottom) }
+            }
         }
-        .scrollDismissesKeyboard(.interactively)
         .background(AppTheme.backgroundSecondary)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
@@ -95,14 +104,17 @@ struct ReportSheet: View {
                 .accessibilityIdentifier("report-error")
         }
 
-        PillButton(
-            label: L(phase == .sending ? "moderation.report.sending" : "moderation.report.send"),
-            disabled: !form.canSend || phase == .sending,
-            fullWidth: true
-        ) { Task { await send() } }
-        .accessibilityIdentifier("report-send")
+        VStack(spacing: 14) {
+            PillButton(
+                label: L(phase == .sending ? "moderation.report.sending" : "moderation.report.send"),
+                disabled: !form.canSend || phase == .sending,
+                fullWidth: true
+            ) { Task { await send() } }
+            .accessibilityIdentifier("report-send")
 
-        PillButton(label: L("moderation.report.cancel"), style: .secondary, disabled: phase == .sending, fullWidth: true) { dismiss() }
+            PillButton(label: L("moderation.report.cancel"), style: .secondary, disabled: phase == .sending, fullWidth: true) { dismiss() }
+        }
+        .id(Self.actionsId)
     }
 
     private func reasonRow(_ reason: ReportReason, isFirst: Bool) -> some View {

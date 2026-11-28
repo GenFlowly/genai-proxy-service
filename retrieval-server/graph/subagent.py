@@ -40,6 +40,7 @@ from content_logging import redact
 
 from graph.entitlements import entitled_tools
 from graph.state import RetrievalState
+from graph_tools.base import UNAVAILABLE_TOOLS_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -141,11 +142,13 @@ async def run_subagent(
 ) -> dict:
     """Run one child loop to completion.
 
-    Returns {"content", "usage", "trace", "artifacts", "sources", "error"} —
-    never raises, so a failed child becomes an actionable tool result for the
-    parent model rather than an aborted parent turn. "sources" is the child's
-    accumulated tool_sources ({index, title, url} with CHILD-local indices);
-    the spawn tool folds them into the parent's turn-global numbering.
+    Returns {"content", "usage", "trace", "artifacts", "sources", "error",
+    UNAVAILABLE_TOOLS_KEY} — never raises, so a failed child becomes an
+    actionable tool result for the parent model rather than an aborted parent
+    turn. "sources" is the child's accumulated tool_sources ({index, title,
+    url} with CHILD-local indices); the spawn tool folds them into the
+    parent's turn-global numbering. UNAVAILABLE_TOOLS_KEY carries the tools
+    the child found unavailable, which stay unavailable for the parent.
 
     child_slot is given only on the durable /runs path: the child then runs
     as a DBOS child workflow, its start and its result taken in the turns the
@@ -177,6 +180,7 @@ async def run_subagent(
         },
     }
 
+    parent_scratch = parent_state.get("scratch") or {}
     child_state: dict = {
         # Identity / metering — the child is the same tenant and request source.
         "customer_id": parent_state["customer_id"],
@@ -226,12 +230,14 @@ async def run_subagent(
         "memories_block": None,
         "trace": [],
         # Share the parent's scratch-FS namespace so files flow down AND up
-        # the agent tree (a child's report can say "details in fs://…").
-        "scratch": (
-            {"fs_namespace": parent_state.get("scratch", {}).get("fs_namespace")}
-            if parent_state.get("scratch", {}).get("fs_namespace")
-            else {}
-        ),
+        # the agent tree (a child's report can say "details in fs://…"), and
+        # the tools this turn already found unavailable, so a child never
+        # calls a provider that has refused this account.
+        "scratch": {
+            key: parent_scratch[key]
+            for key in ("fs_namespace", UNAVAILABLE_TOOLS_KEY)
+            if parent_scratch.get(key)
+        },
         "generated_response": None,
         "tool_calls": None,
         "error": None,
@@ -281,6 +287,7 @@ async def _run_child_loop(child_state: dict, recursion_limit: int, name) -> dict
         "artifacts": result.get("generated_artifacts") or [],
         "sources": result.get("tool_sources") or [],
         "error": result.get("error"),
+        UNAVAILABLE_TOOLS_KEY: (result.get("scratch") or {}).get(UNAVAILABLE_TOOLS_KEY) or {},
     }
 
 

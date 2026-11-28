@@ -19,7 +19,8 @@ from unittest.mock import AsyncMock, patch
 import graph.nodes.tool_executor as tool_executor_module
 from graph.lookup_pool import LookupPool
 from graph.nodes.tool_executor import tool_executor
-from graph_tools.base import GraphTool, Source, ToolContext, ToolResult
+from graph.state import _merge_scratch
+from graph_tools.base import UNAVAILABLE_TOOLS_KEY, GraphTool, Source, ToolContext, ToolResult
 
 
 class _Recorder(GraphTool):
@@ -970,3 +971,175 @@ class LookupPoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
         tool = self._shareable_tool(raises=RuntimeError("boom"))
         out = await _run(self._search_state("q a", "run-a"), [tool])
         self.assertIn("Error executing web_search: boom", out["loop_messages"][1]["content"])
+
+
+class UnavailableToolTests(unittest.IsolatedAsyncioTestCase):
+    """A provider refusal (Tavily out of credits / invalid key) holds for the
+    rest of the turn: the tool marks itself unavailable in scratch, and every
+    later call — a later round, or a subagent handed the parent's scratch — is
+    answered with the recorded message instead of reaching the provider."""
+
+    _MESSAGE = "Web search is unavailable: out of credits. Retrying will not help."
+
+    @staticmethod
+    def _searches(n, start=1):
+        return [{"id": str(i), "name": "web_search", "args": {"query": f"q{i}"}}
+                for i in range(start, start + n)]
+
+    def _refusing_tool(self):
+        message = self._MESSAGE
+
+        class _Refuser(_Recorder):
+            async def run(self, args, context):
+                self.run_count += 1
+                return ToolResult(content=message, state_patch={
+                    UNAVAILABLE_TOOLS_KEY: {"web_search": message},
+                })
+
+        return _Refuser("web_search")
+
+    async def test_a_refusal_is_recorded_in_scratch(self):
+        tool = self._refusing_tool()
+        out = await _run(_state(self._searches(3), ["web_search"]), [tool])
+
+        # The round's calls were already in flight together; all three ran.
+        self.assertEqual(tool.run_count, 3)
+        self.assertEqual(out["scratch"][UNAVAILABLE_TOOLS_KEY], {"web_search": self._MESSAGE})
+
+    async def test_later_calls_are_answered_without_running_the_tool(self):
+        tool = _Recorder("web_search")
+        state = _state(self._searches(3), ["web_search"])
+        state["scratch"] = {UNAVAILABLE_TOOLS_KEY: {"web_search": self._MESSAGE}}
+        with patch.object(tool_executor_module, "count") as count:
+            out = await _run(state, [tool])
+
+        self.assertEqual(tool.run_count, 0)
+        contents = [m["content"] for m in out["loop_messages"][1:]]
+        self.assertEqual(contents, [self._MESSAGE] * 3)
+        self.assertEqual([c["mode"] for c in out["trace"][0]["calls"]], ["run"] * 3)
+        statuses = [c.kwargs["status"] for c in count.call_args_list
+                    if c.args[0] == "tool_execution_total"]
+        self.assertEqual(statuses, ["unavailable"] * 3)
+        # Each call still counts toward the budget, so the activity panel's
+        # "N of max" tally and the trace's budget agree.
+        self.assertEqual(out["scratch"]["web_search_calls"], 3)
+        self.assertEqual(out["trace"][0]["budget"], {"used": 3, "max": 5})
+
+    async def test_past_the_budget_the_refusal_still_wins_over_retry_guidance(self):
+        # "Skipped — issue ONE refined query" would invite exactly the retry
+        # the refusal rules out.
+        tool = _Recorder("web_search")
+        state = _state(self._searches(2), ["web_search"])
+        state["scratch"] = {
+            "web_search_calls": 4,
+            UNAVAILABLE_TOOLS_KEY: {"web_search": self._MESSAGE},
+        }
+        out = await _run(state, [tool])
+
+        contents = [m["content"] for m in out["loop_messages"][1:]]
+        self.assertEqual(contents, [self._MESSAGE] * 2)
+        self.assertEqual(tool.run_count, 0)
+        # The panel still shows how the budget treated each call.
+        self.assertEqual([c["mode"] for c in out["trace"][0]["calls"]], ["note", "exhausted"])
+
+    async def test_other_tools_keep_running(self):
+        search = _Recorder("web_search")
+        other = _Recorder("search_knowledge_base")
+        state = _state(
+            self._searches(1) + [{"id": "9", "name": "search_knowledge_base", "args": {}}],
+            ["web_search", "search_knowledge_base"],
+        )
+        state["scratch"] = {UNAVAILABLE_TOOLS_KEY: {"web_search": self._MESSAGE}}
+        out = await _run(state, [search, other])
+
+        self.assertEqual((search.run_count, other.run_count), (0, 1))
+        self.assertEqual(out["loop_messages"][2]["content"], "search_knowledge_base ran")
+
+    async def test_a_new_refusal_merges_with_the_recorded_ones(self):
+        class _OtherRefuser(_Recorder):
+            async def run(self, args, context):
+                return ToolResult(content="no", state_patch={
+                    UNAVAILABLE_TOOLS_KEY: {"other_tool": "other refused"},
+                })
+
+        state = _state([{"id": "1", "name": "other_tool", "args": {}}], ["other_tool"])
+        state["scratch"] = {UNAVAILABLE_TOOLS_KEY: {"web_search": self._MESSAGE}}
+        out = await _run(state, [_OtherRefuser("other_tool")])
+
+        self.assertEqual(out["scratch"][UNAVAILABLE_TOOLS_KEY], {
+            "web_search": self._MESSAGE, "other_tool": "other refused",
+        })
+
+    async def test_a_subagent_gets_the_parents_refusals(self):
+        seen = {}
+
+        async def fake_run_subagent(parent_state, profile, prompt, depth, child_slot=None):
+            seen["scratch"] = parent_state.get("scratch")
+            return {"content": "child report"}
+
+        state = _state([{"id": "1", "name": "spawn_agent", "args": {"prompt": "search"}}],
+                       ["spawn_agent"])
+        state["scratch"] = {
+            "fs_namespace": "ns-1",
+            UNAVAILABLE_TOOLS_KEY: {"web_search": self._MESSAGE},
+        }
+        with patch("graph.subagent.run_subagent", fake_run_subagent):
+            await _run(state, [_Spawner()])
+
+        self.assertEqual(seen["scratch"][UNAVAILABLE_TOOLS_KEY], {"web_search": self._MESSAGE})
+
+
+_TAVILY_OUT_OF_CREDITS = {"detail": {"error": (
+    "This request exceeds your plan's set usage limit. Please upgrade your plan "
+    "or contact support@tavily.com"
+)}}
+
+
+class OutOfCreditsReplayTests(unittest.IsolatedAsyncioTestCase):
+    """Replays the 2026-11-28 production turn: the real web_search tool
+    against a Tavily that answers every call with its 432 out-of-credits
+    reply. Before the fix every round after the first (and each spawned
+    subagent) sent its searches to Tavily again; now only the first round's
+    calls reach it."""
+
+    async def _round(self, calls, scratch, tavily_hits, logs):
+        import httpx
+
+        from graph_tools.tools.web_search import WebSearchTool
+
+        real_client = httpx.AsyncClient
+
+        def reply(request):
+            tavily_hits.append(request.url.host)
+            return httpx.Response(432, json=_TAVILY_OUT_OF_CREDITS)
+
+        transport = httpx.MockTransport(reply)
+        state = _state(calls, ["web_search"])
+        state["scratch"] = scratch
+        with patch("httpx.AsyncClient", lambda **kw: real_client(transport=transport, **kw)), \
+                logs("graph_tools.tools.web_search", "ERROR"):
+            return await _run(
+                state, [WebSearchTool()], resolved={"WEB_SEARCH": {"api_key": "tvly-spent"}},
+            )
+
+    async def test_only_the_first_rounds_searches_reach_tavily(self):
+        hits: list = []
+        searches = [{"id": str(i), "name": "web_search", "args": {"query": f"deal {i}"}}
+                    for i in range(1, 4)]
+
+        first = await self._round(searches, {}, hits, self.assertLogs)
+        self.assertEqual(hits, ["api.tavily.com"] * 3)
+        for message in first["loop_messages"][1:]:
+            self.assertIn("out of credits", message["content"])
+
+        # The model retries anyway — a new round, as gpt-5.6-sol did.
+        hits.clear()
+        # No FAILED line either: the provider was never asked.
+        second = await self._round(searches, first["scratch"], hits, self.assertNoLogs)
+        self.assertEqual(hits, [])
+        for message in second["loop_messages"][1:]:
+            self.assertIn("out of credits", message["content"])
+        # Round two leaves the key alone, so scratch's reducer keeps it for
+        # every round after.
+        merged = _merge_scratch(first["scratch"], second["scratch"])
+        self.assertEqual(merged[UNAVAILABLE_TOOLS_KEY], first["scratch"][UNAVAILABLE_TOOLS_KEY])

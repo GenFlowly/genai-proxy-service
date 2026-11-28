@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from graph_tools import default_registry
-from graph_tools.base import ToolContext
+from graph_tools.base import UNAVAILABLE_TOOLS_KEY, ToolContext
 from graph_tools.tools.web_search import WebSearchTool
 
 
@@ -238,6 +238,25 @@ class WebSearchToolTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("invalid", result.content.lower())
         self.assertNotIn("try again", result.content.lower())
 
+    async def test_terminal_refusals_mark_the_tool_unavailable_for_the_turn(self):
+        # The host answers every later call this turn with the same message,
+        # so the refusal must ride state_patch under the tool's own name.
+        for status in (401, 432, 433):
+            tool = WebSearchTool()
+            with patch.object(tool, "_search", AsyncMock(side_effect=_StatusError(status))):
+                result = await tool.run({"query": "x"}, _keyed_ctx())
+            self.assertEqual(
+                result.state_patch, {UNAVAILABLE_TOOLS_KEY: {"web_search": result.content}}, status,
+            )
+            self.assertIn("through a subagent", result.content)
+
+    async def test_retryable_failures_leave_the_tool_available(self):
+        for error in (RuntimeError("boom"), _StatusError(500), _StatusError(429), _StatusError(400)):
+            tool = WebSearchTool()
+            with patch.object(tool, "_search", AsyncMock(side_effect=error)):
+                result = await tool.run({"query": "x"}, _keyed_ctx())
+            self.assertEqual(result.state_patch, {}, error)
+
 
 def _tavily_replying(status: int, body):
     """Run the real _search against a stub transport, so the tool sees the
@@ -264,6 +283,10 @@ _LONG_QUERY = (
     "bring your own cloud deployment and per namespace backups, with sources and dates"
 )
 _TOO_LONG = {"detail": {"error": "Query is too long. Max query length is 400 characters."}}
+_OUT_OF_CREDITS = {"detail": {"error": (
+    "This request exceeds your plan's set usage limit. Please upgrade your plan "
+    "or contact support@tavily.com"
+)}}
 
 
 class WebSearchProviderRejectionTest(unittest.IsolatedAsyncioTestCase):
@@ -312,6 +335,20 @@ class WebSearchProviderRejectionTest(unittest.IsolatedAsyncioTestCase):
             result = await WebSearchTool().run({"query": "x"}, _keyed_ctx())
         self.assertIn("Try again with a different query", result.content)
         self.assertIn("provider says: Internal Server Error", logs.output[0])
+
+    async def test_out_of_credits_reply_is_terminal_and_the_log_names_the_customer(self):
+        # Tavily's 432 body, verbatim from production (2026-11-28 05:21:59Z).
+        # Production logs WARNING and up, so the ERROR line is the only place
+        # that can say whose account ran out.
+        with _tavily_replying(432, _OUT_OF_CREDITS), \
+             self.assertLogs("graph_tools.tools.web_search", "ERROR") as logs:
+            result = await WebSearchTool().run({"query": "x"}, _keyed_ctx())
+        self.assertIn("out of credits", result.content)
+        self.assertIn("web_search", result.state_patch[UNAVAILABLE_TOOLS_KEY])
+        line = logs.output[0]
+        self.assertIn("FAILED for customer=cust-1", line)
+        self.assertIn("'432 '", line)
+        self.assertIn("provider says: This request exceeds your plan's set usage limit", line)
 
     async def test_short_query_still_succeeds_through_the_real_client(self):
         with _tavily_replying(200, _SAMPLE):

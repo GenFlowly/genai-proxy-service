@@ -12,7 +12,7 @@ executor accumulates.
 import unittest
 from unittest.mock import AsyncMock
 
-from graph_tools.base import ToolContext
+from graph_tools.base import UNAVAILABLE_TOOLS_KEY, ToolContext
 from graph.spawn_tool import SpawnAgentTool
 from graph.subagent import GENERAL_PROFILE, resolve_profile
 
@@ -133,6 +133,18 @@ class SpawnAgentToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("prompt is empty", out.content)
         out = await SpawnAgentTool().run({"prompt": "x"}, _context(spawn=None))
         self.assertIn("not available", out.content)
+
+    async def test_tools_the_child_found_unavailable_flow_up_to_the_parent(self):
+        refused = {"web_search": "Web search is unavailable: out of credits."}
+        for content, error in (("child report", None), ("", None), ("", "boom")):
+            spawn = _child(content=content, error=error)
+            spawn.return_value[UNAVAILABLE_TOOLS_KEY] = refused
+            out = await SpawnAgentTool().run({"prompt": "x"}, _context(spawn=spawn))
+            self.assertEqual(out.state_patch, {UNAVAILABLE_TOOLS_KEY: refused}, (content, error))
+
+    async def test_a_child_without_refusals_patches_nothing(self):
+        out = await SpawnAgentTool().run({"prompt": "x"}, _context(spawn=_child()))
+        self.assertEqual(out.state_patch, {})
 
 
 if __name__ == "__main__":
