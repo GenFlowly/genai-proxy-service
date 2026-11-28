@@ -14,6 +14,32 @@
   font-style: italic;
 }
 
+// The height every page sizes itself to (less the desktop footer). 100vh is
+// the LARGE viewport: in Safari it counts the space under the browser's
+// toolbars, so a page that tall overflows the screen. On a phone the window
+// then scrolls with nothing to show and content slides under the fixed
+// header; on an iPad the page's bottom runs under the fixed footer.
+:root {
+  --app-viewport-height: 100vh;
+
+  // Desktop widths: the dynamic viewport, the window's real height, which
+  // follows Safari's toolbar as it shows and hides (the footer is fixed to
+  // that same bottom edge). In desktop browsers it equals 100vh.
+  @supports (height: 100dvh) {
+    --app-viewport-height: 100dvh;
+  }
+
+  // Phones and tablets: the SMALL viewport (browser UI visible), the only
+  // constant mobile unit. 100dvh grows when the keyboard opens and Safari
+  // hides its toolbar, which made the page stretch down and snap back; with
+  // svh the layout never moves and the keyboard overlays it.
+  @media (max-width: $breakpoint-tablet) {
+    @supports (height: 100svh) {
+      --app-viewport-height: 100svh;
+    }
+  }
+}
+
 * {
   margin: 0;
   padding: 0;

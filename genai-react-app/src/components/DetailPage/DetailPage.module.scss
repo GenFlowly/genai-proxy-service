@@ -4,7 +4,7 @@
 // ── Shell ────────────────────────────────────────────────────────────────────
 
 .page {
-    height: calc(100vh - var(--app-footer-height, 0px));
+    height: calc(var(--app-viewport-height) - var(--app-footer-height, 0px));
     overflow: hidden;
     background-color: $color-background;
     display: flex;
