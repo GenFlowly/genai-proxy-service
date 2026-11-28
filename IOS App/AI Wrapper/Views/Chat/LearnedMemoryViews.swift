@@ -233,14 +233,9 @@ struct LearnedMemorySheet: View {
                     .foregroundStyle(AppTheme.textPrimary)
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 4)
+            .padding(.bottom, 12)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
-            Text(L("conversation.learnedMemory.sheetHint"))
-                .webText(12)
-                .foregroundStyle(AppTheme.textMuted)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 8)
             Rectangle().fill(AppTheme.borderLight).frame(height: 1)
         }
     }

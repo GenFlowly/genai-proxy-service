@@ -1761,7 +1761,6 @@
 "conversation.learnedMemory.manage" = "Manage in Memory";
 "conversation.learnedMemory.none" = "No new facts added to memory from this turn";
 "conversation.learnedMemory.openInMemory" = "Open in Memory";
-"conversation.learnedMemory.sheetHint" = "Tap a fact to see how it was inferred. Swipe left to delete it.";
 "conversation.learnedMemory.sheetTitle_one" = "{{count}} fact added to memory";
 "conversation.learnedMemory.sheetTitle_other" = "{{count}} facts added to memory";
 "conversation.learnedMemory.showAll" = "Show all";
