@@ -39,6 +39,11 @@ struct ChatView: View {
     @State private var screenHeight: CGFloat = 0
     /// The trailing editor stuck to the bottom of the page covers this much of it.
     @State private var trailingEditorHeight: CGFloat = 0
+    /// The "Shared by" pill under the header covers this much more of the page's top.
+    @State private var sharedByInset: CGFloat = 0
+
+    /// The overlay header, and the pill under it, cover this much of the page's top.
+    private var headerInset: CGFloat { mobileHeaderHeight + sharedByInset }
 
     private var outlineItems: [OutlineItem] {
         ChatOutline.items(blocks: conversation.blocks, vendorName: catalog.displayName(for:))
@@ -88,7 +93,8 @@ struct ChatView: View {
                 showShare: $showShare,
                 turn: headerTurn,
                 isOutlineOpen: showOutline,
-                onOpenOutline: outlineItems.isEmpty ? nil : { showOutline = true }
+                onOpenOutline: outlineItems.isEmpty ? nil : { showOutline = true },
+                onSharedByInset: { sharedByInset = $0 }
             )
 
             if showOutline {
@@ -184,8 +190,9 @@ struct ChatView: View {
                 .coordinateSpace(.named(Self.contentSpace))
                 .environment(\.conversationScroll, turnScroll)
                 .environment(\.trailingEditorHeight, trailingEditorHeight)
+                .environment(\.conversationTopInset, headerInset)
             }
-            .contentMargins(.top, mobileHeaderHeight, for: .scrollContent)
+            .contentMargins(.top, headerInset, for: .scrollContent)
             .scrollDismissesKeyboard(.interactively)
             // Dragging the conversation back up puts the draft editor away, as on the web
             .onScrollPhaseChange { _, phase, context in
@@ -378,6 +385,8 @@ struct ChatHeader: View {
     var isOutlineOpen = false
     /// Opens the Outline; nil while there are no turns yet.
     var onOpenOutline: (() -> Void)?
+    /// Told how far below the header the "Shared by" pill reaches, and 0 when it goes.
+    var onSharedByInset: (CGFloat) -> Void = { _ in }
     @StateObject private var moderation = SharedItemModeration()
 
     /// The open conversation, when someone else owns it.
@@ -385,6 +394,9 @@ struct ChatHeader: View {
         guard !conversation.conversationId.isEmpty, conversation.conversationRole != .owner else { return nil }
         return .conversation(conversation.conversationId)
     }
+
+    /// Room kept between the "Shared by" pill and the conversation below it.
+    static let sharedByGap: CGFloat = 6
 
     private var sharedByLabel: String? {
         moderation.owner.map {
@@ -429,6 +441,10 @@ struct ChatHeader: View {
                     .padding(.top, mobileHeaderHeight + 2)
                     .allowsHitTesting(false)
                     .accessibilityIdentifier("shared-by")
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        onSharedByInset(height - mobileHeaderHeight + Self.sharedByGap)
+                    }
+                    .onDisappear { onSharedByInset(0) }
             }
             header
         }
@@ -526,15 +542,10 @@ struct ConversationBlockView: View {
 
             if block.status == .resolved || !block.responseMessages.isEmpty {
                 ResponseGroupView(block: block, onSelectionChange: onSelectionChange)
-                    // `scrollIntoView({ block: 'start' })` lands the response's top edge at
-                    // the top of the page, behind the overlay header. Scrolling to an id
-                    // stops at the content margin, so the anchor sits that far inside.
+                    // Scrolling to an id stops at the content margin, so this lands the
+                    // response's top edge, vendor buttons and all, just below the overlay header.
                     .overlay(alignment: .top) {
-                        VStack(spacing: 0) {
-                            Color.clear.frame(height: mobileHeaderHeight)
-                            Color.clear.frame(height: 1).id(Self.responseAnchor(block.conversationBlockId))
-                        }
-                        .allowsHitTesting(false)
+                        Color.clear.frame(height: 1).id(Self.responseAnchor(block.conversationBlockId)).allowsHitTesting(false)
                     }
             }
 
@@ -686,6 +697,8 @@ extension EnvironmentValues {
     @Entry var chatScreenHeight: CGFloat = 0
     /// How much of the page's bottom the trailing editor stuck there covers.
     @Entry var trailingEditorHeight: CGFloat = 0
+    /// How much of the page's top the overlay header (and a "Shared by" pill under it) covers.
+    @Entry var conversationTopInset: CGFloat = mobileHeaderHeight
     @Entry var conversationScroll: ConversationScroll?
 }
 
