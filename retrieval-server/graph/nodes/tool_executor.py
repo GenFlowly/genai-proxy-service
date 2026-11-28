@@ -39,7 +39,7 @@ from graph.lookup_pool import OUTCOME_DEDUPLICATED, OUTCOME_SHARED, lookup_pool
 from graph.state import RetrievalState
 from graph.tool_credentials import resolve_tool_credentials_and_settings, secrets_accessor
 from graph.tools_runtime import credential_refs_for, make_tool_context, tools_for
-from graph_tools.base import ToolResult
+from graph_tools.base import UNAVAILABLE_TOOLS_KEY, ToolResult
 
 logger = logging.getLogger(__name__)
 
@@ -361,6 +361,10 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
     # same id, which is what lets the lookup pool share results between them.
     # The scratch namespace doubles as the run identity inside the pool.
     turn_id = state.get("turn_id")
+    # Tools whose provider refused this account earlier in the turn (see
+    # UNAVAILABLE_TOOLS_KEY), possibly in a parent agent or a subagent: their
+    # calls are answered with the recorded message and never run again.
+    unavailable_tools: dict = scratch_state.get(UNAVAILABLE_TOOLS_KEY) or {}
 
     # Resolve every credential this turn needs in one pass, off the event loop
     # (DynamoDB + KMS through boto3 are blocking, and this process serves every
@@ -511,6 +515,13 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
 
     async def _execute_one(seq: int, call: dict, mode: str):
         name = call.get("name", "")
+        # Ahead of the budget answers: "issue ONE refined query" would invite
+        # the very retry the refusal rules out. The call still counted toward
+        # the budget above, like every search the model asks for, so the
+        # activity panel's tally matches the budget the trace reports.
+        if name in unavailable_tools:
+            count("tool_execution_total", status="unavailable", tool=name)
+            return ToolResult(content=unavailable_tools[name]), None, 0
         if mode == "exhausted":
             count("tool_execution_total", status="budget_exhausted", tool=name)
             return ToolResult(content=_search_budget_exhausted_message(hard_search_cap)), None, 0
@@ -632,15 +643,14 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
     )
     # Scratch update: the FS namespace is pinned EVERY round (a spawned child
     # or a later round must address the same space even if nothing was written
-    # yet), plus whatever the tools patched. fs_files merges over the prior
-    # index — scratch's reducer is last-writer-wins per key, so the full
-    # accumulated map is written each time, like tool_sources.
+    # yet), plus whatever the tools patched. fs_files and unavailable_tools
+    # merge over their prior maps — scratch's reducer is last-writer-wins per
+    # key, so the full accumulated map is written each time, like tool_sources.
     if spilled_files:
         round_scratch["fs_files"] = {**round_scratch.get("fs_files", {}), **spilled_files}
-    if "fs_files" in round_scratch:
-        round_scratch["fs_files"] = {
-            **(scratch_state.get("fs_files") or {}), **round_scratch["fs_files"],
-        }
+    for key in ("fs_files", UNAVAILABLE_TOOLS_KEY):
+        if key in round_scratch:
+            round_scratch[key] = {**(scratch_state.get(key) or {}), **round_scratch[key]}
     if searches_run:
         # Running per-turn search total, read back by the next round's budget
         # planning. Written AFTER tool state_patches so no tool can reset it.

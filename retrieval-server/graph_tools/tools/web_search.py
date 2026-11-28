@@ -19,7 +19,7 @@ import logging
 import re
 import time
 
-from graph_tools.base import GraphTool, Source, ToolContext, ToolResult
+from graph_tools.base import UNAVAILABLE_TOOLS_KEY, GraphTool, Source, ToolContext, ToolResult
 
 logger = logging.getLogger(__name__)
 
@@ -321,35 +321,37 @@ class WebSearchTool(GraphTool):
             _count_search("error", time.perf_counter() - started)
             status = getattr(getattr(e, "response", None), "status_code", None)
             reason = _provider_reason(e)
+            # Production logs only WARNING and up, so this line has to name the
+            # customer itself: the INFO line above never reaches them.
             logger.error(
-                "web_search: FAILED — %s%s [%s]",
-                e, f" — provider says: {reason}" if reason else "",
+                "web_search: FAILED for customer=%s — %s%s [%s]",
+                context.customer_id, e, f" — provider says: {reason}" if reason else "",
                 _payload_shape(payload), exc_info=True,
             )
             # Tavily's auth/quota statuses are terminal for the whole turn —
             # retrying with a new query cannot succeed, so say that outright
-            # instead of inviting the retry loop the generic message allows.
+            # instead of inviting the retry loop the generic message allows,
+            # and mark the tool unavailable so the host stops calling Tavily
+            # for the rest of the turn (later rounds and subagents included).
             # 432 = key/plan limit exceeded, 433 = pay-as-you-go cap, per
             # https://docs.tavily.com (401 = invalid key).
             if status in (432, 433):
-                return ToolResult(
-                    content=(
-                        "Web search is unavailable: the search provider account for "
-                        "the connected API key is out of credits or "
-                        "over its plan limit. Retrying will not help. Answer from "
-                        "your own knowledge, note it may not be current, and tell "
-                        "the user their web-search credits are exhausted."
-                    )
+                return self._unavailable(
+                    "Web search is unavailable: the search provider account for "
+                    "the connected API key is out of credits or "
+                    "over its plan limit. Retrying will not help, with another "
+                    "query or through a subagent. Answer from "
+                    "your own knowledge, note it may not be current, and tell "
+                    "the user their web-search credits are exhausted."
                 )
             if status == 401:
-                return ToolResult(
-                    content=(
-                        "Web search is unavailable: the connected "
-                        "search API key was rejected as invalid. "
-                        "Retrying will not help. Answer from your own knowledge, "
-                        "note it may not be current, and tell the user their "
-                        "web-search API key needs to be corrected in settings."
-                    )
+                return self._unavailable(
+                    "Web search is unavailable: the connected "
+                    "search API key was rejected as invalid. "
+                    "Retrying will not help, with another query or through a "
+                    "subagent. Answer from your own knowledge, "
+                    "note it may not be current, and tell the user their "
+                    "web-search API key needs to be corrected in settings."
                 )
             # A malformed request (e.g. an over-long query) fails the same way
             # however often it is re-sent, and "try a different query" alone
@@ -388,6 +390,9 @@ class WebSearchTool(GraphTool):
             "information may be outdated."
         )
         return ToolResult(content=preamble, sources=sources)
+
+    def _unavailable(self, message: str) -> ToolResult:
+        return ToolResult(content=message, state_patch={UNAVAILABLE_TOOLS_KEY: {self.name: message}})
 
     @staticmethod
     def _record_usage(customer_id: str, search_depth: str) -> None:

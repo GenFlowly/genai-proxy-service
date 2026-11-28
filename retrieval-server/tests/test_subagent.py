@@ -16,7 +16,9 @@ from unittest.mock import patch
 from langchain_core.messages import AIMessage
 
 import graph.nodes.llm_node as llm_node_module
+import graph.subagent as subagent_module
 from graph.subagent import GENERAL_PROFILE, run_subagent
+from graph_tools.base import UNAVAILABLE_TOOLS_KEY
 
 
 class _RecorderLLM:
@@ -72,6 +74,24 @@ class RunSubagentTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("PARENT SECRET", sent)  # no parent conversation leaks
         # The subagent harness frames the child's final message as a report.
         self.assertIn("delegated task. Your final message is returned", sent)
+
+    async def test_the_turns_unavailable_tools_reach_the_child_and_come_back(self):
+        refused = {"web_search": "Web search is unavailable: out of credits."}
+        parent = _parent_state()
+        parent["scratch"] = {"fs_namespace": "shared-ns", UNAVAILABLE_TOOLS_KEY: refused}
+        with patch.object(
+            llm_node_module, "_build_llm_and_structured", return_value=(_RecorderLLM(), None)
+        ), patch.object(llm_node_module, "credentials_for", return_value={}), \
+                patch("graph.subagent._run_child_loop", wraps=subagent_module._run_child_loop) as loop:
+            out = await run_subagent(parent, GENERAL_PROFILE, "x", 1)
+
+        child_state = loop.call_args.args[0]
+        self.assertEqual(child_state["scratch"], {"fs_namespace": "shared-ns", UNAVAILABLE_TOOLS_KEY: refused})
+        self.assertEqual(out[UNAVAILABLE_TOOLS_KEY], refused)
+
+    async def test_a_child_with_no_refusals_reports_none(self):
+        out, _ = await self._run(GENERAL_PROFILE)
+        self.assertEqual(out[UNAVAILABLE_TOOLS_KEY], {})
 
     async def test_profile_persona_and_model_override_apply(self):
         profile = {
