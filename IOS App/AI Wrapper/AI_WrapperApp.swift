@@ -179,6 +179,15 @@ struct AI_WrapperApp: App {
                         conversation.conversationId = "mock"
                         conversation.blocks = DebugFixtures.conversation
                     }
+                    // The canned conversation as someone else's, shared with you view only.
+                    if CommandLine.arguments.contains("--mock-shared-view") {
+                        conversation.conversationRole = .view
+                        conversation.blocks = conversation.blocks.map { block in
+                            var block = block
+                            block.sender = DebugFixtures.sharedSender
+                            return block
+                        }
+                    }
                     // Headless capture: one response card built from a shared activity
                     // fixture file (retrieval-server/tests/fixtures/activity/*.json).
                     if let path = UserDefaults.standard.string(forKey: "mockActivityFile"),

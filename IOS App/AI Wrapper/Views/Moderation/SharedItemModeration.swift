@@ -16,6 +16,12 @@ final class SharedItemModeration: ObservableObject {
     func load(item: SharedItem?, auth: AuthStore) async {
         self.item = item
         owner = nil
+        #if DEBUG
+        if item != nil, CommandLine.arguments.contains("--mock-shared-view") {
+            owner = DebugFixtures.sharedOwner
+            return
+        }
+        #endif
         guard let item, let token = try? await auth.getAccessTokenSilently() else { return }
         let loaded = try? await ModerationService.owner(token: token, item: item)
         if self.item == item { owner = loaded }
