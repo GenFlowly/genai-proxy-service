@@ -140,6 +140,8 @@ final class ConversationStore: ObservableObject {
     // MARK: - Follow up (ConversationBlock.handleFollowUp + Response.handleFollowUp)
 
     func followUp(fromBlock blockId: String, messageId: String) {
+        // A viewer has no editor to follow up in (ensureTrailingDraft); the server refuses their posts.
+        guard conversationRole != .view else { return }
         setSelectedResponse(for: blockId, responseId: messageId)
         if let draft = trailingDraft {
             setSelectedResponse(for: draft.conversationBlockId, responseId: messageId)

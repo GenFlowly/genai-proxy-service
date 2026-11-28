@@ -370,6 +370,9 @@ struct ResponseCardView: View {
     private var endsConversation: Bool { conversation.blocks.last?.conversationBlockId == block.conversationBlockId }
 
     private var hasAnyValidApiKey: Bool { auth.aiVendorAPIKeyStatusList.contains { $0.isAPIKeyValid == true } }
+    /// Regenerate, Follow up and Ask post into this conversation, so a view-only viewer gets none
+    /// of them; Fork stays, since it makes the viewer's own copy.
+    private var canGenerate: Bool { isLastResponseBlock && conversation.conversationRole != .view }
     /// The answer area's own placeholder: loading with no text yet. The activity panel
     /// never looks at the text (see ActivityPanel).
     private var isAwaitingText: Bool { message.isLoading && message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -381,7 +384,7 @@ struct ResponseCardView: View {
     }
 
     private var canAsk: Bool {
-        isLastResponseBlock && hasAnyValidApiKey && !message.isLoading && !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        canGenerate && hasAnyValidApiKey && !message.isLoading && !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
@@ -447,7 +450,7 @@ struct ResponseCardView: View {
             if let learnedMemory, !isSwipeNeighbor {
                 LearnedMemoryLine(memory: learnedMemory)
             }
-            if !isSwipeNeighbor, message.isLoading || isLastResponseBlock || canFork {
+            if !isSwipeNeighbor, message.isLoading || canGenerate || canFork {
                 actionBar
             }
         }
@@ -510,14 +513,14 @@ struct ResponseCardView: View {
                     conversation.stopGenerating(blockId: block.conversationBlockId, vendor: message.aiVendor)
                 }
             } else {
-                if isLastResponseBlock {
+                if canGenerate {
                     ActionPill(label: L("conversation.response.regenerate"), icon: "refresh-icon", disabled: !hasAnyValidApiKey) {
                         Task {
                             await conversation.generateResponsesStream(blockId: block.conversationBlockId, vendorToRegenerate: message.aiVendor)
                         }
                     }
                 }
-                if isLastResponseBlock, !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if canGenerate, !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     ActionPill(
                         label: isSelected ? L("conversation.response.selected") : L("conversation.response.followUp"),
                         icon: isSelected ? nil : "send-icon",
