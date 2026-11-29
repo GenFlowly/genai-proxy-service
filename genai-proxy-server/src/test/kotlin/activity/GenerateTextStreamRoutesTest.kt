@@ -110,7 +110,7 @@ class GenerateTextStreamRoutesTest {
 
         assertEquals(HttpStatusCode.OK, response.status)
         assertEquals(" The ocean", response.bodyAsText())
-        coVerify(exactly = 1) { memoryExtraction.enqueueConversationExtraction(customerId, "CONV-1", "RESP-1") }
+        coVerify(exactly = 1) { memoryExtraction.enqueueConversationExtraction(customerId, "CONV-1", "RESP-1", "MSG-1", null) }
         verify(exactly = 1) { indexing.indexExchangeAsync(customerId, "CONV-1", "web", "Tell me about the ocean", "RESP-1", "gfy_test") }
     }
 
@@ -149,13 +149,13 @@ class GenerateTextStreamRoutesTest {
             }
             assertEquals(listOf("499"), recordedStatuses())
             // The reply isn't persisted until generation ends — nothing may read it yet.
-            coVerify(exactly = 0) { memoryExtraction.enqueueConversationExtraction(any(), any(), any()) }
+            coVerify(exactly = 0) { memoryExtraction.enqueueConversationExtraction(any(), any(), any(), any(), any()) }
             verify(exactly = 0) { indexing.indexExchangeAsync(any(), any(), any(), any(), any(), any()) }
 
             chunks.close()  // reply persisted
 
             withTimeout(5_000) { indexed.await() }
-            coVerify(exactly = 1) { memoryExtraction.enqueueConversationExtraction(customerId, "CONV-1", "RESP-1") }
+            coVerify(exactly = 1) { memoryExtraction.enqueueConversationExtraction(customerId, "CONV-1", "RESP-1", "MSG-1", null) }
             verify(exactly = 1) { indexing.indexExchangeAsync(customerId, "CONV-1", "web", "Tell me about the ocean", "RESP-1", "gfy_test") }
         } finally {
             server.stop(0, 0)
