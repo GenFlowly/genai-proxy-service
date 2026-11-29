@@ -93,7 +93,7 @@ struct UsageRangePanel: View {
                                 .padding(.horizontal, 6)
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 28)
-                                .background(isOn ? AppTheme.backgroundSecondary : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                                .background(isOn ? AppTheme.surface : Color.clear, in: RoundedRectangle(cornerRadius: 7))
                                 .shadow(color: isOn ? .black.opacity(0.08) : .clear, radius: 1, y: 1)
                                 .contentShape(Rectangle())
                         }
@@ -103,8 +103,8 @@ struct UsageRangePanel: View {
                     }
                 }
                 .padding(3)
-                .background(AppTheme.backgroundTertiary, in: RoundedRectangle(cornerRadius: 9))
-                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(AppTheme.sidebarHairline, lineWidth: 1))
+                .background(AppTheme.surfaceInset, in: RoundedRectangle(cornerRadius: 9))
+                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(AppTheme.borderSubtle, lineWidth: 1))
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel(L("settingsPage.usageCommon.dateRangePresetsLabel"))
 
@@ -153,10 +153,10 @@ private struct UsageDateField: View {
             VStack(spacing: 0) {
                 Text(label)
                     .webText(12, 500)
-                    .foregroundStyle(AppTheme.textSecondary)
+                    .foregroundStyle(AppTheme.textPrimary)
                     .padding(.horizontal, 12)
                     .frame(maxWidth: .infinity, minHeight: 27, alignment: .leading)
-                    .background(AppTheme.backgroundTertiary)
+                    .background(AppTheme.surfaceInset)
                     .overlay(alignment: .bottom) { Rectangle().fill(AppTheme.border).frame(height: 1).offset(y: 1) }
                     .padding(.bottom, 1)
                 HStack(spacing: 0) {
@@ -173,7 +173,7 @@ private struct UsageDateField: View {
                 .frame(height: 44)
             }
             .padding(1)
-            .background(AppTheme.backgroundSecondary)
+            .background(AppTheme.surface)
             .clipShape(RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(AppTheme.border, lineWidth: 1))
             .contentShape(Rectangle())

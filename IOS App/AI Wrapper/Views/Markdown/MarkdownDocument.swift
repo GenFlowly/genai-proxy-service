@@ -617,7 +617,7 @@ enum MarkdownParser {
                     labels: (0..<columns).map { column in
                         let text = (headerText[column] ?? header[column]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                         return tableBlock(
-                            NSAttributedString(string: text, attributes: [.font: DSFont.ui(typography.reader ? 14 : 15.2, weight: 600), .foregroundColor: AppTheme.UI.textSecondary]),
+                            NSAttributedString(string: text, attributes: [.font: DSFont.ui(typography.reader ? 14 : 15.2, weight: 600), .foregroundColor: AppTheme.UI.textPrimary]),
                             style: .tableHeader,
                             typography: typography,
                             alignment: .left,
@@ -1037,7 +1037,7 @@ enum MarkdownParser {
                 : DSFont.ui(size, weight: resolvedWeight, italic: resolvedItalic)
         }
 
-        var color: UIColor { isQuoted ? AppTheme.UI.textSecondary : AppTheme.UI.textPrimary }
+        var color: UIColor { isQuoted ? AppTheme.UI.textPrimary : AppTheme.UI.textPrimary }
 
         func color(_ typography: Typography) -> UIColor {
             if typography.reader, case .tableHeader = base { return AppTheme.UI.textMuted }

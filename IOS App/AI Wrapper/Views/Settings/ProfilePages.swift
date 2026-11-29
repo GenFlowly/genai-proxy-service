@@ -104,9 +104,9 @@ struct AccountSettingsView: View {
         } else {
             Text(Self.initials(profile.name))
                 .webText(16, 500)
-                .foregroundStyle(AppTheme.textSecondary)
+                .foregroundStyle(AppTheme.textPrimary)
                 .frame(width: 48, height: 48)
-                .background(AppTheme.backgroundTertiary, in: Circle())
+                .background(AppTheme.surfaceInset, in: Circle())
                 .accessibilityHidden(true)
         }
     }
@@ -247,7 +247,7 @@ struct BlockedUsersSettingsView: View {
                 if let message {
                     Text(message.text)
                         .webText(14, lineHeight: 20.3)
-                        .foregroundStyle(message.failed ? AppTheme.error : AppTheme.textMuted)
+                        .foregroundStyle(message.failed ? AppTheme.danger : AppTheme.textMuted)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
                 }
@@ -278,7 +278,7 @@ struct BlockedUsersSettingsView: View {
                 .webText(14, 500)
                 .foregroundStyle(AppTheme.primary)
                 .frame(width: 38, height: 38)
-                .background(AppTheme.primaryLight, in: Circle())
+                .background(AppTheme.primarySubtle, in: Circle())
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(user.label)
@@ -296,7 +296,7 @@ struct BlockedUsersSettingsView: View {
                     .foregroundStyle(AppTheme.textPrimary)
                     .padding(.horizontal, 17)
                     .frame(height: 34)
-                    .background(AppTheme.backgroundSecondary, in: Capsule())
+                    .background(AppTheme.surface, in: Capsule())
                     .overlay(Capsule().strokeBorder(AppTheme.border, lineWidth: 1))
                     .contentShape(Rectangle())
             }
@@ -309,7 +309,7 @@ struct BlockedUsersSettingsView: View {
         .padding(.vertical, 10)
         .frame(minHeight: 60)
         .overlay(alignment: .top) {
-            if !isFirst { Rectangle().fill(AppTheme.sidebarHairline).frame(height: 1) }
+            if !isFirst { Rectangle().fill(AppTheme.borderSubtle).frame(height: 1) }
         }
     }
 

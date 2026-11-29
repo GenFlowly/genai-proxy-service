@@ -141,7 +141,7 @@ struct DiffText: View {
             var piece = AttributedString(part.text)
             switch part.kind {
             case .same:
-                piece.foregroundColor = AppTheme.textSecondary
+                piece.foregroundColor = AppTheme.textPrimary
             case .ins:
                 piece.foregroundColor = AppTheme.textPrimary
                 piece.backgroundColor = AppTheme.primary.opacity(0.28)
@@ -187,7 +187,7 @@ struct DetailScaffold<Content: View>: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if let actions {
                         VStack(spacing: 0) {
-                            Rectangle().fill(AppTheme.borderLight).frame(height: 1)
+                            Rectangle().fill(AppTheme.border).frame(height: 1)
                             actions.padding(.horizontal, 16).padding(.vertical, 12)
                         }
                         .background(AppTheme.background)
@@ -227,9 +227,9 @@ struct DetailCard<Content: View>: View {
         VStack(alignment: .leading, spacing: 14) { content }
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(AppTheme.backgroundSecondary)
+            .background(AppTheme.surface)
             .clipShape(RoundedRectangle(cornerRadius: 18))
-            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(AppTheme.borderLight, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(AppTheme.border, lineWidth: 1))
     }
 }
 
@@ -243,9 +243,9 @@ struct DetailCardFoot: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            Rectangle().fill(AppTheme.borderLight).frame(height: 1)
+            Rectangle().fill(AppTheme.border).frame(height: 1)
             HStack(spacing: 12) {
-                Text(note).webText(13, 600).foregroundStyle(AppTheme.textSecondary)
+                Text(note).webText(13, 600).foregroundStyle(AppTheme.textPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let actionLabel {
                     PillButton(label: actionLabel, style: primary ? .primary : .secondary, minWidth: nil, action: action)
@@ -264,10 +264,10 @@ struct DetailChip: View {
     var body: some View {
         Text(text)
             .webText(12, accent ? 600 : 500)
-            .foregroundStyle(accent ? AppTheme.primary : AppTheme.textSecondary)
+            .foregroundStyle(accent ? AppTheme.primary : AppTheme.textPrimary)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(accent ? AppTheme.backgroundSelected : AppTheme.backgroundTertiary)
+            .background(accent ? AppTheme.primarySubtle : AppTheme.surfaceInset)
             .clipShape(Capsule())
     }
 }
@@ -291,7 +291,7 @@ struct DetailBanner: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppTheme.backgroundSelected)
+        .background(AppTheme.primarySubtle)
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("detail-banner")
@@ -318,9 +318,9 @@ struct DetailRowsView: View {
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 Button { row.action?() } label: {
                     HStack(spacing: 14) {
-                        WebIcon(name: row.icon, size: 19, color: row.accent ? AppTheme.primary : AppTheme.textSecondary)
+                        WebIcon(name: row.icon, size: 19, color: row.accent ? AppTheme.primary : AppTheme.textPrimary)
                             .frame(width: 36, height: 36)
-                            .background(row.accent ? AppTheme.backgroundSelected : AppTheme.backgroundTertiary)
+                            .background(row.accent ? AppTheme.primarySubtle : AppTheme.surfaceInset)
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                         VStack(alignment: .leading, spacing: 2) {
                             Text(row.title).webText(15.5, 600).foregroundStyle(AppTheme.textPrimary)
@@ -340,13 +340,13 @@ struct DetailRowsView: View {
                 .disabled(row.action == nil)
                 .accessibilityIdentifier("detail-row-\(row.id)")
                 if index < rows.count - 1 {
-                    Rectangle().fill(AppTheme.borderLight).frame(height: 1)
+                    Rectangle().fill(AppTheme.border).frame(height: 1)
                 }
             }
         }
-        .background(AppTheme.backgroundSecondary)
+        .background(AppTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(AppTheme.borderLight, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(AppTheme.border, lineWidth: 1))
     }
 }
 
@@ -394,7 +394,7 @@ struct TimelineView: View {
                             .frame(width: 10, height: 10)
                             .padding(.top, 6)
                         if index < entries.count - 1 {
-                            Rectangle().fill(AppTheme.borderLight).frame(width: 2).frame(maxHeight: .infinity)
+                            Rectangle().fill(AppTheme.border).frame(width: 2).frame(maxHeight: .infinity)
                         }
                     }
                     .frame(width: 14)
@@ -416,10 +416,10 @@ struct TimelineView: View {
                 if let badge = entry.badge {
                     Text(badge)
                         .webText(12, 600)
-                        .foregroundStyle(entry.current ? AppTheme.primary : AppTheme.textSecondary)
+                        .foregroundStyle(entry.current ? AppTheme.primary : AppTheme.textPrimary)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
-                        .background(entry.current ? AppTheme.backgroundSelected : AppTheme.backgroundTertiary)
+                        .background(entry.current ? AppTheme.primarySubtle : AppTheme.surfaceInset)
                         .clipShape(RoundedRectangle(cornerRadius: 5))
                 }
                 Text(entry.date).webText(12.5).foregroundStyle(AppTheme.textMuted)
@@ -435,9 +435,9 @@ struct TimelineView: View {
                         }
                         .padding(.horizontal, 12)
                         .frame(minHeight: 40)
-                        .background(AppTheme.backgroundSecondary)
+                        .background(AppTheme.surface)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(AppTheme.borderLight, lineWidth: 1))
+                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(AppTheme.border, lineWidth: 1))
                     }
                     .buttonStyle(WebPressStyle())
                 } else {
@@ -453,7 +453,7 @@ struct TimelineView: View {
                         .frame(width: 72, alignment: .leading)
                     switch fact.value {
                     case .text(let text):
-                        Text(text).webText(14.5, lineHeight: 22).foregroundStyle(AppTheme.textSecondary)
+                        Text(text).webText(14.5, lineHeight: 22).foregroundStyle(AppTheme.textPrimary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     case .diff(let before, let after, let short):
                         DiffText(before: before, after: after, short: short)
@@ -464,7 +464,7 @@ struct TimelineView: View {
                 FlowLayout(spacing: 8) {
                     Text(move.from).webText(13).strikethrough().foregroundStyle(AppTheme.textMuted)
                         .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(AppTheme.backgroundTertiary).clipShape(Capsule())
+                        .background(AppTheme.surfaceInset).clipShape(Capsule())
                     Text("→").webText(13).foregroundStyle(AppTheme.textMuted)
                     DetailChip(text: move.to, accent: true)
                 }
@@ -472,7 +472,7 @@ struct TimelineView: View {
             if let inference = entry.inference {
                 Button(action: inference.action) {
                     HStack(spacing: 4) {
-                        Text(inference.label).webText(14.5, 500).foregroundStyle(AppTheme.textSecondary)
+                        Text(inference.label).webText(14.5, 500).foregroundStyle(AppTheme.textPrimary)
                         WebIcon(name: "alt-arrow-right", size: 14, color: AppTheme.textMuted)
                     }
                     .frame(minHeight: 40)
@@ -483,7 +483,7 @@ struct TimelineView: View {
             if let view = entry.view {
                 Button(action: view.action) {
                     HStack(spacing: 4) {
-                        Text(view.label).webText(14.5, 500).foregroundStyle(AppTheme.textSecondary)
+                        Text(view.label).webText(14.5, 500).foregroundStyle(AppTheme.textPrimary)
                         WebIcon(name: "alt-arrow-right", size: 14, color: AppTheme.textMuted)
                     }
                     .frame(minHeight: 40)
@@ -516,9 +516,9 @@ struct ConversationListView: View {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                 Button { onOpen(item.id) } label: {
                     HStack(spacing: 14) {
-                        WebIcon(name: "chat-bubble", size: 18, color: item.available ? AppTheme.textSecondary : AppTheme.textMuted)
+                        WebIcon(name: "chat-bubble", size: 18, color: item.available ? AppTheme.textPrimary : AppTheme.textMuted)
                             .frame(width: 36, height: 36)
-                            .background(AppTheme.backgroundTertiary)
+                            .background(AppTheme.surfaceInset)
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                         VStack(alignment: .leading, spacing: 2) {
                             WebTruncatedLine(item.available ? (item.title?.isEmpty == false ? item.title! : untitled) : deleted)
@@ -539,13 +539,13 @@ struct ConversationListView: View {
                 .buttonStyle(RowPressStyle())
                 .disabled(!item.available)
                 if index < items.count - 1 {
-                    Rectangle().fill(AppTheme.borderLight).frame(height: 1)
+                    Rectangle().fill(AppTheme.border).frame(height: 1)
                 }
             }
         }
-        .background(AppTheme.backgroundSecondary)
+        .background(AppTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(AppTheme.borderLight, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(AppTheme.border, lineWidth: 1))
         .accessibilityIdentifier("detail-conversations")
     }
 }

@@ -46,14 +46,14 @@ struct OnboardingWizard: View {
             step
 
             if let error {
-                Text(error).webText(13).foregroundStyle(AppTheme.error)
+                Text(error).webText(13).foregroundStyle(AppTheme.danger)
             }
         }
         .padding(33)
         .frame(maxWidth: 512, alignment: .leading)
-        .background(AppTheme.backgroundSecondary)
+        .background(AppTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AppTheme.borderLight, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AppTheme.border, lineWidth: 1))
     }
 
     @ViewBuilder
@@ -115,7 +115,7 @@ private struct OnboardingProgress: View {
             HStack(spacing: 6) {
                 ForEach(0..<total, id: \.self) { index in
                     RoundedRectangle(cornerRadius: 2)
-                        .fill(index <= current ? AppTheme.primary : AppTheme.borderLight)
+                        .fill(index <= current ? AppTheme.primary : AppTheme.border)
                         .frame(width: 40, height: 4)
                 }
             }
@@ -163,7 +163,7 @@ private struct OnboardingStepShell<Content: View>: View {
             if let message, !message.isEmpty {
                 Text(message)
                     .webText(13)
-                    .foregroundStyle(messageKind == .error ? AppTheme.error : AppTheme.success)
+                    .foregroundStyle(messageKind == .error ? AppTheme.danger : AppTheme.success)
             }
             // The footer's first flex item is an empty span without Back, so its row gap stays.
             VStack(alignment: .leading, spacing: 12) {

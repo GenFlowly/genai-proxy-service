@@ -349,7 +349,7 @@ struct ConversationHistoryPanel: View {
             ForEach(0..<5, id: \.self) { index in
                 GeometryReader { proxy in
                     RoundedRectangle(cornerRadius: DSRadius.sm)
-                        .fill(AppTheme.borderLight)
+                        .fill(AppTheme.border)
                         .frame(width: proxy.size.width * (0.7 + CGFloat(index % 3) * 0.1))
                 }
                 .frame(height: 40)
@@ -511,7 +511,7 @@ struct ConversationHistoryPanel: View {
         Button(action: action) {
             Text(label)
                 .webText(arial: 13.6, bold: true)
-                .foregroundStyle(.white)
+                .foregroundStyle(AppTheme.textOnPrimary)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 7.2)
                 .background(AppTheme.primary)
@@ -538,10 +538,10 @@ struct ConversationHistoryPanel: View {
                                 Task { await history.move(target, to: project) }
                             } label: {
                                 HStack(spacing: 8) {
-                                    WebIcon(name: "folder", size: 14, color: AppTheme.textSecondary)
+                                    WebIcon(name: "folder", size: 14, color: AppTheme.textPrimary)
                                     WebTruncatedLine(project.name)
                                         .webText(arial: 14.4)
-                                        .foregroundStyle(AppTheme.textSecondary)
+                                        .foregroundStyle(AppTheme.textPrimary)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                     if isCurrent {
                                         Text(L("conversation.conversationHistory.currentProject").uppercased())
@@ -568,7 +568,7 @@ struct ConversationHistoryPanel: View {
                     } label: {
                         Text(L("conversation.conversationHistory.removeFromProject"))
                             .webText(arial: 12.8)
-                            .foregroundStyle(AppTheme.textSecondary)
+                            .foregroundStyle(AppTheme.textPrimary)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6.4)
                             .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
@@ -669,7 +669,7 @@ struct SectionHeader<Action: View>: View {
             .buttonStyle(RowPressStyle())
             action()
         }
-        .background(AppTheme.sidebarBackground)
+        .background(AppTheme.background)
     }
 }
 
@@ -692,7 +692,7 @@ struct Chevron: View {
 struct RowPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(configuration.isPressed ? AppTheme.backgroundHover : Color.clear)
+            .background(configuration.isPressed ? AppTheme.overlayHover : Color.clear)
             .clipShape(RoundedRectangle(cornerRadius: DSRadius.sm))
     }
 }

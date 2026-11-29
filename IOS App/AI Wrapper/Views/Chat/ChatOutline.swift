@@ -136,7 +136,7 @@ struct OutlineSheet: View {
             .fixedSize(horizontal: false, vertical: true)
             .background(
                 UnevenRoundedRectangle(topLeadingRadius: 16, topTrailingRadius: 16)
-                    .fill(AppTheme.backgroundSecondary)
+                    .fill(AppTheme.surface)
                     .shadow(color: .black.opacity(0.3), radius: 20, y: -12)
                     .ignoresSafeArea(edges: .bottom)
             )
@@ -155,7 +155,7 @@ struct OutlineSheet: View {
             Button(action: onClose) {
                 WebIcon(name: "close", size: 16, color: AppTheme.textPrimary)
                     .frame(width: 36, height: 36)
-                    .background(Color(.sRGB, red: 127 / 255, green: 127 / 255, blue: 127 / 255, opacity: 0.18))
+                    .background(AppTheme.overlayHover)
                     .clipShape(Circle())
             }
             .buttonStyle(WebPressStyle())
@@ -176,9 +176,9 @@ struct OutlineSheet: View {
             HStack(alignment: .top, spacing: 10) {
                 Text("\(item.number)")
                     .webText(11, 500)
-                    .foregroundStyle(isCurrent ? .white : AppTheme.textMuted)
+                    .foregroundStyle(isCurrent ? AppTheme.textOnPrimary : AppTheme.textMuted)
                     .frame(width: 20, height: 20)
-                    .background(isCurrent ? AppTheme.buttonPrimary : AppTheme.backgroundTertiary)
+                    .background(isCurrent ? AppTheme.primary : AppTheme.surfaceInset)
                     .clipShape(Circle())
                     .padding(.top, 1)
                 VStack(alignment: .leading, spacing: 2) {
@@ -199,7 +199,7 @@ struct OutlineSheet: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .frame(minHeight: 52, alignment: .top)
-            .background(isCurrent ? AppTheme.backgroundSelected : Color.clear)
+            .background(isCurrent ? AppTheme.primarySubtle : Color.clear)
             .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
             .contentShape(Rectangle())
         }

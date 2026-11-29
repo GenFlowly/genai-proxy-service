@@ -20,7 +20,7 @@ struct DeleteConfirmContent: View {
             if let error {
                 Text(error)
                     .webText(13.6)
-                    .foregroundStyle(AppTheme.error)
+                    .foregroundStyle(AppTheme.danger)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("delete-confirm-error")
             }
@@ -29,7 +29,7 @@ struct DeleteConfirmContent: View {
                 Button(action: onCancel) {
                     Text(L("common.deleteConfirm.cancel"))
                         .webText(arial: 13.6)
-                        .foregroundStyle(AppTheme.textSecondary)
+                        .foregroundStyle(AppTheme.textPrimary)
                         // 0.4rem 0.75rem inside a 1pt border
                         .padding(.horizontal, 13)
                         .padding(.vertical, 7.4)
@@ -42,10 +42,10 @@ struct DeleteConfirmContent: View {
                 Button(action: onConfirm) {
                     Text(isDeleting ? L("common.deleteConfirm.deleting") : L("common.deleteConfirm.delete"))
                         .webText(arial: 13.6, bold: true)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(AppTheme.textInverse)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 7.2)
-                        .background(AppTheme.error)
+                        .background(AppTheme.danger)
                         .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
                 }
                 .buttonStyle(WebPressStyle())

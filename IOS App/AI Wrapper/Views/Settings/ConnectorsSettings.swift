@@ -123,7 +123,7 @@ struct ConnectorsSettingsView: View {
         .padding(.vertical, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .bottom) {
-            if !isLast { Rectangle().fill(AppTheme.borderLight).frame(height: 1) }
+            if !isLast { Rectangle().fill(AppTheme.border).frame(height: 1) }
         }
     }
 
@@ -242,11 +242,11 @@ struct ConnectorsSettingsView: View {
             WebFieldHelp(L("settingsPage.connectorsSettings.selectionHelp", ["max": Self.maxImportedOperations]))
             Text(L("settingsPage.connectorsSettings.selectionCount", ["selected": selected.count, "max": Self.maxImportedOperations]))
                 .webText(13, 600)
-                .foregroundStyle(AppTheme.textSecondary)
+                .foregroundStyle(AppTheme.textPrimary)
             if selectionFull {
                 Text(L("settingsPage.connectorsSettings.selectionFull"))
                     .webText(13)
-                    .foregroundStyle(AppTheme.textSecondary)
+                    .foregroundStyle(AppTheme.textPrimary)
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -261,13 +261,13 @@ struct ConnectorsSettingsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(L("settingsPage.connectorsSettings.skippedTitle", ["count": skipped.count]))
                         .webText(13.6, 600)
-                        .foregroundStyle(AppTheme.textSecondary)
+                        .foregroundStyle(AppTheme.textPrimary)
                         .padding(.top, 8)
                     ForEach(Array(skipped.enumerated()), id: \.offset) { _, entry in
                         HStack(alignment: .top, spacing: 9.6) {
                             Text(entry["operationId"]?.string ?? "")
                                 .webText(mono: 12.8)
-                                .foregroundStyle(AppTheme.textSecondary)
+                                .foregroundStyle(AppTheme.textPrimary)
                                 .fixedSize()
                             Text(entry["reason"]?.string ?? "")
                                 .webText(13)
@@ -298,11 +298,11 @@ struct ConnectorsSettingsView: View {
                 .layoutValue(key: FlexBaseline.self, value: 13)
             Text(operation["method"]?.string ?? "")
                 .modifier(WebFontModifier(uiFont: methodFont))
-                .foregroundStyle(AppTheme.textSecondary)
+                .foregroundStyle(AppTheme.textPrimary)
                 .fixedSize()
                 .padding(.horizontal, 6.4)
                 .padding(.vertical, 1.6)
-                .background(AppTheme.borderLight)
+                .background(AppTheme.border)
                 .clipShape(RoundedRectangle(cornerRadius: DSRadius.sm))
                 .layoutValue(key: FlexBaseline.self, value: 1.6 + WebLineBox(font: methodFont, lineHeight: nil).baseline)
             Text(operation["path"]?.string ?? "")
@@ -318,7 +318,7 @@ struct ConnectorsSettingsView: View {
             if !warnings.isEmpty {
                 Text(L("settingsPage.connectorsSettings.operationWarnings", ["warnings": warnings.joined(separator: " ")]))
                     .webText(12)
-                    .foregroundStyle(AppTheme.textSecondary)
+                    .foregroundStyle(AppTheme.textPrimary)
                     .layoutValue(key: FlexItemSizingKey.self, value: .fullLine)
             }
         }
@@ -328,7 +328,7 @@ struct ConnectorsSettingsView: View {
         .contentShape(Rectangle())
         .onTapGesture { toggle(name) }
         .overlay(alignment: .bottom) {
-            if !isLast { Rectangle().fill(AppTheme.borderLight).frame(height: 1) }
+            if !isLast { Rectangle().fill(AppTheme.border).frame(height: 1) }
         }
     }
 
@@ -395,7 +395,7 @@ struct ConnectorsSettingsView: View {
                         .padding(.vertical, 8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .overlay(alignment: .bottom) {
-                            if index < tools.count - 1 { Rectangle().fill(AppTheme.borderLight).frame(height: 1) }
+                            if index < tools.count - 1 { Rectangle().fill(AppTheme.border).frame(height: 1) }
                         }
                     }
                 }
@@ -404,7 +404,7 @@ struct ConnectorsSettingsView: View {
             .fixedSize(horizontal: false, vertical: true)
             Text(L("settingsPage.connectorsSettings.approvalPinned"))
                 .webText(13)
-                .foregroundStyle(AppTheme.textSecondary)
+                .foregroundStyle(AppTheme.textPrimary)
                 .padding(.leading, 15)
                 .overlay(alignment: .leading) { Rectangle().fill(AppTheme.primary).frame(width: 3) }
             InputTextWithHint(hint: L("settingsPage.connectorsSettings.approvalLabelHint"), placeholder: serverName, text: $label)

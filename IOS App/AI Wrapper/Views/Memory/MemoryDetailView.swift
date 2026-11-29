@@ -313,9 +313,9 @@ struct MemoryEditView: View {
                         DiffText(before: memory.text, after: trimmed, size: 15)
                     }
                     .padding(14)
-                    .background(AppTheme.backgroundSecondary)
+                    .background(AppTheme.surface)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
-                    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(AppTheme.borderLight, lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(AppTheme.border, lineWidth: 1))
                     .accessibilityIdentifier("memory-change-preview")
                 }
             } else if loader.loadError != nil {
@@ -484,7 +484,7 @@ struct DetailTextField: View {
             .padding(.horizontal, 11)
             .padding(.vertical, 8)
             .frame(minHeight: minHeight)
-            .background(AppTheme.backgroundSecondary)
+            .background(AppTheme.surface)
             .clipShape(RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(focused ? AppTheme.primary : AppTheme.border, lineWidth: 1.5))
     }

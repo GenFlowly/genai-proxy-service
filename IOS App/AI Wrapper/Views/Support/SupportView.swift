@@ -122,7 +122,7 @@ struct SupportView: View {
     private var fields: some View {
         Text(L("supportPage.intro"))
             .webText(15.2, lineHeight: 22.8)
-            .foregroundStyle(AppTheme.textSecondary)
+            .foregroundStyle(AppTheme.textPrimary)
 
         field(L("supportPage.name")) {
             SupportInput(
@@ -145,7 +145,7 @@ struct SupportView: View {
             if showsEmailError {
                 Text(L("supportPage.emailInvalid"))
                     .webText(12.8, lineHeight: 18.56)
-                    .foregroundStyle(AppTheme.error)
+                    .foregroundStyle(AppTheme.danger)
                     .padding(.top, 6)
                     .accessibilityIdentifier("support-email-error")
             }
@@ -198,7 +198,7 @@ struct SupportView: View {
         VStack(alignment: .leading, spacing: 0) {
             Text(label)
                 .webText(12.8, 600)
-                .foregroundStyle(AppTheme.textSecondary)
+                .foregroundStyle(AppTheme.textPrimary)
                 .padding(.bottom, 6)
             content()
         }
@@ -224,8 +224,8 @@ struct SupportView: View {
                         to: URL(string: "mailto:\(SupportForm.supportEmail)")!
                     ))
                     .webText(14, lineHeight: 20.3)
-                    .foregroundStyle(AppTheme.error)
-                    .tint(AppTheme.error)
+                    .foregroundStyle(AppTheme.danger)
+                    .tint(AppTheme.danger)
                     .accessibilityIdentifier("support-error")
                 }
                 PillButton(
@@ -245,7 +245,7 @@ struct SupportView: View {
                 .foregroundStyle(AppTheme.textPrimary)
             Text(L("supportPage.sentBody", ["email": email]))
                 .webText(15.2, lineHeight: 22.8)
-                .foregroundStyle(AppTheme.textSecondary)
+                .foregroundStyle(AppTheme.textPrimary)
             PillButton(label: L("supportPage.sendAnother"), style: .secondary) { phase = .idle }
                 .accessibilityIdentifier("support-send-another")
         }
@@ -284,11 +284,11 @@ private struct SupportInput: View {
         WebInputField(text: $text, isFocused: $isFocused, font: DSFont.ui(16), keyboard: keyboard)
             .padding(.horizontal, 13)
             .frame(height: 48)
-            .background(AppTheme.backgroundSecondary)
+            .background(AppTheme.surface)
             .clipShape(RoundedRectangle(cornerRadius: DSRadius.lg))
             .overlay(
                 RoundedRectangle(cornerRadius: DSRadius.lg)
-                    .strokeBorder(hasError ? AppTheme.error : isFocused ? AppTheme.primary : AppTheme.border, lineWidth: 1)
+                    .strokeBorder(hasError ? AppTheme.danger : isFocused ? AppTheme.primary : AppTheme.border, lineWidth: 1)
             )
     }
 }
@@ -321,7 +321,7 @@ private struct SupportTextArea: View {
                 .padding(.vertical, 5)
         }
         .frame(minHeight: 160)
-        .background(AppTheme.backgroundSecondary)
+        .background(AppTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: DSRadius.lg))
         .overlay(RoundedRectangle(cornerRadius: DSRadius.lg).strokeBorder(isFocused.wrappedValue ? AppTheme.primary : AppTheme.border, lineWidth: 1))
     }

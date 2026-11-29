@@ -103,6 +103,81 @@ struct SentryScrubbingTests {
         #expect(SentryScrubbing.stripQueries(signed) == "PUT https://bucket.s3.amazonaws.com/a/b.png failed")
     }
 }
+
+struct SentryAppHangFilterTests {
+    private static let app = "/private/var/containers/Bundle/Application/B3BEE6B3/AI Wrapper.app/AI Wrapper"
+    private static let swiftUI = "/System/Library/Frameworks/SwiftUI.framework/SwiftUI"
+    private static let uiKit = "/System/Library/PrivateFrameworks/UIKitCore.framework/UIKitCore"
+    private static let graphicsServices = "/System/Library/PrivateFrameworks/GraphicsServices.framework/GraphicsServices"
+    private static let coreFoundation = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+    private static let kernel = "/usr/lib/system/libsystem_kernel.dylib"
+
+    /// Oldest first, from `start` to `GSEventRunModal`.
+    private static let mainRunLoop = ["/usr/lib/dyld", app, app, swiftUI, swiftUI, swiftUI, uiKit, graphicsServices]
+
+    /// The main thread of an iPhone app hang report that waited for input the whole time.
+    private static let waitingForInput = mainRunLoop + [coreFoundation, coreFoundation, coreFoundation, kernel, kernel, kernel, kernel]
+
+    private func appHang(_ images: [String], type: String = "App Hang Fully Blocked", mechanism: String = "AppHang") -> Event {
+        let exception = Exception(value: "App hanging between 155.4 and 156.2 seconds.", type: type)
+        exception.mechanism = Mechanism(type: mechanism)
+        exception.stacktrace = SentryStacktrace(frames: images.map { image in
+            let frame = Frame()
+            frame.package = image
+            return frame
+        }, registers: [:])
+        let event = Event(level: .error)
+        event.exceptions = [exception]
+        return event
+    }
+
+    @Test func aHangWhileTheRunLoopWaitsForInputIsDropped() {
+        #expect(SentryAppHangFilter.isIdleMainThread(appHang(Self.waitingForInput)))
+        #expect(SentryAppHangFilter.isIdleMainThread(appHang(Self.waitingForInput, type: "App Hang Non Fully Blocked")))
+        #expect(SentryAppHangFilter.isIdleMainThread(appHang(Self.waitingForInput, type: "Fatal App Hang Fully Blocked")))
+    }
+
+    @Test func simulatorImagePathsMatchToo() {
+        let runtime = "/Library/Developer/CoreSimulator/Volumes/iOS_23F77/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.5.simruntime/Contents/Resources/RuntimeRoot"
+        let images = Self.waitingForInput.map { $0.hasPrefix("/System") || $0.hasPrefix("/usr") ? runtime + $0 : $0 }
+        #expect(SentryAppHangFilter.isIdleMainThread(appHang(images)))
+    }
+
+    @Test func aHangInAppCodeIsKept() {
+        let swiftData = "/System/Library/Frameworks/SwiftData.framework/SwiftData"
+        let images = Self.mainRunLoop + [Self.coreFoundation, Self.coreFoundation, Self.uiKit, Self.swiftUI, Self.app, swiftData, Self.kernel]
+        #expect(!SentryAppHangFilter.isIdleMainThread(appHang(images)))
+    }
+
+    @Test func aHangInSystemCodeAboveTheRunLoopIsKept() {
+        let quartzCore = "/System/Library/Frameworks/QuartzCore.framework/QuartzCore"
+        let images = Self.mainRunLoop + [Self.coreFoundation, Self.coreFoundation, quartzCore, Self.kernel]
+        #expect(!SentryAppHangFilter.isIdleMainThread(appHang(images)))
+    }
+
+    @Test func aNestedRunLoopInAppCodeIsKept() {
+        let images = Self.mainRunLoop + [Self.coreFoundation, Self.app, Self.coreFoundation, Self.coreFoundation, Self.kernel]
+        #expect(!SentryAppHangFilter.isIdleMainThread(appHang(images)))
+    }
+
+    @Test func beforeSendDropsOnlyTheIdleHangAndStillScrubs() throws {
+        #expect(SentryAppHangFilter.beforeSend(appHang(Self.waitingForInput)) == nil)
+        let real = appHang(Self.mainRunLoop + [Self.coreFoundation, Self.app, Self.kernel])
+        #expect(SentryAppHangFilter.beforeSend(real) === real)
+        let failedRequest = Event(level: .error)
+        let request = SentryRequest()
+        request.queryString = "q=private%20words"
+        failedRequest.request = request
+        #expect(try #require(SentryAppHangFilter.beforeSend(failedRequest)).request?.queryString == nil)
+    }
+
+    @Test func otherEventsAreKept() {
+        #expect(!SentryAppHangFilter.isIdleMainThread(appHang(Self.waitingForInput, type: "EXC_BAD_ACCESS", mechanism: "mach")))
+        #expect(!SentryAppHangFilter.isIdleMainThread(appHang([])))
+        #expect(!SentryAppHangFilter.isIdleMainThread(appHang(Array(Self.waitingForInput.dropLast(4)))))
+        #expect(!SentryAppHangFilter.isIdleMainThread(Event(level: .error)))
+    }
+}
 #endif
 
 @MainActor

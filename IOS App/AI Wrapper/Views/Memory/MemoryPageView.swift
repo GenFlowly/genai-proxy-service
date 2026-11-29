@@ -100,9 +100,9 @@ struct MemoryTag: View {
             .foregroundStyle(selected ? AppTheme.primary : AppTheme.textMuted)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(selected ? AppTheme.backgroundSelected : AppTheme.backgroundTertiary)
+            .background(selected ? AppTheme.primarySubtle : AppTheme.surfaceInset)
             .clipShape(Capsule())
-            .overlay(Capsule().strokeBorder(selected ? AppTheme.primary : AppTheme.borderLight, lineWidth: 1))
+            .overlay(Capsule().strokeBorder(selected ? AppTheme.primary : AppTheme.border, lineWidth: 1))
             .lineLimit(1)
     }
 }
@@ -113,10 +113,10 @@ struct MemoryVersionBadge: View {
     var body: some View {
         Text(text)
             .webText(arial: 11.5, bold: true)
-            .foregroundStyle(AppTheme.textSecondary)
+            .foregroundStyle(AppTheme.textPrimary)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(AppTheme.backgroundTertiary)
+            .background(AppTheme.surfaceInset)
             .clipShape(RoundedRectangle(cornerRadius: DSRadius.sm))
     }
 }
@@ -131,9 +131,9 @@ struct MemoryKindToggle: View {
                 Button { kind = option } label: {
                     Text(option.label)
                         .webText(arial: 15, bold: kind == option)
-                        .foregroundStyle(kind == option ? AppTheme.primary : AppTheme.textSecondary)
+                        .foregroundStyle(kind == option ? AppTheme.primary : AppTheme.textPrimary)
                         .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(kind == option ? AppTheme.backgroundSelected : Color.clear)
+                        .background(kind == option ? AppTheme.primarySubtle : Color.clear)
                         .clipShape(Capsule())
                         .contentShape(Capsule())
                 }
@@ -292,7 +292,7 @@ struct MemoryCardView: View {
             Button(action: onOpen) {
                 Text(memory.text)
                     .webText(15.5, lineHeight: 22.5)
-                    .foregroundStyle(AppTheme.textSecondary)
+                    .foregroundStyle(AppTheme.textPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .multilineTextAlignment(.leading)
                     .padding(.trailing, 12)
@@ -303,7 +303,7 @@ struct MemoryCardView: View {
             HStack(spacing: 8) {
                 HStack(spacing: 4) {
                     Text(L("memoryPage.list.used")).webText(12.5).foregroundStyle(AppTheme.textMuted)
-                    Text(L("memoryPage.list.times", ["count": memory.hitCount])).webText(12.5, 600).foregroundStyle(AppTheme.textSecondary)
+                    Text(L("memoryPage.list.times", ["count": memory.hitCount])).webText(12.5, 600).foregroundStyle(AppTheme.textPrimary)
                 }
                 MemoryVersionBadge(text: L("memoryPage.list.version", ["version": memory.version]))
                 Spacer(minLength: 0)
@@ -318,7 +318,7 @@ struct MemoryCardView: View {
         .padding(.top, 2)
         .padding(.trailing, 2)
         .padding(.bottom, 14)
-        .background(AppTheme.backgroundSecondary)
+        .background(AppTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AppTheme.border, lineWidth: 1))
         .accessibilityElement(children: .contain)
@@ -405,7 +405,7 @@ struct MemoryMenuContent: View {
                         .foregroundStyle(AppTheme.textMuted)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 1.6)
-                        .background(AppTheme.backgroundTertiary)
+                        .background(AppTheme.surfaceInset)
                         .clipShape(Capsule())
                 }
             }
@@ -477,14 +477,14 @@ struct MemoryActionsSheet: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.bottom, 14)
-                Rectangle().fill(AppTheme.borderLight).frame(height: 1)
+                Rectangle().fill(AppTheme.border).frame(height: 1)
                 ForEach(MemoryActionItem.list(for: placement)) { item in
                     Button { select(item) } label: {
                         HStack(spacing: 14) {
-                            WebIcon(name: item.icon, size: 20, color: item.kind == .delete ? AppTheme.error : AppTheme.textMuted)
+                            WebIcon(name: item.icon, size: 20, color: item.kind == .delete ? AppTheme.danger : AppTheme.textMuted)
                             Text(item.label)
                                 .webText(16)
-                                .foregroundStyle(item.kind == .delete ? AppTheme.error : AppTheme.textSecondary)
+                                .foregroundStyle(item.kind == .delete ? AppTheme.danger : AppTheme.textPrimary)
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 8)
@@ -497,7 +497,7 @@ struct MemoryActionsSheet: View {
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 20)
-            .background(AppTheme.backgroundSecondary)
+            .background(AppTheme.surface)
             .clipShape(UnevenRoundedRectangle(topLeadingRadius: 16, topTrailingRadius: 16))
             .overlay(alignment: .top) { Rectangle().fill(AppTheme.border).frame(height: 1) }
             .accessibilityElement(children: .contain)
@@ -565,7 +565,7 @@ struct MoveMemoryForm: View {
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(AppTheme.backgroundTertiary)
+            .background(AppTheme.surfaceInset)
             .clipShape(RoundedRectangle(cornerRadius: DSRadius.lg))
 
             if !memory.isProfile {
@@ -577,9 +577,9 @@ struct MoveMemoryForm: View {
                         } label: {
                             Text(L(isCopy ? "memoryPage.move.copy" : "memoryPage.move.move"))
                                 .webText(arial: 15, bold: copy == isCopy)
-                                .foregroundStyle(copy == isCopy ? AppTheme.primary : AppTheme.textSecondary)
+                                .foregroundStyle(copy == isCopy ? AppTheme.primary : AppTheme.textPrimary)
                                 .frame(maxWidth: .infinity, minHeight: 44)
-                                .background(copy == isCopy ? AppTheme.backgroundSelected : Color.clear)
+                                .background(copy == isCopy ? AppTheme.primarySubtle : Color.clear)
                                 .clipShape(Capsule())
                                 .contentShape(Capsule())
                         }
@@ -593,7 +593,7 @@ struct MoveMemoryForm: View {
             Text(explain).webText(13, lineHeight: 19).foregroundStyle(AppTheme.textMuted)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(L("memoryPage.move.whereItApplies")).webText(13, 600).foregroundStyle(AppTheme.textSecondary)
+                Text(L("memoryPage.move.whereItApplies")).webText(13, 600).foregroundStyle(AppTheme.textPrimary)
                     .padding(.bottom, 6)
                 if !copy { destination(Self.profileKey, label: L("memoryPage.scopes.profile")) }
                 ForEach(projectTargets) { project in destination(project.projectId, label: project.name) }
@@ -603,7 +603,7 @@ struct MoveMemoryForm: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Text(L("memoryPage.move.kind")).webText(13, 600).foregroundStyle(AppTheme.textSecondary)
+                Text(L("memoryPage.move.kind")).webText(13, 600).foregroundStyle(AppTheme.textPrimary)
                 MemoryKindToggle(kind: $kind)
                 Text(MemoryLabels.kindHelp(kind, inProject: target != nil && target != Self.profileKey))
                     .webText(13, lineHeight: 19)
@@ -650,7 +650,7 @@ struct MoveMemoryForm: View {
             }
             .padding(.horizontal, 10)
             .frame(minHeight: 48)
-            .background(target == key ? AppTheme.backgroundSelected : Color.clear)
+            .background(target == key ? AppTheme.primarySubtle : Color.clear)
             .clipShape(RoundedRectangle(cornerRadius: DSRadius.lg))
             .contentShape(Rectangle())
         }

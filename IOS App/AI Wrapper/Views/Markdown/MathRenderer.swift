@@ -105,7 +105,7 @@ struct MathBlockView: View {
     @State private var bandWidth: CGFloat = 0
 
     var body: some View {
-        let color = (colorScheme == .dark ? UIColor.white : UIColor(hex: "#2C2C2C"))
+        let color = AppTheme.UI.textPrimary.resolvedColor(with: UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light))
         if let image = MathRenderer.image(latex: latex, fontSize: onBand ? 19.55 : 19.2, display: true, color: color) {
             ScrollView(.horizontal, showsIndicators: false) {
                 Image(uiImage: image)
@@ -116,13 +116,13 @@ struct MathBlockView: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { bandWidth = $0 }
             .padding(.vertical, onBand ? 14 : 0)
             .padding(.horizontal, onBand ? 16 : 0)
-            .background(onBand ? AppTheme.backgroundHover : Color.clear)
+            .background(onBand ? AppTheme.overlayHover : Color.clear)
             .clipShape(RoundedRectangle(cornerRadius: onBand ? 8 : 0))
             .accessibilityLabel(latex)
         } else {
             Text(latex)
                 .webText(mono: 14.4, lineHeight: 24.48)
-                .foregroundStyle(AppTheme.error)
+                .foregroundStyle(AppTheme.danger)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }

@@ -146,7 +146,7 @@ struct EditAgentView: View {
                 Button { router.navigate(.agents) } label: {
                     Text(L("agentsPage.editAgentPage.discard"))
                         .webText(arial: 14)
-                        .foregroundStyle(AppTheme.textSecondary)
+                        .foregroundStyle(AppTheme.textPrimary)
                         .padding(.horizontal, 17)
                         .frame(height: 32)
                         .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
@@ -158,17 +158,17 @@ struct EditAgentView: View {
                 if isReadOnly {
                     primaryButton(disabled: forking, action: { Task { await fork() } }) {
                         if forking {
-                            ProgressView().controlSize(.mini).tint(.white)
+                            ProgressView().controlSize(.mini).tint(AppTheme.textOnPrimary)
                             Text(L("agentsPage.editAgentPage.forking"))
                         } else {
-                            WebIcon(name: "git-fork", size: 14, color: .white)
+                            WebIcon(name: "git-fork", size: 14, color: AppTheme.textOnPrimary)
                             Text(L("agentsPage.editAgentPage.forkToEdit"))
                         }
                     }
                 } else {
                     primaryButton(disabled: saving, action: { Task { await save() } }) {
                         if saving {
-                            ProgressView().controlSize(.mini).tint(.white)
+                            ProgressView().controlSize(.mini).tint(AppTheme.textOnPrimary)
                             Text(L("agentsPage.editAgentPage.saving"))
                         } else {
                             Text(L("agentsPage.editAgentPage.saveChanges"))
@@ -181,7 +181,7 @@ struct EditAgentView: View {
         .padding(.top, 12)
         .padding(.bottom, 13)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppTheme.backgroundSecondary)
+        .background(AppTheme.surface)
         .overlay(alignment: .bottom) { Rectangle().fill(AppTheme.border).frame(height: 1) }
     }
 
@@ -201,7 +201,7 @@ struct EditAgentView: View {
         Button(action: action) {
             HStack(spacing: 6.4) { label() }
                 .webText(arial: 14, bold: true)
-                .foregroundStyle(.white)
+                .foregroundStyle(AppTheme.textOnPrimary)
                 .padding(.horizontal, 20)
                 .frame(height: 30)
                 .background(AppTheme.primary)
@@ -238,7 +238,7 @@ struct EditAgentView: View {
             .foregroundStyle(AppTheme.textPrimary)
             .padding(.bottom, 11)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .bottom) { Rectangle().fill(AppTheme.borderLight).frame(height: 1) }
+            .overlay(alignment: .bottom) { Rectangle().fill(AppTheme.border).frame(height: 1) }
     }
 
     private var settingsPane: some View {
@@ -290,9 +290,9 @@ struct EditAgentView: View {
                 }
                 .padding(15)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AppTheme.backgroundTertiary)
+                .background(AppTheme.surfaceInset)
                 .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
-                .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.borderLight, lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
                 .padding(.top, 8)
             }
             .padding(.horizontal, 28)
@@ -632,7 +632,7 @@ struct NodeConfigEditor: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
-            .background(AppTheme.backgroundTertiary)
+            .background(AppTheme.surfaceInset)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -691,8 +691,8 @@ struct NodeConfigEditor: View {
         .padding(.top, 21)
         .padding(.bottom, 24)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppTheme.backgroundSecondary)
-        .overlay(alignment: .top) { Rectangle().fill(AppTheme.borderLight).frame(height: 1) }
+        .background(AppTheme.surface)
+        .overlay(alignment: .top) { Rectangle().fill(AppTheme.border).frame(height: 1) }
     }
 
     private var placeholdersHint: some View {
@@ -706,7 +706,7 @@ struct NodeConfigEditor: View {
                     .foregroundStyle(AppTheme.textMuted)
                     .padding(.horizontal, 4.2)
                     .padding(.vertical, 1.2)
-                    .background(AppTheme.backgroundTertiary)
+                    .background(AppTheme.surfaceInset)
                     .clipShape(RoundedRectangle(cornerRadius: 3))
             }
         }
@@ -725,7 +725,7 @@ struct NodeConfigEditor: View {
                     Button { pickerOpen.toggle() } label: {
                         Text(L("agentsPage.nodeConfigEditor.changeInstruction"))
                             .webText(arial: 12)
-                            .foregroundStyle(AppTheme.textSecondary)
+                            .foregroundStyle(AppTheme.textPrimary)
                             .fixedSize()
                             .padding(.horizontal, 13)
                             .frame(height: 24)
@@ -735,7 +735,7 @@ struct NodeConfigEditor: View {
                 }
                 .padding(.horizontal, 15)
                 .padding(.vertical, 9)
-                .background(AppTheme.backgroundTertiary)
+                .background(AppTheme.surfaceInset)
                 .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
                 .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
                 if pickerOpen { instructionPicker }
@@ -773,7 +773,7 @@ struct NodeConfigEditor: View {
             Button { Task { await convert() } } label: {
                 Text(converting ? L("agentsPage.nodeConfigEditor.converting") : L("agentsPage.nodeConfigEditor.convertToInstruction"))
                     .webText(arial: 13, bold: true)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(AppTheme.textOnPrimary)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 6)
                     .background(AppTheme.primary)
@@ -787,7 +787,7 @@ struct NodeConfigEditor: View {
             }
         }
         .padding(12)
-        .background(AppTheme.backgroundTertiary)
+        .background(AppTheme.surfaceInset)
         .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
         .overlay(WebDashedBorder(color: AppTheme.border, cornerRadius: DSRadius.md))
     }
@@ -837,7 +837,7 @@ struct NodeConfigEditor: View {
                 }
                 .frame(maxHeight: 224)
                 .fixedSize(horizontal: false, vertical: true)
-                .background(AppTheme.backgroundSecondary)
+                .background(AppTheme.surface)
                 .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
                 .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
                 .shadow(color: .black.opacity(0.4), radius: 3, y: 4)

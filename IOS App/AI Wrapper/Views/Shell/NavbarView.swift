@@ -13,7 +13,7 @@ struct CompactNavbar: View {
                 .frame(height: 16)
             HStack(spacing: 0) {
                 Button { router.isAppMenuOpen = true } label: {
-                    WebIcon(name: "menu", size: 18, color: AppTheme.navbarText)
+                    WebIcon(name: "menu", size: 18, color: AppTheme.textOnPrimary)
                         .padding(2)
                         .contentShape(Rectangle())
                 }
@@ -24,7 +24,7 @@ struct CompactNavbar: View {
         }
         .frame(height: 24)
         .frame(maxWidth: .infinity)
-        .background(AppTheme.navbarBackground.ignoresSafeArea(edges: .top))
+        .background(AppTheme.canvas.ignoresSafeArea(edges: .top))
         .shadow(color: .black.opacity(0.4), radius: 3, y: 4)
         .zIndex(1)
     }

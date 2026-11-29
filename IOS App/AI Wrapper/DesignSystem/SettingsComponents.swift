@@ -146,7 +146,7 @@ struct StatusPill: View {
     private var foreground: Color {
         switch kind {
         case .ok: return AppTheme.success
-        case .warn: return AppTheme.error
+        case .warn: return AppTheme.danger
         case .locked: return AppTheme.textPrimary
         case .neutral, .unset: return AppTheme.textMuted
         }
@@ -155,8 +155,8 @@ struct StatusPill: View {
     private var background: Color {
         switch kind {
         case .ok: return AppTheme.success.opacity(0.14)
-        case .warn: return AppTheme.error.opacity(0.12)
-        case .locked: return AppTheme.backgroundTertiary
+        case .warn: return AppTheme.danger.opacity(0.12)
+        case .locked: return AppTheme.surfaceInset
         case .neutral, .unset: return .clear
         }
     }
@@ -189,7 +189,7 @@ struct SettingsCard<Pills: View, Content: View>: View {
         .sidebarWidgetCard()
         .overlay {
             if danger {
-                RoundedRectangle(cornerRadius: DSRadius.lg).strokeBorder(AppTheme.buttonDanger, lineWidth: 1)
+                RoundedRectangle(cornerRadius: DSRadius.lg).strokeBorder(AppTheme.danger, lineWidth: 1)
             }
         }
         .accessibilityElement(children: .contain)
@@ -200,11 +200,11 @@ struct SettingsCard<Pills: View, Content: View>: View {
         VStack(alignment: .leading, spacing: 4) {
             WrapRow(spacing: 8, lineSpacing: 4) {
                 if let icon {
-                    WebIcon(name: icon, size: 14, color: danger ? AppTheme.error : AppTheme.textMuted)
+                    WebIcon(name: icon, size: 14, color: danger ? AppTheme.danger : AppTheme.textMuted)
                 }
                 Text(title)
                     .webText(13, 500, lineHeight: 16.9)
-                    .foregroundStyle(danger ? AppTheme.error : AppTheme.textSecondary)
+                    .foregroundStyle(danger ? AppTheme.danger : AppTheme.textPrimary)
                     .accessibilityAddTraits(.isHeader)
                 if Pills.self != EmptyView.self {
                     WrapRow(spacing: 6, lineSpacing: 6) { pills }
@@ -219,7 +219,7 @@ struct SettingsCard<Pills: View, Content: View>: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, minHeight: 35, alignment: .leading)
-        .overlay(alignment: .bottom) { Rectangle().fill(AppTheme.sidebarHairline).frame(height: 1).offset(y: 1) }
+        .overlay(alignment: .bottom) { Rectangle().fill(AppTheme.borderSubtle).frame(height: 1).offset(y: 1) }
         .padding(.bottom, 1)
     }
 }
@@ -262,7 +262,7 @@ struct SettingsRow<Action: View, Extra: View>: View {
         }
         .padding(.top, separated ? 10 : 0)
         .overlay(alignment: .top) {
-            if separated { Rectangle().fill(AppTheme.sidebarHairline).frame(height: 1) }
+            if separated { Rectangle().fill(AppTheme.borderSubtle).frame(height: 1) }
         }
     }
 
@@ -380,9 +380,9 @@ struct KnowledgeList: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppTheme.backgroundSecondary)
+        .background(AppTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: DSRadius.lg))
-        .overlay(RoundedRectangle(cornerRadius: DSRadius.lg).strokeBorder(AppTheme.borderLight, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: DSRadius.lg).strokeBorder(AppTheme.border, lineWidth: 1))
     }
 }
 
@@ -450,8 +450,8 @@ struct InfoDrawer: View {
                 Button(action: onClose) {
                     WebIcon(name: "close", size: 20, color: AppTheme.textPrimary)
                         .frame(width: 40, height: 40)
-                        .background(AppTheme.backgroundSecondary, in: Circle())
-                        .overlay(Circle().strokeBorder(AppTheme.borderLight, lineWidth: 1))
+                        .background(AppTheme.surface, in: Circle())
+                        .overlay(Circle().strokeBorder(AppTheme.border, lineWidth: 1))
                         .shadow(color: .black.opacity(0.4), radius: 3, y: 4)
                 }
                 .buttonStyle(WebPressStyle())
@@ -469,8 +469,8 @@ struct InfoDrawer: View {
                 .lineLimit(1)
                 .padding(.horizontal, 18)
                 .frame(height: 40)
-                .background(AppTheme.backgroundSecondary, in: Capsule())
-                .overlay(Capsule().strokeBorder(AppTheme.borderLight, lineWidth: 1))
+                .background(AppTheme.surface, in: Capsule())
+                .overlay(Capsule().strokeBorder(AppTheme.border, lineWidth: 1))
                 .shadow(color: .black.opacity(0.4), radius: 3, y: 4)
                 Spacer(minLength: 0)
                 Color.clear.frame(width: 40, height: 40)
@@ -528,9 +528,9 @@ struct StatTile: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(AppTheme.backgroundSecondary)
+        .background(AppTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.borderLight, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.border, lineWidth: 1))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(identifier ?? "")
     }
@@ -618,7 +618,7 @@ struct SettingsTable: View {
             ForEach(Array(rows.enumerated()), id: \.offset) { index, cells in
                 bodyRow(index: index, cells: cells, widths: widths)
                     .overlay(alignment: .top) {
-                        if index > 0 { Rectangle().fill(AppTheme.sidebarHairline).frame(height: 1) }
+                        if index > 0 { Rectangle().fill(AppTheme.borderSubtle).frame(height: 1) }
                     }
             }
             if let footer {
@@ -649,7 +649,7 @@ struct SettingsTable: View {
             }
         }
         .frame(height: headerHeight(widths: widths), alignment: .bottom)
-        .overlay(alignment: .bottom) { Rectangle().fill(AppTheme.sidebarHairline).frame(height: 1) }
+        .overlay(alignment: .bottom) { Rectangle().fill(AppTheme.borderSubtle).frame(height: 1) }
         .accessibilityElement(children: .contain)
     }
 
@@ -661,7 +661,7 @@ struct SettingsTable: View {
                         .padding(.horizontal, 12)
                         .frame(width: widths[column], alignment: .trailing)
                 } else {
-                    cellText(column < cells.count ? cells[column] : "", column: column, width: widths[column], font: font(column: column), color: spec.mono ? AppTheme.textSecondary : AppTheme.textPrimary)
+                    cellText(column < cells.count ? cells[column] : "", column: column, width: widths[column], font: font(column: column), color: spec.mono ? AppTheme.textPrimary : AppTheme.textPrimary)
                 }
             }
         }
@@ -768,6 +768,7 @@ struct UsageBarChart: View {
     var height: CGFloat = 196
 
     @State private var active: Int?
+    @Environment(\.colorScheme) private var colorScheme
 
     private static let margin = (top: CGFloat(18), right: CGFloat(6), bottom: CGFloat(24), left: CGFloat(50))
     private static let axisFont = DSFont.ui(10)
@@ -815,7 +816,7 @@ struct UsageBarChart: View {
                         var line = Path()
                         line.move(to: CGPoint(x: m.left, y: y))
                         line.addLine(to: CGPoint(x: width - m.right, y: y))
-                        context.stroke(line, with: .color(fraction == 0 ? AppTheme.border : AppTheme.sidebarHairline), lineWidth: 1)
+                        context.stroke(line, with: .color(fraction == 0 ? AppTheme.border : AppTheme.borderSubtle), lineWidth: 1)
                     }
                     for (index, point) in points.enumerated() {
                         let x = m.left + slot * CGFloat(index) + (slot - barWidth) / 2
@@ -831,7 +832,10 @@ struct UsageBarChart: View {
                         bar.addArc(center: CGPoint(x: x + barWidth - radius, y: y + radius), radius: radius, startAngle: .degrees(270), endAngle: .degrees(0), clockwise: false)
                         bar.addLine(to: CGPoint(x: x + barWidth, y: baseline))
                         bar.closeSubpath()
-                        context.fill(bar, with: .color(active == index ? AppTheme.chartBarActive : AppTheme.primary))
+                        // Dark mode has no lighter blue to step to: the touched bar keeps
+                        // the full primary and the rest dim behind it (BarChart.module.scss)
+                        let dimmed = colorScheme == .dark && active != nil && active != index
+                        context.fill(bar, with: .color(active == index ? AppTheme.chartBarActive : AppTheme.primary.opacity(dimmed ? 0.55 : 1)))
                     }
                 }
 
@@ -894,7 +898,7 @@ struct UsageBarChart: View {
         }
         .padding(.horizontal, 10)
         .frame(width: tooltipWidth, height: 40, alignment: .leading)
-        .background(AppTheme.backgroundSecondary, in: RoundedRectangle(cornerRadius: 6))
+        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AppTheme.border, lineWidth: 1))
         .offset(x: x, y: y)
         .allowsHitTesting(false)

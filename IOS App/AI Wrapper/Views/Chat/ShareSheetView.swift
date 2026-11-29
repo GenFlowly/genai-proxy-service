@@ -132,13 +132,13 @@ struct ShareModal: View {
                 .inputPlaceholder(L("common.shareModal.searchUsernamePlaceholder"), isEmpty: searchTerm.isEmpty, font: Self.searchFont)
                 .padding(.horizontal, 13)
                 .frame(height: 35)
-                .background(AppTheme.backgroundTertiary)
+                .background(AppTheme.surfaceInset)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(isSearchFocused ? AppTheme.primary : AppTheme.border, lineWidth: 1))
                 .onChange(of: searchTerm) { _, value in scheduleSearch(value) }
 
             if isSearching {
-                Text(L("common.shareModal.searching")).webText(13.6).foregroundStyle(AppTheme.textSecondary)
+                Text(L("common.shareModal.searching")).webText(13.6).foregroundStyle(AppTheme.textPrimary)
             }
             if !searchResults.isEmpty {
                 VStack(spacing: 4) {
@@ -156,17 +156,17 @@ struct ShareModal: View {
                     }
                 }
                 .padding(1)
-                .background(AppTheme.backgroundSecondary)
+                .background(AppTheme.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.border, lineWidth: 1))
                 .padding(.top, 4)
             }
             if searchResults.isEmpty, searchTerm.count >= 3, !isSearching {
-                Text(L("common.shareModal.noUsersFound", ["searchTerm": searchTerm])).webText(13.6).foregroundStyle(AppTheme.textSecondary)
+                Text(L("common.shareModal.noUsersFound", ["searchTerm": searchTerm])).webText(13.6).foregroundStyle(AppTheme.textPrimary)
             }
             if !selectedUsers.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(L("common.shareModal.sharedWith")).webText(14.4, 500).foregroundStyle(AppTheme.textSecondary)
+                    Text(L("common.shareModal.sharedWith")).webText(14.4, 500).foregroundStyle(AppTheme.textPrimary)
                     WebFlowLayout(spacing: 8) {
                         ForEach(selectedUsers) { user in
                             HStack(spacing: 6) {
@@ -176,7 +176,7 @@ struct ShareModal: View {
                                     Button(L("common.shareModal.remove")) { selectedUsers.removeAll { $0.customerId == user.customerId } }
                                     Button(L("common.shareModal.block", ["name": "@\(user.username)"]), role: .destructive) { blockingUser = user }
                                 } label: {
-                                    Text("⋯").webText(arial: 17.6, lineHeight: 17.6).foregroundStyle(AppTheme.textSecondary)
+                                    Text("⋯").webText(arial: 17.6, lineHeight: 17.6).foregroundStyle(AppTheme.textPrimary)
                                         .frame(minWidth: 24, minHeight: 24)
                                         .contentShape(Rectangle())
                                 }
@@ -185,7 +185,7 @@ struct ShareModal: View {
                             }
                             .padding(.horizontal, 10 + 1)
                             .padding(.vertical, 4 + 1)
-                            .background(AppTheme.backgroundHover)
+                            .background(AppTheme.overlayHover)
                             .clipShape(RoundedRectangle(cornerRadius: 16))
                             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(AppTheme.border, lineWidth: 1))
                         }

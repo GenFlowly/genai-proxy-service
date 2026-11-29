@@ -41,7 +41,7 @@ struct PrivacyPolicyContent: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(L("privacyPolicy.loadError"))
                         .webText(16)
-                        .foregroundStyle(AppTheme.textSecondary)
+                        .foregroundStyle(AppTheme.textPrimary)
                     PillButton(style: .secondary, action: { Task { await fetch() } }) {
                         Text(L("privacyPolicy.retry"))
                     }

@@ -101,14 +101,14 @@ private final class TooltipDismissLayer: UIView {
     }
 }
 
-/// `.tooltip`: 13.6pt Roboto on the navbar color, padded 8 by 12, at most 300 wide and 8 from each
+/// `.tooltip`: 13.6pt Roboto on `surface-inverse`, padded 8 by 12, at most 300 wide and 8 from each
 /// edge, with a 6pt arrow. A line that fits keeps its width; one that wraps takes the full 300.
 private final class WebTooltipBubble: UIView {
     private static let padding = UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
     private static let maxWidth: CGFloat = 300
     private static let lineHeight: CGFloat = 16
     private static let arrowSize: CGFloat = 6
-    private static let fill = UIColor(hex: "#252526")
+    private static let fill = AppTheme.UI.surfaceInverse
 
     private let label = UILabel()
     private let arrow = CAShapeLayer()
@@ -120,7 +120,7 @@ private final class WebTooltipBubble: UIView {
         style.maximumLineHeight = Self.lineHeight
         label.attributedText = NSAttributedString(string: text, attributes: [
             .font: DSFont.ui(13.6, weight: 400, italic: false),
-            .foregroundColor: UIColor.white,
+            .foregroundColor: AppTheme.UI.textInverse,
             .paragraphStyle: style
         ])
         label.numberOfLines = 0
@@ -140,7 +140,6 @@ private final class WebTooltipBubble: UIView {
         )
         backgroundColor = Self.fill
         layer.cornerRadius = 6
-        arrow.fillColor = Self.fill.cgColor
         layer.addSublayer(arrow)
         isUserInteractionEnabled = false
     }
@@ -149,6 +148,8 @@ private final class WebTooltipBubble: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        // A CGColor doesn't follow the theme: resolve the fill against this window's traits.
+        arrow.fillColor = Self.fill.resolvedColor(with: traitCollection).cgColor
         // `--shadow-lg`: 0 10px 15px -3px, heavier in dark mode.
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowOpacity = traitCollection.userInterfaceStyle == .dark ? 0.5 : 0.1

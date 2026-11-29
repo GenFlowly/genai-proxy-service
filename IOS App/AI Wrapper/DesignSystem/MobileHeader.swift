@@ -73,7 +73,7 @@ struct MobileHeader<Subtitle: View>: View {
         Button(action: action) {
             WebIcon(name: icon, size: 22, color: AppTheme.textPrimary)
                 .frame(width: 40, height: 40)
-                .background(AppTheme.navbarControl)
+                .background(AppTheme.overlayHover)
                 .background(BackdropBlur())
                 .clipShape(Circle())
         }
@@ -115,14 +115,14 @@ struct MobileHeader<Subtitle: View>: View {
                     if onPillClick != nil { chevron }
                 }
                 .webText(12)
-                .foregroundStyle(AppTheme.textSecondary)
+                .foregroundStyle(AppTheme.textPrimary)
                 .lineLimit(1)
             }
         }
         .padding(.horizontal, 14.4)
         .padding(.vertical, 4)
         .frame(minHeight: 40)
-        .background(AppTheme.navbarControl)
+        .background(AppTheme.overlayHover)
         .background(BackdropBlur())
         .clipShape(RoundedRectangle(cornerRadius: 20))
     }
@@ -136,7 +136,7 @@ struct MobileHeader<Subtitle: View>: View {
                 } label: {
                     Text(item.label)
                         .webText(arial: 14.4)
-                        .foregroundStyle(item.destructive ? AppTheme.error : AppTheme.textPrimary)
+                        .foregroundStyle(item.destructive ? AppTheme.danger : AppTheme.textPrimary)
                         .lineLimit(1)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 9.6)
@@ -151,7 +151,7 @@ struct MobileHeader<Subtitle: View>: View {
         .padding(.vertical, 4)
         .padding(1)
         .frame(width: menuItems.contains(where: \.destructive) ? 220 : 160)
-        .background(AppTheme.backgroundSecondary)
+        .background(AppTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
         .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
         .shadow(color: .black.opacity(0.5), radius: 7.5, y: 10)
@@ -171,7 +171,7 @@ extension MobileHeader where Subtitle == EmptyView {
 /// `.dropdownItem:active { background: hover }`.
 private struct MenuRowStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.background(configuration.isPressed ? AppTheme.backgroundHover : Color.clear)
+        configuration.label.background(configuration.isPressed ? AppTheme.overlayHover : Color.clear)
     }
 }
 
@@ -231,16 +231,16 @@ struct MobileMenu<Context: View>: View {
         if let action {
             Button(action: action.action) {
                 HStack(spacing: 8) {
-                    WebIcon(name: action.icon, size: 16, color: .white)
+                    WebIcon(name: action.icon, size: 16, color: AppTheme.textOnPrimary)
                     Text(action.label)
                         .webText(arial: 15, bold: true)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(AppTheme.textOnPrimary)
                         .lineLimit(1)
                 }
                 .padding(.leading, 18)
                 .padding(.trailing, 22)
                 .frame(height: 44)
-                .background(AppTheme.buttonPrimary)
+                .background(AppTheme.primary)
                 .clipShape(Capsule())
                 .contentShape(Capsule())
             }
@@ -254,7 +254,7 @@ struct MobileMenu<Context: View>: View {
         Button(action: action) {
             WebIcon(name: icon, size: 20, color: AppTheme.textPrimary)
                 .frame(width: 44, height: 44)
-                .background(Color(.sRGB, red: 127 / 255, green: 127 / 255, blue: 127 / 255, opacity: 0.18))
+                .background(AppTheme.overlayHover)
                 .clipShape(Circle())
                 .contentShape(Circle())
         }
@@ -304,7 +304,7 @@ struct WebModal<Content: View>: View {
                     }
                 }
                 .padding(1)
-                .background(AppTheme.backgroundSecondary)
+                .background(AppTheme.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AppTheme.border, lineWidth: 1))
                 .shadow(color: .black.opacity(0.2), radius: 12.5, y: 10)
@@ -325,7 +325,7 @@ struct WebModal<Content: View>: View {
                 .foregroundStyle(AppTheme.textPrimary)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button(action: onClose) {
-                Text("×").webText(arial: 24, lineHeight: 24).foregroundStyle(AppTheme.textSecondary)
+                Text("×").webText(arial: 24, lineHeight: 24).foregroundStyle(AppTheme.textPrimary)
             }
             .buttonStyle(WebPressStyle())
             .accessibilityLabel(L("layout.mobileMenu.close"))

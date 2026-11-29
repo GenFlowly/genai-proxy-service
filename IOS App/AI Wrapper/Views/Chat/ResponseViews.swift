@@ -85,7 +85,7 @@ struct ResponseGroupView: View {
                 Text(L("conversation.response.noResponsesGenerated"))
                     .webText(16)
                     .italic()
-                    .foregroundStyle(AppTheme.textSecondary)
+                    .foregroundStyle(AppTheme.textPrimary)
                     .padding(16)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
@@ -484,7 +484,7 @@ struct ResponseCardView: View {
                     .truncationMode(.tail)
                     .padding(.horizontal, 8)
                     .frame(height: 20)
-                    .background(AppTheme.backgroundTertiary)
+                    .background(AppTheme.surfaceInset)
                     .clipShape(Capsule())
             }
             Spacer(minLength: 0)
@@ -498,11 +498,11 @@ struct ResponseCardView: View {
              ? L("conversation.response.generationFailed", ["reason": error])
              : L("conversation.response.streamInterrupted", ["reason": error]))
             .webText(13.6, lineHeight: 19.04)
-            .foregroundStyle(AppTheme.error)
+            .foregroundStyle(AppTheme.danger)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.error, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.danger, lineWidth: 1))
             .padding(.vertical, 8)
     }
 
@@ -593,11 +593,11 @@ private struct ActionPill: View {
         if let icon { WebIcon(name: icon, size: 14, color: foreground) }
     }
 
-    private var foreground: Color { style == .primary ? .white : AppTheme.textPrimary }
+    private var foreground: Color { style == .primary ? AppTheme.textOnPrimary : AppTheme.textPrimary }
 
     private var background: Color {
         guard style == .primary else { return .clear }
-        return disabled ? AppTheme.disabled : AppTheme.buttonPrimary
+        return disabled ? AppTheme.surfaceInset : AppTheme.primary
     }
 }
 
@@ -695,13 +695,13 @@ struct StopReasonNote: View {
         if r.isEmpty || Self.normal.contains(r) {
             EmptyView()
         } else if Self.refusal.contains(r) {
-            boxed(L("conversation.stopReason.refusal", ["reason": r]), color: AppTheme.error, border: AppTheme.error, size: 13.6)
+            boxed(L("conversation.stopReason.refusal", ["reason": r]), color: AppTheme.danger, border: AppTheme.danger, size: 13.6)
         } else if Self.truncation.contains(r) {
-            boxed(L("conversation.stopReason.truncated", ["reason": r]), color: AppTheme.textMuted, border: AppTheme.borderLight, size: 12.8)
+            boxed(L("conversation.stopReason.truncated", ["reason": r]), color: AppTheme.textMuted, border: AppTheme.border, size: 12.8)
         } else if r == Self.cancelled {
-            boxed(L("conversation.stopReason.cancelled"), color: AppTheme.textMuted, border: AppTheme.borderLight, size: 12.8)
+            boxed(L("conversation.stopReason.cancelled"), color: AppTheme.textMuted, border: AppTheme.border, size: 12.8)
         } else if r == Self.interrupted {
-            boxed(L("conversation.stopReason.interrupted"), color: AppTheme.textMuted, border: AppTheme.borderLight, size: 12.8)
+            boxed(L("conversation.stopReason.interrupted"), color: AppTheme.textMuted, border: AppTheme.border, size: 12.8)
         } else {
             Text(L("conversation.stopReason.finished", ["reason": r]))
                 .font(DSFont.roboto(11.2).smallCaps())
@@ -805,18 +805,18 @@ struct AttachmentCard: View {
                         .foregroundStyle(AppTheme.textPrimary)
                     Text(failed ? L("common.attachmentCard.error") : [typeLabel, sizeLabel].compactMap { $0 }.joined(separator: " · "))
                         .webText(11.52)
-                        .foregroundStyle(failed ? AppTheme.error : AppTheme.textSecondary)
+                        .foregroundStyle(failed ? AppTheme.danger : AppTheme.textPrimary)
                 }
                 if isLoading {
                     ProgressView().controlSize(.small).padding(.leading, 4)
                 } else {
-                    WebIcon(name: "download", size: 18, color: AppTheme.textSecondary).padding(.leading, 4)
+                    WebIcon(name: "download", size: 18, color: AppTheme.textPrimary).padding(.leading, 4)
                 }
             }
             .padding(.horizontal, 13.6)
             .padding(.vertical, 9.6)
             .frame(maxWidth: 320, alignment: .leading)
-            .background(AppTheme.backgroundSecondary)
+            .background(AppTheme.surface)
             .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
             .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
         }
@@ -859,10 +859,10 @@ struct ResolvedAttachmentThumbnails: View {
                             switch phase {
                             case .success(let image): image.resizable().scaledToFill()
                             case .failure:
-                                WebIcon(name: "image-attachment-icon", size: 22, color: AppTheme.textSecondary)
+                                WebIcon(name: "image-attachment-icon", size: 22, color: AppTheme.textPrimary)
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                    .background(AppTheme.backgroundSecondary)
-                            default: AppTheme.backgroundSecondary
+                                    .background(AppTheme.surface)
+                            default: AppTheme.surface
                             }
                         }
                         .frame(width: 64, height: 64)

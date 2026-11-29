@@ -21,7 +21,7 @@ struct SentryReporter: ErrorReporter {
             options.tracesSampleRate = 1.0
             options.beforeBreadcrumb = SentryScrubbing.breadcrumb
             options.beforeSendSpan = SentryScrubbing.span
-            options.beforeSend = SentryScrubbing.event
+            options.beforeSend = SentryAppHangFilter.beforeSend
         }
     }
 
@@ -109,6 +109,32 @@ nonisolated enum SentryScrubbing {
     /// Every URL in [text] cut to its scheme, host and path.
     static func stripQueries(_ text: String) -> String {
         urlQuery.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "$1")
+    }
+}
+
+/// SDK 9's app hang tracker also reports a hang when no frame was drawn while the
+/// main thread sat idle in its run loop, as when iOS stops scheduling the app around
+/// a suspension; the duration then counts the time the app was frozen. Sentry won't
+/// fix this in SDK 9 (sentry-cocoa #9205, #9329). Such an event's main thread holds
+/// nothing above `GSEventRunModal` but the run loop waiting in the kernel. A hang
+/// with any other code on the main thread is still reported. On device, frames
+/// carry their image path but no symbol.
+nonisolated enum SentryAppHangFilter {
+    private static let runLoopWait: Set<String> = ["CoreFoundation", "libsystem_kernel.dylib"]
+
+    static func beforeSend(_ event: Event) -> Event? {
+        isIdleMainThread(event) ? nil : SentryScrubbing.event(event)
+    }
+
+    static func isIdleMainThread(_ event: Event) -> Bool {
+        guard let exception = event.exceptions?.first,
+              exception.mechanism?.type == "AppHang",
+              let frames = exception.stacktrace?.frames else { return false }
+        // Oldest frame first.
+        let images = frames.map { $0.package.map { ($0 as NSString).lastPathComponent } ?? "" }
+        guard let runModal = images.lastIndex(of: "GraphicsServices"),
+              images.last == "libsystem_kernel.dylib" else { return false }
+        return images[(runModal + 1)...].allSatisfy(runLoopWait.contains)
     }
 }
 #endif

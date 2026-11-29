@@ -121,7 +121,7 @@ struct LearnedMemoryLine: View {
                             .foregroundStyle(AppTheme.primary)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2)
-                            .background(AppTheme.backgroundSelected)
+                            .background(AppTheme.primarySubtle)
                             .clipShape(Capsule())
                             Text(L("conversation.learnedMemory.chipText", ["count": memory.facts.count]))
                                 .webText(12, lineHeight: 16.8)
@@ -187,10 +187,10 @@ struct LearnedMemorySheet: View {
         }
         .padding(.top, Self.topPadding)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(AppTheme.backgroundSecondary)
+        .background(AppTheme.surface)
         .presentationDetents([detent])
         .presentationDragIndicator(.visible)
-        .presentationBackground(AppTheme.backgroundSecondary)
+        .presentationBackground(AppTheme.surface)
         .presentationCornerRadius(16)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("learned-memory-sheet")
@@ -212,7 +212,7 @@ struct LearnedMemorySheet: View {
                 VStack(spacing: 0) {
                     ForEach(Array(memory.facts.enumerated()), id: \.element.memoryId) { index, fact in
                         row(fact, index: index)
-                        Rectangle().fill(AppTheme.borderLight).frame(height: 1)
+                        Rectangle().fill(AppTheme.border).frame(height: 1)
                     }
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
@@ -236,7 +236,7 @@ struct LearnedMemorySheet: View {
             .padding(.bottom, 12)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
-            Rectangle().fill(AppTheme.borderLight).frame(height: 1)
+            Rectangle().fill(AppTheme.border).frame(height: 1)
         }
     }
 
@@ -248,7 +248,7 @@ struct LearnedMemorySheet: View {
             } label: {
                 HStack(spacing: 14) {
                     WebIcon(name: "alt-arrow-right", size: 18, color: AppTheme.textMuted)
-                    Text(L("conversation.learnedMemory.manage")).webText(16).foregroundStyle(AppTheme.textSecondary)
+                    Text(L("conversation.learnedMemory.manage")).webText(16).foregroundStyle(AppTheme.textPrimary)
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 8)
@@ -260,9 +260,9 @@ struct LearnedMemorySheet: View {
             Button(action: onClose) {
                 Text(L("conversation.learnedMemory.done"))
                     .webText(16, 500)
-                    .foregroundStyle(AppTheme.textSecondary)
+                    .foregroundStyle(AppTheme.textPrimary)
                     .frame(maxWidth: .infinity, minHeight: 52)
-                    .background(AppTheme.backgroundTertiary)
+                    .background(AppTheme.surfaceInset)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
             }
             .buttonStyle(WebPressStyle())
@@ -287,7 +287,7 @@ struct LearnedMemorySheet: View {
                 HStack(spacing: 10) {
                     Text(fact.text)
                         .webText(15, lineHeight: 21)
-                        .foregroundStyle(AppTheme.textSecondary)
+                        .foregroundStyle(AppTheme.textPrimary)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     WebIcon(name: "alt-arrow-right", size: 16, color: AppTheme.textMuted)
@@ -303,7 +303,7 @@ struct LearnedMemorySheet: View {
         }
         .opacity(memory.deleting.contains(fact.memoryId) ? 0.5 : 1)
         .allowsHitTesting(!memory.deleting.contains(fact.memoryId))
-        .background(AppTheme.backgroundSecondary)
+        .background(AppTheme.surface)
     }
 
     /// DeleteMemoryForm's look and words, for a fact listed in the sheet.
@@ -315,11 +315,11 @@ struct LearnedMemorySheet: View {
                 .accessibilityAddTraits(.isHeader)
             Text(fact.text)
                 .webText(14.5, lineHeight: 21)
-                .foregroundStyle(AppTheme.textSecondary)
+                .foregroundStyle(AppTheme.textPrimary)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AppTheme.backgroundTertiary)
+                .background(AppTheme.surfaceInset)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
             Text(L("memoryPage.delete.confirm"))
                 .webText(14.5, lineHeight: 21)

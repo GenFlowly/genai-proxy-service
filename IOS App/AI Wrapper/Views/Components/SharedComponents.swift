@@ -90,15 +90,16 @@ struct PillButton<Label: View>: View {
 
     private var background: Color {
         switch style {
-        case .primary: return AppTheme.buttonPrimary
+        case .primary: return AppTheme.primary
         case .secondary: return .clear
-        case .danger: return AppTheme.buttonDanger
+        case .danger: return AppTheme.danger
         }
     }
 
     private var foreground: Color {
         switch style {
-        case .primary, .danger: return .white
+        case .primary: return AppTheme.textOnPrimary
+        case .danger: return AppTheme.textInverse
         case .secondary: return AppTheme.textPrimary
         }
     }
@@ -107,7 +108,7 @@ struct PillButton<Label: View>: View {
 extension PillButton where Label == PillButtonLabel {
     init(label: String, icon: String? = nil, style: PillStyle = .primary, size: PillSize = .md, disabled: Bool = false, fullWidth: Bool = false, minWidth: CGFloat? = 120, action: @escaping () -> Void) {
         self.init(style: style, size: size, disabled: disabled, fullWidth: fullWidth, minWidth: minWidth, action: action) {
-            PillButtonLabel(text: label, icon: icon, iconColor: style == .secondary ? AppTheme.textPrimary : .white)
+            PillButtonLabel(text: label, icon: icon, iconColor: style == .secondary ? AppTheme.textPrimary : style == .danger ? AppTheme.textInverse : AppTheme.textOnPrimary)
         }
     }
 }
@@ -167,16 +168,16 @@ struct CopyToClipboardButton: View {
                     if copied {
                         Text("✓").webText(arial: 12, bold: true)
                     } else {
-                        WebIcon(name: "copy-icon", size: 14.4, color: AppTheme.legacyText)
+                        WebIcon(name: "copy-icon", size: 14.4, color: AppTheme.textPrimary)
                     }
                 }
-                .foregroundStyle(AppTheme.legacyText)
+                .foregroundStyle(AppTheme.textPrimary)
                 .frame(minHeight: 17.4)
                 .padding(.horizontal, 13.8)
                 .padding(.vertical, 7.4)
-                .background(AppTheme.legacyGray)
+                .background(AppTheme.background)
                 .clipShape(RoundedRectangle(cornerRadius: DSRadius.sm))
-                .overlay(RoundedRectangle(cornerRadius: DSRadius.sm).strokeBorder(AppTheme.legacyBorder, lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: DSRadius.sm).strokeBorder(AppTheme.border, lineWidth: 1))
             case .turn:
                 Group {
                     if copied {
@@ -222,7 +223,7 @@ struct CheckboxButtonGroup: View {
                         if showCheckbox { checkbox(isActive) }
                         Text(option.label).webText(arial: 16, lineHeight: 24)
                     }
-                    .foregroundStyle(isActive ? Color.white : AppTheme.textPrimary)
+                    .foregroundStyle(isActive ? AppTheme.textOnPrimary : AppTheme.textPrimary)
                     .padding(.horizontal, 17)
                     .padding(.vertical, 9)
                     .background(isActive ? AppTheme.primaryPressed : Color.clear)
@@ -305,7 +306,7 @@ struct CollapsedVendorBrandName: View {
         let fontSize = max(10, (size * 0.75).rounded())
         Text(String(name.prefix(1)).uppercased())
             .webText(arial: fontSize, bold: true, lineHeight: fontSize)
-            .foregroundStyle(AppTheme.textSecondary)
+            .foregroundStyle(AppTheme.textPrimary)
             .frame(width: size, height: size)
             .accessibilityLabel(name)
     }
