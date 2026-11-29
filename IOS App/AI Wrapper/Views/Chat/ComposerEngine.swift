@@ -269,9 +269,9 @@ final class ComposerCompletionPopup: UIView {
     private static let minimumWidth: CGFloat = 250
     private static let maximumHeight: CGFloat = 240
     private static let selectedBackground = UIColor(hex: "#1177CC")
-    private static let background = AppTheme.UI.dynamic(light: "#FFFFFF", dark: "#2C2C2E")
-    private static let border = AppTheme.UI.dynamic(light: "#CFCFCE", dark: "#48484A")
-    private static let text = AppTheme.UI.dynamic(light: "#2C2C2C", dark: "#FFFFFF")
+    private static let background = AppTheme.UI.surface
+    private static let border = AppTheme.UI.border
+    private static let text = AppTheme.UI.textPrimary
 
     private let scrollView = ListScrollView()
     private var rows: [UIView] = []

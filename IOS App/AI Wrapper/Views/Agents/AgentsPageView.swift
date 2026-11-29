@@ -102,7 +102,7 @@ struct AgentsPageView: View {
                 Button { Task { await load() } } label: {
                     Text(L("agentsPage.agentsPage.retry"))
                         .webText(arial: 15, bold: true)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(AppTheme.textOnPrimary)
                         .padding(.horizontal, 20)
                         .padding(.vertical, 8)
                         .background(AppTheme.primary)
@@ -193,9 +193,9 @@ struct AgentFilterChip: View {
                 .foregroundStyle(active ? AppTheme.primary : AppTheme.textMuted)
                 .padding(.horizontal, forMenu ? 12 : 10.6)
                 .frame(height: forMenu ? 36 : 21.2)
-                .background(active ? AppTheme.primaryLight : AppTheme.backgroundTertiary)
+                .background(active ? AppTheme.primarySubtle : AppTheme.surfaceInset)
                 .clipShape(Capsule())
-                .overlay(Capsule().strokeBorder(active ? AppTheme.primary : AppTheme.borderLight, lineWidth: 1))
+                .overlay(Capsule().strokeBorder(active ? AppTheme.primary : AppTheme.border, lineWidth: 1))
         }
         .buttonStyle(WebPressStyle())
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -253,7 +253,7 @@ struct AgentsMenuContent: View {
                     .foregroundStyle(AppTheme.textMuted)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 1.6)
-                    .background(AppTheme.backgroundTertiary)
+                    .background(AppTheme.surfaceInset)
                     .clipShape(Capsule())
             }
             .padding(.horizontal, 8)
@@ -353,7 +353,7 @@ struct AgentDesktopNoticeView: View {
                     .padding(.horizontal, 13)
                     .padding(.vertical, 9)
                     .frame(maxWidth: 416)
-                    .background(AppTheme.backgroundSecondary)
+                    .background(AppTheme.surface)
                     .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
                     .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
                     .accessibilityIdentifier("agent-desktop-url")
@@ -366,7 +366,7 @@ struct AgentDesktopNoticeView: View {
                         .foregroundStyle(AppTheme.textPrimary)
                         .padding(.horizontal, 21)
                         .padding(.vertical, 9)
-                        .background(AppTheme.backgroundSecondary)
+                        .background(AppTheme.surface)
                         .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
                         .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
                 }
@@ -379,7 +379,7 @@ struct AgentDesktopNoticeView: View {
                 Button { router.navigate(.agents) } label: {
                     Text(L("agentsPage.graphEditorPage.backToAgents"))
                         .webText(15, 600)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(AppTheme.textOnPrimary)
                         .padding(.horizontal, 20)
                         .padding(.vertical, 8)
                         .background(AppTheme.primary)
@@ -434,7 +434,7 @@ struct AgentDefaultBadge: View {
             .fixedSize()
             .padding(.horizontal, horizontalPadding)
             .padding(.vertical, verticalPadding)
-            .background(AppTheme.primaryLight)
+            .background(AppTheme.primarySubtle)
             .clipShape(Capsule())
             .overlay(Capsule().strokeBorder(AppTheme.primary, lineWidth: 1))
     }
@@ -465,7 +465,7 @@ struct AgentCardView: View {
         }
         .padding(25)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppTheme.backgroundSecondary)
+        .background(AppTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: DSRadius.xl))
         .overlay(
             RoundedRectangle(cornerRadius: DSRadius.xl)
@@ -522,9 +522,9 @@ struct AgentCardView: View {
                 }
                 .padding(.horizontal, 13)
                 .padding(.vertical, 9)
-                .background(AppTheme.backgroundTertiary)
+                .background(AppTheme.surfaceInset)
                 .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
-                .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.borderLight, lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
                 if index < agent.nodes.count - 1 {
                     Text("→")
                         .webText(14, lineHeight: 14)
@@ -562,9 +562,9 @@ struct AgentCardView: View {
         }
         .padding(15)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppTheme.backgroundTertiary)
+        .background(AppTheme.surfaceInset)
         .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
-        .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.borderLight, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
         // Taps here select/copy ids and must not open the agent.
         .contentShape(Rectangle())
         .onTapGesture {}

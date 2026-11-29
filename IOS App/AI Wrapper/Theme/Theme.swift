@@ -1,105 +1,148 @@
 import SwiftUI
 
-/// Theme colors mirroring component-library styles/themes.scss (light `:root` /
-/// `[data-theme="dark"]`). `AppTheme.UI` holds the same tokens as dynamic UIColors
-/// for the UIKit text views.
+/// The 30-token colour palette, mirroring component-library styles/themes.scss (light `:root` /
+/// `[data-theme='dark']`). The Figma "color-palette" file's Color variables are the source of truth;
+/// names follow the CSS (`--color-text-muted` is `textMuted`). `AppTheme.UI` holds the same tokens
+/// as dynamic UIColors for the UIKit views.
 enum AppTheme {
     enum UI {
         static func dynamic(light: String, dark: String) -> UIColor {
             UIColor { $0.userInterfaceStyle == .dark ? UIColor(hex: dark) : UIColor(hex: light) }
         }
 
+        static func dynamic(light: (CGFloat, CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat, CGFloat)) -> UIColor {
+            UIColor {
+                let c = $0.userInterfaceStyle == .dark ? dark : light
+                return UIColor(red: c.0 / 255, green: c.1 / 255, blue: c.2 / 255, alpha: c.3)
+            }
+        }
+
+        // Primary
         static let primary = dynamic(light: "#006BE8", dark: "#0A84FF")
-        static let error = dynamic(light: "#C62828", dark: "#FF6B6B")
+        static let primaryHover = dynamic(light: "#1674E1", dark: "#0070E0")
+        static let primaryPressed = dynamic(light: "#005BC5", dark: "#005A9E")
+        static let primarySubtle = dynamic(light: "#E6F3FF", dark: "#1C2A3A")
+
+        // Danger
+        static let danger = dynamic(light: "#C62828", dark: "#FF6B6B")
+        static let dangerHover = dynamic(light: "#B91C1C", dark: "#E65F5F")
+        static let dangerPressed = dynamic(light: "#991B1B", dark: "#CC5454")
+        static let dangerSubtle = dynamic(light: "#FBEAEA", dark: "#432A2B")
+
+        // Success
+        static let success = dynamic(light: "#3C7267", dark: "#32D74B")
+        static let successSubtle = dynamic(light: "#E8EEED", dark: "#2D4732")
+
+        // Surfaces
+        static let canvas = dynamic(light: "#687077", dark: "#121214")
         static let background = dynamic(light: "#F5F5F5", dark: "#1C1C1E")
-        static let backgroundSecondary = dynamic(light: "#FFFFFF", dark: "#2C2C2E")
-        static let backgroundTertiary = dynamic(light: "#ECECEC", dark: "#3A3A3C")
+        static let surface = dynamic(light: "#FFFFFF", dark: "#2C2C2E")
+        static let surfaceInset = dynamic(light: "#ECECEC", dark: "#3A3A3C")
+        static let surfaceTranslucent = dynamic(light: (243, 243, 246, 0.78), dark: (38, 38, 42, 0.72))
+        static let surfaceInverse = dynamic(light: "#252526", dark: "#E5E5E7")
+
+        // Text
         static let textPrimary = dynamic(light: "#2C2C2C", dark: "#FFFFFF")
-        static let textSecondary = dynamic(light: "#2C2C2C", dark: "#E5E5E7")
         static let textMuted = dynamic(light: "#6B6B6B", dark: "#9CA3AF")
+        static let textDisabled = dynamic(light: "#454545", dark: "#636366")
+        static let textOnPrimary = dynamic(light: "#FFFFFF", dark: "#FFFFFF")
+        static let textInverse = dynamic(light: "#FFFFFF", dark: "#1C1C1E")
+
+        // Borders and overlays
         static let border = dynamic(light: "#CFCFCE", dark: "#48484A")
-        static let borderLight = dynamic(light: "#CFCFCE", dark: "#3A3A3C")
-        /// In dark the tertiary surface equals the mobile response surface, so code
-        /// surfaces use secondary there (TextContainer.module.scss).
-        static let codeSurface = dynamic(light: "#ECECEC", dark: "#2C2C2E")
+        static let borderSubtle = dynamic(light: (0, 0, 0, 0.08), dark: (255, 255, 255, 0.09))
+        static let overlayHover = dynamic(light: (0, 0, 0, 0.05), dark: (255, 255, 255, 0.07))
+        static let overlayPressed = dynamic(light: (0, 0, 0, 0.10), dark: (255, 255, 255, 0.14))
+        static let overlayStrong = dynamic(light: (0, 0, 0, 0.22), dark: (255, 255, 255, 0.25))
+
+        // Categorical accents (activity phases, graph node types, charts)
+        static let accentAmber = dynamic(light: "#B3680A", dark: "#C47A10")
+        static let accentViolet = dynamic(light: "#8A3FC4", dark: "#A04ED8")
+        static let accentGreen = dynamic(light: "#1D8A3A", dark: "#22A040")
+        static let accentTeal = dynamic(light: "#1A7FA8", dark: "#2A9AC4")
+
+        /// TextContainer code blocks: `surface-inset` in light, `surface` in dark.
+        static let codeSurface = UIColor { $0.userInterfaceStyle == .dark ? surface.resolvedColor(with: $0) : surfaceInset.resolvedColor(with: $0) }
         static let rule = UIColor(hex: "#808080")
         static let composerText = dynamic(light: "#24292F", dark: "#C9D1D9")
-        static let composerActiveLine = UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 110 / 255, green: 118 / 255, blue: 129 / 255, alpha: 0.4)
-                : UIColor(red: 175 / 255, green: 184 / 255, blue: 193 / 255, alpha: 0.2)
-        }
+        static let composerActiveLine = dynamic(light: (175, 184, 193, 0.2), dark: (110, 118, 129, 0.4))
     }
 
     static func dynamic(light: String, dark: String) -> Color {
         Color(uiColor: UI.dynamic(light: light, dark: dark))
     }
 
+    // Primary
     static let primary = Color(uiColor: UI.primary)
-    /// Web `--color-button-primary` — deliberately darker than the accent so white
-    /// text keeps >=4.5:1 contrast.
-    static let buttonPrimary = dynamic(light: "#006BE8", dark: "#0070E0")
-    static let buttonDanger = Color(hex: "#DC2626")
-    static let primaryPressed = dynamic(light: "#005BC5", dark: "#005A9E")
-    static let primaryLight = dynamic(light: "#E6F3FF", dark: "#1C2A3A")
-    /// BarChart.module.scss: the touched bar (`--color-primary-pressed`, #5ab0ff in dark).
-    static let chartBarActive = dynamic(light: "#005BC5", dark: "#5AB0FF")
-    static let success = dynamic(light: "#3C7267", dark: "#32D74B")
-    static let error = Color(uiColor: UI.error)
+    static let primaryHover = Color(uiColor: UI.primaryHover)
+    static let primaryPressed = Color(uiColor: UI.primaryPressed)
+    static let primarySubtle = Color(uiColor: UI.primarySubtle)
+
+    // Danger
+    static let danger = Color(uiColor: UI.danger)
+    static let dangerHover = Color(uiColor: UI.dangerHover)
+    static let dangerPressed = Color(uiColor: UI.dangerPressed)
+    static let dangerSubtle = Color(uiColor: UI.dangerSubtle)
+
+    // Success
+    static let success = Color(uiColor: UI.success)
+    static let successSubtle = Color(uiColor: UI.successSubtle)
+
+    // Surfaces
+    static let canvas = Color(uiColor: UI.canvas)
     static let background = Color(uiColor: UI.background)
-    static let backgroundSecondary = Color(uiColor: UI.backgroundSecondary)
-    static let backgroundTertiary = Color(uiColor: UI.backgroundTertiary)
-    static let backgroundHover = dynamic(light: "#F4F4F4", dark: "#48484A")
-    static let backgroundSelected = dynamic(light: "#E6F3FF", dark: "#1C2A3A")
-    static let responseContainerBackground = dynamic(light: "#FFFFFF", dark: "#3A3A3C")
+    static let surface = Color(uiColor: UI.surface)
+    static let surfaceInset = Color(uiColor: UI.surfaceInset)
+    static let surfaceTranslucent = Color(uiColor: UI.surfaceTranslucent)
+    static let surfaceInverse = Color(uiColor: UI.surfaceInverse)
+
+    // Text
+    static let textPrimary = Color(uiColor: UI.textPrimary)
+    static let textMuted = Color(uiColor: UI.textMuted)
+    static let textDisabled = Color(uiColor: UI.textDisabled)
+    static let textOnPrimary = Color(uiColor: UI.textOnPrimary)
+    static let textInverse = Color(uiColor: UI.textInverse)
+
+    // Borders and overlays
+    static let border = Color(uiColor: UI.border)
+    static let borderSubtle = Color(uiColor: UI.borderSubtle)
+    static let overlayHover = Color(uiColor: UI.overlayHover)
+    static let overlayPressed = Color(uiColor: UI.overlayPressed)
+    static let overlayStrong = Color(uiColor: UI.overlayStrong)
+
+    // Categorical accents
+    static let accentAmber = Color(uiColor: UI.accentAmber)
+    static let accentViolet = Color(uiColor: UI.accentViolet)
+    static let accentGreen = Color(uiColor: UI.accentGreen)
+    static let accentTeal = Color(uiColor: UI.accentTeal)
+
+    // Composites the web also derives from the palette
     static let codeSurface = Color(uiColor: UI.codeSurface)
+    /// sidebar-card.scss `--sidebar-surface`: the translucent material over the page background as
+    /// one opaque colour, for headings that stay put while the card's rows scroll beneath them.
+    static let sidebarSurface = Color(uiColor: UIColor {
+        let material = UI.surfaceTranslucent.resolvedColor(with: $0)
+        let page = UI.background.resolvedColor(with: $0)
+        var (mr, mg, mb, ma): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+        var (pr, pg, pb, pa): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+        material.getRed(&mr, green: &mg, blue: &mb, alpha: &ma)
+        page.getRed(&pr, green: &pg, blue: &pb, alpha: &pa)
+        return UIColor(red: mr * ma + pr * (1 - ma), green: mg * ma + pg * (1 - ma), blue: mb * ma + pb * (1 - ma), alpha: 1)
+    })
+    /// BarChart.module.scss: the touched bar is `primary-pressed` in light; dark has no lighter blue
+    /// to step to, so it keeps `primary` and the other bars dim instead.
+    static let chartBarActive = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UI.primary.resolvedColor(with: $0) : UI.primaryPressed.resolvedColor(with: $0) })
+
+    // Outside the palette: the composer's CodeMirror GitHub theme, shadows and the system badge
     /// Prompt composer (CodeMirror) surface — GitHub theme background.
     static let composerEditorBackground = dynamic(light: "#F6F8FA", dark: "#161B22")
-    /// Attach button: `$color-background-secondary`.
-    static let composerAttachButton = backgroundSecondary
+    /// Attach button: `$color-surface`.
+    static let composerAttachButton = surface
     /// `--shadow-sm`.
     static let shadowSmall = Color(uiColor: UIColor { UIColor.black.withAlphaComponent($0.userInterfaceStyle == .dark ? 0.3 : 0.05) })
-    /// sidebar-card.scss: `--sidebar-material`, `--sidebar-hairline` and its drop shadow.
-    static let sidebarMaterial = Color(uiColor: UIColor {
-        $0.userInterfaceStyle == .dark
-            ? UIColor(red: 38 / 255, green: 38 / 255, blue: 42 / 255, alpha: 0.72)
-            : UIColor(red: 243 / 255, green: 243 / 255, blue: 246 / 255, alpha: 0.78)
-    })
-    /// `--sidebar-surface`: the card over the page background as one opaque colour, for headings
-    /// that stay put while the card's rows scroll beneath them.
-    static let sidebarSurface = Color(uiColor: UIColor {
-        $0.userInterfaceStyle == .dark
-            ? UIColor(red: (0.72 * 38 + 0.28 * 28) / 255, green: (0.72 * 38 + 0.28 * 28) / 255, blue: (0.72 * 42 + 0.28 * 30) / 255, alpha: 1)
-            : UIColor(red: (0.78 * 243 + 0.22 * 245) / 255, green: (0.78 * 243 + 0.22 * 245) / 255, blue: (0.78 * 246 + 0.22 * 245) / 255, alpha: 1)
-    })
-    static let sidebarHairline = Color(uiColor: UIColor {
-        $0.userInterfaceStyle == .dark ? UIColor.white.withAlphaComponent(0.09) : UIColor.black.withAlphaComponent(0.08)
-    })
+    /// sidebar-card.scss drop shadow.
     static let sidebarShadow = Color(uiColor: UIColor { UIColor.black.withAlphaComponent($0.userInterfaceStyle == .dark ? 0.35 : 0.05) })
     static let systemBadgeText = dynamic(light: "#B06F00", dark: "#F5B544")
-    static let textPrimary = Color(uiColor: UI.textPrimary)
-    static let textSecondary = Color(uiColor: UI.textSecondary)
-    static let textMuted = Color(uiColor: UI.textMuted)
-    static let textLight = dynamic(light: "#6B6B6B", dark: "#AEAEB2")
-    static let border = Color(uiColor: UI.border)
-    static let borderLight = Color(uiColor: UI.borderLight)
-    static let sidebarBackground = dynamic(light: "#E8E8E7", dark: "#2C2C2E")
-    // Navbar keeps the same colors in both themes (web does not override in dark)
-    static let navbarBackground = Color(hex: "#252526")
-    static let navbarText = Color.white
-    /// Translucent chip behind the mobile header controls — web `rgba(127,127,127,.18)`.
-    static let navbarControl = Color(red: 127 / 255, green: 127 / 255, blue: 127 / 255).opacity(0.18)
-    /// Instruction name in the header pill — `$color-text-secondary`.
-    static let navbarSubtleText = textSecondary
-    static let conversationHeaderBackground = Color(hex: "#687077")
-    static let conversationHeaderText = Color.white
-    static let disabled = dynamic(light: "#DEDEDE", dark: "#48484A")
-    static let disabledText = dynamic(light: "#454545", dark: "#636366")
-    /// Legacy static tokens CopyToClipboard still uses (`$background-gray`,
-    /// `$border-color`, `$text-primary` in variables.scss) — same in both themes.
-    static let legacyGray = Color(hex: "#F9FAFB")
-    static let legacyBorder = Color(hex: "#D1D5DB")
-    static let legacyText = Color(hex: "#1F2937")
 }
 
 extension UIColor {

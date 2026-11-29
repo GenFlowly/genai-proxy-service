@@ -182,14 +182,14 @@ struct MarkdownTableView: View {
                     ForEach(Array(row.enumerated()), id: \.offset) { index, cell in
                         stackedCell(label: table.labels[index], value: cell)
                         if index < row.count - 1 {
-                            Rectangle().fill(AppTheme.borderLight).frame(height: 1)
+                            Rectangle().fill(AppTheme.border).frame(height: 1)
                         }
                     }
                 }
                 .padding(1)
                 .background(AppTheme.background)
                 .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
-                .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.borderLight, lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
             }
         }
         .padding(Self.spacing)
@@ -280,8 +280,8 @@ struct MarkdownTableView: View {
                     .padding(.vertical, MarkdownTable.cellPaddingY + MarkdownTable.collapsedBorder / 2)
                     .frame(width: widths[column], alignment: .leading)
                     .frame(maxHeight: .infinity, alignment: .top)
-                    .background(isHeader ? AppTheme.backgroundTertiary : AppTheme.background)
-                    .overlay(Rectangle().stroke(AppTheme.borderLight, lineWidth: MarkdownTable.collapsedBorder))
+                    .background(isHeader ? AppTheme.surfaceInset : AppTheme.background)
+                    .overlay(Rectangle().stroke(AppTheme.border, lineWidth: MarkdownTable.collapsedBorder))
             }
         }
         .fixedSize(horizontal: false, vertical: true)

@@ -32,7 +32,7 @@ struct DashedAddButton: View {
         Button(action: action) {
             Text(label)
                 .webText(arial: 13)
-                .foregroundStyle(AppTheme.textSecondary)
+                .foregroundStyle(AppTheme.textPrimary)
                 .padding(.horizontal, 13)
                 .padding(.vertical, 6.6)
                 .overlay(WebDashedBorder(color: AppTheme.border, cornerRadius: DSRadius.md))
@@ -45,7 +45,7 @@ struct DashedAddButton: View {
 struct SettingsChip: View {
     let text: String
     var foreground: Color = AppTheme.textMuted
-    var background: Color = AppTheme.borderLight
+    var background: Color = AppTheme.border
 
     var body: some View {
         WebTruncatedLine(text)
@@ -70,7 +70,7 @@ struct SettingsFormCard<Content: View>: View {
         }
         .padding(25)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.borderLight, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.border, lineWidth: 1))
     }
 }
 
@@ -93,10 +93,10 @@ struct SettingsFormSection<Content: View>: View {
         }
         .padding(isPanel ? 21 : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(isPanel ? AppTheme.backgroundSecondary : Color.clear)
+        .background(isPanel ? AppTheme.surface : Color.clear)
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay {
-            if isPanel { RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.borderLight, lineWidth: 1) }
+            if isPanel { RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.border, lineWidth: 1) }
         }
     }
 }
@@ -109,7 +109,7 @@ struct SettingsFormFooter<Content: View>: View {
         FlowLayout(spacing: 12) { content }
             .padding(.top, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .top) { Rectangle().fill(AppTheme.borderLight).frame(height: 1) }
+            .overlay(alignment: .top) { Rectangle().fill(AppTheme.border).frame(height: 1) }
     }
 }
 
@@ -120,13 +120,13 @@ struct SettingsErrorPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).webText(16, 600).foregroundStyle(AppTheme.error)
+            Text(title).webText(16, 600).foregroundStyle(AppTheme.danger)
             Text(detail).webText(13.6).foregroundStyle(AppTheme.textMuted)
         }
         .padding(.horizontal, 17)
         .padding(.vertical, 13)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.error, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.danger, lineWidth: 1))
     }
 }
 
@@ -506,7 +506,7 @@ struct ToolsSettingsView: View {
         .padding(.vertical, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .bottom) {
-            if !isLast { Rectangle().fill(AppTheme.borderLight).frame(height: 1) }
+            if !isLast { Rectangle().fill(AppTheme.border).frame(height: 1) }
         }
     }
 
@@ -516,9 +516,9 @@ struct ToolsSettingsView: View {
         case .active:
             return SettingsChip(text: label, foreground: AppTheme.success, background: Color(red: 34 / 255, green: 197 / 255, blue: 94 / 255).opacity(0.12))
         case .draft:
-            return SettingsChip(text: label, foreground: AppTheme.textSecondary)
+            return SettingsChip(text: label, foreground: AppTheme.textPrimary)
         case .disabled:
-            return SettingsChip(text: label, foreground: AppTheme.disabledText)
+            return SettingsChip(text: label, foreground: AppTheme.textDisabled)
         }
     }
 
@@ -629,7 +629,7 @@ struct ToolsSettingsView: View {
                     WebCheckbox(isOn: arg.wrappedValue.required, label: L("settingsPage.toolsSettings.argRequired")) { arg.wrappedValue.required = $0 }
                     Text(L("settingsPage.toolsSettings.argRequired"))
                         .webText(13)
-                        .foregroundStyle(AppTheme.textSecondary)
+                        .foregroundStyle(AppTheme.textPrimary)
                         .fixedSize()
                 }
                 WebCellInput(text: arg.description, placeholder: L("settingsPage.toolsSettings.argDescription"))
@@ -648,7 +648,7 @@ struct ToolsSettingsView: View {
                 .webText(arial: 16)
                 .foregroundStyle(AppTheme.textMuted)
                 .frame(width: 28, height: 28)
-                .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.borderLight, lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
         }
         .buttonStyle(WebPressStyle())
         .accessibilityLabel(L("settingsPage.toolsSettings.removeRow"))
@@ -676,7 +676,7 @@ struct ToolsSettingsView: View {
     private func subsectionTitle(_ text: String) -> some View {
         Text(text)
             .webText(13.6, 600)
-            .foregroundStyle(AppTheme.textSecondary)
+            .foregroundStyle(AppTheme.textPrimary)
             .padding(.top, 8)
     }
 
@@ -813,7 +813,7 @@ struct ToolsSettingsView: View {
                  ? L("settingsPage.toolsSettings.dryRunSucceeded", ["status": result.statusCode.map(String.init) ?? ""])
                  : L("settingsPage.toolsSettings.dryRunFailed", ["status": result.statusCode.map(String.init) ?? ""]))
                 .font(DSFont.roboto(16, 600))
-                .foregroundStyle(result.ok ? AppTheme.success : AppTheme.error)
+                .foregroundStyle(result.ok ? AppTheme.success : AppTheme.danger)
             if let error = result.error {
                 Text(error).webText(13.6).foregroundStyle(AppTheme.textMuted)
             }
@@ -834,7 +834,7 @@ struct ToolsSettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(AppTheme.background)
         .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.borderLight, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.border, lineWidth: 1))
     }
 
     private func outboundText(_ result: DryRunResult) -> String {
@@ -866,7 +866,7 @@ struct ToolsSettingsView: View {
         }
         .frame(maxHeight: 288)
         .fixedSize(horizontal: false, vertical: true)
-        .background(AppTheme.borderLight)
+        .background(AppTheme.border)
         .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
         .overlay(alignment: .leading) {
             if accented { Rectangle().fill(AppTheme.primary).frame(width: 3) }

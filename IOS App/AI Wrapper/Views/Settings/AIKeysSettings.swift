@@ -353,7 +353,7 @@ struct AISettingsView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(L("settingsPage.aiSettings.addVendorLabel"))
                         .webText(13, 500)
-                        .foregroundStyle(AppTheme.textSecondary)
+                        .foregroundStyle(AppTheme.textPrimary)
                     InputSelectWithHint(
                         hint: L("settingsPage.aiSettings.addVendorHint"),
                         placeholder: L("settingsPage.aiSettings.addVendorPlaceholder"),

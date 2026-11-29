@@ -136,7 +136,7 @@ struct DeveloperSettingsView: View {
         } content: {
             Text(L("settingsPage.developerSettings.createdKeyWarning"))
                 .webText(13)
-                .foregroundStyle(AppTheme.textSecondary)
+                .foregroundStyle(AppTheme.textPrimary)
             VStack(spacing: 10) {
                 Text(created.apiKey)
                     .webText(sfMono: 13)
@@ -145,7 +145,7 @@ struct DeveloperSettingsView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.sidebarHairline, lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.borderSubtle, lineWidth: 1))
                     .accessibilityIdentifier("created-key-value")
                 PillButton(label: L("settingsPage.developerSettings.copy"), icon: "copy-icon", style: .secondary, size: .lg, fullWidth: true) {
                     UIPasteboard.general.string = created.apiKey

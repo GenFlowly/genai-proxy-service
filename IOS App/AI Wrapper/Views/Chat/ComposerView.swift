@@ -90,7 +90,7 @@ struct ComposerView: View {
         }
         .padding(10)
         .background { ComposerTapArea { focusEndRequest += 1 } }
-        .background(AppTheme.backgroundSecondary)
+        .background(AppTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: DSRadius.lg))
         .overlay(
             RoundedRectangle(cornerRadius: DSRadius.lg)
@@ -176,7 +176,7 @@ struct ComposerView: View {
     /// picker; dashed and muted while none is loaded.
     private var instructionChip: some View {
         let instruction = loadedInstruction
-        let color = instruction == nil ? AppTheme.textMuted : AppTheme.textSecondary
+        let color = instruction == nil ? AppTheme.textMuted : AppTheme.textPrimary
         return Button { router.showInstructionPicker = true } label: {
             HStack(spacing: 6) {
                 if let icon = instruction?.icon, !icon.isEmpty {
@@ -190,7 +190,7 @@ struct ComposerView: View {
             .foregroundStyle(color)
             .padding(.horizontal, 12)
             .frame(height: 36)
-            .background(instruction == nil ? Color.clear : AppTheme.backgroundTertiary)
+            .background(instruction == nil ? Color.clear : AppTheme.surfaceInset)
             .clipShape(Capsule())
             .overlay {
                 if instruction == nil {
@@ -209,7 +209,7 @@ struct ComposerView: View {
     private var attachButton: some View {
         WebIcon(name: "attachment", size: 20, color: AppTheme.textPrimary)
             .frame(width: 44, height: 44)
-            .background(AppTheme.backgroundTertiary)
+            .background(AppTheme.surfaceInset)
             .clipShape(Circle())
             .overlay {
                 AttachMenuButton(
@@ -222,9 +222,9 @@ struct ComposerView: View {
 
     private var sendButton: some View {
         Button(action: generate) {
-            WebIcon(name: "send-icon", size: 20, color: canSend ? .white : AppTheme.textMuted)
+            WebIcon(name: "send-icon", size: 20, color: canSend ? AppTheme.textOnPrimary : AppTheme.textMuted)
                 .frame(width: 44, height: 44)
-                .background(canSend ? AppTheme.buttonPrimary : AppTheme.backgroundTertiary)
+                .background(canSend ? AppTheme.primary : AppTheme.surfaceInset)
                 .clipShape(Circle())
         }
         .buttonStyle(WebPressStyle())
@@ -254,7 +254,7 @@ struct ComposerView: View {
                 if let preview = attachment.preview {
                     Image(uiImage: preview).resizable().scaledToFill()
                 } else {
-                    WebIcon(name: "image-attachment-icon", size: 22, color: AppTheme.textSecondary)
+                    WebIcon(name: "image-attachment-icon", size: 22, color: AppTheme.textPrimary)
                 }
             }
             .frame(width: 56, height: 56)
@@ -263,7 +263,7 @@ struct ComposerView: View {
             removeButton(attachment)
         }
         .frame(width: 56, height: 56)
-        .background(AppTheme.backgroundSecondary)
+        .background(AppTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
         .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
     }
@@ -281,7 +281,7 @@ struct ComposerView: View {
             removeButton(attachment)
         }
         .frame(height: 56)
-        .background(AppTheme.backgroundSecondary)
+        .background(AppTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
         .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
         .opacity(attachment.isUploading ? 0.6 : 1)

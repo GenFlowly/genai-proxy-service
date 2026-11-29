@@ -31,13 +31,13 @@ struct SidebarRowTokens {
         lineHeight: 19.76,
         groupLineHeight: 18.24,
         activeWeight: 700,
-        color: AppTheme.textSecondary,
+        color: AppTheme.textPrimary,
         activeColor: AppTheme.textPrimary,
         minHeight: 62,
         groupMinHeight: 48,
         radius: 0,
-        activeFill: AppTheme.backgroundSelected,
-        pressedFill: AppTheme.backgroundHover,
+        activeFill: AppTheme.primarySubtle,
+        pressedFill: AppTheme.overlayHover,
         pressedRadius: 0
     )
 
@@ -46,12 +46,12 @@ struct SidebarRowTokens {
         fontSize: 15.2,
         lineHeight: 19.76,
         activeWeight: 700,
-        color: AppTheme.textSecondary,
+        color: AppTheme.textPrimary,
         activeColor: AppTheme.textPrimary,
         minHeight: 48,
         radius: DSRadius.sm,
-        activeFill: AppTheme.backgroundSelected,
-        pressedFill: AppTheme.backgroundHover,
+        activeFill: AppTheme.primarySubtle,
+        pressedFill: AppTheme.overlayHover,
         pressedRadius: DSRadius.sm
     )
 
@@ -60,7 +60,7 @@ struct SidebarRowTokens {
     static let directoryMemory: SidebarRowTokens = {
         var tokens = directory
         tokens.radius = DSRadius.md
-        tokens.activeColor = AppTheme.textSecondary
+        tokens.activeColor = AppTheme.textPrimary
         return tokens
     }()
 
@@ -69,13 +69,13 @@ struct SidebarRowTokens {
         fontSize: 15,
         weight: 400,
         activeWeight: 500,
-        color: AppTheme.textSecondary,
+        color: AppTheme.textPrimary,
         activeColor: AppTheme.textPrimary,
         minHeight: 48,
         childMinHeight: 44,
         radius: DSRadius.md,
-        activeFill: AppTheme.backgroundSelected,
-        pressedFill: AppTheme.backgroundHover,
+        activeFill: AppTheme.primarySubtle,
+        pressedFill: AppTheme.overlayHover,
         pressedRadius: DSRadius.sm
     )
 }

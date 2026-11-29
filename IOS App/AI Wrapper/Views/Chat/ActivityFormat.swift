@@ -190,18 +190,15 @@ enum ActivityFormat {
 }
 
 extension AppTheme {
-    /// A recessed surface for nested boxes that reads on both card colours.
-    static let activityWell = dynamic(light: "#F5F5F5", dark: "#2C2C2E")
-
-    /// The panel's time phases; the same validated palettes as the web tokens.
+    /// The panel's time phases: the palette's categorical accents, with primary for memory.
     static func activityPhase(_ id: ActivityPhaseID) -> Color {
         switch id {
         case .setup: return border
-        case .memory: return dynamic(light: "#006BE8", dark: "#0A84FF")
-        case .plan: return dynamic(light: "#B3680A", dark: "#C47A10")
-        case .search: return dynamic(light: "#8A3FC4", dark: "#A04ED8")
-        case .reason: return dynamic(light: "#1D8A3A", dark: "#22A040")
-        case .answer: return dynamic(light: "#1A7FA8", dark: "#2A9AC4")
+        case .memory: return primary
+        case .plan: return accentAmber
+        case .search: return accentViolet
+        case .reason: return accentGreen
+        case .answer: return accentTeal
         }
     }
 }

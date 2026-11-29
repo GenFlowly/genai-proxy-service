@@ -103,7 +103,7 @@ struct MemoryInferenceContent: View {
                     .foregroundStyle(AppTheme.textPrimary)
                     .accessibilityIdentifier("memory-inference-text")
                 HStack(spacing: 6) {
-                    Text(L("memoryInference.version", ["version": version])).webText(13, 600).foregroundStyle(AppTheme.textSecondary)
+                    Text(L("memoryInference.version", ["version": version])).webText(13, 600).foregroundStyle(AppTheme.textPrimary)
                     Text("· " + MemoryLabels.dateOnly(inference.change?.createdAt ?? inference.memory.createdAt))
                         .webText(13)
                         .foregroundStyle(AppTheme.textMuted)
@@ -123,7 +123,7 @@ struct MemoryInferenceContent: View {
             sideCard(icon: "info", title: L("memoryInference.privacyTitle")) {
                 Text(L("memoryInference.privacyText"))
                     .webText(12.5, lineHeight: 18.75)
-                    .foregroundStyle(AppTheme.textSecondary)
+                    .foregroundStyle(AppTheme.textPrimary)
             }
             if let onDelete {
                 PillButton(label: L("memoryInference.deleteMemory"), icon: "trash", style: .secondary, minWidth: nil, action: onDelete)
@@ -182,7 +182,7 @@ struct MemoryInferenceContent: View {
         HStack(alignment: .top, spacing: 10) {
             VStack(spacing: 3) {
                 Circle()
-                    .fill(AppTheme.backgroundSelected)
+                    .fill(AppTheme.primarySubtle)
                     .frame(width: 18, height: 18)
                     .overlay(Circle().fill(AppTheme.activityPhase(phase)).frame(width: 8, height: 8))
                 if !last {
@@ -211,18 +211,18 @@ struct MemoryInferenceContent: View {
     }
 
     private func beatText(_ text: String) -> some View {
-        Text(text).webText(14, lineHeight: 21).foregroundStyle(AppTheme.textSecondary)
+        Text(text).webText(14, lineHeight: 21).foregroundStyle(AppTheme.textPrimary)
     }
 
     private func quote(_ text: String, meta: String, highlighted: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("“\(text)”").webText(14, lineHeight: 21).foregroundStyle(AppTheme.textSecondary)
+            Text("“\(text)”").webText(14, lineHeight: 21).foregroundStyle(AppTheme.textPrimary)
             Text(meta).webText(11).foregroundStyle(AppTheme.textMuted)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(highlighted ? AppTheme.backgroundSelected : AppTheme.backgroundSecondary)
+        .background(highlighted ? AppTheme.primarySubtle : AppTheme.surface)
         .overlay(alignment: .leading) {
             Rectangle().fill(highlighted ? AppTheme.primary : AppTheme.border).frame(width: 3)
         }
@@ -231,7 +231,7 @@ struct MemoryInferenceContent: View {
 
     private func operation(_ op: MemoryRunOperation) -> some View {
         let isThis = op.memoryId == inference.memory.memoryId
-        let color: Color = op.op == "ADD" ? AppTheme.activityPhase(.reason) : op.op == "UPDATE" ? AppTheme.activityPhase(.plan) : op.op == "DELETE" ? AppTheme.error : AppTheme.textMuted
+        let color: Color = op.op == "ADD" ? AppTheme.activityPhase(.reason) : op.op == "UPDATE" ? AppTheme.activityPhase(.plan) : op.op == "DELETE" ? AppTheme.danger : AppTheme.textMuted
         let label = op.op == "ADD" ? L("memoryInference.opAdd") : op.op == "UPDATE" ? L("memoryInference.opUpdate") : op.op == "DELETE" ? L("memoryInference.opDelete") : op.op
         let deleted = op.memoryDeleted == true
         let canOpen = !isThis && !deleted && op.outcome == "applied" && op.op != "DELETE" && op.memoryId != nil && onOpenMemory != nil
@@ -250,7 +250,7 @@ struct MemoryInferenceContent: View {
                 HStack(spacing: 10) {
                     if isThis { Text(L("memoryInference.thisMemory")).webText(12, 600).foregroundStyle(AppTheme.primary) }
                     if op.outcome == "noop" { Text(L("memoryInference.notApplied")).webText(12).foregroundStyle(AppTheme.textMuted) }
-                    if op.outcome == "error" { Text(L("memoryInference.failed")).webText(12).foregroundStyle(AppTheme.error) }
+                    if op.outcome == "error" { Text(L("memoryInference.failed")).webText(12).foregroundStyle(AppTheme.danger) }
                     if deleted { Text(L("memoryInference.memoryDeleted")).webText(12).foregroundStyle(AppTheme.textMuted) }
                     if canOpen, let id = op.memoryId {
                         Button(L("memoryInference.openMemory")) { onOpenMemory?(id) }
@@ -264,7 +264,7 @@ struct MemoryInferenceContent: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(isThis ? AppTheme.backgroundSelected : AppTheme.backgroundSecondary)
+        .background(isThis ? AppTheme.primarySubtle : AppTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(isThis ? AppTheme.primary : AppTheme.border, lineWidth: 1))
         .accessibilityElement(children: .contain)
@@ -317,9 +317,9 @@ struct MemoryInferenceContent: View {
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppTheme.backgroundSecondary)
+        .background(AppTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(AppTheme.borderLight, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(AppTheme.border, lineWidth: 1))
     }
 
     private func facts(_ rows: [(String, String)]) -> some View {
@@ -327,7 +327,7 @@ struct MemoryInferenceContent: View {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 GridRow {
                     Text(row.0).webText(12.5).foregroundStyle(AppTheme.textMuted)
-                    Text(row.1).webText(12.5).foregroundStyle(AppTheme.textSecondary)
+                    Text(row.1).webText(12.5).foregroundStyle(AppTheme.textPrimary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .accessibilityElement(children: .combine)

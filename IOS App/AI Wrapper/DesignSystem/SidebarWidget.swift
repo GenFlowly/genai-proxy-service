@@ -114,7 +114,7 @@ struct SidebarWidget<Actions: View, Content: View>: View {
         .frame(height: 34)
         .overlay(alignment: .bottom) {
             if isExpanded {
-                Rectangle().fill(AppTheme.sidebarHairline).frame(height: 1)
+                Rectangle().fill(AppTheme.borderSubtle).frame(height: 1)
             }
         }
     }
@@ -122,11 +122,11 @@ struct SidebarWidget<Actions: View, Content: View>: View {
     private func headerLabel(_ title: String) -> some View {
         HStack(spacing: 8) {
             if let icon {
-                WebIcon(name: icon, size: 16, color: AppTheme.textSecondary)
+                WebIcon(name: icon, size: 16, color: AppTheme.textPrimary)
             }
             Text(title)
                 .webText(12, 500)
-                .foregroundStyle(AppTheme.textSecondary)
+                .foregroundStyle(AppTheme.textPrimary)
                 .lineLimit(1)
         }
     }
@@ -158,11 +158,11 @@ extension View {
     fileprivate func sidebarCard() -> some View {
         self
             .frame(maxWidth: .infinity)
-            .background(AppTheme.sidebarBackground)
+            .background(AppTheme.background)
             .padding(1)
-            .background(AppTheme.sidebarMaterial)
+            .background(AppTheme.surfaceTranslucent)
             .clipShape(RoundedRectangle(cornerRadius: DSRadius.lg))
-            .overlay(RoundedRectangle(cornerRadius: DSRadius.lg).strokeBorder(AppTheme.sidebarHairline, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: DSRadius.lg).strokeBorder(AppTheme.borderSubtle, lineWidth: 1))
             .shadow(color: AppTheme.sidebarShadow, radius: 8, y: 4)
     }
 
@@ -172,9 +172,9 @@ extension View {
         self
             .frame(maxWidth: .infinity)
             .padding(1)
-            .background(AppTheme.sidebarMaterial)
+            .background(AppTheme.surfaceTranslucent)
             .clipShape(RoundedRectangle(cornerRadius: DSRadius.lg))
-            .overlay(RoundedRectangle(cornerRadius: DSRadius.lg).strokeBorder(AppTheme.sidebarHairline, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: DSRadius.lg).strokeBorder(AppTheme.borderSubtle, lineWidth: 1))
             .background(OuterShadow(cornerRadius: DSRadius.lg))
     }
 }

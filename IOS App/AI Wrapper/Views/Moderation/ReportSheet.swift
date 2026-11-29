@@ -38,7 +38,7 @@ struct ReportSheet: View {
                 withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(Self.actionsId, anchor: .bottom) }
             }
         }
-        .background(AppTheme.backgroundSecondary)
+        .background(AppTheme.surface)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(20)
@@ -100,7 +100,7 @@ struct ReportSheet: View {
         if phase == .failed {
             Text(L("moderation.report.failed"))
                 .webText(14, lineHeight: 20)
-                .foregroundStyle(AppTheme.error)
+                .foregroundStyle(AppTheme.danger)
                 .accessibilityIdentifier("report-error")
         }
 
@@ -126,18 +126,18 @@ struct ReportSheet: View {
                     .foregroundStyle(AppTheme.textPrimary)
                 Spacer(minLength: 8)
                 Circle()
-                    .fill(selected ? Color.white : AppTheme.backgroundSecondary)
+                    .fill(selected ? Color.white : AppTheme.surface)
                     .overlay(Circle().strokeBorder(selected ? AppTheme.primary : AppTheme.border, lineWidth: selected ? 6 : 2))
                     .frame(width: 20, height: 20)
             }
             .padding(.horizontal, 14)
             .frame(height: 46)
-            .background(selected ? AppTheme.primaryLight : Color.clear)
+            .background(selected ? AppTheme.primarySubtle : Color.clear)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .overlay(alignment: .top) {
-            if !isFirst { Rectangle().fill(AppTheme.backgroundTertiary).frame(height: 1) }
+            if !isFirst { Rectangle().fill(AppTheme.surfaceInset).frame(height: 1) }
         }
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("report-reason-\(reason.rawValue)")
@@ -147,7 +147,7 @@ struct ReportSheet: View {
     private var confirmation: some View {
         VStack(spacing: 10) {
             ZStack {
-                Circle().fill(AppTheme.primaryLight).frame(width: 56, height: 56)
+                Circle().fill(AppTheme.primarySubtle).frame(width: 56, height: 56)
                 Image(systemName: "checkmark")
                     .font(.system(size: 24, weight: .semibold))
                     .foregroundStyle(AppTheme.primary)
@@ -187,7 +187,7 @@ struct ReportSheet: View {
         if let error = moderation.blockError {
             Text(error)
                 .webText(14, lineHeight: 20)
-                .foregroundStyle(AppTheme.error)
+                .foregroundStyle(AppTheme.danger)
         }
 
         PillButton(label: L("moderation.report.done"), fullWidth: true) { dismiss() }
@@ -209,10 +209,10 @@ struct ReportSheet: View {
             Button(action: action) {
                 Text(button)
                     .webText(14, 500)
-                    .foregroundStyle(destructive ? AppTheme.error : AppTheme.textPrimary)
+                    .foregroundStyle(destructive ? AppTheme.danger : AppTheme.textPrimary)
                     .padding(.horizontal, 16)
                     .frame(height: 36)
-                    .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(destructive ? AppTheme.buttonDanger : AppTheme.border, lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(destructive ? AppTheme.danger : AppTheme.border, lineWidth: 1))
                     .contentShape(Rectangle())
             }
             .buttonStyle(WebPressStyle())

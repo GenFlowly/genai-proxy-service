@@ -69,7 +69,7 @@ private struct InstructionCardHead: View {
             if let icon = instruction.icon, !icon.isEmpty {
                 EmojiIcon(text: icon)
                     .frame(width: 44, height: 44)
-                    .background(instruction.color.flatMap { $0.isEmpty ? nil : Color(hex: $0) } ?? AppTheme.backgroundTertiary)
+                    .background(instruction.color.flatMap { $0.isEmpty ? nil : Color(hex: $0) } ?? AppTheme.surfaceInset)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
             }
             Text(instruction.name)
@@ -182,7 +182,7 @@ struct InstructionDetailView: View {
                         Button { showFull.toggle() } label: {
                             Text(L(showFull ? "instructionDetail.page.showLess" : "instructionDetail.page.showFull"))
                                 .webText(14.5, 500)
-                                .foregroundStyle(AppTheme.textSecondary)
+                                .foregroundStyle(AppTheme.textPrimary)
                                 .frame(minHeight: 40)
                         }
                         .buttonStyle(WebPressStyle())

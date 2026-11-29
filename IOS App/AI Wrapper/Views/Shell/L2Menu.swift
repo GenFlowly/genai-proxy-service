@@ -57,7 +57,7 @@ struct MenuSearchField: View {
         .padding(.leading, 14)
         .padding(.trailing, text.isEmpty ? 14 : 0)
         .frame(height: 44)
-        .background(Color(.sRGB, red: 127 / 255, green: 127 / 255, blue: 127 / 255, opacity: 0.18))
+        .background(AppTheme.overlayHover)
         .clipShape(Capsule())
         .overlay {
             if isFocused {
@@ -139,7 +139,7 @@ struct MenuSearchResults: View {
             case .loading:
                 VStack(spacing: 3) {
                     ForEach(0..<5, id: \.self) { _ in
-                        RoundedRectangle(cornerRadius: DSRadius.sm).fill(AppTheme.borderLight).frame(height: 40)
+                        RoundedRectangle(cornerRadius: DSRadius.sm).fill(AppTheme.border).frame(height: 40)
                     }
                 }
                 .padding(4)
@@ -336,7 +336,7 @@ private struct MenuRowActionStyle: ButtonStyle {
             .overlay {
                 WebIcon(name: icon, size: 14, color: configuration.isPressed ? AppTheme.primary : AppTheme.textMuted)
             }
-            .background(configuration.isPressed ? AppTheme.backgroundSelected : Color.clear)
+            .background(configuration.isPressed ? AppTheme.primarySubtle : Color.clear)
             .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 }
@@ -346,7 +346,7 @@ extension View {
     func menuRowHairline(_ visible: Bool = true) -> some View {
         overlay(alignment: .bottom) {
             if visible {
-                Rectangle().fill(AppTheme.sidebarHairline).frame(height: 1).allowsHitTesting(false)
+                Rectangle().fill(AppTheme.borderSubtle).frame(height: 1).allowsHitTesting(false)
             }
         }
     }
@@ -355,7 +355,7 @@ extension View {
     func menuTreeGuide() -> some View {
         self
             .padding(.leading, 9)
-            .overlay(alignment: .leading) { Rectangle().fill(AppTheme.borderLight).frame(width: 1) }
+            .overlay(alignment: .leading) { Rectangle().fill(AppTheme.border).frame(width: 1) }
             .padding(.leading, 12)
     }
 }
@@ -485,17 +485,17 @@ struct SwipeableRow<Content: View>: View {
 
     private func background(_ tone: SwipeAction.Tone) -> Color {
         switch tone {
-        case .neutral: return AppTheme.backgroundTertiary
-        case .primary: return AppTheme.buttonPrimary
-        case .muted: return AppTheme.conversationHeaderBackground
+        case .neutral: return AppTheme.surfaceInset
+        case .primary: return AppTheme.primary
+        case .muted: return AppTheme.canvas
         }
     }
 
     private func foreground(_ tone: SwipeAction.Tone) -> Color {
         switch tone {
         case .neutral: return AppTheme.textPrimary
-        case .primary: return .white
-        case .muted: return AppTheme.conversationHeaderText
+        case .primary: return AppTheme.textOnPrimary
+        case .muted: return AppTheme.textOnPrimary
         }
     }
 }

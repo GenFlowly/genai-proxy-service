@@ -30,11 +30,11 @@ struct AiDataConsentRows: View {
     var body: some View {
         VStack(spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                if index > 0 { Rectangle().fill(AppTheme.backgroundTertiary).frame(height: 1) }
+                if index > 0 { Rectangle().fill(AppTheme.surfaceInset).frame(height: 1) }
                 HStack(alignment: .top, spacing: 12) {
                     WebIcon(name: row.icon, size: 20)
                         .frame(width: 36, height: 36)
-                        .background(AppTheme.backgroundTertiary)
+                        .background(AppTheme.surfaceInset)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                     VStack(alignment: .leading, spacing: 4) {
                         Text(row.title)
@@ -49,9 +49,9 @@ struct AiDataConsentRows: View {
                 .padding(16)
             }
         }
-        .background(AppTheme.backgroundSecondary)
+        .background(AppTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AppTheme.borderLight, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AppTheme.border, lineWidth: 1))
     }
 }
 
@@ -93,7 +93,7 @@ struct AiDataConsentView: View {
             VStack(alignment: .leading, spacing: 14) {
                 WebIcon(name: "lucide-external-link", size: 22, color: AppTheme.primary)
                     .frame(width: 44, height: 44)
-                    .background(AppTheme.primaryLight)
+                    .background(AppTheme.primarySubtle)
                     .clipShape(Circle())
                 Text(L("aiDataConsent.title"))
                     .webText(26, 600, lineHeight: 32)
@@ -127,7 +127,7 @@ struct AiDataConsentView: View {
             if let error {
                 Text(error)
                     .webText(13)
-                    .foregroundStyle(AppTheme.error)
+                    .foregroundStyle(AppTheme.danger)
                     .padding(.horizontal, 4)
                     .padding(.bottom, 12)
             }
@@ -135,9 +135,9 @@ struct AiDataConsentView: View {
             Button { Task { await agree() } } label: {
                 Text(L("aiDataConsent.agree"))
                     .webText(16, 500)
-                    .foregroundStyle(saving ? AppTheme.disabledText : Color.white)
+                    .foregroundStyle(saving ? AppTheme.textDisabled : AppTheme.textOnPrimary)
                     .frame(maxWidth: .infinity, minHeight: 50)
-                    .background(saving ? AppTheme.disabled : AppTheme.buttonPrimary)
+                    .background(saving ? AppTheme.surfaceInset : AppTheme.primary)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
             }
             .buttonStyle(WebPressStyle())
@@ -147,7 +147,7 @@ struct AiDataConsentView: View {
             Button { auth.logout() } label: {
                 Text(L("aiDataConsent.decline"))
                     .webText(15, 500)
-                    .foregroundStyle(saving ? AppTheme.disabledText : AppTheme.primary)
+                    .foregroundStyle(saving ? AppTheme.textDisabled : AppTheme.primary)
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .contentShape(Rectangle())
             }

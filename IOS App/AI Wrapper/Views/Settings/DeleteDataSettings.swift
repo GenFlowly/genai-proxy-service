@@ -138,7 +138,7 @@ struct SettingsConfirmDialog<Message: View>: View {
                 if let error {
                     Text(error)
                         .webText(13)
-                        .foregroundStyle(AppTheme.error)
+                        .foregroundStyle(AppTheme.danger)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.bottom, 12)
                         .accessibilityIdentifier("delete-data-dialog-error")
@@ -162,7 +162,7 @@ struct SettingsDialogText: View {
     var body: some View {
         Text(text)
             .webText(14, lineHeight: 21)
-            .foregroundStyle(AppTheme.textSecondary)
+            .foregroundStyle(AppTheme.textPrimary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.bottom, 12)
     }
@@ -189,7 +189,7 @@ struct TypedConfirmDialog<Message: View>: View {
             VStack(alignment: .leading, spacing: 14) {
                 message
                     .webText(14, lineHeight: 21)
-                    .foregroundStyle(AppTheme.textSecondary)
+                    .foregroundStyle(AppTheme.textPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(inputLabel)
@@ -205,8 +205,8 @@ struct TypedConfirmDialog<Message: View>: View {
                         .disabled(busy)
                         .padding(.horizontal, 13)
                         .frame(height: 42)
-                        .background(AppTheme.backgroundSecondary, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(focused ? AppTheme.primary : AppTheme.borderLight, lineWidth: 1))
+                        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(focused ? AppTheme.primary : AppTheme.border, lineWidth: 1))
                         .accessibilityLabel(inputLabel)
                         .accessibilityIdentifier("\(identifier)-input")
                 }
@@ -369,11 +369,11 @@ struct DeleteAccountDialog: View {
         ) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(L("settingsPage.deleteData.accountIntro"))
-                SettingsBulletList(items: AccountDeletion.items(ownKeys: auth.hasOwnKeys), fontSize: 14, lineHeight: 21, color: AppTheme.textSecondary)
+                SettingsBulletList(items: AccountDeletion.items(ownKeys: auth.hasOwnKeys), fontSize: 14, lineHeight: 21, color: AppTheme.textPrimary)
                 if let error {
                     Text(error)
                         .webText(13)
-                        .foregroundStyle(AppTheme.error)
+                        .foregroundStyle(AppTheme.danger)
                         .accessibilityIdentifier("delete-data-dialog-error")
                 }
             }

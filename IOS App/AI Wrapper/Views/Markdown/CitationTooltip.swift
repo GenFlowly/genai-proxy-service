@@ -105,7 +105,7 @@ private struct CitationCard: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(sources.enumerated()), id: \.element.index) { offset, source in
                 if offset > 0 {
-                    Rectangle().fill(AppTheme.borderLight).frame(height: 1)
+                    Rectangle().fill(AppTheme.border).frame(height: 1)
                 }
                 SourceRow(
                     source: ActivitySourceView(
@@ -181,7 +181,7 @@ private final class CitationCardBubble: UIView {
         addSubview(host.view)
         bounds = CGRect(x: 0, y: 0, width: width, height: height + Self.padding.top + Self.padding.bottom + 2)
 
-        backgroundColor = AppTheme.UI.backgroundSecondary
+        backgroundColor = AppTheme.UI.surface
         layer.cornerRadius = 8
         outline.path = UIBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 7.5).cgPath
         outline.fillColor = UIColor.clear.cgColor
@@ -197,7 +197,7 @@ private final class CitationCardBubble: UIView {
         super.didMoveToWindow()
         outline.strokeColor = AppTheme.UI.border.resolvedColor(with: traitCollection).cgColor
         arrowBorder.fillColor = AppTheme.UI.border.resolvedColor(with: traitCollection).cgColor
-        arrowFill.fillColor = AppTheme.UI.backgroundSecondary.resolvedColor(with: traitCollection).cgColor
+        arrowFill.fillColor = AppTheme.UI.surface.resolvedColor(with: traitCollection).cgColor
         // `--shadow-lg`: 0 10px 15px -3px, heavier in dark mode.
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowOpacity = traitCollection.userInterfaceStyle == .dark ? 0.5 : 0.1

@@ -31,11 +31,11 @@ struct ToastOverlay: View {
                 ToastWidth {
                     Text(toast.message)
                         .webText(14.4, 500)
-                        .foregroundStyle(AppTheme.navbarText)
+                        .foregroundStyle(AppTheme.textInverse)
                 }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
-                    .background(AppTheme.navbarBackground)
+                    .background(AppTheme.surfaceInverse)
                     .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
                     .shadow(color: .black.opacity(0.5), radius: 7.5, y: 10)
                     .transition(.asymmetric(

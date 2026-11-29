@@ -256,7 +256,7 @@ struct LoginRequiredView: View {
                     }
                 }
             }, label: {
-                WebIcon(name: "login", size: 18, color: .white)
+                WebIcon(name: "login", size: 18, color: AppTheme.textOnPrimary)
                 Text(L("layout.mobileMenu.login"))
             })
             if auth.isOnboarding {

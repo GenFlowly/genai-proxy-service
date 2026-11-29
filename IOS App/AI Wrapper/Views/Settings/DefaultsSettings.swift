@@ -94,7 +94,7 @@ struct DefaultsSettingsView: View {
                         }
                         .padding(.top, index > 0 ? 10 : 0)
                         .overlay(alignment: .top) {
-                            if index > 0 { Rectangle().fill(AppTheme.sidebarHairline).frame(height: 1) }
+                            if index > 0 { Rectangle().fill(AppTheme.borderSubtle).frame(height: 1) }
                         }
                     }
                     if ownAgents.isEmpty {

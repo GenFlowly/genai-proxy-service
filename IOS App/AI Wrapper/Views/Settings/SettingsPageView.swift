@@ -260,7 +260,7 @@ struct SettingsSidebar: View {
                         }
                     }
                     .padding(.leading, 8)
-                    .overlay(alignment: .leading) { Rectangle().fill(AppTheme.sidebarHairline).frame(width: 1) }
+                    .overlay(alignment: .leading) { Rectangle().fill(AppTheme.borderSubtle).frame(width: 1) }
                     .padding(.leading, 16)
                     .padding(.bottom, 4)
                 }
@@ -326,7 +326,7 @@ struct SettingsSidebar: View {
                 onNavigate()
             }
             Rectangle()
-                .fill(AppTheme.sidebarHairline)
+                .fill(AppTheme.borderSubtle)
                 .frame(height: 1)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
@@ -336,10 +336,10 @@ struct SettingsSidebar: View {
                 router.navigate(.chat)
             } label: {
                 HStack(spacing: 10) {
-                    WebIcon(name: "logout", size: 18, color: AppTheme.error)
+                    WebIcon(name: "logout", size: 18, color: AppTheme.danger)
                     Text(L("settingsPage.nav.logout"))
                         .webText(arial: 15)
-                        .foregroundStyle(AppTheme.error)
+                        .foregroundStyle(AppTheme.danger)
                     Spacer(minLength: 0)
                 }
                 .padding(.leading, 8)

@@ -96,7 +96,7 @@ final class CitationChipBox: NSObject {
     static let fill = AppTheme.UI.textPrimary.withAlphaComponent(0.10)
     static let digits = AppTheme.UI.textPrimary.withAlphaComponent(0.72)
     /// Open (its tooltip showing).
-    static let openFill = AppTheme.UI.dynamic(light: "#E6F3FF", dark: "#1C2A3A")
+    static let openFill = AppTheme.UI.primarySubtle
     static let openBorder = AppTheme.UI.primary
     static let openDigits = AppTheme.UI.dynamic(light: "#005BC5", dark: "#FFFFFF")
 

@@ -420,10 +420,10 @@ extension Text {
         VStack(alignment: .leading, spacing: DSSpacing.lg) {
             Text("Colors").webText(20, 600)
             let swatches: [(String, Color)] = [
-                ("primary", AppTheme.primary), ("buttonPrimary", AppTheme.buttonPrimary),
-                ("success", AppTheme.success), ("error", AppTheme.error),
-                ("background", AppTheme.background), ("backgroundSecondary", AppTheme.backgroundSecondary),
-                ("backgroundTertiary", AppTheme.backgroundTertiary),
+                ("primary", AppTheme.primary), ("buttonPrimary", AppTheme.primary),
+                ("success", AppTheme.success), ("error", AppTheme.danger),
+                ("background", AppTheme.background), ("backgroundSecondary", AppTheme.surface),
+                ("backgroundTertiary", AppTheme.surfaceInset),
                 ("textPrimary", AppTheme.textPrimary), ("textMuted", AppTheme.textMuted),
                 ("border", AppTheme.border)
             ]

@@ -83,7 +83,7 @@ struct InstructionsPageView: View {
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity)
             .frame(height: 300)
-            .background(AppTheme.backgroundSecondary)
+            .background(AppTheme.surface)
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .overlay(WebDashedBorder(color: AppTheme.border, cornerRadius: 12))
     }
@@ -130,7 +130,7 @@ struct InstructionTileView: View {
                             .foregroundStyle(AppTheme.textMuted)
                             .padding(.horizontal, 9.6)
                             .padding(.vertical, 2.4)
-                            .background(AppTheme.backgroundTertiary)
+                            .background(AppTheme.surfaceInset)
                             .clipShape(Capsule())
                     }
                 }
@@ -147,14 +147,14 @@ struct InstructionTileView: View {
                     .foregroundStyle(AppTheme.textMuted)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(AppTheme.backgroundTertiary)
+                    .background(AppTheme.surfaceInset)
                     .clipShape(RoundedRectangle(cornerRadius: DSRadius.sm))
             }
             .frame(maxHeight: .infinity, alignment: .bottom)
         }
         .padding(25)
         .frame(maxWidth: .infinity, minHeight: 180, alignment: .leading)
-        .background(AppTheme.backgroundSecondary)
+        .background(AppTheme.surface)
         .overlay(alignment: .top) {
             Rectangle()
                 .fill(instruction.color.flatMap { $0.isEmpty ? nil : Color(hex: $0) } ?? AppTheme.primary)

@@ -116,7 +116,7 @@ struct L1Menu: View {
                 accountButton
             } else if auth.isOnboarding {
                 Capsule()
-                    .fill(AppTheme.backgroundTertiary)
+                    .fill(AppTheme.surfaceInset)
                     .frame(maxWidth: .infinity)
                     .frame(height: 52)
                     .accessibilityLabel(L("layout.mobileMenu.signingIn"))
@@ -142,13 +142,13 @@ struct L1Menu: View {
             }
         } label: {
             HStack(spacing: 8) {
-                WebIcon(name: "login", size: 20, color: .white)
+                WebIcon(name: "login", size: 20, color: AppTheme.textOnPrimary)
                 Text(L("layout.mobileMenu.login")).webText(16, 600)
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(AppTheme.textOnPrimary)
             .frame(maxWidth: .infinity)
             .frame(height: 52)
-            .background(AppTheme.buttonPrimary)
+            .background(AppTheme.primary)
             .clipShape(Capsule())
             .contentShape(Capsule())
         }
@@ -176,7 +176,7 @@ struct L1Menu: View {
             .padding(.trailing, 16)
             .frame(maxWidth: .infinity)
             .frame(height: 52)
-            .background(AppTheme.navbarControl)
+            .background(AppTheme.overlayHover)
             .clipShape(Capsule())
             .contentShape(Capsule())
         }
@@ -222,7 +222,7 @@ struct ThemeToggleView: View {
             }
         }
         .padding(4)
-        .background(Capsule().fill(AppTheme.navbarControl))
+        .background(Capsule().fill(AppTheme.overlayHover))
         .animation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.3), value: themeMode)
     }
 }

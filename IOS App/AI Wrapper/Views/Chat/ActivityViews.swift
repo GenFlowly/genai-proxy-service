@@ -136,7 +136,7 @@ struct ActivityPanel: View {
                 .accessibilityIdentifier("activity-tab-evidence")
         }
         .padding(3)
-        .background(AppTheme.activityWell)
+        .background(AppTheme.surfaceInset)
         .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
@@ -144,11 +144,11 @@ struct ActivityPanel: View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Text(title).webText(13, lineHeight: 18.85)
-                    .foregroundStyle(selected ? AppTheme.textPrimary : AppTheme.textSecondary)
+                    .foregroundStyle(selected ? AppTheme.textPrimary : AppTheme.textPrimary)
                 CountBadge(count: count)
             }
             .frame(maxWidth: .infinity, minHeight: 30)
-            .background(selected ? AppTheme.backgroundSelected : Color.clear)
+            .background(selected ? AppTheme.primarySubtle : Color.clear)
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? AppTheme.primary : Color.clear, lineWidth: 1))
         }
@@ -166,7 +166,7 @@ private struct CountBadge: View {
             .monospacedDigit()
             .foregroundStyle(AppTheme.textMuted)
             .padding(.horizontal, 6)
-            .background(AppTheme.backgroundTertiary)
+            .background(AppTheme.surfaceInset)
             .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 }
@@ -295,9 +295,9 @@ private struct ActivityTile: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(AppTheme.activityWell)
+        .background(AppTheme.surfaceInset)
         .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.borderLight, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.border, lineWidth: 1))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(identifier)
     }
@@ -496,7 +496,7 @@ private struct BeatRow: View {
             .padding(.bottom, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(focused ? AppTheme.backgroundSelected : Color.clear)
+        .background(focused ? AppTheme.primarySubtle : Color.clear)
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .animation(.easeInOut(duration: 0.6), value: focused)
         .accessibilityElement(children: .contain)
@@ -550,10 +550,10 @@ private struct RailDot: View {
     var body: some View {
         switch status {
         case .running:
-            Circle().fill(AppTheme.backgroundSelected).frame(width: 18, height: 18)
+            Circle().fill(AppTheme.primarySubtle).frame(width: 18, height: 18)
                 .overlay(PulseDot(size: 8, color: AppTheme.primary))
         case .done:
-            Circle().fill(AppTheme.backgroundSelected).frame(width: 18, height: 18)
+            Circle().fill(AppTheme.primarySubtle).frame(width: 18, height: 18)
                 .overlay(CheckMark(size: 11, lineWidth: 3).foregroundStyle(AppTheme.success))
         default:
             Circle().strokeBorder(AppTheme.border, lineWidth: 2).frame(width: 18, height: 18)
@@ -573,7 +573,7 @@ private struct BeatDetail: View {
             if let reasoning {
                 Text("“\(reasoning)”")
                     .webText(13, lineHeight: 18.85, italic: true)
-                    .foregroundStyle(AppTheme.textSecondary)
+                    .foregroundStyle(AppTheme.textPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         case .tools(let family, let calls, _, let cited, let used, let max, let todos):
@@ -605,12 +605,12 @@ private struct BeatDetail: View {
             SiteIcon(url: source.source.url, favicon: source.source.favicon, size: 14, training: source.source.isTraining)
             Text(verbatim: source.answerChipLabel)
                 .webText(11, lineHeight: 15.95)
-                .foregroundStyle(AppTheme.textSecondary)
+                .foregroundStyle(AppTheme.textPrimary)
         }
         .padding(.leading, 4)
         .padding(.trailing, 8)
         .padding(.vertical, 2)
-        .background(AppTheme.activityWell)
+        .background(AppTheme.surfaceInset)
         // `border-radius: 10px`: a pill on one line, a rounded card when a reference wraps.
         .clipShape(RoundedRectangle(cornerRadius: 10))
     }
@@ -647,7 +647,7 @@ struct MemoryTexts: View {
                         Text(item).webText(13, lineHeight: 18.85)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .foregroundStyle(AppTheme.textSecondary)
+                    .foregroundStyle(AppTheme.textPrimary)
                     .padding(.leading, 6)
                 }
             }
@@ -679,7 +679,7 @@ private struct ToolsDetail: View {
                                 .strikethrough(todo.status == "completed")
                                 .opacity(todo.status == "completed" ? 0.6 : 1)
                         }
-                        .foregroundStyle(AppTheme.textSecondary)
+                        .foregroundStyle(AppTheme.textPrimary)
                     }
                 }
             }
@@ -688,7 +688,7 @@ private struct ToolsDetail: View {
                 let hidden = calls.reduce(0) { $0 + max(0, $1.sources.count - Self.previewSources) }
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(calls.enumerated()), id: \.element.id) { index, call in
-                        if index > 0 { Rectangle().fill(AppTheme.borderLight).frame(height: 1) }
+                        if index > 0 { Rectangle().fill(AppTheme.border).frame(height: 1) }
                         CallRow(call: call, previewCount: Self.previewSources)
                     }
                     if total > 0 {
@@ -720,7 +720,7 @@ private struct ToolsDetail: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AppTheme.activityWell)
+                .background(AppTheme.surfaceInset)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .accessibilityIdentifier("activity-calls")
             }
@@ -768,7 +768,7 @@ private struct CallRow: View {
                     case .denied:
                         Text(L("conversation.activity.call.denied")).webText(12).foregroundStyle(AppTheme.textMuted)
                     case .failed:
-                        Text(L("conversation.activity.call.failed", ["error": call.error ?? ""])).webText(12).foregroundStyle(AppTheme.error)
+                        Text(L("conversation.activity.call.failed", ["error": call.error ?? ""])).webText(12).foregroundStyle(AppTheme.danger)
                     default:
                         EmptyView()
                     }
@@ -816,7 +816,7 @@ struct SiteIcon: View {
             .font(DSFont.roboto(size * 0.625, 700))
             .foregroundStyle(AppTheme.textPrimary)
             .frame(width: size, height: size)
-            .background(AppTheme.backgroundHover)
+            .background(AppTheme.overlayHover)
             .clipShape(RoundedRectangle(cornerRadius: size / 4))
         if let iconURL = ActivityFormat.usableFavicon(favicon) {
             AsyncImage(url: iconURL) { phase in
@@ -854,7 +854,7 @@ struct SourceRow: View {
                 SiteIcon(url: source.source.url, favicon: source.source.favicon, training: training)
                 Text(domain).webText(12).foregroundStyle(AppTheme.textMuted).lineLimit(1).fixedSize()
                 linked {
-                    Text(title).webText(13).foregroundStyle(AppTheme.textSecondary).lineLimit(1).truncationMode(.tail)
+                    Text(title).webText(13).foregroundStyle(AppTheme.textPrimary).lineLimit(1).truncationMode(.tail)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if source.cited == true { citedBadge }
@@ -869,7 +869,7 @@ struct SourceRow: View {
                         Text("[\(source.source.index)]").webText(11).monospacedDigit()
                             .foregroundStyle(AppTheme.textPrimary)
                             .padding(.horizontal, 6).padding(.vertical, 1)
-                            .background(AppTheme.backgroundSelected)
+                            .background(AppTheme.primarySubtle)
                             .clipShape(Capsule())
                             .overlay(Capsule().strokeBorder(AppTheme.primary, lineWidth: 1))
                     }
@@ -877,7 +877,7 @@ struct SourceRow: View {
                 SiteIcon(url: source.source.url, favicon: source.source.favicon, size: 20, training: training)
                 VStack(alignment: .leading, spacing: 0) {
                     linked {
-                        Text(title).webText(13, lineHeight: 18.85).foregroundStyle(AppTheme.textSecondary)
+                        Text(title).webText(13, lineHeight: 18.85).foregroundStyle(AppTheme.textPrimary)
                             .lineLimit(1).truncationMode(.tail)
                     }
                     Text(line).webText(11, lineHeight: 15.95).foregroundStyle(AppTheme.textMuted).lineLimit(1)
@@ -886,7 +886,7 @@ struct SourceRow: View {
             }
             .padding(.vertical, plain ? 0 : 8)
             .overlay(alignment: .top) {
-                if !plain { Rectangle().fill(AppTheme.borderLight).frame(height: 1) }
+                if !plain { Rectangle().fill(AppTheme.border).frame(height: 1) }
             }
             .accessibilityIdentifier("activity-evidence-source")
         }
@@ -906,7 +906,7 @@ struct SourceRow: View {
             .webText(11)
             .foregroundStyle(AppTheme.textPrimary)
             .padding(.horizontal, 7).padding(.vertical, 1)
-            .background(AppTheme.backgroundSelected)
+            .background(AppTheme.primarySubtle)
             .clipShape(Capsule())
             .overlay(Capsule().strokeBorder(AppTheme.primary, lineWidth: 1))
             .fixedSize()
@@ -968,7 +968,7 @@ private struct ActivityEvidence: View {
                 if !view.developer.isEmpty { DeveloperSection(entries: view.developer) }
             }
             .padding(.top, 10)
-            .overlay(alignment: .top) { Rectangle().fill(AppTheme.borderLight).frame(height: 1) }
+            .overlay(alignment: .top) { Rectangle().fill(AppTheme.border).frame(height: 1) }
         }
         .accessibilityIdentifier("activity-evidence")
     }
@@ -977,9 +977,9 @@ private struct ActivityEvidence: View {
         let on = id == active
         return Button { onFilter(id) } label: {
             Text(label).webText(12).monospacedDigit()
-                .foregroundStyle(on ? AppTheme.textPrimary : AppTheme.textSecondary)
+                .foregroundStyle(on ? AppTheme.textPrimary : AppTheme.textPrimary)
                 .padding(.horizontal, 10).padding(.vertical, 3)
-                .background(on ? AppTheme.backgroundSelected : AppTheme.activityWell)
+                .background(on ? AppTheme.primarySubtle : AppTheme.surfaceInset)
                 .clipShape(Capsule())
                 .overlay(Capsule().strokeBorder(on ? AppTheme.primary : Color.clear, lineWidth: 1))
         }
@@ -1050,11 +1050,11 @@ private struct EvidenceGroupView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(call.query ?? call.name).webText(13).foregroundStyle(AppTheme.textPrimary)
                             Text(failureText(call)).webText(12)
-                                .foregroundStyle(call.status == .failed ? AppTheme.error : AppTheme.textMuted)
+                                .foregroundStyle(call.status == .failed ? AppTheme.danger : AppTheme.textMuted)
                         }
                         .padding(.vertical, 8)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .overlay(alignment: .top) { Rectangle().fill(AppTheme.borderLight).frame(height: 1) }
+                        .overlay(alignment: .top) { Rectangle().fill(AppTheme.border).frame(height: 1) }
                     }
                 }
                 if !notCited.isEmpty && !showNotCited {
@@ -1066,7 +1066,7 @@ private struct EvidenceGroupView: View {
                     .padding(.top, 4)
                 }
             }
-            .background(focused ? AppTheme.backgroundSelected : Color.clear)
+            .background(focused ? AppTheme.primarySubtle : Color.clear)
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .animation(.easeInOut(duration: 0.6), value: focused)
             .accessibilityElement(children: .contain)
@@ -1100,7 +1100,7 @@ private struct MemorySection: View {
             Button { if total > 0 { open.toggle() } } label: {
                 HStack(spacing: 8) {
                     if total > 0 { Chevron(expanded: open) }
-                    Text(L("conversation.activity.evidence.memory", ["count": total])).webText(13).foregroundStyle(AppTheme.textSecondary)
+                    Text(L("conversation.activity.evidence.memory", ["count": total])).webText(13).foregroundStyle(AppTheme.textPrimary)
                     if total > 0 {
                         Text(L("conversation.activity.evidence.memorySplit", ["core": view.memoriesCore, "recalled": view.memoriesRecalled]))
                             .webText(12).foregroundStyle(AppTheme.textMuted)
@@ -1130,7 +1130,7 @@ private struct DeveloperSection: View {
             Button { open.toggle() } label: {
                 HStack(spacing: 8) {
                     Chevron(expanded: open)
-                    Text(L("conversation.activity.evidence.developer")).webText(13).foregroundStyle(AppTheme.textSecondary)
+                    Text(L("conversation.activity.evidence.developer")).webText(13).foregroundStyle(AppTheme.textPrimary)
                     Text(L("conversation.activity.evidence.developerSub")).webText(12).foregroundStyle(AppTheme.textMuted)
                 }
             }
@@ -1152,14 +1152,14 @@ private struct DeveloperSection: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label).webText(11).foregroundStyle(AppTheme.textMuted)
             ScrollView {
-                Text(text).webText(mono: 12, lineHeight: 17.4).foregroundStyle(AppTheme.textSecondary)
+                Text(text).webText(mono: 12, lineHeight: 17.4).foregroundStyle(AppTheme.textPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 10).padding(.vertical, 8)
             }
             .frame(maxHeight: 256)
-            .background(AppTheme.activityWell)
+            .background(AppTheme.surfaceInset)
             .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AppTheme.borderLight, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AppTheme.border, lineWidth: 1))
         }
     }
 }

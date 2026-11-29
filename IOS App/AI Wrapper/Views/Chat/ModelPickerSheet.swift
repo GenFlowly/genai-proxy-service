@@ -48,7 +48,7 @@ struct RightSidebarModal: View {
             .overlay(alignment: .top) { Rectangle().fill(AppTheme.border).frame(height: 1) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AppTheme.sidebarBackground)
+        .background(AppTheme.background)
         .task(id: vendors) { await loadData() }
         .task(id: conversation.editorPrompt) { await updateTokenCount() }
     }
@@ -135,7 +135,7 @@ struct RightSidebarModal: View {
                     WebSwitch(isOn: isActive && enabled)
                     Text(name)
                         .webText(13, isActive ? 500 : 400)
-                        .foregroundStyle(isActive ? AppTheme.textPrimary : AppTheme.textSecondary)
+                        .foregroundStyle(isActive ? AppTheme.textPrimary : AppTheme.textPrimary)
                         .lineLimit(1)
                 }
                 .padding(.horizontal, 2)
@@ -210,9 +210,9 @@ struct RightSidebarModal: View {
     private var agentsContent: some View {
         let agents = ai.conversationAgents
         if ai.agentsLoadFailed {
-            Text(L("sidebar.agentPickerWidget.failedToLoad")).webText(12).foregroundStyle(AppTheme.textSecondary)
+            Text(L("sidebar.agentPickerWidget.failedToLoad")).webText(12).foregroundStyle(AppTheme.textPrimary)
         } else if agents.isEmpty {
-            Text(L("sidebar.agentPickerWidget.noAgents")).webText(12).foregroundStyle(AppTheme.textSecondary)
+            Text(L("sidebar.agentPickerWidget.noAgents")).webText(12).foregroundStyle(AppTheme.textPrimary)
         } else {
             WebSelect(value: ai.effectiveAgentId ?? "", options: agents.map { .init(id: $0.graphId, label: optionLabel($0)) }, style: .card) { id in
                 pickAgent(id)
@@ -245,7 +245,7 @@ struct RightSidebarModal: View {
                 Text(L("sidebar.tokenCounter.promptEstimated")).foregroundStyle(AppTheme.textMuted)
                 Spacer(minLength: 8)
                 Text(displayedTokens.formatted(.number.grouping(.automatic).locale(Locale(identifier: "en_US"))))
-                    .foregroundStyle(AppTheme.textSecondary)
+                    .foregroundStyle(AppTheme.textPrimary)
                     .monospacedDigit()
                     .accessibilityIdentifier("token-count-display")
             }
@@ -274,12 +274,12 @@ struct RightSidebarModal: View {
         let name = catalog.displayName(for: entry.vendor.rawValue)
         return VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(name).webText(12, 500).foregroundStyle(AppTheme.textSecondary)
+                Text(name).webText(12, 500).foregroundStyle(AppTheme.textPrimary)
                 Spacer(minLength: 8)
                 if let cost = entry.totals.costUsd {
                     Text(ResponseCardView.formatUsd(cost))
                         .webText(12)
-                        .foregroundStyle(AppTheme.textSecondary)
+                        .foregroundStyle(AppTheme.textPrimary)
                         .monospacedDigit()
                         .accessibilityLabel(L("conversation.response.conversationCostUsd", ["vendor": name]))
                 }
@@ -334,8 +334,8 @@ struct WebSwitch: View {
     var body: some View {
         ZStack(alignment: isOn ? .trailing : .leading) {
             Capsule()
-                .fill(isOn ? AppTheme.buttonPrimary : AppTheme.backgroundTertiary)
-                .overlay(Capsule().strokeBorder(isOn ? AppTheme.buttonPrimary : AppTheme.border, lineWidth: 1))
+                .fill(isOn ? AppTheme.primary : AppTheme.surfaceInset)
+                .overlay(Capsule().strokeBorder(isOn ? AppTheme.primary : AppTheme.border, lineWidth: 1))
             Circle()
                 .fill(.white)
                 .frame(width: 14, height: 14)
@@ -391,7 +391,7 @@ struct WebSelect: View {
             NativeSelectLabel(text: label, font: DSFont.uiArial(style == .card ? 12 : 14.4), horizontalPadding: 8)
                 .padding(.horizontal, 1)
                 .frame(height: style == .card ? 30 : 29.6)
-                .background(AppTheme.backgroundSecondary)
+                .background(AppTheme.surface)
                 .clipShape(RoundedRectangle(cornerRadius: style == .card ? 6 : 8))
                 .overlay(RoundedRectangle(cornerRadius: style == .card ? 6 : 8).strokeBorder(AppTheme.border, lineWidth: 1))
         }

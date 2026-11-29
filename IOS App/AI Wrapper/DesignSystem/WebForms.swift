@@ -51,7 +51,7 @@ struct InputTextWithHint: View {
         if readOnly {
             Text(text)
                 .modifier(WebFontModifier(uiFont: DSFont.uiArial(16)))
-                .foregroundStyle(AppTheme.textSecondary)
+                .foregroundStyle(AppTheme.textPrimary)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel(hint ?? placeholder)
@@ -245,13 +245,13 @@ private struct HintPrefix: View {
     var body: some View {
         Text(text)
             .webText(14, 500)
-            .foregroundStyle(AppTheme.textSecondary)
+            .foregroundStyle(AppTheme.textPrimary)
             .lineLimit(1)
             .fixedSize()
             .padding(.leading, 16)
             .padding(.trailing, 17)
             .frame(maxHeight: .infinity)
-            .background(AppTheme.backgroundTertiary)
+            .background(AppTheme.surfaceInset)
     }
 }
 
@@ -262,13 +262,13 @@ private struct StackedHint: View {
     var body: some View {
         Text(text)
             .webText(12, 500)
-            .foregroundStyle(AppTheme.textSecondary)
+            .foregroundStyle(AppTheme.textPrimary)
             .lineLimit(1)
             .padding(.horizontal, 12)
             .padding(.vertical, 5)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(AppTheme.backgroundTertiary)
-            .overlay(alignment: .bottom) { Rectangle().fill(AppTheme.borderLight).frame(height: 1) }
+            .background(AppTheme.surfaceInset)
+            .overlay(alignment: .bottom) { Rectangle().fill(AppTheme.border).frame(height: 1) }
             .padding(.bottom, 1)
     }
 }
@@ -277,17 +277,17 @@ private extension View {
     /// `.readOnly`: the tertiary fill.
     func stackedFieldContainer(focused: Bool, readOnly: Bool = false) -> some View {
         padding(1)
-            .background(readOnly ? AppTheme.backgroundTertiary : AppTheme.backgroundSecondary)
+            .background(readOnly ? AppTheme.surfaceInset : AppTheme.surface)
             .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(focused ? AppTheme.primary : AppTheme.borderLight, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(focused ? AppTheme.primary : AppTheme.border, lineWidth: 1))
     }
 
     func inputWithHintContainer(focused: Bool) -> some View {
         padding(1)
             .frame(height: 42)
-            .background(AppTheme.backgroundSecondary)
+            .background(AppTheme.surface)
             .clipShape(RoundedRectangle(cornerRadius: DSRadius.sm))
-            .overlay(RoundedRectangle(cornerRadius: DSRadius.sm).strokeBorder(focused ? AppTheme.primary : AppTheme.borderLight, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: DSRadius.sm).strokeBorder(focused ? AppTheme.primary : AppTheme.border, lineWidth: 1))
     }
 }
 
@@ -453,7 +453,7 @@ struct WebFieldSelect: View {
             )
             .padding(.horizontal, 1)
             .frame(height: 40)
-            .background(AppTheme.backgroundSecondary)
+            .background(AppTheme.surface)
             .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
             .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
             .contentShape(Rectangle())
@@ -496,7 +496,7 @@ struct PhoneFieldSelect: View {
             )
             .padding(.horizontal, 1)
             .frame(height: 48)
-            .background(AppTheme.backgroundSecondary)
+            .background(AppTheme.surface)
             .clipShape(RoundedRectangle(cornerRadius: DSRadius.lg))
             .overlay(RoundedRectangle(cornerRadius: DSRadius.lg).strokeBorder(AppTheme.border, lineWidth: 1))
             .contentShape(Rectangle())
@@ -520,7 +520,7 @@ struct WebFieldInput: View {
             .inputPlaceholder(placeholder, isEmpty: text.isEmpty, font: DSFont.uiArial(15))
             .padding(.horizontal, 17)
             .frame(height: 40)
-            .background(AppTheme.backgroundSecondary)
+            .background(AppTheme.surface)
             .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
             .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(focused ? AppTheme.primary : AppTheme.border, lineWidth: 1))
             .onChange(of: focused) { _, isFocused in
@@ -537,7 +537,7 @@ struct WebFieldTextArea: View {
     var mono = false
     var disabled = false
     var hasError = false
-    var surface: Color = AppTheme.backgroundSecondary
+    var surface: Color = AppTheme.surface
     var textColor: Color = AppTheme.textPrimary
 
     @FocusState private var focused: Bool
@@ -643,7 +643,7 @@ struct WebRadio: View {
                 NativeRadioMark(isOn: isOn)
                 Text(label)
                     .webText(13)
-                    .foregroundStyle(AppTheme.textSecondary)
+                    .foregroundStyle(AppTheme.textPrimary)
             }
         }
         .buttonStyle(.plain)
@@ -695,7 +695,7 @@ struct CredentialCard<Label: View, Pills: View, Content: View>: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: 35, alignment: .leading)
-            .overlay(alignment: .bottom) { Rectangle().fill(AppTheme.sidebarHairline).frame(height: 1).offset(y: 1) }
+            .overlay(alignment: .bottom) { Rectangle().fill(AppTheme.borderSubtle).frame(height: 1).offset(y: 1) }
             .padding(.bottom, 1)
 
             VStack(alignment: .leading, spacing: 10) {
@@ -703,7 +703,7 @@ struct CredentialCard<Label: View, Pills: View, Content: View>: View {
                 if let message, !message.isEmpty {
                     Text(message)
                         .webText(13.6)
-                        .foregroundStyle(messageKind == .error ? AppTheme.error : AppTheme.success)
+                        .foregroundStyle(messageKind == .error ? AppTheme.danger : AppTheme.success)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
@@ -732,7 +732,7 @@ struct CredentialCardLabel: View {
     var weight: CGFloat = 500
 
     var body: some View {
-        Text(text).webText(13, 500, lineHeight: 16.9).foregroundStyle(AppTheme.textSecondary)
+        Text(text).webText(13, 500, lineHeight: 16.9).foregroundStyle(AppTheme.textPrimary)
     }
 }
 
@@ -757,7 +757,7 @@ struct RadioButtonGroup: View {
                 Button { onSelect(option.id) } label: {
                     Text(option.label)
                         .webText(arial: 16, lineHeight: 24)
-                        .foregroundStyle(isActive ? Color.white : AppTheme.textPrimary)
+                        .foregroundStyle(isActive ? AppTheme.textOnPrimary : AppTheme.textPrimary)
                         .lineLimit(1)
                         .fixedSize()
                         .padding(.horizontal, 17)
@@ -1117,10 +1117,10 @@ private struct TableHeightKey: PreferenceKey {
 /// `font-size: 0.8125rem; font-weight: 500` field label above a control.
 struct WebFieldLabel: View {
     let text: String
-    var color: Color = AppTheme.textSecondary
+    var color: Color = AppTheme.textPrimary
     var weight: CGFloat = 500
 
-    init(_ text: String, color: Color = AppTheme.textSecondary, weight: CGFloat = 500) {
+    init(_ text: String, color: Color = AppTheme.textPrimary, weight: CGFloat = 500) {
         self.text = text
         self.color = color
         self.weight = weight
@@ -1147,7 +1147,7 @@ struct WebFieldHelp: View {
     var body: some View {
         Text(text)
             .webText(13)
-            .foregroundStyle(isError ? AppTheme.error : AppTheme.textMuted)
+            .foregroundStyle(isError ? AppTheme.danger : AppTheme.textMuted)
             .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
     }

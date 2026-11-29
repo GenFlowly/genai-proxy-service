@@ -158,7 +158,7 @@ struct ChatView: View {
         let endsInResponse = conversation.blocks.last?.responseMessages.isEmpty == false
         return Color.clear
             .frame(height: 0)
-            .background((endsInResponse && contentFillsViewport ? AppTheme.responseContainerBackground : AppTheme.background).ignoresSafeArea(.container, edges: .bottom))
+            .background((endsInResponse && contentFillsViewport ? AppTheme.surface : AppTheme.background).ignoresSafeArea(.container, edges: .bottom))
     }
 
     private var conversationScroll: some View {
@@ -290,13 +290,13 @@ struct ChatView: View {
             askSelection = nil
         } label: {
             HStack(spacing: 8) {
-                WebIcon(name: "send-icon", size: 15, color: .white)
+                WebIcon(name: "send-icon", size: 15, color: AppTheme.textOnPrimary)
                 Text(L("common.textContainer.askSelection")).webText(16.8, 600)
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(AppTheme.textOnPrimary)
             .padding(.horizontal, 19.2)
             .padding(.vertical, 9.6)
-            .background(AppTheme.buttonPrimary)
+            .background(AppTheme.primary)
             .clipShape(Capsule())
             .shadow(color: .black.opacity(0.3), radius: 6, y: 4)
         }
@@ -435,7 +435,7 @@ struct ChatHeader: View {
                     .lineLimit(1)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 5)
-                    .background(AppTheme.primaryLight)
+                    .background(AppTheme.primarySubtle)
                     .clipShape(Capsule())
                     .overlay(Capsule().strokeBorder(AppTheme.border, lineWidth: 1))
                     .padding(.top, mobileHeaderHeight + 2)
@@ -497,10 +497,10 @@ struct TurnCrumb: View {
         HStack(spacing: 5) {
             Text("Q\(turn.number)")
                 .webText(10.5, 700)
-                .foregroundStyle(.white)
+                .foregroundStyle(AppTheme.textOnPrimary)
                 .padding(.horizontal, 5)
                 .frame(height: 16)
-                .background(AppTheme.buttonPrimary)
+                .background(AppTheme.primary)
                 .clipShape(Capsule())
                 .fixedSize()
             WebTruncatedLine(turn.prompt)
@@ -663,12 +663,12 @@ struct RunHitlBanner: View {
                                 .webText(arial: 13.33)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 6)
-                                .background(AppTheme.backgroundTertiary)
+                                .background(AppTheme.surfaceInset)
                                 .clipShape(RoundedRectangle(cornerRadius: 6))
                         }
                     }
                     .padding(12)
-                    .background(AppTheme.backgroundSecondary)
+                    .background(AppTheme.surface)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.border, lineWidth: 1))
                     .accessibilityLabel(L("conversation.runHitl.ariaLabel"))
