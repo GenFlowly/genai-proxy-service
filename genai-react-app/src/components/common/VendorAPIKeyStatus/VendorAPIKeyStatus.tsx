@@ -35,7 +35,7 @@ export const VendorAPIKeyStatus: React.FC<VendorAPIKeyStatusProps> = ({ vendor, 
                     <span style={{ fontSize: '0.9rem', fontWeight: 500 }} data-testid={testId ? `${testId}-text` : undefined}>{currentStatus}</span>
                 </div>
             ) : (
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: currentStatus === APIKeyStatus.INVALID ? 'var(--color-error)' : '#6B7280' }} data-testid={testId ? `${testId}-other` : undefined}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: currentStatus === APIKeyStatus.INVALID ? 'var(--color-danger)' : '#6B7280' }} data-testid={testId ? `${testId}-other` : undefined}>
                     <span style={{ fontSize: '0.9rem' }} data-testid={testId ? `${testId}-text` : undefined}>{currentStatus}</span>
                 </div>
             )}

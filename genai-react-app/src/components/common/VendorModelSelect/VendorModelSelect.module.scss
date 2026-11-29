@@ -37,7 +37,7 @@
     padding: 0.625rem 0.875rem;
     border: 1px solid $color-border;
     border-radius: $radius-md;
-    background-color: $color-background-secondary;
+    background-color: $color-surface;
     color: $color-text-primary;
     font-size: 0.9rem;
     outline: none;
@@ -50,7 +50,7 @@
     transition: border-color 0.2s;
 
     &:focus {
-        border-color: $color-border-focus;
+        border-color: $color-primary;
         box-shadow: 0 0 0 2px rgba(0, 107, 232, 0.1);
     }
 }

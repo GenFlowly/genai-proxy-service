@@ -20,7 +20,7 @@ $mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
     width: 100%;
     overflow: hidden;
     position: relative;
-    background-color: $color-page-background;
+    background-color: $color-canvas;
     gap: $widget-gap;
     padding: $widget-gap;
 
@@ -72,7 +72,7 @@ $mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 .scopeCount {
     font-size: 0.75rem;
     color: $color-text-muted;
-    background: $color-background-tertiary;
+    background: $color-surface-inset;
     border-radius: 999px;
     padding: 0.1rem 0.5rem;
     flex-shrink: 0;
@@ -133,7 +133,7 @@ $mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
 
 .menuItemDanger {
-    color: $color-error;
+    color: $color-danger;
 }
 
 
@@ -165,7 +165,7 @@ $mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
     display: flex;
     flex-direction: column;
     padding: 0.5rem 0.75rem calc(1.25rem + env(safe-area-inset-bottom, 0px));
-    background: $color-background-secondary;
+    background: $color-surface;
     border-top: 1px solid $color-border;
     border-radius: 16px 16px 0 0;
     box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.35);
@@ -183,7 +183,7 @@ $mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
 .sheetSummary {
     padding: 0.25rem 0.5rem 0.875rem;
-    border-bottom: 1px solid $color-border-light;
+    border-bottom: 1px solid $color-border;
 }
 
 .sheetText {
@@ -208,14 +208,14 @@ $mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
     border: 0;
     border-radius: $radius-lg;
     background: transparent;
-    color: $color-text-secondary;
+    color: $color-text-primary;
     font: inherit;
     font-size: 1rem;
     text-align: left;
     cursor: pointer;
 
     &.menuItemDanger {
-        color: $color-error;
+        color: $color-danger;
     }
 }
 
@@ -230,7 +230,7 @@ $mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 .dialogMemory {
     padding: 0.75rem 0.875rem;
     border-radius: $radius-lg;
-    background: $color-background-tertiary;
+    background: $color-surface-inset;
 }
 
 .dialogText {
@@ -274,7 +274,7 @@ $mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
     border: 0;
     border-radius: 999px;
     background: transparent;
-    color: $color-text-secondary;
+    color: $color-text-primary;
     font: inherit;
     font-size: 0.85rem;
     font-weight: 500;
@@ -286,7 +286,7 @@ $mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 }
 
 .segmentOn {
-    background: $color-background-selected;
+    background: $color-primary-subtle;
     color: $color-primary;
     font-weight: 600;
 }
@@ -313,7 +313,7 @@ $mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
     margin-bottom: 0.375rem;
     font-size: 0.8rem;
     font-weight: 600;
-    color: $color-text-secondary;
+    color: $color-text-primary;
 }
 
 .destination {
@@ -332,7 +332,7 @@ $mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 }
 
 .destinationOn {
-    background: $color-background-selected;
+    background: $color-primary-subtle;
 }
 
 .destinationLabel {
@@ -388,7 +388,7 @@ $mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
     padding: 0 0.75rem;
     border: 1px solid $color-border;
     border-radius: $radius-lg;
-    background: $color-background-secondary;
+    background: $color-surface;
     color: $color-text-primary;
     font: inherit;
     font-size: 0.9rem;
@@ -401,9 +401,9 @@ $mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
 .versionsToggle {
     margin: 0 -0.25rem;
-    border: 1px solid $color-border-light;
+    border: 1px solid $color-border;
     border-radius: $radius-lg;
-    background: $color-sidebar-background;
+    background: $color-background;
     overflow: hidden;
 }
 
@@ -416,7 +416,7 @@ $mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
     gap: 0.5rem;
     border: 0;
     background: transparent;
-    color: $color-text-secondary;
+    color: $color-text-primary;
     font: inherit;
     font-size: 0.85rem;
     text-align: left;
@@ -460,7 +460,7 @@ $mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
     padding: 1rem;
     border: 1px solid $color-border;
     border-radius: 8px;
-    background: $color-background-secondary;
+    background: $color-surface;
     color: $color-text-primary;
     font-family: $mono;
     font-size: 0.875rem;
@@ -468,7 +468,7 @@ $mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
     &:focus {
         outline: 0;
-        border-color: $color-border-focus;
+        border-color: $color-primary;
         box-shadow: $shadow-focus;
     }
 
@@ -490,7 +490,7 @@ $mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
     display: flex;
     gap: 0.25rem;
     margin-top: 0.5rem;
-    border-bottom: 1px solid $color-border-light;
+    border-bottom: 1px solid $color-border;
 }
 
 .tab {
@@ -539,9 +539,9 @@ $mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
 .change {
     padding: 0.875rem 1rem;
-    border: 1px solid $color-border-light;
+    border: 1px solid $color-border;
     border-radius: 8px;
-    background: $color-background-secondary;
+    background: $color-surface;
     display: flex;
     flex-direction: column;
     gap: 0.625rem;
@@ -589,7 +589,7 @@ $mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
         margin: 0;
         flex: 1;
         min-width: 0;
-        color: $color-text-secondary;
+        color: $color-text-primary;
         overflow-wrap: anywhere;
     }
 
@@ -631,7 +631,7 @@ $mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
     list-style: none;
     margin: 0;
     padding: 0;
-    border: 1px solid $color-border-light;
+    border: 1px solid $color-border;
     border-radius: 8px;
     overflow: hidden;
 }
@@ -643,7 +643,7 @@ $mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
     align-items: center;
     min-height: 2.5rem;
     padding: 0.375rem 0.75rem;
-    border-bottom: 1px solid $color-border-light;
+    border-bottom: 1px solid $color-border;
     font-size: 0.8rem;
 
     &:last-child {

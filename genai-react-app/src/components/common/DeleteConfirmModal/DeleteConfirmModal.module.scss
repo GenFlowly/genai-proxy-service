@@ -14,7 +14,7 @@
 
 .error {
     margin: 0;
-    color: var(--color-error);
+    color: var(--color-danger);
     font-size: 0.85rem;
 }
 
@@ -30,12 +30,12 @@
     border: 1px solid var(--color-border);
     border-radius: 6px;
     background: transparent;
-    color: var(--color-text-secondary);
+    color: var(--color-text-primary);
     font-size: 0.85rem;
     cursor: pointer;
 
     &:hover:not(:disabled) {
-        background: var(--color-background-hover);
+        background: var(--color-overlay-hover);
     }
 }
 
@@ -43,7 +43,7 @@
     padding: 0.45rem 1rem;
     border: none;
     border-radius: 6px;
-    background: var(--color-error);
+    background: var(--color-danger);
     color: #fff;
     font-size: 0.85rem;
     font-weight: 600;

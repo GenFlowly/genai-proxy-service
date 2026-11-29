@@ -43,7 +43,7 @@
     width: 2.75rem;
     height: 2.75rem;
     border-radius: 50%;
-    background-color: $color-primary-light;
+    background-color: $color-primary-subtle;
     color: $color-primary;
 }
 
@@ -94,7 +94,7 @@
 .error {
     margin: 0 0.25rem 0.75rem;
     font-size: 0.8125rem;
-    color: $color-error;
+    color: $color-danger;
 }
 
 .agree,
@@ -107,7 +107,7 @@
     cursor: pointer;
 
     &:focus-visible {
-        outline: 2px solid $color-border-focus;
+        outline: 2px solid $color-primary;
         outline-offset: 2px;
     }
 
@@ -120,15 +120,15 @@
     height: 3.125rem;
     font-size: 1rem;
     color: #fff;
-    background-color: $color-button-primary;
+    background-color: $color-primary;
 
     &:hover:not(:disabled) {
         background-color: $color-primary-hover;
     }
 
     &:disabled {
-        background-color: $color-disabled;
-        color: $color-disabled-text;
+        background-color: $color-surface-inset;
+        color: $color-text-disabled;
     }
 }
 
@@ -140,10 +140,10 @@
     background: transparent;
 
     &:hover:not(:disabled) {
-        background-color: $color-background-hover;
+        background-color: $color-overlay-hover;
     }
 
     &:disabled {
-        color: $color-disabled-text;
+        color: $color-text-disabled;
     }
 }

@@ -18,8 +18,8 @@
     gap: 1.5rem;
     width: 100%;
     max-width: 32rem;
-    background-color: $color-background-secondary;
-    border: 1px solid $color-border-light;
+    background-color: $color-surface;
+    border: 1px solid $color-border;
     border-radius: 12px;
     padding: 2rem;
 }
@@ -40,6 +40,6 @@
 
 .error {
     font-size: 0.8125rem;
-    color: $color-error;
+    color: $color-danger;
     margin: 0;
 }

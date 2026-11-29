@@ -10,7 +10,7 @@
 .menuLinkCard {
     flex-shrink: 0;
     padding: 0.25rem;
-    background-color: $color-sidebar-background;
+    background-color: $color-background;
 }
 
 .menuLink,
@@ -43,12 +43,12 @@
 }
 
 .menuLogout {
-    color: $color-error;
+    color: $color-danger;
     font-weight: 500;
 }
 
 .menuDivider {
     height: 1px;
     margin: 0.25rem 0.5rem;
-    background: var(--sidebar-hairline, $color-border-light);
+    background: var(--color-border-subtle);
 }

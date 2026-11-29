@@ -17,7 +17,7 @@
     padding: 0 2rem;
     height: 56px;
     flex-shrink: 0;
-    background-color: $color-background-secondary;
+    background-color: $color-surface;
     border-bottom: 1px solid $color-border;
     gap: 1rem;
 }
@@ -31,13 +31,13 @@
     border: 1px solid $color-border;
     border-radius: $radius-md;
     background: transparent;
-    color: $color-text-secondary;
+    color: $color-text-primary;
     font-size: 0.875rem;
     cursor: pointer;
     white-space: nowrap;
 
     &:hover {
-        background-color: $color-background-hover;
+        background-color: $color-overlay-hover;
         color: $color-text-primary;
     }
 }
@@ -70,8 +70,8 @@
     cursor: pointer;
 
     &:hover {
-        background-color: $color-background-hover;
-        border-color: $color-border-focus;
+        background-color: $color-overlay-hover;
+        border-color: $color-primary;
     }
 }
 
@@ -87,7 +87,7 @@
     cursor: pointer;
 
     &:hover {
-        background-color: $color-primary-hover-alt;
+        background-color: $color-primary-hover;
     }
 }
 
@@ -141,7 +141,7 @@
 }
 
 .card {
-    background-color: $color-background-secondary;
+    background-color: $color-surface;
     border: 1px solid $color-border;
     border-radius: $radius-lg;
     padding: 1.5rem;
@@ -168,7 +168,7 @@
 .label {
     font-size: 0.8125rem;
     font-weight: 600;
-    color: $color-text-secondary;
+    color: $color-text-primary;
     letter-spacing: 0.01em;
 }
 
@@ -223,14 +223,14 @@
     transition: border-color 0.15s, background-color 0.15s;
 
     &:hover {
-        border-color: $color-border-focus;
-        background-color: $color-background-hover;
+        border-color: $color-primary;
+        background-color: $color-overlay-hover;
     }
 }
 
 .avatarSelected {
     border-color: $color-primary;
-    background-color: $color-primary-light;
+    background-color: $color-primary-subtle;
 }
 
 // ── Temperature Slider ────────────────────────────────────────────────────────
@@ -308,13 +308,13 @@
     transition: border-color 0.15s, background-color 0.15s;
 
     &:hover {
-        border-color: $color-border-focus;
-        background-color: $color-background-hover;
+        border-color: $color-primary;
+        background-color: $color-overlay-hover;
     }
 
     &:has(input:checked) {
         border-color: $color-primary;
-        background-color: $color-primary-light;
+        background-color: $color-primary-subtle;
     }
 }
 
@@ -347,7 +347,7 @@
     &:hover {
         border-color: $color-primary;
         color: $color-primary;
-        background-color: $color-primary-light;
+        background-color: $color-primary-subtle;
     }
 }
 

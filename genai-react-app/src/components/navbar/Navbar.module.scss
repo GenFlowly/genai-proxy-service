@@ -2,8 +2,8 @@
 @import '../../styles/mixins.scss';
 
 .navbar {
-  background-color: $color-navbar-background;
-  color: $color-navbar-text;
+  background-color: $color-canvas;
+  color: $color-text-on-primary;
   box-shadow: $shadow-md;
   z-index: 1000; // Ensure navbar is always on top of sidebars and other content
   position: relative;
@@ -99,7 +99,7 @@
   right: 0;
   margin-top: $spacing-sm;
   width: 12rem;
-  background-color: $color-background-secondary;
+  background-color: $color-surface;
   border-radius: $radius-md;
   box-shadow: $shadow-lg;
   padding: $spacing-sm 0;
@@ -132,14 +132,14 @@
   width: 100%;
   text-align: left;
   padding: $spacing-sm $spacing-lg;
-  color: $color-text-secondary;
+  color: $color-text-primary;
   background: none;
   border: none;
   cursor: pointer;
   transition: background-color $transition-normal;
 
   &:hover {
-    background-color: $color-background-hover;
+    background-color: $color-overlay-hover;
   }
 }
 
@@ -206,7 +206,7 @@
   background: transparent;
   border: none;
   cursor: pointer;
-  color: $color-navbar-text;
+  color: $color-text-on-primary;
   padding: 0.125rem; // Keep the toggle within the 1.5rem menu-bar strip
   margin-right: 0.5rem;
 
@@ -224,7 +224,7 @@
 .toggleButton {
   background: transparent;
   border: none;
-  color: $color-navbar-text;
+  color: $color-text-on-primary;
   cursor: pointer;
   padding: 0.4rem;
   border-radius: 6px;

@@ -118,7 +118,7 @@
     padding: 0 1rem;
     border: none;
     border-radius: 26px;
-    background-color: $color-button-primary;
+    background-color: $color-primary;
     color: #ffffff;
     font: inherit;
     font-size: 1rem;
@@ -126,7 +126,7 @@
     cursor: pointer;
 
     &:hover {
-        background-color: $color-primary-hover-alt;
+        background-color: $color-primary-hover;
     }
 
     &:active {
@@ -183,7 +183,7 @@
     flex: 1 1 auto;
     height: 52px;
     border-radius: 26px;
-    background-color: $color-background-tertiary;
+    background-color: $color-surface-inset;
     animation: authPlaceholderPulse 1.2s ease-in-out infinite;
 }
 
