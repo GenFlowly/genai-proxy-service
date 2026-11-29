@@ -67,7 +67,7 @@
   }
 
   &:disabled {
-    background-color: $color-disabled;
+    background-color: $color-surface-inset;
     cursor: not-allowed;
   }
 }

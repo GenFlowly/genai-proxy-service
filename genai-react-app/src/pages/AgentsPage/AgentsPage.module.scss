@@ -22,7 +22,7 @@
     width: 100%;
     overflow: hidden;
     position: relative;
-    background-color: $color-page-background;
+    background-color: $color-canvas;
     gap: $widget-gap;
     padding: $widget-gap;
 
@@ -101,7 +101,7 @@
 .categoryCount {
     font-size: 0.75rem;
     color: $color-text-muted;
-    background: $color-background-tertiary;
+    background: $color-surface-inset;
     border-radius: 999px;
     padding: 0.1rem 0.5rem;
     flex-shrink: 0;
@@ -112,7 +112,7 @@
 .card {
     // Clears the overlay MobileHeader when the mobile menu scrolls to a card
     scroll-margin-top: $mobile-header-height;
-    background: $color-background-secondary;
+    background: $color-surface;
     border: 1px solid $color-border;
     border-radius: $radius-xl;
     padding: 1.5rem;
@@ -217,7 +217,7 @@
 .systemHint {
     margin: 0.5rem 0 0;
     font-size: 0.8125rem;
-    color: var(--color-text-muted, #6b7280);
+    color: var(--color-text-muted);
     font-style: italic;
 }
 
@@ -227,7 +227,7 @@
     align-items: center;
     padding: 0.2rem 0.625rem;
     border-radius: 999px;
-    background: var(--color-primary-light);
+    background: var(--color-primary-subtle);
     color: var(--color-primary);
     font-size: 0.75rem;
     font-weight: 600;
@@ -252,8 +252,8 @@
     padding: 0.25rem 0.75rem;
     border: 1px solid $color-border;
     border-radius: $radius-md;
-    background: $color-background-secondary;
-    color: $color-text-secondary;
+    background: $color-surface;
+    color: $color-text-primary;
     font-size: 0.8125rem;
     font-weight: 500;
     cursor: pointer;
@@ -264,14 +264,14 @@
     }
 
     &:hover {
-        background: $color-background-hover;
+        background: $color-overlay-hover;
         border-color: $color-primary;
         color: $color-primary;
         box-shadow: $shadow-sm;
     }
 
     &:active {
-        background: $color-background-selected;
+        background: $color-primary-subtle;
     }
 }
 
@@ -288,13 +288,13 @@
     align-items: center;
     gap: 0.625rem;
     padding: 0.5rem 0.75rem;
-    background: $color-background-tertiary;
+    background: $color-surface-inset;
     border-radius: $radius-md;
-    border: 1px solid $color-border-light;
+    border: 1px solid $color-border;
     transition: background var(--transition-fast);
 
     &:hover {
-        background: $color-background-hover;
+        background: $color-overlay-hover;
     }
 }
 
@@ -367,8 +367,8 @@
     flex-direction: column;
     gap: 0.5rem;
     padding: 0.875rem;
-    background: $color-background-tertiary;
-    border: 1px solid $color-border-light;
+    background: $color-surface-inset;
+    border: 1px solid $color-border;
     border-radius: $radius-md;
     animation: slideDown 0.15s ease;
 }
@@ -468,7 +468,7 @@
     font-weight: 600;
 
     &:hover {
-        background: $color-primary-hover-alt;
+        background: $color-primary-hover;
         box-shadow: $shadow-md;
     }
 

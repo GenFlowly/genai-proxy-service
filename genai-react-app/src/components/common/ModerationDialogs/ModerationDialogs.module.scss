@@ -26,7 +26,7 @@
 .error {
     margin: 0;
     font-size: 0.875rem;
-    color: var(--color-error);
+    color: var(--color-danger);
 }
 
 .link {
@@ -54,7 +54,7 @@
     cursor: pointer;
 
     & + & {
-        border-top: 1px solid var(--color-background-tertiary);
+        border-top: 1px solid var(--color-surface-inset);
     }
 
     input[type='radio'] {
@@ -64,7 +64,7 @@
         margin: 0;
         border: 2px solid var(--color-border);
         border-radius: 50%;
-        background: var(--color-background-secondary);
+        background: var(--color-surface);
         appearance: none;
         cursor: pointer;
 
@@ -76,7 +76,7 @@
 }
 
 .reasonSelected {
-    background: var(--color-primary-light);
+    background: var(--color-primary-subtle);
     font-weight: 500;
 }
 
@@ -94,7 +94,7 @@
     padding: 10px 12px;
     border: 1px solid var(--color-border);
     border-radius: 12px;
-    background: var(--color-background-secondary);
+    background: var(--color-surface);
     color: var(--color-text-primary);
     font: inherit;
     font-size: 0.9375rem;
@@ -122,7 +122,7 @@
     padding: 0 18px;
     border: 0;
     border-radius: 18px;
-    background: var(--color-button-danger, #dc2626);
+    background: var(--color-danger);
     color: #fff;
     font: inherit;
     font-size: 0.875rem;
@@ -151,7 +151,7 @@
     width: 56px;
     height: 56px;
     border-radius: 50%;
-    background: var(--color-primary-light);
+    background: var(--color-primary-subtle);
     color: var(--color-primary);
 }
 
@@ -197,7 +197,7 @@
     height: 36px;
     padding: 0 16px;
     border-radius: 18px;
-    background: var(--color-background-secondary);
+    background: var(--color-surface);
     font: inherit;
     font-size: 0.875rem;
     font-weight: 500;
@@ -210,8 +210,8 @@
 }
 
 .dangerPill {
-    border: 1px solid var(--color-button-danger, #dc2626);
-    color: var(--color-error);
+    border: 1px solid var(--color-danger);
+    color: var(--color-danger);
 }
 
 .plainPill {
@@ -237,7 +237,7 @@
     padding: 8px 20px calc(20px + env(safe-area-inset-bottom));
     overflow-y: auto;
     border-radius: 20px 20px 0 0;
-    background: var(--color-background-secondary);
+    background: var(--color-surface);
 }
 
 .sheetHandle {

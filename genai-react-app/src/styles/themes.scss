@@ -2,69 +2,15 @@
 // These will be dynamically set based on light/dark theme
 
 :root {
-    // Primary Colors
-    --color-primary: #006BE8;
-    --color-button-primary: #006BE8;
-    --color-primary-hover: rgba(0, 107, 232, 0.8);
-    --color-primary-hover-alt: #1674E1; // New hover color
-    --color-primary-pressed: #005BC5; // New pressed color
-    --color-primary-light: #e6f3ff;
-
-    // Success Colors (CTA Green)
-    --color-success: #3c7267;
-    --color-success-hover: rgba(60, 114, 103, 0.8);
-
-    // Error Colors
-    --color-error: #c62828;
-
-    // Background Colors
-    --color-background: #f5f5f5;
-    --color-background-secondary: #ffffff;
-    --color-background-tertiary: #ececec;
-    --color-background-hover: #f4f4f4; // Lighter than #ececec for better contrast against sidebar
-    --color-background-selected: #e6f3ff;
-    --color-response-container-background: #ffffff;
-
-    // Text Colors
-    --color-text-primary: #2c2c2c;
-    --color-text-secondary: #2c2c2c;
-    --color-text-muted: #6b6b6b;
-    --color-text-light: #6b6b6b;
-
-    // Border Colors
-    --color-border: #cfcfce;
-    --color-border-light: #cfcfce;
-    --color-border-focus: #006BE8;
+    // Colour tokens (--color-*) come from the component library's
+    // themes.scss, loaded with its main.css in index.tsx. The Figma
+    // "color-palette" file is their source of truth; don't redefine them here.
 
     // Shadow
     --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
     --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
     --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
     --shadow-focus: 0 0 6px rgba(0, 107, 232, 0.4);
-
-    // Sidebar
-    --color-sidebar-background: #e8e8e7;
-    --color-sidebar-button: #006BE8;
-    --color-sidebar-button-hover: rgba(0, 107, 232, 0.8);
-
-    // Navbar
-    --color-navbar-background: #252526;
-    --color-navbar-text: #ffffff;
-
-    // Conversation Header
-    --color-conversation-header-bg: #687077;
-    --color-conversation-header-text: #ffffff;
-
-    // Disabled
-    --color-disabled: #dedede;
-    --color-disabled-text: #454545;
-    // Activity panel time phases (mirrors the component library's tokens;
-    // validated for the white response card).
-    --color-activity-memory: #006be8;
-    --color-activity-plan: #b3680a;
-    --color-activity-search: #8a3fc4;
-    --color-activity-reason: #1d8a3a;
-    --color-activity-answer: #1a7fa8;
 
     // Spacing
     --spacing-xs: 0.25rem;
@@ -88,8 +34,6 @@
     --widget-gap: 0.0625rem; // 1px expressed in rem
     // Vertical breathing room applied to every settings page's content area
     --settings-page-padding-y: 2.5rem;
-    // Page canvas visible behind/between the panels — matches PageHeader
-    --color-page-background: var(--color-conversation-header-bg);
 
     // Transitions
     --transition-fast: 0.2s ease;
@@ -124,112 +68,55 @@
 
 // Dark Theme
 [data-theme="dark"] {
-    // Primary Colors (keeping blue visible in dark mode)
-    --color-primary: #0a84ff;
-  --color-button-primary: #0070e0; // darker than accent so white text keeps >=4.5:1 contrast
-    --color-primary-hover: #0070e0;
-    --color-primary-light: #1c2a3a;
-
-    // Success Colors
-    --color-success: #32d74b;
-    --color-success-hover: #30d158;
-
-    // Error Colors (lighter for contrast on dark surfaces)
-    --color-error: #ff6b6b;
-
-    // Background Colors
-    --color-background: #1c1c1e;
-    --color-background-secondary: #2c2c2e;
-    --color-background-tertiary: #3a3a3c;
-    --color-background-hover: #48484a;
-    --color-background-selected: #1c2a3a;
-    --color-response-container-background: #3a3a3c;
-
-    // Text Colors
-    --color-text-primary: #ffffff;
-    --color-text-secondary: #e5e5e7;
-    --color-text-muted: #9CA3AF;
-    --color-text-light: #aeaeb2;
-
-    // Border Colors
-    --color-border: #48484a;
-    --color-border-light: #3a3a3c;
-    --color-border-focus: #0a84ff;
-
     // Shadow (darker shadows for dark mode)
     --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.3);
     --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.4);
     --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.5);
     --shadow-focus: 0 0 6px rgba(10, 132, 255, 0.6);
-
-    // Sidebar
-    --color-sidebar-background: #2c2c2e;
-    --color-sidebar-button: #0a84ff;
-    --color-sidebar-button-hover: #0070e0;
-
-    // Primary - Dark Theme Overrides
-    --color-primary-hover-alt: #0070e0; // Adjusted for dark mode
-    --color-primary-pressed: #005a9e; // Adjusted for dark mode
-
-    // Disabled
-    --color-disabled: #48484a;
-    --color-disabled-text: #636366;
-    // Validated for the #3a3a3c response card.
-    --color-activity-memory: #0a84ff;
-    --color-activity-plan: #c47a10;
-    --color-activity-search: #a04ed8;
-    --color-activity-reason: #22a040;
-    --color-activity-answer: #2a9ac4;
 }
 
-// SCSS Variables for backwards compatibility
-// Color variables reference CSS variables
+// SCSS aliases of the colour tokens
 $color-primary: var(--color-primary);
-$color-button-primary: var(--color-button-primary);
 $color-primary-hover: var(--color-primary-hover);
-$color-primary-hover-alt: var(--color-primary-hover-alt);
 $color-primary-pressed: var(--color-primary-pressed);
-$color-primary-light: var(--color-primary-light);
+$color-primary-subtle: var(--color-primary-subtle);
+
+$color-danger: var(--color-danger);
+$color-danger-hover: var(--color-danger-hover);
+$color-danger-pressed: var(--color-danger-pressed);
+$color-danger-subtle: var(--color-danger-subtle);
 
 $color-success: var(--color-success);
-$color-success-hover: var(--color-success-hover);
+$color-success-subtle: var(--color-success-subtle);
 
+$color-canvas: var(--color-canvas);
 $color-background: var(--color-background);
-$color-background-secondary: var(--color-background-secondary);
-$color-background-tertiary: var(--color-background-tertiary);
-$color-background-hover: var(--color-background-hover);
-$color-background-selected: var(--color-background-selected);
-$color-response-container-background: var(--color-response-container-background);
-$color-request-container-background: var(--color-background);
+$color-surface: var(--color-surface);
+$color-surface-inset: var(--color-surface-inset);
+$color-surface-translucent: var(--color-surface-translucent);
+$color-surface-inverse: var(--color-surface-inverse);
 
 $color-text-primary: var(--color-text-primary);
-$color-text-secondary: var(--color-text-secondary);
 $color-text-muted: var(--color-text-muted);
-$color-text-light: var(--color-text-light);
+$color-text-disabled: var(--color-text-disabled);
+$color-text-on-primary: var(--color-text-on-primary);
+$color-text-inverse: var(--color-text-inverse);
 
 $color-border: var(--color-border);
-$color-border-light: var(--color-border-light);
-$color-border-focus: var(--color-border-focus);
+$color-border-subtle: var(--color-border-subtle);
+$color-overlay-hover: var(--color-overlay-hover);
+$color-overlay-pressed: var(--color-overlay-pressed);
+$color-overlay-strong: var(--color-overlay-strong);
+
+$color-accent-amber: var(--color-accent-amber);
+$color-accent-violet: var(--color-accent-violet);
+$color-accent-green: var(--color-accent-green);
+$color-accent-teal: var(--color-accent-teal);
 
 $shadow-sm: var(--shadow-sm);
 $shadow-md: var(--shadow-md);
 $shadow-lg: var(--shadow-lg);
 $shadow-focus: var(--shadow-focus);
-
-$color-sidebar-background: var(--color-sidebar-background);
-$color-sidebar-button: var(--color-sidebar-button);
-$color-sidebar-button-hover: var(--color-sidebar-button-hover);
-
-$color-navbar-background: var(--color-navbar-background);
-$color-navbar-text: var(--color-navbar-text);
-
-$color-conversation-header-bg: var(--color-conversation-header-bg);
-$color-conversation-header-text: var(--color-conversation-header-text);
-
-$color-error: var(--color-error);
-
-$color-disabled: var(--color-disabled);
-$color-disabled-text: var(--color-disabled-text);
 
 // Spacing
 $spacing-xs: var(--spacing-xs);
@@ -250,7 +137,6 @@ $radius-xl: var(--radius-xl);
 $widget-radius: var(--widget-radius);
 $widget-gap: var(--widget-gap);
 $settings-page-padding-y: var(--settings-page-padding-y);
-$color-page-background: var(--color-page-background);
 
 // Transitions
 $transition-fast: var(--transition-fast);

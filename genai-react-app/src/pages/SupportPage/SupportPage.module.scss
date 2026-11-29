@@ -25,7 +25,7 @@
     margin: 0;
     font-size: 0.95rem;
     line-height: 1.5;
-    color: $color-text-secondary;
+    color: $color-text-primary;
 }
 
 .sentTitle {
@@ -55,7 +55,7 @@
     margin-bottom: 0.375rem;
     font-size: 0.8rem;
     font-weight: 600;
-    color: $color-text-secondary;
+    color: $color-text-primary;
 }
 
 .input,
@@ -64,14 +64,14 @@
     width: 100%;
     border: 1px solid $color-border;
     border-radius: $radius-lg;
-    background: $color-background-secondary;
+    background: $color-surface;
     color: $color-text-primary;
     font: inherit;
     font-size: 0.9rem;
 
     &:focus {
         outline: 0;
-        border-color: $color-border-focus;
+        border-color: $color-primary;
         box-shadow: $shadow-focus;
     }
 
@@ -92,7 +92,7 @@
 }
 
 .input[aria-invalid='true'] {
-    border-color: $color-error;
+    border-color: $color-danger;
 }
 
 .textArea {
@@ -128,7 +128,7 @@
     margin: 0.375rem 0 0;
     font-size: 0.8rem;
     line-height: 1.45;
-    color: $color-error;
+    color: $color-danger;
 
     a {
         color: inherit;

@@ -39,7 +39,7 @@
     gap: 4px;
     border: 0;
     background: transparent;
-    color: $color-text-secondary;
+    color: $color-text-primary;
     font: inherit;
     font-size: 0.9375rem;
     font-weight: 500;
@@ -76,9 +76,9 @@
 
 .card {
     padding: 24px 28px;
-    border: 1px solid $color-border-light;
+    border: 1px solid $color-border;
     border-radius: 18px;
-    background: $color-background-secondary;
+    background: $color-surface;
     display: flex;
     flex-direction: column;
     gap: 16px;
@@ -104,7 +104,7 @@
     align-items: center;
     justify-content: center;
     font-size: 1.375rem;
-    background: $color-background-tertiary;
+    background: $color-surface-inset;
 
     @include respond-to-tablet {
         width: 44px;
@@ -139,15 +139,15 @@
 .chip {
     padding: 5px 10px;
     border-radius: 999px;
-    background: $color-background-tertiary;
-    color: $color-text-secondary;
+    background: $color-surface-inset;
+    color: $color-text-primary;
     font-size: 0.75rem;
     font-weight: 500;
     line-height: 1;
 }
 
 .chipAccent {
-    background: $color-background-selected;
+    background: $color-primary-subtle;
     color: $color-primary;
     font-weight: 600;
 }
@@ -207,7 +207,7 @@
     padding: 0;
     border: 0;
     background: transparent;
-    color: $color-text-secondary;
+    color: $color-text-primary;
     font: inherit;
     font-size: 0.9rem;
     font-weight: 500;
@@ -221,7 +221,7 @@
     justify-content: space-between;
     gap: 12px;
     padding-top: 16px;
-    border-top: 1px solid $color-border-light;
+    border-top: 1px solid $color-border;
 }
 
 .footNote {
@@ -230,7 +230,7 @@
 
     strong {
         font-weight: 600;
-        color: $color-text-secondary;
+        color: $color-text-primary;
     }
 }
 
@@ -242,7 +242,7 @@
 .banner {
     padding: 12px 14px;
     border-radius: 14px;
-    background: $color-background-selected;
+    background: $color-primary-subtle;
     color: $color-text-primary;
     font-size: 0.875rem;
     line-height: 1.45;
@@ -298,7 +298,7 @@
     }
 
     @include respond-to-tablet {
-        background: $color-background-secondary;
+        background: $color-surface;
     }
 }
 
@@ -317,9 +317,9 @@
 
 .preview {
     padding: 12px 14px;
-    border: 1px solid $color-border-light;
+    border: 1px solid $color-border;
     border-radius: 14px;
-    background: $color-background-secondary;
+    background: $color-surface;
     display: flex;
     flex-direction: column;
     gap: 4px;
@@ -331,7 +331,7 @@
     z-index: 2;
     margin: 0 -16px -40px;
     padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
-    border-top: 1px solid $color-border-light;
+    border-top: 1px solid $color-border;
     background: $color-background;
     display: flex;
     gap: 12px;
@@ -350,9 +350,9 @@
 // ── Rows (phone) ─────────────────────────────────────────────────────────────
 
 .rows {
-    border: 1px solid $color-border-light;
+    border: 1px solid $color-border;
     border-radius: 16px;
-    background: $color-background-secondary;
+    background: $color-surface;
     overflow: hidden;
     display: flex;
     flex-direction: column;
@@ -362,7 +362,7 @@
     min-height: 64px;
     padding: 12px 16px;
     border: 0;
-    border-bottom: 1px solid $color-border-light;
+    border-bottom: 1px solid $color-border;
     background: transparent;
     color: inherit;
     font: inherit;
@@ -378,7 +378,7 @@
     }
 
     &:hover {
-        background: $color-background-hover;
+        background: $color-overlay-hover;
     }
 }
 
@@ -395,15 +395,15 @@
     height: 36px;
     border-radius: 10px;
     flex-shrink: 0;
-    background: $color-background-tertiary;
-    color: $color-text-secondary;
+    background: $color-surface-inset;
+    color: $color-text-primary;
     display: flex;
     align-items: center;
     justify-content: center;
 }
 
 .rowIconAccent {
-    background: $color-background-selected;
+    background: $color-primary-subtle;
     color: $color-primary;
 }
 
@@ -438,9 +438,9 @@
 
 .sideCard {
     padding: 18px;
-    border: 1px solid $color-border-light;
+    border: 1px solid $color-border;
     border-radius: 16px;
-    background: $color-background-secondary;
+    background: $color-surface;
     display: flex;
     flex-direction: column;
     gap: 14px;
@@ -515,8 +515,8 @@
     border-radius: 50%;
     flex-shrink: 0;
     object-fit: cover;
-    background: $color-background-tertiary;
-    color: $color-text-secondary;
+    background: $color-surface-inset;
+    color: $color-text-primary;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -593,7 +593,7 @@
     flex: 1;
     width: 2px;
     margin-top: 6px;
-    background: $color-border-light;
+    background: $color-border;
 }
 
 .entryBody {
@@ -621,14 +621,14 @@
 .badge {
     padding: 2px 7px;
     border-radius: 5px;
-    background: $color-background-tertiary;
-    color: $color-text-secondary;
+    background: $color-surface-inset;
+    color: $color-text-primary;
     font-size: 0.75rem;
     font-weight: 600;
 }
 
 .badgeCurrent {
-    background: $color-background-selected;
+    background: $color-primary-subtle;
     color: $color-primary;
 }
 
@@ -642,9 +642,9 @@
     max-width: 100%;
     min-height: 40px;
     padding: 6px 12px;
-    border: 1px solid $color-border-light;
+    border: 1px solid $color-border;
     border-radius: 10px;
-    background: $color-background-secondary;
+    background: $color-surface;
     color: $color-text-primary;
     text-decoration: none;
     display: flex;
@@ -691,7 +691,7 @@
         margin: 0;
         font-size: 0.9rem;
         line-height: 1.55;
-        color: $color-text-secondary;
+        color: $color-text-primary;
         overflow-wrap: anywhere;
         white-space: pre-wrap;
     }
@@ -716,7 +716,7 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    color: $color-text-secondary;
+    color: $color-text-primary;
     font-size: 0.9rem;
     font-weight: 500;
     text-decoration: none;
@@ -744,9 +744,9 @@
     list-style: none;
     margin: 0;
     padding: 0;
-    border: 1px solid $color-border-light;
+    border: 1px solid $color-border;
     border-radius: 16px;
-    background: $color-background-secondary;
+    background: $color-surface;
     overflow: hidden;
 }
 
@@ -760,7 +760,7 @@
 .convRow {
     min-height: 64px;
     padding: 12px 16px;
-    border-bottom: 1px solid $color-border-light;
+    border-bottom: 1px solid $color-border;
     color: inherit;
     text-decoration: none;
     display: flex;
@@ -773,7 +773,7 @@
 }
 
 a.convRow:hover {
-    background: $color-background-hover;
+    background: $color-overlay-hover;
 }
 
 .convListPlain .convRow {
@@ -832,7 +832,7 @@ a.convRow:hover {
     border: 1px solid $color-border;
     border-radius: 50%;
     background: $color-background;
-    color: $color-text-secondary;
+    color: $color-text-primary;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -846,9 +846,9 @@ a.convRow:hover {
     z-index: 20;
     min-width: 200px;
     padding: 6px;
-    border: 1px solid $color-border-light;
+    border: 1px solid $color-border;
     border-radius: 12px;
-    background: $color-background-secondary;
+    background: $color-surface;
     box-shadow: $shadow-lg;
 }
 
@@ -867,12 +867,12 @@ a.convRow:hover {
     cursor: pointer;
 
     &:hover {
-        background: $color-background-hover;
+        background: $color-overlay-hover;
     }
 }
 
 .moreItemDanger {
-    color: $color-error;
+    color: $color-danger;
 }
 
 // ── States ───────────────────────────────────────────────────────────────────

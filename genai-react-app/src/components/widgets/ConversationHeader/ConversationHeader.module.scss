@@ -16,7 +16,7 @@
     height: 16px;
     padding: 0 5px;
     border-radius: 8px;
-    background-color: var(--color-button-primary);
+    background-color: var(--color-primary);
     color: #ffffff;
     font-size: 0.65625rem;
     font-weight: 700;
@@ -63,7 +63,7 @@
     overflow: hidden;
     border: 1px solid var(--color-border);
     border-radius: 12px;
-    background: var(--color-primary-light);
+    background: var(--color-primary-subtle);
     color: var(--color-text-primary);
     font-size: 0.75rem;
     text-overflow: ellipsis;
@@ -81,7 +81,7 @@
     overflow: hidden;
     border: 1px solid var(--color-border);
     border-radius: 14px;
-    background: var(--color-primary-light);
+    background: var(--color-primary-subtle);
     color: var(--color-text-primary);
     font-size: 0.8125rem;
     text-overflow: ellipsis;
