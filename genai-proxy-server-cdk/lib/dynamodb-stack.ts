@@ -680,6 +680,22 @@ export class DynamoDBStack extends cdk.Stack {
             },
         };
 
+        // The helper library: helper profiles (spawn_agent subagents) an
+        // account defines once and any of its agents reuses. PK=customerId
+        // ("System" for the read-only built-ins every account sees),
+        // SK=helperId. No GSI: listing and lookups always carry the account.
+        const customerHelpersTableProps: CreateTableProps = {
+            tableName: 'CustomerHelpers',
+            partitionKey: {
+                name: 'customerId',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'helperId',
+                type: dynamodb.AttributeType.STRING,
+            },
+        };
+
         // Customer-owned projects grouping conversations in the history
         // sidebar. PK=customerId, SK=projectId. No GSI: every access path
         // (list, get, rename, delete) already carries the authenticated
@@ -791,6 +807,7 @@ export class DynamoDBStack extends cdk.Stack {
         const customerMemoryTable = createDefaultDynamoDbTable(this, customerMemoryTableProps);
         const nodePresetsTable = createDefaultDynamoDbTable(this, nodePresetsTableProps);
         const customerProjectsTable = createDefaultDynamoDbTable(this, customerProjectsTableProps);
+        const customerHelpersTable = createDefaultDynamoDbTable(this, customerHelpersTableProps);
         const purgeJobsTable = createDefaultDynamoDbTable(this, purgeJobsTableProps);
         const usageRateCardTable = createDefaultDynamoDbTable(this, usageRateCardTableProps);
         const vectorSyncPendingTable = createDefaultDynamoDbTable(this, vectorSyncPendingTableProps);
@@ -804,7 +821,8 @@ export class DynamoDBStack extends cdk.Stack {
             instructionUsageTable, instructionUsageSeenTable,
             usernameLookupTable, customerNotesTable, customerDeveloperApiKeyTable,
             requestAgentMapTable, customerMemoryTable, nodePresetsTable, customerProjectsTable,
-            purgeJobsTable, usageRateCardTable, vectorSyncPendingTable, contentReportsTable, customerBlocksTable
+            purgeJobsTable, usageRateCardTable, vectorSyncPendingTable, contentReportsTable, customerBlocksTable,
+            customerHelpersTable
         );
     }
 }
