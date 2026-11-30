@@ -20,6 +20,7 @@ import com.genflowly.DynamoDBConstants.VERSION_KEY
 import com.genflowly.GENERATION_NODE_TYPE
 import com.genflowly.models.AgentCategory
 import com.genflowly.models.GenerationNodeConfig
+import com.genflowly.models.GraphNodeTypes
 import com.genflowly.models.NodeModelPreference
 import com.genflowly.SYSTEM_SCOPE
 import com.genflowly.repository.CacheVersionRepository
@@ -432,6 +433,7 @@ class GraphService(
     // ─── Graph Nodes ──────────────────────────────────────────────────────────
 
     suspend fun createGraphNode(customerId: String, req: CreateGraphNodeRequest): GraphNodeResponse {
+        GraphNodeTypes.requireAllowed(req.nodeType, "Node '${req.name}'")
         val nodeId = com.genflowly.models.generateNodeId()
         graphRepository.createCustomerGraphNode(customerId, nodeId, req.nodeType, req.name, req.config)
         logger.info { "Created graph node $nodeId for customer $customerId" }
@@ -450,6 +452,7 @@ class GraphService(
         val current = graphRepository.getCustomerGraphNode(nodeId)
             ?: error("Graph node $nodeId not found")
         requireOwnership(current, customerId, "node", nodeId)
+        req.nodeType?.let { GraphNodeTypes.requireAllowed(it, "Node '$nodeId'") }
 
         val updated = graphRepository.updateCustomerGraphNode(
             nodeId = nodeId,
@@ -933,6 +936,7 @@ class GraphService(
             require(n.tempId != "__end__") { "tempId must not be '__end__'." }
             require(seen.add(n.tempId)) { "Duplicate tempId '${n.tempId}'." }
             require(n.nodeType.isNotBlank()) { "Node '${n.tempId}' is missing nodeType." }
+            GraphNodeTypes.requireAllowed(n.nodeType, "Node '${n.tempId}'")
             require(n.name.isNotBlank()) { "Node '${n.tempId}' is missing a name." }
         }
     }

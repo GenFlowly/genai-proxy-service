@@ -4,6 +4,7 @@ from typing import Any
 
 from langgraph.graph import END, StateGraph
 
+from graph import node_types
 from graph.bounded_cache import BoundedCache
 from graph.nodes.human_input import human_input
 from graph.nodes.llm_node import make_llm_node
@@ -90,16 +91,16 @@ def _make_condition_router(condition: dict, routes: dict[str, str]):
 
 
 def _build_node_fn(node_type: str, node_id: str):
-    # RETRIEVAL / WEB_SEARCH / RESPONSE_GENERATOR_WITH_REFLECTION are gone:
-    # knowledge and web search are model-triggered tools bound by TOOL_EXECUTOR
-    # (search_knowledge_base / web_search), and reflection loops belong to the
-    # generator's own tool loop. Their graph records were soft-deleted; any
-    # unknown type that resurfaces falls through to a generic LLM node.
-    if node_type == "MEMORY":
+    # Knowledge and web search are model-triggered tools bound by
+    # TOOL_EXECUTOR, so RETRIEVAL / WEB_SEARCH / RESPONSE_GENERATOR_WITH_REFLECTION
+    # are not node types; a stored node of any type outside the shared list
+    # fails the build instead of running as something it isn't.
+    kind = node_types.node_kind(node_type, node_id)
+    if kind == node_types.MEMORY:
         return memory(node_id)
-    if node_type == "TOOL_EXECUTOR":
+    if kind == node_types.TOOLS:
         return tool_executor(node_id)
-    if node_type == "HUMAN_INPUT":
+    if kind == node_types.HUMAN_INPUT:
         return human_input(node_id)
     return make_llm_node(node_type, node_id)
 
