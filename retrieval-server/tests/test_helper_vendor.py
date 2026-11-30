@@ -1,0 +1,197 @@
+"""
+Helpers (spawn_agent children) on any vendor, and helpers never calling
+helpers: a real Agent ⇄ Tools graph spawning a real child loop, with only the
+vendor call and the key lookup stubbed.
+
+Run with `python -m unittest tests.test_helper_vendor`.
+"""
+import json
+import unittest
+from unittest.mock import patch
+
+from langchain_core.messages import AIMessage
+
+import graph.credentials as credentials_module
+import graph.nodes.llm_node as llm_node_module
+import graph.subagent as subagent_module
+from graph.dynamic_graph import _build_workflow
+from graph.subagent import MAX_DEPTH, run_subagent
+from graph.spawn_tool import SpawnAgentTool
+from graph_tools.base import ToolContext
+
+_AGENT = "NODagent"
+_TOOLS = "NODtools"
+
+
+class _Vendors:
+    """The parent (the only call with spawn_agent bound) first spawns the
+    helper, then answers; the helper answers at once. Records every build."""
+
+    def __init__(self, keys: dict):
+        self.keys = keys
+        self.builds = []  # (provider, model, credentials, bound tool names)
+        self.parent_calls = 0
+        self.parent_messages = []
+
+    def resolve(self, customer_id, provider):
+        key = self.keys.get(provider)
+        return {f"{provider}_api_key": key} if key else {}
+
+    def build(self, provider, creds, model, max_tokens, betas, tools_bound, tool_specs, *args, **kwargs):
+        names = [s.get("name") or (s.get("function") or {}).get("name") for s in tool_specs or []]
+        self.builds.append((provider, model, creds, names))
+        vendors = self
+
+        class _LLM:
+            async def ainvoke(self, messages):
+                if "spawn_agent" in names:
+                    vendors.parent_calls += 1
+                    vendors.parent_messages = messages
+                    if vendors.parent_calls == 1:
+                        msg = AIMessage(content="Let me ask the checker.", tool_calls=[{
+                            "id": "call_1", "name": "spawn_agent",
+                            "args": {"purpose": "check", "prompt": "Check: is water wet?", "agent_type": "checker"},
+                        }])
+                    else:
+                        msg = AIMessage(content="Parent answer.")
+                else:
+                    msg = AIMessage(content=f"Helper report from {provider}.")
+                msg.usage_metadata = {"input_tokens": 5, "output_tokens": 2, "total_tokens": 7}
+                return msg
+
+        return _LLM(), None
+
+
+def _parent_graph():
+    nodes = [{"nodeId": _AGENT, "nodeType": "RESPONSE_GENERATOR"}, {"nodeId": _TOOLS, "nodeType": "TOOL_EXECUTOR"}]
+    record = {
+        "graphId": "GRtest", "entryPoint": _AGENT, "maxIterations": 5,
+        "edges": json.dumps({"edges": [{"from": _TOOLS, "to": _AGENT}], "conditional_edges": [{
+            "from": _AGENT, "condition_type": "tool_route",
+            "routes": {"builtin": _TOOLS, "caller": "__end__", "none": "__end__"}}]}),
+    }
+    workflow, limit = _build_workflow(record, nodes)
+    return workflow.compile(), limit
+
+
+def _parent_state(profile: dict) -> dict:
+    return {
+        "customer_id": "cust-1", "client": "test", "data_type": "text", "request_source": "conversation",
+        "original_query": "is water wet?", "llm_credentials": {"openai_api_key": "sk-parent"},
+        "llm_provider": "openai", "llm_model": "gpt-5.4-nano", "conversation_history": [],
+        "query_images": [], "query_files": [], "tools": [], "query_tool_results": [],
+        "builtin_tools": ["spawn_agent"], "loop_messages": [], "trace": [], "scratch": {}, "usage": {},
+        "memory_enabled": False,
+        "node_configs": {
+            _AGENT: {"output_key": "generated_response", "input_template": "{original_query}",
+                     "response_format": "text", "include_conversation_history": False},
+            _TOOLS: {"tools": ["spawn_agent"], "subagents": [profile]},
+        },
+        "request_system_prompt": "You are helpful.",
+    }
+
+
+async def _run_parent(profile: dict, keys: dict):
+    vendors = _Vendors(keys)
+    graph, limit = _parent_graph()
+    with patch.object(llm_node_module, "_build_llm_and_structured", side_effect=vendors.build), \
+            patch.object(credentials_module, "resolve_credentials", side_effect=vendors.resolve), \
+            patch.object(subagent_module, "resolve_credentials", side_effect=vendors.resolve):
+        result = await graph.ainvoke(_parent_state(profile), config={"recursion_limit": limit})
+    return vendors, result
+
+
+def _spawn_call(result: dict) -> dict:
+    for entry in result.get("trace") or []:
+        for call in entry.get("calls") or []:
+            if call.get("name") == "spawn_agent":
+                return call
+    raise AssertionError("no spawn_agent call in the trace")
+
+
+class HelperVendorTest(unittest.IsolatedAsyncioTestCase):
+    async def test_a_helper_on_another_vendor_uses_that_vendor_and_its_key(self):
+        profile = {"name": "checker", "description": "checks facts", "vendor": "xai", "model": "grok-4.3",
+                   "tools": ["write_todos"]}
+        vendors, result = await _run_parent(profile, {"openai": "sk-parent", "xai": "xai-key"})
+
+        helper = [b for b in vendors.builds if b[0] == "xai"]
+        self.assertEqual(len(helper), 1)
+        self.assertEqual(helper[0][1], "grok-4.3")
+        self.assertEqual(helper[0][2], {"xai_api_key": "xai-key"})
+        self.assertTrue(all(b[2] == {"openai_api_key": "sk-parent"} for b in vendors.builds if b[0] == "openai"))
+        self.assertTrue(all("spawn_agent" in b[3] for b in vendors.builds if b[0] == "openai"))
+        self.assertEqual(result["generated_response"], "Parent answer.")
+        call = _spawn_call(result)
+        self.assertEqual(call["details"]["subagent_vendor"], "xai")
+        self.assertEqual(call["details"]["subagent_model"], "grok-4.3")
+        self.assertIn("Helper report from xai.", call["result_excerpt"])
+
+    async def test_vendor_names_from_the_proxy_are_accepted(self):
+        profile = {"name": "checker", "vendor": "OPENAI", "tools": ["write_todos"]}
+        vendors, result = await _run_parent(profile, {"openai": "sk-parent"})
+        self.assertEqual({b[0] for b in vendors.builds}, {"openai"})
+        self.assertIn("Helper report from openai.", _spawn_call(result)["result_excerpt"])
+
+    async def test_a_missing_key_is_a_tool_error_and_the_parent_still_answers(self):
+        profile = {"name": "checker", "vendor": "xai", "model": "grok-4.3"}
+        vendors, result = await _run_parent(profile, {"openai": "sk-parent"})
+
+        self.assertFalse([b for b in vendors.builds if b[0] == "xai"])
+        call = _spawn_call(result)
+        self.assertTrue(call["result_excerpt"].startswith("No xAI key on this account, so the 'checker' helper can't run."))
+        replayed = " ".join(str(m.content) for m in vendors.parent_messages)
+        self.assertIn("No xAI key on this account", replayed)
+        self.assertEqual(result["generated_response"], "Parent answer.")
+
+    async def test_a_helper_on_another_vendor_needs_a_model(self):
+        out = await run_subagent(
+            {"customer_id": "cust-1", "llm_provider": "openai", "llm_model": "gpt-5.4-nano"},
+            {"name": "checker", "vendor": "xai"}, "task", depth=1,
+        )
+        self.assertEqual(out["refusal"], "The 'checker' helper runs on xAI but names no model. Do this task yourself.")
+
+
+class NoNestingTest(unittest.IsolatedAsyncioTestCase):
+    async def test_a_helper_never_gets_spawn_agent_or_memory_tools(self):
+        profile = {"name": "checker", "tools": ["spawn_agent", "search_memories", "write_todos"],
+                   "subagents": [{"name": "deeper", "description": "nested"}]}
+        vendors, result = await _run_parent(profile, {"openai": "sk-parent"})
+
+        helper_builds = vendors.builds[1:-1]
+        self.assertEqual(len(helper_builds), 1)
+        self.assertEqual(helper_builds[0][3], ["write_todos"])
+        self.assertEqual(result["generated_response"], "Parent answer.")
+
+    async def test_a_stored_profile_with_subagents_still_runs(self):
+        profile = {"name": "checker", "tools": ["write_todos"], "subagents": [{"name": "deeper"}]}
+        _, result = await _run_parent(profile, {"openai": "sk-parent"})
+        self.assertIn("Helper report from openai.", _spawn_call(result)["result_excerpt"])
+
+    async def test_spawn_agent_refuses_below_the_root(self):
+        self.assertEqual(MAX_DEPTH, 1)
+        context = ToolContext(customer_id="cust-1", store=None, runtime={"depth": 1, "spawn": None, "subagents": []})
+        result = await SpawnAgentTool().run({"purpose": "x", "prompt": "do it"}, context)
+        self.assertIn("nesting limit", result.content)
+
+
+class CredentialsForTest(unittest.TestCase):
+    def test_request_credentials_cover_only_their_own_vendor(self):
+        with patch.object(credentials_module, "resolve_credentials", return_value={"xai_api_key": "k"}) as resolve:
+            same = credentials_module.credentials_for(
+                {"customer_id": "c", "llm_provider": "openai", "llm_credentials": {"openai_api_key": "sk"}})
+            other = credentials_module.credentials_for(
+                {"customer_id": "c", "llm_provider": "xai", "llm_credentials": {"openai_api_key": "sk"}})
+        self.assertEqual(same, {"openai_api_key": "sk"})
+        self.assertEqual(other, {"xai_api_key": "k"})
+        resolve.assert_called_once_with("c", "xai")
+
+    def test_vendor_names_map_to_providers(self):
+        self.assertEqual(credentials_module.provider_for_vendor("CLAUDE"), "anthropic")
+        self.assertEqual(credentials_module.provider_for_vendor("OPENAI"), "openai")
+        self.assertEqual(credentials_module.provider_for_vendor("xai"), "xai")
+        self.assertEqual(credentials_module.provider_for_vendor("anthropic"), "anthropic")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -38,6 +38,7 @@ from langgraph.graph import END, StateGraph
 import durable_runtime
 from content_logging import redact
 
+from graph.credentials import provider_for_vendor, provider_label, resolve_credentials
 from graph.entitlements import entitled_tools
 from graph.state import RetrievalState
 from graph_tools.base import UNAVAILABLE_TOOLS_KEY
@@ -47,9 +48,13 @@ logger = logging.getLogger(__name__)
 _GENERATOR_ID = "subagent_generator"
 _EXECUTOR_ID = "subagent_tools"
 
-# Hard ceiling on nesting: the root run is depth 0, its children depth 1, and
-# a depth-1 child may spawn depth-2 workers; depth 2 may not spawn at all.
-MAX_DEPTH = 2
+# Helpers never call helpers (as with Claude Code subagents): the root run is
+# depth 0 and only it may spawn; its depth-1 children never get spawn_agent.
+MAX_DEPTH = 1
+
+# A helper never gets these, whatever its profile lists: delegation stays
+# with the main agent, and learned memories belong to the person's own turn.
+_HELPER_BLOCKED_TOOLS = frozenset({"spawn_agent", "search_memories"})
 
 DEFAULT_SUBAGENT_TOOLS = [
     "search_knowledge_base", "web_search", "fs_write", "fs_read", "fs_list",
@@ -154,14 +159,23 @@ async def run_subagent(
     as a DBOS child workflow, its start and its result taken in the turns the
     slot gives (call order across the round's children).
     """
-    tools = [t for t in (profile.get("tools") or DEFAULT_SUBAGENT_TOOLS) if t]
-    if depth >= MAX_DEPTH:
-        # Depth cap is enforced by the spawn tool before calling here too;
-        # stripping spawn_agent from the leaf's toolset is the belt to that
-        # suspender.
-        tools = [t for t in tools if t != "spawn_agent"]
+    tools = [t for t in (profile.get("tools") or DEFAULT_SUBAGENT_TOOLS) if t and t not in _HELPER_BLOCKED_TOOLS]
     # A child is the same customer: it gets no tool the root couldn't bind.
     tools = entitled_tools(tools, parent_state.get("entitlements"))
+
+    name = profile.get("name")
+    parent_provider = parent_state["llm_provider"]
+    provider = provider_for_vendor(profile.get("vendor") or "") or parent_provider
+    model = profile.get("model") or (parent_state.get("llm_model") if provider == parent_provider else None)
+    if provider != parent_provider:
+        label = provider_label(provider)
+        if not model:
+            return _refused(f"The '{name}' helper runs on {label} but names no model. Do this task yourself.")
+        if not resolve_credentials(parent_state["customer_id"], provider):
+            return _refused(
+                f"No {label} key on this account, so the '{name}' helper can't run. "
+                "Do this task yourself or use another helper."
+            )
 
     max_rounds = int(profile.get("max_iterations") or _DEFAULT_CHILD_MAX_ITERATIONS)
     child_configs = {
@@ -176,10 +190,7 @@ async def run_subagent(
             ),
             "max_rounds": max_rounds,
         },
-        _EXECUTOR_ID: {
-            "tools": tools,
-            "subagents": profile.get("subagents") or [],
-        },
+        _EXECUTOR_ID: {"tools": tools},
     }
 
     parent_scratch = parent_state.get("scratch") or {}
@@ -199,9 +210,11 @@ async def run_subagent(
         "top_n": parent_state.get("top_n", 5),
         "search_params": parent_state.get("search_params") or {},
         "similarity_threshold": parent_state.get("similarity_threshold", 0.6),
-        "llm_credentials": parent_state.get("llm_credentials") or {},
-        "llm_provider": parent_state["llm_provider"],
-        "llm_model": profile.get("model") or parent_state.get("llm_model"),
+        # Request-supplied credentials are the parent vendor's; a helper on
+        # another vendor resolves its own key (graph.credentials.credentials_for).
+        "llm_credentials": (parent_state.get("llm_credentials") or {}) if provider == parent_provider else {},
+        "llm_provider": provider,
+        "llm_model": model,
         "llm_max_tokens": parent_state.get("llm_max_tokens"),
         "conversation_history": [],
         "query_images": [],
@@ -250,14 +263,23 @@ async def run_subagent(
     from graph.dynamic_graph import recursion_limit_for
 
     recursion_limit = recursion_limit_for(max_rounds, 2)
-    name = profile.get("name")
     logger.info(
-        "Subagent '%s' START — depth=%d tools=%s prompt='%s'",
-        name, depth, tools, redact(prompt, 120),
+        "Subagent '%s' START — depth=%d vendor=%s model=%s tools=%s prompt='%s'",
+        name, depth, provider, model, tools, redact(prompt, 120),
     )
     if child_slot is not None:
-        return await _run_as_child_workflow(child_state, recursion_limit, name, child_slot)
-    return await _run_child_loop(child_state, recursion_limit, name)
+        out = await _run_as_child_workflow(child_state, recursion_limit, name, child_slot)
+    else:
+        out = await _run_child_loop(child_state, recursion_limit, name)
+    return {**out, "vendor": provider, "model": model}
+
+
+def _refused(message: str) -> dict:
+    """A helper that can't start: `message` goes to the parent as the tool
+    result, word for word."""
+    logger.warning("Subagent refused — %s", message)
+    return {"content": "", "usage": None, "trace": [], "artifacts": [], "sources": [],
+            "error": message, "refusal": message}
 
 
 def _failed(e: BaseException) -> dict:

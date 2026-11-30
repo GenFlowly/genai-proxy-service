@@ -143,6 +143,11 @@ class SpawnAgentTool(GraphTool):
             "subagent": name,
             "subagent_trace": (out.get("trace") or [])[:_MAX_CHILD_TRACE_ENTRIES],
         }
+        if out.get("vendor"):
+            details["subagent_vendor"] = out["vendor"]
+            details["subagent_model"] = out.get("model")
+        if out.get("refusal"):
+            return ToolResult(content=out["refusal"], details=details)
         artifacts = [Artifact(**a) for a in out.get("artifacts") or []]
         # A provider that refused this account in the child refuses it for
         # the parent too, so the parent stops calling that tool as well.

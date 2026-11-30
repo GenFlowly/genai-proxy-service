@@ -18,6 +18,7 @@ import com.genflowly.DynamoDBConstants.NODE_NAME_KEY
 import com.genflowly.DynamoDBConstants.NODE_TYPE_KEY
 import com.genflowly.DynamoDBConstants.VERSION_KEY
 import com.genflowly.GENERATION_NODE_TYPE
+import com.genflowly.TOOL_EXECUTOR_NODE_TYPE
 import com.genflowly.models.AgentCategory
 import com.genflowly.models.GenerationNodeConfig
 import com.genflowly.models.GraphNodeTypes
@@ -43,6 +44,8 @@ import com.genflowly.models.api.UpdateAgentNodePatch
 import com.genflowly.models.api.UpdateAgentRequest
 import com.genflowly.models.api.UpdateCustomerGraphRequest
 import com.genflowly.models.api.UpdateGraphNodeRequest
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -241,7 +244,7 @@ class GraphService(
                 nodeId = nodeIdByTempId.getValue(node.tempId),
                 nodeType = node.nodeType,
                 name = node.name,
-                config = node.config,
+                config = storedConfig(node.nodeType, node.config),
             )
         }
         val created = graphRepository.createCustomerGraphIfAbsent(
@@ -435,7 +438,7 @@ class GraphService(
     suspend fun createGraphNode(customerId: String, req: CreateGraphNodeRequest): GraphNodeResponse {
         GraphNodeTypes.requireAllowed(req.nodeType, "Node '${req.name}'")
         val nodeId = com.genflowly.models.generateNodeId()
-        graphRepository.createCustomerGraphNode(customerId, nodeId, req.nodeType, req.name, req.config)
+        graphRepository.createCustomerGraphNode(customerId, nodeId, req.nodeType, req.name, storedConfig(req.nodeType, req.config))
         logger.info { "Created graph node $nodeId for customer $customerId" }
         bumpAgentsVersion(customerId)
         return GraphNodeResponse(
@@ -454,11 +457,12 @@ class GraphService(
         requireOwnership(current, customerId, "node", nodeId)
         req.nodeType?.let { GraphNodeTypes.requireAllowed(it, "Node '$nodeId'") }
 
+        val nodeType = req.nodeType ?: current[NODE_TYPE_KEY]!!.s()
         val updated = graphRepository.updateCustomerGraphNode(
             nodeId = nodeId,
-            nodeType = req.nodeType ?: current[NODE_TYPE_KEY]!!.s(),
+            nodeType = nodeType,
             name = req.name ?: current[NODE_NAME_KEY]!!.s(),
-            config = req.config ?: current[NODE_CONFIG_KEY]!!.s(),
+            config = storedConfig(nodeType, req.config ?: current[NODE_CONFIG_KEY]!!.s()),
         )
         bumpAgentsVersion(customerId)
         return nodeItemToResponse(updated)
@@ -723,7 +727,7 @@ class GraphService(
                 nodeId = idMap.getValue(node.tempId),
                 nodeType = node.nodeType,
                 name = node.name,
-                config = node.config,
+                config = storedConfig(node.nodeType, node.config),
             )
         }
         val graphId = com.genflowly.models.generateGraphId()
@@ -881,18 +885,19 @@ class GraphService(
                 nodeId = idMap.getValue(n.tempId),
                 nodeType = n.nodeType,
                 name = n.name,
-                config = n.config,
+                config = storedConfig(n.nodeType, n.config),
             )
         }
         req.nodes?.forEach { patch ->
             val existingNode = nodeById[patch.nodeId]
                 ?: throw IllegalArgumentException("Node '${patch.nodeId}' is not part of graph '$graphId'.")
             if (patch.name != null || patch.config != null) {
+                val nodeType = existingNode[NODE_TYPE_KEY]?.s() ?: ""
                 graphRepository.updateCustomerGraphNode(
                     nodeId   = patch.nodeId,
-                    nodeType = existingNode[NODE_TYPE_KEY]?.s() ?: "",
+                    nodeType = nodeType,
                     name     = patch.name   ?: existingNode[NODE_NAME_KEY]?.s()   ?: "",
-                    config   = patch.config ?: existingNode[NODE_CONFIG_KEY]?.s() ?: "{}",
+                    config   = storedConfig(nodeType, patch.config ?: existingNode[NODE_CONFIG_KEY]?.s() ?: "{}"),
                 )
                 logger.info { "Updated node ${patch.nodeId} for agent $graphId" }
             }
@@ -939,6 +944,19 @@ class GraphService(
             GraphNodeTypes.requireAllowed(n.nodeType, "Node '${n.tempId}'")
             require(n.name.isNotBlank()) { "Node '${n.tempId}' is missing a name." }
         }
+    }
+
+    /**
+     * Helpers never call helpers, so a helper profile's own `subagents` list
+     * in a Tools step's config is dropped before the config is stored.
+     */
+    private fun storedConfig(nodeType: String, config: String): String {
+        if (nodeType != TOOL_EXECUTOR_NODE_TYPE) return config
+        val obj = runCatching { nodeConfigJson.parseToJsonElement(config) as? JsonObject }.getOrNull() ?: return config
+        val helpers = obj["subagents"] as? JsonArray ?: return config
+        if (helpers.none { (it as? JsonObject)?.containsKey("subagents") == true }) return config
+        val cleaned = JsonArray(helpers.map { h -> (h as? JsonObject)?.let { JsonObject(it - "subagents") } ?: h })
+        return JsonObject(obj + ("subagents" to cleaned)).toString()
     }
 
     /**
