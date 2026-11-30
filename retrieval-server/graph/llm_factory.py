@@ -3,7 +3,27 @@ from typing import Optional
 
 from langchain_core.language_models import BaseChatModel
 
+from graph.model_capabilities import supports_temperature
+
 logger = logging.getLogger(__name__)
+
+# (provider, model) pairs already logged as dropping a step's temperature.
+_temperature_dropped: set[tuple[str, str]] = set()
+
+
+def _temperature_kwargs(provider: str, model: Optional[str], temperature: Optional[float], thinking_on: bool) -> dict:
+    """{"temperature": t} when the call can take it, else {} (logged once per
+    model). Anthropic only accepts its default temperature while thinking."""
+    if temperature is None:
+        return {}
+    if supports_temperature(provider, model) and not thinking_on:
+        return {"temperature": temperature}
+    key = (provider, model or "")
+    if key not in _temperature_dropped:
+        _temperature_dropped.add(key)
+        reason = "thinking is on" if thinking_on else "the model takes only its default"
+        logger.info("LLM factory: temperature %s left out for %s/%s (%s)", temperature, provider, model, reason)
+    return {}
 
 _DEFAULTS = {
     "anthropic": "claude-sonnet-4-6",
@@ -73,6 +93,7 @@ def get_llm(
     betas: Optional[list[str]] = None,
     thinking: bool = False,
     thinking_level: Optional[str] = None,
+    temperature: Optional[float] = None,
 ) -> BaseChatModel:
     resolved_model = model or _DEFAULTS.get(provider)
     logger.info("LLM factory: provider=%s model=%s max_tokens=%d betas=%s", provider, resolved_model, max_tokens, betas)
@@ -96,6 +117,7 @@ def get_llm(
             kwargs["thinking"] = {"type": "adaptive"}
             if thinking_level in ("low", "medium", "high"):
                 kwargs["effort"] = thinking_level
+        kwargs.update(_temperature_kwargs(provider, resolved_model, temperature, "thinking" in kwargs))
         return ChatAnthropic(
             model=resolved_model,
             api_key=key,
@@ -137,6 +159,7 @@ def get_llm(
                     )
             else:
                 kwargs["reasoning_effort"] = thinking_level
+        kwargs.update(_temperature_kwargs(provider, resolved_model, temperature, False))
         return ChatOpenAI(
             model=resolved_model,
             api_key=key,
@@ -171,6 +194,7 @@ def get_llm(
                 logger.info(
                     "LLM factory: thinking_level unsupported on %s — ignored", model_id
                 )
+        kwargs.update(_temperature_kwargs(provider, resolved_model, temperature, False))
         return ChatGoogleGenerativeAI(
             model=resolved_model,
             google_api_key=key,
@@ -197,6 +221,7 @@ def get_llm(
                 max_tokens=max_tokens,
                 max_retries=_MAX_RETRIES,
                 **{key_kwarg: key},
+                **_temperature_kwargs(provider, resolved_model, temperature, False),
             )
         except Exception as e:
             # A native package that fails to import or construct must not take
@@ -205,7 +230,7 @@ def get_llm(
                 "LLM factory: native %s (%s.%s) unavailable (%s); falling back to LiteLLM",
                 provider, module_name, class_name, e,
             )
-            return _litellm_llm(provider, credentials, resolved_model, max_tokens)
+            return _litellm_llm(provider, credentials, resolved_model, max_tokens, temperature)
 
     else:
         # Long-tail BYOK providers: one normalized client over each vendor's
@@ -215,7 +240,7 @@ def get_llm(
                 "LLM factory: thinking_level not supported for provider %s — ignored",
                 provider,
             )
-        return _litellm_llm(provider, credentials, resolved_model, max_tokens)
+        return _litellm_llm(provider, credentials, resolved_model, max_tokens, temperature)
 
 
 def _litellm_llm(
@@ -223,6 +248,7 @@ def _litellm_llm(
     credentials: dict,
     model: Optional[str],
     max_tokens: int,
+    temperature: Optional[float] = None,
 ) -> BaseChatModel:
     from langchain_litellm import ChatLiteLLM
 
@@ -237,4 +263,5 @@ def _litellm_llm(
         api_key=key,
         max_tokens=max_tokens,
         max_retries=_MAX_RETRIES,
+        **_temperature_kwargs(provider, model, temperature, False),
     )

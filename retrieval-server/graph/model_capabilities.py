@@ -88,3 +88,16 @@ def model_capabilities(provider: str | None, model: str | None) -> ModelCaps:
         logger.warning("model_capabilities: litellm lookup failed for %s/%s: %s", provider_l, model, e)
         info = {}
     return caps_from_info(provider_l, model, info)
+
+
+# OpenAI reasoning models take only their default temperature: any other
+# value is a 400, so the factory leaves temperature out for them.
+_NO_TEMPERATURE_PREFIXES = {
+    "openai": ("gpt-5", "o1", "o3", "o4"),
+}
+
+
+def supports_temperature(provider: str | None, model: str | None) -> bool:
+    """Whether a step's temperature can be sent to this model."""
+    prefixes = _NO_TEMPERATURE_PREFIXES.get((provider or "").lower(), ())
+    return not (model or "").startswith(prefixes)

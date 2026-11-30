@@ -206,4 +206,34 @@ class GraphValidationServiceTest {
         }
         assertTrue(e.message!!.contains("Node 'B' has unknown node type ''"), e.message)
     }
+
+    private fun validateConfig(config: String) = GraphValidationService.validateAgentUpdate(
+        nodeIds = listOf("NODgen"),
+        nodeTypeById = mapOf("NODgen" to "GENERATION"),
+        entryPoint = "NODgen",
+        edgesJson = """{"edges":[{"from":"NODgen","to":"__end__"}]}""",
+        maxIterations = 10,
+        name = null,
+        isDefault = null,
+        isOnlyGraph = false,
+        nodePatchConfigs = mapOf("NODgen" to config),
+    )
+
+    @Test
+    fun `temperature from 0 to 2 or unset is accepted`() {
+        for (value in listOf("0", "0.2", "0.7", "1.0", "2", "null")) {
+            validateConfig("""{"output_key":"summary","temperature":$value}""")
+        }
+        validateConfig("""{"output_key":"summary"}""")
+    }
+
+    @Test
+    fun `temperature outside 0 to 2 or not a number is rejected with the step id`() {
+        for (value in listOf("3.0", "-1", "\"abc\"", "\"0.5\"", "true", "[1]")) {
+            val e = assertFailsWith<IllegalArgumentException>("temperature $value") {
+                validateConfig("""{"output_key":"summary","temperature":$value}""")
+            }
+            assertTrue(e.message!!.startsWith("Node 'NODgen': temperature must be a number from 0 to 2"), e.message)
+        }
+    }
 }
