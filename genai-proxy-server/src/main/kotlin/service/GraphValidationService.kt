@@ -60,6 +60,11 @@ private val logger = KotlinLogging.logger {}
  *     names the key it saves its results to. maxParallel is 1 to 10
  *     (default 5), maxItems 1 to 100 (default 20), and a fixed list fits it.
  *     A step sits inside one Parallel or For each step at most.
+ * 17. A Loop step lists the LLM or Memory steps one pass runs (the step
+ *     rules of 16), an exit route {key, type: value | bool | list_empty,
+ *     value for "value"} and maxPasses, 1 to 10. Its passes repeat without
+ *     edges, so rule 6 still rejects every cycle in the edges but the tool
+ *     loop. A step sits inside one Parallel, For each or Loop step at most.
  */
 object GraphValidationService {
 
@@ -408,6 +413,12 @@ object GraphValidationService {
         val implied = mutableMapOf<String, MutableList<String>>()
         val owner = mutableMapOf<String, String>()
 
+        fun flowName(flowId: String) = when (nodeTypeById[flowId]) {
+            "FOR_EACH" -> "For each"
+            "LOOP" -> "Loop"
+            else -> "Parallel"
+        }
+
         fun checkStep(id: String, flowId: String, where: String, toolsAllowed: Boolean) {
             require(id in nodeIds) { "$where names unknown step '$id'." }
             require(id != flowId && id != entryPoint) { "$where can't hold '$id'." }
@@ -422,7 +433,8 @@ object GraphValidationService {
                 "$where holds LLM and Memory steps only ('$id' is ${nodeTypeById[id]})."
             }
             require(id !in withEdges && id !in targeted) {
-                "$where: '$id' has edges of its own; the ${if (toolsAllowed) "For each" else "Parallel"} step sets a branch's order."
+                "$where: '$id' has edges of its own; the ${flowName(flowId)} step sets " +
+                    if (nodeTypeById[flowId] == "LOOP") "the order of its steps." else "a branch's order."
             }
             val stepConfig = configOf(id)
             require((stepConfig?.get("output_key") as? JsonPrimitive)?.content != "generated_response") {
@@ -433,7 +445,7 @@ object GraphValidationService {
                 "$where: '$id' calls tools; steps inside a branch can't call tools yet."
             }
             require("spawn_agent" !in tools) {
-                "$where: '$id' uses helpers; steps inside a For each step can't yet."
+                "$where: '$id' uses helpers; steps inside a For each or Loop step can't yet."
             }
         }
 
@@ -477,6 +489,33 @@ object GraphValidationService {
             val ids = steps.map { it!! }
             ids.forEach { checkStep(it, fid, where, toolsAllowed = true) }
             chain(fid, ids)
+        }
+
+        nodeIds.filter { nodeTypeById[it] == "LOOP" }.forEach { lid ->
+            val where = "Node '$lid'"
+            val config = configOf(lid)
+            val steps = strings(config?.get("steps"))
+            require(config != null && !steps.isNullOrEmpty() && steps.all { !it.isNullOrBlank() }) {
+                "$where: a Loop step lists the steps each pass runs."
+            }
+            val exit = config["exit"] as? JsonObject
+            require(exit != null) { "$where: a Loop step needs an exit route." }
+            val key = (exit["key"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            require(!key.isNullOrBlank()) { "$where: the exit route names the key it checks." }
+            val type = (exit["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: "value"
+            require(type in setOf("value", "bool", "list_empty")) {
+                "$where: the exit route's type is value, bool or list_empty (got $type)."
+            }
+            val value = exit["value"]
+            require(type != "value" || value is JsonPrimitive && value.isString ||
+                value is JsonArray && value.isNotEmpty() && value.all { it is JsonPrimitive && it.isString }) {
+                "$where: an exit route by value names the value (or values) that end the loop."
+            }
+            require(config["maxPasses"] != null && config["maxPasses"] !is JsonNull) { "$where: a Loop step needs a pass cap (maxPasses)." }
+            intIn(config["maxPasses"], 1..10, 1, "$where: maxPasses")
+            val ids = steps.map { it!! }
+            ids.forEach { checkStep(it, lid, where, toolsAllowed = true) }
+            chain(lid, ids)
         }
 
         nodeIds.filter { nodeTypeById[it] == "PARALLEL" }.forEach { pid ->

@@ -4,7 +4,7 @@ from typing import Any
 
 from langgraph.graph import END, StateGraph
 
-from graph import for_each, node_types, parallel
+from graph import for_each, loop, node_types, parallel
 from graph.bounded_cache import BoundedCache
 from graph.nodes.human_input import human_input
 from graph.nodes.llm_node import DEFAULT_MAX_ROUNDS, make_llm_node
@@ -110,7 +110,7 @@ def _build_node_fn(node_type: str, node_id: str, max_rounds: int, parallel_spec:
         return tool_executor(node_id)
     if kind == node_types.HUMAN_INPUT:
         return human_input(node_id)
-    if kind in (node_types.PARALLEL, node_types.FOR_EACH):
+    if kind in (node_types.PARALLEL, node_types.FOR_EACH, node_types.LOOP):
         return parallel.passthrough(node_id, parallel_spec)
     return make_llm_node(node_type, node_id, max_rounds=max_rounds)
 
@@ -128,15 +128,18 @@ def _build_workflow(graph_record: dict, nodes: list[dict]) -> tuple[StateGraph, 
     max_rounds = int(graph_record.get("maxIterations") or _DEFAULT_MAX_ITERATIONS)
     parallels = parallel.specs(nodes)
     for_eaches = for_each.specs(nodes)
-    max_iterations = recursion_limit_for(max_rounds, len(nodes) + len(parallels))
+    loops = loop.specs(nodes)
+    # A Loop step's passes count once each toward the run's recursion limit.
+    max_iterations = recursion_limit_for(max_rounds, len(nodes) + len(parallels)) + sum(
+        spec["maxPasses"] for spec in loops.values())
     in_branch = {step for spec in parallels.values() for branch in spec["branches"] for step in branch}
-    in_branch |= {step for spec in for_eaches.values() for step in spec["steps"]}
+    in_branch |= {step for spec in [*for_eaches.values(), *loops.values()] for step in spec["steps"]}
     branch_fns = {}
 
     workflow = StateGraph(RetrievalState)
 
     for node_id, node_type in node_map.items():
-        if node_id in for_eaches:
+        if node_id in for_eaches or node_id in loops:
             node_types.node_kind(node_type, node_id)
             continue  # added below, once its steps are built
         fn = _build_node_fn(node_type, node_id, max_rounds, parallels.get(node_id))
@@ -171,33 +174,45 @@ def _build_workflow(graph_record: dict, nodes: list[dict]) -> tuple[StateGraph, 
     configs = {n["nodeId"]: for_each.config_of(n) for n in nodes}
     for fid, spec in for_eaches.items():
         workflow.add_node(fid, _for_each_node(fid, spec, branch_fns, node_map, configs, max_rounds))
+    for lid, spec in loops.items():
+        workflow.add_node(lid, _loop_node(lid, spec, branch_fns, node_map, configs, max_rounds))
 
     return workflow, max_iterations
 
 
-def _for_each_node(fid: str, spec: dict, step_fns: dict, node_map: dict, configs: dict, max_rounds: int):
-    """A For each step over a graph of its own steps: each in order, an LLM
-    step looping through a hidden Tools step while it calls tools."""
-    branch = StateGraph(RetrievalState)
-    steps = spec["steps"]
+def _steps_graph(owner: str, steps: list[str], step_fns: dict, node_map: dict):
+    """The steps a For each or Loop step runs, as a graph of their own: each
+    in order, an LLM step looping through a hidden Tools step while it calls
+    tools. No checkpointer: it runs inside its owner's node (For each
+    branches side by side), and a durable run replays its LLM calls instead."""
+    graph = StateGraph(RetrievalState)
     for i, step in enumerate(steps):
-        branch.add_node(step, step_fns[step])
+        graph.add_node(step, step_fns[step])
         after = steps[i + 1] if i + 1 < len(steps) else END
         if node_types.node_kind(node_map[step], step) == node_types.LLM:
-            tools = for_each.tools_id(fid, step)
-            branch.add_node(tools, tool_executor(tools))
-            branch.add_conditional_edges(step, _make_condition_router(
+            tools = for_each.tools_id(owner, step)
+            graph.add_node(tools, tool_executor(tools))
+            graph.add_conditional_edges(step, _make_condition_router(
                 {"condition_type": "tool_route"}, {"builtin": tools, "caller": after, "none": after}))
-            branch.add_edge(tools, step)
+            graph.add_edge(tools, step)
         else:
-            branch.add_edge(step, after)
-    branch.set_entry_point(steps[0])
-    # No checkpointer: branches run side by side in one node, and a durable
-    # run replays their LLM calls from the reserved step ids instead.
-    compiled = branch.compile(checkpointer=False)
+            graph.add_edge(step, after)
+    graph.set_entry_point(steps[0])
+    return graph.compile(checkpointer=False)
+
+
+def _for_each_node(fid: str, spec: dict, step_fns: dict, node_map: dict, configs: dict, max_rounds: int):
+    steps = spec["steps"]
     rounds = max(int(configs.get(step, {}).get("max_rounds") or max_rounds) for step in steps)
-    return for_each.node(fid, spec, compiled, calls_per_step=rounds + 2,
+    return for_each.node(fid, spec, _steps_graph(fid, steps, step_fns, node_map), calls_per_step=rounds + 2,
                          recursion_limit=recursion_limit_for(rounds, len(steps)))
+
+
+def _loop_node(lid: str, spec: dict, step_fns: dict, node_map: dict, configs: dict, max_rounds: int):
+    steps = spec["steps"]
+    rounds = max(int(configs.get(step, {}).get("max_rounds") or max_rounds) for step in steps)
+    return loop.node(lid, spec, _steps_graph(lid, steps, step_fns, node_map),
+                     recursion_limit=recursion_limit_for(rounds, len(steps)))
 
 
 def build_graph_for_customer(graph_record: dict, nodes: list[dict]):

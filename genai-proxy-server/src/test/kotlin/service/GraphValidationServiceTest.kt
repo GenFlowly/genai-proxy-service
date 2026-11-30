@@ -182,7 +182,7 @@ class GraphValidationServiceTest {
             assertTrue(
                 e.message!!.endsWith(
                     "Allowed types: GENERATION, QUERY_ANALYZER, QUERY_REWRITER, RESULT_RANKER, " +
-                        "RESPONSE_GENERATOR, MEMORY, TOOL_EXECUTOR, HUMAN_INPUT, PARALLEL, FOR_EACH."
+                        "RESPONSE_GENERATOR, MEMORY, TOOL_EXECUTOR, HUMAN_INPUT, PARALLEL, FOR_EACH, LOOP."
                 ),
                 e.message,
             )
@@ -375,5 +375,60 @@ class GraphValidationServiceTest {
             ))
         }
         assertTrue(e.message!!.contains("Step 'A' is inside both 'F' and 'P'."), e.message)
+    }
+
+    private fun validateLoop(loopConfig: String, extra: Map<String, Pair<String, String>> = emptyMap(), edges: String? = null) {
+        val types = linkedMapOf("L" to "LOOP", "C" to "GENERATION", "R" to "QUERY_REWRITER", "Z" to "RESPONSE_GENERATOR")
+        val configs = mutableMapOf("L" to loopConfig, "C" to """{"output_key":"verdict"}""", "R" to """{"output_key":"draft"}""",
+            "Z" to """{"output_key":"generated_response"}""")
+        extra.forEach { (id, typeAndConfig) -> types[id] = typeAndConfig.first; configs[id] = typeAndConfig.second }
+        GraphValidationService.validateAgentUpdate(
+            nodeIds = types.keys.toList(),
+            nodeTypeById = types,
+            entryPoint = "L",
+            edgesJson = edges ?: """{"edges":[{"from":"L","to":"Z"},{"from":"Z","to":"__end__"}]}""",
+            maxIterations = 10,
+            name = null,
+            isDefault = null,
+            isOnlyGraph = false,
+            nodePatchConfigs = emptyMap(),
+            nodeConfigs = configs,
+        )
+    }
+
+    private val goodLoop = """{"steps":["C","R"],"exit":{"key":"verdict","type":"value","value":"approved"},"maxPasses":3}"""
+
+    @Test
+    fun `a Loop step with an exit route and a pass cap is accepted`() {
+        validateLoop(goodLoop)
+        validateLoop("""{"steps":["C"],"exit":{"key":"issues","type":"list_empty"},"maxPasses":10}""",
+            extra = mapOf("R" to ("MEMORY" to "{}")), edges = """{"edges":[{"from":"L","to":"R"},{"from":"R","to":"Z"},{"from":"Z","to":"__end__"}]}""")
+    }
+
+    @Test
+    fun `a Loop without an exit route or a cap, or with a bad one, is rejected`() {
+        val cases = listOf(
+            """{"exit":{"key":"verdict","value":"approved"},"maxPasses":3}""" to "lists the steps each pass runs",
+            """{"steps":["C","R"],"maxPasses":3}""" to "a Loop step needs an exit route",
+            """{"steps":["C","R"],"exit":{"key":"verdict","value":"approved"}}""" to "a Loop step needs a pass cap (maxPasses)",
+            """{"steps":["C","R"],"exit":{"value":"approved"},"maxPasses":3}""" to "the exit route names the key it checks",
+            """{"steps":["C","R"],"exit":{"key":"verdict","type":"regex"},"maxPasses":3}""" to "type is value, bool or list_empty (got regex)",
+            """{"steps":["C","R"],"exit":{"key":"verdict","type":"value"},"maxPasses":3}""" to "names the value (or values) that end the loop",
+            """{"steps":["C","R"],"exit":{"key":"verdict","value":"approved"},"maxPasses":11}""" to "maxPasses must be a whole number from 1 to 10",
+            """{"steps":["C","Z"],"exit":{"key":"verdict","value":"approved"},"maxPasses":3}""" to "'Z' has edges of its own; the Loop step sets the order of its steps",
+        )
+        for ((config, message) in cases) {
+            val e = assertFailsWith<IllegalArgumentException>(config) { validateLoop(config) }
+            assertTrue(e.message!!.contains(message), "${e.message} should contain $message")
+        }
+    }
+
+    @Test
+    fun `a raw cycle outside a Loop step is still rejected`() {
+        val e = assertFailsWith<IllegalArgumentException> {
+            validateLoop(goodLoop, extra = mapOf("A" to ("GENERATION" to """{"output_key":"a"}"""), "B" to ("GENERATION" to """{"output_key":"b"}""")),
+                edges = """{"edges":[{"from":"L","to":"A"},{"from":"A","to":"B"},{"from":"B","to":"A"},{"from":"B","to":"Z"},{"from":"Z","to":"__end__"}]}""")
+        }
+        assertTrue(e.message!!.contains("cycle", ignoreCase = true), e.message)
     }
 }

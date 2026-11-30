@@ -67,7 +67,7 @@ class AgentNodeTypeRoutesTest {
     )
 
     private val allowedLine = "Allowed types: GENERATION, QUERY_ANALYZER, QUERY_REWRITER, RESULT_RANKER, " +
-        "RESPONSE_GENERATOR, MEMORY, TOOL_EXECUTOR, HUMAN_INPUT, PARALLEL, FOR_EACH."
+        "RESPONSE_GENERATOR, MEMORY, TOOL_EXECUTOR, HUMAN_INPUT, PARALLEL, FOR_EACH, LOOP."
 
     private fun ApplicationTestBuilder.setUpRoutes() {
         install(ContentNegotiation) { json() }
@@ -227,5 +227,27 @@ class AgentNodeTypeRoutesTest {
         assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
         val steps = Json.parseToJsonElement(stored.getValue("For each vendor").second).jsonObject.getValue("steps")
         assertEquals("""["${stored.getValue("Answer").first}"]""", steps.toString())
+    }
+
+    @Test
+    fun `a Loop step is saved with its steps naming the real step ids`() = testApplication {
+        setUpRoutes()
+        coEvery { graphRepo.getCustomerGraph(any()) } returns mapOf("graphId" to s("GR1"))
+        val stored = mutableMapOf<String, Pair<String, String>>()
+        coEvery { graphRepo.createCustomerGraphNode("CU-1", any(), any(), any(), any()) } answers {
+            stored[arg(3)] = arg<String>(1) to arg<String>(4)
+        }
+
+        val response = send("/api/v1/agents/graph", """
+            {"name":"Review","maxIterations":5,"entryPoint":"l","isDefault":false,
+             "edges":"{\"edges\":[{\"from\":\"l\",\"to\":\"w\"},{\"from\":\"w\",\"to\":\"__end__\"}]}",
+             "nodes":[{"tempId":"l","nodeType":"LOOP","name":"Review loop","config":"{\"steps\":[\"c\"],\"exit\":{\"key\":\"verdict\",\"value\":\"approved\"},\"maxPasses\":3}"},
+                      {"tempId":"c","nodeType":"QUERY_ANALYZER","name":"Critique","config":"{\"output_key\":\"verdict\"}"},
+                      {"tempId":"w","nodeType":"RESPONSE_GENERATOR","name":"Writer","config":"{\"output_key\":\"generated_response\"}"}]}
+        """.trimIndent())
+
+        assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+        val steps = Json.parseToJsonElement(stored.getValue("Review loop").second).jsonObject.getValue("steps")
+        assertEquals("""["${stored.getValue("Critique").first}"]""", steps.toString())
     }
 }
