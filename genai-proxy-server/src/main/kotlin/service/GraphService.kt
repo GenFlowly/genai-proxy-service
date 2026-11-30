@@ -23,6 +23,9 @@ import com.genflowly.LOOP_NODE_TYPE
 import com.genflowly.PARALLEL_NODE_TYPE
 import com.genflowly.TOOL_EXECUTOR_NODE_TYPE
 import com.genflowly.models.AgentCategory
+import com.genflowly.repository.CustomerToolsRepository
+import com.genflowly.models.api.AgentValidationResponse
+import com.genflowly.models.BuiltinTools
 import com.genflowly.models.GenerationNodeConfig
 import com.genflowly.models.GraphNodeTypes
 import com.genflowly.models.NodeModelPreference
@@ -68,6 +71,8 @@ class GraphService(
     private val instructionRepository: InstructionRepository,
     private val requestAgentMapRepository: RequestAgentMapRepository,
     private val cacheVersionService: CacheVersionService,
+    /** The owner's own tools, which a step may list besides the built-ins; null skips the tools check. */
+    private val customerToolsRepository: CustomerToolsRepository? = null,
 ) {
 
     private val nodeConfigJson = kotlinx.serialization.json.Json {
@@ -238,6 +243,8 @@ class GraphService(
             isDefault        = false,
             isOnlyGraph      = false,
             nodePatchConfigs = configById,
+            requestVariables = readsRequestVariables(req.category?.let { AgentCategory.parse(it).name }),
+            toolNames        = knownToolNames(SYSTEM_GRAPH_OWNER),
         )
         configById.forEach { (nodeId, config) ->
             validateInstructionRef(nodeId, config, nodeTypeById[nodeId])
@@ -666,6 +673,34 @@ class GraphService(
      * read-only fallback, the System-published default graph.
      * @throws IllegalStateException when not found / not owned (→ 404).
      */
+    /** Tool names a step of `ownerId`'s agents may list; null when they can't be checked. */
+    private suspend fun knownToolNames(ownerId: String): Set<String>? =
+        customerToolsRepository?.let { repo -> BuiltinTools.names + repo.listCustomerTools(ownerId).map { it.name } }
+
+    /** An agent that runs for a request type reads that request's variables, which no step writes. */
+    private fun readsRequestVariables(category: String?) =
+        category != null && category != AgentCategory.CONVERSATION.name
+
+    /** Every issue with a saved agent (none when it is valid), and what each step can read. */
+    suspend fun validationOf(customerId: String, graphId: String): AgentValidationResponse {
+        val agent = getAgent(customerId, graphId)
+        val result = GraphValidationService.check(
+            nodeIds          = agent.nodes.map { it.nodeId },
+            nodeTypeById     = agent.nodes.associate { it.nodeId to it.nodeType },
+            entryPoint       = agent.entryPoint,
+            edgesJson        = agent.edges,
+            maxIterations    = agent.maxIterations,
+            name             = agent.name,
+            isDefault        = null,
+            isOnlyGraph      = false,
+            nodePatchConfigs = emptyMap(),
+            nodeConfigs      = agent.nodes.associate { it.nodeId to it.config },
+            requestVariables = readsRequestVariables(agent.category),
+            toolNames        = knownToolNames(if (agent.isSystem) SYSTEM_GRAPH_OWNER else customerId),
+        )
+        return AgentValidationResponse(result.issues.isEmpty(), result.issues, result.readableKeys)
+    }
+
     suspend fun getAgent(customerId: String, graphId: String): AgentResponse {
         val item = graphRepository.getCustomerGraph(graphId)
             ?: throw IllegalStateException("Agent (graph) '$graphId' not found.")
@@ -721,6 +756,8 @@ class GraphService(
             isDefault        = req.isDefault,
             isOnlyGraph      = false,
             nodePatchConfigs = configById,
+            requestVariables = readsRequestVariables(req.category?.let { AgentCategory.parse(it).name }),
+            toolNames        = knownToolNames(ownerId),
         )
         configById.forEach { (nodeId, config) ->
             validateInstructionRef(nodeId, config, nodeTypeById[nodeId])
@@ -881,6 +918,9 @@ class GraphService(
             nodePatchConfigs = nodePatchConfigs,
             nodeConfigs      = nodeById.filterKeys { it !in removeSet }
                 .mapValues { (_, item) -> item[NODE_CONFIG_KEY]?.s() ?: "{}" },
+            requestVariables = readsRequestVariables(
+                req.category?.let { AgentCategory.parse(it).name } ?: currentGraph[GRAPH_CATEGORY_KEY]?.s()),
+            toolNames        = knownToolNames(ownerId),
         )
         nodePatchConfigs.forEach { (nodeId, config) ->
             validateInstructionRef(nodeId, config, nodeTypeById[nodeId])

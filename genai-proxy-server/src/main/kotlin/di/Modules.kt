@@ -206,7 +206,7 @@ fun appModule(): Module = module {
         )
     }
     single { com.genflowly.service.VendorAllowlistService(get()) }
-    single { GraphService(get(), get(), get(), get()) }
+    single { GraphService(get(), get(), get(), get(), customerToolsRepository = get()) }
     single { com.genflowly.repository.NodePresetRepository(get(), get()) }
     single { com.genflowly.service.NodePresetService(get(), get()) }
     single { com.genflowly.service.RequestAgentSeeds() }

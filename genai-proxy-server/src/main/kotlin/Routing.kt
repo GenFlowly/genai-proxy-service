@@ -181,6 +181,7 @@ object Routes {
     const val CREATE_AGENT = "$API_V1/agents"
     const val CREATE_GRAPH_AGENT = "$API_V1/agents/graph"
     const val GET_AGENT = "$API_V1/agents/{graphId}"
+    const val AGENT_VALIDATION = "$API_V1/agents/{graphId}/validation"
     const val UPDATE_AGENT = "$API_V1/agents/{graphId}"
     const val DELETE_AGENT = "$API_V1/agents/{graphId}"
     const val FORK_AGENT = "$API_V1/agents/{graphId}/fork"
