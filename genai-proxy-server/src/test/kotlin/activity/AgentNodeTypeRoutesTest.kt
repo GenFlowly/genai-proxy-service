@@ -67,7 +67,7 @@ class AgentNodeTypeRoutesTest {
     )
 
     private val allowedLine = "Allowed types: GENERATION, QUERY_ANALYZER, QUERY_REWRITER, RESULT_RANKER, " +
-        "RESPONSE_GENERATOR, MEMORY, TOOL_EXECUTOR, HUMAN_INPUT, PARALLEL."
+        "RESPONSE_GENERATOR, MEMORY, TOOL_EXECUTOR, HUMAN_INPUT, PARALLEL, FOR_EACH."
 
     private fun ApplicationTestBuilder.setUpRoutes() {
         install(ContentNegotiation) { json() }
@@ -205,5 +205,27 @@ class AgentNodeTypeRoutesTest {
         assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
         val branches = Json.parseToJsonElement(stored.getValue("Both").second).jsonObject.getValue("branches")
         assertEquals("""[["${stored.getValue("Facts").first}"],["${stored.getValue("Tips").first}"]]""", branches.toString())
+    }
+
+    @Test
+    fun `a For each step is saved with its steps naming the real step ids`() = testApplication {
+        setUpRoutes()
+        coEvery { graphRepo.getCustomerGraph(any()) } returns mapOf("graphId" to s("GR1"))
+        val stored = mutableMapOf<String, Pair<String, String>>()
+        coEvery { graphRepo.createCustomerGraphNode("CU-1", any(), any(), any(), any()) } answers {
+            stored[arg(3)] = arg<String>(1) to arg<String>(4)
+        }
+
+        val response = send("/api/v1/agents/graph", """
+            {"name":"Per vendor","maxIterations":5,"entryPoint":"f","isDefault":false,
+             "edges":"{\"edges\":[{\"from\":\"f\",\"to\":\"w\"},{\"from\":\"w\",\"to\":\"__end__\"}]}",
+             "nodes":[{"tempId":"f","nodeType":"FOR_EACH","name":"For each vendor","config":"{\"items\":[{\"vendor\":\"xai\",\"model\":\"grok-4.3\"}],\"steps\":[\"a\"],\"saves\":\"answers\"}"},
+                      {"tempId":"a","nodeType":"QUERY_ANALYZER","name":"Answer","config":"{\"output_key\":\"answer\",\"vendor\":\"{item.vendor}\",\"model_override\":\"{item.model}\"}"},
+                      {"tempId":"w","nodeType":"RESPONSE_GENERATOR","name":"Writer","config":"{\"output_key\":\"generated_response\"}"}]}
+        """.trimIndent())
+
+        assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+        val steps = Json.parseToJsonElement(stored.getValue("For each vendor").second).jsonObject.getValue("steps")
+        assertEquals("""["${stored.getValue("Answer").first}"]""", steps.toString())
     }
 }

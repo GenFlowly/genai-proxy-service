@@ -49,12 +49,15 @@ def _enabled_builtin_tools(node_type_map: dict, node_configs: dict) -> list[str]
         if names is None:
             names = all_builtin_tool_names()
         enabled.extend(n for n in names if n not in enabled)
-    if any(t == "TOOL_EXECUTOR" for t in node_type_map.values()):
-        # An LLM step's own `tools` list: run by the graph's Tools steps too.
-        for node_id, node_type in node_type_map.items():
-            if node_types.NODE_KINDS.get(node_type) == node_types.LLM:
-                listed = node_configs.get(node_id, {}).get("tools") or []
-                enabled.extend(n for n in listed if n not in enabled)
+    # An LLM step's own `tools` list: run by the graph's Tools steps, or, for
+    # a step inside a For each step, by the Tools steps the For each step adds.
+    has_tools_step = any(t == "TOOL_EXECUTOR" for t in node_type_map.values())
+    in_for_each = {step for node_id, node_type in node_type_map.items() if node_type == "FOR_EACH"
+                   for step in node_configs.get(node_id, {}).get("steps") or []}
+    for node_id, node_type in node_type_map.items():
+        if node_types.NODE_KINDS.get(node_type) == node_types.LLM and (has_tools_step or node_id in in_for_each):
+            listed = node_configs.get(node_id, {}).get("tools") or []
+            enabled.extend(n for n in listed if n not in enabled)
     return enabled
 
 

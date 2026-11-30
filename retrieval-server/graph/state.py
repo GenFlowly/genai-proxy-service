@@ -181,6 +181,9 @@ class RetrievalState(TypedDict):
     # The LLM step whose tool_calls these are (its node id); the Tools step
     # files the exchange under it, so each step keeps its own history.
     tool_step: Optional[str]
+    # Inside a For each branch: "<for each id>#<item index>". Keys the branch's
+    # reserved durable step ids (graph/for_each.py).
+    branch_key: Optional[str]
     error: Optional[str]
 
     # Cycle termination signal — written by RESPONSE_GENERATOR_WITH_REFLECTION.

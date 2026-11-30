@@ -37,7 +37,8 @@ PARALLEL = "PARALLEL"
 # (steps inside a branch call no tools).
 CALLS_PER_STEP = 2
 
-# workflow id -> step id -> that step's unused reserved DBOS step ids
+# workflow id -> reservation key -> its unused reserved DBOS step ids. A key
+# is a step id, or "<for each id>#<item>/<step id>" inside a For each branch.
 _reserved: dict[str, dict[str, deque]] = {}
 
 
@@ -54,11 +55,27 @@ def _reserve_step():
     return DBOS.reserve_step()
 
 
-def take_reserved_step(step_id: str):
-    """The next DBOS step id reserved for this branch step's LLM call, or None
-    for a step outside any Parallel step (it takes the next id as it calls)."""
+def reserve(keys: list[str], count: int) -> None:
+    """On a durable run, reserve `count` DBOS step ids for each key, in order."""
     workflow_id = _workflow_id()
-    pending = _reserved.get(workflow_id, {}).get(step_id) if workflow_id else None
+    if not workflow_id:
+        return
+    reserved = _reserved.setdefault(workflow_id, {})
+    for key in keys:
+        reserved[key] = deque(_reserve_step() for _ in range(count))
+
+
+def forget(keys: list[str]) -> None:
+    reserved = _reserved.get(_workflow_id(), {})
+    for key in keys:
+        reserved.pop(key, None)
+
+
+def take_reserved_step(key: str):
+    """The next DBOS step id reserved for this LLM call, or None for a call
+    nothing reserved for (it takes the next id as it calls)."""
+    workflow_id = _workflow_id()
+    pending = _reserved.get(workflow_id, {}).get(key) if workflow_id else None
     return pending.popleft() if pending else None
 
 
@@ -176,12 +193,8 @@ def branch(parallel_id: str, index: int, steps: list[tuple[str, object]]):
 
 def passthrough(parallel_id: str, spec: dict | None = None):
     async def node(state):
-        workflow_id = _workflow_id()
-        if workflow_id and spec:
-            steps = _reserved.setdefault(workflow_id, {})
-            for branch in spec["branches"]:
-                for step in branch:
-                    steps[step] = deque(_reserve_step() for _ in range(CALLS_PER_STEP))
+        if spec:
+            reserve([step for branch in spec["branches"] for step in branch], CALLS_PER_STEP)
         return {}
 
     node.__name__ = f"parallel_{parallel_id.lower()}"
@@ -198,10 +211,7 @@ def join(parallel_id: str, spec: dict):
         missing = [k for k in spec["join"] if state.get(k) is None and scratch.get(k) is None]
         if failed or missing:
             logger.info("Parallel %s joined: failed branches %s, missing keys %s", parallel_id, sorted(failed), missing)
-        steps = _reserved.get(_workflow_id(), {})
-        for branch in spec["branches"]:
-            for step in branch:
-                steps.pop(step, None)
+        forget([step for branch in spec["branches"] for step in branch])
         return {"scratch": {result_key(parallel_id): {"failed": failed, "missing": missing}}}
 
     node.__name__ = f"join_{parallel_id.lower()}"

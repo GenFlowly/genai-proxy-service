@@ -21,8 +21,10 @@ STEP_CALLING = "step.calling"
 STEP_WRITING = "step.writing"
 STEP_CALL = "step.call"
 STEP_END = "step.end"
+STEP_BRANCH = "step.branch"
 TURN_END = "turn.end"
-EVENT_TYPES = (TURN_START, STEP_START, STEP_PROGRESS, STEP_CALLING, STEP_WRITING, STEP_CALL, STEP_END, TURN_END)
+EVENT_TYPES = (TURN_START, STEP_START, STEP_PROGRESS, STEP_CALLING, STEP_WRITING, STEP_CALL, STEP_END, STEP_BRANCH,
+               TURN_END)
 
 # More text than a tool-call preamble ("Let me look that up…") runs to: one or
 # two sentences, 99-174 characters across the dev account's recorded rounds.
@@ -57,6 +59,8 @@ TURN_OUTCOMES = (TURN_COMPLETED, TURN_ERROR)
 # Name of the LangGraph custom event a node dispatches when one tool call
 # finishes, ahead of the step's end (see activity.report_call).
 CALL_FINISHED_EVENT = "activity.call"
+# ... and the one a For each step dispatches when one of its branches finishes.
+BRANCH_FINISHED_EVENT = "activity.branch"
 
 
 def _event(type_: str, at: Optional[int], **fields: Any) -> dict:
@@ -105,6 +109,15 @@ def step_end(at: Optional[int], step_id: str, kind: str, node: str, name: str,
                   duration_ms=duration_ms, **payload)
 
 
+def step_branch(at: Optional[int], node: str, name: str, branch: int, label: str, status: str,
+                duration_ms: int, error: Optional[str] = None) -> dict:
+    """One finished branch of a For each step: its 1-based index, the item's
+    label, "ok" or "failed", and how long it ran."""
+    fields = {"error": error} if error else {}
+    return _event(STEP_BRANCH, at, node=node, name=name, branch=branch, label=label, status=status,
+                  duration_ms=duration_ms, **fields)
+
+
 def turn_end(at: Optional[int], duration_ms: Optional[int], outcome: str,
              cited: Optional[list] = None) -> dict:
     """`cited`: the source indices the final answer cites, present when the
@@ -120,6 +133,7 @@ _REQUIRED = {
     STEP_WRITING: ("id",),
     STEP_CALL: ("id", "call"),
     STEP_END: ("id", "kind", "node", "name"),
+    STEP_BRANCH: ("node", "name", "branch", "label", "status", "duration_ms"),
     TURN_END: ("outcome",),
 }
 

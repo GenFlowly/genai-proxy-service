@@ -18,6 +18,7 @@ import com.genflowly.DynamoDBConstants.NODE_NAME_KEY
 import com.genflowly.DynamoDBConstants.NODE_TYPE_KEY
 import com.genflowly.DynamoDBConstants.VERSION_KEY
 import com.genflowly.GENERATION_NODE_TYPE
+import com.genflowly.FOR_EACH_NODE_TYPE
 import com.genflowly.PARALLEL_NODE_TYPE
 import com.genflowly.TOOL_EXECUTOR_NODE_TYPE
 import com.genflowly.models.AgentCategory
@@ -952,19 +953,20 @@ class GraphService(
         }
     }
 
-    /** A Parallel step's branches name steps by the client's tempIds until the real ids are assigned. */
+    /** Parallel branches and For each steps name steps by the client's tempIds until the real ids are assigned. */
     private fun withBranchIds(nodeType: String, config: String, idMap: Map<String, String>): String {
-        if (nodeType != PARALLEL_NODE_TYPE || idMap.isEmpty()) return config
+        if (nodeType != PARALLEL_NODE_TYPE && nodeType != FOR_EACH_NODE_TYPE || idMap.isEmpty()) return config
         val obj = runCatching { nodeConfigJson.parseToJsonElement(config) as? JsonObject }.getOrNull() ?: return config
-        val branches = obj["branches"] as? JsonArray ?: return config
-        val swapped = JsonArray(branches.map { branch ->
-            (branch as? JsonArray)?.let { steps ->
-                JsonArray(steps.map { step ->
-                    (step as? JsonPrimitive)?.contentOrNull?.let { JsonPrimitive(idMap[it] ?: it) } ?: step
-                })
-            } ?: branch
+        fun swap(steps: JsonArray) = JsonArray(steps.map { step ->
+            (step as? JsonPrimitive)?.contentOrNull?.let { JsonPrimitive(idMap[it] ?: it) } ?: step
         })
-        return JsonObject(obj + ("branches" to swapped)).toString()
+        return if (nodeType == FOR_EACH_NODE_TYPE) {
+            val steps = obj["steps"] as? JsonArray ?: return config
+            JsonObject(obj + ("steps" to swap(steps))).toString()
+        } else {
+            val branches = obj["branches"] as? JsonArray ?: return config
+            JsonObject(obj + ("branches" to JsonArray(branches.map { (it as? JsonArray)?.let(::swap) ?: it }))).toString()
+        }
     }
 
     /**

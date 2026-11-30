@@ -11,7 +11,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 
 from content_logging import LOG_USER_CONTENT, redact
 from encoding_library.observability import count, observe
-from graph.credentials import credentials_for, resolve_credentials
+from graph.credentials import credentials_for, provider_for_vendor, provider_label, resolve_credentials
 from graph import output_contract, parallel
 from graph.llm_factory import THINKING_LEVELS, get_llm
 from graph.model_capabilities import supports_structured_output
@@ -851,10 +851,18 @@ def _render_template(template: str, state: dict) -> str:
     )
 
     def replace(match):
-        val = all_vars.get(match.group(1), "")
+        # {name.field} reads into an object an earlier step wrote (a For each
+        # step's {item.vendor}); a list or object an earlier step wrote
+        # renders as JSON.
+        head, *path = match.group(1).split(".")
+        val = all_vars[head] if head in all_vars else scratch.get(head)
+        for part in path:
+            val = val.get(part) if isinstance(val, dict) else None
+        if isinstance(val, (list, dict)):
+            return json.dumps(val, ensure_ascii=False)
         return str(val) if val is not None else ""
 
-    return re.sub(r"\{(\w+)\}", replace, template)
+    return re.sub(r"\{(\w+(?:\.\w+)*)\}", replace, template)
 
 
 def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int | None = None):
@@ -1040,6 +1048,13 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
 
         effective_model = model_override or state.get("llm_model")
 
+        # A step may run on its own vendor ("Vendor › Model"); it then names
+        # its model and uses that vendor's key, like a helper on another vendor.
+        provider = (provider_for_vendor(config.get("vendor") or "") if not is_response_node else "") or state["llm_provider"]
+        if provider != state["llm_provider"] and not model_override:
+            raise ValueError(f"Step '{node_id or agent_type}' runs on {provider_label(provider)} but names no model.")
+        step_state = state if provider == state["llm_provider"] else {**state, "llm_provider": provider}
+
         # Structured output: a caller-supplied JSON Schema the response must
         # conform to. Only the response generator honors it. Enforced through
         # LangChain's with_structured_output, which maps to each vendor's
@@ -1056,7 +1071,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         json_mode = False
         contract_with_tools = False
         if contract_schema is not None:
-            json_mode = not supports_structured_output(state["llm_provider"], effective_model)
+            json_mode = not supports_structured_output(provider, effective_model)
             # With tools, the rounds run without the schema (a vendor can't
             # bind both); the fields come from one call after the last tool round.
             contract_with_tools = bool(step_tool_names) and not tools_off
@@ -1091,7 +1106,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         tool_specs: list = []
         llm_betas: list = []
         if tools_bound:
-            tool_specs, llm_betas = _build_tool_specs(tools, state["llm_provider"])
+            tool_specs, llm_betas = _build_tool_specs(tools, provider)
 
         tool_choice = _normalize_tool_choice(state.get("tool_choice")) if tools_bound else None
 
@@ -1122,13 +1137,12 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         structured_llm = None
         if not use_durable:
             llm, structured_llm = _build_llm_and_structured(
-                state["llm_provider"], credentials_for(state), effective_model,
+                provider, credentials_for(step_state), effective_model,
                 state.get("llm_max_tokens", 4096), llm_betas, tools_bound, tool_specs,
                 tool_choice, response_schema, allow_thinking=allow_thinking,
                 thinking_level=thinking_level, temperature=temperature,
             )
 
-        provider = state["llm_provider"]
         request_source = state.get("request_source") or "conversation"
         # Cache stable prefixes (system prompt + conversation history) on the response
         # generator. Anthropic requires explicit cache_control blocks; OpenAI caches
@@ -1251,19 +1265,20 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         async def _call(call_messages, schema=response_schema, bind=tools_bound):
             specs, choice = (tool_specs, tool_choice) if bind else ([], None)
             if use_durable:
-                args = (state["llm_provider"], state["customer_id"], effective_model,
+                args = (provider, state["customer_id"], effective_model,
                         state.get("llm_max_tokens", 4096), llm_betas, bind, specs,
                         choice, schema, call_messages)
                 kwargs = {"allow_thinking": allow_thinking, "thinking_level": thinking_level,
                           "temperature": temperature}
-                reserved = parallel.take_reserved_step(round_key)
+                reserved = parallel.take_reserved_step(
+                    f"{state['branch_key']}/{round_key}" if state.get("branch_key") else round_key)
                 out = await (reserved.run_async(_LLM_STEP_OPTIONS, _llm_invoke_step, *args, **kwargs)
                              if reserved else _durable_llm_invoke(*args, **kwargs))
                 return out["response"], out["parsed"], out["parsing_error"]
             if schema is response_schema and bind == tools_bound:
                 return await _invoke_llm(llm, structured_llm, call_messages)
             other_llm, other_structured = _build_llm_and_structured(
-                state["llm_provider"], credentials_for(state), effective_model,
+                provider, credentials_for(step_state), effective_model,
                 state.get("llm_max_tokens", 4096), llm_betas, bind, specs, choice, schema,
                 allow_thinking=allow_thinking, thinking_level=thinking_level, temperature=temperature,
             )
