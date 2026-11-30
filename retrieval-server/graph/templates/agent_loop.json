@@ -23,8 +23,9 @@
     "sync). DDB stores edges/config as JSON STRINGS; nodeIds are regenerated",
     "to real NOD… ids on publish.",
     "",
-    "maxIterations 40 (vs pipeline default 10): an agent legitimately runs",
-    "many rounds; LangGraph aborts beyond it (runaway backstop). The",
+    "maxIterations 40 (vs pipeline default 10) is the generator's max tool",
+    "rounds: each round's prompt says 'round n of 40', the two before the",
+    "last say to wrap up, and round 40 binds no tools and answers. The",
     "tool_route edge is the loop's exit contract: 'builtin' loops through the",
     "executor, 'caller' exits to the API caller, 'none' = the model answered."
   ],

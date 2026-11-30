@@ -537,6 +537,33 @@ _DIRECT_OUTPUT_KEYS = {
 # Prompt/response excerpts surfaced in the client's thinking panel.
 _TRACE_TEXT_LIMIT = 1500
 
+# Max rounds of a tool-calling step when neither its config nor its graph
+# sets one (the graph's maxIterations default).
+DEFAULT_MAX_ROUNDS = 10
+
+# Rounds before the last that carry the wrap-up line: with max 8, rounds 6
+# and 7 say to wrap up and round 8 answers without tools.
+_WRAP_UP_ROUNDS = 2
+
+
+def round_line(round_no: int, max_rounds: int) -> str:
+    """The line a tool-calling step's system prompt carries in each round."""
+    line = f"This is round {round_no} of {max_rounds}."
+    if round_no >= max_rounds:
+        return (
+            f"{line} It is the last round, so tools are off: give your best "
+            "final answer now from what you already have, and say plainly "
+            "what you could not verify."
+        )
+    if round_no >= max_rounds - _WRAP_UP_ROUNDS:
+        left = max_rounds - 1 - round_no
+        if left == 0:
+            more = "this is the last round in which you can call tools; next round you must"
+        else:
+            more = f"you can call tools in this round and {left} more; after that you must"
+        return f"{line} Start wrapping up: {more} answer with what you have."
+    return line
+
 
 def _text_of(content) -> str:
     """Plain text of an AIMessage content (string or block list)."""
@@ -819,9 +846,12 @@ def _render_template(template: str, state: dict) -> str:
     return re.sub(r"\{(\w+)\}", replace, template)
 
 
-def make_llm_node(agent_type: str, node_id: str | None = None):
+def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int | None = None):
     """
     Returns an async LangGraph node function driven entirely by DDB config.
+
+    max_rounds is the graph's cap on this step's tool rounds (its
+    maxIterations); a max_rounds key in the node config wins over it.
 
     Config keys (all optional — sane defaults apply):
       system_prompt                (str)  — SystemMessage content
@@ -857,6 +887,31 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
         output_key = config.get("output_key")
         is_response_node = (output_key == "generated_response")
 
+        # A round is one call of a step that runs the in-graph tool loop.
+        # Every round tells the model where it stands; the last one binds no
+        # tools, so reaching the cap ends in an answer instead of a recursion
+        # error. Caller-executed tools are left out: their loop spans requests.
+        round_key = node_id or agent_type
+        round_no = None
+        rounds_cap = None
+        if (is_response_node and state.get("builtin_tools")
+                and config.get("response_format", "text") == "text" and not state.get("response_schema")):
+            rounds_cap = int(config.get("max_rounds") or max_rounds or DEFAULT_MAX_ROUNDS)
+            round_no = int((state.get("rounds") or {}).get(round_key, 0)) + 1
+        last_round = round_no is not None and round_no >= rounds_cap
+
+        # Per-turn token budget (agent loops): once the run's accumulated usage
+        # crosses max_turn_tokens, this call binds NO tools and instructs the
+        # model to answer with what it has — a clean exit, not a mid-turn
+        # abort.
+        max_turn_tokens = int(config.get("max_turn_tokens") or 0) if is_response_node else 0
+        spent = (state.get("usage") or {}).get("total_tokens", 0)
+        budget_exhausted = bool(max_turn_tokens) and spent >= max_turn_tokens
+
+        # Decided before the prompt is built, so a call that binds no tools
+        # carries no instructions about calling them.
+        tools_off = budget_exhausted or last_round
+
         # Response generators always take their persona from the request's resolved
         # instruction and their model from the request's aiConfig — node-level
         # system_prompt/model_override are not honored for them.
@@ -880,9 +935,9 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
             # search rather than answer time-sensitive questions from training data.
             today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
             system_prompt = f"{system_prompt}\n\nThe current date is {today} (UTC)."
-            if "spawn_agent" in (state.get("builtin_tools") or []):
+            if not tools_off and "spawn_agent" in (state.get("builtin_tools") or []):
                 system_prompt += _subagent_listing(state)
-            if "web_search" in (state.get("builtin_tools") or []):
+            if not tools_off and "web_search" in (state.get("builtin_tools") or []):
                 system_prompt += (
                     " When answering well depends on current, recent, or post-training "
                     "information (news, prices, releases, events, or anything framed as "
@@ -900,7 +955,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
             # is surfaced as the activity log's `reasoning` for the round and recorded
             # in loop_messages; tool_executor clears generated_response after
             # each round so it can never stand in for the final answer.
-            if state.get("builtin_tools") or state.get("tools"):
+            if not tools_off and (state.get("builtin_tools") or state.get("tools")):
                 system_prompt += (
                     "\n\nWhenever you decide to call one or more tools, first write a "
                     "single short sentence telling the user what you are about to do "
@@ -916,27 +971,21 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
             system_prompt = config.get("system_prompt", "You are a helpful assistant.")
             model_override = config.get("model_override")
 
-        # Per-turn token budget (agent loops): once the run's accumulated usage
-        # crosses max_turn_tokens, this call binds NO tools and instructs the
-        # model to answer with what it has — a clean exit, not a mid-turn
-        # abort. The graph's maxIterations stays the loop-count backstop.
-        budget_exhausted = False
-        if is_response_node:
-            max_turn_tokens = int(config.get("max_turn_tokens") or 0)
-            if max_turn_tokens:
-                spent = (state.get("usage") or {}).get("total_tokens", 0)
-                if spent >= max_turn_tokens:
-                    budget_exhausted = True
-                    logger.warning(
-                        "Node %s: turn token budget exhausted (%d >= %d) — forcing a final answer",
-                        agent_type, spent, max_turn_tokens,
-                    )
-                    system_prompt += (
-                        "\n\nYour tool budget for this turn is exhausted. Do not "
-                        "call any more tools — give your best final answer now "
-                        "from what you already have, and say plainly what you "
-                        "could not verify."
-                    )
+        if budget_exhausted:
+            logger.warning(
+                "Node %s: turn token budget exhausted (%d >= %d) — forcing a final answer",
+                agent_type, spent, max_turn_tokens,
+            )
+            system_prompt += (
+                "\n\nYour tool budget for this turn is exhausted. Do not "
+                "call any more tools — give your best final answer now "
+                "from what you already have, and say plainly what you "
+                "could not verify."
+            )
+        if round_no is not None:
+            system_prompt += "\n\n" + round_line(round_no, rounds_cap)
+            if last_round:
+                logger.info("Node %s: round %d of %d — answering without tools", agent_type, round_no, rounds_cap)
         thinking_level = config.get("thinking_level")
         if is_response_node and state.get("request_thinking_level"):
             # The end user's per-request choice (AI-config widget / vendor
@@ -981,7 +1030,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
         # in-graph by the TOOL_EXECUTOR node instead of exiting to the caller.
         tools = state.get("tools") or []
         builtin_names = state.get("builtin_tools") or []
-        if budget_exhausted:
+        if tools_off:
             tools, builtin_names = [], []
         if is_response_node and builtin_names:
             # Resolved from the names enabled for THIS request, not from a
@@ -1277,6 +1326,9 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
         # response_format == "text"
         result = {**_route_output(output_key, _get_text(response.content)), "usage": usage,
                   **_trace_entry(agent_type, rendered_input, _get_text(response.content))}
+        if round_no is not None:
+            result["rounds"] = {round_key: round_no}
+            result["trace"][0].update(round=round_no, max_rounds=rounds_cap)
         if compaction_scratch:
             # Pin the fold (summary + high-water mark) so later iterations
             # reuse it instead of re-summarizing every round.

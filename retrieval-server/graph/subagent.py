@@ -163,6 +163,7 @@ async def run_subagent(
     # A child is the same customer: it gets no tool the root couldn't bind.
     tools = entitled_tools(tools, parent_state.get("entitlements"))
 
+    max_rounds = int(profile.get("max_iterations") or _DEFAULT_CHILD_MAX_ITERATIONS)
     child_configs = {
         _GENERATOR_ID: {
             "output_key": "generated_response",
@@ -173,6 +174,7 @@ async def run_subagent(
             "max_turn_tokens": int(
                 profile.get("max_turn_tokens") or _DEFAULT_CHILD_MAX_TURN_TOKENS
             ),
+            "max_rounds": max_rounds,
         },
         _EXECUTOR_ID: {
             "tools": tools,
@@ -245,7 +247,9 @@ async def run_subagent(
         "turn_id": parent_state.get("turn_id"),
     }
 
-    recursion_limit = int(profile.get("max_iterations") or _DEFAULT_CHILD_MAX_ITERATIONS)
+    from graph.dynamic_graph import recursion_limit_for
+
+    recursion_limit = recursion_limit_for(max_rounds, 2)
     name = profile.get("name")
     logger.info(
         "Subagent '%s' START — depth=%d tools=%s prompt='%s'",

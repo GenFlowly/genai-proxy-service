@@ -7,7 +7,7 @@ from langgraph.graph import END, StateGraph
 from graph import node_types
 from graph.bounded_cache import BoundedCache
 from graph.nodes.human_input import human_input
-from graph.nodes.llm_node import make_llm_node
+from graph.nodes.llm_node import DEFAULT_MAX_ROUNDS, make_llm_node
 from graph.nodes.memory import memory
 from graph.nodes.tool_executor import tool_executor
 from graph.state import RetrievalState
@@ -27,8 +27,8 @@ _graph_cache = BoundedCache(_CACHE_MAX_SIZE)
 # graphs for the same customer coexist instead of evicting each other.
 _durable_graph_cache = BoundedCache(_CACHE_MAX_SIZE)
 
-# safety cap on how many times the graph can loop through a cycle before LangGraph forcibly aborts the run
-_DEFAULT_MAX_ITERATIONS = 10
+# Max rounds of each tool-calling step when the graph record sets no maxIterations.
+_DEFAULT_MAX_ITERATIONS = DEFAULT_MAX_ROUNDS
 
 
 def _make_condition_router(condition: dict, routes: dict[str, str]):
@@ -90,7 +90,15 @@ def _make_condition_router(condition: dict, routes: dict[str, str]):
     return router
 
 
-def _build_node_fn(node_type: str, node_id: str):
+def recursion_limit_for(max_rounds: int, node_count: int) -> int:
+    """LangGraph's recursion_limit for a graph whose tool-calling steps take
+    at most max_rounds rounds each. It counts every superstep, and a round is
+    two (the step, then its tools), so this bound sits above anything the
+    round caps allow: the caps end a run, never the recursion error."""
+    return (node_count + 1) * (2 * max_rounds + 1)
+
+
+def _build_node_fn(node_type: str, node_id: str, max_rounds: int):
     # Knowledge and web search are model-triggered tools bound by
     # TOOL_EXECUTOR, so RETRIEVAL / WEB_SEARCH / RESPONSE_GENERATOR_WITH_REFLECTION
     # are not node types; a stored node of any type outside the shared list
@@ -102,32 +110,26 @@ def _build_node_fn(node_type: str, node_id: str):
         return tool_executor(node_id)
     if kind == node_types.HUMAN_INPUT:
         return human_input(node_id)
-    return make_llm_node(node_type, node_id)
+    return make_llm_node(node_type, node_id, max_rounds=max_rounds)
 
 
 def _build_workflow(graph_record: dict, nodes: list[dict]) -> tuple[StateGraph, int]:
     """
     Assemble the (uncompiled) LangGraph StateGraph from graph_record + nodes
-    loaded from DDB, returning (workflow, max_iterations). Shared by the
+    loaded from DDB, returning (workflow, recursion_limit). Shared by the
     stateless and durable compile variants so the graph topology is defined once.
 
-    Supports cycles via conditional edges with condition_type "list_empty" or "bool".
-    The recursion limit (max iterations through any cycle) is read from the
-    graph record's maxIterations field, defaulting to 10.
+    The graph record's maxIterations (default 10) is the max rounds of each
+    tool-calling step; the returned recursion limit is derived from it.
     """
     node_map: dict[str, str] = {n["nodeId"]: n["nodeType"] for n in nodes}
-    max_iterations = int(graph_record.get("maxIterations") or _DEFAULT_MAX_ITERATIONS)
-    # maxIterations bounds trips around cycles, but it is passed to LangGraph
-    # as recursion_limit, which counts EVERY superstep — a value below the
-    # node count can never finish even one straight-line pass (maxIterations=1
-    # on single-node graphs killed all title generation on 2026-10-14 with
-    # GRAPH_RECURSION_LIMIT). Floor it so one full pass always fits.
-    max_iterations = max(max_iterations, len(nodes) + 1)
+    max_rounds = int(graph_record.get("maxIterations") or _DEFAULT_MAX_ITERATIONS)
+    max_iterations = recursion_limit_for(max_rounds, len(nodes))
 
     workflow = StateGraph(RetrievalState)
 
     for node_id, node_type in node_map.items():
-        workflow.add_node(node_id, _build_node_fn(node_type, node_id))
+        workflow.add_node(node_id, _build_node_fn(node_type, node_id, max_rounds))
 
     workflow.set_entry_point(graph_record["entryPoint"])
 

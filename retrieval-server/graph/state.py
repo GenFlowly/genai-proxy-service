@@ -162,6 +162,11 @@ class RetrievalState(TypedDict):
     # output into the activity log.
     trace: Annotated[list, _append_list]
 
+    # Tool rounds taken so far, per LLM step ({node id: n}): each call of a
+    # step that runs the in-graph tool loop is one round, capped by the
+    # graph's maxIterations (see llm_node.round_line).
+    rounds: Annotated[dict, _merge_scratch]
+
     # Free-form state: node outputs whose output_key is not a first-class
     # field above land here ({key: value}), readable from any later node's
     # templates ({key}) and usable as conditional-edge condition keys. The
