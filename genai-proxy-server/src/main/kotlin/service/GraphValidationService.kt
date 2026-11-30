@@ -2,6 +2,7 @@ package com.genflowly.service
 
 import com.genflowly.models.GraphNodeTypes
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -44,6 +45,9 @@ private val logger = KotlinLogging.logger {}
  * 11. isDefault=false guard when there is only one graph.
  * 12. Every node type is in the shared allowed list ([GraphNodeTypes]).
  * 13. A node config's temperature, when set, is a number from 0 to 2.
+ * 14. A node config's output contract, when set, is a list of fields with a
+ *     key, a label and a type (text, number, list, choice); a choice lists its
+ *     choices; a list may hold fields of its own; keys are unique per level.
  */
 object GraphValidationService {
 
@@ -139,6 +143,40 @@ object GraphValidationService {
                 )
             }
             (parsed as? JsonObject)?.get("temperature")?.let { validateTemperature(nodeId, it) }
+            (parsed as? JsonObject)?.get("output")?.let { if (it !is JsonNull) validateOutputFields(nodeId, it, "output") }
+        }
+    }
+
+    private val outputKeyPattern = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
+    private val outputTypes = setOf("text", "number", "list", "choice")
+
+    private fun validateOutputFields(nodeId: String, value: JsonElement, at: String) {
+        val fields = value as? JsonArray
+        require(fields != null && fields.isNotEmpty()) { "Node '$nodeId': $at must be a non-empty list of fields." }
+        val keys = mutableSetOf<String>()
+        fields.forEachIndexed { i, element ->
+            val where = "$at[$i]"
+            val field = element as? JsonObject ?: throw IllegalArgumentException("Node '$nodeId': $where must be a field object.")
+            fun text(name: String) = (field[name] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+            val key = text("key")
+            require(key != null && outputKeyPattern.matches(key)) {
+                "Node '$nodeId': $where needs a key of letters, digits and '_' (not starting with a digit)."
+            }
+            require(keys.add(key)) { "Node '$nodeId': $at has the key '$key' twice." }
+            require(!text("label").isNullOrEmpty()) { "Node '$nodeId': $at.$key needs a label." }
+            val type = text("type")
+            require(type in outputTypes) {
+                "Node '$nodeId': $at.$key has type '$type'; use one of ${outputTypes.joinToString(", ")}."
+            }
+            if (type == "choice") {
+                val choices = field["choices"] as? JsonArray
+                require(choices != null && choices.isNotEmpty() && choices.all { (it as? JsonPrimitive)?.isString == true }) {
+                    "Node '$nodeId': $at.$key is a choice and needs a list of choices."
+                }
+            }
+            if (type == "list") {
+                field["fields"]?.takeIf { it !is JsonNull }?.let { validateOutputFields(nodeId, it, "$at.$key.fields") }
+            }
         }
     }
 

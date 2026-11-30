@@ -168,6 +168,21 @@ class ActivityRecorder:
         turn.end so clients never have to guess from interim source lists."""
         self._cited = sorted({int(i) for i in indices})
 
+    def fail(self, error: str) -> list[dict]:
+        """The turn failed: steps still open end here, carrying `error`."""
+        out = []
+        for key in list(self._open):
+            step = self._open.pop(key)
+            self._open_by_node[step.node].remove(key)
+            out.append(schema.step_end(
+                self._at(), step.id, step.kind, step.node, step.name,
+                self._duration_ms(step), error=error,
+                **({"outcome": schema.OUTCOME_EMPTY} if step.kind == schema.KIND_LLM else {}),
+                **({"calls": []} if step.kind == schema.KIND_TOOLS else {}),
+                **({"counts": {"core": 0, "recalled": 0}} if step.kind == schema.KIND_MEMORY else {}),
+            ))
+        return out
+
     def finish(self, outcome: str = schema.TURN_COMPLETED) -> list[dict]:
         if self._finished:
             return []

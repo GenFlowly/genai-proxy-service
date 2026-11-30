@@ -11,6 +11,7 @@ from activity.recorder import chunk_text, stop_reason_of as _stop_reason_of
 from activity.schema import TURN_COMPLETED, TURN_ERROR
 from encoding_library.observability import count
 from graph.image_normalize import ImageNormalizationError
+from graph.output_contract import StepOutputError
 from graph.knowledge_references import ReferenceTail
 from graph.state import RetrievalState
 
@@ -107,6 +108,10 @@ def user_facing_llm_error(e: Exception, provider: str) -> tuple[str, str]:
         # The durable LLM step gave up after retrying a transient vendor error;
         # DBOS's own message ("Step llm_invoke has exceeded…") hides it.
         e = e.errors[-1]
+    if isinstance(e, StepOutputError):
+        # A step's reply broke its output contract twice; the message names
+        # the field.
+        return "invalid_output", str(e)
     if isinstance(e, ImageNormalizationError):
         # Our own attachment check, not a vendor failure: the message is already
         # a user-facing sentence (unsupported format, too large, unreadable).
@@ -441,6 +446,8 @@ async def stream_events_dicts(
         rest, _ = reference_tail.finish()
         if rest:
             yield {"content": rest}
+        for activity_event in recorder.fail(message):
+            yield {"activity": activity_event}
         if owns_recorder:
             for activity_event in recorder.finish(TURN_ERROR):
                 yield {"activity": activity_event}

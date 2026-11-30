@@ -236,4 +236,33 @@ class GraphValidationServiceTest {
             assertTrue(e.message!!.startsWith("Node 'NODgen': temperature must be a number from 0 to 2"), e.message)
         }
     }
+
+    private val claimsContract = """[{"key":"answer","label":"Answer","type":"text"},
+        {"key":"claims","label":"Claims","type":"list","fields":[
+          {"key":"text","label":"Claim","type":"text"},
+          {"key":"stance","label":"Stance","type":"choice","choices":["agree","disagree"]}]}]"""
+
+    @Test
+    fun `a well-formed output contract is accepted`() {
+        validateConfig("""{"output":$claimsContract}""")
+        validateConfig("""{"output":null}""")
+    }
+
+    @Test
+    fun `a malformed output contract is rejected naming the field`() {
+        val cases = mapOf(
+            """[]""" to "output must be a non-empty list of fields.",
+            """[{"key":"1st","label":"x","type":"text"}]""" to "output[0] needs a key of letters",
+            """[{"key":"a","label":"A","type":"text"},{"key":"a","label":"B","type":"text"}]""" to "output has the key 'a' twice.",
+            """[{"key":"a","type":"text"}]""" to "output.a needs a label.",
+            """[{"key":"a","label":"A","type":"date"}]""" to "output.a has type 'date'; use one of text, number, list, choice.",
+            """[{"key":"a","label":"A","type":"choice"}]""" to "output.a is a choice and needs a list of choices.",
+            """[{"key":"c","label":"C","type":"list","fields":[{"key":"s","label":"S","type":"choice","choices":[]}]}]"""
+                to "output.c.fields.s is a choice and needs a list of choices.",
+        )
+        for ((contract, message) in cases) {
+            val e = assertFailsWith<IllegalArgumentException>(contract) { validateConfig("""{"output":$contract}""") }
+            assertTrue(e.message!!.startsWith("Node 'NODgen': ") && e.message!!.contains(message), e.message)
+        }
+    }
 }
