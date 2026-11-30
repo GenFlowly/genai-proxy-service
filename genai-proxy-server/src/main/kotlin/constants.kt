@@ -352,6 +352,7 @@ object EmbeddingConstants {
 // references the instruction (system prompt) to use.
 const val GENERATION_NODE_TYPE = "GENERATION"
 const val TOOL_EXECUTOR_NODE_TYPE = "TOOL_EXECUTOR"
+const val PARALLEL_NODE_TYPE = "PARALLEL"
 @Serializable
 data class PersonaCategory(
     val categoryName: String,

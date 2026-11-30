@@ -182,7 +182,7 @@ class GraphValidationServiceTest {
             assertTrue(
                 e.message!!.endsWith(
                     "Allowed types: GENERATION, QUERY_ANALYZER, QUERY_REWRITER, RESULT_RANKER, " +
-                        "RESPONSE_GENERATOR, MEMORY, TOOL_EXECUTOR, HUMAN_INPUT."
+                        "RESPONSE_GENERATOR, MEMORY, TOOL_EXECUTOR, HUMAN_INPUT, PARALLEL."
                 ),
                 e.message,
             )
@@ -264,5 +264,56 @@ class GraphValidationServiceTest {
             val e = assertFailsWith<IllegalArgumentException>(contract) { validateConfig("""{"output":$contract}""") }
             assertTrue(e.message!!.startsWith("Node 'NODgen': ") && e.message!!.contains(message), e.message)
         }
+    }
+
+    private fun validateParallel(parallelConfig: String, extra: Map<String, Pair<String, String>> = emptyMap(), edges: String? = null) {
+        val types = linkedMapOf("P" to "PARALLEL", "A" to "GENERATION", "B" to "MEMORY", "Z" to "RESPONSE_GENERATOR")
+        val configs = mutableMapOf("P" to parallelConfig, "A" to """{"output_key":"facts"}""", "B" to "{}",
+            "Z" to """{"output_key":"generated_response"}""")
+        extra.forEach { (id, typeAndConfig) -> types[id] = typeAndConfig.first; configs[id] = typeAndConfig.second }
+        GraphValidationService.validateAgentUpdate(
+            nodeIds = types.keys.toList(),
+            nodeTypeById = types,
+            entryPoint = "P",
+            edgesJson = edges ?: """{"edges":[{"from":"P","to":"Z"},{"from":"Z","to":"__end__"}]}""",
+            maxIterations = 10,
+            name = null,
+            isDefault = null,
+            isOnlyGraph = false,
+            nodePatchConfigs = emptyMap(),
+            nodeConfigs = configs,
+        )
+    }
+
+    @Test
+    fun `a Parallel step with two branches is accepted and its steps count as reachable`() {
+        validateParallel("""{"branches":[["A"],["B"]],"join":["facts"]}""")
+    }
+
+    @Test
+    fun `a malformed Parallel step is rejected with what to fix`() {
+        val cases = listOf(
+            Triple("""{"branches":[["A"]],"join":["facts"]}""", emptyMap<String, Pair<String, String>>(), "needs two or more branches"),
+            Triple("""{"branches":[["A"],[]],"join":["facts"]}""", emptyMap(), "needs two or more branches"),
+            Triple("""{"branches":[["A"],["B"]]}""", emptyMap(), "names the keys its join waits for"),
+            Triple("""{"branches":[["A"],["X"]],"join":["facts"]}""", emptyMap(), "branch 2 names unknown step 'X'"),
+            Triple("""{"branches":[["A"],["A"]],"join":["facts"]}""", emptyMap(), "Step 'A' is in more than one Parallel branch."),
+            Triple("""{"branches":[["A"],["T"]],"join":["facts"]}""", mapOf("T" to ("TOOL_EXECUTOR" to "{}")), "holds LLM and Memory steps only ('T' is TOOL_EXECUTOR)"),
+            Triple("""{"branches":[["A"],["Z"]],"join":["facts"]}""", emptyMap(), "'Z' has edges of its own"),
+            Triple("""{"branches":[["A"],["W"]],"join":["facts"]}""", mapOf("W" to ("GENERATION" to """{"output_key":"generated_response"}""")), "'W' writes the answer"),
+            Triple("""{"branches":[["A"],["U"]],"join":["facts"]}""", mapOf("U" to ("GENERATION" to """{"output_key":"x","tools":["web_search"]}""")), "'U' calls tools"),
+        )
+        for ((config, extra, message) in cases) {
+            val e = assertFailsWith<IllegalArgumentException>(config) { validateParallel(config, extra) }
+            assertTrue(e.message!!.contains(message), "${e.message} should contain $message")
+        }
+    }
+
+    @Test
+    fun `a branch step outside any Parallel step is still unreachable`() {
+        val e = assertFailsWith<IllegalArgumentException> {
+            validateParallel("""{"branches":[["A"],["B"]],"join":["facts"]}""", mapOf("Q" to ("GENERATION" to "{}")))
+        }
+        assertTrue(e.message!!.contains("unreachable from entryPoint 'P': Q"), e.message)
     }
 }

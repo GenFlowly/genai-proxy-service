@@ -12,7 +12,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from content_logging import LOG_USER_CONTENT, redact
 from encoding_library.observability import count, observe
 from graph.credentials import credentials_for, resolve_credentials
-from graph import output_contract
+from graph import output_contract, parallel
 from graph.llm_factory import THINKING_LEVELS, get_llm
 from graph.model_capabilities import supports_structured_output
 from graph.image_normalize import ImageLimits, ImageNormalizationError, limits_for_request, max_images_for_request
@@ -135,32 +135,39 @@ def _is_transient_llm_error(e: BaseException) -> bool:
 # preemptible: a user Stop cancels the workflow, and DBOS then aborts the vendor
 # call mid-stream (polled ~1s, from whichever machine runs it) instead of letting
 # it bill to completion.
+# A step inside a Parallel branch runs the same body at a step id its Parallel
+# step reserved (graph/parallel.py), so concurrent branches replay in order.
+_LLM_STEP_OPTIONS = {
+    "name": "llm_invoke",
+    "retries_allowed": True,
+    "max_attempts": _LLM_STEP_MAX_ATTEMPTS,
+    "interval_seconds": _LLM_STEP_INTERVAL_SEC,
+    "backoff_rate": _LLM_STEP_BACKOFF_RATE,
+    "should_retry": _is_transient_llm_error,
+    "preemptible": True,
+}
+
+
+async def _llm_invoke_step(
+    provider, customer_id, effective_model, max_tokens, llm_betas,
+    tools_bound, tool_specs, tool_choice, response_schema, messages,
+    allow_thinking=False, thinking_level=None, temperature=None,
+):
+    credentials = resolve_credentials(customer_id, provider)
+    llm, structured_llm = _build_llm_and_structured(
+        provider, credentials, effective_model, max_tokens, llm_betas,
+        tools_bound, tool_specs, tool_choice, response_schema,
+        allow_thinking=allow_thinking, thinking_level=thinking_level,
+        temperature=temperature,
+    )
+    response, parsed, parsing_error = await _invoke_llm(llm, structured_llm, messages)
+    return {"response": response, "parsed": parsed, "parsing_error": parsing_error}
+
+
 if durable_runtime.dbos_constructed():
     from dbos import DBOS
 
-    @DBOS.step(
-        name="llm_invoke",
-        retries_allowed=True,
-        max_attempts=_LLM_STEP_MAX_ATTEMPTS,
-        interval_seconds=_LLM_STEP_INTERVAL_SEC,
-        backoff_rate=_LLM_STEP_BACKOFF_RATE,
-        should_retry=_is_transient_llm_error,
-        preemptible=True,
-    )
-    async def _durable_llm_invoke(
-        provider, customer_id, effective_model, max_tokens, llm_betas,
-        tools_bound, tool_specs, tool_choice, response_schema, messages,
-        allow_thinking=False, thinking_level=None, temperature=None,
-    ):
-        credentials = resolve_credentials(customer_id, provider)
-        llm, structured_llm = _build_llm_and_structured(
-            provider, credentials, effective_model, max_tokens, llm_betas,
-            tools_bound, tool_specs, tool_choice, response_schema,
-            allow_thinking=allow_thinking, thinking_level=thinking_level,
-            temperature=temperature,
-        )
-        response, parsed, parsing_error = await _invoke_llm(llm, structured_llm, messages)
-        return {"response": response, "parsed": parsed, "parsing_error": parsing_error}
+    _durable_llm_invoke = DBOS.step(**_LLM_STEP_OPTIONS)(_llm_invoke_step)
 else:
     _durable_llm_invoke = None
 
@@ -1244,13 +1251,14 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         async def _call(call_messages, schema=response_schema, bind=tools_bound):
             specs, choice = (tool_specs, tool_choice) if bind else ([], None)
             if use_durable:
-                out = await _durable_llm_invoke(
-                    state["llm_provider"], state["customer_id"], effective_model,
-                    state.get("llm_max_tokens", 4096), llm_betas, bind, specs,
-                    choice, schema, call_messages,
-                    allow_thinking=allow_thinking, thinking_level=thinking_level,
-                    temperature=temperature,
-                )
+                args = (state["llm_provider"], state["customer_id"], effective_model,
+                        state.get("llm_max_tokens", 4096), llm_betas, bind, specs,
+                        choice, schema, call_messages)
+                kwargs = {"allow_thinking": allow_thinking, "thinking_level": thinking_level,
+                          "temperature": temperature}
+                reserved = parallel.take_reserved_step(round_key)
+                out = await (reserved.run_async(_LLM_STEP_OPTIONS, _llm_invoke_step, *args, **kwargs)
+                             if reserved else _durable_llm_invoke(*args, **kwargs))
                 return out["response"], out["parsed"], out["parsing_error"]
             if schema is response_schema and bind == tools_bound:
                 return await _invoke_llm(llm, structured_llm, call_messages)

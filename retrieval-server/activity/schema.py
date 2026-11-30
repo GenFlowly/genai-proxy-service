@@ -69,8 +69,9 @@ def turn_start(at: Optional[int] = 0) -> dict:
     return _event(TURN_START, at)
 
 
-def step_start(at: Optional[int], step_id: str, kind: str, node: str, name: str) -> dict:
-    return _event(STEP_START, at, id=step_id, kind=kind, node=node, name=name)
+def step_start(at: Optional[int], step_id: str, kind: str, node: str, name: str, **extra: Any) -> dict:
+    """`extra`: `parallel` and `branch` for a step inside a Parallel step."""
+    return _event(STEP_START, at, id=step_id, kind=kind, node=node, name=name, **extra)
 
 
 def step_progress(at: Optional[int], step_id: str, first_token_ms: int) -> dict:

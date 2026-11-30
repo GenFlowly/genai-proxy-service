@@ -38,7 +38,7 @@ import durable_runtime
 import run_cleanup
 import run_events
 from encoding_library.observability import count, observe
-from graph import allocator
+from graph import allocator, parallel
 from graph.dynamic_graph import get_or_build_durable_graph
 from graph.graph_loader import get_default_graph_and_nodes, get_graph_and_nodes_by_id
 from models import ExecuteAgentGraphRequest, RetrieveRequest
@@ -216,6 +216,7 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
         streaming_nodes=streaming_nodes,
         structured_output=bool(req.response_schema),
         started_at=request_start,
+        branches=parallel.branch_map(node_configs, node_type_map),
     )
     stop = _local_runs[run_id] = asyncio.Event()
     try:
@@ -321,6 +322,7 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
         raise
     finally:
         _local_runs.pop(run_id, None)
+        parallel.release(run_id)
         allocator.release_soon()
 
 

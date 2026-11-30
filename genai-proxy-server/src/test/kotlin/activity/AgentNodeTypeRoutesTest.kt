@@ -67,7 +67,7 @@ class AgentNodeTypeRoutesTest {
     )
 
     private val allowedLine = "Allowed types: GENERATION, QUERY_ANALYZER, QUERY_REWRITER, RESULT_RANKER, " +
-        "RESPONSE_GENERATOR, MEMORY, TOOL_EXECUTOR, HUMAN_INPUT."
+        "RESPONSE_GENERATOR, MEMORY, TOOL_EXECUTOR, HUMAN_INPUT, PARALLEL."
 
     private fun ApplicationTestBuilder.setUpRoutes() {
         install(ContentNegotiation) { json() }
@@ -182,5 +182,28 @@ class AgentNodeTypeRoutesTest {
 
         assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
         coVerify { presetRepo.putPreset(match { it.nodeType == "HUMAN_INPUT" }) }
+    }
+
+    @Test
+    fun `a Parallel step is saved with its branches naming the real step ids`() = testApplication {
+        setUpRoutes()
+        coEvery { graphRepo.getCustomerGraph(any()) } returns mapOf("graphId" to s("GR1"))
+        val stored = mutableMapOf<String, Pair<String, String>>()
+        coEvery { graphRepo.createCustomerGraphNode("CU-1", any(), any(), any(), any()) } answers {
+            stored[arg(3)] = arg<String>(1) to arg<String>(4)
+        }
+
+        val response = send("/api/v1/agents/graph", """
+            {"name":"Fan out","maxIterations":5,"entryPoint":"p","isDefault":false,
+             "edges":"{\"edges\":[{\"from\":\"p\",\"to\":\"w\"},{\"from\":\"w\",\"to\":\"__end__\"}]}",
+             "nodes":[{"tempId":"p","nodeType":"PARALLEL","name":"Both","config":"{\"branches\":[[\"f\"],[\"t\"]],\"join\":[\"facts\",\"tips\"]}"},
+                      {"tempId":"f","nodeType":"QUERY_ANALYZER","name":"Facts","config":"{}"},
+                      {"tempId":"t","nodeType":"MEMORY","name":"Tips","config":"{}"},
+                      {"tempId":"w","nodeType":"RESPONSE_GENERATOR","name":"Writer","config":"{\"output_key\":\"generated_response\"}"}]}
+        """.trimIndent())
+
+        assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+        val branches = Json.parseToJsonElement(stored.getValue("Both").second).jsonObject.getValue("branches")
+        assertEquals("""[["${stored.getValue("Facts").first}"],["${stored.getValue("Tips").first}"]]""", branches.toString())
     }
 }
