@@ -174,6 +174,28 @@ class GenerationOrchestrator(
         }
     }
 
+    /**
+     * Counts a chat turn on the agent it runs: the requested one, else the
+     * customer's default, else the System default (the order the retrieval
+     * server resolves them in). Launched, so the count never delays the turn.
+     */
+    private fun recordAgentUse(customerId: String, agentId: String?) {
+        appScope.launch {
+            runCatching {
+                val graphId = agentId?.takeIf { it.isNotBlank() }
+                    ?: defaultGraphId(customerId)
+                    ?: defaultGraphId(SYSTEM_GRAPH_OWNER)
+                    ?: return@runCatching
+                graphRepository.recordAgentUse(graphId)
+            }.onFailure { logger.warn("Could not count a turn on agent {}: {}", agentId ?: "(default)", it.message) }
+        }
+    }
+
+    private suspend fun defaultGraphId(owner: String): String? =
+        graphRepository.listCustomerGraphs(owner)
+            .firstOrNull { it["isDefault"]?.bool() == true && it["deletedAt"] == null }
+            ?.get("graphId")?.s()
+
     suspend fun processTextGenerateRequest(
         aiConfig: List<AIConfig>,
         instructionId: String,
@@ -201,6 +223,7 @@ class GenerationOrchestrator(
             "responseSchema and tools are mutually exclusive — structured output reserves the vendor's tool channel"
         }
         validateAgentAccess(agentId, customerId)
+        recordAgentUse(customerId, agentId)
 
         // Blank instructionId means no persona — plain chat, nothing to resolve.
         val instructionResp = resolveInstruction(customerId, instructionId, instructionVersion)
@@ -433,6 +456,7 @@ class GenerationOrchestrator(
             "responseSchema and tools are mutually exclusive — structured output reserves the vendor's tool channel"
         }
         validateAgentAccess(agentId, customerId)
+        if (!testRun) recordAgentUse(customerId, agentId)
 
         // Blank instructionId means no persona — plain chat, nothing to resolve.
         val instructionResp = resolveInstruction(customerId, instructionId, instructionVersion)

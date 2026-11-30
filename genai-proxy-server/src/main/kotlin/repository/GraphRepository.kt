@@ -2,6 +2,8 @@ package com.genflowly.repository
 
 import com.genflowly.DynamoDBConstants.CUSTOMER_GRAPHS_GSI_KEY
 import com.genflowly.DynamoDBConstants.CUSTOMER_GRAPHS_TABLE
+import com.genflowly.DynamoDBConstants.GRAPH_LAST_USED_AT_KEY
+import com.genflowly.DynamoDBConstants.GRAPH_USAGE_COUNT_KEY
 import com.genflowly.DynamoDBConstants.CUSTOMER_GRAPH_NODES_GSI_KEY
 import com.genflowly.DynamoDBConstants.CUSTOMER_GRAPH_NODES_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
@@ -359,6 +361,34 @@ class GraphRepository(
             (category?.let { mapOf(GRAPH_CATEGORY_KEY to AttributeValue.builder().s(it).build()) } ?: emptyMap())
     }
 
+    /** One more chat turn ran this agent: an atomic ADD, so concurrent turns never lose a count. */
+    suspend fun recordAgentUse(graphId: String, at: Instant = Instant.now()) {
+        withContext(Dispatchers.IO) {
+            dynamoDbClient.updateItem(
+                UpdateItemRequest.builder()
+                    .tableName(CUSTOMER_GRAPHS_TABLE)
+                    .key(mapOf(
+                        GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
+                        VERSION_KEY to AttributeValue.builder().n("0").build(),
+                    ))
+                    .updateExpression("ADD #count :one SET #last = :at")
+                    .conditionExpression("attribute_exists(#id)")
+                    .expressionAttributeNames(mapOf(
+                        "#count" to GRAPH_USAGE_COUNT_KEY, "#last" to GRAPH_LAST_USED_AT_KEY, "#id" to GRAPH_ID_KEY,
+                    ))
+                    .expressionAttributeValues(mapOf(
+                        ":one" to AttributeValue.builder().n("1").build(),
+                        ":at" to AttributeValue.builder().s(at.toString()).build(),
+                    ))
+                    .build()
+            )
+        }
+    }
+
+    /** The live record's usage, carried over when the record is rewritten. */
+    private fun usageOf(current: Map<String, AttributeValue>): Map<String, AttributeValue> =
+        listOf(GRAPH_USAGE_COUNT_KEY, GRAPH_LAST_USED_AT_KEY).mapNotNull { key -> current[key]?.let { key to it } }.toMap()
+
     suspend fun updateCustomerGraph(
         graphId: String,
         name: String,
@@ -386,7 +416,7 @@ class GraphRepository(
             VERSION_KEY to AttributeValue.builder().n(nextVersion.toString()).build(),
             "createdAt" to AttributeValue.builder().s(now).build(),
         )
-        val updatedCurrent = baseFields + mapOf(
+        val updatedCurrent = baseFields + usageOf(current) + mapOf(
             GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
             VERSION_KEY to AttributeValue.builder().n("0").build(),
             CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
@@ -602,7 +632,7 @@ class GraphRepository(
                 VERSION_KEY to AttributeValue.builder().n(latestVersion.toString()).build(),
                 "createdAt" to AttributeValue.builder().s(now).build(),
             )
-            val updatedCurrent = restoredFields + mapOf(
+            val updatedCurrent = restoredFields + usageOf(current) + mapOf(
                 GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
                 VERSION_KEY to AttributeValue.builder().n("0").build(),
                 CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),

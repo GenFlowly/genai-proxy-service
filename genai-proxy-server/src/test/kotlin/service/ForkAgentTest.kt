@@ -103,7 +103,8 @@ class ForkAgentTest {
 
     @Test
     fun `fork is named name-version-forked and inherits the stored category`() = runTest {
-        val source = systemGraph("GRP-TC", "TitleCreatorDefaultAgent", latestVersion = 7, category = "TITLE_CREATOR")
+        val source = systemGraph("GRP-TC", "TitleCreatorDefaultAgent", latestVersion = 7, category = "TITLE_CREATOR") +
+            mapOf("usageCount" to AttributeValue.builder().n("42").build(), "lastUsedAt" to av("2026-11-29T10:00:00Z"))
         captureForkWrite(source)
         coEvery { mapRepo.listMapEntries(any()) } returns emptyList()
 
@@ -111,6 +112,8 @@ class ForkAgentTest {
 
         assertEquals("TitleCreatorDefaultAgent-7-forked", fork.name)
         assertEquals("TITLE_CREATOR", fork.category)
+        assertEquals(0, fork.usageCount)
+        assertEquals(null, fork.lastUsedAt)
         assertFalse(fork.isSystem)
         assertFalse(fork.isDefault)
     }
@@ -252,5 +255,22 @@ class ForkAgentTest {
                 layout = anyNullable(), category = anyNullable(),
             )
         }
+    }
+
+    @Test
+    fun `an agent carries its usage, and one from before counting reads 0 and null`() = runTest {
+        coEvery { mapRepo.listMapEntries(any()) } returns emptyList()
+        coEvery { graphRepo.listCustomerGraphNodes(SYSTEM_GRAPH_OWNER) } returns listOf(systemNode)
+        coEvery { graphRepo.getCustomerGraph("GRP-USED") } returns systemGraph("GRP-USED", "Used") +
+            mapOf("usageCount" to AttributeValue.builder().n("42").build(), "lastUsedAt" to av("2026-11-29T10:00:00Z"))
+        coEvery { graphRepo.getCustomerGraph("GRP-OLD") } returns systemGraph("GRP-OLD", "Old")
+
+        val used = service.getAgent("CU1", "GRP-USED")
+        val old = service.getAgent("CU1", "GRP-OLD")
+
+        assertEquals(42, used.usageCount)
+        assertEquals("2026-11-29T10:00:00Z", used.lastUsedAt)
+        assertEquals(0, old.usageCount)
+        assertEquals(null, old.lastUsedAt)
     }
 }

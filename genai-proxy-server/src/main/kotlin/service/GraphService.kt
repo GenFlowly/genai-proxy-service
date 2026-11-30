@@ -2,6 +2,8 @@ package com.genflowly.service
 
 import com.genflowly.DynamoDBConstants.DELETED_AT_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_CATEGORY_KEY
+import com.genflowly.DynamoDBConstants.GRAPH_LAST_USED_AT_KEY
+import com.genflowly.DynamoDBConstants.GRAPH_USAGE_COUNT_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_EDGES_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_ENTRY_POINT_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_ID_KEY
@@ -1125,6 +1127,8 @@ class GraphService(
             nodes = hydratedNodes,
             createdAt = graphItem["createdAt"]?.s(),
             updatedAt = graphItem["updatedAt"]?.s(),
+            usageCount = graphItem[GRAPH_USAGE_COUNT_KEY]?.n()?.toLong() ?: 0,
+            lastUsedAt = graphItem[GRAPH_LAST_USED_AT_KEY]?.s(),
         )
     }
 

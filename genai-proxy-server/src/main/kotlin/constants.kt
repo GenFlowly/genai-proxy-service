@@ -92,6 +92,10 @@ object DynamoDBConstants {
     // absent on graphs created before categories — responses then derive it from
     // the request-agent map, else default CONVERSATION.
     const val GRAPH_CATEGORY_KEY = "category"
+    // Chat turns that ran this agent (atomic ADD) and when the last one did (UTC
+    // ISO-8601), on the live (version 0) record only. Absent on records from before.
+    const val GRAPH_USAGE_COUNT_KEY = "usageCount"
+    const val GRAPH_LAST_USED_AT_KEY = "lastUsedAt"
     const val CUSTOMER_GRAPHS_GSI_KEY = "customerIdIndex"
 
     // Owner (customerId attribute) of the admin-published default graph that
