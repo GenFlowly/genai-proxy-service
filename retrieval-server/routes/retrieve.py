@@ -11,6 +11,7 @@ from langgraph.graph import END, StateGraph
 import durable_runtime
 
 from content_logging import LOG_USER_CONTENT
+from graph import node_types
 from graph.dynamic_graph import get_or_build_graph, _DEFAULT_MAX_ITERATIONS
 from graph.graph_loader import get_default_graph_and_nodes, get_graph_and_nodes_by_id
 from graph.image_normalize import ImageNormalizationError
@@ -30,7 +31,8 @@ router = APIRouter()
 
 def _enabled_builtin_tools(node_type_map: dict, node_configs: dict) -> list[str]:
     """Tool names enabled by the graph's TOOL_EXECUTOR node(s): the node
-    config's "tools" list, or every BUILT-IN tool when unspecified.
+    config's "tools" list, or every BUILT-IN tool when unspecified, plus the
+    tools any LLM step lists for itself.
     No TOOL_EXECUTOR node → no tools bound.
 
     The unspecified case deliberately falls back to built-ins only. Built-ins
@@ -47,6 +49,12 @@ def _enabled_builtin_tools(node_type_map: dict, node_configs: dict) -> list[str]
         if names is None:
             names = all_builtin_tool_names()
         enabled.extend(n for n in names if n not in enabled)
+    if any(t == "TOOL_EXECUTOR" for t in node_type_map.values()):
+        # An LLM step's own `tools` list: run by the graph's Tools steps too.
+        for node_id, node_type in node_type_map.items():
+            if node_types.NODE_KINDS.get(node_type) == node_types.LLM:
+                listed = node_configs.get(node_id, {}).get("tools") or []
+                enabled.extend(n for n in listed if n not in enabled)
     return enabled
 
 

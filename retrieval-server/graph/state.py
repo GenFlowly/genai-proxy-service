@@ -178,6 +178,9 @@ class RetrievalState(TypedDict):
     # Tool calls the response generator's model made: [{id, name, args}, ...].
     # Returned to the caller, who executes them and continues via tool_results.
     tool_calls: Optional[list]
+    # The LLM step whose tool_calls these are (its node id); the Tools step
+    # files the exchange under it, so each step keeps its own history.
+    tool_step: Optional[str]
     error: Optional[str]
 
     # Cycle termination signal — written by RESPONSE_GENERATOR_WITH_REFLECTION.
