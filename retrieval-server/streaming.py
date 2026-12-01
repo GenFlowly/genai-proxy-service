@@ -239,6 +239,9 @@ async def stream_events_dicts(
     # Final-answer accumulator + last emitted web_sources snapshot, for the
     # end-of-turn cited-only trimming event (see _cited_web_sources).
     answer_parts: list[str] = []
+    # The answer a step wrote without streaming tokens (a pipeline's report):
+    # the run's answer when no tokens streamed.
+    last_written_answer = ""
     last_web_sources: list = []
     reference_tail = ReferenceTail()
     usage = {
@@ -293,6 +296,10 @@ async def stream_events_dicts(
             elif event_type == "on_chain_end" and is_node_event:
                 logger.info("Stream: node END   → %s (type=%s)", node, node_type)
                 output = event.get("data", {}).get("output", {})
+                if isinstance(output, dict) and "|" not in (event.get("metadata", {}).get("langgraph_checkpoint_ns") or ""):
+                    written = output.get("generated_response")
+                    if isinstance(written, str) and written.strip() and not output.get("tool_calls"):
+                        last_written_answer = written
                 if isinstance(output, dict):
                     # Web sources go to the caller so [n] citation markers in the
                     # generated text can be rendered as links. Emitted as soon as
@@ -420,7 +427,7 @@ async def stream_events_dicts(
         if rest:
             answer_parts.append(rest)
             yield {"content": rest}
-        answer = "".join(answer_parts)
+        answer = "".join(answer_parts) or last_written_answer
         if last_web_sources:
             found = {s.get("index") for s in last_web_sources}
             recorder.cite(int(n) for n in _CITATION_MARKER.findall(answer) if int(n) in found)

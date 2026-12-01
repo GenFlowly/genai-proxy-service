@@ -17,7 +17,7 @@ import graph.nodes.llm_node as llm_node_module
 from activity.recorder import ActivityRecorder
 from graph import for_each, parallel
 from graph.dynamic_graph import _build_workflow
-from graph_tools.base import ToolResult
+from graph_tools.base import Source, ToolResult
 from graph_tools.tools.web_search import WebSearchTool
 
 VENDORS = [{"vendor": "OPENAI", "model": "gpt-a"}, {"vendor": "xai", "model": "grok-b"},
@@ -230,6 +230,37 @@ class ForEachTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("FE", {e["node"] for e in starts})
         inner = sorted((e["branch"], e["label"], e["forEach"]) for e in starts if e["node"] == "Ans")
         self.assertEqual(inner, [(1, "OpenAI · gpt-a", "FE"), (2, "xAI · grok-b", "FE"), (3, "Anthropic · claude-c", "FE")])
+
+
+    async def test_the_log_learns_how_each_branch_s_sources_were_renumbered(self):
+        searching = {**_ANS, "tools": ["web_search"], "maxWebSearches": 1}
+        workflow, limit, configs, types = _graph(_fe(), inner=(("Ans", searching),))
+        hidden_types, hidden_names = for_each.hidden_steps(configs, types)
+        recorder = ActivityRecorder(node_type_map={**types, **hidden_types},
+                                    node_name_map={"FE": "For each vendor", **hidden_names}, streaming_nodes=set())
+
+        async def one_source(self, args, context):
+            return ToolResult(content="Found.", sources=[Source(title=args.get("query"), url=f"https://{args.get('query').split()[0]}.example")])
+
+        events = []
+        patches = _patches(_Vendors(searches=1)) + [patch.object(WebSearchTool, "run", one_source)]
+        for p in patches:
+            p.start()
+        try:
+            async for event in workflow.compile().astream_events(
+                    _state(configs, builtin=["web_search"]), config={"recursion_limit": limit}, version="v2"):
+                events.extend(recorder.observe(event))
+        finally:
+            for p in patches:
+                p.stop()
+
+        reported = sorted({s["index"] for e in events if e["type"] == "step.end" and e.get("kind") == "tools"
+                           for c in e["calls"] for s in c.get("sources") or []})
+        self.assertEqual(reported, [1])  # every branch numbered its own from 1
+        renumbers = sorted((e["branch"], e["renumber"]) for e in events if e["type"] == "step.sources")
+        self.assertEqual(renumbers, [(2, {"1": 2}), (3, {"1": 3})])
+        self.assertTrue(all(e["node"] == "FE" and e["name"] == "For each vendor"
+                            for e in events if e["type"] == "step.sources"))
 
 
 class EnabledToolsTest(unittest.TestCase):
