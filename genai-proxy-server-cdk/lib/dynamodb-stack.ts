@@ -696,6 +696,23 @@ export class DynamoDBStack extends cdk.Stack {
             },
         };
 
+        // How each vendor + model's claims fared in an agent's comparison
+        // runs (claims made, agreed, disputed, omitted, supported, contradicted,
+        // no evidence). One row per vendor + model per run. PK="customerId#graphId",
+        // SK="recordedAt#runId#vendor#model", so a UTC date range is one key
+        // condition. No GSI: every read carries the account and the agent.
+        const agentProviderStatsTableProps: CreateTableProps = {
+            tableName: 'AgentProviderStats',
+            partitionKey: {
+                name: 'agentKey',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'recordKey',
+                type: dynamodb.AttributeType.STRING,
+            },
+        };
+
         // Customer-owned projects grouping conversations in the history
         // sidebar. PK=customerId, SK=projectId. No GSI: every access path
         // (list, get, rename, delete) already carries the authenticated
@@ -808,6 +825,7 @@ export class DynamoDBStack extends cdk.Stack {
         const nodePresetsTable = createDefaultDynamoDbTable(this, nodePresetsTableProps);
         const customerProjectsTable = createDefaultDynamoDbTable(this, customerProjectsTableProps);
         const customerHelpersTable = createDefaultDynamoDbTable(this, customerHelpersTableProps);
+        const agentProviderStatsTable = createDefaultDynamoDbTable(this, agentProviderStatsTableProps);
         const purgeJobsTable = createDefaultDynamoDbTable(this, purgeJobsTableProps);
         const usageRateCardTable = createDefaultDynamoDbTable(this, usageRateCardTableProps);
         const vectorSyncPendingTable = createDefaultDynamoDbTable(this, vectorSyncPendingTableProps);
@@ -822,7 +840,7 @@ export class DynamoDBStack extends cdk.Stack {
             usernameLookupTable, customerNotesTable, customerDeveloperApiKeyTable,
             requestAgentMapTable, customerMemoryTable, nodePresetsTable, customerProjectsTable,
             purgeJobsTable, usageRateCardTable, vectorSyncPendingTable, contentReportsTable, customerBlocksTable,
-            customerHelpersTable
+            customerHelpersTable, agentProviderStatsTable
         );
     }
 }
