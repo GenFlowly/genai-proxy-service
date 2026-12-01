@@ -248,7 +248,7 @@ class AgentSpecService(
                 val listed = (loopConfig["tools"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 var tools = listed ?: UNLISTED_TOOLS_STEP_RUNS
                 // Helpers attach spawn_agent to a Tools step that lists its tools.
-                if (listed != null && HelperService.helperIdsOf(config.toString()).isNotEmpty() && "spawn_agent" !in tools) {
+                if (listed != null && HelperService.callableHelperIdsOf(config.toString()).isNotEmpty() && "spawn_agent" !in tools) {
                     tools = tools + "spawn_agent"
                 }
                 folds[step] = Fold(loop, next, tools, loopConfig["max_web_searches"])
@@ -267,6 +267,7 @@ class AgentSpecService(
         config.forEach { (k, v) ->
             out[k] = when (k) {
                 "helperIds" -> JsonArray(arrayOf(v).map { id -> (id as? JsonPrimitive)?.contentOrNull?.let { JsonPrimitive(helperRefs[it] ?: it) } ?: id })
+                "helper" -> (v as? JsonPrimitive)?.contentOrNull?.let { JsonPrimitive(helperRefs[it] ?: it) } ?: v
                 "instruction_id" -> (v as? JsonPrimitive)?.contentOrNull?.let { id ->
                     JsonPrimitive(instructionRefs[id to config.int("instruction_version")] ?: id)
                 } ?: v
@@ -378,10 +379,10 @@ class AgentSpecService(
     ): AgentSpecCheckResponse {
         val checked = check(customerId, text, format)
         if (checked.issues.isNotEmpty() || stepIds == null) {
-            return AgentSpecCheckResponse(checked.issues.isEmpty(), checked.issues, checked.readableKeys)
+            return AgentSpecCheckResponse(checked.issues.isEmpty(), checked.issues, checked.readableKeys, warnings = checked.warnings)
         }
         val (graph, issues) = editorGraph(customerId, checked.plan!!, stepIds)
-        return AgentSpecCheckResponse(issues.isEmpty(), issues, checked.readableKeys, graph)
+        return AgentSpecCheckResponse(issues.isEmpty(), issues, checked.readableKeys, graph, checked.warnings)
     }
 
     /** The plan as the editor's graph, using only helpers and instructions the account has. */
@@ -534,6 +535,7 @@ class AgentSpecService(
         config.forEach { (k, v) ->
             when (k) {
                 "helperIds" -> out[k] = JsonArray(arrayOf(v).map { (it as? JsonPrimitive)?.contentOrNull?.let { ref -> JsonPrimitive(helperIds[ref] ?: ref) } ?: it })
+                "helper" -> out[k] = (v as? JsonPrimitive)?.contentOrNull?.let { JsonPrimitive(helperIds[it] ?: it) } ?: v
                 "instruction_id" -> out[k] = instruction?.let { JsonPrimitive(it.id) } ?: v
                 "instruction_version" -> if (instruction != null) out[k] = JsonPrimitive(instruction.version) else out[k] = v
                 else -> out[k] = v
@@ -576,6 +578,7 @@ class AgentSpecService(
         val issues: List<ValidationIssue>,
         val readableKeys: Map<String, List<ReadableKey>>,
         val plan: Plan?,
+        val warnings: List<ValidationIssue> = emptyList(),
     )
 
     private suspend fun check(customerId: String, text: String, format: String?): Checked {
@@ -614,7 +617,7 @@ class AgentSpecService(
             .filterKeys { id -> plan.steps.firstOrNull { it.nodeId == id }?.loopOf == null }
             .map { (id, keys) -> reader.specIdOf(id) to keys.map { k -> k.copy(sourceStepId = k.sourceStepId?.let(reader::specIdOf)) } }
             .toMap()
-        return Checked(issues, readable, plan)
+        return Checked(issues, readable, plan, result.warnings.map(reader::inSpecTerms))
     }
 
     /** Reads a parsed spec into a plan, collecting every issue on its line. */

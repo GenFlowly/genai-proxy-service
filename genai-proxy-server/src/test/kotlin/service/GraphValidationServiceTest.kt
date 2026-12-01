@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
@@ -343,6 +344,48 @@ class GraphValidationServiceTest {
         validateForEach("""{"itemsFrom":"claims","steps":["A"],"saves":"evidence","maxParallel":2,"maxItems":40}""",
             extra = mapOf("X" to ("GENERATION" to """{"output_key":"claims"}""")), entry = "X",
             edges = """{"edges":[{"from":"X","to":"F"},{"from":"F","to":"Z"},{"from":"Z","to":"__end__"}]}""")
+    }
+
+    @Test
+    fun `a For each step may save its results blind and need vendors with keys`() {
+        validateForEach("""{"items":[{"vendor":"openai","model":"gpt-5.4-nano"},{"vendor":"xai","model":"grok-4.3"}],"steps":["A"],""" +
+            """"saves":"answers","blind":"answers_blind","minKeyedVendors":2}""")
+        val cases = listOf(
+            """{"items":[{"vendor":"openai","model":"m"}],"steps":["A"],"saves":"answers","blind":"answers"}""" to "blind names the key",
+            """{"items":[{"vendor":"openai","model":"m"}],"steps":["A"],"saves":"answers","blind":"bad key"}""" to "blind names the key",
+            """{"itemsFrom":"claims","steps":["A"],"saves":"answers","minKeyedVendors":2}""" to "minKeyedVendors needs a fixed list of items that name their vendor",
+            """{"items":[{"vendor":"openai","model":"m"}],"steps":["A"],"saves":"answers","minKeyedVendors":0}""" to "minKeyedVendors must be a whole number from 1 to 10",
+        )
+        for ((config, message) in cases) {
+            val extra = if ("itemsFrom" in config) mapOf("X" to ("GENERATION" to """{"output_key":"claims"}""")) else emptyMap()
+            val e = assertFailsWith<IllegalArgumentException>(config) {
+                validateForEach(config, extra, entry = if (extra.isEmpty()) "F" else "X",
+                    edges = if (extra.isEmpty()) null else """{"edges":[{"from":"X","to":"F"},{"from":"F","to":"Z"},{"from":"Z","to":"__end__"}]}""")
+            }
+            assertTrue(e.message!!.contains(message), "${e.message} should contain $message")
+        }
+    }
+
+    @Test
+    fun `a step that judges a For each's vendors on one of them is a warning, not an issue`() {
+        val types = linkedMapOf("F" to "FOR_EACH", "A" to "GENERATION", "J" to "QUERY_ANALYZER", "Z" to "RESPONSE_GENERATOR")
+        fun configs(judgeVendor: String) = mapOf(
+            "F" to """{"items":[{"vendor":"openai","model":"gpt-5.4-nano"},{"vendor":"xai","model":"grok-4.3"}],"steps":["A"],"saves":"answers","blind":"answers_blind"}""",
+            "A" to """{"output_key":"answer"}""",
+            "J" to """{"output_key":"verdict","vendor":"$judgeVendor","model_override":"m","input_template":"{answers_blind}"}""",
+            "Z" to """{"output_key":"generated_response","input_template":"{verdict}"}""",
+        )
+        fun check(judgeVendor: String) = GraphValidationService.check(
+            nodeIds = types.keys.toList(), nodeTypeById = types, entryPoint = "F",
+            edgesJson = """{"edges":[{"from":"F","to":"J"},{"from":"J","to":"Z"},{"from":"Z","to":"__end__"}]}""",
+            maxIterations = 10, name = null, isDefault = null, isOnlyGraph = false,
+            nodePatchConfigs = emptyMap(), nodeConfigs = configs(judgeVendor),
+        )
+        val same = check("OPENAI")
+        assertTrue(same.issues.isEmpty(), same.issues.toString())
+        assertEquals(listOf("J"), same.warnings.map { it.stepId })
+        assertTrue(same.warnings.single().message.contains("judges answers from OpenAI and xAI on OpenAI"), same.warnings.toString())
+        assertTrue(check("moonshot").warnings.isEmpty())
     }
 
     @Test

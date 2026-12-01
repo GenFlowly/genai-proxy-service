@@ -42,6 +42,7 @@ from graph import allocator, for_each, parallel
 from graph.dynamic_graph import get_or_build_durable_graph
 from graph.graph_loader import get_default_graph_and_nodes, get_graph_and_nodes_by_id
 from graph.helper_loader import attach_helpers
+from activity.recorder import ROUTE_OUT_KEY, value_routes
 from models import ExecuteAgentGraphRequest, RetrieveRequest
 from routes.retrieve import (
     _FALLBACK_CONFIG,
@@ -142,6 +143,9 @@ def _resolve_durable_graph(customer_id: str, graph_id, checkpointer):
     graph, max_iterations = get_or_build_durable_graph(cache_key, graph_record, nodes, checkpointer)
     node_type_map, node_configs, streaming_nodes = _build_node_configs(nodes)
     attach_helpers(customer_id, node_type_map, node_configs)
+    # Where each route by value can go, for the activity log's "Reviewer · approved".
+    for step, route in value_routes(graph_record).items():
+        node_configs[step] = {**(node_configs.get(step) or {}), ROUTE_OUT_KEY: route}
     node_name_map = {n["nodeId"]: n.get("name") or n["nodeType"] for n in nodes}
     return graph, node_type_map, node_name_map, node_configs, streaming_nodes, max_iterations
 
@@ -220,6 +224,7 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
         structured_output=bool(req.response_schema),
         started_at=request_start,
         branches=parallel.branch_map(node_configs, node_type_map),
+        routes={step: c[ROUTE_OUT_KEY] for step, c in node_configs.items() if isinstance(c, dict) and c.get(ROUTE_OUT_KEY)},
     )
     stop = _local_runs[run_id] = asyncio.Event()
     try:
@@ -232,8 +237,19 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
         if restarted:
             await run_events.publish(run_id, {"run_restarted": True})
             count("agent_run_restarted_total", source=req.request_source or "conversation")
+        # A For each step that needs more vendors with keys than the account
+        # has stops the run here, before any call.
+        problem = await asyncio.to_thread(
+            for_each.preflight,
+            [{"nodeId": i, "nodeType": t, "name": node_name_map.get(i), "config": node_configs.get(i) or {}}
+             for i, t in node_type_map.items()],
+            req.customer_id,
+        )
+        if problem:
+            error = {"error": problem, "error_type": "agent_needs_keys"}
+            await run_events.publish(run_id, error)
         resume_cycles = 0
-        while True:
+        while not error:
             slot = _recovery_slot(run_id, stop) if restarted else contextlib.nullcontext()
             async with slot, contextlib.aclosing(stream_events_dicts(
                 graph_input,

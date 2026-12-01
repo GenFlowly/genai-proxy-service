@@ -48,7 +48,12 @@ object GraphDataFlow {
     private val section = Regex("""\{\?(\w+)\}(.*?)\{/\1\}""", RegexOption.DOT_MATCHES_ALL)
     private val requestVariable = Regex("""\{\{\s*\w+\s*\}\}""")
 
-    class Result(val issues: List<ValidationIssue>, val readableKeys: Map<String, List<ReadableKey>>)
+    class Result(
+        val issues: List<ValidationIssue>,
+        val readableKeys: Map<String, List<ReadableKey>>,
+        /** Worth a look but no reason to refuse the agent. */
+        val warnings: List<ValidationIssue> = emptyList(),
+    )
 
     private class Written(val key: String, val label: String, val sourceStepId: String?, val sourceType: String,
                           val fields: List<String> = emptyList())
@@ -107,7 +112,14 @@ object GraphDataFlow {
                 val saves = str(cfg(id), "saves") ?: id
                 val last = innerOf[id].orEmpty().lastOrNull()
                 val resultFields = last?.let { stepWrites(it).map(Written::key) }.orEmpty()
-                listOf(Written(saves, humanize(saves), id, "FOR_EACH", listOf("item", "result", "error") + resultFields.map { "result.$it" }))
+                // "blind": the results shuffled, labelled "Answer A"… without their items, and the key back to them.
+                val blind = str(cfg(id), "blind")?.let { b ->
+                    listOf(
+                        Written(b, humanize(b), id, "FOR_EACH", listOf("label", "result") + resultFields.map { "result.$it" }),
+                        Written("${b}_key", humanize("${b}_key"), id, "FOR_EACH"),
+                    )
+                }.orEmpty()
+                listOf(Written(saves, humanize(saves), id, "FOR_EACH", listOf("item", "result", "error") + resultFields.map { "result.$it" })) + blind
             }
             "LOOP" -> innerOf[id].orEmpty().flatMap(::stepWrites) + Written("loop_capped", writtenLabels.getValue("loop_capped"), id, "LOOP")
             else -> stepWrites(id)

@@ -212,6 +212,7 @@ fun appModule(): Module = module {
     single { com.genflowly.service.HelperService(get(), get(), get()) }
     single { com.genflowly.service.HelperMigrationService(get(), get(), get(), get()) }
     single { com.genflowly.service.AgentSpecService(get(), get(), get(), get()) }
+    single { com.genflowly.service.AgentTemplateService(get(), get(), get()) }
     single { com.genflowly.service.NodePresetService(get(), get()) }
     single { com.genflowly.service.RequestAgentSeeds() }
     single { com.genflowly.service.RequestAgentSeeder(get(), get(), get(), get(), get(), get(), get()) }

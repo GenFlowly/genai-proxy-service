@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -175,7 +176,54 @@ object GraphValidationService {
             runCatching { jsonParser.parseToJsonElement(raw) as? JsonObject }.getOrNull()?.let { id to it }
         }.toMap()
         val flow = GraphDataFlow.analyze(nodeIds, nodeTypeById, entryPoint, edgesObj, parsed, requestVariables)
-        return GraphDataFlow.Result(issues + flow.issues, flow.readableKeys)
+        return GraphDataFlow.Result(issues + flow.issues, flow.readableKeys, judgeWarnings(nodeIds, nodeTypeById, parsed))
+    }
+
+    private val VENDOR_LABELS = mapOf(
+        "openai" to "OpenAI", "anthropic" to "Anthropic", "gemini" to "Google Gemini", "xai" to "xAI",
+        "mistral" to "Mistral", "moonshot" to "Moonshot", "deepseek" to "DeepSeek",
+    )
+    private val LEGACY_VENDORS = mapOf("OPENAI" to "openai", "CLAUDE" to "anthropic", "GEMINI" to "gemini")
+
+    private fun vendorOf(raw: String?): String? =
+        raw?.trim()?.takeIf { it.isNotEmpty() && !it.contains('{') }?.let { LEGACY_VENDORS[it.uppercase()] ?: it.lowercase() }
+
+    private fun vendorLabel(vendor: String) = VENDOR_LABELS[vendor] ?: vendor.replaceFirstChar { it.uppercase() }
+
+    /**
+     * A step that reads the results of a For each over vendors, on one of
+     * those vendors: it judges answers its own vendor wrote.
+     */
+    private fun judgeWarnings(
+        nodeIds: List<String>,
+        nodeTypeById: Map<String, String>,
+        configs: Map<String, JsonObject>,
+    ): List<ValidationIssue> {
+        val warnings = mutableListOf<ValidationIssue>()
+        nodeIds.filter { nodeTypeById[it] == "FOR_EACH" }.forEach { fid ->
+            val config = configs[fid] ?: return@forEach
+            val vendors = (config["items"] as? JsonArray).orEmpty()
+                .mapNotNull { vendorOf(((it as? JsonObject)?.get("vendor") as? JsonPrimitive)?.contentOrNull) }
+                .distinct()
+            if (vendors.size < 2) return@forEach
+            val inner = (config["steps"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.toSet()
+            val keys = listOfNotNull(
+                (config["saves"] as? JsonPrimitive)?.contentOrNull,
+                (config["blind"] as? JsonPrimitive)?.contentOrNull,
+            )
+            nodeIds.filter { it != fid && it !in inner && GraphNodeTypes.kinds[nodeTypeById[it]] == "llm" }.forEach { id ->
+                val step = configs[id] ?: return@forEach
+                val template = (step["input_template"] as? JsonPrimitive)?.contentOrNull ?: ""
+                val reads = keys.any { k -> Regex("\\{" + Regex.escape(k) + "[.}]").containsMatchIn(template) }
+                val vendor = vendorOf((step["vendor"] as? JsonPrimitive)?.contentOrNull)
+                if (reads && vendor != null && vendor in vendors) {
+                    warnings += ValidationIssue(id, "vendor",
+                        "Step '$id' judges answers from ${vendors.joinToString(" and ") { vendorLabel(it) }} on " +
+                            "${vendorLabel(vendor)}, one of them. A vendor none of the answers used judges more fairly.")
+                }
+            }
+        }
+        return warnings
     }
 
     private val stepIdPattern = Regex("""^(?:Node|Step) '([^']+)'""")
@@ -576,6 +624,17 @@ object GraphValidationService {
             val maxItems = intIn(config["maxItems"], 1..100, 20, "$where: maxItems")
             require(items == null || (items as JsonArray).size <= maxItems) {
                 "$where has ${(items as JsonArray).size} items; it runs at most $maxItems."
+            }
+            config["blind"]?.takeIf { it !is JsonNull }?.let { blind ->
+                val key = (blind as? JsonPrimitive)?.takeIf { it.isString }?.content
+                require(key != null && outputKeyPattern.matches(key) && key != "generated_response" && key != saves) {
+                    "$where: blind names the key its shuffled results without their items go to (letters, digits and _), not saves."
+                }
+            }
+            config["minKeyedVendors"]?.takeIf { it !is JsonNull }?.let {
+                val vendors = (items as? JsonArray)?.count { item -> (item as? JsonObject)?.get("vendor") != null } ?: 0
+                require(vendors > 0) { "$where: minKeyedVendors needs a fixed list of items that name their vendor." }
+                intIn(it, 1..10, 1, "$where: minKeyedVendors")
             }
             val ids = steps.map { it!! }
             ids.forEach { checkStep(it, fid, where, toolsAllowed = true) }

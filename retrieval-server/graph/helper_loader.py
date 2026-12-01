@@ -51,12 +51,11 @@ def _profile(row: dict) -> dict:
     return profile
 
 
-def load_helpers(customer_id: str, helper_ids: list[str]) -> list[dict]:
-    """Profiles for the helper_ids this account can use, in the given order.
-    An id that is neither the account's nor a built-in is skipped."""
+def _rows(customer_id: str, helper_ids: list[str]) -> dict[str, dict]:
+    """helperId -> row for the ids this account can use: its own, else a built-in."""
     ids = list(dict.fromkeys(i for i in helper_ids if i))
     if not ids:
-        return []
+        return {}
     keys = [{"customerId": owner, "helperId": i} for i in ids for owner in {customer_id, SYSTEM_OWNER}]
     rows: dict[tuple[str, str], dict] = {}
     request = {HELPERS_TABLE: {"Keys": keys}}
@@ -65,36 +64,86 @@ def load_helpers(customer_id: str, helper_ids: list[str]) -> list[dict]:
         for row in response.get("Responses", {}).get(HELPERS_TABLE, []):
             rows[(row["customerId"], row["helperId"])] = row
         request = response.get("UnprocessedKeys") or None
-    profiles = []
+    found = {}
     for helper_id in ids:
         row = rows.get((customer_id, helper_id)) or rows.get((SYSTEM_OWNER, helper_id))
         if row is None:
             logger.warning("Helper %s is not in customer %s's library — skipped", helper_id, customer_id)
             continue
-        profiles.append(_profile(row))
-    return profiles
+        found[helper_id] = row
+    return found
+
+
+def load_helpers(customer_id: str, helper_ids: list[str]) -> list[dict]:
+    """Profiles for the helper_ids this account can use, in the given order.
+    An id that is neither the account's nor a built-in is skipped."""
+    rows = _rows(customer_id, helper_ids)
+    return [_profile(rows[i]) for i in dict.fromkeys(helper_ids) if i in rows]
+
+
+def _set(node_type_map: dict, node_configs: dict, node_id: str, config: dict) -> None:
+    original = node_configs.get(node_id)
+    node_configs[node_id] = config
+    node_type = node_type_map.get(node_id)
+    if node_type and node_configs.get(node_type) is original:
+        node_configs[node_type] = config
+
+
+def _runs_as(profile: dict, config: dict) -> dict:
+    """A step that runs as a helper: the helper's instruction, vendor, model
+    and round cap, wherever the step doesn't set its own. Its tools stay the
+    step's own (a top-level step's tool loop is part of the graph)."""
+    from graph.instruction_loader import get_instruction_text
+
+    config = dict(config)
+    if not (config.get("system_prompt") or "").strip():
+        prompt = profile.get("prompt")
+        if not prompt and profile.get("instruction_id"):
+            prompt = get_instruction_text(profile["instruction_id"], profile.get("instruction_version"))
+        if prompt:
+            config["system_prompt"] = prompt
+    if not config.get("vendor") and profile.get("vendor"):
+        config["vendor"] = profile["vendor"]
+    if not config.get("model_override") and profile.get("model"):
+        config["model_override"] = profile["model"]
+    if config.get("max_rounds") is None and profile.get("max_iterations"):
+        config["max_rounds"] = profile["max_iterations"]
+    config["helper_name"] = profile["name"]
+    return config
 
 
 def attach_helpers(customer_id: str, node_type_map: dict, node_configs: dict) -> None:
-    """Load the helpers the graph's LLM steps list and give them to its Tools
-    steps (spawn_agent enabled when a Tools step names its tools). Mutates
-    node_configs; a graph whose steps list no helperIds is left as it is."""
+    """Load the helpers the graph's LLM steps use. The helperIds they list go
+    to the graph's Tools steps as the only helpers spawn_agent may call
+    (spawn_agent enabled when a Tools step names its tools); a step whose
+    `helper` names one runs as that helper. Mutates node_configs; a graph
+    whose steps use no helper is left as it is."""
     helper_ids: list[str] = []
+    runs_as: dict[str, str] = {}
     for node_id, node_type in node_type_map.items():
-        if node_types.NODE_KINDS.get(node_type) == node_types.LLM:
-            helper_ids.extend((node_configs.get(node_id) or {}).get("helperIds") or [])
+        if node_types.NODE_KINDS.get(node_type) != node_types.LLM:
+            continue
+        config = node_configs.get(node_id) or {}
+        helper_ids.extend(config.get("helperIds") or [])
+        if isinstance(config.get("helper"), str) and config["helper"].strip():
+            runs_as[node_id] = config["helper"].strip()
+    if not helper_ids and not runs_as:
+        return
+    rows = _rows(customer_id, helper_ids + list(runs_as.values()))
+
+    for node_id, helper_id in runs_as.items():
+        if helper_id in rows:
+            _set(node_type_map, node_configs, node_id, _runs_as(_profile(rows[helper_id]), node_configs.get(node_id) or {}))
+
     if not helper_ids:
         return
-    profiles = load_helpers(customer_id, helper_ids)
+    profiles = [_profile(rows[i]) for i in dict.fromkeys(helper_ids) if i in rows]
     for node_id, node_type in node_type_map.items():
         if node_types.NODE_KINDS.get(node_type) != node_types.TOOLS:
             continue
-        original = node_configs.get(node_id)
-        config = dict(original or {})
+        config = dict(node_configs.get(node_id) or {})
         config["subagents"] = profiles
         config[LIBRARY_ONLY_KEY] = True
         if config.get("tools") is not None and "spawn_agent" not in config["tools"]:
             config["tools"] = [*config["tools"], "spawn_agent"]
-        node_configs[node_id] = config
-        if node_configs.get(node_type) is original:
-            node_configs[node_type] = config
+        _set(node_type_map, node_configs, node_id, config)

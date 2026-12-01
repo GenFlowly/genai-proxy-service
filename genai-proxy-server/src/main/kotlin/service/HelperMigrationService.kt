@@ -126,7 +126,7 @@ class HelperMigrationService(
 
             answering.forEach { node ->
                 val config = node[NODE_CONFIG_KEY]?.s() ?: "{}"
-                val merged = (HelperService.helperIdsOf(config) + ids).distinct()
+                val merged = (HelperService.callableHelperIdsOf(config) + ids).distinct()
                 nodeWrites.add(Triple(node, node[NODE_TYPE_KEY]?.s() ?: "", withHelperIds(config, merged)))
             }
             toolsNodes.forEach { node ->

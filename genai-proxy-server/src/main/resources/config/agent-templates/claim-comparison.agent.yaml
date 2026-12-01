@@ -1,0 +1,200 @@
+specVersion: 1
+name: Claim comparison
+category: conversation
+maxRounds: 12
+steps:
+  - id: per_vendor
+    type: FOR_EACH
+    name: Each vendor answers
+    items:
+      - { vendor: openai, model: gpt-5.4-nano }
+      - { vendor: xai, model: grok-4.3 }
+    saves: answers
+    blind: answers_blind
+    minKeyedVendors: 2
+    steps:
+      - id: answer
+        type: QUERY_ANALYZER
+        name: Answer + claims
+        config:
+          vendor: "{item.vendor}"
+          model_override: "{item.model}"
+          temperature: 0.2
+          system_prompt: |-
+            Answer the question accurately and briefly, as you would for a careful reader.
+            Then list every factual claim your answer makes: one atomic statement each, how sure you are of it (high, medium or low), and where it comes from (a source you know, or "general knowledge").
+          input_template: "{original_query}"
+          output:
+            - { key: answer, label: Answer, type: text }
+            - key: claims
+              label: Claims
+              type: list
+              fields:
+                - { key: claim, label: Claim, type: text }
+                - { key: confidence, label: Confidence, type: choice, choices: [high, medium, low] }
+                - { key: source, label: Source, type: text }
+  - id: extract
+    type: QUERY_ANALYZER
+    name: Extract claims
+    config:
+      vendor: openai
+      model_override: gpt-5.4-nano
+      temperature: 0
+      system_prompt: |-
+        You split answers into atomic claims. Each claim is one fact in one full sentence that names its subject (never "it" or "its"), so it can be checked on its own.
+        Keep every number, date, name and unit exactly as the answer gives it. Don't merge, judge or correct anything.
+      input_template: |-
+        Question: {original_query}
+
+        Answers, each under its label:
+        {answers_blind}
+      output:
+        - key: atomic_claims
+          label: Atomic claims
+          type: list
+          fields:
+            - { key: id, label: Id, type: text, description: "The answer's letter and a number, like A1, B2." }
+            - { key: answer, label: Answer, type: text, description: "The answer's label, like Answer A." }
+            - { key: claim, label: Claim, type: text }
+  - id: align
+    type: QUERY_ANALYZER
+    name: Align
+    config:
+      vendor: openai
+      model_override: gpt-5.4-nano
+      temperature: 0
+      tools: [similarity]
+      system_prompt: |-
+        You compare answers to one question, without knowing who wrote them.
+        First call the similarity tool once with every claim (its id and text) to find which claims say the same thing.
+        Then, for each fact the answers state, take as its reference the statement most answers make (on a tie, the earliest answer's). Label every answer against it: agree (it states the reference), disagree (it states something different about the same fact) or omitted (it doesn't mention the fact).
+        Different numbers, dates, units or names for the same fact are always disagree, even when they are close.
+        A fact is disputed only when at least one answer disagrees with its reference. A fact every answer agrees with, or only leaves out, is not disputed: leave it out of disputed (it stays in the matrix).
+      input_template: |-
+        Question: {original_query}
+
+        Answers, shuffled and without their vendors:
+        {answers_blind}
+
+        Claims:
+        {atomic_claims}
+      output:
+        - key: matrix
+          label: Agreement matrix
+          type: list
+          fields:
+            - { key: fact, label: Fact, type: text }
+            - { key: reference, label: Reference, type: text, description: "The statement the answers are labelled against." }
+            - { key: labels, label: Labels, type: text, description: "Each answer's label, like 'Answer A: agree; Answer B: disagree; Answer C: omitted'." }
+            - { key: difference, label: Difference, type: text, description: "What differs, or empty." }
+        - key: disputed
+          label: Disputed claims
+          type: list
+          fields:
+            - { key: claim, label: Claim, type: text }
+            - { key: why, label: Why, type: text }
+  - id: per_claim
+    type: FOR_EACH
+    name: Each disputed claim
+    itemsFrom: disputed
+    saves: evidence
+    maxParallel: 3
+    maxItems: 10
+    steps:
+      - id: check
+        type: QUERY_ANALYZER
+        name: Check evidence
+        config:
+          vendor: openai
+          model_override: gpt-5.4-nano
+          temperature: 0
+          tools: [web_search]
+          maxWebSearches: 3
+          system_prompt: |-
+            You check one disputed claim against the web. Search for it, read the results, and decide: supported (good sources say so), contradicted (good sources say otherwise) or no evidence (you found nothing reliable).
+            Cite the search results you used with their [n] markers.
+          input_template: |-
+            Question: {original_query}
+            Disputed claim: {item.claim}
+            Why it's disputed: {item.why}
+          output:
+            - { key: verdict, label: Verdict, type: choice, choices: [supported, contradicted, no evidence] }
+            - { key: finding, label: Finding, type: text, description: "What the sources say, with [n] markers." }
+            - { key: citations, label: Citations, type: text, description: "The [n] markers of the results used, like [1] [3]." }
+  - id: report
+    type: RESPONSE_GENERATOR
+    name: Report
+    config:
+      output_key: generated_response
+      tools: []
+      input_template: |-
+        Write the comparison for this question: {original_query}
+
+        The answers, with their vendors:
+        {answers}
+
+        Which label is which vendor:
+        {answers_blind_key}
+
+        Agreement by fact (labels are the answer labels above):
+        {matrix}
+
+        Evidence for each disputed claim:
+        {evidence}
+
+        Write, in this order:
+        1. A short, correct answer to the question.
+        2. The agreement matrix: a table with one row per fact and one column per vendor, each cell agree, disagree or omitted.
+        3. Omissions: for each vendor, the facts it left out ("None" when it left nothing out).
+        4. Framing notes: how the answers differ in emphasis or caveats.
+        5. The evidence scoreboard: each disputed claim, its verdict and its [n] citations.
+        Name vendors, never "Answer A". Cite sources only with the [n] markers given in the evidence, and don't list the sources yourself: each [n] already links to its source.
+  - id: reviewer
+    type: QUERY_ANALYZER
+    name: Reviewer
+    config:
+      helper: reviewer
+      temperature: 0
+      input_template: |-
+        The draft compares how different vendors answered one question. It must report what each vendor said faithfully, wrong claims included: a vendor's claim is never removed for being wrong, the evidence scoreboard says whether it holds up. Check the draft against the comparison below: the matrix and omissions match it, each disputed claim is in the scoreboard with its verdict, every [n] comes from the evidence, and no source is invented.
+
+        Question: {original_query}
+
+        Draft:
+        {generated_response}
+
+        Agreement by fact:
+        {matrix}
+
+        Evidence for each disputed claim:
+        {evidence}
+      output:
+        - { key: verdict, label: Verdict, type: choice, choices: [approved, fixable, unsafe] }
+        - { key: issues, label: Issues, type: text, description: "Each issue and what to change, or empty." }
+  - id: revise
+    type: RESPONSE_GENERATOR
+    name: Revise
+    config:
+      output_key: generated_response
+      tools: []
+      input_template: |-
+        Revise this answer to fix the reviewer's issues. Keep all five sections (short answer, agreement matrix, omissions, framing notes, evidence scoreboard) and everything the issues don't touch, including the table and the [n] citations. Report every vendor's claims as they were, even wrong ones; never list or invent sources: each [n] already links to its source. Reply with the revised answer only, starting with its first section; don't repeat the question or these notes.
+
+        Question: {original_query}
+
+        Answer:
+        {generated_response}
+
+        Issues:
+        {issues}
+routes:
+  - { from: START, to: per_vendor }
+  - { from: per_vendor, to: extract }
+  - { from: extract, to: align }
+  - { from: align, to: per_claim }
+  - { from: per_claim, to: report }
+  - { from: report, to: reviewer }
+  - { from: reviewer, route: verdict, approved: END, fixable: revise, unsafe: revise }
+  - { from: revise, to: END }
+helpers: []
+instructions: []

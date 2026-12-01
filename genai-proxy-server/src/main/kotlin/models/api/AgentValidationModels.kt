@@ -28,12 +28,13 @@ data class ReadableKey(
     val fields: List<String> = emptyList(),
 )
 
-/** An agent's issues (all of them) and the values each step can read. */
+/** An agent's issues (all of them), the values each step can read, and what is worth a look but allowed. */
 @Serializable
 data class AgentValidationResponse(
     val valid: Boolean,
     val issues: List<ValidationIssue>,
     val readableKeys: Map<String, List<ReadableKey>>,
+    val warnings: List<ValidationIssue> = emptyList(),
 )
 
 /** The 400 body when saving an agent fails validation: every issue, and the first as `error`. */
