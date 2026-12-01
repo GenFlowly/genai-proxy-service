@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import '@testing-library/jest-dom';
 import GraphAgentEditorPage from '../../../pages/AgentsPage/GraphAgentEditorPage/GraphAgentEditorPage';
@@ -9,6 +9,9 @@ import * as instructionService from '../../../services/instructionService';
 import * as nodePresetsService from '../../../services/nodePresetsService';
 import * as helpersService from '../../../services/helpersService';
 import * as agentSpecService from '../../../services/agentSpecService';
+import { generateTextStream } from '../../../services/generateTextStreamService';
+import { cancelGeneration } from '../../../services/cancelGenerationService';
+import { resumeRun } from '../../../services/resumeRunService';
 import type { Agent } from '../../../models/agents.models';
 
 // ── Static mocks ──────────────────────────────────────────────────────────────
@@ -17,11 +20,18 @@ import type { Agent } from '../../../models/agents.models';
 // props the page passes to AgentEditor so tests can inspect them and drive
 // onSave / onDirtyChange directly.
 let mockEditorProps: any = null;
+let mockTryItProps: any = null;
 jest.mock('@genflowly/component-library', () => ({
     AgentEditor: (props: any) => {
         mockEditorProps = props;
-        return <div data-testid="agent-editor" />;
+        return <div data-testid="agent-editor">{props.tryIt}</div>;
     },
+    AgentTryIt: (props: any) => {
+        mockTryItProps = props;
+        return <div data-testid="try-it">{props.replyBox}</div>;
+    },
+    TextContainer: ({ content }: { content: string }) => <div data-testid="answer">{content}</div>,
+    appendActivity: (list: unknown[] | null, event: unknown) => [...(list ?? []), event],
     Icon: ({ src }: { src: string }) => <span data-testid="icon" data-src={src} />,
     catalogIdFor: (id: string) => ({ OPENAI: 'openai', CLAUDE: 'anthropic', GEMINI: 'gemini' } as Record<string, string>)[id] ?? id,
     // Trimmed stand-in for the library's primitive metadata (hasPrompt derivation)
@@ -39,6 +49,17 @@ jest.mock('../../../components/widgets/MobileHeader/MobileHeader', () => ({ swip
 ));
 
 jest.mock('../../../context/AuthContext', () => ({ useAuth: jest.fn() }));
+
+jest.mock('../../../context/AIContext', () => ({
+    useAI: () => ({ config: [{ aiVendor: 'OPENAI', model: 'gpt-5.4-nano' }] }),
+}));
+
+jest.mock('../../../services/generateTextStreamService', () => ({
+    generateTextStream: jest.fn(),
+    STOP_REASON_CANCELLED: 'cancelled',
+}));
+jest.mock('../../../services/cancelGenerationService', () => ({ cancelGeneration: jest.fn() }));
+jest.mock('../../../services/resumeRunService', () => ({ resumeRun: jest.fn() }));
 
 jest.mock('../../../context/LayoutContext', () => ({
     useLayout: () => ({
@@ -227,6 +248,7 @@ describe('GraphAgentEditorPage', () => {
     beforeEach(() => {
         jest.clearAllMocks();
         mockEditorProps = null;
+        mockTryItProps = null;
         setViewport(true);
         (useAuth as jest.Mock).mockReturnValue({
             getAccessTokenSilently: jest.fn().mockResolvedValue(mockToken),
@@ -752,5 +774,135 @@ describe('GraphAgentEditorPage', () => {
 
         expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument();
         consoleError.mockRestore();
+    });
+
+    // ── Try it ────────────────────────────────────────────────────────────────
+
+    /**
+     * Types the prompt into Try it and presses Run. Resolves once the run has
+     * started, with a promise that settles when its stream ends.
+     */
+    async function tryIt(prompt: string): Promise<{ finished: Promise<void> }> {
+        await act(async () => {
+            mockTryItProps.onPromptChange(prompt);
+        });
+        let finished: Promise<void> = Promise.resolve();
+        await act(async () => {
+            finished = mockTryItProps.onRun();
+        });
+        return { finished };
+    }
+
+    const settle = (finished: Promise<void>) => act(async () => {
+        await finished;
+    });
+
+    const turnStart = { v: 2, at: 0, type: 'turn.start' };
+    const turnEnd = { v: 2, at: 9600, type: 'turn.end', outcome: 'completed', duration_ms: 9600 };
+
+    test('Try it runs the saved agent as a test run, with no conversation', async () => {
+        (generateTextStream as jest.Mock).mockImplementation(
+            async (_token, _request, onDelta, _onMetadata, onActivity) => {
+                onActivity(turnStart);
+                onDelta('About 330 m.');
+                onActivity(turnEnd);
+            }
+        );
+        await renderLoadedEditor();
+        await settle((await tryIt('How tall is the Eiffel Tower?')).finished);
+
+        expect(generateTextStream).toHaveBeenCalledWith(
+            mockToken,
+            expect.objectContaining({
+                agentId: 'graph-001',
+                testRun: true,
+                conversationId: '',
+                aiConfig: { aiVendor: 'OPENAI', model: 'gpt-5.4-nano' },
+                prompt: expect.objectContaining({ prompt: 'How tall is the Eiffel Tower?' }),
+                generationId: expect.any(String),
+            }),
+            expect.any(Function),
+            undefined,
+            expect.any(Function),
+            expect.any(AbortSignal),
+            expect.any(Function),
+            undefined,
+            expect.any(Function),
+            expect.any(Function),
+            expect.any(Function),
+            expect.objectContaining({ onRun: expect.any(Function) }),
+        );
+        const [run] = mockTryItProps.runs;
+        expect(run).toMatchObject({ number: 1, status: 'done', durationMs: 9600, answer: 'About 330 m.' });
+        expect(mockTryItProps.shownRunId).toBe(run.id);
+        expect(mockEditorProps.run.events).toEqual([turnStart, turnEnd]);
+        expect(mockEditorProps.run.isLive).toBe(false);
+        expect(mockEditorProps.runName).toBe('Run 1');
+        render(mockEditorProps.run.answer);
+        expect(screen.getByTestId('answer')).toHaveTextContent('About 330 m.');
+
+        act(() => mockEditorProps.onHideRun());
+        expect(mockEditorProps.run).toBeNull();
+        expect(mockTryItProps.shownRunId).toBeNull();
+    });
+
+    test('Stop cancels the run and its chip says stopped', async () => {
+        (generateTextStream as jest.Mock).mockImplementation(
+            (_token, _request, _onDelta, _onMetadata, onActivity, signal: AbortSignal) =>
+                new Promise((_resolve, reject) => {
+                    onActivity(turnStart);
+                    signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+                })
+        );
+        (cancelGeneration as jest.Mock).mockResolvedValue(true);
+        await renderLoadedEditor();
+        const { finished } = await tryIt('A long question');
+        expect(mockTryItProps.runs[0].status).toBe('running');
+        expect(mockEditorProps.run.isLive).toBe(true);
+
+        await act(() => mockTryItProps.onStop());
+        await settle(finished);
+
+        const generationId = (generateTextStream as jest.Mock).mock.calls[0][1].generationId;
+        expect(cancelGeneration).toHaveBeenCalledWith(mockToken, generationId);
+        expect(mockTryItProps.runs[0]).toMatchObject({ status: 'stopped', stopReason: 'cancelled' });
+    });
+
+    test('a run that waits for a reply shows the reply box, and the reply resumes it', async () => {
+        let finish: () => void = () => {};
+        (generateTextStream as jest.Mock).mockImplementation(
+            (_token, _request, _onDelta, _onMetadata, _onActivity, _signal, _onWebSources, _onAttachments, onAwaitingInput, _onReset, _onStop, resume) =>
+                new Promise<void>(resolve => {
+                    resume.onRun('test_CU1_abc');
+                    onAwaitingInput({ type: 'human_input', prompt: 'Which city do you mean?', run_id: 'test_CU1_abc' });
+                    finish = resolve;
+                })
+        );
+        (resumeRun as jest.Mock).mockResolvedValue(true);
+        await renderLoadedEditor();
+        const { finished } = await tryIt('Weather tomorrow?');
+
+        expect(screen.getByText('Which city do you mean?')).toBeInTheDocument();
+        fireEvent.change(screen.getByPlaceholderText('Type your reply…'), { target: { value: 'Paris' } });
+        fireEvent.click(screen.getByText('Send'));
+
+        await waitFor(() => expect(resumeRun).toHaveBeenCalledWith(mockToken, 'test_CU1_abc', '', { reply: 'Paris' }));
+        expect(screen.queryByText('Which city do you mean?')).not.toBeInTheDocument();
+        finish();
+        await settle(finished);
+        expect(mockTryItProps.runs[0].status).toBe('done');
+    });
+
+    test('a failed run says why on its run', async () => {
+        (generateTextStream as jest.Mock).mockRejectedValue(new Error('Step needs a key'));
+        await renderLoadedEditor();
+        await settle((await tryIt('Hi')).finished);
+        expect(mockTryItProps.runs[0]).toMatchObject({ status: 'failed', error: 'Step needs a key' });
+    });
+
+    test('a new agent can be tried once it is saved', async () => {
+        renderAt('/agents/new');
+        expect(await screen.findByTestId('agent-editor')).toBeInTheDocument();
+        expect(mockTryItProps.disabledReason).toBe('Save the agent to try it.');
     });
 });

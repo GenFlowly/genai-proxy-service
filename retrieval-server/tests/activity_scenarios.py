@@ -16,13 +16,18 @@ from dataclasses import dataclass, field
 from langchain_core.messages import AIMessageChunk
 
 from activity import ActivityRecorder
-from activity.schema import CALL_FINISHED_EVENT, TURN_COMPLETED, TURN_ERROR
+from activity.schema import BRANCH_FINISHED_EVENT, CALL_FINISHED_EVENT, TURN_COMPLETED, TURN_ERROR
 
 FIXTURE_DIR = pathlib.Path(__file__).parent / "fixtures" / "activity"
 
 MEMORY, AGENT, TOOLS, INPUT = "NODMEMORY01", "NODAGENT001", "NODTOOLS001", "NODINPUT001"
-NODE_TYPES = {MEMORY: "MEMORY", AGENT: "RESPONSE_GENERATOR", TOOLS: "TOOL_EXECUTOR", INPUT: "HUMAN_INPUT"}
-NODE_NAMES = {MEMORY: "Memory", AGENT: "Agent", TOOLS: "Tools", INPUT: "Ask the user"}
+FOR_EACH, BRANCH_STEP, REPORT, REVIEWER, REVISE = "NODFOREACH1", "NODANSWER01", "NODREPORT01", "NODREVIEW01", "NODREVISE01"
+NODE_TYPES = {MEMORY: "MEMORY", AGENT: "RESPONSE_GENERATOR", TOOLS: "TOOL_EXECUTOR", INPUT: "HUMAN_INPUT",
+              FOR_EACH: "FOR_EACH", BRANCH_STEP: "QUERY_ANALYZER", REPORT: "RESPONSE_GENERATOR",
+              REVIEWER: "QUERY_ANALYZER", REVISE: "RESPONSE_GENERATOR"}
+NODE_NAMES = {MEMORY: "Memory", AGENT: "Agent", TOOLS: "Tools", INPUT: "Ask the user",
+              FOR_EACH: "Each vendor answers", BRANCH_STEP: "Answer + claims", REPORT: "Report",
+              REVIEWER: "Reviewer", REVISE: "Revise"}
 STREAMING = {AGENT}
 
 
@@ -65,8 +70,11 @@ def call_done(node: str, facts: dict, nested: bool = False) -> dict:
             "metadata": _meta(node, nested), "data": facts}
 
 
-def trace(prompt: str, response: str = "") -> list:
-    return [{"node": "RESPONSE_GENERATOR", "prompt": prompt, "response": response}]
+def trace(prompt: str, response: str = "", round_no: int | None = None, max_rounds: int | None = None) -> list:
+    entry = {"node": "RESPONSE_GENERATOR", "prompt": prompt, "response": response}
+    if round_no is not None:
+        entry.update({"round": round_no, "max_rounds": max_rounds})
+    return [entry]
 
 
 def tool_call(call_id: str, query: str, purpose: str, topic: str = "general") -> dict:
@@ -441,6 +449,128 @@ def _memory_only_timeline() -> list:
     ]
 
 
+# ----- a tool loop that reaches its round cap ------------------------------------
+
+LOOP_Q = "Compare the 2026 Mars rover missions and their launch dates."
+LOOP_MAX = 4
+
+
+def kb_call(call_id: str, query: str) -> dict:
+    return {"id": call_id, "name": "search_knowledge_base", "args": {"query": query}}
+
+
+L1 = [kb_call("call_l11", "Mars rover missions")]
+L2 = [kb_call("call_l21", "Mars rover launch schedule 2026")]
+L3 = [tool_call("call_l31", "2026 Mars rover launch window", "Find this year's launch windows."),
+      tool_call("call_l32", "Rosalind Franklin rover launch date", "Check the European rover's date.")]
+_L_SRC = [
+    source(1, "Mars missions overview", "https://notes.example.com/mars-missions"),
+    source(2, "Rover program notes", "https://notes.example.com/rover-program"),
+    source(3, "Launch schedule 2026", "https://notes.example.com/launch-schedule-2026"),
+    source(4, "Mars launch windows", "https://www.planetary.org/articles/mars-launch-windows", "2026-02-11"),
+    source(5, "Rosalind Franklin rover", "https://www.esa.int/rosalind-franklin", "2026-05-20"),
+    source(6, "ExoMars timeline", "https://en.wikipedia.org/wiki/ExoMars", ""),
+]
+LOOP_R1 = [call_entry(L1[0], 1, "run", 500, _L_SRC[0:2], excerpt="2 notes about Mars missions.")]
+LOOP_R2 = [call_entry(L2[0], 1, "run", 600, _L_SRC[2:3], excerpt="1 note about the 2026 schedule.")]
+LOOP_R3 = [call_entry(L3[0], 1, "run", 1200, _L_SRC[3:4]), call_entry(L3[1], 2, "run", 1500, _L_SRC[4:6])]
+LOOP_REASON_2 = "The notes name the missions but not their dates; searching the schedule instead."
+LOOP_ANSWER = ("Two rovers have 2026 launch windows: Rosalind Franklin in late 2026 [5] and a NASA "
+               "sample-return lander in the same window [4]. Dates beyond that aren't confirmed.")
+
+
+def _round_cap_timeline() -> list:
+    def agent_end(run: str, round_no: int, out: dict) -> tuple:
+        response = out.get("generated_response") or ""
+        return end(AGENT, run, {**out, "trace": trace(LOOP_Q, response, round_no, LOOP_MAX)})
+    return [
+        (0.00, start(MEMORY, "m1")),
+        (0.10, end(MEMORY, "m1", memory_output(CORE_MEMORIES, RECALLED_MEMORIES))),
+        (0.10, start(AGENT, "a1")),
+        (0.60, calling(AGENT)),
+        (0.70, agent_end("a1", 1, {"generated_response": "", "tool_calls": L1})),
+        (0.70, start(TOOLS, "t1")),
+        (1.20, call_done(TOOLS, facts_of(LOOP_R1[0]))),
+        (1.20, end(TOOLS, "t1", tools_output(LOOP_R1, None, _L_SRC[0:2]))),
+        (1.20, start(AGENT, "a2")),
+        (1.70, stream(AGENT, LOOP_REASON_2)),
+        (1.80, calling(AGENT)),
+        (1.90, agent_end("a2", 2, {"generated_response": LOOP_REASON_2, "tool_calls": L2})),
+        (1.90, start(TOOLS, "t2")),
+        (2.50, call_done(TOOLS, facts_of(LOOP_R2[0]))),
+        (2.50, end(TOOLS, "t2", tools_output(LOOP_R2, None, _L_SRC[0:3]))),
+        (2.50, start(AGENT, "a3")),
+        (3.30, calling(AGENT)),
+        (3.40, agent_end("a3", 3, {"generated_response": "", "tool_calls": L3})),
+        (3.40, start(TOOLS, "t3")),
+        (4.60, call_done(TOOLS, facts_of(LOOP_R3[0]))),
+        (4.90, call_done(TOOLS, facts_of(LOOP_R3[1]))),
+        (4.90, end(TOOLS, "t3", tools_output(LOOP_R3, {"used": 2, "max": 6}, _L_SRC))),
+        (4.90, start(AGENT, "a4")),
+        (5.80, stream(AGENT, LOOP_ANSWER[:60])),
+        (6.90, agent_end("a4", 4, {"generated_response": LOOP_ANSWER})),
+    ]
+
+
+# ----- a For each over two vendors, then a report the reviewer approves ---------
+
+FE_Q = "How tall is the Eiffel Tower, and when was it built?"
+FE_LABELS = ["OpenAI · gpt-5.4-nano", "xAI · grok-4.3"]
+FE_ANSWERS = [
+    {"answer": "About 330 m; built 1887–1889.",
+     "claims": [{"claim": "The Eiffel Tower is about 330 m tall.", "confidence": "high", "source": "general knowledge"},
+                {"claim": "The Eiffel Tower was built from 1887 to 1889.", "confidence": "high",
+                 "source": "general knowledge"}]},
+    {"answer": "324 m including antennas; completed in 1889.",
+     "claims": [{"claim": "The Eiffel Tower is 324 m tall including antennas.", "confidence": "medium",
+                 "source": "general knowledge"},
+                {"claim": "The Eiffel Tower was completed in 1889.", "confidence": "high",
+                 "source": "general knowledge"}]},
+]
+FE_REPORT = "**Short answer:** about 330 m, built 1887–1889. xAI gives 324 m; OpenAI's 330 m is the current height."
+FE_ROUTES = {REVIEWER: {"key": "verdict", "type": "value", "routes": {"approved": "__end__", "fixable": REVISE}}}
+
+
+def _branch_meta(node: str, branch: int) -> dict:
+    return {"langgraph_node": node, "langgraph_checkpoint_ns": f"{FOR_EACH}:task|{node}:task",
+            "for_each": FOR_EACH, "for_each_branch": branch, "for_each_label": FE_LABELS[branch - 1]}
+
+
+def branch_start(branch: int) -> dict:
+    return {"event": "on_chain_start", "name": BRANCH_STEP, "run_id": f"b{branch}",
+            "metadata": _branch_meta(BRANCH_STEP, branch), "data": {}}
+
+
+def branch_end(branch: int) -> dict:
+    out = {**FE_ANSWERS[branch - 1], "trace": trace(FE_Q, json.dumps(FE_ANSWERS[branch - 1]))}
+    return {"event": "on_chain_end", "name": BRANCH_STEP, "run_id": f"b{branch}",
+            "metadata": _branch_meta(BRANCH_STEP, branch), "data": {"output": out}}
+
+
+def branch_done(branch: int, duration_ms: int) -> dict:
+    return {"event": "on_custom_event", "name": BRANCH_FINISHED_EVENT, "run_id": "custom",
+            "metadata": _meta(FOR_EACH),
+            "data": {"branch": branch, "label": FE_LABELS[branch - 1], "status": "ok", "duration_ms": duration_ms}}
+
+
+def _for_each_timeline() -> list:
+    review = {"verdict": "approved", "issues": "", "trace": trace(FE_REPORT, '{"verdict": "approved"}')}
+    return [
+        (0.00, start(FOR_EACH, "f1")),
+        (0.05, branch_start(1)),
+        (0.05, branch_start(2)),
+        (2.70, branch_end(1)),
+        (2.70, branch_done(1, 2650)),
+        (6.70, branch_end(2)),
+        (6.70, branch_done(2, 6650)),
+        (6.70, end(FOR_EACH, "f1", {})),
+        (6.70, start(REPORT, "r1")),
+        (10.30, end(REPORT, "r1", {"generated_response": FE_REPORT, "trace": trace(FE_Q, FE_REPORT)})),
+        (10.30, start(REVIEWER, "v1")),
+        (11.60, end(REVIEWER, "v1", review)),
+    ]
+
+
 def _stopped_timeline() -> list:
     return [e for e in _completed_timeline() if e[0] <= 7.9]
 
@@ -454,6 +584,7 @@ class Scenario:
     outcome: str | None
     web_sources: list = field(default_factory=list)
     cited: list | None = None
+    routes: dict | None = None
 
 
 SCENARIOS = [
@@ -470,13 +601,19 @@ SCENARIOS = [
     Scenario("memory_only", "No tools: memory, then the answer.", _memory_only_timeline(), 2.10, TURN_COMPLETED, []),
     Scenario("stopped_turn", "The user pressed Stop while the first search round ran; no turn.end.",
              _stopped_timeline(), None, None, []),
+    Scenario("round_cap_loop", "A tool loop capped at 4 rounds: two knowledge searches, two web searches, "
+             "then the last round answers without tools.",
+             _round_cap_timeline(), 7.00, TURN_COMPLETED, [_L_SRC[3], _L_SRC[4]], [4, 5]),
+    Scenario("for_each_branches", "A For each over two vendors, Report, then the Reviewer routes by its verdict.",
+             _for_each_timeline(), 11.70, TURN_COMPLETED, [], routes=FE_ROUTES),
 ]
 
 
 def run(scenario: Scenario) -> list:
     clock = FakeClock()
     recorder = ActivityRecorder(node_type_map=NODE_TYPES, node_name_map=NODE_NAMES,
-                                streaming_nodes=STREAMING, started_at=clock.t, clock=clock)
+                                streaming_nodes=STREAMING, started_at=clock.t, clock=clock,
+                                routes=scenario.routes)
     base = clock.t
     events: list = []
     for t, event in scenario.timeline:

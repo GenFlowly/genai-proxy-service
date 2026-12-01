@@ -17,6 +17,8 @@ File shape: `{name, description, live, stop_reason, events: [activity events], w
 | `subagent_call.json` | a `spawn_agent` call with `details`; the child graph's own events never become steps |
 | `memory_only.json` | no tools: memory, then the answer |
 | `stopped_turn.json` | stopped during the first search round; no `turn.end`, an open tools step with two of three calls finished |
+| `round_cap_loop.json` | a tool loop capped at 4 rounds: llm `step.end` carries `round` and `maxRounds`; two knowledge searches, two web searches, the last round answers |
+| `for_each_branches.json` | a For each over two vendors (inner steps carry `forEach`, `branch`, `label`; one `step.branch` per finished branch), then Report, then the Reviewer's `step.end` with `route` |
 
 ## Where each design 6 element comes from
 

@@ -144,7 +144,26 @@
             "saveFailed": "Failed to save agent",
             "systemBanner": "This is a shared system agent — it is read-only. Fork it to make an editable copy.",
             "unsavedChangesWarning": "You have unsaved changes. Leave without saving?",
-            "exportFailed": "The agent couldn’t be exported."
+            "exportFailed": "The agent couldn’t be exported.",
+            "tryIt": {
+                "title": "Try it",
+                "placeholder": "Ask what a person would ask this agent",
+                "note": "Test run · runs the saved version · not saved to chats, not learned into memory, not counted in usage.",
+                "run": "Run",
+                "stop": "Stop",
+                "chip": "Run {n} · {time}",
+                "chipRunning": "Run {n} · running",
+                "chipStopped": "Run {n} · stopped",
+                "chipFailed": "Run {n} · failed",
+                "runTitle": "Run {n} · {when}",
+                "justNow": "just now",
+                "minutesAgo": "{count} min ago",
+                "testRun": "test run · not saved",
+                "runName": "Run {{n}}",
+                "saveFirst": "Save the agent to try it.",
+                "noModel": "Pick a model in the chat to try the agent.",
+                "replyFailed": "Your reply didn’t reach the run. Try again."
+            }
         }
     },
     "common": {
@@ -382,7 +401,14 @@
                 "sourcesCited_one": "{{count}} source, {{cited}} cited",
                 "sourcesCited_other": "{{count}} sources, {{cited}} cited",
                 "show": "Show agent activity",
-                "hide": "Hide agent activity"
+                "hide": "Hide agent activity",
+                "roundsOf_one": "{{count}} round of {{max}}",
+                "roundsOf_other": "{{count}} rounds of {{max}}",
+                "rounds_one": "{{count}} round",
+                "rounds_other": "{{count}} rounds",
+                "hitCap": "hit the round cap",
+                "branches_one": "{{count}} branch",
+                "branches_other": "{{count}} parallel branches"
             },
             "current": {
                 "memory": "recalling what it knows about you",
@@ -401,7 +427,10 @@
                 "sourcesCited": "{{count}} cited",
                 "sourcesPending": "cited when answered",
                 "memories": "Memories",
-                "memoriesSplit": "{{recalled}} recalled · {{core}} core"
+                "memoriesSplit": "{{recalled}} recalled · {{core}} core",
+                "rounds": "Rounds",
+                "roundsOf": "{{used}} of {{max}}",
+                "branches": "Branches"
             },
             "phase": {
                 "setup": "Setup",
@@ -463,7 +492,11 @@
                 "stoppedWriting": "Stopped while writing",
                 "stoppedThinking": "Stopped while thinking",
                 "failedWriting": "Failed while writing",
-                "failedThinking": "Failed while thinking"
+                "failedThinking": "Failed while thinking",
+                "routed": "{{name}} · {{value}}",
+                "branches_one": "{{name}} · {{count}} branch",
+                "branches_other": "{{name}} · {{count}} branches",
+                "branchesRunning": "{{name}} · {{done}} of {{count}} done"
             },
             "call": {
                 "results_one": "{{count}} result",
@@ -520,6 +553,18 @@
                 "fileWrite": "file write",
                 "fileList": "file list",
                 "pdf": "PDF creation"
+            },
+            "round": {
+                "label": "Round {{round}} of {{max}}",
+                "labelNoMax": "Round {{round}}",
+                "answer": "Answer",
+                "betterQuery": "searched again with a better query",
+                "wrapUp": "told to wrap up",
+                "lastRound": "last round · no tools"
+            },
+            "branch": {
+                "running": "running",
+                "failed": "failed"
             }
         },
         "learnedMemory": {
