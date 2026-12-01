@@ -15,7 +15,7 @@ from langchain_core.messages import AIMessage
 import graph.nodes.llm_node as llm_node_module
 from graph.dynamic_graph import _build_workflow
 from graph.nodes.llm_node import make_llm_node
-from graph.output_contract import StepOutputError, compile_schema, problems
+from graph.output_contract import StepOutputError, audit_of, blind_labels, compile_schema, item_id, problems, stamp_ids
 from streaming import stream_events_dicts
 
 _CLAIMS_CONTRACT = [
@@ -144,6 +144,63 @@ class StepTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(llm.calls), 1)
         self.assertIsNone(llm.calls[0][1])
         self.assertEqual(result["scratch"], {"summary": json.dumps({"ignored": True})})
+
+
+_EXTRACT = [
+    {"key": "atomic_claims", "label": "Atomic claims", "type": "list", "ids": ["answer", "claim"], "audit": True,
+     "fields": [{"key": "answer", "label": "Answer", "type": "text"}, {"key": "claim", "label": "Claim", "type": "text"}]},
+]
+_KEY = {"Answer A": {"vendor": "openai", "model": "gpt-5.4-nano"}, "Answer B": {"vendor": "xai", "model": "grok-4.3"}}
+
+
+class ClaimIdTest(unittest.TestCase):
+    def test_the_same_claim_in_the_same_run_always_gets_the_same_id(self):
+        first = item_id("run-1", [_KEY["Answer A"], "The Eiffel Tower is 330 m tall."])
+        self.assertEqual(first, item_id("run-1", [_KEY["Answer A"], "the eiffel tower is  330 m tall."]))
+        self.assertRegex(first, r"^c[0-9a-f]{10}$")
+        self.assertNotEqual(first, item_id("run-2", [_KEY["Answer A"], "The Eiffel Tower is 330 m tall."]))
+        self.assertNotEqual(first, item_id("run-1", [_KEY["Answer B"], "The Eiffel Tower is 330 m tall."]))
+        self.assertNotEqual(first, item_id("run-1", [_KEY["Answer A"], "The Eiffel Tower is 324 m tall."]))
+
+    def test_a_blind_label_counts_as_its_vendor(self):
+        labels = blind_labels({"answers_blind_key": _KEY, "answers": [{"item": {}}], "other_key": {"x": 1}})
+        self.assertEqual(labels, _KEY)
+        value = {"atomic_claims": [{"answer": "Answer A", "claim": "Built 1887-1889."},
+                                   {"answer": "Answer B", "claim": "Built 1887-1889."}]}
+        stamped = stamp_ids(value, _EXTRACT, "run-1", labels)["atomic_claims"]
+        self.assertEqual(stamped[0]["id"], item_id("run-1", [_KEY["Answer A"], "Built 1887-1889."]))
+        self.assertNotEqual(stamped[0]["id"], stamped[1]["id"])
+        self.assertEqual(stamped[0]["answer"], "Answer A")  # later steps still read the blind label
+
+    def test_labels_inside_audited_text_name_their_vendors(self):
+        fields = [{"key": "labels", "label": "Labels", "type": "text", "audit": True}]
+        self.assertEqual(audit_of({"labels": "Answer A: agree; Answer B: disagree; Answer C: omitted"}, fields, _KEY),
+                         {"labels": "openai · gpt-5.4-nano: agree; xai · grok-4.3: disagree; Answer C: omitted"})
+
+    def test_audited_fields_name_vendors_not_labels(self):
+        value = {"atomic_claims": [{"answer": "Answer B", "claim": "324 m.", "id": "c1"}], "note": "x"}
+        self.assertEqual(audit_of(value, _EXTRACT + [{"key": "note", "label": "Note", "type": "text"}], _KEY),
+                         {"atomic_claims": [{"answer": _KEY["Answer B"], "claim": "324 m.", "id": "c1"}]})
+
+
+class ClaimIdStepTest(unittest.IsolatedAsyncioTestCase):
+    async def test_a_step_stamps_ids_and_records_its_audit(self):
+        reply = {"atomic_claims": [{"answer": "Answer A", "claim": "330 m."}, {"answer": "Answer B", "claim": "324 m."}]}
+        llm = _Scripted([reply])
+        state = _state({"output": _EXTRACT})
+        state["scratch"] = {"answers_blind_key": _KEY}
+        state["turn_id"] = "turn-9"
+        with patch.object(llm_node_module, "_build_llm_and_structured", side_effect=llm.build), \
+                patch.object(llm_node_module, "credentials_for", return_value={}), \
+                patch.object(llm_node_module, "supports_structured_output", return_value=True):
+            result = await make_llm_node("GENERATION", "NODx")(state)
+
+        claims = result["scratch"]["atomic_claims"]
+        self.assertEqual([c["id"] for c in claims],
+                         [item_id("turn-9", [_KEY["Answer A"], "330 m."]), item_id("turn-9", [_KEY["Answer B"], "324 m."])])
+        self.assertEqual(result["trace"][0]["audit"]["atomic_claims"][1],
+                         {"answer": _KEY["Answer B"], "claim": "324 m.", "id": claims[1]["id"]})
+        self.assertNotIn("audit", (await _run({"output": _CLAIMS_CONTRACT}, _Scripted([_GOOD])))["trace"][0])
 
 
 class StreamTest(unittest.IsolatedAsyncioTestCase):

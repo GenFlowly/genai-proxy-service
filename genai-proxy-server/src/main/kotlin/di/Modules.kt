@@ -210,6 +210,8 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.NodePresetRepository(get(), get()) }
     single { com.genflowly.repository.HelperRepository(get(), get()) }
     single { com.genflowly.service.HelperService(get(), get(), get()) }
+    single { com.genflowly.repository.ProviderStatsRepository(get(), get()) }
+    single { com.genflowly.service.ProviderStatsService(get(), get(), get()) }
     single { com.genflowly.service.HelperMigrationService(get(), get(), get(), get()) }
     single { com.genflowly.service.AgentSpecService(get(), get(), get(), get()) }
     single { com.genflowly.service.AgentTemplateService(get(), get(), get()) }
@@ -264,7 +266,7 @@ fun appModule(): Module = module {
     }
     single { com.genflowly.service.ExchangeSideEffects(get(), get(), get()) }
     single { com.genflowly.service.UnifiedSearchService(get(), get(), get(), get(), get(), get()) }
-    single { GenerationOrchestrator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { GenerationOrchestrator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.AttachmentService(get()) }
     single { com.genflowly.service.VoiceSessionService(get(), get(), get(), get(), get(), get(), get()) }
     single { AIModelsService(get(), get()) }

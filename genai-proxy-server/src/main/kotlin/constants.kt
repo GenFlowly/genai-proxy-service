@@ -286,6 +286,12 @@ object DynamoDBConstants {
     // GSI on SharedInstructions keyed by instructionId (who is an entity shared with).
     const val SHARED_INSTRUCTIONS_GSI_KEY = "instructionIdIndex"
 
+    // How each vendor + model's claims fared in an agent's comparison runs:
+    // PK "customerId#graphId", SK "recordedAt#runId#vendor#model".
+    const val AGENT_PROVIDER_STATS_TABLE = "AgentProviderStats"
+    const val PROVIDER_STATS_AGENT_KEY = "agentKey"
+    const val PROVIDER_STATS_RECORD_KEY = "recordKey"
+
     // The helper library (spawn_agent subagent profiles). PK customerId
     // ("System" for the built-ins every account sees), SK helperId.
     const val CUSTOMER_HELPERS_TABLE = "CustomerHelpers"

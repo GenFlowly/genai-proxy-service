@@ -116,10 +116,12 @@ def step_end(at: Optional[int], step_id: str, kind: str, node: str, name: str,
 
 
 def step_branch(at: Optional[int], node: str, name: str, branch: int, label: str, status: str,
-                duration_ms: int, error: Optional[str] = None) -> dict:
+                duration_ms: int, error: Optional[str] = None, item: Any = None) -> dict:
     """One finished branch of a For each step: its 1-based index, the item's
-    label, "ok" or "failed", and how long it ran."""
-    fields = {"error": error} if error else {}
+    label, "ok" or "failed", how long it ran and, when small, the item."""
+    fields: dict = {"error": error} if error else {}
+    if item is not None:
+        fields["item"] = item
     return _event(STEP_BRANCH, at, node=node, name=name, branch=branch, label=label, status=status,
                   duration_ms=duration_ms, **fields)
 

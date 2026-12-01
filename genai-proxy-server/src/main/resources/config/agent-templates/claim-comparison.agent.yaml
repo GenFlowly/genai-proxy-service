@@ -52,8 +52,9 @@ steps:
         - key: atomic_claims
           label: Atomic claims
           type: list
+          ids: [answer, claim]
+          audit: true
           fields:
-            - { key: id, label: Id, type: text, description: "The answer's letter and a number, like A1, B2." }
             - { key: answer, label: Answer, type: text, description: "The answer's label, like Answer A." }
             - { key: claim, label: Claim, type: text }
   - id: align
@@ -70,6 +71,7 @@ steps:
         Then, for each fact the answers state, take as its reference the statement most answers make (on a tie, the earliest answer's). Label every answer against it: agree (it states the reference), disagree (it states something different about the same fact) or omitted (it doesn't mention the fact).
         Different numbers, dates, units or names for the same fact are always disagree, even when they are close.
         A fact is disputed only when at least one answer disagrees with its reference. A fact every answer agrees with, or only leaves out, is not disputed: leave it out of disputed (it stays in the matrix).
+        Every claim has an id; for each fact, list the ids of the claims that state the reference and of those that state something different. Every answer you label agree or disagree on a fact has at least one of its claim ids there.
       input_template: |-
         Question: {original_query}
 
@@ -86,13 +88,17 @@ steps:
             - { key: fact, label: Fact, type: text }
             - { key: reference, label: Reference, type: text, description: "The statement the answers are labelled against." }
             - { key: labels, label: Labels, type: text, description: "Each answer's label, like 'Answer A: agree; Answer B: disagree; Answer C: omitted'." }
+            - { key: agree, label: Agreeing claims, type: list, description: "The ids of the claims that state the reference." }
+            - { key: disagree, label: Disagreeing claims, type: list, description: "The ids of the claims that state something different about the same fact." }
             - { key: difference, label: Difference, type: text, description: "What differs, or empty." }
+          audit: true
         - key: disputed
           label: Disputed claims
           type: list
           fields:
             - { key: claim, label: Claim, type: text }
             - { key: why, label: Why, type: text }
+            - { key: claims, label: Claim ids, type: list, description: "The ids of every claim about this fact, agreeing or not." }
   - id: per_claim
     type: FOR_EACH
     name: Each disputed claim
@@ -118,9 +124,9 @@ steps:
             Disputed claim: {item.claim}
             Why it's disputed: {item.why}
           output:
-            - { key: verdict, label: Verdict, type: choice, choices: [supported, contradicted, no evidence] }
+            - { key: verdict, label: Verdict, type: choice, choices: [supported, contradicted, no evidence], audit: true }
             - { key: finding, label: Finding, type: text, description: "What the sources say, with [n] markers." }
-            - { key: citations, label: Citations, type: text, description: "The [n] markers of the results used, like [1] [3]." }
+            - { key: citations, label: Citations, type: text, description: "The [n] markers of the results used, like [1] [3].", audit: true }
   - id: report
     type: RESPONSE_GENERATOR
     name: Report

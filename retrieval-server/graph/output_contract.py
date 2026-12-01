@@ -2,11 +2,18 @@
 
 A step's config `output` lists the fields it promises:
   {key, label, type: text | number | list | choice, description?,
-   choices? (choice), fields? (list of objects)}
+   choices? (choice), fields? (list of objects), ids?, audit?}
 They compile to a JSON schema the step's reply must match; each top-level
 key is then written to state under its own name. `label` is for people (the
 editor's tags) and never reaches the model.
+
+`ids` (a list of objects): item fields the runtime hashes, with the run's id,
+into each item's `id`, so the same item in the same run always gets the same
+id (a claim: its answer and its text). `audit`: the field's value is recorded
+in the step's activity log, for tracing a run afterwards. In both, a blind
+label ("Answer A", see graph.for_each.blind) counts as the item it stands for.
 """
+import hashlib
 import json
 import re
 
@@ -23,6 +30,69 @@ class StepOutputError(ValueError):
         self.step = step
         self.path = path
         self.problem = problem
+
+
+_BLIND_LABEL = re.compile(r"^Answer [A-Z]\d*$")
+_LABEL_IN_TEXT = re.compile(r"(?<![A-Za-z0-9])Answer [A-Z]\d*(?![A-Za-z0-9])")
+_ID_LENGTH = 10
+
+
+def blind_labels(scratch: dict) -> dict:
+    """Label -> item for every blind key a For each step wrote in this run
+    ("Answer A" -> {"vendor": ..., "model": ...})."""
+    out: dict = {}
+    for key, value in (scratch or {}).items():
+        if (key.endswith("_key") and isinstance(value, dict) and value
+                and all(isinstance(label, str) and _BLIND_LABEL.match(label) for label in value)):
+            out.update(value)
+    return out
+
+
+def _named(item) -> str:
+    """How a resolved label reads inside text: "openai · gpt-5.4-nano"."""
+    if isinstance(item, dict) and item.get("vendor"):
+        return " · ".join(str(item[k]) for k in ("vendor", "model") if item.get(k))
+    return json.dumps(item, ensure_ascii=False)
+
+
+def _resolved(value, labels: dict):
+    if isinstance(value, str) and value in labels:
+        return labels[value]
+    if isinstance(value, str) and labels:
+        return _LABEL_IN_TEXT.sub(lambda m: _named(labels[m.group(0)]) if m.group(0) in labels else m.group(0), value)
+    if isinstance(value, list):
+        return [_resolved(v, labels) for v in value]
+    if isinstance(value, dict):
+        return {k: _resolved(v, labels) for k, v in value.items()}
+    return value
+
+
+def item_id(run_id: str, parts: list) -> str:
+    """A short stable id of `parts` within one run; text compares without
+    case or extra spaces."""
+    canon = [" ".join(p.split()).casefold() if isinstance(p, str) else json.dumps(p, sort_keys=True, ensure_ascii=False)
+             for p in parts]
+    digest = hashlib.sha256("\x1f".join([run_id or ""] + canon).encode()).hexdigest()
+    return "c" + digest[:_ID_LENGTH]
+
+
+def stamp_ids(value: dict, fields: list[dict], run_id: str, labels: dict) -> dict:
+    """Gives each item of a list field with `ids` its `id`."""
+    for field in fields:
+        items = value.get(field["key"]) if isinstance(value, dict) else None
+        if field.get("type") != "list" or not field.get("ids") or not isinstance(items, list):
+            continue
+        for item in items:
+            if isinstance(item, dict):
+                item["id"] = item_id(run_id, [_resolved(item.get(name), labels) for name in field["ids"]])
+    return value
+
+
+def audit_of(value: dict, fields: list[dict], labels: dict) -> dict:
+    """The values of the fields marked `audit`, blind labels resolved."""
+    if not isinstance(value, dict):
+        return {}
+    return {f["key"]: _resolved(value[f["key"]], labels) for f in fields if f.get("audit") and f["key"] in value}
 
 
 def _field_schema(field: dict) -> dict:
