@@ -14,6 +14,7 @@
     "fs_write",
     "fs_read",
     "fs_list",
-    "spawn_agent"
+    "spawn_agent",
+    "similarity"
   ]
 }

@@ -56,6 +56,7 @@ _EXPLICIT_ONLY_TOOLS = {
     "fs_read",
     "fs_list",
     "spawn_agent",
+    "similarity",
 }
 
 # Tools that expose the user's learned memories. Bound only when the request
@@ -87,6 +88,7 @@ def get_registry() -> ToolRegistry:
         from graph.fs_tools import FsListTool, FsReadTool, FsWriteTool
         from graph.knowledge_tool import SearchKnowledgeBaseTool
         from graph.memory_tool import SearchMemoriesTool
+        from graph.similarity_tool import SimilarityTool
         from graph.spawn_tool import SpawnAgentTool
 
         registry.register(SearchKnowledgeBaseTool())
@@ -95,6 +97,7 @@ def get_registry() -> ToolRegistry:
         registry.register(FsReadTool())
         registry.register(FsListTool())
         registry.register(SpawnAgentTool())
+        registry.register(SimilarityTool())
         _registry = registry
     return _registry
 
