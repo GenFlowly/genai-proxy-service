@@ -2,6 +2,7 @@ import { HttpMethod } from '../constants/http'
 import { endpoints } from '../config/endpoints'
 import {
     Agent,
+    AgentValidationResponse,
     CreateGraphAgentRequest,
     CreateGraphAgentResponse,
     ForkAgentResponse,
@@ -89,6 +90,23 @@ export async function getAgent(token: string, graphId: string): Promise<Agent> {
     const agent = (await response.json()) as Agent
     queryClient.setQueryData([AGENT_DETAIL_QUERY_KEY, agent.graphId], agent)
     return agent
+}
+
+/** The saved agent's check: its issues and the values each step can read. */
+export async function getAgentValidation(token: string, graphId: string): Promise<AgentValidationResponse> {
+    const response = await fetchWithRetry(endpoints.agentValidation(graphId), {
+        method: HttpMethod.GET,
+        headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+        },
+    })
+
+    if (!response.ok) {
+        throw new Error(`Agent check failed: ${response.status} ${response.statusText}`)
+    }
+
+    return (await response.json()) as AgentValidationResponse
 }
 
 export async function createGraphAgent(

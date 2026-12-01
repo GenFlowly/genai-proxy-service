@@ -120,3 +120,21 @@ export type UpdateAgentResponse = Agent
 
 /** POST /agents/{graphId}/fork returns the customer-owned fork. */
 export type ForkAgentResponse = Agent
+
+/** A value a step can read, as the agent check names it. */
+export interface ReadableKey {
+    key: string
+    label: string
+    /** The step that writes it; null for the run's own values. */
+    sourceStepId?: string | null
+    /** That step's type, or "BUILTIN" for the run's own values. */
+    sourceType: string
+    fields?: string[]
+}
+
+/** GET /agents/{graphId}/validation: the saved agent's issues and, per step, what it can read. */
+export interface AgentValidationResponse {
+    valid: boolean
+    issues: { stepId?: string | null; field?: string | null; message: string }[]
+    readableKeys: Record<string, ReadableKey[]>
+}

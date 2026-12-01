@@ -61,6 +61,7 @@ jest.mock('react-router', () => ({
 
 jest.mock('../../../services/agentsService', () => ({
     getAgent: jest.fn(),
+    getAgentValidation: jest.fn(),
     getCachedAgent: jest.fn(() => null),
     createGraphAgent: jest.fn(),
     updateAgent: jest.fn(),
@@ -206,6 +207,11 @@ describe('GraphAgentEditorPage', () => {
         (nodePresetsService.getNodePresets as jest.Mock).mockResolvedValue({
             presets: mockPresets,
         });
+        (agentsService.getAgentValidation as jest.Mock).mockResolvedValue({
+            valid: true,
+            issues: [],
+            readableKeys: {},
+        });
     });
 
     // ── Desktop: loading + props ──────────────────────────────────────────────
@@ -215,6 +221,28 @@ describe('GraphAgentEditorPage', () => {
 
         expect(agentsService.getAgent).toHaveBeenCalledWith(mockToken, 'graph-001');
         expect(mockEditorProps.graph).toEqual(emittedFrom(baseAgent));
+    });
+
+    test("passes the saved agent's check (the values each step can read) to the editor, and checks again after a save", async () => {
+        const readableKeys = {
+            'node-001': [{ key: 'original_query', label: 'Question', sourceType: 'BUILTIN' }],
+        };
+        (agentsService.getAgentValidation as jest.Mock).mockResolvedValue({ valid: true, issues: [], readableKeys });
+        (agentsService.updateAgent as jest.Mock).mockResolvedValue({ ...baseAgent, name: 'Renamed' });
+        await renderLoadedEditor();
+
+        await waitFor(() => expect(mockEditorProps.readableKeys).toEqual(readableKeys));
+        expect(agentsService.getAgentValidation).toHaveBeenCalledWith(mockToken, 'graph-001');
+
+        await act(async () => mockEditorProps.onSave({ ...emittedFrom(baseAgent), name: 'Renamed' }));
+        await waitFor(() => expect(agentsService.getAgentValidation).toHaveBeenCalledTimes(2));
+    });
+
+    test('a failed check leaves the editor without variable names', async () => {
+        (agentsService.getAgentValidation as jest.Mock).mockRejectedValue(new Error('Agent check failed: 500'));
+        await renderLoadedEditor();
+        await waitFor(() => expect(agentsService.getAgentValidation).toHaveBeenCalled());
+        expect(mockEditorProps.readableKeys).toBeUndefined();
     });
 
     test('shows the load error with a back link when getAgent fails', async () => {

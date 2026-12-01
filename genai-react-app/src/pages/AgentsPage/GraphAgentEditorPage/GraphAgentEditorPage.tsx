@@ -8,7 +8,7 @@ import MobileHeader from '../../../components/widgets/MobileHeader/MobileHeader'
 import { useAuth } from '../../../context/AuthContext'
 import { useLayout } from '../../../context/LayoutContext'
 import { usePageTitle } from '../../../hooks/usePageTitle'
-import { createGraphAgent, forkAgent, getAgent, getCachedAgent, updateAgent } from '../../../services/agentsService'
+import { createGraphAgent, forkAgent, getAgent, getAgentValidation, getCachedAgent, updateAgent } from '../../../services/agentsService'
 import { getCustomerInstructions } from '../../../services/instructionService'
 import { getNodePresets } from '../../../services/nodePresetsService'
 import { getTextGenerationModels } from '../../../services/getTextGenerationModelsService'
@@ -21,6 +21,7 @@ import {
     AGENT_CATEGORIES,
     Agent,
     AgentCategory,
+    AgentValidationResponse,
     CreateGraphAgentRequest,
     NewAgentNode,
     UpdateAgentNodePatch,
@@ -188,6 +189,7 @@ export default function GraphAgentEditorPage() {
     usePageTitle()
 
     const [agent, setAgent] = useState<Agent | null>(null)
+    const [readableKeys, setReadableKeys] = useState<AgentValidationResponse['readableKeys'] | undefined>(undefined)
     const [loadError, setLoadError] = useState<string | null>(null)
     const [instructions, setInstructions] = useState<InstructionOption[]>([])
     const [presets, setPresets] = useState<NodePreset[]>([])
@@ -233,6 +235,25 @@ export default function GraphAgentEditorPage() {
         load()
         return () => { cancelled = true }
     }, [graphId, isNew, isDesktop, getAccessTokenSilently, t])
+
+    // The saved agent's check names each step's variables; it follows every save.
+    useEffect(() => {
+        const checkedId = agent?.graphId
+        if (!checkedId || !isDesktop) return
+        let cancelled = false
+        const check = async () => {
+            try {
+                const token = await getAccessTokenSilently()
+                const result = await getAgentValidation(token, checkedId)
+                if (!cancelled) setReadableKeys(result.readableKeys)
+            } catch {
+                // Without the check, tags fall back to names made from their keys.
+                if (!cancelled) setReadableKeys(undefined)
+            }
+        }
+        check()
+        return () => { cancelled = true }
+    }, [agent, isDesktop, getAccessTokenSilently])
 
     // Load instructions (instruction picker) and node presets (palette) once
     useEffect(() => {
@@ -517,6 +538,7 @@ export default function GraphAgentEditorPage() {
                         onSave={handleSave}
                         onDirtyChange={handleDirtyChange}
                         onRequestCreateInstruction={handleRequestCreateInstruction}
+                        readableKeys={readableKeys}
                     />
                 </div>
             )}
