@@ -139,6 +139,7 @@ struct ActivityView: Equatable {
 }
 
 private let searchTools: Set<String> = ["web_search"]
+private let askUserTool = "ask_user"
 private let knowledgeTools: Set<String> = ["search_knowledge_base"]
 /// The step id knowledge sources carry: no step of the log found them.
 private let knowledgeStep = "knowledge"
@@ -397,6 +398,14 @@ func reduceActivity(
         case "tools":
             sawTools = true
             let calls = callsOf(step)
+            // A round that paused to ask the person (ask_user) ran nothing yet:
+            // it reads like a Human check, and the resumed round runs the calls.
+            if end?.interrupted == true, calls.isEmpty,
+               (requestsFor[step.id] ?? []).contains(where: { $0.name == askUserTool }) {
+                beats.append(ActivityBeat(id: step.id, status: st, durationMs: duration,
+                                          kind: .input(interrupted: true)))
+                continue
+            }
             for call in calls {
                 // The backend's budget counts every search it dispatched; skipped and
                 // denied calls never reached the provider.

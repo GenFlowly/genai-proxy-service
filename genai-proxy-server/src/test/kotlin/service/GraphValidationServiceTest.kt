@@ -404,6 +404,7 @@ class GraphValidationServiceTest {
             Triple("""{"items":[1],"steps":["X"],"saves":"answers"}""", emptyMap(), "names unknown step 'X'"),
             Triple("""{"items":[1],"steps":["Z"],"saves":"answers"}""", emptyMap(), "'Z' has edges of its own; the For each step sets a branch's order"),
             Triple("""{"items":[1],"steps":["H"],"saves":"answers"}""", mapOf("H" to ("GENERATION" to """{"output_key":"x","tools":["spawn_agent"]}""")), "'H' uses helpers"),
+            Triple("""{"items":[1],"steps":["Q"],"saves":"answers"}""", mapOf("Q" to ("GENERATION" to """{"output_key":"x","tools":["ask_user"]}""")), "'Q' asks the person; only steps outside"),
             Triple("""{"items":[1],"steps":["W"],"saves":"answers"}""", mapOf("W" to ("GENERATION" to """{"output_key":"generated_response"}""")), "'W' writes the answer"),
         )
         for ((config, extra, message) in cases) {

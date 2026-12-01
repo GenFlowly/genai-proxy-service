@@ -226,6 +226,14 @@ class RunsClient(
                             eventSeq = line.removePrefix("id: ").trim().toLongOrNull()
                             continue
                         }
+                        // An SSE comment: the run is quiet (waiting on the person)
+                        // but its stream is alive, which counts as progress.
+                        if (line.startsWith(":")) {
+                            send(StreamChunk.KeepAlive)
+                            attempt = 0
+                            lastProgressAt = System.currentTimeMillis()
+                            continue
+                        }
                         if (!line.startsWith("data: ")) continue
                         val data = line.removePrefix("data: ")
                         if (data == "[DONE]") {

@@ -43,6 +43,7 @@ from graph.dynamic_graph import get_or_build_durable_graph
 from graph.graph_loader import get_default_graph_and_nodes, get_graph_and_nodes_by_id
 from graph.helper_loader import attach_helpers
 from activity.recorder import ROUTE_OUT_KEY, value_routes
+from graph.ask_user_tool import ASK_USER_TOOL, NO_REPLY
 from models import ExecuteAgentGraphRequest, RetrieveRequest
 from routes.retrieve import (
     _FALLBACK_CONFIG,
@@ -78,6 +79,13 @@ _RECOVERY_HEARTBEAT_SEC = 30.0
 _RECOVERY_POLL_SEC = 0.5
 _recovery_lock = threading.Lock()
 _recovering = 0
+
+
+def _unanswered(request):
+    """What a run waiting on `request` resumes with when no reply came in
+    time: a question the model asked (ask_user) goes on with "no reply" as
+    its tool result; anything else (a Human check) ends the run."""
+    return NO_REPLY if isinstance(request, dict) and request.get("type") == ASK_USER_TOOL else None
 
 
 async def _pending_interrupts(graph, cfg) -> list:
@@ -298,6 +306,8 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
             from langgraph.types import Command
 
             value = await DBOS.recv_async(topic=_RESUME_TOPIC, timeout_seconds=_RESUME_TIMEOUT_SEC)
+            if value is None:
+                value = _unanswered(_ai)
             if value is None:
                 error = {"error": "timed out waiting for input", "error_type": "resume_timeout"}
                 break
