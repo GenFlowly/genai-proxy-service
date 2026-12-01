@@ -131,26 +131,15 @@ class HelperService(
     }
 
     private suspend fun validate(customerId: String, req: UpsertHelperRequest, selfId: String?): Helper {
+        profileIssues(req).firstOrNull()?.let { throw IllegalArgumentException(it) }
         val name = req.name.trim()
-        require(name.isNotEmpty()) { "A helper needs a name." }
-        require(name.length <= MAX_NAME_LENGTH) { "A helper's name is at most $MAX_NAME_LENGTH characters." }
-        require(NAME_PATTERN.matches(name)) { "A helper's name uses only letters, digits, spaces, '-' and '_'." }
         val taken = (builtIns + helperRepository.listHelpers(customerId))
             .any { it.id != selfId && it.name.equals(name, ignoreCase = true) }
         require(!taken) { "There is already a helper named '$name'." }
         val description = req.description.trim()
-        require(description.isNotEmpty()) { "Say when to use the helper: the agent reads this to decide." }
-
         val tools = req.tools.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        val unknown = tools.filterNot { it in HELPER_TOOLS }
-        require(unknown.isEmpty()) {
-            "A helper can't use ${unknown.joinToString(", ")}. Tools a helper can use: ${HELPER_TOOLS.joinToString(", ")}."
-        }
         val vendor = req.vendor?.trim()?.takeIf { it.isNotEmpty() }
         val model = req.model?.trim()?.takeIf { it.isNotEmpty() }
-        require(vendor == null || model != null) { "A helper on its own vendor needs a model." }
-        req.maxRounds?.let { require(it in 1..100) { "maxRounds must be between 1 and 100 (got $it)." } }
-        req.maxTurnTokens?.let { require(it in 1_000..500_000) { "maxTurnTokens must be between 1000 and 500000 (got $it)." } }
 
         val instructionId = req.instructionId?.trim()?.takeIf { it.isNotEmpty() }
         if (instructionId != null) {
@@ -195,7 +184,7 @@ class HelperService(
     companion object {
         private const val BUILT_INS_RESOURCE = "config/builtin-helpers.json"
         private const val MAX_NAME_LENGTH = 60
-        private val NAME_PATTERN = Regex("^[A-Za-z0-9 _-]+$")
+        private val NAME_PATTERN = Regex("^[A-Za-z0-9 _()-]+$")
 
         /** Built-in tools a helper may use: never spawn_agent (helpers don't nest) or memories. */
         val HELPER_TOOLS = listOf(
@@ -203,6 +192,40 @@ class HelperService(
         )
 
         private val configJson = Json { ignoreUnknownKeys = true }
+
+        /** What's wrong with a helper's own fields (its name's uniqueness and instruction aside). */
+        fun profileIssues(req: UpsertHelperRequest): List<String> {
+            val issues = mutableListOf<String>()
+            val name = req.name.trim()
+            when {
+                name.isEmpty() -> issues += "A helper needs a name."
+                name.length > MAX_NAME_LENGTH -> issues += "A helper's name is at most $MAX_NAME_LENGTH characters."
+                !NAME_PATTERN.matches(name) -> issues += "A helper's name uses only letters, digits, spaces, brackets, '-' and '_'."
+            }
+            if (req.description.isBlank()) issues += "Say when to use the helper: the agent reads this to decide."
+            val unknown = req.tools.map { it.trim() }.filter { it.isNotEmpty() && it !in HELPER_TOOLS }.distinct()
+            if (unknown.isNotEmpty()) {
+                issues += "A helper can't use ${unknown.joinToString(", ")}. Tools a helper can use: ${HELPER_TOOLS.joinToString(", ")}."
+            }
+            if (!req.vendor.isNullOrBlank() && req.model.isNullOrBlank()) issues += "A helper on its own vendor needs a model."
+            req.maxRounds?.let { if (it !in 1..100) issues += "maxRounds must be between 1 and 100 (got $it)." }
+            req.maxTurnTokens?.let { if (it !in 1_000..500_000) issues += "maxTurnTokens must be between 1000 and 500000 (got $it)." }
+            return issues
+        }
+
+        /** Same name (any case) and the same profile. */
+        fun sameHelper(a: Helper, b: Helper): Boolean =
+            a.name.equals(b.name, ignoreCase = true) && profileOf(a) == profileOf(b)
+
+        private fun profileOf(h: Helper) =
+            h.copy(id = "", name = "", builtIn = false, createdAt = null, updatedAt = null, usedBy = emptyList())
+
+        /** [name], or "[name] (2)", "(3)"… when a helper in [library] already has it. */
+        fun freeName(name: String, library: List<Helper>): String {
+            val taken = library.map { it.name.lowercase() }.toSet()
+            if (name.lowercase() !in taken) return name
+            return generateSequence(2) { it + 1 }.map { "$name ($it)" }.first { it.lowercase() !in taken }
+        }
 
         /** The helperIds an LLM step's config lists (empty for any other config). */
         fun helperIdsOf(config: String?): List<String> {

@@ -1,0 +1,950 @@
+package com.genflowly.service
+
+import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
+import com.genflowly.FOR_EACH_NODE_TYPE
+import com.genflowly.GENERATION_NODE_TYPE
+import com.genflowly.LOOP_NODE_TYPE
+import com.genflowly.PARALLEL_NODE_TYPE
+import com.genflowly.TOOL_EXECUTOR_NODE_TYPE
+import com.genflowly.models.AgentCategory
+import com.genflowly.models.GenerationNodeConfig
+import com.genflowly.models.GraphNodeTypes
+import com.genflowly.models.api.AgentNodeResponse
+import com.genflowly.models.api.AgentValidationResponse
+import com.genflowly.models.api.CreateGraphAgentRequest
+import com.genflowly.models.api.Helper
+import com.genflowly.models.api.ImportAgentResponse
+import com.genflowly.models.api.NewAgentNode
+import com.genflowly.models.api.ReadableKey
+import com.genflowly.models.api.UpsertHelperRequest
+import com.genflowly.models.api.ValidationIssue
+import com.genflowly.repository.InstructionRepository
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import mu.KotlinLogging
+
+private val logger = KotlinLogging.logger {}
+
+/** The spec has issues; nothing was written. */
+class AgentSpecInvalidException(val issues: List<ValidationIssue>) :
+    IllegalArgumentException(issues.firstOrNull()?.message ?: "The spec isn't valid.")
+
+/**
+ * Agents as portable specs, YAML or JSON (specVersion 1):
+ *
+ * - `name`, `category`, `maxRounds`.
+ * - `steps`: `{id, type, name, config}`. A For each or Loop step holds its
+ *   steps under `steps`, a Parallel step its branches under
+ *   `branches: [{steps}]`, with the rest of their config beside them.
+ * - `routes`: `{from, to}`, or `{from, route, type, <value>: <step>}` for a
+ *   step that routes by a value. START and END stand for the run's start and
+ *   end.
+ * - `helpers`: every helper of the account's library the steps list; a step
+ *   names built-ins by their name (general, reviewer).
+ * - `instructions`: name, version and text of every instruction used.
+ *
+ * Ids hold only inside the spec. A top-level step's tool loop (a Tools step
+ * its tool_route runs, then back) is the step's `tools` list, as in the
+ * editor; import wires the loop back.
+ */
+class AgentSpecService(
+    private val graphService: GraphService,
+    private val helperService: HelperService,
+    private val instructionRepository: InstructionRepository,
+    private val instructionService: InstructionService,
+) {
+    private val configJson = Json { ignoreUnknownKeys = true }
+
+    // ── Export ────────────────────────────────────────────────────────────────
+
+    /** The agent as a spec, without ids or account data. */
+    suspend fun export(customerId: String, graphId: String): JsonObject {
+        val agent = graphService.getAgent(customerId, graphId)
+        val nodes = agent.nodes
+        val byId = nodes.associateBy { it.nodeId }
+        val configs = nodes.associate { it.nodeId to objectOf(it.config) }
+        val edges = objectOf(agent.edges)
+        val plain = arrayOf(edges["edges"]).mapNotNull { it as? JsonObject }
+        val conditional = arrayOf(edges["conditional_edges"]).mapNotNull { it as? JsonObject }
+        val inner = nodes.flatMap { flowMembers(it.nodeType, configs.getValue(it.nodeId)) }.toSet()
+        val folds = toolLoops(nodes, configs, plain, conditional, inner)
+        val hidden = folds.values.map { it.toolsStep }.toSet()
+
+        // Spec ids in the order the steps are written: top-level steps, each flow's own after it.
+        val walk = mutableListOf<String>()
+        fun visit(id: String) {
+            walk += id
+            byId[id]?.let { n -> flowMembers(n.nodeType, configs.getValue(id)).forEach(::visit) }
+        }
+        nodes.filter { it.nodeId !in inner && it.nodeId !in hidden }.forEach { visit(it.nodeId) }
+        val specIds = mutableMapOf<String, String>()
+        walk.forEach { id -> specIds[id] = freeId(slug(byId[id]?.name ?: "", '_').ifEmpty { "step" }, specIds.values.toSet(), '_') }
+        fun ref(target: String) = when (target) {
+            END_NODE -> END
+            else -> specIds[target] ?: target
+        }
+
+        val helpers = exportHelpers(customerId, walk.flatMap { HelperService.helperIdsOf(configs[it]?.toString()) })
+        val instructionRefs = walk.mapNotNull { id ->
+            val c = configs.getValue(id)
+            c.string("instruction_id")?.let { it to c.int("instruction_version") }
+        } + helpers.embedded.mapNotNull { h -> h.instructionId?.let { it to h.instructionVersion } }
+        val instructions = exportInstructions(instructionRefs)
+
+        fun stepJson(id: String): JsonObject {
+            val n = byId.getValue(id)
+            val config = configs.getValue(id)
+            val step = linkedMapOf<String, JsonElement>(
+                "id" to JsonPrimitive(specIds.getValue(id)),
+                "type" to JsonPrimitive(n.nodeType),
+                "name" to JsonPrimitive(n.name),
+            )
+            when (n.nodeType) {
+                FOR_EACH_NODE_TYPE, LOOP_NODE_TYPE -> {
+                    config.filterKeys { it != "steps" }.forEach { (k, v) -> step[k] = v }
+                    step["steps"] = JsonArray(flowMembers(n.nodeType, config).map(::stepJson))
+                }
+                PARALLEL_NODE_TYPE -> {
+                    config.filterKeys { it != "branches" }.forEach { (k, v) -> step[k] = v }
+                    step["branches"] = JsonArray(arrayOf(config["branches"]).map { branch ->
+                        JsonObject(mapOf("steps" to JsonArray(arrayOf(branch).mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.map(::stepJson))))
+                    })
+                }
+                else -> {
+                    val portable = portableConfig(config, folds[id], helpers.refs, instructions.refs)
+                    if (portable.isNotEmpty()) step["config"] = portable
+                }
+            }
+            return JsonObject(step)
+        }
+
+        val routes = mutableListOf<JsonObject>()
+        routes += route("from" to START, "to" to ref(agent.entryPoint))
+        val outgoing = mutableMapOf<String, MutableList<JsonObject>>()
+        plain.forEach { e ->
+            val from = e.string("from") ?: return@forEach
+            if (from in hidden) return@forEach
+            outgoing.getOrPut(from) { mutableListOf() } += route("from" to ref(from), "to" to ref(e.string("to") ?: END_NODE))
+        }
+        conditional.forEach { c ->
+            val from = c.string("from") ?: return@forEach
+            val fold = folds[from]
+            outgoing.getOrPut(from) { mutableListOf() } += if (fold != null) {
+                route("from" to ref(from), "to" to ref(fold.next))
+            } else {
+                conditionalRoute(c, ::ref)
+            }
+        }
+        val seen = mutableSetOf<String>()
+        val queue = ArrayDeque(listOf(agent.entryPoint))
+        while (queue.isNotEmpty()) {
+            val id = queue.removeFirst()
+            if (!seen.add(id)) continue
+            outgoing[id].orEmpty().forEach { r ->
+                routes += r
+                targetsOf(r).forEach { t -> specIds.entries.firstOrNull { it.value == t }?.key?.let(queue::addLast) }
+            }
+        }
+        nodes.forEach { n -> if (n.nodeId !in seen) outgoing[n.nodeId].orEmpty().forEach { routes += it } }
+
+        return JsonObject(linkedMapOf(
+            "specVersion" to JsonPrimitive(SPEC_VERSION),
+            "name" to JsonPrimitive(agent.name),
+            "category" to JsonPrimitive(agent.category.lowercase()),
+            "maxRounds" to JsonPrimitive(agent.maxIterations),
+            "steps" to JsonArray(nodes.filter { it.nodeId !in inner && it.nodeId !in hidden }.map { stepJson(it.nodeId) }),
+            "routes" to JsonArray(routes),
+            "helpers" to JsonArray(helpers.withInstructionRefs(instructions.refs)),
+            "instructions" to JsonArray(instructions.specs),
+        ))
+    }
+
+    fun render(spec: JsonObject, format: String): String = when (format.lowercase()) {
+        "json" -> AgentSpecFormat.toJson(spec)
+        else -> AgentSpecFormat.toYaml(spec)
+    }
+
+    /** A top-level step's tool loop, written as the step's `tools` list. */
+    private class Fold(val toolsStep: String, val next: String, val tools: List<String>?, val maxWebSearches: JsonElement?)
+
+    /**
+     * The tool loops a spec writes as `tools`: a Tools step only this step's
+     * tool_route runs, which goes back to the step and nowhere else, and holds
+     * nothing but the tools. Either the step lists its own tools (the loop's
+     * list is empty), or it's the answering step of an agent whose only Tools
+     * step this is and where no step lists its own: then it runs exactly the
+     * Tools step's list, which it can take as its own.
+     */
+    private fun toolLoops(
+        nodes: List<AgentNodeResponse>,
+        configs: Map<String, JsonObject>,
+        plain: List<JsonObject>,
+        conditional: List<JsonObject>,
+        inner: Set<String>,
+    ): Map<String, Fold> {
+        val types = nodes.associate { it.nodeId to it.nodeType }
+        val toolsSteps = nodes.filter { it.nodeType == TOOL_EXECUTOR_NODE_TYPE }.map { it.nodeId }
+        val anyOwnList = nodes.any { GraphNodeTypes.kinds[it.nodeType] == "llm" && configs[it.nodeId]?.containsKey("tools") == true }
+        val folds = mutableMapOf<String, Fold>()
+        conditional.forEach { c ->
+            if (c.string("condition_type") != "tool_route") return@forEach
+            val step = c.string("from") ?: return@forEach
+            val routes = c["routes"] as? JsonObject ?: return@forEach
+            val loop = routes.string("builtin") ?: return@forEach
+            val next = routes.string("none") ?: return@forEach
+            val config = configs[step] ?: return@forEach
+            val loopConfig = configs[loop] ?: return@forEach
+            val answering = config.string("output_key") == ANSWER_KEY
+            val canonical = routes.keys == setOf("builtin", "caller", "none") &&
+                routes.string("caller") == (if (answering) END_NODE else next) &&
+                GraphNodeTypes.kinds[types[step]] == "llm" && step !in inner &&
+                types[loop] == TOOL_EXECUTOR_NODE_TYPE && loop !in inner &&
+                conditional.count { it.string("from") == step } == 1 &&
+                plain.none { it.string("from") == step } &&
+                plain.filter { it.string("from") == loop || it.string("to") == loop } == plain.filter { it.string("from") == loop && it.string("to") == step }.take(1) &&
+                conditional.none { it !== c && (it.string("from") == loop || (it["routes"] as? JsonObject)?.values?.any { v -> (v as? JsonPrimitive)?.contentOrNull == loop } == true) }
+            if (!canonical) return@forEach
+            val ownList = config.containsKey("tools")
+            if (ownList) {
+                if (loopConfig.keys == setOf("tools") && arrayOf(loopConfig["tools"]).isEmpty()) {
+                    folds[step] = Fold(loop, next, null, null)
+                }
+            } else if (answering && toolsSteps == listOf(loop) && !anyOwnList && loopConfig.all { (k, v) ->
+                    k == "tools" || k == "max_web_searches" || (k == "subagents" && arrayOf(v).isEmpty())
+                }) {
+                val listed = (loopConfig["tools"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                var tools = listed ?: UNLISTED_TOOLS_STEP_RUNS
+                // Helpers attach spawn_agent to a Tools step that lists its tools.
+                if (listed != null && HelperService.helperIdsOf(config.toString()).isNotEmpty() && "spawn_agent" !in tools) {
+                    tools = tools + "spawn_agent"
+                }
+                folds[step] = Fold(loop, next, tools, loopConfig["max_web_searches"])
+            }
+        }
+        return folds
+    }
+
+    private fun portableConfig(
+        config: JsonObject,
+        fold: Fold?,
+        helperRefs: Map<String, String>,
+        instructionRefs: Map<Pair<String, Int?>, String>,
+    ): JsonObject {
+        val out = linkedMapOf<String, JsonElement>()
+        config.forEach { (k, v) ->
+            out[k] = when (k) {
+                "helperIds" -> JsonArray(arrayOf(v).map { id -> (id as? JsonPrimitive)?.contentOrNull?.let { JsonPrimitive(helperRefs[it] ?: it) } ?: id })
+                "instruction_id" -> (v as? JsonPrimitive)?.contentOrNull?.let { id ->
+                    JsonPrimitive(instructionRefs[id to config.int("instruction_version")] ?: id)
+                } ?: v
+                else -> v
+            }
+        }
+        if (fold?.tools != null && "tools" !in out) out["tools"] = JsonArray(fold.tools.map(::JsonPrimitive))
+        if (fold?.maxWebSearches != null && "maxWebSearches" !in out) out["maxWebSearches"] = fold.maxWebSearches
+        return JsonObject(out)
+    }
+
+    private class ExportedHelpers(val specs: List<JsonObject>, val refs: Map<String, String>, val embedded: List<Helper>)
+
+    private suspend fun exportHelpers(customerId: String, helperIds: List<String>): ExportedHelpers {
+        val refs = mutableMapOf<String, String>()
+        val specs = mutableListOf<JsonObject>()
+        val embedded = mutableListOf<Helper>()
+        helperIds.distinct().forEach { helperId ->
+            helperService.builtIns.firstOrNull { it.id == helperId }?.let { refs[helperId] = slug(it.name, '-'); return@forEach }
+            val helper = runCatching { helperService.getHelper(customerId, helperId) }.getOrNull() ?: return@forEach
+            val id = freeId(slug(helper.name, '-').ifEmpty { "helper" }, refs.values.toSet() + builtInRefs(), '-')
+            refs[helperId] = id
+            embedded += helper
+            specs += helperSpec(id, helper)
+        }
+        return ExportedHelpers(specs, refs, embedded)
+    }
+
+    private fun helperSpec(id: String, h: Helper): JsonObject {
+        val out = linkedMapOf<String, JsonElement>("id" to JsonPrimitive(id), "name" to JsonPrimitive(h.name))
+        out["whenToUse"] = JsonPrimitive(h.description)
+        if (h.vendor != null && '/' !in h.vendor) {
+            out["model"] = JsonPrimitive("${h.vendor}/${h.model}")
+        } else {
+            h.vendor?.let { out["vendor"] = JsonPrimitive(it) }
+            h.model?.let { out["model"] = JsonPrimitive(it) }
+        }
+        out["tools"] = JsonArray(h.tools.map(::JsonPrimitive))
+        h.maxRounds?.let { out["maxRounds"] = JsonPrimitive(it) }
+        h.maxTurnTokens?.let { out["maxTurnTokens"] = JsonPrimitive(it) }
+        h.prompt?.let { out["prompt"] = JsonPrimitive(it) }
+        return JsonObject(out)
+    }
+
+    private class ExportedInstructions(val specs: List<JsonObject>, val refs: Map<Pair<String, Int?>, String>)
+
+    /** Each (instruction, pinned version or latest) once. */
+    private suspend fun exportInstructions(refs: List<Pair<String, Int?>>): ExportedInstructions {
+        val ids = mutableMapOf<Pair<String, Int?>, String>()
+        val byVersion = mutableMapOf<Pair<String, Int>, String>()
+        val specs = mutableListOf<JsonObject>()
+        refs.distinct().forEach { (id, pinned) ->
+            val version = pinned ?: instructionRepository.getLatestInstructionVersion(id) ?: return@forEach
+            byVersion[id to version]?.let { ids[id to pinned] = it; return@forEach }
+            val instruction = instructionRepository.getInstruction(id, version) ?: return@forEach
+            val specId = freeId(slug(instruction.name, '-').ifEmpty { "instruction" }, byVersion.values.toSet(), '-')
+            byVersion[id to version] = specId
+            ids[id to pinned] = specId
+            specs += JsonObject(linkedMapOf(
+                "id" to JsonPrimitive(specId),
+                "name" to JsonPrimitive(instruction.name),
+                "version" to JsonPrimitive(version),
+                "text" to JsonPrimitive(instruction.instructions),
+            ))
+        }
+        return ExportedInstructions(specs, ids)
+    }
+
+    /** Each embedded helper's spec, with the spec id of the instruction it uses. */
+    private fun ExportedHelpers.withInstructionRefs(refs: Map<Pair<String, Int?>, String>) = specs.mapIndexed { i, spec ->
+        val h = embedded[i]
+        val ref = h.instructionId?.let { refs[it to h.instructionVersion] } ?: return@mapIndexed spec
+        JsonObject(spec + ("instruction" to JsonPrimitive(ref)) +
+            (h.instructionVersion?.let { mapOf("instructionVersion" to JsonPrimitive(it)) } ?: emptyMap()))
+    }
+
+    private fun conditionalRoute(c: JsonObject, ref: (String) -> String): JsonObject {
+        val routes = (c["routes"] as? JsonObject).orEmpty()
+        val type = c.string("condition_type") ?: "bool"
+        val out = linkedMapOf<String, JsonElement>("from" to JsonPrimitive(ref(c.string("from")!!)))
+        c.string("condition_key")?.let { out["route"] = JsonPrimitive(it) }
+        if (type != "value") out["type"] = JsonPrimitive(type)
+        val targets = routes.mapValues { (_, v) -> JsonPrimitive(ref((v as? JsonPrimitive)?.contentOrNull ?: "")) }
+        if (targets.keys.any { it in ROUTE_KEYS }) out["routes"] = JsonObject(targets) else out.putAll(targets)
+        return JsonObject(out)
+    }
+
+    private fun targetsOf(route: JsonObject): List<String> {
+        (route["to"] as? JsonPrimitive)?.contentOrNull?.let { return listOf(it) }
+        val values = (route["routes"] as? JsonObject) ?: JsonObject(route.filterKeys { it !in ROUTE_KEYS })
+        return values.values.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+    }
+
+    // ── Check and import ──────────────────────────────────────────────────────
+
+    /** Every issue with the spec (none when it can be imported) and what each step can read. Writes nothing. */
+    suspend fun validate(customerId: String, text: String, format: String?): AgentValidationResponse {
+        val checked = check(customerId, text, format)
+        return AgentValidationResponse(checked.issues.isEmpty(), checked.issues, checked.readableKeys)
+    }
+
+    /**
+     * Checks the spec, then creates the instructions and helpers it needs (an
+     * account helper with the same name and config is reused, one with the
+     * same name but another config gets "Name (2)") and the agent.
+     *
+     * @throws AgentSpecInvalidException with every issue; nothing is written.
+     */
+    suspend fun import(customerId: String, text: String, format: String?, bearerToken: String?): ImportAgentResponse {
+        val checked = check(customerId, text, format)
+        if (checked.issues.isNotEmpty()) throw AgentSpecInvalidException(checked.issues)
+        val plan = checked.plan!!
+
+        val instructionsCreated = mutableListOf<String>()
+        val instructionsReused = mutableListOf<String>()
+        val instructions = plan.instructions.associate { si ->
+            val match = matchingInstruction(customerId, si)
+            val resolved = if (match != null) {
+                instructionsReused += si.name
+                match
+            } else {
+                val created = instructionService.createInstruction(customerId, si.name, si.text, null, bearerToken = bearerToken)
+                instructionsCreated += created.name
+                ResolvedInstruction(created.id, created.version, created.version)
+            }
+            si.specId to resolved
+        }
+
+        val helpersCreated = mutableListOf<String>()
+        val helpersReused = mutableListOf<String>()
+        val library = helperService.listHelpers(customerId).toMutableList()
+        val helperIds = builtInIdsByRef().toMutableMap()
+        plan.helpers.forEach { sh ->
+            val instruction = sh.instructionRef?.let { instructions[it] }
+            val req = sh.request.copy(
+                instructionId = instruction?.id,
+                instructionVersion = sh.request.instructionVersion?.let { instruction?.version },
+            )
+            val candidate = helperFrom(req)
+            val match = library.firstOrNull { HelperService.sameHelper(it, candidate) }
+            if (match != null) {
+                helperIds[sh.specId] = match.id
+                helpersReused += match.name
+            } else {
+                val created = helperService.createHelper(customerId, req.copy(name = HelperService.freeName(candidate.name, library)))
+                library += created
+                helperIds[sh.specId] = created.id
+                helpersCreated += created.name
+            }
+        }
+
+        val nodes = plan.steps.map { s ->
+            NewAgentNode(tempId = s.nodeId, nodeType = s.type, name = s.name, config = accountConfig(s.config, helperIds, instructions).toString())
+        }
+        val agent = graphService.createGraphAgent(
+            customerId,
+            CreateGraphAgentRequest(
+                name = plan.name,
+                maxIterations = plan.maxRounds,
+                entryPoint = plan.entry,
+                edges = plan.edges.toString(),
+                layout = null,
+                isDefault = false,
+                category = plan.category,
+                nodes = nodes,
+            ),
+        )
+        logger.info { "Imported agent ${agent.graphId} ('${plan.name}', ${nodes.size} step(s)) for $customerId" }
+        return ImportAgentResponse(agent, helpersCreated, helpersReused, instructionsCreated, instructionsReused)
+    }
+
+    private class ResolvedInstruction(val id: String, val version: Int, val latest: Int)
+
+    /** The account's (or a System) instruction with this name whose text, at some version, is the spec's. */
+    private suspend fun matchingInstruction(customerId: String, si: SpecInstruction): ResolvedInstruction? {
+        val match = (instructionRepository.getInstructionsByCreator(customerId) + instructionRepository.getInstructionsByCreator(SYSTEM_GRAPH_OWNER))
+            .filter { it.name == si.name && it.instructions == si.text }
+            .maxWithOrNull(compareBy({ it.creator == customerId }, { it.version ?: 0 }))
+            ?: return null
+        val version = match.version ?: 1
+        val latest = instructionRepository.getLatestInstructionVersion(match.id) ?: version
+        return ResolvedInstruction(match.id, version, latest)
+    }
+
+    /** A step's config with the account's helper and instruction ids in place of the spec's. */
+    private fun accountConfig(
+        config: JsonObject,
+        helperIds: Map<String, String>,
+        instructions: Map<String, ResolvedInstruction>,
+    ): JsonObject {
+        val out = linkedMapOf<String, JsonElement>()
+        val instruction = config.string("instruction_id")?.let { instructions[it] }
+        config.forEach { (k, v) ->
+            when (k) {
+                "helperIds" -> out[k] = JsonArray(arrayOf(v).map { (it as? JsonPrimitive)?.contentOrNull?.let { ref -> JsonPrimitive(helperIds[ref] ?: ref) } ?: it })
+                "instruction_id" -> out[k] = instruction?.let { JsonPrimitive(it.id) } ?: v
+                "instruction_version" -> if (instruction != null) out[k] = JsonPrimitive(instruction.version) else out[k] = v
+                else -> out[k] = v
+            }
+        }
+        // A text that matched an older version stays at that version.
+        if (instruction != null && "instruction_version" !in out && instruction.version != instruction.latest) {
+            out["instruction_version"] = JsonPrimitive(instruction.version)
+        }
+        return JsonObject(out)
+    }
+
+    private class SpecStep(
+        val specId: String,
+        val nodeId: String,
+        val type: String,
+        val name: String,
+        var config: JsonObject,
+        val path: List<Any>,
+        /** For a Tools step import adds: the step whose loop it runs. */
+        val loopOf: String? = null,
+    )
+
+    private class SpecHelper(val specId: String, val request: UpsertHelperRequest, val instructionRef: String?)
+
+    private class SpecInstruction(val specId: String, val name: String, val text: String)
+
+    private class Plan(
+        val name: String,
+        val category: String,
+        val maxRounds: Int,
+        val steps: List<SpecStep>,
+        val entry: String,
+        val edges: JsonObject,
+        val helpers: List<SpecHelper>,
+        val instructions: List<SpecInstruction>,
+    )
+
+    private class Checked(
+        val issues: List<ValidationIssue>,
+        val readableKeys: Map<String, List<ReadableKey>>,
+        val plan: Plan?,
+    )
+
+    private suspend fun check(customerId: String, text: String, format: String?): Checked {
+        val bytes = text.toByteArray(Charsets.UTF_8).size
+        if (bytes > MAX_SPEC_BYTES) {
+            return Checked(listOf(ValidationIssue(null, null, "The spec is ${bytes / 1024} KB; the most is ${MAX_SPEC_BYTES / 1024} KB.")), emptyMap(), null)
+        }
+        val parsed = try {
+            AgentSpecFormat.parse(text, format)
+        } catch (e: SpecSyntaxException) {
+            return Checked(listOf(ValidationIssue(null, null, e.message ?: "The spec can't be read.", e.line)), emptyMap(), null)
+        }
+        val reader = SpecReader(parsed, builtInRefs())
+        val plan = reader.read()
+        if (plan == null) return Checked(reader.issues, emptyMap(), null)
+
+        val configs = plan.steps.associate { it.nodeId to it.config.toString() }
+        val result = GraphValidationService.check(
+            nodeIds = plan.steps.map { it.nodeId },
+            nodeTypeById = plan.steps.associate { it.nodeId to it.type },
+            entryPoint = plan.entry,
+            edgesJson = plan.edges.toString(),
+            maxIterations = plan.maxRounds,
+            name = plan.name.ifEmpty { null },
+            isDefault = false,
+            isOnlyGraph = false,
+            nodePatchConfigs = configs,
+            nodeConfigs = configs,
+            requestVariables = graphService.readsRequestVariables(plan.category),
+            toolNames = graphService.knownToolNames(customerId),
+        )
+        val issues = reader.issues + result.issues
+            .filterNot { it.field == "nodeType" && reader.badTypes.contains(it.stepId) }
+            .map(reader::inSpecTerms)
+        val readable = result.readableKeys
+            .filterKeys { id -> plan.steps.firstOrNull { it.nodeId == id }?.loopOf == null }
+            .map { (id, keys) -> reader.specIdOf(id) to keys.map { k -> k.copy(sourceStepId = k.sourceStepId?.let(reader::specIdOf)) } }
+            .toMap()
+        return Checked(issues, readable, plan)
+    }
+
+    /** Reads a parsed spec into a plan, collecting every issue on its line. */
+    private inner class SpecReader(private val parsed: ParsedSpec, private val builtIns: Set<String>) {
+        val issues = mutableListOf<ValidationIssue>()
+        val badTypes = mutableSetOf<String>()
+        private val steps = mutableListOf<SpecStep>()
+        private val bySpecId = mutableMapOf<String, SpecStep>()
+        private val routePaths = mutableListOf<Pair<String, List<Any>>>()
+
+        fun specIdOf(nodeId: String): String {
+            val step = steps.firstOrNull { it.nodeId == nodeId } ?: return nodeId
+            return step.loopOf ?: step.specId
+        }
+
+        private fun lineOf(path: List<Any>): Int? {
+            var p = path
+            while (true) {
+                parsed.lineOf(p)?.let { return it }
+                if (p.isEmpty()) return null
+                p = p.dropLast(1)
+            }
+        }
+
+        private fun issue(path: List<Any>, message: String, stepId: String? = null, field: String? = null) {
+            issues += ValidationIssue(stepId, field, message, lineOf(path))
+        }
+
+        /** A validator issue in the spec's words, on the line of the step or field it is about. */
+        fun inSpecTerms(i: ValidationIssue): ValidationIssue {
+            val stepId = i.stepId?.let(::specIdOf)
+            val field = when (i.field) {
+                "nodeType" -> "type"
+                "maxIterations" -> "maxRounds"
+                "edges", "entryPoint" -> "routes"
+                else -> i.field
+            }
+            var message = i.message.replace(NODE_TOKEN) { specIdOf(it.value) }.replace("'$END_NODE'", END)
+            message = message.replace("nodeId", "step id")
+            val step = stepId?.let { bySpecId[it] }
+            val line = when {
+                step == null -> lineOf(listOf(TOP_LEVEL_KEY[field] ?: field ?: ""))
+                field == "routes" -> routePaths.firstOrNull { it.first == stepId }?.second?.let(::lineOf) ?: lineOf(step.path)
+                field == "config" || field == "tools" -> lineOf(step.path + "config")
+                field != null -> parsed.lineOf(step.path + field) ?: parsed.lineOf(step.path + "config") ?: lineOf(step.path)
+                else -> lineOf(step.path)
+            }
+            return ValidationIssue(stepId, field, message, line)
+        }
+
+        fun read(): Plan? {
+            val root = parsed.root as? JsonObject
+            if (root == null) {
+                issue(emptyList(), "A spec is a mapping with specVersion, name, steps and routes.")
+                return null
+            }
+            root.keys.filter { it !in TOP_KEYS }.forEach {
+                issue(listOf(it), "Unknown key '$it'. A spec has ${TOP_KEYS.joinToString(", ")}.")
+            }
+            val version = root.int("specVersion")
+            when {
+                version == null -> issue(listOf("specVersion"), "Say which spec version this is: specVersion: $SPEC_VERSION.")
+                version > SPEC_VERSION -> issue(listOf("specVersion"), "Spec version $version is newer than this app reads ($SPEC_VERSION).")
+                version < 1 -> issue(listOf("specVersion"), "Spec version $version doesn't exist; the first is 1.")
+            }
+            val name = root.string("name")?.trim()
+            if (name.isNullOrEmpty()) issue(listOf("name"), "Give the agent a name.", field = "name")
+            val category = root["category"]?.let { el ->
+                val value = (el as? JsonPrimitive)?.contentOrNull?.trim()?.uppercase()
+                AgentCategory.entries.firstOrNull { it.name == value }?.name ?: run {
+                    issue(listOf("category"), "category is one of ${AgentCategory.entries.joinToString(", ") { it.name.lowercase() }}.", field = "category")
+                    null
+                }
+            } ?: AgentCategory.CONVERSATION.name
+            val maxRounds = when (val el = root["maxRounds"]) {
+                null -> DEFAULT_MAX_ROUNDS
+                else -> (el as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull ?: run {
+                    issue(listOf("maxRounds"), "maxRounds is a whole number.", field = "maxRounds")
+                    DEFAULT_MAX_ROUNDS
+                }
+            }
+
+            val instructions = readInstructions(root["instructions"])
+            val helpers = readHelpers(root["helpers"], instructions.map { it.specId }.toSet())
+            val stepsEl = root["steps"] as? JsonArray
+            if (stepsEl == null || stepsEl.isEmpty()) {
+                issue(listOf("steps"), "An agent needs at least one step.")
+                return null
+            }
+            readSteps(stepsEl, listOf("steps"))
+            if (steps.size > MAX_STEPS) issue(listOf("steps"), "The spec has ${steps.size} steps; the most is $MAX_STEPS.")
+            checkReferences(helpers.map { it.specId }.toSet(), instructions.map { it.specId }.toSet())
+
+            val (entry, edges) = readRoutes(root["routes"]) ?: return null
+            wireToolLoops(edges)
+            return Plan(
+                name = name ?: "",
+                category = category,
+                maxRounds = maxRounds,
+                steps = steps.toList(),
+                entry = entry,
+                edges = JsonObject(mapOf("edges" to JsonArray(edges.plain), "conditional_edges" to JsonArray(edges.conditional))),
+                helpers = helpers,
+                instructions = instructions,
+            )
+        }
+
+        /** Reads [arr] into steps (flows' own steps after them) and returns their node ids. */
+        private fun readSteps(arr: JsonArray, base: List<Any>): List<String> = arr.mapIndexedNotNull { i, el ->
+            val path = base + i
+            val obj = el as? JsonObject
+            if (obj == null) {
+                issue(path, "Each step is a mapping with an id and a type.")
+                return@mapIndexedNotNull null
+            }
+            val specId = obj.string("id")?.trim()
+            when {
+                specId.isNullOrEmpty() -> { issue(path, "Give the step an id."); return@mapIndexedNotNull null }
+                !STEP_ID.matches(specId) || specId == START || specId == END ->
+                    issue(path + "id", "Step id '$specId' starts with a letter and uses only letters, digits, '-' and '_' (and isn't START or END).", specId, "id")
+                bySpecId.containsKey(specId) -> {
+                    issue(path + "id", "Two steps have the id '$specId'.", specId, "id")
+                    return@mapIndexedNotNull null
+                }
+            }
+            val type = obj.string("type")?.trim() ?: ""
+            if (type !in GraphNodeTypes.allowed) {
+                issue(path + "type", "Step '$specId' has type '$type'; a step's type is one of ${GraphNodeTypes.allowed.joinToString(", ")}.", specId, "type")
+                badTypes += "__s${steps.size + 1}"
+            }
+            val name = obj.string("name")?.trim()?.takeIf { it.isNotEmpty() } ?: humanize(specId!!)
+            val step = SpecStep(specId!!, "__s${steps.size + 1}", type, name, JsonObject(emptyMap()), path)
+            steps += step
+            bySpecId[specId] = step
+
+            val config = linkedMapOf<String, JsonElement>()
+            when (type) {
+                FOR_EACH_NODE_TYPE, LOOP_NODE_TYPE, PARALLEL_NODE_TYPE -> {
+                    (obj["config"] as? JsonObject)?.let(config::putAll)
+                    obj.filterKeys { it !in setOf("id", "type", "name", "config", "steps", "branches") }.forEach { (k, v) -> config[k] = v }
+                    if (type == PARALLEL_NODE_TYPE) {
+                        val branches = obj["branches"] as? JsonArray
+                        if (branches == null) issue(path, "Step '$specId' lists its branches: branches: [{ steps: [...] }, ...].", specId, "branches")
+                        config["branches"] = JsonArray(branches.orEmpty().mapIndexed { b, branch ->
+                            val inner = (branch as? JsonObject)?.get("steps") as? JsonArray
+                            if (inner == null) issue(path + "branches" + b, "Each branch of step '$specId' lists its steps: { steps: [...] }.", specId, "branches")
+                            JsonArray(readSteps(inner.orEmpty().let(::JsonArray), path + "branches" + b + "steps").map(::JsonPrimitive))
+                        })
+                    } else {
+                        val inner = obj["steps"] as? JsonArray
+                        if (inner == null) issue(path, "Step '$specId' lists the steps it runs: steps: [...].", specId, "steps")
+                        config["steps"] = JsonArray(readSteps(inner ?: JsonArray(emptyList()), path + "steps").map(::JsonPrimitive))
+                    }
+                }
+                else -> {
+                    obj.keys.filter { it !in setOf("id", "type", "name", "config") }.forEach {
+                        issue(path + it, "Step '$specId' has an unknown key '$it'. A step has id, type, name and config.", specId, it)
+                    }
+                    when (val c = obj["config"]) {
+                        null -> {}
+                        is JsonObject -> config.putAll(c)
+                        else -> issue(path + "config", "Step '$specId' config is a mapping.", specId, "config")
+                    }
+                }
+            }
+            step.config = JsonObject(config)
+            step.nodeId
+        }
+
+        private fun readInstructions(el: JsonElement?): List<SpecInstruction> {
+            val arr = el as? JsonArray ?: run {
+                if (el != null) issue(listOf("instructions"), "instructions is a list.")
+                return emptyList()
+            }
+            val seen = mutableSetOf<String>()
+            return arr.mapIndexedNotNull { i, item ->
+                val path = listOf("instructions", i)
+                val obj = item as? JsonObject ?: run { issue(path, "Each instruction is a mapping with id, name, version and text."); return@mapIndexedNotNull null }
+                obj.keys.filter { it !in setOf("id", "name", "version", "text") }.forEach {
+                    issue(path + it, "Instruction has an unknown key '$it'. An instruction has id, name, version and text.")
+                }
+                val id = obj.string("id")?.trim()
+                val name = obj.string("name")?.trim()
+                val text = obj.string("text")
+                when {
+                    id.isNullOrEmpty() || !STEP_ID.matches(id) -> issue(path + "id", "Give the instruction an id: letters, digits, '-' and '_'.")
+                    !seen.add(id) -> issue(path + "id", "Two instructions have the id '$id'.")
+                    name.isNullOrEmpty() -> issue(path + "name", "Instruction '$id' needs a name.")
+                    text.isNullOrBlank() -> issue(path + "text", "Instruction '$id' needs its text.")
+                    obj["version"] != null && (obj.int("version") ?: 0) < 1 -> issue(path + "version", "Instruction '$id' version is a whole number from 1.")
+                    else -> return@mapIndexedNotNull SpecInstruction(id, name, text)
+                }
+                null
+            }
+        }
+
+        private fun readHelpers(el: JsonElement?, instructionIds: Set<String>): List<SpecHelper> {
+            val arr = el as? JsonArray ?: run {
+                if (el != null) issue(listOf("helpers"), "helpers is a list.")
+                return emptyList()
+            }
+            val seen = mutableSetOf<String>()
+            return arr.mapIndexedNotNull { i, item ->
+                val path = listOf("helpers", i)
+                val obj = item as? JsonObject ?: run { issue(path, "Each helper is a mapping with id, name and whenToUse."); return@mapIndexedNotNull null }
+                obj.keys.filter { it !in HELPER_KEYS }.forEach {
+                    issue(path + it, "Helper has an unknown key '$it'. A helper has ${HELPER_KEYS.joinToString(", ")}.")
+                }
+                val id = obj.string("id")?.trim()
+                if (id.isNullOrEmpty() || !STEP_ID.matches(id)) {
+                    issue(path + "id", "Give the helper an id: letters, digits, '-' and '_'.")
+                    return@mapIndexedNotNull null
+                }
+                if (id in builtIns) issue(path + "id", "'$id' is a built-in helper; give this one another id.")
+                if (!seen.add(id)) issue(path + "id", "Two helpers have the id '$id'.")
+                val (vendor, model) = if (obj.containsKey("vendor")) {
+                    obj.string("vendor") to obj.string("model")
+                } else {
+                    val m = obj.string("model")
+                    if (m != null && '/' in m) m.substringBefore('/') to m.substringAfter('/') else null to m
+                }
+                val instructionRef = obj.string("instruction")
+                if (instructionRef != null && instructionRef !in instructionIds) {
+                    issue(path + "instruction", "Helper '$id' uses instruction '$instructionRef', which isn't in the spec's instructions.")
+                }
+                val request = UpsertHelperRequest(
+                    name = obj.string("name") ?: "",
+                    description = obj.string("whenToUse") ?: "",
+                    prompt = obj.string("prompt"),
+                    instructionVersion = obj.int("instructionVersion"),
+                    vendor = vendor,
+                    model = model,
+                    tools = (obj["tools"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty(),
+                    maxRounds = obj.int("maxRounds"),
+                    maxTurnTokens = obj.int("maxTurnTokens"),
+                )
+                HelperService.profileIssues(request).forEach { issue(path, "Helper '$id': $it") }
+                SpecHelper(id, request, instructionRef)
+            }
+        }
+
+        /** Helper and instruction names a step uses are the spec's (or a built-in). */
+        private fun checkReferences(helperIds: Set<String>, instructionIds: Set<String>) {
+            steps.forEach { step ->
+                val path = step.path + "config"
+                HelperService.helperIdsOf(step.config.toString()).forEach { ref ->
+                    if (ref !in helperIds && ref !in builtIns) {
+                        issue(path + "helperIds", "Step '${step.specId}' lists helper '$ref', which isn't a built-in (${builtIns.filter { !it.startsWith("HLP_") }.joinToString(", ")}) or in the spec's helpers.", step.specId, "config")
+                    }
+                }
+                step.config.string("instruction_id")?.let { ref ->
+                    if (ref !in instructionIds) {
+                        issue(path + "instruction_id", "Step '${step.specId}' uses instruction '$ref', which isn't in the spec's instructions.", step.specId, "config")
+                    }
+                }
+                if (step.type == GENERATION_NODE_TYPE) {
+                    runCatching { configJson.decodeFromString(GenerationNodeConfig.serializer(), step.config.toString()) }.onFailure {
+                        issue(path, "Step '${step.specId}' config isn't a valid GENERATION config: ${it.message?.lineSequence()?.firstOrNull()}", step.specId, "config")
+                    }
+                }
+            }
+        }
+
+        private inner class Edges(val plain: MutableList<JsonObject>, val conditional: MutableList<JsonObject>)
+
+        private fun target(value: String?, path: List<Any>, what: String, from: SpecStep?): String? = when {
+            value == null -> { issue(path, "$what needs a target: a step id or END.", from?.specId, "routes"); null }
+            value == END -> END_NODE
+            bySpecId.containsKey(value) -> bySpecId.getValue(value).nodeId
+            else -> { issue(path, "$what goes to '$value': no step has that id.", from?.specId, "routes"); null }
+        }
+
+        private fun readRoutes(el: JsonElement?): Pair<String, Edges>? {
+            val arr = el as? JsonArray
+            if (arr == null) {
+                issue(listOf("routes"), "List the routes between steps: routes: [{ from: START, to: <step> }, ...].")
+                return null
+            }
+            var entry: String? = null
+            val edges = Edges(mutableListOf(), mutableListOf())
+            arr.forEachIndexed { i, item ->
+                val path = listOf("routes", i)
+                val obj = item as? JsonObject ?: run { issue(path, "Each route is a mapping with from and to."); return@forEachIndexed }
+                val from = obj.string("from")
+                val fromStep = from?.let { bySpecId[it] }
+                if (from != START && fromStep == null) {
+                    issue(path, if (from == null) "A route needs from: START or a step id." else "Route from '$from': no step has that id.")
+                    return@forEachIndexed
+                }
+                fromStep?.let { routePaths += it.specId to path }
+                val conditional = obj.containsKey("route") || obj.containsKey("type") || obj["routes"] is JsonObject
+                if (!conditional) {
+                    obj.keys.filter { it !in setOf("from", "to") }.forEach { issue(path + it, "A route has from and to; '$it' needs route: <key> to route by a value.") }
+                    val to = target(obj.string("to"), path, "Route from '$from'", fromStep) ?: return@forEachIndexed
+                    if (from == START) {
+                        if (entry != null) issue(path, "Only one route leaves START.") else entry = to
+                    } else {
+                        edges.plain += JsonObject(mapOf("from" to JsonPrimitive(fromStep!!.nodeId), "to" to JsonPrimitive(to)))
+                    }
+                    return@forEachIndexed
+                }
+                if (fromStep == null) {
+                    issue(path, "The run starts with one step: { from: START, to: <step> }.")
+                    return@forEachIndexed
+                }
+                val type = obj.string("type") ?: "value"
+                if (type !in CONDITION_TYPES) issue(path + "type", "A route's type is one of ${CONDITION_TYPES.joinToString(", ")}.", fromStep.specId, "routes")
+                // A tool loop routes on the step's tool calls; it names no key of its own.
+                val key = obj.string("route")
+                if (key == null && type != "tool_route") issue(path, "Say which value the route reads: route: <key>.", fromStep.specId, "routes")
+                val values = (obj["routes"] as? JsonObject) ?: JsonObject(obj.filterKeys { it !in ROUTE_KEYS })
+                val routes = linkedMapOf<String, JsonElement>()
+                values.forEach { (value, t) ->
+                    target((t as? JsonPrimitive)?.contentOrNull, path, "Route '$value' from '$from'", fromStep)?.let { routes[value] = JsonPrimitive(it) }
+                }
+                edges.conditional += JsonObject(
+                    linkedMapOf<String, JsonElement>("from" to JsonPrimitive(fromStep.nodeId)) +
+                        (key?.let { mapOf("condition_key" to JsonPrimitive(it)) } ?: emptyMap()) +
+                        mapOf("condition_type" to JsonPrimitive(type), "routes" to JsonObject(routes))
+                )
+            }
+            if (entry == null) {
+                issue(listOf("routes"), "Say which step runs first: { from: START, to: <step> }.", field = "routes")
+                return null
+            }
+            return entry!! to edges
+        }
+
+        /** A top-level LLM step that lists tools gets its tool loop back. */
+        private fun wireToolLoops(edges: Edges) {
+            val inFlow = steps.flatMap { flowMembers(it.type, it.config) }.toSet()
+            steps.toList().forEach { step ->
+                val tools = step.config["tools"] as? JsonArray ?: return@forEach
+                if (tools.isEmpty() || step.nodeId in inFlow || GraphNodeTypes.kinds[step.type] != "llm") return@forEach
+                val own = edges.conditional.filter { it.string("from") == step.nodeId }
+                if (own.any { it.string("condition_type") == "tool_route" }) return@forEach
+                if (own.isNotEmpty()) {
+                    issue(routePaths.firstOrNull { it.first == step.specId }?.second ?: step.path,
+                        "Step '${step.specId}' calls tools, so it goes on by one plain route, not a route by value.", step.specId, "routes")
+                    return@forEach
+                }
+                val next = edges.plain.firstOrNull { it.string("from") == step.nodeId }?.string("to") ?: END_NODE
+                val names = steps.map { it.name }.toSet()
+                val name = generateSequence(1) { it + 1 }.map { if (it == 1) "Tools" else "Tools $it" }.first { it !in names }
+                val loop = SpecStep(step.specId, "__t${steps.count { it.loopOf != null } + 1}", TOOL_EXECUTOR_NODE_TYPE, name,
+                    JsonObject(mapOf("tools" to JsonArray(emptyList()))), step.path, loopOf = step.specId)
+                steps += loop
+                edges.plain.removeAll { it.string("from") == step.nodeId }
+                edges.plain += JsonObject(mapOf("from" to JsonPrimitive(loop.nodeId), "to" to JsonPrimitive(step.nodeId)))
+                val answering = step.config.string("output_key") == ANSWER_KEY
+                edges.conditional += JsonObject(linkedMapOf(
+                    "from" to JsonPrimitive(step.nodeId),
+                    "condition_key" to JsonPrimitive("tool_calls"),
+                    "condition_type" to JsonPrimitive("tool_route"),
+                    "routes" to JsonObject(linkedMapOf(
+                        "builtin" to JsonPrimitive(loop.nodeId),
+                        "caller" to JsonPrimitive(if (answering) END_NODE else next),
+                        "none" to JsonPrimitive(next),
+                    )),
+                ))
+            }
+        }
+    }
+
+    private fun helperFrom(req: UpsertHelperRequest) = Helper(
+        id = "",
+        name = req.name.trim(),
+        description = req.description.trim(),
+        prompt = req.prompt?.trim()?.takeIf { it.isNotEmpty() },
+        instructionId = req.instructionId,
+        instructionVersion = req.instructionVersion?.takeIf { req.instructionId != null },
+        vendor = req.vendor?.trim()?.takeIf { it.isNotEmpty() },
+        model = req.model?.trim()?.takeIf { it.isNotEmpty() },
+        tools = req.tools.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+        maxRounds = req.maxRounds,
+        maxTurnTokens = req.maxTurnTokens,
+    )
+
+    /** How a spec names each built-in helper: its name ("general", "reviewer"), or its id. */
+    private fun builtInIdsByRef(): Map<String, String> =
+        helperService.builtIns.flatMap { listOf(slug(it.name, '-') to it.id, it.id to it.id) }.toMap()
+
+    private fun builtInRefs(): Set<String> = builtInIdsByRef().keys
+
+    companion object {
+        const val SPEC_VERSION = 1
+        const val MAX_SPEC_BYTES = 256 * 1024
+        const val MAX_STEPS = 200
+        private const val DEFAULT_MAX_ROUNDS = 10
+        private const val START = "START"
+        private const val END = "END"
+        private const val END_NODE = "__end__"
+        private const val ANSWER_KEY = "generated_response"
+        private val STEP_ID = Regex("^[A-Za-z][A-Za-z0-9_-]{0,63}$")
+        private val NODE_TOKEN = Regex("""__[st]\d+""")
+        private val TOP_KEYS = listOf("specVersion", "name", "category", "maxRounds", "steps", "routes", "helpers", "instructions")
+        private val TOP_LEVEL_KEY = mapOf("routes" to "routes", "maxRounds" to "maxRounds", "name" to "name", "category" to "category")
+        private val HELPER_KEYS = listOf("id", "name", "whenToUse", "vendor", "model", "tools", "maxRounds", "maxTurnTokens", "prompt", "instruction", "instructionVersion")
+        private val ROUTE_KEYS = setOf("from", "to", "route", "type", "routes")
+        private val CONDITION_TYPES = listOf("value", "bool", "list_empty", "tool_route")
+        /** What a Tools step without a `tools` list runs: the built-ins enabled by default. */
+        private val UNLISTED_TOOLS_STEP_RUNS = listOf("generate_pdf", "web_search", "search_knowledge_base")
+
+        /** The steps a For each or Loop step runs, or a Parallel step's branches, in order. */
+        fun flowMembers(nodeType: String, config: JsonObject): List<String> = when (nodeType) {
+            FOR_EACH_NODE_TYPE, LOOP_NODE_TYPE -> arrayOf(config["steps"]).mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            PARALLEL_NODE_TYPE -> arrayOf(config["branches"]).flatMap { b -> arrayOf(b).mapNotNull { (it as? JsonPrimitive)?.contentOrNull } }
+            else -> emptyList()
+        }
+
+        /** "Fact checker" → "fact_checker" ('_') or "fact-checker" ('-'). */
+        fun slug(name: String, separator: Char): String {
+            val s = name.lowercase().replace(Regex("[^a-z0-9]+"), separator.toString()).trim(separator)
+            return if (s.isNotEmpty() && !s.first().isLetter()) "s$separator$s" else s
+        }
+
+        private fun humanize(id: String) = id.replace(Regex("[_-]+"), " ").trim().replaceFirstChar { it.uppercase() }
+
+        private fun freeId(base: String, taken: Set<String>, separator: Char): String =
+            if (base !in taken) base else generateSequence(2) { it + 1 }.map { "$base$separator$it" }.first { it !in taken }
+
+        private fun route(vararg pairs: Pair<String, String>) = JsonObject(linkedMapOf(*pairs.map { (k, v) -> k to JsonPrimitive(v) }.toTypedArray()))
+
+        private fun objectOf(text: String?): JsonObject =
+            text?.let { runCatching { Json.parseToJsonElement(it) as? JsonObject }.getOrNull() } ?: JsonObject(emptyMap())
+
+        private fun arrayOf(el: JsonElement?): List<JsonElement> = (el as? JsonArray).orEmpty()
+
+        private fun JsonObject.string(key: String) = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+        private fun JsonObject.int(key: String) = (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+    }
+}

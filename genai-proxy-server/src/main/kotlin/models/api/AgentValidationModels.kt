@@ -2,12 +2,16 @@ package com.genflowly.models.api
 
 import kotlinx.serialization.Serializable
 
-/** One problem with an agent: the step it is on (null for the whole agent), the field, and what to fix. */
+/**
+ * One problem with an agent: the step it is on (null for the whole agent),
+ * the field, what to fix, and, for an agent spec, the line it is on.
+ */
 @Serializable
 data class ValidationIssue(
     val stepId: String? = null,
     val field: String? = null,
     val message: String,
+    val line: Int? = null,
 )
 
 /**

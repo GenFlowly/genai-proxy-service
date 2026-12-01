@@ -679,11 +679,11 @@ class GraphService(
      * @throws IllegalStateException when not found / not owned (→ 404).
      */
     /** Tool names a step of `ownerId`'s agents may list; null when they can't be checked. */
-    private suspend fun knownToolNames(ownerId: String): Set<String>? =
+    internal suspend fun knownToolNames(ownerId: String): Set<String>? =
         customerToolsRepository?.let { repo -> BuiltinTools.names + repo.listCustomerTools(ownerId).map { it.name } }
 
     /** An agent that runs for a request type reads that request's variables, which no step writes. */
-    private fun readsRequestVariables(category: String?) =
+    internal fun readsRequestVariables(category: String?) =
         category != null && category != AgentCategory.CONVERSATION.name
 
     /** Every issue with a saved agent (none when it is valid), and what each step can read. */

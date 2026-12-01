@@ -1,0 +1,134 @@
+package com.genflowly.activity.agent
+
+import com.genflowly.Routes
+import com.genflowly.models.api.AgentSpecRequest
+import com.genflowly.models.api.AgentValidationErrorResponse
+import com.genflowly.models.api.AgentValidationResponse
+import com.genflowly.models.api.ErrorResponse
+import com.genflowly.models.api.ImportAgentResponse
+import com.genflowly.service.AgentSpecInvalidException
+import com.genflowly.service.AgentSpecService
+import com.genflowly.service.CustomerProfileService
+import com.genflowly.utils.bearerToken
+import com.genflowly.utils.requireAuthenticatedCustomerId
+import io.github.smiley4.ktoropenapi.get
+import io.github.smiley4.ktoropenapi.post
+import io.ktor.http.ContentDisposition
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.auth.authenticate
+import io.ktor.server.request.receive
+import io.ktor.server.response.header
+import io.ktor.server.response.respond
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.Route
+import kotlinx.serialization.SerializationException
+import org.slf4j.LoggerFactory
+
+private val logger = LoggerFactory.getLogger("AgentSpecActivity")
+
+/**
+ * Agents as YAML or JSON specs: check one without saving, import one as a
+ * new agent, export an agent.
+ */
+fun Route.registerAgentSpecRoutes(
+    agentSpecService: AgentSpecService,
+    customerProfileService: CustomerProfileService,
+) {
+    authenticate("auth0", "apiKey") {
+        post(Routes.AGENT_SPEC_VALIDATE, {
+            tags("Agents")
+            summary = "Check an agent spec"
+            description = "Every issue with a YAML or JSON agent spec ({stepId, field, message, line}; none when it " +
+                    "can be imported) and what each step can read. Writes nothing."
+            request { body<AgentSpecRequest>() }
+            response {
+                code(HttpStatusCode.OK) { body<AgentValidationResponse>() }
+                code(HttpStatusCode.BadRequest) { body<ErrorResponse>() }
+            }
+        }) {
+            handle(call, customerProfileService) { customerId ->
+                val req = call.receive<AgentSpecRequest>()
+                call.respond(agentSpecService.validate(customerId, req.spec, req.format))
+            }
+        }
+
+        post(Routes.AGENT_SPEC_IMPORT, {
+            tags("Agents")
+            summary = "Import an agent spec as a new agent"
+            description = "Checks the spec first: with any issue it answers 400 with every issue and writes nothing. " +
+                    "Otherwise creates the instructions and helpers the spec needs (reusing an identical helper; a " +
+                    "different one with a taken name becomes \"Name (2)\"), then the agent."
+            request { body<AgentSpecRequest>() }
+            response {
+                code(HttpStatusCode.OK) { body<ImportAgentResponse>() }
+                code(HttpStatusCode.BadRequest) { body<AgentValidationErrorResponse>() }
+            }
+        }) {
+            handle(call, customerProfileService) { customerId ->
+                val req = call.receive<AgentSpecRequest>()
+                call.respond(agentSpecService.import(customerId, req.spec, req.format, call.bearerToken()))
+            }
+        }
+
+        get(Routes.AGENT_SPEC_EXPORT, {
+            tags("Agents")
+            summary = "Export an agent as a spec"
+            description = "The agent as YAML (default) or JSON, without ids or account data: its steps, routes, " +
+                    "and the helpers and instructions it uses."
+            request {
+                pathParameter<String>("graphId") { description = "Agent graph to export" }
+                queryParameter<String>("format") { description = "yaml (default) or json" }
+            }
+            response {
+                code(HttpStatusCode.OK) { description = "The spec text" }
+                code(HttpStatusCode.NotFound) { body<ErrorResponse>() }
+            }
+        }) {
+            handle(call, customerProfileService) { customerId ->
+                val format = call.request.queryParameters["format"]?.lowercase() ?: "yaml"
+                require(format == "yaml" || format == "json") { "format is yaml or json." }
+                val spec = agentSpecService.export(customerId, call.parameters["graphId"]!!)
+                val name = AgentSpecService.slug((spec["name"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "", '-')
+                    .ifEmpty { "agent" }
+                call.response.header(
+                    HttpHeaders.ContentDisposition,
+                    ContentDisposition.Attachment.withParameter(ContentDisposition.Parameters.FileName, "$name.agent.$format").toString(),
+                )
+                call.respondText(
+                    agentSpecService.render(spec, format),
+                    if (format == "json") ContentType.Application.Json else ContentType("application", "yaml"),
+                )
+            }
+        }
+    }
+}
+
+/** Resolves the caller's account and maps refusals: an invalid spec 400 with every issue, an unknown agent 404. */
+private suspend fun handle(
+    call: ApplicationCall,
+    customerProfileService: CustomerProfileService,
+    block: suspend (customerId: String) -> Unit,
+) {
+    val customerId = try {
+        call.requireAuthenticatedCustomerId(customerProfileService)
+    } catch (e: IllegalStateException) {
+        return // already answered 403
+    }
+    try {
+        block(customerId)
+    } catch (e: SerializationException) {
+        call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Invalid request format"))
+    } catch (e: AgentSpecInvalidException) {
+        call.respond(HttpStatusCode.BadRequest, AgentValidationErrorResponse(e.message ?: "The spec isn't valid.", e.issues))
+    } catch (e: IllegalArgumentException) {
+        call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = e.message ?: "Invalid request"))
+    } catch (e: IllegalStateException) {
+        call.respond(HttpStatusCode.NotFound, ErrorResponse(error = e.message ?: "Not found"))
+    } catch (e: Exception) {
+        logger.error("Agent spec request failed for $customerId", e)
+        call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+    }
+}

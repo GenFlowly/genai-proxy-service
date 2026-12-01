@@ -6,6 +6,7 @@ import com.genflowly.activity.agent.registerCreateGraphAgentRoutes
 import com.genflowly.activity.agent.registerDeleteAgentRoutes
 import com.genflowly.activity.agent.registerForkAgentRoutes
 import com.genflowly.activity.agent.registerGetAgentRoutes
+import com.genflowly.activity.agent.registerAgentSpecRoutes
 import com.genflowly.activity.agent.registerGetCustomerAgentsRoutes
 import com.genflowly.activity.agent.registerNodePresetRoutes
 import com.genflowly.activity.helper.registerHelperAdminRoutes
@@ -184,6 +185,9 @@ object Routes {
     const val CREATE_GRAPH_AGENT = "$API_V1/agents/graph"
     const val GET_AGENT = "$API_V1/agents/{graphId}"
     const val AGENT_VALIDATION = "$API_V1/agents/{graphId}/validation"
+    const val AGENT_SPEC_VALIDATE = "$API_V1/agents/validate"
+    const val AGENT_SPEC_IMPORT = "$API_V1/agents/import"
+    const val AGENT_SPEC_EXPORT = "$API_V1/agents/{graphId}/export"
     const val UPDATE_AGENT = "$API_V1/agents/{graphId}"
     const val DELETE_AGENT = "$API_V1/agents/{graphId}"
     const val FORK_AGENT = "$API_V1/agents/{graphId}/fork"
@@ -280,6 +284,7 @@ fun Application.configureRouting(
     blockService: com.genflowly.service.BlockService,
     helperService: com.genflowly.service.HelperService,
     helperMigrationService: com.genflowly.service.HelperMigrationService,
+    agentSpecService: com.genflowly.service.AgentSpecService,
     appConfig: AppConfig,
 ) {
     routing {
@@ -353,6 +358,7 @@ fun Application.configureRouting(
         registerCreateAgentRoutes(graphService, customerProfileService)
         registerCreateGraphAgentRoutes(graphService, customerProfileService)
         registerGetAgentRoutes(graphService, customerProfileService)
+        registerAgentSpecRoutes(agentSpecService, customerProfileService)
         registerUpdateAgentRoutes(graphService, customerProfileService, appConfig)
         registerForkAgentRoutes(graphService, customerProfileService)
         registerCustomerRequestAgentRoutes(customerRequestAgentMapService, customerProfileService)
