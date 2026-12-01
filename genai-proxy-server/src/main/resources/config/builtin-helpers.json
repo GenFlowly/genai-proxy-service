@@ -1,0 +1,27 @@
+{
+  "_comment": [
+    "Built-in helpers every account sees, read-only. The proxy writes them as",
+    "System rows of CustomerHelpers at boot (HelperService.seedBuiltIns), so",
+    "the retrieval server loads them like any other helper. 'general' mirrors",
+    "retrieval-server/graph/subagent.py GENERAL_PROFILE."
+  ],
+  "helpers": [
+    {
+      "id": "HLP_GENERAL",
+      "name": "general",
+      "description": "General-purpose agent for research and multi-step work over the knowledge base and the web. Use when no specialist helper fits.",
+      "tools": ["search_knowledge_base", "web_search", "fs_write", "fs_read", "fs_list", "write_todos"],
+      "maxRounds": 24,
+      "maxTurnTokens": 30000
+    },
+    {
+      "id": "HLP_REVIEWER",
+      "name": "Reviewer",
+      "description": "Reviews a draft answer before it reaches the person: checks it against the question and the evidence, and returns a verdict (approved, fixable or unsafe) with the issues found. Give it the question, the draft and any evidence.",
+      "prompt": "You review a draft answer before it is shown to a person. You get the question, the draft and any evidence. Check that the draft answers the question; that every factual claim is supported by the evidence or is common knowledge; that numbers, dates and names agree with each other and with the evidence; and that nothing in it is unsafe. Reply with the verdict alone on the first line (approved, fixable or unsafe), then list each issue you found with what to change. Do not rewrite the answer.",
+      "tools": ["search_knowledge_base", "web_search"],
+      "maxRounds": 6,
+      "maxTurnTokens": 20000
+    }
+  ]
+}

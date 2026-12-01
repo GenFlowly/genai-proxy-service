@@ -595,11 +595,13 @@ def _subagent_listing(state: dict) -> str:
     from graph.subagent import GENERAL_PROFILE
 
     profiles: list = []
+    library_only = False
     for cfg in (state.get("node_configs") or {}).values():
-        if isinstance(cfg, dict) and cfg.get("subagents"):
-            profiles = [p for p in cfg["subagents"] if isinstance(p, dict) and p.get("name")]
+        if isinstance(cfg, dict) and (cfg.get("subagents") or cfg.get("library_helpers_only")):
+            profiles = [p for p in cfg.get("subagents") or [] if isinstance(p, dict) and p.get("name")]
+            library_only = bool(cfg.get("library_helpers_only"))
             break
-    if not any(p.get("name") == "general" for p in profiles):
+    if not library_only and not any(p.get("name") == "general" for p in profiles):
         profiles = [GENERAL_PROFILE, *profiles]
     lines = "\n".join(f"- {p['name']}: {p.get('description', '')}" for p in profiles)
     return (

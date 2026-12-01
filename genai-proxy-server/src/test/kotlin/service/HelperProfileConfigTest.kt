@@ -96,4 +96,28 @@ class HelperProfileConfigTest {
         assertFalse(helpersOf(toolsStored.captured)[0].containsKey("subagents"))
         assertEquals(agentConfig, agentStored.captured)
     }
+
+    @Test
+    fun `an LLM step may list only its owner's helpers and the built-ins`() = runTest {
+        val helperRepo = mockk<com.genflowly.repository.HelperRepository>()
+        coEvery { helperRepo.getHelper("CU1", "HLPMINE") } returns com.genflowly.models.api.Helper(id = "HLPMINE", name = "mine")
+        coEvery { helperRepo.getHelper("CU1", "HLPTHEIRS") } returns null
+        val guarded = GraphService(
+            graphRepo, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+            HelperService(helperRepo, graphRepo, mockk(relaxed = true)),
+        )
+        coEvery { graphRepo.getCustomerGraph(any()) } returns mapOf("graphId" to s("GR1"))
+        fun request(ids: String) = CreateGraphAgentRequest(
+            name = "Helpers", maxIterations = 10, entryPoint = "a", isDefault = false,
+            edges = """{"edges":[{"from":"a","to":"__end__"}]}""",
+            nodes = listOf(NewAgentNode(tempId = "a", nodeType = "RESPONSE_GENERATOR", name = "Agent",
+                config = """{"output_key":"generated_response","helperIds":[$ids]}""")),
+        )
+
+        guarded.createGraphAgent("CU1", request(""""HLPMINE","HLP_REVIEWER""""))
+        val e = kotlin.test.assertFailsWith<IllegalArgumentException> {
+            guarded.createGraphAgent("CU1", request(""""HLPMINE","HLPTHEIRS""""))
+        }
+        assertEquals(true, e.message!!.endsWith("lists unknown helper 'HLPTHEIRS'."), e.message)
+    }
 }

@@ -113,13 +113,16 @@ def _get_child_graph():
     return _child_graph
 
 
-def resolve_profile(profiles: list | None, agent_type: str | None) -> dict | None:
-    """The configured profile named agent_type; the built-in general profile
-    for no/`general` type; None for an unknown name (the tool reports it)."""
+def resolve_profile(profiles: list | None, agent_type: str | None, implicit_general: bool = True) -> dict | None:
+    """The configured profile named agent_type (no type: one named general);
+    otherwise the built-in general profile for no/`general` type, unless the
+    agent's helpers come from the library and it didn't list general; None
+    for an unknown name (the tool reports it)."""
+    wanted = agent_type or "general"
     for profile in profiles or []:
-        if isinstance(profile, dict) and profile.get("name") == agent_type:
+        if isinstance(profile, dict) and profile.get("name") == wanted:
             return profile
-    if not agent_type or agent_type == "general":
+    if wanted == "general" and implicit_general:
         return GENERAL_PROFILE
     return None
 

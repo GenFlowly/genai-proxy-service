@@ -481,6 +481,7 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
         "fs_prefix": fs_prefix,
         "depth": agent_depth,
         "subagents": config.get("subagents") or [],
+        "library_only": bool(config.get("library_helpers_only")),
         "spawn": _spawn,
         # Consent flag for memory tools (search_memories): mirrors the
         # request's governance decision so the tool can refuse on paths where
