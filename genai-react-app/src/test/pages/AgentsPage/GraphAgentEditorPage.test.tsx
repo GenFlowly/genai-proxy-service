@@ -8,6 +8,7 @@ import * as agentsService from '../../../services/agentsService';
 import * as instructionService from '../../../services/instructionService';
 import * as nodePresetsService from '../../../services/nodePresetsService';
 import * as helpersService from '../../../services/helpersService';
+import * as agentSpecService from '../../../services/agentSpecService';
 import type { Agent } from '../../../models/agents.models';
 
 // ── Static mocks ──────────────────────────────────────────────────────────────
@@ -76,6 +77,14 @@ jest.mock('../../../services/instructionService', () => ({
 
 jest.mock('../../../services/nodePresetsService', () => ({
     getNodePresets: jest.fn(),
+}));
+
+jest.mock('../../../services/agentSpecService', () => ({
+    renderAgentSpec: jest.fn(),
+    checkAgentSpec: jest.fn(),
+    exportAgentSpec: jest.fn(),
+    importAgentSpec: jest.fn(),
+    downloadSpec: jest.fn(),
 }));
 
 jest.mock('../../../services/helpersService', () => ({
@@ -303,6 +312,53 @@ describe('GraphAgentEditorPage', () => {
             await expect(mockEditorProps.helperLibrary.onDelete('HLP1')).resolves.toEqual({ deleted: false, usedBy });
         });
         expect((helpersService.listHelpers as jest.Mock).mock.calls.length).toBe(loads + 1);
+    });
+
+    test('Code view: the spec API renders and checks through the spec endpoints', async () => {
+        (agentSpecService.renderAgentSpec as jest.Mock).mockResolvedValue({ spec: 'specVersion: 1', stepIds: { agent: 'node-001' } });
+        (agentSpecService.checkAgentSpec as jest.Mock).mockResolvedValue({ valid: true, issues: [] });
+        await renderLoadedEditor();
+        const graph = mockEditorProps.graph;
+        await expect(mockEditorProps.specApi.render(graph, 'CONVERSATION', 'yaml')).resolves.toEqual({
+            spec: 'specVersion: 1',
+            stepIds: { agent: 'node-001' },
+        });
+        expect(agentSpecService.renderAgentSpec).toHaveBeenCalledWith(mockToken, graph, 'CONVERSATION', 'yaml');
+        await mockEditorProps.specApi.check('specVersion: 1', 'yaml', { agent: 'node-001' });
+        expect(agentSpecService.checkAgentSpec).toHaveBeenCalledWith(mockToken, 'specVersion: 1', 'yaml', { agent: 'node-001' });
+    });
+
+    test('Export downloads the export endpoint’s text as it is, named after the agent', async () => {
+        (agentSpecService.exportAgentSpec as jest.Mock).mockResolvedValue('specVersion: 1\nname: Agent\n');
+        await renderLoadedEditor();
+        await act(async () => {
+            mockEditorProps.specApi.exportFile('json');
+        });
+        await waitFor(() => expect(agentSpecService.downloadSpec).toHaveBeenCalled());
+        expect(agentSpecService.exportAgentSpec).toHaveBeenCalledWith(mockToken, 'graph-001', 'json');
+        expect(agentSpecService.downloadSpec).toHaveBeenCalledWith('specVersion: 1\nname: Agent\n', baseAgent.name, 'json');
+    });
+
+    test('Import opens the new agent, or hands back every issue and stays', async () => {
+        await renderLoadedEditor();
+        const file = new File(['specVersion: 1'], 'claims.YAML');
+        const issues = [{ stepId: 'report', message: 'Reads verdicts.', line: 32 }];
+        (agentSpecService.importAgentSpec as jest.Mock).mockResolvedValueOnce({ issues });
+        await expect(mockEditorProps.specApi.importFile(file)).resolves.toEqual({ issues });
+        expect(agentSpecService.importAgentSpec).toHaveBeenCalledWith(mockToken, 'specVersion: 1', 'yaml');
+        expect(mockNavigate).not.toHaveBeenCalledWith('/agents/graph-new');
+
+        (agentSpecService.importAgentSpec as jest.Mock).mockResolvedValueOnce({ agent: { ...baseAgent, graphId: 'graph-new' } });
+        await act(async () => {
+            await mockEditorProps.specApi.importFile(file);
+        });
+        expect(mockNavigate).toHaveBeenCalledWith('/agents/graph-new');
+    });
+
+    test('a new agent has no Export until it is saved', async () => {
+        renderAt('/agents/new');
+        await waitFor(() => expect(screen.getByTestId('agent-editor')).toBeInTheDocument());
+        expect(mockEditorProps.specApi.exportFile).toBeUndefined();
     });
 
     test('a failed check leaves the editor without variable names', async () => {

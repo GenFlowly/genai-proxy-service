@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { AgentEditor, DEFAULT_NODE_TYPE_INFOS, Icon } from '@genflowly/component-library'
 import type {
     AgentGraph,
+    AgentSpecApi,
     ConditionOption,
     HelperLibrary,
     InstructionOption,
@@ -18,6 +19,13 @@ import { usePageTitle } from '../../../hooks/usePageTitle'
 import { createGraphAgent, forkAgent, getAgent, getAgentValidation, getCachedAgent, updateAgent } from '../../../services/agentsService'
 import { getCustomerInstructions } from '../../../services/instructionService'
 import { deleteHelper, listHelpers, saveHelper } from '../../../services/helpersService'
+import {
+    checkAgentSpec,
+    downloadSpec,
+    exportAgentSpec,
+    importAgentSpec,
+    renderAgentSpec,
+} from '../../../services/agentSpecService'
 import { useProviderCatalog } from '../../../hooks/queries/useProviderCatalog'
 import { getNodePresets } from '../../../services/nodePresetsService'
 import { getTextGenerationModels } from '../../../services/getTextGenerationModelsService'
@@ -42,6 +50,17 @@ import { NodePreset } from '../../../models/nodePresets.models'
 import styles from './GraphAgentEditorPage.module.scss'
 
 // ── Constants ─────────────────────────────────────────────────────────────────
+
+/** A picked file's text. */
+function readText(file: File): Promise<string> {
+    if (typeof file.text === 'function') return file.text()
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result ?? ''))
+        reader.onerror = () => reject(reader.error)
+        reader.readAsText(file)
+    })
+}
 
 /** Editor-created nodes carry ids with this prefix until the server assigns real ones. */
 const TEMP_NODE_ID_PREFIX = 'new-'
@@ -309,6 +328,34 @@ export default function GraphAgentEditorPage() {
             },
         }
     }, [helpers, aiVendorAPIKeyStatusList, providerCatalog, vendorDisplayName, getAccessTokenSilently, loadHelpers])
+
+    // The Code view, Import and Export: the spec endpoints. Export downloads the
+    // export endpoint's text as it is; an imported file opens as the new agent.
+    const specApi = useMemo<AgentSpecApi>(() => ({
+        render: async (g, category, format) => renderAgentSpec(await getAccessTokenSilently(), g, category, format),
+        check: async (text, format, stepIds) =>
+            checkAgentSpec(await getAccessTokenSilently(), text, format, stepIds),
+        exportFile: agent
+            ? format => {
+                const run = async () => {
+                    try {
+                        const text = await exportAgentSpec(await getAccessTokenSilently(), agent.graphId, format)
+                        downloadSpec(text, agent.name, format)
+                    } catch (err: any) {
+                        setErrorMessage(err?.message ?? t('agentsPage.graphEditorPage.exportFailed'))
+                    }
+                }
+                run()
+            }
+            : undefined,
+        importFile: async file => {
+            const text = await readText(file)
+            const format = /\.json$/i.test(file.name) ? 'json' : /\.ya?ml$/i.test(file.name) ? 'yaml' : undefined
+            const result = await importAgentSpec(await getAccessTokenSilently(), text, format)
+            if ('issues' in result) return { issues: result.issues }
+            navigate(`/agents/${result.agent.graphId}`)
+        },
+    }), [agent, getAccessTokenSilently, navigate, t])
 
     // Load instructions (instruction picker) and node presets (palette) once
     useEffect(() => {
@@ -595,6 +642,7 @@ export default function GraphAgentEditorPage() {
                         onRequestCreateInstruction={handleRequestCreateInstruction}
                         readableKeys={readableKeys}
                         helperLibrary={helperLibrary}
+                        specApi={specApi}
                     />
                 </div>
             )}
