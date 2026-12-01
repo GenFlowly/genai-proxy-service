@@ -127,7 +127,6 @@
         },
         "graphEditorPage": {
             "backToAgents": "Back to Agents",
-            "categoryLabel": "Category",
             "conditions": {
                 "needsRewrite": "Needs rewrite",
                 "needsMoreContext": "Needs more context",
