@@ -109,14 +109,41 @@ def supports_structured_output(provider: str | None, model: str | None) -> bool:
     return bool(info.get("supports_function_calling") or info.get("supports_response_schema"))
 
 
-# OpenAI reasoning models take only their default temperature: any other
-# value is a 400, so the factory leaves temperature out for them.
+# Models that take only their default temperature: any other value is a 400,
+# so the factory leaves temperature out for them. OpenAI's reasoning models;
+# Claude Opus 4.7 and later, Sonnet 5 and Fable reject the parameter whether
+# thinking is on or not, and Sonnet 5.5 and Haiku 5.5 any value but the default.
 _NO_TEMPERATURE_PREFIXES = {
     "openai": ("gpt-5", "o1", "o3", "o4"),
+    "anthropic": (
+        "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5",
+        "claude-sonnet-5", "claude-haiku-5", "claude-fable",
+    ),
 }
+
+# The highest temperature a provider takes; a step's 0–2 is clamped to it.
+MAX_TEMPERATURE = {"anthropic": 1.0}
 
 
 def supports_temperature(provider: str | None, model: str | None) -> bool:
     """Whether a step's temperature can be sent to this model."""
     prefixes = _NO_TEMPERATURE_PREFIXES.get((provider or "").lower(), ())
     return not (model or "").startswith(prefixes)
+
+
+def max_output_tokens(provider: str | None, model: str | None) -> int | None:
+    """The most a model can write in one call, from the LiteLLM price map, or
+    None when the map doesn't say."""
+    provider_l = (provider or "").lower()
+    try:
+        import litellm
+        info = (
+            litellm.model_cost.get(model or "")
+            or litellm.model_cost.get(f"{provider_l}/{model}")
+            or {}
+        )
+    except Exception as e:  # pragma: no cover - defensive; litellm import/map issues
+        logger.warning("model_capabilities: litellm lookup failed for %s/%s: %s", provider_l, model, e)
+        return None
+    value = info.get("max_output_tokens") or info.get("max_tokens")
+    return int(value) if value else None
