@@ -414,6 +414,9 @@ class AgentSpecService(
         if (issues.isNotEmpty()) return null to issues
 
         // Each step keeps the node it stood for; a new step gets a "new-n" id, as the editor names them.
+        // So does a step whose type changed: a save can't retype a node, so it removes the old one
+        // and adds this.
+        val storedTypes = graphService.storedNodeTypes(customerId, stepIds.values)
         val taken = stepIds.values.toMutableSet()
         val kept = mutableSetOf<String>()
         var fresh = 0
@@ -425,7 +428,8 @@ class AgentSpecService(
         }
         val nodeIds = plan.steps.associate { s ->
             val key = s.loopOf?.let { "$it$LOOP_SUFFIX" } ?: s.specId
-            s.nodeId to (stepIds[key]?.takeIf { kept.add(it) } ?: newId())
+            val keep = stepIds[key]?.takeIf { id -> storedTypes[id].let { it == null || it == s.type } && kept.add(id) }
+            s.nodeId to (keep ?: newId())
         }
         fun ids(json: String) = nodeIds.entries.fold(json) { acc, (temp, real) -> acc.replace("\"$temp\"", "\"$real\"") }
         val graph = EditorGraph(

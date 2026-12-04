@@ -365,6 +365,22 @@ class AgentSpecServiceTest {
         val withExtra = specs.validate("A", added, "yaml", stepIds)
         assertTrue(withExtra.valid, withExtra.issues.toString())
         assertEquals("new-1", withExtra.graph!!.nodes.single { it.name == "Extra" }.nodeId)
+
+        // A step whose type changed is a new node, and the routes follow it.
+        val memoryNode = agent.nodes.single { it.nodeType == "MEMORY" }
+        val instruction = Regex("""instruction_id: (\S+)""").find(edited)!!.groupValues[1]
+        val retypedText = edited.replace(
+            "    type: MEMORY\n    name: Memory\n    config:\n      max_memories: 20\n",
+            "    type: GENERATION\n    name: Memory\n    config:\n      instruction_id: $instruction\n" +
+                "      output_key: recalled\n      input_template: \"{original_query}\"\n",
+        )
+        assertTrue("output_key: recalled" in retypedText, edited)
+        val retyped = specs.validate("A", retypedText, "yaml", stepIds)
+        assertTrue(retyped.valid, retyped.issues.toString())
+        val newNode = retyped.graph!!.nodes.single { it.nodeType == "GENERATION" && it.nodeId.startsWith("new-") }
+        assertFalse(retyped.graph!!.nodes.any { it.nodeId == memoryNode.nodeId })
+        assertTrue("\"${newNode.nodeId}\"" in retyped.graph!!.edges, retyped.graph!!.edges)
+        assertEquals(main.nodeId, retyped.graph!!.nodes.single { it.name == "Main agent" }.nodeId)
     }
 
     @Test
@@ -448,6 +464,26 @@ class AgentSpecServiceTest {
         AgentTemplateService(specs, f.graphRepo, f.graphService).seed()
         val reviewer = f.helperService.getHelper("System", "HLP_REVIEWER")
         assertEquals(listOf("Claim comparison"), reviewer.usedBy.map { it.name })
+    }
+
+    @Test
+    fun `anchors and aliases are a syntax issue on their line, before any expansion`() = runTest {
+        val laughs = buildString {
+            append("specVersion: 1\nname: x\na0: &a0 [x, x, x]\n")
+            for (i in 1..12) append("a$i: &a$i [*a${i - 1}, *a${i - 1}, *a${i - 1}]\n")
+            append("steps: []\n")
+        }
+        val cases = mapOf(
+            laughs to 3,
+            "specVersion: 1\nname: x\nsteps: &s [1, *s]\n" to 3,
+            "specVersion: 1\nname: &n x\ndescription: *n\n" to 2,
+        )
+        for ((text, line) in cases) {
+            val check = specs.validate("A", text, null)
+            assertFalse(check.valid)
+            assertEquals("Anchors and aliases (& and *) aren't supported.", check.issues.single().message)
+            assertEquals(line, check.issues.single().line)
+        }
     }
 
     @Test

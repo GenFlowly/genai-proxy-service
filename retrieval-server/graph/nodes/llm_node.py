@@ -917,14 +917,16 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         # error. Caller-executed tools are left out: their loop spans requests.
         round_key = node_id or agent_type
         # The built-in tools this step can call: its own `tools` list (any LLM
-        # step), else, for the answering step only, every tool the graph's
-        # Tools steps enable for this request.
+        # step), else, for the answering step only, the tools the graph's
+        # Tools steps enable for this request (never another step's own list).
         enabled_tools = state.get("builtin_tools") or []
         listed_tools = config.get("tools")
         if listed_tools is not None:
             step_tool_names = [t for t in listed_tools if t in enabled_tools]
         elif is_response_node:
-            step_tool_names = list(enabled_tools)
+            answer_tools = state.get("answer_tools")
+            step_tool_names = [t for t in (enabled_tools if answer_tools is None else answer_tools)
+                               if t in enabled_tools]
         else:
             step_tool_names = []
         round_no = None
@@ -970,9 +972,9 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
             # search rather than answer time-sensitive questions from training data.
             today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
             system_prompt = f"{system_prompt}\n\nThe current date is {today} (UTC)."
-            if not tools_off and "spawn_agent" in (state.get("builtin_tools") or []):
+            if not tools_off and "spawn_agent" in step_tool_names:
                 system_prompt += _subagent_listing(state)
-            if not tools_off and "web_search" in (state.get("builtin_tools") or []):
+            if not tools_off and "web_search" in step_tool_names:
                 system_prompt += (
                     " When answering well depends on current, recent, or post-training "
                     "information (news, prices, releases, events, or anything framed as "
@@ -990,7 +992,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
             # is surfaced as the activity log's `reasoning` for the round and recorded
             # in loop_messages; tool_executor clears generated_response after
             # each round so it can never stand in for the final answer.
-            if not tools_off and (state.get("builtin_tools") or state.get("tools")):
+            if not tools_off and (step_tool_names or state.get("tools")):
                 system_prompt += (
                     "\n\nWhenever you decide to call one or more tools, first write a "
                     "single short sentence telling the user what you are about to do "
@@ -1017,10 +1019,8 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                 "from what you already have, and say plainly what you "
                 "could not verify."
             )
-        if round_no is not None:
-            system_prompt += "\n\n" + round_line(round_no, rounds_cap)
-            if last_round:
-                logger.info("Node %s: round %d of %d — answering without tools", agent_type, round_no, rounds_cap)
+        if last_round:
+            logger.info("Node %s: round %d of %d — answering without tools", agent_type, round_no, rounds_cap)
         thinking_level = config.get("thinking_level")
         if is_response_node and state.get("request_thinking_level"):
             # The end user's per-request choice (AI-config widget / vendor
@@ -1255,6 +1255,12 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                     messages.append(
                         ToolMessage(content=lm.get("content", ""), tool_call_id=lm.get("tool_call_id", ""))
                     )
+
+        # Where the loop stands goes last, after the replayed tool exchange: the
+        # system prompt stays the same in every round, so rounds 2..N read the
+        # prompt cache round 1 wrote.
+        if round_no is not None:
+            messages.append(HumanMessage(content=round_line(round_no, rounds_cap)))
 
         logger.info(
             "Node %s: calling LLM, format=%s model=%s caching=%s query_images=%d",
