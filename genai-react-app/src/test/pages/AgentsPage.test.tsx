@@ -7,6 +7,7 @@ import AgentsPage from '../../pages/AgentsPage/AgentsPage';
 import { useAuth } from '../../context/AuthContext';
 import { useWindowSize } from '../../hooks/useWindowSize';
 import * as agentsService from '../../services/agentsService';
+import { saveAIConfigPreferences } from '../../services/saveAIConfigService';
 import * as agentSpecService from '../../services/agentSpecService';
 import { chainAgent, ownAgent, systemAgent, templateAgent } from './AgentsPage/agentFixtures';
 
@@ -60,6 +61,16 @@ jest.mock('../../components/widgets/MobileHeader/MobileHeader', () => ({
 }));
 
 const mockShowToast = jest.fn();
+let mockSelectedAgentId: string | null = null;
+const mockSetSelectedAgentId = jest.fn();
+jest.mock('../../context/AIContext', () => ({
+    useAI: () => ({ selectedAgentId: mockSelectedAgentId, setSelectedAgentId: mockSetSelectedAgentId }),
+}));
+
+jest.mock('../../services/saveAIConfigService', () => ({
+    saveAIConfigPreferences: jest.fn().mockResolvedValue(undefined),
+}));
+
 jest.mock('../../context/ToastContext', () => ({
     useToast: () => ({ showToast: mockShowToast }),
 }));
@@ -332,6 +343,20 @@ describe('AgentsPage', () => {
         await waitFor(() => expect(agentsService.deleteAgent).toHaveBeenCalledWith(mockToken, 'GRPOWN0000001'));
         await waitFor(() => expect(screen.queryByTestId('agent-tile-GRPOWN0000001')).not.toBeInTheDocument());
         expect(dock().getByTestId('agent-dock-empty')).toBeInTheDocument();
+        expect(mockSetSelectedAgentId).not.toHaveBeenCalled();
+    });
+
+    test('deleting the agent picked for chat clears the pick, here and on the account', async () => {
+        mockSelectedAgentId = 'GRPOWN0000001';
+        (agentsService.deleteAgent as jest.Mock).mockResolvedValue(undefined);
+        await renderWithBoardAgents();
+        await userEvent.click(screen.getByTestId('agent-tile-GRPOWN0000001'));
+        await userEvent.click(dock().getByTestId('agent-dock-delete'));
+        await userEvent.click(screen.getByTestId('agents-delete-confirm-button'));
+
+        await waitFor(() => expect(mockSetSelectedAgentId).toHaveBeenCalledWith(null));
+        expect(saveAIConfigPreferences).toHaveBeenCalledWith(mockToken, { aiConfigPreferences: { preferredAgentId: '' } });
+        mockSelectedAgentId = null;
     });
 
     test('the dock collapses to a rail and opens again', async () => {

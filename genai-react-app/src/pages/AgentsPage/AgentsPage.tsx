@@ -13,6 +13,7 @@ import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
 import { deleteAgent, forkAgent, getCustomerAgents } from '../../services/agentsService'
 import { downloadSpec, exportAgentSpec, importAgentSpec } from '../../services/agentSpecService'
+import { saveAIConfigPreferences } from '../../services/saveAIConfigService'
 import { Agent, agentCategory, effectiveDefaultAgentId } from '../../models/agents.models'
 import { useAI } from '../../context/AIContext'
 import { AGENT_EDITOR_MIN_WIDTH } from '../../constants/breakpoints'
@@ -86,7 +87,7 @@ export default function AgentsPage() {
     const [importIssues, setImportIssues] = useState<{ file: string; issues: SpecIssue[] } | null>(null)
     const [confirmDelete, setConfirmDelete] = useState<DeleteState | null>(null)
     const fileInput = useRef<HTMLInputElement>(null)
-    const { selectedAgentId } = useAI()
+    const { selectedAgentId, setSelectedAgentId } = useAI()
     const defaultId = effectiveDefaultAgentId(agents, selectedAgentId)
 
     const paths = useMemo(() => {
@@ -207,10 +208,18 @@ export default function AgentsPage() {
         const { agent } = confirmDelete
         setConfirmDelete({ ...confirmDelete, deleting: true, error: null })
         try {
-            await deleteAgent(await getAccessTokenSilently(), agent.graphId)
+            const token = await getAccessTokenSilently()
+            await deleteAgent(token, agent.graphId)
             setAgents(list => list.filter(a => a.graphId !== agent.graphId))
             setSelectedId(null)
             setConfirmDelete(null)
+            // The agent picked for chat: every turn would name a deleted agent, so
+            // the pick goes, here and on the account, and chat falls back to the defaults.
+            if (agent.graphId === selectedAgentId) {
+                setSelectedAgentId(null)
+                saveAIConfigPreferences(token, { aiConfigPreferences: { preferredAgentId: '' } })
+                    .catch(err => console.error('Failed to clear the agent preference:', err))
+            }
         } catch (err: any) {
             setConfirmDelete({ agent, deleting: false, error: err?.message ?? t('agentsPage.detailsDock.deleteFailed') })
         }
