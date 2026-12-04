@@ -37,6 +37,10 @@ private val logger = KotlinLogging.logger {}
  *  9. Node config must be valid JSON when provided.
  * 10. name must be non-blank when provided.
  * 11. isDefault=false guard when there is only one graph.
+ * 12. A new node's type is in the shared allowed list ([GraphNodeTypes]). Only
+ *     new nodes are checked (GraphService.validateTempIds and the node
+ *     endpoints): a stored node of a removed type still runs as an LLM step, so
+ *     an agent holding one can still be edited.
  */
 object GraphValidationService {
 

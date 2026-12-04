@@ -160,4 +160,22 @@ class GraphValidationServiceTest {
         }
         assertTrue(e.message!!.contains("cycle"))
     }
+
+    @Test
+    fun `every allowed node type passes, including HUMAN_INPUT`() {
+        validate(
+            edges = """{"edges":[{"from":"A","to":"B"},{"from":"B","to":"C"},{"from":"C","to":"__end__"}]}""",
+            nodeTypes = mapOf("A" to "MEMORY", "B" to "HUMAN_INPUT", "C" to "GENERATION"),
+        )
+    }
+
+    @Test
+    fun `a stored node of a removed type doesn't block an update`() {
+        for (old in listOf("RETRIEVAL", "WEB_SEARCH", "RESPONSE_GENERATOR_WITH_REFLECTION")) {
+            validate(
+                edges = """{"edges":[{"from":"A","to":"B"},{"from":"B","to":"__end__"}]}""",
+                nodeTypes = mapOf("A" to "MEMORY", "B" to old),
+            )
+        }
+    }
 }
