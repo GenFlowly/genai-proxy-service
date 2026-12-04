@@ -227,11 +227,16 @@ class HelperService(
         private fun profileOf(h: Helper) =
             h.copy(id = "", name = "", builtIn = false, createdAt = null, updatedAt = null, usedBy = emptyList())
 
-        /** [name], or "[name] (2)", "(3)"… when a helper in [library] already has it. */
+        /**
+         * [name], or "[name] (2)", "(3)"… when a helper in [library] already has
+         * it, shortened so the result is still a valid name.
+         */
         fun freeName(name: String, library: List<Helper>): String {
             val taken = library.map { it.name.lowercase() }.toSet()
             if (name.lowercase() !in taken) return name
-            return generateSequence(2) { it + 1 }.map { "$name ($it)" }.first { it.lowercase() !in taken }
+            return generateSequence(2) { it + 1 }
+                .map { n -> " ($n)".let { suffix -> name.take(MAX_NAME_LENGTH - suffix.length).trimEnd() + suffix } }
+                .first { it.lowercase() !in taken }
         }
 
         /** The helperIds an LLM step's config lists (empty for any other config). */
