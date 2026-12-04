@@ -541,6 +541,29 @@ class GraphRepository(
             }
         }
 
+    /**
+     * [listCustomerGraphs] and [listCustomerGraphNodes] for a check that must
+     * fail closed: every page is read, and a failed read throws instead of
+     * reading as "none".
+     */
+    suspend fun listCustomerGraphsOrThrow(customerId: String): List<Map<String, AttributeValue>> =
+        withContext(Dispatchers.IO) { liveItemsOf(CUSTOMER_GRAPHS_TABLE, CUSTOMER_GRAPHS_GSI_KEY, customerId) }
+
+    suspend fun listCustomerGraphNodesOrThrow(customerId: String): List<Map<String, AttributeValue>> =
+        withContext(Dispatchers.IO) { liveItemsOf(CUSTOMER_GRAPH_NODES_TABLE, CUSTOMER_GRAPH_NODES_GSI_KEY, customerId) }
+
+    private fun liveItemsOf(table: String, index: String, customerId: String): List<Map<String, AttributeValue>> =
+        dynamoDbClient.queryPaginator(
+            QueryRequest.builder()
+                .tableName(table)
+                .indexName(index)
+                .keyConditionExpression("#cid = :cid")
+                .filterExpression("attribute_not_exists(#da)")
+                .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY, "#da" to DELETED_AT_KEY))
+                .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
+                .build()
+        ).items().toList()
+
     suspend fun getDefaultCustomerGraph(customerId: String): Map<String, AttributeValue>? =
         withContext(Dispatchers.IO) {
             try {

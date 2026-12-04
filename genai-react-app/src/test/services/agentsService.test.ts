@@ -1,4 +1,6 @@
-import { createGraphAgent, forkAgent, getAgent, getCustomerAgents, updateAgent } from '../../services/agentsService';
+import { createGraphAgent, deleteAgent, forkAgent, getAgent, getCustomerAgents, updateAgent } from '../../services/agentsService';
+import { queryClient } from '../../queryClient';
+import { REQUEST_AGENTS_QUERY_KEY } from '../../hooks/queries/queryKeys';
 import { CreateGraphAgentRequest, UpdateAgentRequest } from '../../models/agents.models';
 import { endpoints } from '../../config/endpoints';
 import * as apiUtils from '../../utils/apiUtils';
@@ -174,6 +176,18 @@ describe('agentsService', () => {
             });
 
             await expect(updateAgent(mockToken, 'g1', updateReq)).rejects.toThrow('Update agent failed: 502 Bad Gateway');
+        });
+    });
+
+    describe('deleteAgent', () => {
+        test("refetches the request agents, since the server drops overrides that named the agent", async () => {
+            (apiUtils.fetchWithRetry as jest.Mock).mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+            const invalidate = jest.spyOn(queryClient, 'invalidateQueries');
+
+            await deleteAgent(mockToken, 'g-fork');
+
+            expect(invalidate).toHaveBeenCalledWith({ queryKey: [REQUEST_AGENTS_QUERY_KEY] });
+            invalidate.mockRestore();
         });
     });
 

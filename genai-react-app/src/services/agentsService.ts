@@ -176,6 +176,9 @@ export async function deleteAgent(token: string, graphId: string): Promise<void>
         (old: GetCustomerAgentsResponse | undefined) => (old ? drop(old) : old)
     )
     customerAgentsCache.patchData(drop)
+    // The server also drops this account's request-agent overrides that named
+    // the agent (a forked title agent, say), so Settings › Defaults refetches.
+    void queryClient.invalidateQueries({ queryKey: [REQUEST_AGENTS_QUERY_KEY] })
 }
 
 /**

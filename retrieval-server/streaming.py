@@ -14,7 +14,7 @@ from graph.image_normalize import ImageNormalizationError
 from graph import for_each, parallel
 from graph.output_contract import StepOutputError
 from graph.knowledge_references import ReferenceTail
-from graph.state import RetrievalState
+from graph.state import RetrievalState, merge_by_model
 
 logger = logging.getLogger(__name__)
 
@@ -244,6 +244,7 @@ async def stream_events_dicts(
     last_written_answer = ""
     last_web_sources: list = []
     reference_tail = ReferenceTail()
+    by_model: dict = {}
     usage = {
         "input_tokens": 0,
         "output_tokens": 0,
@@ -296,6 +297,13 @@ async def stream_events_dicts(
             elif event_type == "on_chain_end" and is_node_event:
                 logger.info("Stream: node END   → %s (type=%s)", node, node_type)
                 output = event.get("data", {}).get("output", {})
+                # The part of a step's tokens spent on another model than the turn's
+                # (a helper, a For each vendor, the step's own model). Only the
+                # agent's own steps count: a helper's run and a nested step's tokens
+                # are already in the step that ran them.
+                namespace = event.get("metadata", {}).get("langgraph_checkpoint_ns") or ""
+                if isinstance(output, dict) and node in node_type_map and "|" not in namespace:
+                    by_model = merge_by_model(by_model, (output.get("usage") or {}).get("by_model"))
                 if isinstance(output, dict) and "|" not in (event.get("metadata", {}).get("langgraph_checkpoint_ns") or ""):
                     written = output.get("generated_response")
                     if isinstance(written, str) and written.strip() and not output.get("tool_calls"):
@@ -450,6 +458,8 @@ async def stream_events_dicts(
         if owns_recorder:
             for activity_event in recorder.finish(TURN_COMPLETED):
                 yield {"activity": activity_event}
+        if by_model:
+            usage["by_model"] = by_model
         yield {"usage": usage}
     except Exception as e:
         # The HTTP status is already 200 by now — this counter is the only

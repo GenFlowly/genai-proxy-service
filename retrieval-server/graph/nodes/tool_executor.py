@@ -39,7 +39,7 @@ from encoding_library.observability import count, observe
 from graph.ask_user_tool import ASK_USER_TOOL, UNAVAILABLE_TEXT, reply_text
 from graph.fs_tools import SCRATCH_TAGS
 from graph.lookup_pool import OUTCOME_DEDUPLICATED, OUTCOME_SHARED, lookup_pool
-from graph.state import RetrievalState
+from graph.state import RetrievalState, merge_by_model
 from graph.tool_credentials import resolve_tool_credentials_and_settings, secrets_accessor
 from graph.tools_runtime import credential_refs_for, make_tool_context, tools_for
 from graph_tools.base import UNAVAILABLE_TOOLS_KEY, ToolResult
@@ -136,7 +136,9 @@ _USAGE_KEYS = (
 
 
 def _add_usage(total: dict | None, inc: dict | None) -> dict:
-    return {k: (total or {}).get(k, 0) + (inc or {}).get(k, 0) for k in _USAGE_KEYS}
+    summed = {k: (total or {}).get(k, 0) + (inc or {}).get(k, 0) for k in _USAGE_KEYS}
+    by_model = merge_by_model((total or {}).get("by_model"), (inc or {}).get("by_model"))
+    return {**summed, "by_model": by_model} if by_model else summed
 
 
 _SPAWN_TOOL = "spawn_agent"

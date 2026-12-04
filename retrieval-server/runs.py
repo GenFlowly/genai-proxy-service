@@ -82,6 +82,16 @@ _recovery_lock = threading.Lock()
 _recovering = 0
 
 
+async def _drain_replies() -> int:
+    """Takes every reply already waiting on the run's resume topic; returns how many."""
+    from dbos import DBOS
+
+    drained = 0
+    while await DBOS.recv_async(topic=_RESUME_TOPIC, timeout_seconds=0) is not None:
+        drained += 1
+    return drained
+
+
 def _unanswered(request):
     """What a run waiting on `request` resumes with when no reply came in
     time: a question the model asked (ask_user) goes on with "no reply" as
@@ -298,13 +308,20 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
                 break
             _ai = pending[0]
             _ai_payload = {**_ai, "run_id": run_id} if isinstance(_ai, dict) else {"value": _ai, "run_id": run_id}
+            from dbos import DBOS
+            from langgraph.types import Command
+
+            # A reply sent while nothing waited (a late answer to a question that
+            # went unanswered) is dropped before the person is asked again, so it
+            # never answers this question.
+            stale = await _drain_replies()
+            if stale:
+                logger.info("agent_run run_id=%s: dropped %d late repl(ies) before asking again", run_id, stale)
             # Time spent waiting on the human is not counted as the agent's time.
             for activity_event in recorder.pause():
                 await run_events.publish(run_id, {"activity": activity_event})
             await run_events.publish(run_id, {"awaiting_input": _ai_payload})
             count("agent_run_awaiting_input_total")
-            from dbos import DBOS
-            from langgraph.types import Command
 
             value = await DBOS.recv_async(topic=_RESUME_TOPIC, timeout_seconds=_RESUME_TIMEOUT_SEC)
             if value is None:
