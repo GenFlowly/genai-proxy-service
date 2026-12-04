@@ -226,6 +226,14 @@ export default function GraphAgentEditorPage() {
     const [saving, setSaving] = useState(false)
     const [errorMessage, setErrorMessage] = useState<string | null>(null)
     const [dirty, setDirty] = useState(false)
+    // Leaving with unsaved steps asks first, as browser back does. Read through
+    // a ref, so callbacks built on it keep their identity while the draft changes.
+    const dirtyRef = useRef(dirty)
+    useEffect(() => { dirtyRef.current = dirty }, [dirty])
+    const leave = useCallback((path: string) => {
+        if (dirtyRef.current && !window.confirm(t('agentsPage.graphEditorPage.unsavedChangesWarning'))) return
+        navigate(path)
+    }, [navigate, t])
     const [forking, setForking] = useState(false)
     // Category for NEW agents (existing agents save category changes immediately)
     const [newAgentCategory, setNewAgentCategory] = useState<AgentCategory>('CONVERSATION')
@@ -575,12 +583,12 @@ export default function GraphAgentEditorPage() {
     )
 
     const breadcrumbs = useMemo(() => {
-        const toAgents = () => navigate('/agents')
+        const toAgents = () => leave('/agents')
         return [
             { label: t('agentsPage.agentsPage.title'), onClick: toAgents },
             { label: categoryLabel(agent ? agentCategory(agent) : newAgentCategory), onClick: toAgents },
         ]
-    }, [agent, newAgentCategory, categoryLabel, navigate, t])
+    }, [agent, newAgentCategory, categoryLabel, leave, t])
 
     const handleRequestCreateInstruction = useCallback(() => {
         window.open('/instructions', '_blank')

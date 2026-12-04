@@ -55,7 +55,16 @@ class HelperRoutesTest {
 
     /** Agents per account: graphId → (name, helperIds its answering step lists). */
     private val agents = mutableMapOf<String, MutableMap<String, Pair<String, List<String>>>>()
+    private var graphReadsFail = false
     private val graphRepo = mockk<GraphRepository>().also { repo ->
+        coEvery { repo.listCustomerGraphsOrThrow(any()) } coAnswers {
+            if (graphReadsFail) throw RuntimeException("DynamoDB throttled the read")
+            repo.listCustomerGraphs(firstArg())
+        }
+        coEvery { repo.listCustomerGraphNodesOrThrow(any()) } coAnswers {
+            if (graphReadsFail) throw RuntimeException("DynamoDB throttled the read")
+            repo.listCustomerGraphNodes(firstArg())
+        }
         coEvery { repo.listCustomerGraphs(any()) } answers {
             agents[firstArg()].orEmpty().map { (id, agent) ->
                 mapOf("graphId" to s(id), "name" to s(agent.first), "nodeIds" to AttributeValue.builder().l(s("N-$id")).build())
@@ -176,6 +185,18 @@ class HelperRoutesTest {
         assertEquals(listOf("Reviewed"), helperOf(send("A", "GET", "/api/v1/helpers/$id"))().usedBy.map { it.name })
         agents.getValue("A").remove("GR2")
         assertEquals(HttpStatusCode.NoContent, send("A", "DELETE", "/api/v1/helpers/$id").status)
+    }
+
+    @Test
+    fun `a delete whose usage read fails keeps the helper`() = testApplication {
+        setUp()
+        val id = helperOf(send("A", "POST", "/api/v1/helpers", checker))().id
+        graphReadsFail = true
+
+        val response = send("A", "DELETE", "/api/v1/helpers/$id")
+
+        assertTrue(response.status.value >= 500, response.status.toString())
+        assertTrue(table.containsKey("A" to id))
     }
 
     @Test
