@@ -262,6 +262,8 @@ async def run_subagent(
         "error": None,
         "agent_depth": depth,
         "turn_id": parent_state.get("turn_id"),
+        "turn_provider": parent_state.get("turn_provider") or parent_state.get("llm_provider"),
+        "turn_model": parent_state.get("turn_model") or parent_state.get("llm_model"),
     }
 
     from graph.dynamic_graph import recursion_limit_for

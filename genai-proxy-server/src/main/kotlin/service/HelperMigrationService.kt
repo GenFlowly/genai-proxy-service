@@ -10,6 +10,7 @@ import com.genflowly.DynamoDBConstants.NODE_NAME_KEY
 import com.genflowly.DynamoDBConstants.NODE_TYPE_KEY
 import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
 import com.genflowly.TOOL_EXECUTOR_NODE_TYPE
+import com.genflowly.models.BuiltinTools
 import com.genflowly.models.GraphNodeTypes
 import com.genflowly.models.api.Helper
 import com.genflowly.repository.CacheVersionRepository
@@ -42,7 +43,16 @@ data class AccountMigration(
     /** Inline profiles that matched a helper already in the library (or a built-in). */
     val helpersReused: List<MigratedHelper>,
     val agents: List<MigratedAgent>,
+    /** Agents left as they are: a helper there uses tools a library helper can't. */
+    val skipped: List<SkippedAgent> = emptyList(),
 )
+
+@Serializable
+data class SkippedAgent(val agentId: String, val name: String, val helpers: List<SkippedHelper>)
+
+/** An inline helper and the tools it would lose in the library (only built-in helper tools are allowed). */
+@Serializable
+data class SkippedHelper(val name: String, val tools: List<String>)
 
 @Serializable
 data class MigratedHelper(val id: String, val name: String, val fromAgents: List<String>)
@@ -92,6 +102,7 @@ class HelperMigrationService(
         val reused = linkedMapOf<String, MigratedHelper>()
         val toCreate = mutableListOf<Helper>()
         val agents = mutableListOf<MigratedAgent>()
+        val skipped = mutableListOf<SkippedAgent>()
         val nodeWrites = mutableListOf<Triple<Map<String, *>, String, String>>()
 
         graphRepository.listCustomerGraphs(ownerId).forEach { graph ->
@@ -102,6 +113,18 @@ class HelperMigrationService(
                 it[NODE_TYPE_KEY]?.s() == TOOL_EXECUTOR_NODE_TYPE && inlineProfiles(it[NODE_CONFIG_KEY]?.s()).isNotEmpty()
             }
             if (toolsNodes.isEmpty()) return@forEach
+            // A library helper uses only built-in tools. Moving a helper that lists the owner's own tools
+            // would drop them and make it a different helper: leave the agent as it is.
+            val losing = toolsNodes.flatMap { inlineProfiles(it[NODE_CONFIG_KEY]?.s()) }.mapNotNull { profile ->
+                val tools = (profile["tools"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+                val dropped = tools.filter { it !in BuiltinTools.names }
+                if (dropped.isEmpty()) null
+                else SkippedHelper((profile["name"] as? JsonPrimitive)?.contentOrNull.orEmpty(), dropped)
+            }
+            if (losing.isNotEmpty()) {
+                skipped += SkippedAgent(graphId, graphName, losing)
+                return@forEach
+            }
             val answering = graphNodes.filter { isAnsweringLlmStep(it[NODE_TYPE_KEY]?.s(), it[NODE_CONFIG_KEY]?.s()) }
 
             val ids = toolsNodes.flatMap { inlineProfiles(it[NODE_CONFIG_KEY]?.s()) }.map { profile ->
@@ -149,9 +172,9 @@ class HelperMigrationService(
                 )
             )
         }
-        if (agents.isEmpty()) return null
+        if (agents.isEmpty() && skipped.isEmpty()) return null
 
-        if (apply) {
+        if (apply && agents.isNotEmpty()) {
             val now = Instant.now().toString()
             toCreate.forEach { helperRepository.putHelper(ownerId, it.copy(createdAt = now, updatedAt = now)) }
             nodeWrites.forEach { (node, nodeType, config) ->
@@ -170,7 +193,7 @@ class HelperMigrationService(
                 cacheVersionService.bumpCustomer(ownerId, CacheVersionRepository.Resource.AGENTS)
             }
         }
-        return AccountMigration(ownerId, created.values.toList(), reused.values.toList(), agents)
+        return AccountMigration(ownerId, created.values.toList(), reused.values.toList(), agents, skipped)
     }
 
     private fun inlineProfiles(config: String?): List<JsonObject> {

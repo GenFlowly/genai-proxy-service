@@ -685,6 +685,17 @@ class GraphService(
             BuiltinTools.names + repo.listCustomerTools(ownerId).flatMap { it.modelFacingNames() }
         }
 
+    /**
+     * A stored graph's category, as agent responses show it: one from before
+     * categories takes it from the request-agent map, else CONVERSATION.
+     */
+    private suspend fun categoryOf(graphId: String, graphItem: Map<String, AttributeValue>, ownerId: String): String =
+        graphItem[GRAPH_CATEGORY_KEY]?.s()
+            ?: (requestAgentMapRepository.listMapEntries(SYSTEM_SCOPE) + requestAgentMapRepository.listMapEntries(ownerId))
+                .firstOrNull { it.graphId == graphId }
+                ?.let { AgentCategory.categoryForRequestType(it.requestType)?.name }
+            ?: AgentCategory.CONVERSATION.name
+
     /** An agent that runs for a request type reads that request's variables, which no step writes. */
     internal fun readsRequestVariables(category: String?) =
         category != null && category != AgentCategory.CONVERSATION.name
@@ -941,7 +952,7 @@ class GraphService(
             nodeConfigs      = nodeById.filterKeys { it !in removeSet }
                 .mapValues { (_, item) -> item[NODE_CONFIG_KEY]?.s() ?: "{}" },
             requestVariables = readsRequestVariables(
-                req.category?.let { AgentCategory.parse(it).name } ?: currentGraph[GRAPH_CATEGORY_KEY]?.s()),
+                req.category?.let { AgentCategory.parse(it).name } ?: categoryOf(graphId, currentGraph, ownerId)),
             toolNames        = knownToolNames(ownerId),
         )
         nodePatchConfigs.forEach { (nodeId, config) ->

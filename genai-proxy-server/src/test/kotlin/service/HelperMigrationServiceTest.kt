@@ -123,4 +123,17 @@ class HelperMigrationServiceTest {
         assertFalse("HLP_GENERAL" in agents.single { it.agentId == "GR1" }.helperIds)
         assertFalse("HLP_GENERAL" in agents.single { it.agentId == "GR2" }.helperIds)
     }
+
+    @Test
+    fun `an agent whose helper uses the owner's own tools is left as it is and reported`() = runTest {
+        node("T1", "TOOL_EXECUTOR", """{"tools":["spawn_agent"],"subagents":[{"name":"crm","description":"looks up","tools":["web_search","my_crm"]}]}""")
+
+        val account = migration.migrate(apply = true).accounts.single()
+
+        assertEquals(listOf("GR1"), account.skipped.map { it.agentId })
+        assertEquals(listOf(SkippedHelper("crm", listOf("my_crm"))), account.skipped.single().helpers)
+        assertEquals(listOf("GR2"), account.agents.map { it.agentId })
+        assertTrue(config("T1").containsKey("subagents"))
+        assertFalse(config("A1").containsKey("helperIds"))
+    }
 }

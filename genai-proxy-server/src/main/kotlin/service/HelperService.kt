@@ -110,7 +110,8 @@ class HelperService(
      */
     suspend fun deleteHelper(customerId: String, helperId: String) {
         ownOrThrow(customerId, helperId)
-        val usedBy = usageByHelper(customerId)[helperId].orEmpty()
+        // Fails closed: a read that fails must not make the helper look unused.
+        val usedBy = usageByHelper(customerId, failClosed = true)[helperId].orEmpty()
         if (usedBy.isNotEmpty()) throw HelperInUseException(usedBy)
         helperRepository.deleteHelper(customerId, helperId)
     }
@@ -166,11 +167,14 @@ class HelperService(
     }
 
     /** helperId → the account's agents whose LLM steps list it. */
-    private suspend fun usageByHelper(customerId: String): Map<String, List<HelperUsage>> {
-        val configs = graphRepository.listCustomerGraphNodes(customerId)
-            .associate { (it[NODE_ID_KEY]?.s() ?: "") to (it[NODE_CONFIG_KEY]?.s() ?: "{}") }
+    private suspend fun usageByHelper(customerId: String, failClosed: Boolean = false): Map<String, List<HelperUsage>> {
+        val nodes = if (failClosed) graphRepository.listCustomerGraphNodesOrThrow(customerId)
+            else graphRepository.listCustomerGraphNodes(customerId)
+        val graphs = if (failClosed) graphRepository.listCustomerGraphsOrThrow(customerId)
+            else graphRepository.listCustomerGraphs(customerId)
+        val configs = nodes.associate { (it[NODE_ID_KEY]?.s() ?: "") to (it[NODE_CONFIG_KEY]?.s() ?: "{}") }
         val usage = mutableMapOf<String, MutableList<HelperUsage>>()
-        graphRepository.listCustomerGraphs(customerId).forEach { graph ->
+        graphs.forEach { graph ->
             val graphId = graph[GRAPH_ID_KEY]?.s() ?: return@forEach
             val name = graph[GRAPH_NAME_KEY]?.s() ?: ""
             val ids = graph[GRAPH_NODE_IDS_KEY]?.l()?.mapNotNull { it.s() }.orEmpty()
@@ -223,11 +227,16 @@ class HelperService(
         private fun profileOf(h: Helper) =
             h.copy(id = "", name = "", builtIn = false, createdAt = null, updatedAt = null, usedBy = emptyList())
 
-        /** [name], or "[name] (2)", "(3)"… when a helper in [library] already has it. */
+        /**
+         * [name], or "[name] (2)", "(3)"… when a helper in [library] already has
+         * it, shortened so the result is still a valid name.
+         */
         fun freeName(name: String, library: List<Helper>): String {
             val taken = library.map { it.name.lowercase() }.toSet()
             if (name.lowercase() !in taken) return name
-            return generateSequence(2) { it + 1 }.map { "$name ($it)" }.first { it.lowercase() !in taken }
+            return generateSequence(2) { it + 1 }
+                .map { n -> " ($n)".let { suffix -> name.take(MAX_NAME_LENGTH - suffix.length).trimEnd() + suffix } }
+                .first { it.lowercase() !in taken }
         }
 
         /** The helpers an LLM step's config uses: the helperIds it may call, then the helper it runs as (`helper`). */
