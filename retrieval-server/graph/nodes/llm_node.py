@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 def _build_llm_and_structured(
     provider, credentials, effective_model, max_tokens, llm_betas,
     tools_bound, tool_specs, tool_choice, response_schema,
-    allow_thinking=False, thinking_level=None,
+    allow_thinking=False, thinking_level=None, temperature=None,
 ):
     """Build the chat model (with tools / structured-output binding) for one call.
     Shared verbatim by the inline /retrieve path and the durable step so both
@@ -47,6 +47,7 @@ def _build_llm_and_structured(
     llm = get_llm(
         provider, credentials, effective_model, max_tokens,
         betas=llm_betas or None, thinking=thinking, thinking_level=thinking_level,
+        temperature=temperature,
     )
     if tools_bound:
         bind_kwargs = {"tool_choice": tool_choice} if tool_choice else {}
@@ -147,13 +148,14 @@ if durable_runtime.dbos_constructed():
     async def _durable_llm_invoke(
         provider, customer_id, effective_model, max_tokens, llm_betas,
         tools_bound, tool_specs, tool_choice, response_schema, messages,
-        allow_thinking=False, thinking_level=None,
+        allow_thinking=False, thinking_level=None, temperature=None,
     ):
         credentials = resolve_credentials(customer_id, provider)
         llm, structured_llm = _build_llm_and_structured(
             provider, credentials, effective_model, max_tokens, llm_betas,
             tools_bound, tool_specs, tool_choice, response_schema,
             allow_thinking=allow_thinking, thinking_level=thinking_level,
+            temperature=temperature,
         )
         response, parsed, parsing_error = await _invoke_llm(llm, structured_llm, messages)
         return {"response": response, "parsed": parsed, "parsing_error": parsing_error}
@@ -863,6 +865,9 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
       json_indices_source_key      (str)  — state list to reorder for response_format=json_indices
       include_conversation_history (bool) — prepend prior turns before the user message
       model_override               (str)  — override the request-level llm_model
+      temperature                  (num)  — 0 to 2; left out for models that
+                                            take only their default (reasoning
+                                            models, Anthropic while thinking)
       thinking_level               (str)  — "none" | "low" | "medium" | "high":
                                             normalized reasoning depth, mapped to the
                                             serving vendor's native control (OpenAI
@@ -997,6 +1002,8 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                 agent_type, thinking_level, ", ".join(THINKING_LEVELS),
             )
             thinking_level = None
+        # Validated 0–2 on write (proxy); None keeps the vendor default.
+        temperature = config.get("temperature")
         response_format = config.get("response_format", "text")
         json_output_mapping: dict = config.get("json_output_mapping", {})
         json_indices_source_key: str = config.get("json_indices_source_key", "retrieval_results")
@@ -1080,7 +1087,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                 state["llm_provider"], credentials_for(state), effective_model,
                 state.get("llm_max_tokens", 4096), llm_betas, tools_bound, tool_specs,
                 tool_choice, response_schema, allow_thinking=allow_thinking,
-                thinking_level=thinking_level,
+                thinking_level=thinking_level, temperature=temperature,
             )
 
         provider = state["llm_provider"]
@@ -1215,6 +1222,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                     state.get("llm_max_tokens", 4096), llm_betas, tools_bound, tool_specs,
                     tool_choice, response_schema, messages,
                     allow_thinking=allow_thinking, thinking_level=thinking_level,
+                    temperature=temperature,
                 )
                 response = out["response"]
                 parsed = out["parsed"]

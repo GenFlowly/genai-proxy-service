@@ -1,7 +1,11 @@
 package com.genflowly.service
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -41,6 +45,7 @@ private val logger = KotlinLogging.logger {}
  *     new nodes are checked (GraphService.validateTempIds and the node
  *     endpoints): a stored node of a removed type still runs as an LLM step, so
  *     an agent holding one can still be edited.
+ * 13. A node config's temperature, when set, is a number from 0 to 2.
  */
 object GraphValidationService {
 
@@ -117,16 +122,25 @@ object GraphValidationService {
         }
     }
 
-    /** Rule 9: every patched node config must be valid JSON. */
+    /** Rule 9: every patched node config must be valid JSON; rule 13: its temperature, when set, is 0–2. */
     private fun validateNodeConfigs(nodePatchConfigs: Map<String, String>) {
         nodePatchConfigs.forEach { (nodeId, config) ->
-            try {
+            val parsed = try {
                 jsonParser.parseToJsonElement(config)
             } catch (e: Exception) {
                 throw IllegalArgumentException(
                     "Node '$nodeId' has an invalid config (not valid JSON): ${e.message}"
                 )
             }
+            (parsed as? JsonObject)?.get("temperature")?.let { validateTemperature(nodeId, it) }
+        }
+    }
+
+    private fun validateTemperature(nodeId: String, value: JsonElement) {
+        if (value is JsonNull) return
+        val number = (value as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull
+        require(number != null && number in 0.0..2.0) {
+            "Node '$nodeId': temperature must be a number from 0 to 2 (got $value)."
         }
     }
 
