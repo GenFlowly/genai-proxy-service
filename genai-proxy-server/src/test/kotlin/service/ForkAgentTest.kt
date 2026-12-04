@@ -103,8 +103,8 @@ class ForkAgentTest {
 
     @Test
     fun `fork is named name-version-forked and inherits the stored category`() = runTest {
-        val source = systemGraph("GRP-TC", "TitleCreatorDefaultAgent", latestVersion = 7, category = "TITLE_CREATOR") +
-            mapOf("usageCount" to AttributeValue.builder().n("42").build(), "lastUsedAt" to av("2026-11-29T10:00:00Z"))
+        val source = systemGraph("GRP-TC", "TitleCreatorDefaultAgent", latestVersion = 7, category = "TITLE_CREATOR")
+        coEvery { graphRepo.agentUsage("CU1", "GRP-TC") } returns GraphRepository.AgentUsage(42, "2026-11-29T10:00:00Z")
         captureForkWrite(source)
         coEvery { mapRepo.listMapEntries(any()) } returns emptyList()
 
@@ -258,19 +258,33 @@ class ForkAgentTest {
     }
 
     @Test
-    fun `an agent carries its usage, and one from before counting reads 0 and null`() = runTest {
+    fun `an agent carries the requesting customer's usage, and one they never ran reads 0 and null`() = runTest {
         coEvery { mapRepo.listMapEntries(any()) } returns emptyList()
         coEvery { graphRepo.listCustomerGraphNodes(SYSTEM_GRAPH_OWNER) } returns listOf(systemNode)
-        coEvery { graphRepo.getCustomerGraph("GRP-USED") } returns systemGraph("GRP-USED", "Used") +
-            mapOf("usageCount" to AttributeValue.builder().n("42").build(), "lastUsedAt" to av("2026-11-29T10:00:00Z"))
-        coEvery { graphRepo.getCustomerGraph("GRP-OLD") } returns systemGraph("GRP-OLD", "Old")
+        coEvery { graphRepo.getCustomerGraph("GRP-USED") } returns systemGraph("GRP-USED", "Used")
+        coEvery { graphRepo.agentUsage("CU1", "GRP-USED") } returns GraphRepository.AgentUsage(42, "2026-11-29T10:00:00Z")
+        coEvery { graphRepo.agentUsage("CU2", "GRP-USED") } returns null
 
         val used = service.getAgent("CU1", "GRP-USED")
-        val old = service.getAgent("CU1", "GRP-OLD")
+        val other = service.getAgent("CU2", "GRP-USED")
 
         assertEquals(42, used.usageCount)
         assertEquals("2026-11-29T10:00:00Z", used.lastUsedAt)
-        assertEquals(0, old.usageCount)
-        assertEquals(null, old.lastUsedAt)
+        assertEquals(0, other.usageCount)
+        assertEquals(null, other.lastUsedAt)
+    }
+
+    @Test
+    fun `the agents list shows each System agent with the requesting customer's own usage`() = runTest {
+        coEvery { mapRepo.listMapEntries(any()) } returns emptyList()
+        coEvery { graphRepo.listCustomerGraphs("CU1") } returns emptyList()
+        coEvery { graphRepo.listCustomerGraphs(SYSTEM_GRAPH_OWNER) } returns listOf(systemGraph("GRP-USED", "Used"))
+        coEvery { graphRepo.listCustomerGraphNodes(any()) } returns listOf(systemNode)
+        coEvery { graphRepo.agentUsage("CU1") } returns mapOf("GRP-USED" to GraphRepository.AgentUsage(3, "2026-12-01T09:00:00Z"))
+
+        val agent = service.getCustomerAgents("CU1").agents.single()
+
+        assertEquals(3, agent.usageCount)
+        assertEquals("2026-12-01T09:00:00Z", agent.lastUsedAt)
     }
 }
