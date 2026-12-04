@@ -90,11 +90,20 @@ def model_capabilities(provider: str | None, model: str | None) -> ModelCaps:
     return caps_from_info(provider_l, model, info)
 
 
-# OpenAI reasoning models take only their default temperature: any other
-# value is a 400, so the factory leaves temperature out for them.
+# Models that take only their default temperature: any other value is a 400,
+# so the factory leaves temperature out for them. OpenAI's reasoning models;
+# Claude Opus 4.7 and later, Sonnet 5 and Fable reject the parameter whether
+# thinking is on or not, and Sonnet 5.5 and Haiku 5.5 any value but the default.
 _NO_TEMPERATURE_PREFIXES = {
     "openai": ("gpt-5", "o1", "o3", "o4"),
+    "anthropic": (
+        "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5",
+        "claude-sonnet-5", "claude-haiku-5", "claude-fable",
+    ),
 }
+
+# The highest temperature a provider takes; a step's 0–2 is clamped to it.
+MAX_TEMPERATURE = {"anthropic": 1.0}
 
 
 def supports_temperature(provider: str | None, model: str | None) -> bool:
