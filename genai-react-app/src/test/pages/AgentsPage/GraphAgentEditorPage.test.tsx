@@ -355,6 +355,15 @@ describe('GraphAgentEditorPage', () => {
         expect(mockNavigate).toHaveBeenCalledWith('/agents/graph-new');
     });
 
+    test('a failed Import says why where its issues show, and stays', async () => {
+        await renderLoadedEditor();
+        (agentSpecService.importAgentSpec as jest.Mock).mockRejectedValueOnce(new Error('Importing the agent failed: 500'));
+        await expect(mockEditorProps.specApi.importFile(new File(['x'], 'a.yaml'))).resolves.toEqual({
+            issues: [{ message: 'Importing the agent failed: 500' }],
+        });
+        expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
     test('a new agent has no Export until it is saved', async () => {
         renderAt('/agents/new');
         await waitFor(() => expect(screen.getByTestId('agent-editor')).toBeInTheDocument());

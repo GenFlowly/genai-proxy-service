@@ -364,13 +364,18 @@ export default function GraphAgentEditorPage() {
             }
             : undefined,
         importFile: async file => {
-            const text = await readText(file)
-            const format = /\.json$/i.test(file.name) ? 'json' : /\.ya?ml$/i.test(file.name) ? 'yaml' : undefined
-            const result = await importAgentSpec(await getAccessTokenSilently(), text, format)
-            if ('issues' in result) return { issues: result.issues }
-            navigate(`/agents/${result.agent.graphId}`)
+            try {
+                const text = await readText(file)
+                const format = /\.json$/i.test(file.name) ? 'json' : /\.ya?ml$/i.test(file.name) ? 'yaml' : undefined
+                const result = await importAgentSpec(await getAccessTokenSilently(), text, format)
+                if ('issues' in result) return { issues: result.issues }
+                leave(`/agents/${result.agent.graphId}`)
+            } catch (err: any) {
+                // A refused or failed request shows where an import's issues do.
+                return { issues: [{ message: err?.message ?? String(err) }] }
+            }
         },
-    }), [hasAgent, getAccessTokenSilently, navigate, t])
+    }), [hasAgent, getAccessTokenSilently, leave, t])
 
     // Load instructions (instruction picker) and node presets (palette) once
     useEffect(() => {
