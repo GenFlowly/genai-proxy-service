@@ -1000,10 +1000,8 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                 "from what you already have, and say plainly what you "
                 "could not verify."
             )
-        if round_no is not None:
-            system_prompt += "\n\n" + round_line(round_no, rounds_cap)
-            if last_round:
-                logger.info("Node %s: round %d of %d — answering without tools", agent_type, round_no, rounds_cap)
+        if last_round:
+            logger.info("Node %s: round %d of %d — answering without tools", agent_type, round_no, rounds_cap)
         thinking_level = config.get("thinking_level")
         if is_response_node and state.get("request_thinking_level"):
             # The end user's per-request choice (AI-config widget / vendor
@@ -1232,6 +1230,12 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                     messages.append(
                         ToolMessage(content=lm.get("content", ""), tool_call_id=lm.get("tool_call_id", ""))
                     )
+
+        # Where the loop stands goes last, after the replayed tool exchange: the
+        # system prompt stays the same in every round, so rounds 2..N read the
+        # prompt cache round 1 wrote.
+        if round_no is not None:
+            messages.append(HumanMessage(content=round_line(round_no, rounds_cap)))
 
         logger.info(
             "Node %s: calling LLM, format=%s model=%s caching=%s query_images=%d",
