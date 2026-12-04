@@ -133,6 +133,22 @@ class ParseRetrievalEventTest {
     }
 
     @Test
+    fun `usage carries the part spent on other models, split at the first slash`() {
+        val usage = parse(
+            """{"usage":{"input_tokens":30,"output_tokens":9,"total_tokens":39,""" +
+                """"by_model":{"xai/grok-4.3":{"input_tokens":10,"output_tokens":4,"total_tokens":14},""" +
+                """"groq/meta-llama/llama-4":{"input_tokens":5,"output_tokens":1,"reasoning_tokens":1}}}}"""
+        ) as StreamChunk.Usage
+        assertEquals(
+            listOf(
+                ModelUsage("xai", "grok-4.3", 10, 4),
+                ModelUsage("groq", "meta-llama/llama-4", 5, 1, reasoningTokens = 1),
+            ),
+            usage.byModel,
+        )
+    }
+
+    @Test
     fun `usage defaults missing buckets to zero`() {
         assertEquals(StreamChunk.Usage(0, 0, 0, 0, 0, 0), parse("""{"usage":{}}"""))
     }

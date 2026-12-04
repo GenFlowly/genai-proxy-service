@@ -652,6 +652,15 @@ def _serialize_rounds(prior_summary: str, messages: list[dict]) -> str:
     return "\n\n".join(parts)
 
 
+def filed_by_model(usage: dict, state: dict, provider: str, model: str | None) -> dict:
+    """A call on another model than the turn's is also filed under that model
+    in `by_model`, so the proxy prices those tokens at its rates."""
+    turn = (state.get("turn_provider") or state.get("llm_provider"), state.get("turn_model") or state.get("llm_model"))
+    if not model or (provider, model) == turn:
+        return usage
+    return {**usage, "by_model": {f"{provider}/{model}": dict(usage)}}
+
+
 def _usage_of(response) -> dict:
     meta = getattr(response, "usage_metadata", None) or {}
     details = meta.get("input_token_details") or {}
@@ -1320,6 +1329,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                 "Node %s: cache stats — read=%d creation=%d (provider=%s)",
                 agent_type, usage["cache_read_tokens"], usage["cache_creation_tokens"], provider,
             )
+        usage = filed_by_model(usage, state, provider, effective_model)
 
         def _get_text(content) -> str:
             if isinstance(content, str):
