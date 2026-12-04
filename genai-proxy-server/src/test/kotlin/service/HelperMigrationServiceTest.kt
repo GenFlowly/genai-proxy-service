@@ -86,7 +86,8 @@ class HelperMigrationServiceTest {
         assertEquals(listOf("Simple", "Reviewed"), account.helpersCreated[0].fromAgents)
         assertEquals(listOf("GR1", "GR2"), account.agents.map { it.agentId })
         assertEquals(listOf("A2"), account.agents[1].llmSteps)
-        assertEquals(3, account.agents[1].helperIds.size)
+        assertEquals(4, account.agents[1].helperIds.size)
+        assertTrue(account.agents.all { "HLP_GENERAL" in it.helperIds })
         assertTrue(helpers.isEmpty())
         coVerify(exactly = 0) { graphRepo.updateCustomerGraphNode(any(), any(), any(), any()) }
     }
@@ -100,9 +101,9 @@ class HelperMigrationServiceTest {
         val checker = helpers.values.single { it.name == "checker" }
         assertEquals(listOf("web_search"), checker.tools)
         assertEquals(4, checker.maxRounds)
-        assertEquals(listOf(checker.id), config("A1").getValue("helperIds").jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf(checker.id, "HLP_GENERAL"), config("A1").getValue("helperIds").jsonArray.map { it.jsonPrimitive.content })
         val a2 = config("A2").getValue("helperIds").jsonArray.map { it.jsonPrimitive.content }
-        assertEquals(listOf("HLP_REVIEWER") + created.map { it.id }, a2)
+        assertEquals(listOf("HLP_REVIEWER") + created.map { it.id } + "HLP_GENERAL", a2)
         assertFalse(config("T1").containsKey("subagents"))
         assertFalse(config("T2").containsKey("subagents"))
         assertFalse(config("A3").containsKey("helperIds"))
@@ -110,5 +111,16 @@ class HelperMigrationServiceTest {
         val again = migration.migrate(apply = true)
         assertTrue(again.accounts.isEmpty())
         assertEquals(3, helpers.size)
+    }
+
+    @Test
+    fun `the general helper comes along only where spawn_agent offered it and no inline one replaced it`() = runTest {
+        node("T1", "TOOL_EXECUTOR", """{"subagents":[$checkerB]}""")
+        node("T2", "TOOL_EXECUTOR", """{"tools":["spawn_agent"],"subagents":[{"name":"General","description":"mine"}]}""")
+
+        val agents = migration.migrate(apply = false).accounts.single().agents
+
+        assertFalse("HLP_GENERAL" in agents.single { it.agentId == "GR1" }.helperIds)
+        assertFalse("HLP_GENERAL" in agents.single { it.agentId == "GR2" }.helperIds)
     }
 }

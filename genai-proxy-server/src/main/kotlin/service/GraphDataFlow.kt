@@ -48,7 +48,12 @@ object GraphDataFlow {
     private val section = Regex("""\{\?(\w+)\}(.*?)\{/\1\}""", RegexOption.DOT_MATCHES_ALL)
     private val requestVariable = Regex("""\{\{\s*\w+\s*\}\}""")
 
-    class Result(val issues: List<ValidationIssue>, val readableKeys: Map<String, List<ReadableKey>>)
+    class Result(
+        val issues: List<ValidationIssue>,
+        val readableKeys: Map<String, List<ReadableKey>>,
+        /** Problems that don't stop a save, e.g. a tool the owner has since deleted. */
+        val warnings: List<ValidationIssue> = emptyList(),
+    )
 
     private class Written(val key: String, val label: String, val sourceStepId: String?, val sourceType: String,
                           val fields: List<String> = emptyList())
