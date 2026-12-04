@@ -110,6 +110,20 @@ struct AgentPathTests {
         #expect(AgentPath.forEachTitle(name: "Run", config: ["items": [1, 2]]) == "2 items")
     }
 
+    @Test func helpersCountLibraryInlineAndStepHelpersOnce() {
+        let agent = Self.agent(
+            nodes: [
+                ("A", "QUERY_ANALYZER", "Plan", ["output_key": "plan", "helperIds": ["HLP_GENERAL", "HLP1"]]),
+                ("B", "RESPONSE_GENERATOR", "Answer", ["output_key": "generated_response", "helperIds": ["HLP1"]]),
+                ("T", "TOOL_EXECUTOR", "Tools", ["subagents": [["name": "critic"], ["name": "scout"]]]),
+                ("C", "GENERATION", "Check", ["output_key": "check", "helper": "HLP2"]),
+            ],
+            plain: [("A", "B"), ("B", "T"), ("T", "C"), ("C", "__end__")],
+            entry: "A"
+        )
+        #expect(AgentPath(agent: agent).helperCount == 5)
+    }
+
     @Test func noNodeTypeCodeReachesTheTile() {
         var unknown = AgentFixtures.systemDefault
         unknown.nodes[0].nodeType = "RETRIEVAL"

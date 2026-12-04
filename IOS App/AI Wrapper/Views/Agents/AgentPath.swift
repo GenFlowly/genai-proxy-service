@@ -174,6 +174,17 @@ extension AgentPath {
             for name in toolsOf(id) ?? [] where !names.contains(name) { names.append(name) }
         }
 
+        // Helpers from the account library, old inline helpers, and steps run as a helper.
+        var helpers = Set<String>()
+        for config in configs.values {
+            for id in (config["helperIds"] as? [Any])?.compactMap({ $0 as? String }) ?? [] { helpers.insert(id) }
+            for (index, subagent) in ((config["subagents"] as? [Any]) ?? []).enumerated() {
+                let name = (subagent as? [String: Any])?["name"] as? String
+                helpers.insert("subagent:\(name ?? String(index))")
+            }
+            if let helper = config["helper"] as? String, !helper.isEmpty { helpers.insert(helper) }
+        }
+
         self.chips = chips
         stepCount = steps.count
         self.callsTools = steps.contains(where: stepCallsTools)
@@ -181,7 +192,7 @@ extension AgentPath {
         toolNames = names
         toolChips = Self.toolChips(names)
         toolStepCount = steps.filter(stepCallsTools).count
-        helperCount = configs.values.reduce(0) { $0 + (($1["subagents"] as? [Any])?.count ?? 0) }
+        helperCount = helpers.count
     }
 
     /// Where a routing step's main line goes. A route that ends the run ends it there (a
