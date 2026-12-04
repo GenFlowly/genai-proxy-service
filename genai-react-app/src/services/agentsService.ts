@@ -23,7 +23,7 @@ import { customerAgentsCache } from './defaultsCacheService'
 // here — no refetch round trip, and no call site can forget. The version-gated
 // list refreshes from the server at the next /onboard sync regardless (the
 // backend bumps the agents counter on every write).
-function applyAgentToCaches(agent: Agent): void {
+export function applyAgentToCaches(agent: Agent): void {
     queryClient.setQueryData([AGENT_DETAIL_QUERY_KEY, agent.graphId], agent)
     const merge = (old: GetCustomerAgentsResponse): GetCustomerAgentsResponse => {
         if (!old?.agents) return old

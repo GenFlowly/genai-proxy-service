@@ -184,6 +184,9 @@ class HelperService(
     companion object {
         private const val BUILT_INS_RESOURCE = "config/builtin-helpers.json"
         private const val MAX_NAME_LENGTH = 60
+
+        /** The built-in general helper (builtin-helpers.json), the library's "general". */
+        const val GENERAL_HELPER_ID = "HLP_GENERAL"
         private val NAME_PATTERN = Regex("^[A-Za-z0-9 _()-]+$")
 
         /** Built-in tools a helper may use: never spawn_agent (helpers don't nest) or memories. */

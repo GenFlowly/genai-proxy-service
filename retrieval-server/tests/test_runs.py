@@ -10,7 +10,7 @@ read from the checkpointed final state. Run with:
 """
 import asyncio
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import run_events
 import runs
@@ -374,6 +374,7 @@ class StreamRouteClockTest(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(runs_route, "_require_ready", lambda: None), \
              patch.object(run_events, "elapsed_ms", fake_elapsed), \
+             patch.object(run_events, "awaiting_input", AsyncMock(return_value=False)), \
              patch.object(run_events, "read_since", fake_read_since):
             response = await runs_route.stream_run("run_x", _ConnectedRequest(), from_seq=3)
             return [chunk async for chunk in response.body_iterator]

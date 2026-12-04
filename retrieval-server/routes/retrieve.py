@@ -30,11 +30,11 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-def _enabled_builtin_tools(node_type_map: dict, node_configs: dict) -> list[str]:
+def _tools_step_tools(node_type_map: dict, node_configs: dict) -> list[str]:
     """Tool names enabled by the graph's TOOL_EXECUTOR node(s): the node
-    config's "tools" list, or every BUILT-IN tool when unspecified, plus the
-    tools any LLM step lists for itself.
-    No TOOL_EXECUTOR node → no tools bound.
+    config's "tools" list, or every BUILT-IN tool when unspecified.
+    No TOOL_EXECUTOR node → no tools. These are what an answering step
+    without its own `tools` list binds.
 
     The unspecified case deliberately falls back to built-ins only. Built-ins
     are first-party code we ship, so enabling them implicitly is safe and
@@ -50,6 +50,13 @@ def _enabled_builtin_tools(node_type_map: dict, node_configs: dict) -> list[str]
         if names is None:
             names = all_builtin_tool_names()
         enabled.extend(n for n in names if n not in enabled)
+    return enabled
+
+
+def _enabled_builtin_tools(node_type_map: dict, node_configs: dict) -> list[str]:
+    """Every tool this run may execute: the Tools steps' tools
+    (_tools_step_tools) plus the tools any LLM step lists for itself."""
+    enabled = _tools_step_tools(node_type_map, node_configs)
     # An LLM step's own `tools` list: run by the graph's Tools steps, or, for
     # a step inside a For each or Loop step, by the Tools steps it adds.
     has_tools_step = any(t == "TOOL_EXECUTOR" for t in node_type_map.values())
@@ -62,7 +69,9 @@ def _enabled_builtin_tools(node_type_map: dict, node_configs: dict) -> list[str]
     return enabled
 
 
-def _build_state(req: RetrieveRequest, node_configs: dict, builtin_tools: list[str]) -> RetrievalState:
+def _build_state(
+    req: RetrieveRequest, node_configs: dict, builtin_tools: list[str], answer_tools: list[str] | None = None,
+) -> RetrievalState:
     if not req.memory_enabled:
         # Memory consent gates the memory tools at BIND time — without it the
         # model never sees them (same governance the MEMORY node honors). This
@@ -73,6 +82,8 @@ def _build_state(req: RetrieveRequest, node_configs: dict, builtin_tools: list[s
     # customer lacks (vector DB, embedding key, web search key) is never bound.
     entitlements = req.entitlements.model_dump() if req.entitlements else None
     builtin_tools = entitled_tools(builtin_tools, entitlements)
+    # The answering step's fallback, filtered the same way: nothing the run can't execute.
+    answer_tools = [t for t in (builtin_tools if answer_tools is None else answer_tools) if t in builtin_tools]
     return RetrievalState(
         customer_id=req.customer_id,
         client=req.client,
@@ -87,6 +98,7 @@ def _build_state(req: RetrieveRequest, node_configs: dict, builtin_tools: list[s
         tool_choice=req.tool_choice,
         query_tool_results=[r.model_dump() for r in req.tool_results],
         builtin_tools=builtin_tools,
+        answer_tools=answer_tools,
         loop_messages=[],
         generated_artifacts=[],
         response_schema=req.response_schema,
@@ -285,7 +297,7 @@ async def retrieve(req: RetrieveRequest, request: Request):
     else:
         graph, node_type_map, node_name_map, node_configs, streaming_nodes, max_iterations = _direct_graph()
     builtin_tools = _enabled_builtin_tools(node_type_map, node_configs)
-    state = _build_state(req, node_configs, builtin_tools)
+    state = _build_state(req, node_configs, builtin_tools, _tools_step_tools(node_type_map, node_configs))
     run_config = {"recursion_limit": max_iterations}
 
     if req.stream:

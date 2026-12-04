@@ -171,41 +171,13 @@ class GraphValidationServiceTest {
     }
 
     @Test
-    fun `a node type outside the shared list is rejected with the allowed types named`() {
-        for (bad in listOf("RETRIEVAL", "WEB_SEARCH", "RESPONSE_GENERATOR_WITH_REFLECTION", "LLM", "")) {
-            val e = assertFailsWith<IllegalArgumentException>("type '$bad'") {
-                validate(
-                    edges = """{"edges":[{"from":"A","to":"B"},{"from":"B","to":"__end__"}]}""",
-                    nodeTypes = mapOf("A" to "MEMORY", "B" to bad),
-                )
-            }
-            assertTrue(e.message!!.startsWith("Node 'B' has unknown node type '$bad'."), e.message)
-            assertTrue(
-                e.message!!.endsWith(
-                    "Allowed types: GENERATION, QUERY_ANALYZER, QUERY_REWRITER, RESULT_RANKER, " +
-                        "RESPONSE_GENERATOR, MEMORY, TOOL_EXECUTOR, HUMAN_INPUT, PARALLEL, FOR_EACH, LOOP."
-                ),
-                e.message,
+    fun `a stored node of a removed type doesn't block an update`() {
+        for (old in listOf("RETRIEVAL", "WEB_SEARCH", "RESPONSE_GENERATOR_WITH_REFLECTION")) {
+            validate(
+                edges = """{"edges":[{"from":"A","to":"B"},{"from":"B","to":"__end__"}]}""",
+                nodeTypes = mapOf("A" to "MEMORY", "B" to old),
             )
         }
-    }
-
-    @Test
-    fun `a node missing from the type map is rejected`() {
-        val e = assertFailsWith<IllegalArgumentException> {
-            GraphValidationService.validateAgentUpdate(
-                nodeIds = listOf("A", "B"),
-                nodeTypeById = mapOf("A" to "GENERATION"),
-                entryPoint = "A",
-                edgesJson = """{"edges":[{"from":"A","to":"B"},{"from":"B","to":"__end__"}]}""",
-                maxIterations = 10,
-                name = null,
-                isDefault = null,
-                isOnlyGraph = false,
-                nodePatchConfigs = emptyMap(),
-            )
-        }
-        assertTrue(e.message!!.contains("Node 'B' has unknown node type ''"), e.message)
     }
 
     private fun validateConfig(config: String) = GraphValidationService.validateAgentUpdate(

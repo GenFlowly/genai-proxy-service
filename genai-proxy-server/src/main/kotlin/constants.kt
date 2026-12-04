@@ -92,8 +92,10 @@ object DynamoDBConstants {
     // absent on graphs created before categories — responses then derive it from
     // the request-agent map, else default CONVERSATION.
     const val GRAPH_CATEGORY_KEY = "category"
-    // Chat turns that ran this agent (atomic ADD) and when the last one did (UTC
-    // ISO-8601), on the live (version 0) record only. Absent on records from before.
+    // One customer's use of one agent (theirs or a System one): PK customerId,
+    // SK graphId. Chat turns that ran it (atomic ADD) and when the last one did
+    // (UTC ISO-8601). Per customer, so a System agent's count is never shared.
+    const val CUSTOMER_AGENT_USAGE_TABLE = "CustomerAgentUsage"
     const val GRAPH_USAGE_COUNT_KEY = "usageCount"
     const val GRAPH_LAST_USED_AT_KEY = "lastUsedAt"
     // The bundled template file (config/agent-templates) a System agent was
@@ -290,7 +292,8 @@ object DynamoDBConstants {
     const val SHARED_INSTRUCTIONS_GSI_KEY = "instructionIdIndex"
 
     // How each vendor + model's claims fared in an agent's comparison runs:
-    // PK "customerId#graphId", SK "recordedAt#runId#vendor#model".
+    // PK (agentKey) the customerId, so the account purge finds every row, SK
+    // (recordKey) "graphId#recordedAt#runId#vendor#model".
     const val AGENT_PROVIDER_STATS_TABLE = "AgentProviderStats"
     const val PROVIDER_STATS_AGENT_KEY = "agentKey"
     const val PROVIDER_STATS_RECORD_KEY = "recordKey"

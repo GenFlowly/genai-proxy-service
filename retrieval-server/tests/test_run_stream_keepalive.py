@@ -35,6 +35,7 @@ class RunStreamKeepAliveTest(unittest.IsolatedAsyncioTestCase):
             patch.object(runs_route.asyncio, "sleep", AsyncMock()),
             patch.object(runs_route.run_events, "elapsed_ms", AsyncMock(return_value=1200)),
             patch.object(runs_route.run_events, "read_since", AsyncMock(side_effect=self._read)),
+            patch.object(runs_route.run_events, "awaiting_input", AsyncMock(return_value=False)),
         ]
         for p in self.patches:
             p.start()
@@ -65,6 +66,42 @@ class RunStreamKeepAliveTest(unittest.IsolatedAsyncioTestCase):
         parts = await _body(await runs_route.stream_run("run_1", _Request()))
 
         self.assertNotIn(": keepalive\n\n", parts)
+
+
+    async def test_a_quiet_run_that_is_not_waiting_on_the_person_sends_no_comment(self):
+        thinking = {"seq": 4, "event": {"activity": {"type": "step.start"}}, "terminal": False}
+        done = {"seq": 5, "event": {"status": "completed", "run_id": "run_1"}, "terminal": True}
+        self.reads = [[thinking]] + [[]] * 7 + [[done]]
+
+        parts = await _body(await runs_route.stream_run("run_1", _Request(), from_seq=3))
+
+        self.assertNotIn(": keepalive\n\n", parts)
+        self.assertEqual(parts[-1], "data: [DONE]\n\n")
+
+    async def test_a_reattached_stream_of_a_run_already_waiting_keeps_alive(self):
+        runs_route.run_events.awaiting_input.return_value = True
+        self.reads = [[]] * 4 + [[{"seq": 9, "event": {"status": "completed", "run_id": "run_1"}, "terminal": True}]]
+
+        parts = await _body(await runs_route.stream_run("run_1", _Request(), from_seq=8))
+
+        self.assertEqual(parts[1], ": keepalive\n\n")
+
+    async def test_a_run_dbos_no_longer_knows_ends_its_stream(self):
+        runs_route._status.return_value = None
+        runs_route.run_events.awaiting_input.return_value = True
+
+        parts = await _body(await runs_route.stream_run("run_1", _Request(), from_seq=8))
+
+        self.assertEqual(parts[-1], "data: [DONE]\n\n")
+        self.assertLessEqual(len(parts), 2 + int(runs_route._UNKNOWN_RUN_SEC / runs_route._KEEPALIVE_SEC) + 1)
+
+    async def test_one_failed_status_read_doesnt_end_the_stream(self):
+        runs_route._status.side_effect = [None, None, SimpleNamespace(status="PENDING"), SimpleNamespace(status="SUCCESS")]
+
+        parts = await _body(await runs_route.stream_run("run_1", _Request(), from_seq=8))
+
+        self.assertEqual(runs_route._status.call_count, 4)
+        self.assertEqual(parts[-1], "data: [DONE]\n\n")
 
 
 class RunStreamCapTest(unittest.TestCase):
