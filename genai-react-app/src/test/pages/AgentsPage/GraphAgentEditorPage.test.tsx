@@ -276,6 +276,18 @@ describe('GraphAgentEditorPage', () => {
         expect(mockEditorProps.graph).toEqual(emittedFrom(baseAgent));
     });
 
+    test('from the agents list: opens at the step it names, and puts the cursor in Try it', async () => {
+        await renderLoadedEditor(baseAgent, `/agents/${baseAgent.graphId}?step=node-002`);
+        expect(mockEditorProps.initialStepId).toBe('node-002');
+        expect(mockTryItProps.autoFocus).toBe(false);
+    });
+
+    test('Try it from the agents list focuses the question; a plain open does neither', async () => {
+        await renderLoadedEditor(baseAgent, `/agents/${baseAgent.graphId}?tryIt=1`);
+        expect(mockTryItProps.autoFocus).toBe(true);
+        expect(mockEditorProps.initialStepId).toBeNull();
+    });
+
     test("passes the saved agent's check (the values each step can read) to the editor, and checks again after a save", async () => {
         const readableKeys = {
             'node-001': [{ key: 'original_query', label: 'Question', sourceType: 'BUILTIN' }],

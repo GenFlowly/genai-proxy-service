@@ -55,6 +55,10 @@ class AgentSpecFixture {
             ) + (arg<String?>(9)?.let { mapOf("category" to s(it)) } ?: emptyMap())
         }
         coEvery { repo.getCustomerGraph(any()) } answers { graphs[firstArg()] }
+        coEvery { repo.setGraphTemplate(any(), any()) } answers {
+            graphs.computeIfPresent(firstArg()) { _, g -> g + ("template" to s(secondArg())) }
+            Unit
+        }
         coEvery { repo.deleteCustomerGraph(any()) } answers { graphs.remove(firstArg<String>()) }
         coEvery { repo.deleteCustomerGraphNode(any()) } answers {
             nodes.values.forEach { list -> list.removeAll { it["nodeId"]?.s() == firstArg<String>() } }

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { AgentEditor, AgentTryIt, DEFAULT_NODE_TYPE_INFOS, Icon, TextContainer } from '@genflowly/component-library'
 import type {
@@ -213,6 +213,10 @@ export default function GraphAgentEditorPage() {
     const vendorDisplayName = useVendorDisplayNames()
     const { graphId } = useParams<{ graphId: string }>()
     const navigate = useNavigate()
+    // From the agents list: "Open in editor at this step" and the dock's Try it.
+    const [searchParams] = useSearchParams()
+    const initialStepId = searchParams.get('step')
+    const focusTryIt = searchParams.get('tryIt') === '1'
     const { setLeftSidebarExpanded, setRightSidebarExpanded } = useLayout()
     const { getAccessTokenSilently, customerId, aiVendorAPIKeyStatusList } = useAuth()
     const isDesktop = useIsDesktop()
@@ -654,6 +658,7 @@ export default function GraphAgentEditorPage() {
                 <div className={styles.editorContainer}>
                     <AgentEditor
                         graph={graph}
+                        initialStepId={initialStepId}
                         breadcrumbs={breadcrumbs}
                         category={agent ? agentCategory(agent) : newAgentCategory}
                         categoryOptions={isReadOnly ? undefined : categoryOptions}
@@ -688,6 +693,7 @@ export default function GraphAgentEditorPage() {
                                     />
                                 ) : undefined}
                                 disabledReason={tryItDisabled}
+                                autoFocus={focusTryIt}
                                 labels={tryItLabels}
                             />
                         }

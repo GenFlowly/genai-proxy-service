@@ -2,6 +2,7 @@ package com.genflowly.service
 
 import com.genflowly.DynamoDBConstants.GRAPH_ID_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_NAME_KEY
+import com.genflowly.DynamoDBConstants.GRAPH_TEMPLATE_KEY
 import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
 import com.genflowly.repository.GraphRepository
 import kotlinx.serialization.json.Json
@@ -20,7 +21,8 @@ private val logger = KotlinLogging.logger {}
  * imported as System agents every account sees and can fork. At startup a
  * template with no System agent of its name is imported; one whose System
  * agent no longer matches the file is imported again and the old agent
- * removed (forks are copies, so they keep theirs).
+ * removed (forks are copies, so they keep theirs). Each is marked with its
+ * file, which makes it a template in agent lists.
  */
 class AgentTemplateService(
     private val agentSpecService: AgentSpecService,
@@ -37,16 +39,18 @@ class AgentTemplateService(
 
     suspend fun seed() {
         val existing = graphRepository.listCustomerGraphs(SYSTEM_GRAPH_OWNER)
-            .mapNotNull { g -> g[GRAPH_NAME_KEY]?.s()?.let { it to g[GRAPH_ID_KEY]?.s() } }
         templates().forEach { (file, text) ->
             val spec = AgentSpecFormat.parse(text, "yaml").root as? JsonObject ?: return@forEach
             val name = (spec["name"] as? JsonPrimitive)?.content ?: return@forEach
-            val current = existing.firstOrNull { it.first == name }?.second
+            val graph = existing.firstOrNull { it[GRAPH_NAME_KEY]?.s() == name }
+            val current = graph?.get(GRAPH_ID_KEY)?.s()
             if (current != null && AgentSpecFormat.sameJson(
                     canonical(agentSpecService.export(SYSTEM_GRAPH_OWNER, current)), canonical(spec))) {
+                if (graph?.get(GRAPH_TEMPLATE_KEY) == null) graphRepository.setGraphTemplate(current, file)
                 return@forEach
             }
             val imported = agentSpecService.import(SYSTEM_GRAPH_OWNER, text, "yaml", null)
+            graphRepository.setGraphTemplate(imported.agent.graphId, file)
             if (current != null) graphService.deleteAgent(SYSTEM_GRAPH_OWNER, current)
             logger.info { "Seeded agent template '$name' from $file as ${imported.agent.graphId}" + (current?.let { ", replacing $it" } ?: "") }
         }

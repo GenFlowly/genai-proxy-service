@@ -96,6 +96,9 @@ object DynamoDBConstants {
     // ISO-8601), on the live (version 0) record only. Absent on records from before.
     const val GRAPH_USAGE_COUNT_KEY = "usageCount"
     const val GRAPH_LAST_USED_AT_KEY = "lastUsedAt"
+    // The bundled template file (config/agent-templates) a System agent was
+    // imported from; absent on every other graph, forks included.
+    const val GRAPH_TEMPLATE_KEY = "template"
     const val CUSTOMER_GRAPHS_GSI_KEY = "customerIdIndex"
 
     // Owner (customerId attribute) of the admin-published default graph that

@@ -53,6 +53,8 @@ data class AgentResponse(
     val usageCount: Long = 0,
     /** When a chat turn last ran this agent (UTC ISO-8601); null when none has. */
     val lastUsedAt: String? = null,
+    /** A System agent imported from a bundled template, for accounts to start from (Use template). */
+    val isTemplate: Boolean = false,
 )
 
 /**

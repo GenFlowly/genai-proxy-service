@@ -17,6 +17,7 @@ import com.genflowly.DynamoDBConstants.GRAPH_LAYOUT_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_MAX_ITERATIONS_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_NAME_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_NODE_IDS_KEY
+import com.genflowly.DynamoDBConstants.GRAPH_TEMPLATE_KEY
 import com.genflowly.DynamoDBConstants.LATEST_VERSION_KEY
 import com.genflowly.DynamoDBConstants.NODE_CONFIG_KEY
 import com.genflowly.DynamoDBConstants.NODE_ID_KEY
@@ -559,6 +560,23 @@ class GraphRepository(
                 .build()
         )
         logger.info("Set graph $graphId category to $category")
+    }
+
+    /** Marks a live (v=0) System graph as imported from the bundled template [file]. */
+    suspend fun setGraphTemplate(graphId: String, file: String) = withContext(Dispatchers.IO) {
+        dynamoDbClient.updateItem(
+            UpdateItemRequest.builder()
+                .tableName(CUSTOMER_GRAPHS_TABLE)
+                .key(mapOf(
+                    GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
+                    VERSION_KEY to AttributeValue.builder().n("0").build(),
+                ))
+                .updateExpression("SET #t = :t")
+                .expressionAttributeNames(mapOf("#t" to GRAPH_TEMPLATE_KEY))
+                .expressionAttributeValues(mapOf(":t" to AttributeValue.builder().s(file).build()))
+                .build()
+        )
+        logger.info("Marked graph $graphId as the template from $file")
     }
 
     /**

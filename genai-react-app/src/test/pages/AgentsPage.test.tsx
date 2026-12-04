@@ -7,6 +7,8 @@ import AgentsPage from '../../pages/AgentsPage/AgentsPage';
 import { useAuth } from '../../context/AuthContext';
 import { useWindowSize } from '../../hooks/useWindowSize';
 import * as agentsService from '../../services/agentsService';
+import * as agentSpecService from '../../services/agentSpecService';
+import { chainAgent, ownAgent, systemAgent, templateAgent } from './AgentsPage/agentFixtures';
 
 // ── Static mocks ──────────────────────────────────────────────────────────────
 
@@ -62,17 +64,22 @@ jest.mock('../../context/ToastContext', () => ({
     useToast: () => ({ showToast: mockShowToast }),
 }));
 
-// Mock react-router navigate
 const mockNavigate = jest.fn();
 jest.mock('react-router', () => ({
     ...jest.requireActual('react-router'),
     useNavigate: () => mockNavigate,
 }));
 
-// Mock agentsService
 jest.mock('../../services/agentsService', () => ({
     getCustomerAgents: jest.fn(),
     forkAgent: jest.fn(),
+    deleteAgent: jest.fn(),
+}));
+
+jest.mock('../../services/agentSpecService', () => ({
+    exportAgentSpec: jest.fn(),
+    importAgentSpec: jest.fn(),
+    downloadSpec: jest.fn(),
 }));
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -80,22 +87,11 @@ jest.mock('../../services/agentsService', () => ({
 const mockToken = 'mock-token';
 const mockGetAccessTokenSilently = jest.fn().mockResolvedValue(mockToken);
 
-const mockAgent = {
-    graphId: 'graph-001',
-    name: 'Default Graph',
-    isDefault: true,
-    entryPoint: 'node-001',
-    maxIterations: 10,
-    edges: '{}',
-    nodes: [
-        { nodeId: 'node-001', nodeType: 'QUERY_ANALYZER', name: 'Query Analyzer', config: '{}' },
-        { nodeId: 'node-002', nodeType: 'RETRIEVAL',      name: 'Retrieval',      config: '{}' },
-    ],
-    createdAt: '2025-01-01T00:00:00Z',
-    updatedAt: '2025-01-02T00:00:00Z',
-};
+const NODE_TYPE_CODES = /\b(GENERATION|QUERY_ANALYZER|QUERY_REWRITER|RESULT_RANKER|RESPONSE_GENERATOR|TOOL_EXECUTOR|HUMAN_INPUT|FOR_EACH|PARALLEL|MEMORY|RETRIEVAL|WEB_SEARCH|REFLECTION)\b/;
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
+function withAgents(agents: unknown[]) {
+    (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({ agents });
+}
 
 function renderPage() {
     return render(
@@ -105,266 +101,340 @@ function renderPage() {
     );
 }
 
+const tile = (graphId: string) => within(screen.getByTestId(`agent-tile-${graphId}`));
+const dock = () => within(screen.getByTestId('agent-dock'));
+
+async function renderWithBoardAgents() {
+    withAgents([systemAgent(), templateAgent(), ownAgent()]);
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('agent-tile-GRPOWN0000001')).toBeInTheDocument());
+}
+
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
-describe('AgentsPage Component', () => {
+describe('AgentsPage', () => {
     beforeEach(() => {
         jest.clearAllMocks();
+        window.localStorage.clear();
         mockGetAccessTokenSilently.mockResolvedValue(mockToken);
         (useAuth as jest.Mock).mockReturnValue({
             getAccessTokenSilently: mockGetAccessTokenSilently,
+            customerName: 'nkrt',
         });
-        (useWindowSize as jest.Mock).mockReturnValue({ width: 1200 });
+        (useWindowSize as jest.Mock).mockReturnValue({ width: 1440 });
     });
 
-    // ── Loading → empty state ─────────────────────────────────────────────────
+    // ── Loading, empty and error states ───────────────────────────────────────
 
-    test('renders navbar', async () => {
-        (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({ agents: [] });
+    test('renders the navbar and loads with the bearer token', async () => {
+        withAgents([]);
         renderPage();
         expect(screen.getByTestId('navbar')).toBeInTheDocument();
+        await waitFor(() => expect(agentsService.getCustomerAgents).toHaveBeenCalledWith(mockToken));
     });
 
-    test('shows loading spinner initially', () => {
-        // Never resolves during this test
-        (agentsService.getCustomerAgents as jest.Mock).mockReturnValue(new Promise(() => {}));
+    test('shows a spinner, then the empty state', async () => {
+        withAgents([]);
         renderPage();
-        expect(screen.getByLabelText('Loading agents')).toBeInTheDocument();
+        expect(screen.getByLabelText(/loading agents/i)).toBeInTheDocument();
+        await waitFor(() => expect(screen.getByText(/no agents found/i)).toBeInTheDocument());
     });
 
-    test('shows empty state when no agents are returned', async () => {
-        (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({ agents: [] });
+    test('collapses the app sidebars on mount', async () => {
+        withAgents([]);
         renderPage();
-        await waitFor(() => expect(screen.getByText('No agents found')).toBeInTheDocument());
-    });
-
-    // ── Sidebar collapse ──────────────────────────────────────────────────────
-
-    test('collapses left and right sidebars on mount', async () => {
-        (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({ agents: [] });
-
-        renderPage();
-
-        expect(mockSetLeftSidebarExpanded).toHaveBeenCalledWith(false);
+        await waitFor(() => expect(mockSetLeftSidebarExpanded).toHaveBeenCalledWith(false));
         expect(mockSetRightSidebarExpanded).toHaveBeenCalledWith(false);
     });
 
-    // ── Error state ───────────────────────────────────────────────────────────
-
-    test('shows error message and retry button when fetch fails', async () => {
-        (agentsService.getCustomerAgents as jest.Mock).mockRejectedValueOnce(new Error('Network error'));
-        renderPage();
-        await waitFor(() => expect(screen.getByText('Network error')).toBeInTheDocument());
-        expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument();
-    });
-
-    test('retries fetch when Retry button is clicked', async () => {
+    test('shows the error with Retry, and Retry loads again', async () => {
         (agentsService.getCustomerAgents as jest.Mock)
             .mockRejectedValueOnce(new Error('Network error'))
-            .mockResolvedValueOnce({ agents: [] });
-
+            .mockResolvedValueOnce({ agents: [ownAgent()] });
         renderPage();
         await waitFor(() => expect(screen.getByText('Network error')).toBeInTheDocument());
-
         await userEvent.click(screen.getByRole('button', { name: /retry/i }));
-        await waitFor(() => expect(screen.getByText('No agents found')).toBeInTheDocument());
-        expect(agentsService.getCustomerAgents).toHaveBeenCalledTimes(2);
+        await waitFor(() => expect(screen.getByText('Deep research')).toBeInTheDocument());
     });
 
-    // ── Agent cards ───────────────────────────────────────────────────────────
+    // ── Tiles ────────────────────────────────────────────────────────────────
 
-    test('renders agent cards when agents are returned', async () => {
-        (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({
-            agents: [mockAgent],
-        });
-        renderPage();
-        await waitFor(() => expect(screen.getByText('Default Graph')).toBeInTheDocument());
+    test('no node-type code appears anywhere on the page', async () => {
+        await renderWithBoardAgents();
+        expect(document.body.textContent).not.toMatch(NODE_TYPE_CODES);
+        await userEvent.click(screen.getByTestId('agent-tile-GRPTEMPLATE01'));
+        await userEvent.click(tile('GRPSYSTEM0001').getByTestId('agent-tile-more-tools'));
+        expect(document.body.textContent).not.toMatch(NODE_TYPE_CODES);
     });
 
-    test('shows Default badge for default agent', async () => {
-        (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({
-            agents: [mockAgent],
-        });
-        renderPage();
-        await waitFor(() => expect(screen.getByText('Default')).toBeInTheDocument());
+    test('badges, creator and usage line follow the agent', async () => {
+        await renderWithBoardAgents();
+        const system = tile('GRPSYSTEM0001');
+        expect(system.getByText('System')).toBeInTheDocument();
+        expect(system.getByText('Default')).toBeInTheDocument();
+        expect(system.getByText('Created by: System')).toBeInTheDocument();
+        expect(system.getByTestId('agent-tile-usage')).toHaveTextContent('2 steps · Used 1,284 times');
+        expect(system.getByTestId('agent-tile-last-used')).toHaveTextContent(/^last Nov 2[89]$/);
+
+        const template = tile('GRPTEMPLATE01');
+        expect(template.getByTestId('agent-tile-template-badge')).toHaveTextContent('Template');
+        expect(template.queryByText('System')).not.toBeInTheDocument();
+        expect(template.getByTestId('agent-tile-usage')).toHaveTextContent('9 steps · Never used');
+        expect(template.queryByTestId('agent-tile-last-used')).not.toBeInTheDocument();
+
+        expect(tile('GRPOWN0000001').getByText('Created by: nkrt')).toBeInTheDocument();
     });
 
-    test('shows node count and max iterations meta in card', async () => {
-        (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({
-            agents: [mockAgent],
-        });
-        renderPage();
-        await waitFor(() =>
-            expect(screen.getByText(/2 nodes · max 10 iterations/)).toBeInTheDocument()
-        );
+    test('a step with tools carries ↻ and its count, the answering step and any other', async () => {
+        await renderWithBoardAgents();
+        const steps = (id: string) => tile(id).getAllByTestId('agent-tile-step').map(s => s.textContent);
+        expect(steps('GRPSYSTEM0001')).toEqual(['MemoryMemory', 'Agent8 tools']);
+        expect(steps('GRPOWN0000001')).toEqual(['Classify6 tools', 'DraftingLoop · ≤ 3', 'ReviewHuman check']);
+        expect(tile('GRPSYSTEM0001').getByTestId('agent-tile-loop-line'))
+            .toHaveTextContent('calls tools in a loop until it answers · up to 40 rounds');
     });
 
-    test('renders all nodes in the pipeline', async () => {
-        (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({
-            agents: [mockAgent],
-        });
-        renderPage();
-        await waitFor(() => expect(screen.getAllByText('Query Analyzer').length).toBeGreaterThan(0));
-        expect(screen.getAllByText('Retrieval').length).toBeGreaterThan(0);
+    test('For each and Loop get their chips; +N steps counts inner and branch steps with its ↻ count', async () => {
+        await renderWithBoardAgents();
+        const template = tile('GRPTEMPLATE01');
+        expect(template.getAllByTestId('agent-tile-step').map(s => s.textContent))
+            .toEqual(['3 vendorsFor each', 'ReportAnswers', 'ReviewerLLM step']);
+        expect(template.getByTestId('agent-tile-folded')).toHaveTextContent('+5 steps2');
+        expect(tile('GRPOWN0000001').getByTestId('agent-tile-folded')).toHaveTextContent('+3 stepshidden');
     });
 
-    test('the whole tile is a button that opens the agent', async () => {
-        (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({
-            agents: [mockAgent],
-        });
-        renderPage();
-        await waitFor(() =>
-            expect(screen.getByTestId('agent-card-graph-001')).toBeInTheDocument()
-        );
-        expect(screen.getByTestId('agent-card-graph-001')).toHaveAttribute('role', 'button');
-        expect(screen.getByTestId('agent-card-graph-001')).toHaveAccessibleName('Edit agent Default Graph');
+    test('+N opens the hidden tools and how many tools run on how many steps', async () => {
+        await renderWithBoardAgents();
+        const system = tile('GRPSYSTEM0001');
+        expect(system.getAllByTestId('agent-tile-tool').map(c => c.textContent)).toEqual(['Knowledge', 'Web search', 'PDF', 'Todos']);
+        const more = system.getByTestId('agent-tile-more-tools');
+        expect(more).toHaveTextContent('+2');
+        await userEvent.click(more);
+        const menu = within(system.getByTestId('agent-tile-tools-menu'));
+        expect(menu.getByText('Files')).toBeInTheDocument();
+        expect(menu.getByText('fs_write, fs_read, fs_list')).toBeInTheDocument();
+        expect(menu.getByText('Helpers')).toBeInTheDocument();
+        expect(menu.getByText('spawn_agent')).toBeInTheDocument();
+        expect(system.getByTestId('agent-tile-tools-summary')).toHaveTextContent('8 tools on 1 step');
+        // The menu doesn't select the tile.
+        expect(screen.getByTestId('agent-tile-GRPSYSTEM0001')).toHaveAttribute('data-selected', 'false');
+        // Own agent: four tool chips, nothing hidden.
+        expect(tile('GRPOWN0000001').queryByTestId('agent-tile-more-tools')).not.toBeInTheDocument();
+        expect(tile('GRPOWN0000001').getAllByTestId('agent-tile-tool').map(c => c.textContent))
+            .toEqual(['Web search', 'PDF', 'Todos', 'Files ×3']);
     });
 
-    // ── Collapsible details ───────────────────────────────────────────────────
-
-    test('expands details section when "Show details" is clicked, without opening the agent', async () => {
-        (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({
-            agents: [mockAgent],
-        });
+    test('tiles keep one shape for 1, 5 and 100 steps', async () => {
+        withAgents([chainAgent(1), chainAgent(5), chainAgent(100)]);
         renderPage();
-        await waitFor(() => screen.getByText('▼ Show details'));
+        await waitFor(() => expect(screen.getByTestId('agent-tile-GRPCHAIN100')).toBeInTheDocument());
+        const tiles = [1, 5, 100].map(n => screen.getByTestId(`agent-tile-GRPCHAIN${n}`));
+        expect(new Set(tiles.map(el => el.className)).size).toBe(1);
+        expect(tile('GRPCHAIN1').queryByTestId('agent-tile-folded')).not.toBeInTheDocument();
+        expect(tile('GRPCHAIN5').getByTestId('agent-tile-folded')).toHaveTextContent('+3 steps');
+        expect(tile('GRPCHAIN100').getByTestId('agent-tile-folded')).toHaveTextContent('+98 steps3');
+        tiles.forEach(el => expect(within(el).getAllByTestId('agent-tile-step').length).toBeLessThanOrEqual(3));
+        expect(tile('GRPCHAIN1').getByText('None · one model call')).toBeInTheDocument();
+    });
 
-        await userEvent.click(screen.getByText('▼ Show details'));
-        expect(screen.getByText('Graph ID')).toBeInTheDocument();
-        expect(screen.getByText('graph-001')).toBeInTheDocument();
-        // The toggle sits inside the clickable tile but must not navigate
+    test('a step chip opens the editor at that step', async () => {
+        await renderWithBoardAgents();
+        await userEvent.click(tile('GRPOWN0000001').getByRole('button', { name: 'Open Deep research in the editor at Drafting' }));
+        expect(mockNavigate).toHaveBeenCalledWith('/agents/GRPOWN0000001?step=drafting');
+        expect(screen.getByTestId('agent-dock-empty')).toBeInTheDocument();
+    });
+
+    test('the tile action: Edit opens yours, Fork and Use template copy and open the copy', async () => {
+        (agentsService.forkAgent as jest.Mock).mockResolvedValue({ graphId: 'GRPFORK00001' });
+        await renderWithBoardAgents();
+        await userEvent.click(tile('GRPOWN0000001').getByTestId('agent-tile-action-edit'));
+        expect(mockNavigate).toHaveBeenLastCalledWith('/agents/GRPOWN0000001');
+
+        await userEvent.click(tile('GRPSYSTEM0001').getByTestId('agent-tile-action-fork'));
+        await waitFor(() => expect(agentsService.forkAgent).toHaveBeenCalledWith(mockToken, 'GRPSYSTEM0001'));
+        await waitFor(() => expect(mockNavigate).toHaveBeenLastCalledWith('/agents/GRPFORK00001'));
+
+        await userEvent.click(tile('GRPTEMPLATE01').getByTestId('agent-tile-action-useTemplate'));
+        await waitFor(() => expect(agentsService.forkAgent).toHaveBeenCalledWith(mockToken, 'GRPTEMPLATE01'));
+    });
+
+    test('a failed fork shows a toast and stays', async () => {
+        (agentsService.forkAgent as jest.Mock).mockRejectedValue(new Error('boom'));
+        await renderWithBoardAgents();
+        await userEvent.click(tile('GRPSYSTEM0001').getByTestId('agent-tile-action-fork'));
+        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Could not fork the agent'));
         expect(mockNavigate).not.toHaveBeenCalled();
     });
 
-    test('collapses details section when "Hide details" is clicked', async () => {
-        (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({
-            agents: [mockAgent],
-        });
-        renderPage();
-        await waitFor(() => screen.getByText('▼ Show details'));
+    // ── Dock ─────────────────────────────────────────────────────────────────
 
-        await userEvent.click(screen.getByText('▼ Show details'));
-        expect(screen.getByText('▲ Hide details')).toBeInTheDocument();
+    test('the dock is empty on load and fills with the clicked agent', async () => {
+        await renderWithBoardAgents();
+        expect(dock().getByTestId('agent-dock-empty')).toHaveTextContent('Select an agent to see its details and actions');
+        expect(screen.queryByTestId('agent-dock-actions')).not.toBeInTheDocument();
 
-        await userEvent.click(screen.getByText('▲ Hide details'));
-        expect(screen.queryByText('Graph ID')).not.toBeInTheDocument();
+        await userEvent.click(screen.getByTestId('agent-tile-GRPSYSTEM0001'));
+        expect(screen.getByTestId('agent-tile-GRPSYSTEM0001')).toHaveAttribute('data-selected', 'true');
+        expect(dock().getByTestId('agent-dock-graph-id')).toHaveTextContent('GRPSYSTEM0001');
+        expect(dock().getByTestId('agent-dock-times-used')).toHaveTextContent('1,284');
+        expect(dock().getByTestId('agent-dock-steps')).toHaveTextContent('2');
+        expect(dock().getByTestId('agent-dock-helpers')).toHaveTextContent('3');
+        expect(dock().getByText('40')).toBeInTheDocument();
+        expect(dock().getByText('Test runs from the editor aren’t counted.')).toBeInTheDocument();
+
+        await userEvent.click(screen.getByTestId('agent-tile-GRPTEMPLATE01'));
+        expect(dock().getByTestId('agent-dock-last-used')).toHaveTextContent('Never');
     });
 
-    // ── Navigation ────────────────────────────────────────────────────────────
+    test('the dock actions match the agent kind', async () => {
+        await renderWithBoardAgents();
+        const actions = () => within(screen.getByTestId('agent-dock-actions')).getAllByRole('button').map(b => b.textContent);
 
-    test('navigates to /agents/:graphId when the tile is clicked', async () => {
-        (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({
-            agents: [mockAgent],
-        });
-        renderPage();
-        await waitFor(() => screen.getByTestId('agent-card-graph-001'));
+        await userEvent.click(screen.getByTestId('agent-tile-GRPSYSTEM0001'));
+        expect(actions()).toEqual(['Open in editor', 'Try it', 'Fork', 'Export YAML or JSON']);
+        expect(dock().getByText('System agents are read-only.')).toBeInTheDocument();
 
-        await userEvent.click(screen.getByTestId('agent-card-graph-001'));
-        expect(mockNavigate).toHaveBeenCalledWith('/agents/graph-001');
+        await userEvent.click(screen.getByTestId('agent-tile-GRPTEMPLATE01'));
+        expect(actions()).toEqual(['Use template', 'Open in editor', 'Try it', 'Export YAML or JSON']);
+        expect(dock().getByText(/Templates are read-only/)).toBeInTheDocument();
+
+        await userEvent.click(screen.getByTestId('agent-tile-GRPOWN0000001'));
+        expect(actions()).toEqual(['Open in editor', 'Try it', 'Export YAML or JSON', 'Delete agent']);
+        expect(dock().queryByText(/read-only/)).not.toBeInTheDocument();
+
+        await userEvent.click(dock().getByTestId('agent-dock-try-it'));
+        expect(mockNavigate).toHaveBeenLastCalledWith('/agents/GRPOWN0000001?tryIt=1');
+        await userEvent.click(dock().getByTestId('agent-dock-open'));
+        expect(mockNavigate).toHaveBeenLastCalledWith('/agents/GRPOWN0000001');
     });
 
-    // ── Create agent ──────────────────────────────────────────────────────────
-
-    test('renders a Create agent button that navigates to /agents/new', async () => {
-        (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({
-            agents: [mockAgent],
-        });
-        renderPage();
-        await waitFor(() =>
-            expect(screen.getByRole('button', { name: /create agent/i })).toBeInTheDocument()
-        );
-
-        await userEvent.click(screen.getByRole('button', { name: /create agent/i }));
-        expect(mockNavigate).toHaveBeenCalledWith('/agents/new');
+    test('Export downloads the export endpoint’s text as it is', async () => {
+        (agentSpecService.exportAgentSpec as jest.Mock).mockResolvedValue('specVersion: 1\nname: "Deep research"\n');
+        await renderWithBoardAgents();
+        await userEvent.click(screen.getByTestId('agent-tile-GRPOWN0000001'));
+        await userEvent.click(dock().getByTestId('agent-dock-export'));
+        await userEvent.click(dock().getByTestId('agent-dock-export-yaml'));
+        await waitFor(() => expect(agentSpecService.downloadSpec).toHaveBeenCalledWith(
+            'specVersion: 1\nname: "Deep research"\n', 'Deep research', 'yaml'
+        ));
+        expect(agentSpecService.exportAgentSpec).toHaveBeenCalledWith(mockToken, 'GRPOWN0000001', 'yaml');
     });
 
-    // ── System default agents ─────────────────────────────────────────────────
+    test('Delete agent asks first, then removes the tile', async () => {
+        (agentsService.deleteAgent as jest.Mock).mockResolvedValue(undefined);
+        await renderWithBoardAgents();
+        await userEvent.click(screen.getByTestId('agent-tile-GRPOWN0000001'));
+        await userEvent.click(dock().getByTestId('agent-dock-delete'));
+        expect(screen.getByText('Delete Deep research?')).toBeInTheDocument();
+        expect(agentsService.deleteAgent).not.toHaveBeenCalled();
 
-    test('system agent tile opens read-only (View) and carries only a Fork button', async () => {
-        const systemAgent = {
-            ...mockAgent,
-            graphId: 'system-graph-001',
-            name: 'Shared Default',
-            isSystem: true,
-        };
-        (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({
-            agents: [systemAgent],
-        });
-        renderPage();
-        await waitFor(() => expect(screen.getByText('System')).toBeInTheDocument());
-        expect(
-            screen.getByText('Shared system agent — read-only. Fork it to get your own editable copy.')
-        ).toBeInTheDocument();
-        // The tile itself is the View affordance — no separate View button
-        expect(screen.getByTestId('agent-card-system-graph-001')).toHaveAccessibleName('View agent Shared Default');
-        expect(screen.queryByText(/👁️|View/)).not.toBeInTheDocument();
-        expect(screen.getByRole('button', { name: /fork agent shared default/i })).toBeInTheDocument();
-
-        await userEvent.click(screen.getByTestId('agent-card-system-graph-001'));
-        expect(mockNavigate).toHaveBeenCalledWith('/agents/system-graph-001');
+        await userEvent.click(screen.getByTestId('agents-delete-confirm-button'));
+        await waitFor(() => expect(agentsService.deleteAgent).toHaveBeenCalledWith(mockToken, 'GRPOWN0000001'));
+        await waitFor(() => expect(screen.queryByTestId('agent-tile-GRPOWN0000001')).not.toBeInTheDocument());
+        expect(dock().getByTestId('agent-dock-empty')).toBeInTheDocument();
     });
 
-    test('forking a system agent calls the fork endpoint and opens the fork', async () => {
-        const systemAgent = {
-            ...mockAgent,
-            graphId: 'system-graph-001',
-            name: 'Shared Default',
-            isSystem: true,
-        };
-        (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({
-            agents: [systemAgent],
-        });
-        (agentsService.forkAgent as jest.Mock).mockResolvedValueOnce({
-            ...systemAgent,
-            graphId: 'fork-001',
-            name: 'Shared Default-3-forked',
-            isSystem: false,
-        });
-        renderPage();
-        await waitFor(() => screen.getByRole('button', { name: /fork agent shared default/i }));
-
-        await userEvent.click(screen.getByRole('button', { name: /fork agent shared default/i }));
-        await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/agents/fork-001'));
-        expect(agentsService.forkAgent).toHaveBeenCalledWith(mockToken, 'system-graph-001');
+    test('the dock collapses to a rail and opens again', async () => {
+        await renderWithBoardAgents();
+        await userEvent.click(screen.getByTestId('agent-dock-collapse'));
+        expect(screen.queryByTestId('agent-dock')).not.toBeInTheDocument();
+        await userEvent.click(screen.getByTestId('agent-dock-expand'));
+        expect(screen.getByTestId('agent-dock')).toBeInTheDocument();
     });
 
-    test('a failed fork surfaces a toast instead of navigating', async () => {
-        const systemAgent = { ...mockAgent, graphId: 'system-graph-001', name: 'Shared Default', isSystem: true };
-        (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({ agents: [systemAgent] });
-        (agentsService.forkAgent as jest.Mock).mockRejectedValueOnce(new Error('nope'));
-        renderPage();
-        await waitFor(() => screen.getByRole('button', { name: /fork agent shared default/i }));
+    // ── Import ───────────────────────────────────────────────────────────────
 
-        await userEvent.click(screen.getByRole('button', { name: /fork agent shared default/i }));
-        await waitFor(() => expect(mockShowToast).toHaveBeenCalled());
+    test('importing an invalid file lists its issues and opens nothing', async () => {
+        (agentSpecService.importAgentSpec as jest.Mock).mockResolvedValue({
+            issues: [
+                { line: 15, stepId: 'report', message: "Step 'report' reads 'verdicts', which no step before it writes." },
+                { message: 'The spec has no steps.' },
+            ],
+        });
+        await renderWithBoardAgents();
+        const file = new File(['name: broken\n'], 'broken.agent.yaml', { type: 'application/yaml' });
+        await userEvent.upload(screen.getByTestId('agents-import-input'), file);
+
+        const issues = await screen.findByTestId('agents-import-issues');
+        expect(screen.getByText('broken.agent.yaml wasn’t imported')).toBeInTheDocument();
+        expect(within(issues).getByText('Line 15 · report')).toBeInTheDocument();
+        expect(within(issues).getByText(/reads 'verdicts'/)).toBeInTheDocument();
+        expect(within(issues).getByText('The spec has no steps.')).toBeInTheDocument();
+        expect(agentSpecService.importAgentSpec).toHaveBeenCalledWith(mockToken, 'name: broken\n', 'yaml');
         expect(mockNavigate).not.toHaveBeenCalled();
     });
 
-    // ── Category sidebar + ownership chips ────────────────────────────────────
+    test('importing a valid file opens the new agent', async () => {
+        (agentSpecService.importAgentSpec as jest.Mock).mockResolvedValue({ agent: { graphId: 'GRPIMPORTED1' } });
+        await renderWithBoardAgents();
+        const file = new File(['{"specVersion":1}'], 'copy.agent.json', { type: 'application/json' });
+        await userEvent.upload(screen.getByTestId('agents-import-input'), file);
+        await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/agents/GRPIMPORTED1'));
+        expect(agentSpecService.importAgentSpec).toHaveBeenCalledWith(mockToken, '{"specVersion":1}', 'json');
+    });
 
-    test('category sections filter the grid; Conversation is the default view', async () => {
-        const memoryAgent = {
-            ...mockAgent,
-            graphId: 'graph-mem',
-            name: 'Memory Agent',
-            isDefault: false,
-            category: 'MEMORY',
-        };
-        (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({
-            agents: [mockAgent, memoryAgent], // mockAgent has no category → CONVERSATION
-        });
+    // ── Filters ──────────────────────────────────────────────────────────────
+
+    test('Show filters: Created by me, System agents and Templates, with the count in the sub-bar', async () => {
+        await renderWithBoardAgents();
+        const shown = () => screen.getAllByTestId(/^agent-tile-GRP/).map(el => el.getAttribute('data-testid'));
+        expect(screen.getByTestId('agents-count')).toHaveTextContent('3 of 3');
+
+        await userEvent.click(screen.getByTestId('agents-show-templates'));
+        expect(shown()).toEqual(['agent-tile-GRPTEMPLATE01']);
+        expect(screen.getByTestId('agents-count')).toHaveTextContent('1 of 3');
+
+        await userEvent.click(screen.getByTestId('agents-show-system'));
+        expect(shown()).toEqual(['agent-tile-GRPSYSTEM0001']);
+
+        await userEvent.click(screen.getByTestId('agents-filter-mine'));
+        expect(shown()).toEqual(['agent-tile-GRPOWN0000001']);
+
+        await userEvent.click(screen.getByTestId('agents-filter-all'));
+        expect(shown()).toHaveLength(3);
+    });
+
+    test('search filters tiles by name', async () => {
+        await renderWithBoardAgents();
+        await userEvent.type(screen.getByTestId('agents-search'), 'claim');
+        expect(screen.getAllByTestId(/^agent-tile-GRP/).map(el => el.getAttribute('data-testid'))).toEqual(['agent-tile-GRPTEMPLATE01']);
+        await userEvent.clear(screen.getByTestId('agents-search'));
+        await userEvent.type(screen.getByTestId('agents-search'), 'nothing like it');
+        expect(screen.getByText('No agents match “nothing like it”')).toBeInTheDocument();
+    });
+
+    test('categories filter the grid; Conversation is the default', async () => {
+        withAgents([ownAgent(), ownAgent({ graphId: 'GRPMEMORY0001', name: 'Memory Agent', category: 'MEMORY' })]);
         renderPage();
-        // Conversation is selected by default: the memory agent is hidden
-        await waitFor(() => expect(screen.getByText('Default Graph')).toBeInTheDocument());
+        await waitFor(() => expect(screen.getByText('Deep research')).toBeInTheDocument());
         expect(screen.queryByText('Memory Agent')).not.toBeInTheDocument();
 
         await userEvent.click(screen.getByTestId('agents-category-memory'));
         expect(screen.getByText('Memory Agent')).toBeInTheDocument();
-        expect(screen.queryByText('Default Graph')).not.toBeInTheDocument();
+        expect(screen.queryByText('Deep research')).not.toBeInTheDocument();
+        expect(screen.getByTestId('agents-sub-bar')).toHaveTextContent('Memory');
+    });
 
-        await userEvent.click(screen.getByTestId('agents-category-conversation'));
-        expect(screen.getByText('Default Graph')).toBeInTheDocument();
-        expect(screen.queryByText('Memory Agent')).not.toBeInTheDocument();
+    test('Used for lists the agents behind app features and picks one', async () => {
+        const titleAgent = ownAgent({ graphId: 'GRPTITLE00001', name: 'Title Creator', isSystem: true, category: 'TITLE_CREATOR', requestType: 'CONVERSATION_TITLE' });
+        withAgents([ownAgent(), titleAgent]);
+        renderPage();
+        await waitFor(() => expect(screen.getByText('Deep research')).toBeInTheDocument());
+        const usedFor = within(screen.getByTestId('agents-used-for-panel'));
+        expect(usedFor.getByText('Conversation title')).toBeInTheDocument();
+        await userEvent.click(usedFor.getByTestId('agents-used-for-GRPTITLE00001'));
+        expect(screen.getByTestId('agent-tile-GRPTITLE00001')).toHaveAttribute('data-selected', 'true');
+        expect(dock().getByTestId('agent-dock-graph-id')).toHaveTextContent('GRPTITLE00001');
+    });
+
+    test('Create agent opens a new agent; the sidebar collapses to a rail', async () => {
+        await renderWithBoardAgents();
+        await userEvent.click(screen.getByTestId('create-agent-button'));
+        expect(mockNavigate).toHaveBeenCalledWith('/agents/new');
+        await userEvent.click(screen.getByTestId('agents-sidebar-collapse'));
+        expect(screen.getByTestId('agents-sidebar-rail')).toBeInTheDocument();
+        await userEvent.click(screen.getByTestId('agents-sidebar-expand'));
+        expect(screen.getByTestId('agents-category-sidebar')).toBeInTheDocument();
     });
 
     // ── Mobile ─────────────────────────────────────────────────────────────────
@@ -374,156 +444,70 @@ describe('AgentsPage Component', () => {
             (useWindowSize as jest.Mock).mockReturnValue({ width: 500 });
         });
 
-        const memoryAgent = {
-            ...mockAgent,
-            graphId: 'graph-mem',
-            name: 'Memory Agent',
-            isDefault: false,
-            category: 'MEMORY',
-        };
+        const memoryAgent = () => ownAgent({ graphId: 'GRPMEMORY0001', name: 'Memory Agent', category: 'MEMORY' });
         const mobileMenu = () => within(screen.getByTestId('mobile-menu-content'));
         const agentsGrid = () => within(screen.getByTestId('agents-grid'));
 
         test('picking a category in the menu filters both lists and leaves the menu open', async () => {
-            (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({
-                agents: [mockAgent, memoryAgent],
-            });
+            withAgents([ownAgent(), memoryAgent()]);
             renderPage();
-            await waitFor(() => expect(agentsGrid().getByText('Default Graph')).toBeInTheDocument());
+            await waitFor(() => expect(agentsGrid().getByText('Deep research')).toBeInTheDocument());
 
             expect(screen.getByTestId('mobile-menu-title')).toHaveTextContent('Categories');
             mockSetLeftSidebarExpanded.mockClear();
             await userEvent.click(mobileMenu().getByTestId('agents-menu-category-memory'));
 
             expect(agentsGrid().getByText('Memory Agent')).toBeInTheDocument();
-            expect(mobileMenu().getByTestId('agents-menu-agent-graph-mem')).toBeInTheDocument();
-            expect(mobileMenu().queryByTestId(`agents-menu-agent-${mockAgent.graphId}`)).not.toBeInTheDocument();
+            expect(mobileMenu().getByTestId('agents-menu-agent-GRPMEMORY0001')).toBeInTheDocument();
             expect(mockSetLeftSidebarExpanded).not.toHaveBeenCalledWith(false);
         });
 
-        test('tapping an agent closes the menu and scrolls to its expanded card', async () => {
+        test('tapping an agent in the menu closes it and scrolls to its tile', async () => {
             const scrollIntoView = jest.fn();
             window.HTMLElement.prototype.scrollIntoView = scrollIntoView;
-            (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({
-                agents: [mockAgent, memoryAgent],
-            });
+            withAgents([ownAgent(), memoryAgent()]);
             renderPage();
-            await waitFor(() => expect(agentsGrid().getByText('Default Graph')).toBeInTheDocument());
+            await waitFor(() => expect(agentsGrid().getByText('Deep research')).toBeInTheDocument());
 
             await userEvent.type(mobileMenu().getByTestId('mobile-menu-search'), 'memory');
-            await userEvent.click(mobileMenu().getByTestId('agents-menu-agent-graph-mem'));
+            await userEvent.click(mobileMenu().getByTestId('agents-menu-agent-GRPMEMORY0001'));
 
             expect(mockSetLeftSidebarExpanded).toHaveBeenCalledWith(false);
             await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
             expect(agentsGrid().getByText('Memory Agent')).toBeInTheDocument();
-            expect(agentsGrid().getByRole('button', { name: /hide details/i })).toHaveAttribute('aria-expanded', 'true');
             expect(mockNavigate).not.toHaveBeenCalled();
         });
 
-        test('menu search filters by name across categories, and the ownership chips apply', async () => {
-            const systemAgent = { ...mockAgent, graphId: 'sys-1', name: 'Shared Default', isDefault: false, isSystem: true };
-            (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({
-                agents: [mockAgent, memoryAgent, systemAgent],
-            });
+        test('tiles only: no Create agent, tile action, step links or dock', async () => {
+            withAgents([ownAgent(), systemAgent()]);
             renderPage();
-            await waitFor(() => expect(agentsGrid().getByText('Default Graph')).toBeInTheDocument());
-
-            await userEvent.type(mobileMenu().getByTestId('mobile-menu-search'), 'e');
-            expect(mobileMenu().getByTestId('agents-menu-agent-graph-mem')).toBeInTheDocument();
-            expect(mobileMenu().getByTestId('agents-menu-agent-sys-1')).toBeInTheDocument();
-
-            await userEvent.click(mobileMenu().getByTestId('agents-menu-filter-mine'));
-            expect(mobileMenu().queryByTestId('agents-menu-agent-sys-1')).not.toBeInTheDocument();
-        });
-
-        test('shows the cards only: no Create agent, Fork or fork hint', async () => {
-            const systemAgent = { ...mockAgent, graphId: 'sys-1', name: 'Shared Default', isDefault: false, isSystem: true };
-            (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({
-                agents: [mockAgent, systemAgent],
-            });
-            renderPage();
-            await waitFor(() => expect(agentsGrid().getByText('Shared Default')).toBeInTheDocument());
+            await waitFor(() => expect(screen.getByTestId('agent-tile-GRPSYSTEM0001')).toBeInTheDocument());
 
             expect(screen.queryByTestId('create-agent-button')).not.toBeInTheDocument();
             expect(screen.queryByTestId('menu-create-agent-button')).not.toBeInTheDocument();
-            expect(screen.queryByRole('button', { name: /fork agent shared default/i })).not.toBeInTheDocument();
-            expect(screen.queryByText(/Fork it to get your own editable copy/)).not.toBeInTheDocument();
+            expect(screen.queryByTestId('agent-tile-action-fork')).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', { name: /in the editor at/ })).not.toBeInTheDocument();
+            expect(screen.queryByTestId('agent-dock')).not.toBeInTheDocument();
         });
 
-        test('opening a card still goes to the agent page, which shows the desktop notice', async () => {
-            (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({ agents: [mockAgent] });
+        test('tapping a tile opens the agent page', async () => {
+            withAgents([ownAgent()]);
             renderPage();
-            await waitFor(() => expect(agentsGrid().getByText('Default Graph')).toBeInTheDocument());
-
-            await userEvent.click(agentsGrid().getByText('Default Graph'));
-            expect(mockNavigate).toHaveBeenCalledWith(`/agents/${mockAgent.graphId}`);
+            await waitFor(() => expect(agentsGrid().getByText('Deep research')).toBeInTheDocument());
+            await userEvent.click(screen.getByTestId('agent-tile-GRPOWN0000001'));
+            expect(mockNavigate).toHaveBeenCalledWith('/agents/GRPOWN0000001');
         });
 
-        test('at tablet width (menu header, editor available) Create agent and Fork stay', async () => {
+        test('at tablet width (menu header, editor available) Create agent and the tile action stay', async () => {
             (useWindowSize as jest.Mock).mockReturnValue({ width: 950 });
-            const systemAgent = { ...mockAgent, graphId: 'sys-1', name: 'Shared Default', isDefault: false, isSystem: true };
-            (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({
-                agents: [mockAgent, systemAgent],
-            });
+            withAgents([ownAgent(), systemAgent()]);
             renderPage();
-            await waitFor(() => expect(agentsGrid().getByText('Shared Default')).toBeInTheDocument());
+            await waitFor(() => expect(screen.getByTestId('agent-tile-GRPSYSTEM0001')).toBeInTheDocument());
 
             expect(screen.getByTestId('create-agent-button')).toBeInTheDocument();
-            expect(screen.getByRole('button', { name: /fork agent shared default/i })).toBeInTheDocument();
-
+            expect(tile('GRPSYSTEM0001').getByTestId('agent-tile-action-fork')).toBeInTheDocument();
             await userEvent.click(screen.getByTestId('menu-create-agent-button'));
             expect(mockNavigate).toHaveBeenCalledWith('/agents/new');
         });
-    });
-
-    test('"Created by me" chip hides System agents', async () => {
-        const systemAgent = { ...mockAgent, graphId: 'sys-1', name: 'Shared Default', isDefault: false, isSystem: true };
-        (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({
-            agents: [mockAgent, systemAgent],
-        });
-        renderPage();
-        await waitFor(() => expect(screen.getByText('Shared Default')).toBeInTheDocument());
-
-        await userEvent.click(screen.getByTestId('agents-filter-mine'));
-        expect(screen.getByText('Default Graph')).toBeInTheDocument();
-        expect(screen.queryByText('Shared Default')).not.toBeInTheDocument();
-
-        await userEvent.click(screen.getByTestId('agents-filter-all'));
-        expect(screen.getByText('Shared Default')).toBeInTheDocument();
-    });
-
-    test('does not show System default badge for customer agents', async () => {
-        (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({
-            agents: [mockAgent],
-        });
-        renderPage();
-        await waitFor(() => expect(screen.getByText('Default Graph')).toBeInTheDocument());
-        expect(screen.queryByText('System')).not.toBeInTheDocument();
-    });
-
-    // ── Multiple agents ───────────────────────────────────────────────────────
-
-    test('renders multiple agent cards', async () => {
-        const secondAgent = {
-            ...mockAgent,
-            graphId: 'graph-002',
-            name: 'Reflective Agent',
-            isDefault: false,
-        };
-        (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({
-            agents: [mockAgent, secondAgent],
-        });
-        renderPage();
-        await waitFor(() => expect(screen.getByText('Default Graph')).toBeInTheDocument());
-        expect(screen.getByText('Reflective Agent')).toBeInTheDocument();
-    });
-
-    test('passes the bearer token to getCustomerAgents', async () => {
-        (useAuth as jest.Mock).mockReturnValue({
-            getAccessTokenSilently: jest.fn().mockResolvedValue('mock-token'),
-        });
-        (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({ agents: [] });
-        renderPage();
-        await waitFor(() => expect(agentsService.getCustomerAgents).toHaveBeenCalledWith('mock-token'));
     });
 });
