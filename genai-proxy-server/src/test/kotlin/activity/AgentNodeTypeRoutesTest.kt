@@ -157,6 +157,26 @@ class AgentNodeTypeRoutesTest {
     }
 
     @Test
+    fun `an agent that still holds a removed type can be renamed`() = testApplication {
+        setUpRoutes()
+        val stored = mapOf(
+            "graphId" to s("GR1"), "customerId" to s("CU-1"), "name" to s("Mine"),
+            "nodeIds" to AttributeValue.builder().l(s("NODa"), s("NODr")).build(),
+            "entryPoint" to s("NODa"),
+            "edges" to s("""{"edges":[{"from":"NODa","to":"NODr"},{"from":"NODr","to":"__end__"}]}"""),
+        )
+        coEvery { graphRepo.getCustomerGraph("GR1") } returns stored
+        coEvery { graphRepo.listCustomerGraphNodes("CU-1") } returns listOf(
+            mapOf("nodeId" to s("NODa"), "nodeType" to s("MEMORY"), "name" to s("Memory"), "config" to s("{}")),
+            mapOf("nodeId" to s("NODr"), "nodeType" to s("RETRIEVAL"), "name" to s("Retrieval"), "config" to s("{}")),
+        )
+
+        val response = send("/api/v1/agents/GR1", """{"name":"Renamed"}""", method = "PUT")
+
+        assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+    }
+
+    @Test
     fun `presets outside the list are refused on create and update`() = testApplication {
         setUpRoutes()
         coEvery { presetRepo.getPreset("PRE1") } returns NodePreset(presetId = "PRE1", name = "Old", nodeType = "GENERATION")
