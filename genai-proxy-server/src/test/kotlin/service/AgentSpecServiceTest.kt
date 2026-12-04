@@ -325,6 +325,26 @@ class AgentSpecServiceTest {
     }
 
     @Test
+    fun `anchors and aliases are a syntax issue on their line, before any expansion`() = runTest {
+        val laughs = buildString {
+            append("specVersion: 1\nname: x\na0: &a0 [x, x, x]\n")
+            for (i in 1..12) append("a$i: &a$i [*a${i - 1}, *a${i - 1}, *a${i - 1}]\n")
+            append("steps: []\n")
+        }
+        val cases = mapOf(
+            laughs to 3,
+            "specVersion: 1\nname: x\nsteps: &s [1, *s]\n" to 3,
+            "specVersion: 1\nname: &n x\ndescription: *n\n" to 2,
+        )
+        for ((text, line) in cases) {
+            val check = specs.validate("A", text, null)
+            assertFalse(check.valid)
+            assertEquals("Anchors and aliases (& and *) aren't supported.", check.issues.single().message)
+            assertEquals(line, check.issues.single().line)
+        }
+    }
+
+    @Test
     fun `the YAML writer keeps every text exactly`() {
         val texts = listOf(
             "plain", "yes", "No", "true", "null", "~", "12", "1.5", "{item.model}", "a: b", "a #b", "- x", "[x]",
