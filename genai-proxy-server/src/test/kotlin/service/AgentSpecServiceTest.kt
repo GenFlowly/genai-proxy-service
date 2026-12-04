@@ -422,20 +422,39 @@ class AgentSpecServiceTest {
     }
 
     @Test
-    fun `a System template that no longer matches its file is imported again and the old one removed`() = runTest {
+    fun `a System template that no longer matches its file is updated in place, keeping its id`() = runTest {
         val templates = AgentTemplateService(specs, f.graphRepo, f.graphService)
         templates.seed()
-        val first = f.graphs.values.single { it["customerId"]?.s() == "System" }["graphId"]!!.s()
+        val id = AgentTemplateService.graphIdOf("claim-comparison.agent.yaml")
+        assertEquals(listOf(id), f.graphs.values.filter { it["customerId"]?.s() == "System" }.map { it["graphId"]!!.s() })
         // Someone changed the stored template: the file wins at the next start.
         val nodes = f.nodes.getValue("System")
         val i = nodes.indexOfFirst { it["name"]!!.s() == "Reviewer" }
         nodes[i] = nodes[i] + ("config" to AttributeValue.builder().s("""{"helper":"HLP_REVIEWER","output_key":"x"}""").build())
         templates.seed()
-        val system = f.graphs.values.filter { it["customerId"]?.s() == "System" }
-        assertEquals(1, system.size)
-        assertTrue(system.single()["graphId"]!!.s() != first)
+        assertEquals(listOf(id), f.graphs.values.filter { it["customerId"]?.s() == "System" }.map { it["graphId"]!!.s() })
+        val (_, text) = templates.templates().single { it.first == "claim-comparison.agent.yaml" }
+        val file = AgentSpecFormat.parse(text, "yaml").root.jsonObject
+        assertEquals(file["steps"]!!.jsonArray.size, specs.export("System", id)["steps"]!!.jsonArray.size)
+        val writes = f.writes
         templates.seed()
-        assertEquals(system.single()["graphId"]!!.s(), f.graphs.values.single { it["customerId"]?.s() == "System" }["graphId"]!!.s())
+        assertEquals(writes, f.writes)
+    }
+
+    @Test
+    fun `a racing start adds no second template, and a copy an earlier seeder made under a random id is removed`() = runTest {
+        f.graphs["GRPOLD000000001"] = mapOf(
+            "customerId" to AttributeValue.builder().s("System").build(),
+            "graphId" to AttributeValue.builder().s("GRPOLD000000001").build(),
+            "name" to AttributeValue.builder().s("Claim comparison").build(),
+            "nodeIds" to AttributeValue.builder().l(emptyList()).build(),
+        )
+        val a = AgentTemplateService(specs, f.graphRepo, f.graphService)
+        val b = AgentTemplateService(specs, f.graphRepo, f.graphService)
+        a.seed()
+        b.seed()
+        assertEquals(listOf(AgentTemplateService.graphIdOf("claim-comparison.agent.yaml")),
+            f.graphs.values.filter { it["customerId"]?.s() == "System" }.map { it["graphId"]!!.s() })
     }
 
     @Test
