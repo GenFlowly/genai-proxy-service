@@ -3,6 +3,9 @@ import { HttpMethod } from '../constants/http'
 import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
 import { Agent } from '../models/agents.models'
+import { applyAgentToCaches } from './agentsService'
+import { getCustomerInstructions } from './instructionService'
+import { upsertInstruction } from '../stores/instructionsStore'
 
 const headers = (token: string) => ({
     'Content-Type': 'application/json',
@@ -84,8 +87,21 @@ export async function importAgentSpec(
         return { issues: body?.issues ?? [{ message: body?.error ?? 'The spec isn’t valid.' }] }
     }
     if (!response.ok) throw await failure(response, 'Importing the agent')
-    const body = (await response.json()) as { agent: Agent }
+    const body = (await response.json()) as { agent: Agent; instructionsCreated?: string[] }
+    // Like create, update and fork: the agent picker and Settings see it without a reload.
+    applyAgentToCaches(body.agent)
+    if (body.instructionsCreated?.length) await learnInstructions(token, body.instructionsCreated)
     return { agent: body.agent }
+}
+
+/** The instructions an import created, into the local list, as createInstruction's write-through does. */
+async function learnInstructions(token: string, names: string[]): Promise<void> {
+    try {
+        const { instructions } = await getCustomerInstructions(token)
+        ;(instructions ?? []).filter(i => names.includes(i.name)).forEach(upsertInstruction)
+    } catch (err) {
+        console.error('Failed to load the instructions an import created', err)
+    }
 }
 
 /** Saves text as a file named after the agent: "<name>.agent.yaml" or ".json". */

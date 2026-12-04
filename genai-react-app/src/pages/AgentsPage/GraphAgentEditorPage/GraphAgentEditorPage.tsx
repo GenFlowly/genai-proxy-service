@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { AgentEditor, AgentTryIt, DEFAULT_NODE_TYPE_INFOS, Icon, TextContainer } from '@genflowly/component-library'
@@ -236,9 +236,11 @@ export default function GraphAgentEditorPage() {
     const isReadOnly = !!agent?.isSystem
 
     // Try it runs the saved agent on the chat's first model (the vendor its
-    // "Platform default" steps use).
+    // "Platform default" steps use). A vendor switched off in the Models card
+    // stays in the config with no model, and the chat skips it, so Try it does too.
     const { config: aiConfigs } = useAI()
-    const testRuns = useAgentTestRuns(isNew ? null : agent?.graphId ?? null, aiConfigs[0], getAccessTokenSilently)
+    const tryItConfig = aiConfigs.find(c => c.aiVendor && c.model?.trim())
+    const testRuns = useAgentTestRuns(isNew ? null : agent?.graphId ?? null, tryItConfig, getAccessTokenSilently)
     const shownRun = testRuns.runs.find(r => r.id === testRuns.shownRunId)
     const tryItLabels = useMemo(() => ({
         title: t('agentsPage.graphEditorPage.tryIt.title'),
@@ -257,7 +259,7 @@ export default function GraphAgentEditorPage() {
     }), [t])
     const tryItDisabled = isNew
         ? t('agentsPage.graphEditorPage.tryIt.saveFirst')
-        : aiConfigs.length === 0
+        : !tryItConfig
             ? t('agentsPage.graphEditorPage.tryIt.noModel')
             : null
 
@@ -360,16 +362,23 @@ export default function GraphAgentEditorPage() {
 
     // The Code view, Import and Export: the spec endpoints. Export downloads the
     // export endpoint's text as it is; an imported file opens as the new agent.
+    // The agent is read through a ref: a new api makes the Code view render its
+    // text again, so a category-only change must leave it as it is.
+    const agentRef = useRef(agent)
+    useEffect(() => { agentRef.current = agent }, [agent])
+    const hasAgent = agent != null
     const specApi = useMemo<AgentSpecApi>(() => ({
         render: async (g, category, format) => renderAgentSpec(await getAccessTokenSilently(), g, category, format),
         check: async (text, format, stepIds) =>
             checkAgentSpec(await getAccessTokenSilently(), text, format, stepIds),
-        exportFile: agent
+        exportFile: hasAgent
             ? format => {
                 const run = async () => {
+                    const current = agentRef.current
+                    if (!current) return
                     try {
-                        const text = await exportAgentSpec(await getAccessTokenSilently(), agent.graphId, format)
-                        downloadSpec(text, agent.name, format)
+                        const text = await exportAgentSpec(await getAccessTokenSilently(), current.graphId, format)
+                        downloadSpec(text, current.name, format)
                     } catch (err: any) {
                         setErrorMessage(err?.message ?? t('agentsPage.graphEditorPage.exportFailed'))
                     }
@@ -384,7 +393,7 @@ export default function GraphAgentEditorPage() {
             if ('issues' in result) return { issues: result.issues }
             navigate(`/agents/${result.agent.graphId}`)
         },
-    }), [agent, getAccessTokenSilently, navigate, t])
+    }), [hasAgent, getAccessTokenSilently, navigate, t])
 
     // Load instructions (instruction picker) and node presets (palette) once
     useEffect(() => {
@@ -462,9 +471,11 @@ export default function GraphAgentEditorPage() {
         [customerId, getAccessTokenSilently]
     )
 
-    const graph: AgentGraph | null = useMemo(() => {
+    // The editor resets its draft whenever `graph` changes identity, so it only
+    // changes when a graph field does: a category save leaves unsaved edits alone.
+    const graphJson = useMemo(() => {
         if (!agent) return null
-        return {
+        const value: AgentGraph = {
             graphId: agent.graphId,
             name: agent.name,
             isDefault: agent.isDefault,
@@ -479,7 +490,9 @@ export default function GraphAgentEditorPage() {
                 config: n.config,
             })),
         }
+        return JSON.stringify(value)
     }, [agent])
+    const graph: AgentGraph | null = useMemo(() => (graphJson ? JSON.parse(graphJson) : null), [graphJson])
 
     // Pre-made palette nodes from the API, mapped onto the library's catalog
     // shape. hasPrompt comes from the underlying primitive; an empty

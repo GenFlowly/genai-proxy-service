@@ -127,7 +127,7 @@ class ProviderStatsServiceTest {
     }
 
     @Test
-    fun `the repository reads only the caller's agent rows, bounded by the dates`() = runTest {
+    fun `the repository reads only the caller's rows of the agent, bounded by the dates`() = runTest {
         val dynamo = mockk<DynamoDbClient>()
         val requests = mutableListOf<QueryRequest>()
         every { dynamo.query(capture(requests)) } returns QueryResponse.builder().items(emptyList()).build()
@@ -138,12 +138,47 @@ class ProviderStatsServiceTest {
 
         val (ranged, all) = requests
         assertEquals("#a = :a AND #r BETWEEN :from AND :to", ranged.keyConditionExpression())
-        assertEquals("CU1#GR1", ranged.expressionAttributeValues()[":a"]!!.s())
-        assertEquals("2026-12-01T00:00:00", ranged.expressionAttributeValues()[":from"]!!.s())
-        assertEquals("#a = :a", all.keyConditionExpression())
-        assertEquals(setOf("#a"), all.expressionAttributeNames().keys)
-        // A row's sort key starts with its time, so the day's bounds hold every row of those days.
-        assertTrue("2026-12-02T23:59:59.5Z#run_2#xai#grok-4.3" < "2026-12-02T23:59:59.999999999Z~")
-        assertTrue("2026-12-01T00:00:00" < "2026-12-01T00:00:00.1Z#run_1#openai#gpt-5.4-nano")
+        assertEquals("CU1", ranged.expressionAttributeValues()[":a"]!!.s())
+        assertEquals("GR1#2026-12-01T00:00:00", ranged.expressionAttributeValues()[":from"]!!.s())
+        assertEquals("GR1#2026-12-02T23:59:59.999999999Z~", ranged.expressionAttributeValues()[":to"]!!.s())
+        assertEquals("GR1#", all.expressionAttributeValues()[":from"]!!.s())
+        assertEquals("GR1#~", all.expressionAttributeValues()[":to"]!!.s())
+        // A row's sort key is its agent then its time, so the day's bounds hold every row of those days, and no other agent's.
+        assertTrue("GR1#2026-12-02T23:59:59.5Z#run_2#xai#grok-4.3" < "GR1#2026-12-02T23:59:59.999999999Z~")
+        assertTrue("GR1#2026-12-01T00:00:00" < "GR1#2026-12-01T00:00:00.1Z#run_1#openai#gpt-5.4-nano")
+        assertTrue("GR10#2026-12-01T00:00:00.1Z#run_1#openai#gpt-5.4-nano" !in "GR1#".."GR1#~")
+    }
+
+    @Test
+    fun `a row is keyed by the account, so the account purge finds it`() = runTest {
+        val dynamo = mockk<DynamoDbClient>()
+        val writes = mutableListOf<software.amazon.awssdk.services.dynamodb.model.BatchWriteItemRequest>()
+        every { dynamo.batchWriteItem(capture(writes)) } returns
+            software.amazon.awssdk.services.dynamodb.model.BatchWriteItemResponse.builder().build()
+        val repo = ProviderStatsRepository(dynamo, KotlinLogging.logger("test"))
+
+        repo.putRun("CU1", "GR1", listOf(ProviderStatsRow("run_1", "2026-12-01T10:00:00Z", ProviderClaimCounts("xai", "grok-4.3"))))
+
+        val item = writes.single().requestItems().values.single().single().putRequest().item()
+        assertEquals("CU1", item["agentKey"]!!.s())
+        assertEquals("GR1#2026-12-01T10:00:00Z#run_1#xai#grok-4.3", item["recordKey"]!!.s())
+    }
+
+    @Test
+    fun `a verdict counts for the sides its checked item names, even when that is the minority statement`() {
+        // Align put xAI's 324 m statement up for checking, and the evidence contradicts it.
+        val edited = events.map { e ->
+            if ("\"step.branch\"" in e && "\"FE2\"" in e) {
+                e.replace(Regex("\"item\": ?\\{.*\\}\\}$"), "\"item\": {\"reference\": \"The Eiffel Tower is about 324 meters tall.\", " +
+                    "\"instead\": \"330 m\", \"why\": \"330 m vs 324 m\", \"agree\": [\"c0000000004\"], \"disagree\": [\"c0000000001\"]}}")
+            } else if ("\"CHK\"" in e && "\"step.end\"" in e) e.replace("\"supported\"", "\"contradicted\"") else e
+        }
+        val run = ClaimAudit.of(edited)!!
+        assertEquals(ClaimAudit.Cluster(setOf("c0000000004"), setOf("c0000000001")), run.verdicts.single().sides)
+
+        val counts = ClaimAudit.counts(run).associateBy { it.vendor }
+        assertEquals(1, counts.getValue("xai").contradicted)
+        assertEquals(0, counts.getValue("openai").contradicted)
+        assertEquals(1, counts.getValue("openai").noEvidence)
     }
 }

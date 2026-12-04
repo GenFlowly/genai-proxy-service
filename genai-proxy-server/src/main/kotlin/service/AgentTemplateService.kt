@@ -2,7 +2,9 @@ package com.genflowly.service
 
 import com.genflowly.DynamoDBConstants.GRAPH_ID_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_NAME_KEY
+import com.genflowly.DynamoDBConstants.GRAPH_NODE_IDS_KEY
 import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
+import com.genflowly.models.api.UpdateAgentRequest
 import com.genflowly.repository.GraphRepository
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -17,10 +19,12 @@ private val logger = KotlinLogging.logger {}
 
 /**
  * Agent templates: specs bundled with the proxy (config/agent-templates),
- * imported as System agents every account sees and can fork. At startup a
- * template with no System agent of its name is imported; one whose System
- * agent no longer matches the file is imported again and the old agent
- * removed (forks are copies, so they keep theirs).
+ * published as System agents every account sees and can fork. Each template
+ * has one graphId, derived from its file name, so a pick, usage and stats
+ * outlive a change to the file. At startup a missing template is created at
+ * that id (a racing instance can't add a second); one that no longer matches
+ * its file has its steps replaced in place (forks are copies, so they keep
+ * theirs).
  */
 class AgentTemplateService(
     private val agentSpecService: AgentSpecService,
@@ -36,19 +40,39 @@ class AgentTemplateService(
     }
 
     suspend fun seed() {
-        val existing = graphRepository.listCustomerGraphs(SYSTEM_GRAPH_OWNER)
-            .mapNotNull { g -> g[GRAPH_NAME_KEY]?.s()?.let { it to g[GRAPH_ID_KEY]?.s() } }
+        val systemAgents = graphRepository.listCustomerGraphs(SYSTEM_GRAPH_OWNER)
         templates().forEach { (file, text) ->
             val spec = AgentSpecFormat.parse(text, "yaml").root as? JsonObject ?: return@forEach
             val name = (spec["name"] as? JsonPrimitive)?.content ?: return@forEach
-            val current = existing.firstOrNull { it.first == name }?.second
-            if (current != null && AgentSpecFormat.sameJson(
-                    canonical(agentSpecService.export(SYSTEM_GRAPH_OWNER, current)), canonical(spec))) {
-                return@forEach
+            val graphId = graphIdOf(file)
+            val current = graphRepository.getCustomerGraph(graphId)
+            when {
+                current == null -> {
+                    val req = agentSpecService.templateRequest(text)
+                    graphService.publishSeededSystemAgent(req, graphId, req.nodes.associate { it.tempId to nodeIdOf(file, it.tempId) })
+                    logger.info { "Seeded agent template '$name' from $file as $graphId" }
+                }
+                AgentSpecFormat.sameJson(canonical(agentSpecService.export(SYSTEM_GRAPH_OWNER, graphId)), canonical(spec)) -> Unit
+                else -> {
+                    val req = agentSpecService.templateRequest(text)
+                    graphService.updateAgent(SYSTEM_GRAPH_OWNER, graphId, UpdateAgentRequest(
+                        name = req.name,
+                        maxIterations = req.maxIterations,
+                        entryPoint = req.entryPoint,
+                        edges = req.edges,
+                        addNodes = req.nodes,
+                        removeNodeIds = current[GRAPH_NODE_IDS_KEY]?.l()?.map { it.s() }.orEmpty(),
+                        category = req.category,
+                    ), isAdmin = true)
+                    logger.info { "Updated agent template '$name' from $file in place ($graphId)" }
+                }
             }
-            val imported = agentSpecService.import(SYSTEM_GRAPH_OWNER, text, "yaml", null)
-            if (current != null) graphService.deleteAgent(SYSTEM_GRAPH_OWNER, current)
-            logger.info { "Seeded agent template '$name' from $file as ${imported.agent.graphId}" + (current?.let { ", replacing $it" } ?: "") }
+            // A copy an earlier seeder imported under a random id.
+            systemAgents.filter { it[GRAPH_NAME_KEY]?.s() == name && it[GRAPH_ID_KEY]?.s() != graphId }.forEach { old ->
+                val oldId = old[GRAPH_ID_KEY]!!.s()
+                graphService.deleteAgent(SYSTEM_GRAPH_OWNER, oldId)
+                logger.info { "Removed the earlier copy $oldId of agent template '$name'" }
+            }
         }
     }
 
@@ -97,5 +121,10 @@ class AgentTemplateService(
 
     companion object {
         private const val DIR = "config/agent-templates"
+
+        /** A template's graphId: the same on every machine and every start. */
+        fun graphIdOf(file: String) = RequestAgentSeeder.seededId("GRP", "agent-template", file)
+
+        private fun nodeIdOf(file: String, stepId: String) = RequestAgentSeeder.seededId("NOD", "agent-template", "$file#$stepId")
     }
 }

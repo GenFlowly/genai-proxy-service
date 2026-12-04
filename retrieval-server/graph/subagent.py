@@ -40,6 +40,7 @@ from content_logging import redact
 
 from graph.credentials import provider_for_vendor, provider_label, resolve_credentials
 from graph.entitlements import entitled_tools
+from graph.model_capabilities import max_output_tokens
 from graph.state import RetrievalState
 from graph_tools.base import UNAVAILABLE_TOOLS_KEY
 
@@ -219,7 +220,7 @@ async def run_subagent(
         "llm_credentials": (parent_state.get("llm_credentials") or {}) if provider == parent_provider else {},
         "llm_provider": provider,
         "llm_model": model,
-        "llm_max_tokens": parent_state.get("llm_max_tokens"),
+        "llm_max_tokens": _child_max_tokens(parent_state, provider, model),
         "conversation_history": [],
         "query_images": [],
         # Subagents start from the delegated task only; the root's attached
@@ -276,6 +277,22 @@ async def run_subagent(
     else:
         out = await _run_child_loop(child_state, recursion_limit, name)
     return {**out, "vendor": provider, "model": model}
+
+
+# A helper's output limit when its model isn't the parent's and the price map
+# doesn't know the model's own cap.
+_FALLBACK_CHILD_MAX_TOKENS = 4096
+
+
+def _child_max_tokens(parent_state: dict, provider: str, model: str | None) -> int | None:
+    """The parent's output limit was resolved for the parent's model. A helper
+    on the same model keeps it; on another model it takes that model's own cap,
+    never more than the parent's."""
+    parent_tokens = parent_state.get("llm_max_tokens")
+    if provider == parent_state.get("llm_provider") and model == parent_state.get("llm_model"):
+        return parent_tokens
+    cap = max_output_tokens(provider, model) or _FALLBACK_CHILD_MAX_TOKENS
+    return min(cap, parent_tokens) if parent_tokens else cap
 
 
 def _refused(message: str) -> dict:

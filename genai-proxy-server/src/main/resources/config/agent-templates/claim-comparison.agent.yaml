@@ -72,6 +72,7 @@ steps:
         Different numbers, dates, units or names for the same fact are always disagree, even when they are close.
         A fact is disputed only when at least one answer disagrees with its reference. A fact every answer agrees with, or only leaves out, is not disputed: leave it out of disputed (it stays in the matrix).
         Every claim has an id; for each fact, list the ids of the claims that state the reference and of those that state something different. Every answer you label agree or disagree on a fact has at least one of its claim ids there.
+        For each disputed fact, give its reference word for word as in the matrix, what the other answers state instead, and the same two lists of claim ids.
       input_template: |-
         Question: {original_query}
 
@@ -96,9 +97,11 @@ steps:
           label: Disputed claims
           type: list
           fields:
-            - { key: claim, label: Claim, type: text }
+            - { key: reference, label: Reference, type: text, description: "The fact's reference, word for word as in the matrix." }
+            - { key: instead, label: Instead, type: text, description: "What the disagreeing claims state instead." }
             - { key: why, label: Why, type: text }
-            - { key: claims, label: Claim ids, type: list, description: "The ids of every claim about this fact, agreeing or not." }
+            - { key: agree, label: Agreeing claims, type: list, description: "The ids of the claims that state the reference." }
+            - { key: disagree, label: Disagreeing claims, type: list, description: "The ids of the claims that state something different." }
   - id: per_claim
     type: FOR_EACH
     name: Each disputed claim
@@ -117,11 +120,12 @@ steps:
           tools: [web_search]
           maxWebSearches: 3
           system_prompt: |-
-            You check one disputed claim against the web. Search for it, read the results, and decide: supported (good sources say so), contradicted (good sources say otherwise) or no evidence (you found nothing reliable).
+            You check one disputed fact against the web: the answers disagree on it, and you check the statement given to you, not what the others say instead. Search for it, read the results, and decide whether that statement holds: supported (good sources say so), contradicted (good sources say otherwise) or no evidence (you found nothing reliable).
             Cite the search results you used with their [n] markers.
           input_template: |-
             Question: {original_query}
-            Disputed claim: {item.claim}
+            Statement to check: {item.reference}
+            What other answers state instead: {item.instead}
             Why it's disputed: {item.why}
           output:
             - { key: verdict, label: Verdict, type: choice, choices: [supported, contradicted, no evidence], audit: true }
