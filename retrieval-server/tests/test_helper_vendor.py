@@ -115,6 +115,25 @@ def _spawn_call(result: dict) -> dict:
 
 
 class HelperVendorTest(unittest.IsolatedAsyncioTestCase):
+    async def test_a_helper_on_another_model_files_its_tokens_under_that_model(self):
+        profile = {"name": "checker", "description": "checks facts", "vendor": "xai", "model": "grok-4.3",
+                   "tools": ["write_todos"]}
+        _, result = await _run_parent(profile, {"openai": "sk-parent", "xai": "xai-key"})
+
+        usage = result["usage"]
+        # Parent's two calls and the helper's one, 7 tokens each; the helper's on its own model.
+        self.assertEqual(usage["total_tokens"], 21)
+        self.assertEqual(usage["by_model"], {"xai/grok-4.3": {
+            "input_tokens": 5, "output_tokens": 2, "total_tokens": 7,
+            "cache_read_tokens": 0, "cache_creation_tokens": 0, "reasoning_tokens": 0}})
+
+    async def test_a_helper_on_the_turns_model_files_nothing_apart(self):
+        profile = {"name": "checker", "description": "checks facts", "tools": ["write_todos"]}
+        _, result = await _run_parent(profile, {"openai": "sk-parent"})
+
+        self.assertEqual(result["usage"]["total_tokens"], 21)
+        self.assertNotIn("by_model", result["usage"])
+
     async def test_a_helper_on_another_vendor_uses_that_vendor_and_its_key(self):
         profile = {"name": "checker", "description": "checks facts", "vendor": "xai", "model": "grok-4.3",
                    "tools": ["write_todos"]}
@@ -212,6 +231,20 @@ class CredentialsForTest(unittest.TestCase):
         self.assertEqual(credentials_module.provider_for_vendor("OPENAI"), "openai")
         self.assertEqual(credentials_module.provider_for_vendor("xai"), "xai")
         self.assertEqual(credentials_module.provider_for_vendor("anthropic"), "anthropic")
+
+
+class UsageByModelTest(unittest.TestCase):
+    def test_the_reducer_sums_totals_and_each_models_part(self):
+        from graph.state import _merge_usage
+
+        a = {"input_tokens": 5, "output_tokens": 2, "total_tokens": 7,
+             "by_model": {"xai/grok-4.3": {"input_tokens": 5, "output_tokens": 2, "total_tokens": 7}}}
+        b = {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4,
+             "by_model": {"xai/grok-4.3": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4}}}
+        merged = _merge_usage(_merge_usage({}, a), b)
+        self.assertEqual(merged["total_tokens"], 11)
+        self.assertEqual(merged["by_model"]["xai/grok-4.3"], {"input_tokens": 8, "output_tokens": 3, "total_tokens": 11})
+        self.assertNotIn("by_model", _merge_usage({}, {"input_tokens": 1}))
 
 
 if __name__ == "__main__":
