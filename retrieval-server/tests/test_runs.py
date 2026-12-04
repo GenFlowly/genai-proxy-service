@@ -95,6 +95,18 @@ class RunRequestTest(unittest.TestCase):
         self.assertEqual(rr.llm_provider, "anthropic")
 
 
+class LateReplyTest(unittest.IsolatedAsyncioTestCase):
+    async def test_replies_waiting_before_a_question_are_dropped_not_taken_as_its_answer(self):
+        from dbos import DBOS
+
+        recv = AsyncMock(side_effect=[{"reply": "late"}, {"reply": "later"}, None])
+        with patch.object(DBOS, "recv_async", recv):
+            dropped = await runs._drain_replies()
+
+        self.assertEqual(dropped, 2)
+        self.assertEqual(recv.await_args_list[-1].kwargs, {"topic": runs._RESUME_TOPIC, "timeout_seconds": 0})
+
+
 class RunAgentGraphTest(unittest.IsolatedAsyncioTestCase):
     async def _run(self, resolve, already_published: int = 0):
         published = []
