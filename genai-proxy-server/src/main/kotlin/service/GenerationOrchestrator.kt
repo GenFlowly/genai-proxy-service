@@ -175,9 +175,10 @@ class GenerationOrchestrator(
     }
 
     /**
-     * Counts a chat turn on the agent it runs: the requested one, else the
-     * customer's default, else the System default (the order the retrieval
-     * server resolves them in). Launched, so the count never delays the turn.
+     * Counts a chat turn on the agent it runs, on the customer's own usage
+     * row: the requested one, else the customer's default, else the System
+     * default (the order the retrieval server resolves them in). Launched, so
+     * the count never delays the turn. Only agentic turns run an agent.
      */
     private fun recordAgentUse(customerId: String, agentId: String?) {
         appScope.launch {
@@ -186,7 +187,7 @@ class GenerationOrchestrator(
                     ?: defaultGraphId(customerId)
                     ?: defaultGraphId(SYSTEM_GRAPH_OWNER)
                     ?: return@runCatching
-                graphRepository.recordAgentUse(graphId)
+                graphRepository.recordAgentUse(customerId, graphId)
             }.onFailure { logger.warn("Could not count a turn on agent {}: {}", agentId ?: "(default)", it.message) }
         }
     }
@@ -223,7 +224,7 @@ class GenerationOrchestrator(
             "responseSchema and tools are mutually exclusive — structured output reserves the vendor's tool channel"
         }
         validateAgentAccess(agentId, customerId)
-        recordAgentUse(customerId, agentId)
+        if (agentic) recordAgentUse(customerId, agentId)
 
         // Blank instructionId means no persona — plain chat, nothing to resolve.
         val instructionResp = resolveInstruction(customerId, instructionId, instructionVersion)
@@ -456,7 +457,7 @@ class GenerationOrchestrator(
             "responseSchema and tools are mutually exclusive — structured output reserves the vendor's tool channel"
         }
         validateAgentAccess(agentId, customerId)
-        if (!testRun) recordAgentUse(customerId, agentId)
+        if (agentic && !testRun) recordAgentUse(customerId, agentId)
 
         // Blank instructionId means no persona — plain chat, nothing to resolve.
         val instructionResp = resolveInstruction(customerId, instructionId, instructionVersion)
