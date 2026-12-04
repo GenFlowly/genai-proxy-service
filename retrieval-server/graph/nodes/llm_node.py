@@ -900,14 +900,16 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         # error. Caller-executed tools are left out: their loop spans requests.
         round_key = node_id or agent_type
         # The built-in tools this step can call: its own `tools` list (any LLM
-        # step), else, for the answering step only, every tool the graph's
-        # Tools steps enable for this request.
+        # step), else, for the answering step only, the tools the graph's
+        # Tools steps enable for this request (never another step's own list).
         enabled_tools = state.get("builtin_tools") or []
         listed_tools = config.get("tools")
         if listed_tools is not None:
             step_tool_names = [t for t in listed_tools if t in enabled_tools]
         elif is_response_node:
-            step_tool_names = list(enabled_tools)
+            answer_tools = state.get("answer_tools")
+            step_tool_names = [t for t in (enabled_tools if answer_tools is None else answer_tools)
+                               if t in enabled_tools]
         else:
             step_tool_names = []
         round_no = None
@@ -953,9 +955,9 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
             # search rather than answer time-sensitive questions from training data.
             today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
             system_prompt = f"{system_prompt}\n\nThe current date is {today} (UTC)."
-            if not tools_off and "spawn_agent" in (state.get("builtin_tools") or []):
+            if not tools_off and "spawn_agent" in step_tool_names:
                 system_prompt += _subagent_listing(state)
-            if not tools_off and "web_search" in (state.get("builtin_tools") or []):
+            if not tools_off and "web_search" in step_tool_names:
                 system_prompt += (
                     " When answering well depends on current, recent, or post-training "
                     "information (news, prices, releases, events, or anything framed as "
@@ -973,7 +975,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
             # is surfaced as the activity log's `reasoning` for the round and recorded
             # in loop_messages; tool_executor clears generated_response after
             # each round so it can never stand in for the final answer.
-            if not tools_off and (state.get("builtin_tools") or state.get("tools")):
+            if not tools_off and (step_tool_names or state.get("tools")):
                 system_prompt += (
                     "\n\nWhenever you decide to call one or more tools, first write a "
                     "single short sentence telling the user what you are about to do "
