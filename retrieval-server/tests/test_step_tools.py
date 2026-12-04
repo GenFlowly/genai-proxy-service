@@ -174,6 +174,42 @@ class StepToolsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({m["step"] for m in update["loop_messages"]}, {"A"})
 
 
+class AnswerToolsTest(unittest.IsolatedAsyncioTestCase):
+    """An answering step without its own `tools` list binds what the graph's
+    Tools steps enable, never another step's own list."""
+
+    def test_the_run_executes_every_list_and_the_answer_inherits_only_the_tools_steps(self):
+        from models import RawData, RetrieveRequest
+        from routes.retrieve import _build_state, _enabled_builtin_tools, _tools_step_tools
+
+        types = {"A": "QUERY_ANALYZER", "TA": "TOOL_EXECUTOR", "B": "RESPONSE_GENERATOR"}
+        configs = {"A": {"tools": ["spawn_agent"]}, "TA": {"tools": ["web_search"]}, "B": {}}
+        self.assertEqual(_enabled_builtin_tools(types, configs), ["web_search", "spawn_agent"])
+        self.assertEqual(_tools_step_tools(types, configs), ["web_search"])
+
+        request = RetrieveRequest(customer_id="c", client="t", data_type="text", raw_data=RawData(query_data="q"),
+                                  llm_credentials={}, memory_enabled=False)
+        state = _build_state(request, configs, ["web_search", "spawn_agent", "search_memories"],
+                             ["web_search", "search_memories"])
+        self.assertEqual(state["builtin_tools"], ["web_search", "spawn_agent"])
+        self.assertEqual(state["answer_tools"], ["web_search"])
+
+    async def test_a_tool_only_another_step_listed_is_not_bound_or_described_on_the_answer(self):
+        steps = _Steps([], [])
+        graph, limit, configs = _graph(["spawn_agent"], None)
+        configs["TB"] = {"tools": ["web_search"]}
+        state = _state(configs, ["spawn_agent", "web_search"])
+        state["answer_tools"] = ["web_search"]
+        with patch.object(llm_node_module, "_build_llm_and_structured", side_effect=steps.build), \
+                patch.object(llm_node_module, "credentials_for", return_value={}):
+            await graph.ainvoke(state, config={"recursion_limit": limit})
+
+        answer = [(names, messages) for step, names, messages in steps.calls if step == "B"]
+        self.assertEqual(answer[0][0], ["web_search"])
+        self.assertNotIn("Available agent types", str(answer[0][1][0].content))
+        self.assertIn("use the web_search tool", str(answer[0][1][0].content))
+
+
 class _ContractStep:
     """One step with tools and an output contract: calls a tool once, then
     writes notes, then gives back the fields when the schema is asked for."""
