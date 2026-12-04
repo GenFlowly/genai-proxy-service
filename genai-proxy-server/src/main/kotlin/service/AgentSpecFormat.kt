@@ -14,6 +14,7 @@ import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.constructor.SafeConstructor
 import org.yaml.snakeyaml.error.MarkedYAMLException
 import org.yaml.snakeyaml.error.YAMLException
+import org.yaml.snakeyaml.events.NodeEvent
 import org.yaml.snakeyaml.nodes.MappingNode
 import org.yaml.snakeyaml.nodes.Node
 import org.yaml.snakeyaml.nodes.ScalarNode
@@ -92,11 +93,25 @@ object AgentSpecFormat {
 
     private fun compose(text: String): Node? {
         val options = LoaderOptions().apply {
-            maxAliasesForCollections = 20
+            maxAliasesForCollections = 0
             allowRecursiveKeys = false
         }
         val yaml = Yaml(SafeConstructor(options), Representer(DumperOptions()), DumperOptions(), options, CoreSchemaResolver())
+        rejectAnchors(yaml, text)
         return yaml.compose(StringReader(text))
+    }
+
+    /**
+     * Specs don't need anchors, and an alias is walked again wherever it is
+     * used: nested aliases make a small text expand without bound, and a
+     * self-reference never ends. One pass over the events, before composing.
+     */
+    private fun rejectAnchors(yaml: Yaml, text: String) {
+        yaml.parse(StringReader(text)).forEach { event ->
+            if (event is NodeEvent && event.anchor != null) {
+                throw SpecSyntaxException("Anchors and aliases (& and *) aren't supported.", event.startMark.line + 1)
+            }
+        }
     }
 
     private fun line(node: Node) = node.startMark.line + 1

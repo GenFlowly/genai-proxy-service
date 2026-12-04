@@ -54,6 +54,29 @@ class AgentSpecFixture {
                 "maxIterations" to AttributeValue.builder().n(arg<Int>(7).toString()).build(),
             ) + (arg<String?>(9)?.let { mapOf("category" to s(it)) } ?: emptyMap())
         }
+        coEvery {
+            repo.createCustomerGraphIfAbsent(
+                customerId = any(), graphId = any(), name = any(), isDefault = any(), nodeIds = any(),
+                edges = any(), entryPoint = any(), maxIterations = any(), layout = anyNullable(), category = anyNullable(),
+            )
+        } answers {
+            val graphId = secondArg<String>()
+            if (graphId in graphs) return@answers false
+            writes++
+            graphs[graphId] = graphItem(firstArg(), graphId, thirdArg(), arg(4), arg(5), arg(6), arg(7), arg(9))
+            true
+        }
+        coEvery {
+            repo.updateCustomerGraph(
+                graphId = any(), name = any(), isDefault = any(), nodeIds = any(), edges = any(), entryPoint = any(),
+                maxIterations = any(), layout = anyNullable(), category = anyNullable(),
+            )
+        } answers {
+            writes++
+            val graphId = firstArg<String>()
+            val owner = graphs.getValue(graphId)["customerId"]!!.s()
+            graphItem(owner, graphId, secondArg(), arg(3), arg(4), arg(5), arg(6), arg(8)).also { graphs[graphId] = it }
+        }
         coEvery { repo.getCustomerGraph(any()) } answers { graphs[firstArg()] }
         coEvery { repo.deleteCustomerGraph(any()) } answers { graphs.remove(firstArg<String>()) }
         coEvery { repo.deleteCustomerGraphNode(any()) } answers {
@@ -62,6 +85,20 @@ class AgentSpecFixture {
         coEvery { repo.listCustomerGraphs(any()) } answers { graphs.values.filter { it["customerId"]?.s() == firstArg<String>() } }
         coEvery { repo.listCustomerGraphNodes(any()) } answers { nodes[firstArg()].orEmpty().toList() }
     }
+
+    private fun graphItem(
+        owner: String, graphId: String, name: String, nodeIds: List<String>, edges: String, entryPoint: String,
+        maxIterations: Int, category: String?,
+    ) = mapOf(
+        "customerId" to s(owner),
+        "graphId" to s(graphId),
+        "name" to s(name),
+        "isDefault" to AttributeValue.builder().bool(false).build(),
+        "nodeIds" to AttributeValue.builder().l(nodeIds.map(::s)).build(),
+        "edges" to s(edges),
+        "entryPoint" to s(entryPoint),
+        "maxIterations" to AttributeValue.builder().n(maxIterations.toString()).build(),
+    ) + (category?.let { mapOf("category" to s(it)) } ?: emptyMap())
 
     val helperRepo = mockk<HelperRepository>().also { repo ->
         coEvery { repo.listHelpers(any()) } answers { helpers.filterKeys { it.first == firstArg<String>() }.values.toList() }

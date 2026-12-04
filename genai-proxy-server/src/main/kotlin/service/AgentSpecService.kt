@@ -414,6 +414,9 @@ class AgentSpecService(
         if (issues.isNotEmpty()) return null to issues
 
         // Each step keeps the node it stood for; a new step gets a "new-n" id, as the editor names them.
+        // So does a step whose type changed: a save can't retype a node, so it removes the old one
+        // and adds this.
+        val storedTypes = graphService.storedNodeTypes(customerId, stepIds.values)
         val taken = stepIds.values.toMutableSet()
         val kept = mutableSetOf<String>()
         var fresh = 0
@@ -425,7 +428,8 @@ class AgentSpecService(
         }
         val nodeIds = plan.steps.associate { s ->
             val key = s.loopOf?.let { "$it$LOOP_SUFFIX" } ?: s.specId
-            s.nodeId to (stepIds[key]?.takeIf { kept.add(it) } ?: newId())
+            val keep = stepIds[key]?.takeIf { id -> storedTypes[id].let { it == null || it == s.type } && kept.add(id) }
+            s.nodeId to (keep ?: newId())
         }
         fun ids(json: String) = nodeIds.entries.fold(json) { acc, (temp, real) -> acc.replace("\"$temp\"", "\"$real\"") }
         val graph = EditorGraph(
@@ -449,6 +453,31 @@ class AgentSpecService(
      * @throws AgentSpecInvalidException with every issue; nothing is written.
      */
     suspend fun import(customerId: String, text: String, format: String?, bearerToken: String?): ImportAgentResponse {
+        val prepared = prepare(customerId, text, format, bearerToken)
+        val agent = graphService.createGraphAgent(customerId, prepared.request)
+        logger.info { "Imported agent ${agent.graphId} ('${prepared.request.name}', ${prepared.request.nodes.size} step(s)) for $customerId" }
+        return ImportAgentResponse(agent, prepared.helpersCreated, prepared.helpersReused,
+            prepared.instructionsCreated, prepared.instructionsReused)
+    }
+
+    /**
+     * A System template as the request that creates it, its steps under their
+     * spec ids. Its helpers and instructions are built-ins, so nothing is written.
+     * @throws AgentSpecInvalidException when the template has issues.
+     */
+    suspend fun templateRequest(text: String): CreateGraphAgentRequest =
+        prepare(SYSTEM_GRAPH_OWNER, text, "yaml", null).request
+
+    private class Prepared(
+        val request: CreateGraphAgentRequest,
+        val helpersCreated: List<String>,
+        val helpersReused: List<String>,
+        val instructionsCreated: List<String>,
+        val instructionsReused: List<String>,
+    )
+
+    /** Checks the spec, creates the instructions and helpers the account lacks, and builds the create request. */
+    private suspend fun prepare(customerId: String, text: String, format: String?, bearerToken: String?): Prepared {
         val checked = check(customerId, text, format)
         if (checked.issues.isNotEmpty()) throw AgentSpecInvalidException(checked.issues)
         val plan = checked.plan!!
@@ -494,21 +523,17 @@ class AgentSpecService(
         val nodes = plan.steps.map { s ->
             NewAgentNode(tempId = s.nodeId, nodeType = s.type, name = s.name, config = accountConfig(s.config, helperIds, instructions).toString())
         }
-        val agent = graphService.createGraphAgent(
-            customerId,
-            CreateGraphAgentRequest(
-                name = plan.name,
-                maxIterations = plan.maxRounds,
-                entryPoint = plan.entry,
-                edges = plan.edges.toString(),
-                layout = null,
-                isDefault = false,
-                category = plan.category,
-                nodes = nodes,
-            ),
+        val request = CreateGraphAgentRequest(
+            name = plan.name,
+            maxIterations = plan.maxRounds,
+            entryPoint = plan.entry,
+            edges = plan.edges.toString(),
+            layout = null,
+            isDefault = false,
+            category = plan.category,
+            nodes = nodes,
         )
-        logger.info { "Imported agent ${agent.graphId} ('${plan.name}', ${nodes.size} step(s)) for $customerId" }
-        return ImportAgentResponse(agent, helpersCreated, helpersReused, instructionsCreated, instructionsReused)
+        return Prepared(request, helpersCreated, helpersReused, instructionsCreated, instructionsReused)
     }
 
     private class ResolvedInstruction(val id: String, val version: Int, val latest: Int)

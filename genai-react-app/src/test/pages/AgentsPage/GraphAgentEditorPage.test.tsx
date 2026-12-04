@@ -528,6 +528,18 @@ describe('GraphAgentEditorPage', () => {
         );
     });
 
+    test('a category change leaves the graph and the spec api as they were, so unsaved edits stay', async () => {
+        (agentsService.updateAgent as jest.Mock).mockResolvedValue({ ...baseAgent, category: 'MEMORY', updatedAt: 'later' });
+        await renderLoadedEditor();
+        const { graph, specApi } = mockEditorProps;
+
+        await act(async () => mockEditorProps.onCategoryChange('MEMORY'));
+
+        await waitFor(() => expect(mockEditorProps.category).toBe('MEMORY'));
+        expect(mockEditorProps.graph).toBe(graph);
+        expect(mockEditorProps.specApi).toBe(specApi);
+    });
+
     test('opens /instructions in a new tab on onRequestCreateInstruction', async () => {
         const openSpy = jest.spyOn(window, 'open').mockImplementation(() => null);
         await renderLoadedEditor();

@@ -34,6 +34,7 @@ data class AgentValidationResponse(
     val valid: Boolean,
     val issues: List<ValidationIssue>,
     val readableKeys: Map<String, List<ReadableKey>>,
+    /** Worth a look but no reason to refuse the agent, e.g. a step listing a tool the owner has since deleted. */
     val warnings: List<ValidationIssue> = emptyList(),
 )
 
