@@ -6,8 +6,9 @@ the vendor call stubbed.
 Run with `python -m unittest tests.test_round_cap`.
 
 A round is one call of a step that runs the in-graph tool loop. The graph's
-maxIterations is the max rounds; every round's system prompt says where the
-loop stands, the last two rounds before the cap say to wrap up, and the last
+maxIterations is the max rounds; every round ends with a line saying where
+the loop stands (after the tool exchange, so the system prompt stays the same
+and the prompt caches keep hitting), the last two rounds before the cap say to wrap up, and the last
 round binds no tools, so the cap ends the turn with an answer.
 """
 import json
@@ -29,19 +30,19 @@ _MEMORY = "NODmemory"
 
 class _ScriptedLLM:
     """Asks for a write_todos call whenever tools are bound, unless told to
-    answer from a given call on; records each call's system prompt and
-    whether tools were bound."""
+    answer from a given call on; records each call's system prompt, its last
+    message and whether tools were bound."""
 
     def __init__(self, answer_from_call=None):
         self.answer_from_call = answer_from_call
-        self.calls = []  # (system_prompt, tools_bound)
+        self.calls = []  # (round line: the last message, tools_bound, system_prompt)
 
     def build(self, provider, creds, model, max_tokens, betas, tools_bound, tool_specs, *args, **kwargs):
         llm = self
 
         class _Bound:
             async def ainvoke(self, messages):
-                llm.calls.append((str(messages[0].content), tools_bound))
+                llm.calls.append((str(messages[-1].content), tools_bound, str(messages[0].content)))
                 n = len(llm.calls)
                 if tools_bound and (llm.answer_from_call is None or n < llm.answer_from_call):
                     message = AIMessage(content="Let me note that down.", tool_calls=[{
@@ -166,7 +167,7 @@ class GracefulCapTest(unittest.IsolatedAsyncioTestCase):
         llm, result, _ = await _run(8)
 
         self.assertEqual(len(llm.calls), 8)
-        self.assertEqual([bound for _, bound in llm.calls], [True] * 7 + [False])
+        self.assertEqual([bound for _, bound, _ in llm.calls], [True] * 7 + [False])
         self.assertEqual(result["generated_response"], "Final answer after 8 calls.")
         self.assertFalse(result.get("tool_calls"))
         self.assertIsNone(result.get("error"))
@@ -174,7 +175,7 @@ class GracefulCapTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_prompt_text_per_round(self):
         llm, _, _ = await _run(8)
-        prompts = [p for p, _ in llm.calls]
+        prompts = [p for p, _, _ in llm.calls]
 
         self.assertIn("This is round 1 of 8.", prompts[0])
         self.assertNotIn("wrapping up", prompts[0])
@@ -184,9 +185,17 @@ class GracefulCapTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("This is round 7 of 8. Start wrapping up", prompts[6])
         self.assertIn("This is round 8 of 8. It is the last round, so tools are off", prompts[7])
 
+    async def test_the_system_prompt_is_the_same_in_every_round_that_binds_tools(self):
+        llm, _, _ = await _run(8)
+        systems = [system for _, bound, system in llm.calls if bound]
+
+        self.assertEqual(len(systems), 7)
+        self.assertEqual(len(set(systems)), 1)
+        self.assertNotIn("This is round", systems[0])
+
     async def test_the_last_round_carries_no_tool_instructions(self):
         llm, _, _ = await _run(3)
-        prompts = [p for p, _ in llm.calls]
+        prompts = [system for _, _, system in llm.calls]
 
         preamble = "Whenever you decide to call one or more tools"
         self.assertIn(preamble, prompts[0])
@@ -198,7 +207,7 @@ class GracefulCapTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(llm.calls), 2)
         self.assertEqual(result["generated_response"], "Final answer after 2 calls.")
-        self.assertTrue(all("wrapping up" not in p and "last round" not in p for p, _ in llm.calls))
+        self.assertTrue(all("wrapping up" not in p and "last round" not in p for p, _, _ in llm.calls))
 
     async def test_forty_rounds_behind_memory_never_hit_the_recursion_limit(self):
         llm, result, _ = await _run(40, with_memory=True)
@@ -230,7 +239,7 @@ class HelperRoundsTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNone(out["error"])
         self.assertEqual(out["content"], "Final answer after 4 calls.")
-        self.assertEqual([bound for _, bound in llm.calls], [True, True, True, False])
+        self.assertEqual([bound for _, bound, _ in llm.calls], [True, True, True, False])
         self.assertIn("This is round 1 of 4.", llm.calls[0][0])
         self.assertIn("This is round 2 of 4. Start wrapping up", llm.calls[1][0])
         self.assertIn("This is round 4 of 4. It is the last round", llm.calls[3][0])

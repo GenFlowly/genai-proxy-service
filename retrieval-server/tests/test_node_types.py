@@ -58,14 +58,15 @@ class BuildTest(unittest.TestCase):
         workflow, _ = _build_workflow(*_graph(nodes))
         self.assertEqual(set(workflow.nodes), {n["nodeId"] for n in nodes})
 
-    def test_unknown_type_fails_the_build(self):
-        for bad in ("RETRIEVAL", "WEB_SEARCH", "RESPONSE_GENERATOR_WITH_REFLECTION", "LLM", ""):
-            with self.subTest(node_type=bad):
-                nodes = [{"nodeId": "NODmem", "nodeType": "MEMORY"}, {"nodeId": "NODbad", "nodeType": bad}]
-                with self.assertRaises(node_types.UnknownNodeTypeError) as caught:
-                    _build_workflow(*_graph(nodes))
-                self.assertEqual(caught.exception.node_id, "NODbad")
-                self.assertIn("Allowed types: GENERATION", str(caught.exception))
+    def test_a_stored_node_of_a_removed_type_still_runs_as_an_llm_step(self):
+        for old in ("RETRIEVAL", "WEB_SEARCH", "RESPONSE_GENERATOR_WITH_REFLECTION", "LLM", ""):
+            with self.subTest(node_type=old):
+                nodes = [{"nodeId": "NODmem", "nodeType": "MEMORY"}, {"nodeId": "NODold", "nodeType": old}]
+                with self.assertLogs("graph.node_types", level="WARNING") as logs:
+                    workflow, _ = _build_workflow(*_graph(nodes))
+                self.assertEqual(set(workflow.nodes), {"NODmem", "NODold"})
+                self.assertEqual(node_types.node_kind(old, "NODold"), node_types.LLM)
+                self.assertIn("running it as an LLM step", logs.output[0])
 
 
 if __name__ == "__main__":

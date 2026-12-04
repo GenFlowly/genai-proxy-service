@@ -101,8 +101,8 @@ def recursion_limit_for(max_rounds: int, node_count: int) -> int:
 def _build_node_fn(node_type: str, node_id: str, max_rounds: int):
     # Knowledge and web search are model-triggered tools bound by
     # TOOL_EXECUTOR, so RETRIEVAL / WEB_SEARCH / RESPONSE_GENERATOR_WITH_REFLECTION
-    # are not node types; a stored node of any type outside the shared list
-    # fails the build instead of running as something it isn't.
+    # are not node types. A stored node of such a type still runs, as an LLM
+    # step (node_kind logs it); only new nodes of these types are refused.
     kind = node_types.node_kind(node_type, node_id)
     if kind == node_types.MEMORY:
         return memory(node_id)
