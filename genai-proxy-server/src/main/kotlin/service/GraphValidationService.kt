@@ -45,7 +45,10 @@ private val logger = KotlinLogging.logger {}
  *  9. Node config must be valid JSON when provided.
  * 10. name must be non-blank when provided.
  * 11. isDefault=false guard when there is only one graph.
- * 12. Every node type is in the shared allowed list ([GraphNodeTypes]).
+ * 12. A new node's type is in the shared allowed list ([GraphNodeTypes]). Only
+ *     new nodes are checked (GraphService.validateTempIds and the node
+ *     endpoints): a stored node of a removed type still runs as an LLM step, so
+ *     an agent holding one can still be edited.
  * 13. A node config's temperature, when set, is a number from 0 to 2.
  * 14. A node config's output contract, when set, is a list of fields with a
  *     key, a label and a type (text, number, list, choice); a choice lists its
@@ -224,13 +227,6 @@ object GraphValidationService {
                 "Cannot set isDefault to false — this is the customer's only graph. " +
                 "At least one graph must remain the default."
             )
-        }
-    }
-
-    /** Rule 12: every node of the graph has an allowed node type. */
-    private fun validateNodeTypes(nodeIds: List<String>, nodeTypeById: Map<String, String>) {
-        nodeIds.forEach { nodeId ->
-            GraphNodeTypes.requireAllowed(nodeTypeById[nodeId] ?: "", "Node '$nodeId'")
         }
     }
 

@@ -42,6 +42,7 @@ class _Vendors:
     def __init__(self, delays=None, fail=(), crash_once=None, searches=0):
         self.delays, self.fail, self.crash_once, self.searches = delays or {}, set(fail), crash_once, searches
         self.calls = []  # (step, provider, model, last message)
+        self.bound = []  # (step, bound tool names)
         self.running = self.most_running = 0
 
     def build(self, provider, creds, model, max_tokens, betas, tools_bound, tool_specs, *args, **kwargs):
@@ -52,6 +53,8 @@ class _Vendors:
                 prompt = str(messages[0].content)  # blocks, with Anthropic's cache marks
                 step = "ANS" if "ANS" in prompt else "SUM" if "SUM" in prompt else "AFTER"
                 vendors.calls.append((step, provider, model, str(messages[-1].content)))
+                vendors.bound.append((step, [s.get("name") or (s.get("function") or {}).get("name")
+                                             for s in tool_specs or []]))
                 vendors.running += 1
                 vendors.most_running = max(vendors.most_running, vendors.running)
                 try:
@@ -89,13 +92,16 @@ def _graph(fe, inner=(("Ans", _ANS),), after="answers={answers}"):
     return workflow, limit, configs, types
 
 
-def _state(configs, scratch=None, builtin=()):
-    return {"customer_id": "cust-1", "client": "test", "data_type": "text", "request_source": "conversation",
+def _state(configs, scratch=None, builtin=(), answer_tools=None):
+    state = {"customer_id": "cust-1", "client": "test", "data_type": "text", "request_source": "conversation",
             "original_query": "q", "llm_credentials": {}, "llm_provider": "openai", "llm_model": "gpt-run",
             "conversation_history": [], "query_images": [], "query_files": [], "tools": [],
             "query_tool_results": [], "builtin_tools": list(builtin), "loop_messages": [], "trace": [],
             "scratch": dict(scratch or {}), "usage": {}, "memory_enabled": False, "node_configs": configs,
             "request_system_prompt": "persona", "entitlements": {"is_web_search_enabled": True}}
+    if answer_tools is not None:
+        state["answer_tools"] = list(answer_tools)
+    return state
 
 
 def _patches(vendors):
@@ -103,13 +109,14 @@ def _patches(vendors):
             patch.object(llm_node_module, "credentials_for", return_value={})]
 
 
-async def _run(fe, vendors, inner=(("Ans", _ANS),), scratch=None, builtin=()):
+async def _run(fe, vendors, inner=(("Ans", _ANS),), scratch=None, builtin=(), answer_tools=None):
     workflow, limit, configs, _ = _graph(fe, inner)
     patches = _patches(vendors) + [patch.object(WebSearchTool, "run", _fake_search)]
     for p in patches:
         p.start()
     try:
-        return await workflow.compile().ainvoke(_state(configs, scratch, builtin), config={"recursion_limit": limit})
+        return await workflow.compile().ainvoke(_state(configs, scratch, builtin, answer_tools),
+                                                config={"recursion_limit": limit})
     finally:
         for p in patches:
             p.stop()
@@ -239,6 +246,23 @@ class EnabledToolsTest(unittest.TestCase):
         types = {"FE": "FOR_EACH", "Ans": "QUERY_ANALYZER", "Other": "QUERY_ANALYZER", "After": "RESPONSE_GENERATOR"}
         configs = {"FE": {"steps": ["Ans"]}, "Ans": {"tools": ["web_search"]}, "Other": {"tools": ["fs_write"]}}
         self.assertEqual(_enabled_builtin_tools(types, configs), ["web_search"])
+
+
+class AnswerAfterForEachTest(unittest.IsolatedAsyncioTestCase):
+    async def test_the_answer_binds_no_tool_an_inner_step_listed_when_there_is_no_tools_step(self):
+        from routes.retrieve import _enabled_builtin_tools, _tools_step_tools
+
+        searching = {**_ANS, "tools": ["web_search"]}
+        _, _, configs, types = _graph(_fe(), inner=(("Ans", searching),))
+        self.assertEqual(_enabled_builtin_tools(types, configs), ["web_search"])
+        self.assertEqual(_tools_step_tools(types, configs), [])
+
+        vendors = _Vendors(searches=1)
+        result = await _run(_fe(), vendors, inner=(("Ans", searching),), builtin=["web_search"], answer_tools=[])
+
+        self.assertTrue(any(names == ["web_search"] for step, names in vendors.bound if step == "ANS"))
+        self.assertEqual([names for step, names in vendors.bound if step == "AFTER"], [[]])
+        self.assertEqual(result["generated_response"], "AFTER gpt-run")
 
 
 class _FakeDBOS:

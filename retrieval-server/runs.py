@@ -51,6 +51,7 @@ from routes.retrieve import (
     _build_node_configs,
     _build_state,
     _enabled_builtin_tools,
+    _tools_step_tools,
     _prepare_agent_node_configs,
 )
 from activity import ActivityRecorder
@@ -199,7 +200,7 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
     (graph, node_type_map, node_name_map, node_configs, streaming_nodes,
      max_iterations) = _resolve_durable_graph(req.customer_id, req.graph_id, checkpointer)
     builtin_tools = _enabled_builtin_tools(node_type_map, node_configs)
-    state = _build_state(req, node_configs, builtin_tools)
+    state = _build_state(req, node_configs, builtin_tools, _tools_step_tools(node_type_map, node_configs))
 
     logger.info("agent_run START run_id=%s customer=%s graph_id=%s", run_id, req.customer_id, req.graph_id)
     count("agent_run_started_total", source=req.request_source or "conversation")
