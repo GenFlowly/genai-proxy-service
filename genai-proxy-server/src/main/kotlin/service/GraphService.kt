@@ -707,6 +707,19 @@ class GraphService(
         return AgentValidationResponse(result.issues.isEmpty(), result.issues, result.readableKeys, result.warnings)
     }
 
+    /** The stored type of each of these nodes the customer, or else System, owns. */
+    suspend fun storedNodeTypes(customerId: String, nodeIds: Collection<String>): Map<String, String> {
+        val wanted = nodeIds.toSet()
+        if (wanted.isEmpty()) return emptyMap()
+        fun typesOf(nodes: List<Map<String, AttributeValue>>) = nodes.mapNotNull { node ->
+            val id = node[NODE_ID_KEY]?.s()?.takeIf { it in wanted } ?: return@mapNotNull null
+            node[NODE_TYPE_KEY]?.s()?.let { id to it }
+        }.toMap()
+        val own = typesOf(graphRepository.listCustomerGraphNodes(customerId))
+        if (own.keys.containsAll(wanted) || customerId == SYSTEM_GRAPH_OWNER) return own
+        return typesOf(graphRepository.listCustomerGraphNodes(SYSTEM_GRAPH_OWNER)) + own
+    }
+
     suspend fun getAgent(customerId: String, graphId: String): AgentResponse {
         val item = graphRepository.getCustomerGraph(graphId)
             ?: throw IllegalStateException("Agent (graph) '$graphId' not found.")

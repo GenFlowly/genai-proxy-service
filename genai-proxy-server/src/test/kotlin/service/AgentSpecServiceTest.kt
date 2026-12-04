@@ -364,6 +364,22 @@ class AgentSpecServiceTest {
         val withExtra = specs.validate("A", added, "yaml", stepIds)
         assertTrue(withExtra.valid, withExtra.issues.toString())
         assertEquals("new-1", withExtra.graph!!.nodes.single { it.name == "Extra" }.nodeId)
+
+        // A step whose type changed is a new node, and the routes follow it.
+        val memoryNode = agent.nodes.single { it.nodeType == "MEMORY" }
+        val instruction = Regex("""instruction_id: (\S+)""").find(edited)!!.groupValues[1]
+        val retypedText = edited.replace(
+            "    type: MEMORY\n    name: Memory\n    config:\n      max_memories: 20\n",
+            "    type: GENERATION\n    name: Memory\n    config:\n      instruction_id: $instruction\n" +
+                "      output_key: recalled\n      input_template: \"{original_query}\"\n",
+        )
+        assertTrue("output_key: recalled" in retypedText, edited)
+        val retyped = specs.validate("A", retypedText, "yaml", stepIds)
+        assertTrue(retyped.valid, retyped.issues.toString())
+        val newNode = retyped.graph!!.nodes.single { it.nodeType == "GENERATION" && it.nodeId.startsWith("new-") }
+        assertFalse(retyped.graph!!.nodes.any { it.nodeId == memoryNode.nodeId })
+        assertTrue("\"${newNode.nodeId}\"" in retyped.graph!!.edges, retyped.graph!!.edges)
+        assertEquals(main.nodeId, retyped.graph!!.nodes.single { it.name == "Main agent" }.nodeId)
     }
 
     @Test
