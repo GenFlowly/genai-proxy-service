@@ -53,7 +53,9 @@ export function useAgentTestRuns(
     const [prompt, setPrompt] = useState('')
     const [runs, setRuns] = useState<AgentTestRun[]>([])
     const [shownRunId, setShownRunId] = useState<string | null>(null)
-    const controllers = useRef(new Map<string, AbortController>())
+    const open = useRef(new Map<string, { controller: AbortController; generationId: string }>())
+    const getTokenRef = useRef(getToken)
+    getTokenRef.current = getToken
 
     const patch = useCallback(
         (id: string, change: (run: AgentTestRun) => Partial<AgentTestRun>) =>
@@ -61,16 +63,25 @@ export function useAgentTestRuns(
         [],
     )
 
+    // Leaving a run (another agent, or the editor) cancels its generation:
+    // aborting only the stream would leave it running on the customer's keys.
+    const cancelAll = useCallback(() => {
+        open.current.forEach(({ controller, generationId }) => {
+            getTokenRef.current()
+                .then(token => cancelGeneration(token, generationId))
+                .catch(e => console.warn('Cancel of the test run failed', e))
+            controller.abort()
+        })
+    }, [])
+
     // Runs belong to one agent.
     useEffect(() => {
+        cancelAll()
         setRuns([])
         setShownRunId(null)
-    }, [agentId])
+    }, [agentId, cancelAll])
 
-    useEffect(() => {
-        const open = controllers.current
-        return () => open.forEach(controller => controller.abort())
-    }, [])
+    useEffect(() => cancelAll, [cancelAll])
 
     const run = useCallback(async () => {
         const text = prompt.trim()
@@ -78,7 +89,7 @@ export function useAgentTestRuns(
         const id = newId()
         const generationId = newId()
         const controller = new AbortController()
-        controllers.current.set(id, controller)
+        open.current.set(id, { controller, generationId })
         setRuns(list => [
             ...list,
             {
@@ -132,7 +143,7 @@ export function useAgentTestRuns(
                 ? { status: 'stopped', durationMs: Date.now() - r.startedAt, stopReason: STOP_REASON_CANCELLED, awaiting: null }
                 : { status: 'failed', durationMs: Date.now() - r.startedAt, error: e instanceof Error ? e.message : String(e), awaiting: null })
         } finally {
-            controllers.current.delete(id)
+            open.current.delete(id)
         }
     }, [agentId, aiConfig, prompt, getToken, patch])
 
@@ -144,14 +155,14 @@ export function useAgentTestRuns(
         } catch (e) {
             console.warn('Cancel of the test run failed', e)
         }
-        controllers.current.get(running.id)?.abort()
+        open.current.get(running.id)?.controller.abort()
     }, [runs, getToken])
 
     const reply = useCallback(async (text: string) => {
         const waiting = runs.find(r => r.id === shownRunId && r.awaiting)
         const runId = waiting?.runId
         if (!waiting || !runId) return
-        patch(waiting.id, () => ({ awaiting: null }))
+        patch(waiting.id, () => ({ awaiting: null, error: undefined }))
         const ok = await resumeRun(await getToken(), runId, '', { reply: text })
         if (!ok) patch(waiting.id, () => ({ awaiting: waiting.awaiting, error: i18n.t('agentsPage.graphEditorPage.tryIt.replyFailed') }))
     }, [runs, shownRunId, getToken, patch])

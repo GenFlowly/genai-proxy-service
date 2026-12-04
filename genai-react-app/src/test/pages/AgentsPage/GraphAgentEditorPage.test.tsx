@@ -906,6 +906,51 @@ describe('GraphAgentEditorPage', () => {
         expect(mockTryItProps.runs[0]).toMatchObject({ status: 'stopped', stopReason: 'cancelled' });
     });
 
+    test('leaving the editor cancels a running test run, not just its stream', async () => {
+        (generateTextStream as jest.Mock).mockImplementation(
+            (_token, _request, _onDelta, _onMetadata, onActivity, signal: AbortSignal) =>
+                new Promise((_resolve, reject) => {
+                    onActivity(turnStart);
+                    signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+                })
+        );
+        (cancelGeneration as jest.Mock).mockResolvedValue(true);
+        (agentsService.getAgent as jest.Mock).mockResolvedValue(baseAgent);
+        const { unmount } = renderAt(`/agents/${baseAgent.graphId}`);
+        await waitFor(() => expect(screen.getByTestId('agent-editor')).toBeInTheDocument());
+        await tryIt('A long question');
+        const generationId = (generateTextStream as jest.Mock).mock.calls[0][1].generationId;
+
+        await act(async () => unmount());
+
+        expect(cancelGeneration).toHaveBeenCalledWith(mockToken, generationId);
+    });
+
+    test('a reply that goes through clears the earlier failure', async () => {
+        (generateTextStream as jest.Mock).mockImplementation(
+            (_token, _request, _onDelta, _onMetadata, _onActivity, _signal, _onWebSources, _onAttachments, onAwaitingInput, _onReset, _onStop, resume) =>
+                new Promise<void>(() => {
+                    resume.onRun('test_CU1_abc');
+                    onAwaitingInput({ type: 'human_input', prompt: 'Which city?', run_id: 'test_CU1_abc' });
+                })
+        );
+        (resumeRun as jest.Mock).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        await renderLoadedEditor();
+        await tryIt('Weather?');
+
+        const send = async (text: string) => {
+            fireEvent.change(screen.getByPlaceholderText('Type your reply…'), { target: { value: text } });
+            await act(async () => {
+                fireEvent.click(screen.getByText('Send'));
+            });
+        };
+        await send('Paris');
+        await waitFor(() => expect(mockTryItProps.runs[0].error).toBeTruthy());
+        await send('Paris, France');
+        await waitFor(() => expect(resumeRun).toHaveBeenCalledTimes(2));
+        expect(mockTryItProps.runs[0].error).toBeUndefined();
+    });
+
     test('a run that waits for a reply shows the reply box, and the reply resumes it', async () => {
         let finish: () => void = () => {};
         (generateTextStream as jest.Mock).mockImplementation(
