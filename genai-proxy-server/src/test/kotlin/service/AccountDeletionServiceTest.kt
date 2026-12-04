@@ -160,6 +160,7 @@ class AccountDeletionServiceTest {
             purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_NOTES_TABLE, DynamoDBConstants.NOTE_KEY)
             purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_MEMORY_TABLE, DynamoDBConstants.MEMORY_ID_KEY)
             purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_AGENT_USAGE_TABLE, DynamoDBConstants.GRAPH_ID_KEY)
+            purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_HELPERS_TABLE, DynamoDBConstants.HELPER_ID_KEY)
             jobs.recordStage(account(), STAGE_CONTENT, any())
             retrieval.deleteCustomerVectors("CU1")
             jobs.recordStage(account(), STAGE_VECTORS, any())
