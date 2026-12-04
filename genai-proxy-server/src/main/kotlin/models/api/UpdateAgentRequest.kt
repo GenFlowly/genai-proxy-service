@@ -50,7 +50,7 @@ data class UpdateAgentRequest(
     /** Toggle the default flag. Cannot set to false if this is the customer's only graph. */
     val isDefault: Boolean? = null,
 
-    /** Recursion cap for cyclic graphs. Must be 1–100 if provided. */
+    /** Max rounds of each tool-calling step; the last round answers without tools. Must be 1–100 if provided. */
     val maxIterations: Int? = null,
 
     /** Must be a nodeId that exists in the graph's current nodeIds list. */

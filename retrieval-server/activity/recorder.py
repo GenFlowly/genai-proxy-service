@@ -366,6 +366,9 @@ def _llm_payload(output: dict, structured: bool) -> dict:
         fields["outcome"] = schema.OUTCOME_EMPTY
 
     entry = _last_trace(output)
+    if entry.get("round") is not None:
+        fields["round"] = entry["round"]
+        fields["maxRounds"] = entry.get("max_rounds")
     developer = {}
     if entry.get("prompt"):
         developer["prompt_excerpt"] = str(entry["prompt"])[:_DEVELOPER_TEXT_LIMIT]
