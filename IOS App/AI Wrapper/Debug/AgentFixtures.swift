@@ -61,7 +61,11 @@ enum AgentFixtures {
             ),
             nodes: [
                 node("vendors", "FOR_EACH", "For each vendor", [
-                    "items": [["vendor": "openai"], ["vendor": "xai"], ["vendor": "anthropic"]],
+                    "items": [
+                        ["vendor": "openai", "model": "gpt-5.4-nano"],
+                        ["vendor": "xai", "model": "grok-4.3"],
+                        ["vendor": "anthropic", "model": "claude-haiku-5-5"],
+                    ],
                     "steps": ["answer"], "saves": "answers",
                 ]),
                 node("answer", "GENERATION", "Answer + claims", ["output_key": "answer"]),
