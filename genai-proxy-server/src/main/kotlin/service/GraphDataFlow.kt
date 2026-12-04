@@ -51,7 +51,7 @@ object GraphDataFlow {
     class Result(
         val issues: List<ValidationIssue>,
         val readableKeys: Map<String, List<ReadableKey>>,
-        /** Worth a look but no reason to refuse the agent. */
+        /** Worth a look but no reason to refuse the agent, e.g. a tool the owner has since deleted. */
         val warnings: List<ValidationIssue> = emptyList(),
     )
 
