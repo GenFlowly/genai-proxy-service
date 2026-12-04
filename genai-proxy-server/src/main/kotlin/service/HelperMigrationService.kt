@@ -122,7 +122,14 @@ class HelperMigrationService(
                     created[helper.id] = MigratedHelper(helper.id, helper.name, listOf(graphName))
                     helper.id
                 }
-            }.distinct()
+            }.distinct().let { migrated ->
+                // A Tools step that enables spawn_agent also offered the built-in general helper.
+                // Library helpers replace that implicit one, so a migrated agent lists it.
+                val profiles = toolsNodes.flatMap { inlineProfiles(it[NODE_CONFIG_KEY]?.s()) }
+                val offeredGeneral = toolsNodes.any { enablesSpawnAgent(it[NODE_CONFIG_KEY]?.s()) } &&
+                    profiles.none { (it["name"] as? JsonPrimitive)?.contentOrNull?.trim().equals("general", ignoreCase = true) }
+                if (offeredGeneral) (migrated + HelperService.GENERAL_HELPER_ID).distinct() else migrated
+            }
 
             answering.forEach { node ->
                 val config = node[NODE_CONFIG_KEY]?.s() ?: "{}"
@@ -171,6 +178,11 @@ class HelperMigrationService(
         return (obj["subagents"] as? JsonArray)?.mapNotNull { it as? JsonObject }
             ?.filter { (it["name"] as? JsonPrimitive)?.contentOrNull?.isNotBlank() == true }
             .orEmpty()
+    }
+
+    private fun enablesSpawnAgent(config: String?): Boolean {
+        val obj = config?.let { runCatching { json.parseToJsonElement(it) as? JsonObject }.getOrNull() } ?: return false
+        return (obj["tools"] as? JsonArray)?.any { (it as? JsonPrimitive)?.contentOrNull == "spawn_agent" } == true
     }
 
     /** The LLM steps that run the tool loop: those writing the answer. */
