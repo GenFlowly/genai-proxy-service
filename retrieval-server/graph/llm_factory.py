@@ -3,7 +3,7 @@ from typing import Optional
 
 from langchain_core.language_models import BaseChatModel
 
-from graph.model_capabilities import supports_temperature
+from graph.model_capabilities import MAX_TEMPERATURE, supports_temperature
 
 logger = logging.getLogger(__name__)
 
@@ -13,11 +13,12 @@ _temperature_dropped: set[tuple[str, str]] = set()
 
 def _temperature_kwargs(provider: str, model: Optional[str], temperature: Optional[float], thinking_on: bool) -> dict:
     """{"temperature": t} when the call can take it, else {} (logged once per
-    model). Anthropic only accepts its default temperature while thinking."""
+    model). Anthropic only accepts its default temperature while thinking, and
+    a value above the provider's maximum is clamped to it."""
     if temperature is None:
         return {}
     if supports_temperature(provider, model) and not thinking_on:
-        return {"temperature": temperature}
+        return {"temperature": min(temperature, MAX_TEMPERATURE.get(provider, temperature))}
     key = (provider, model or "")
     if key not in _temperature_dropped:
         _temperature_dropped.add(key)
