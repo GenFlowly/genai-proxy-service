@@ -14,6 +14,7 @@ import os
 import boto3
 
 from graph import node_types
+from graph.tools_runtime import all_builtin_tool_names
 
 logger = logging.getLogger(__name__)
 
@@ -77,8 +78,10 @@ def load_helpers(customer_id: str, helper_ids: list[str]) -> list[dict]:
 
 def attach_helpers(customer_id: str, node_type_map: dict, node_configs: dict) -> None:
     """Load the helpers the graph's LLM steps list and give them to its Tools
-    steps (spawn_agent enabled when a Tools step names its tools). Mutates
-    node_configs; a graph whose steps list no helperIds is left as it is."""
+    steps, with spawn_agent enabled. A Tools step's inline helpers stay (a
+    library helper of the same name wins), and so does the implicit general
+    helper until the agent has none. Mutates node_configs; a graph whose steps
+    list no helperIds is left as it is."""
     helper_ids: list[str] = []
     for node_id, node_type in node_type_map.items():
         if node_types.NODE_KINDS.get(node_type) == node_types.LLM:
@@ -91,10 +94,15 @@ def attach_helpers(customer_id: str, node_type_map: dict, node_configs: dict) ->
             continue
         original = node_configs.get(node_id)
         config = dict(original or {})
-        config["subagents"] = profiles
-        config[LIBRARY_ONLY_KEY] = True
-        if config.get("tools") is not None and "spawn_agent" not in config["tools"]:
-            config["tools"] = [*config["tools"], "spawn_agent"]
+        inline = [p for p in config.get("subagents") or [] if isinstance(p, dict) and p.get("name")]
+        library_names = {p["name"] for p in profiles}
+        config["subagents"] = profiles + [p for p in inline if p["name"] not in library_names]
+        if not inline:
+            config[LIBRARY_ONLY_KEY] = True
+        # spawn_agent is never implicit: an unlisted Tools step (every built-in) lists it too.
+        listed = config.get("tools")
+        listed = all_builtin_tool_names() if listed is None else listed
+        config["tools"] = listed if "spawn_agent" in listed else [*listed, "spawn_agent"]
         node_configs[node_id] = config
         if node_configs.get(node_type) is original:
             node_configs[node_type] = config
