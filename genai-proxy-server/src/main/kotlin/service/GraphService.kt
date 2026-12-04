@@ -677,7 +677,9 @@ class GraphService(
      */
     /** Tool names a step of `ownerId`'s agents may list; null when they can't be checked. */
     private suspend fun knownToolNames(ownerId: String): Set<String>? =
-        customerToolsRepository?.let { repo -> BuiltinTools.names + repo.listCustomerTools(ownerId).map { it.name } }
+        customerToolsRepository?.let { repo ->
+            BuiltinTools.names + repo.listCustomerTools(ownerId).flatMap { it.modelFacingNames() }
+        }
 
     /** An agent that runs for a request type reads that request's variables, which no step writes. */
     private fun readsRequestVariables(category: String?) =
@@ -700,7 +702,7 @@ class GraphService(
             requestVariables = readsRequestVariables(agent.category),
             toolNames        = knownToolNames(if (agent.isSystem) SYSTEM_GRAPH_OWNER else customerId),
         )
-        return AgentValidationResponse(result.issues.isEmpty(), result.issues, result.readableKeys)
+        return AgentValidationResponse(result.issues.isEmpty(), result.issues, result.readableKeys, result.warnings)
     }
 
     suspend fun getAgent(customerId: String, graphId: String): AgentResponse {
