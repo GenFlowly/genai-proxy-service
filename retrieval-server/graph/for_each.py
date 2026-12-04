@@ -45,6 +45,7 @@ import hashlib
 import json
 import logging
 import random
+import uuid
 import re
 import time
 
@@ -156,6 +157,14 @@ def _scrub(value, pattern):
     if isinstance(value, dict):
         return {k: _scrub(v, pattern) for k, v in value.items()}
     return value
+
+
+def shuffle_seed(state: dict, config) -> str:
+    """The run's own id, so the blind order is the same when a durable run
+    recovers and differs between runs, Try it runs and regenerations included
+    (they carry no turn_id): its thread_id, else the turn's, else a fresh one."""
+    thread_id = ((config or {}).get("configurable") or {}).get("thread_id")
+    return thread_id or state.get("turn_id") or uuid.uuid4().hex
 
 
 def blind(entries: list[dict], seed: str) -> tuple[list[dict], dict]:
@@ -421,7 +430,7 @@ def node(for_each_id: str, spec: dict, branch_graph, calls_per_step: int, recurs
         entries = [entry for entry, _, _ in done]
         saved = {spec["saves"]: entries, result_key(for_each_id): {"failed": failed}}
         if spec.get("blind"):
-            shown, key = blind(entries, f"{state.get('turn_id') or ''}:{for_each_id}")
+            shown, key = blind(entries, f"{shuffle_seed(state, config)}:{for_each_id}")
             saved.update({spec["blind"]: shown, f"{spec['blind']}_key": key})
         update = {
             "scratch": saved,

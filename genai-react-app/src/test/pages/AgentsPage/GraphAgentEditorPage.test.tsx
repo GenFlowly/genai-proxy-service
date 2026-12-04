@@ -380,6 +380,15 @@ describe('GraphAgentEditorPage', () => {
         expect(mockNavigate).toHaveBeenCalledWith('/agents/graph-new');
     });
 
+    test('a failed Import says why where its issues show, and stays', async () => {
+        await renderLoadedEditor();
+        (agentSpecService.importAgentSpec as jest.Mock).mockRejectedValueOnce(new Error('Importing the agent failed: 500'));
+        await expect(mockEditorProps.specApi.importFile(new File(['x'], 'a.yaml'))).resolves.toEqual({
+            issues: [{ message: 'Importing the agent failed: 500' }],
+        });
+        expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
     test('a new agent has no Export until it is saved', async () => {
         renderAt('/agents/new');
         await waitFor(() => expect(screen.getByTestId('agent-editor')).toBeInTheDocument());
@@ -518,6 +527,20 @@ describe('GraphAgentEditorPage', () => {
         expect(mockEditorProps.breadcrumbs.map((c: any) => c.label)).toEqual(['Agents', 'Memory']);
         act(() => mockEditorProps.breadcrumbs[0].onClick());
         expect(mockNavigate).toHaveBeenCalledWith('/agents');
+    });
+
+    test('with unsaved steps, the breadcrumb asks before leaving', async () => {
+        await renderLoadedEditor();
+        act(() => mockEditorProps.onDirtyChange(true));
+        const confirm = jest.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+
+        act(() => mockEditorProps.breadcrumbs[0].onClick());
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(mockNavigate).not.toHaveBeenCalledWith('/agents');
+
+        act(() => mockEditorProps.breadcrumbs[1].onClick());
+        expect(mockNavigate).toHaveBeenCalledWith('/agents');
+        confirm.mockRestore();
     });
 
     test('changing the category on an existing agent saves immediately', async () => {

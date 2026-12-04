@@ -50,6 +50,11 @@ def _key_refused(error: Exception) -> bool:
     return "authentication" in text or "invalid api key" in text or "api key is invalid" in text or "401" in text
 
 
+# The order the proxy reads them in (CustomerProfileRepository.chosenEmbeddingModel),
+# which is the model the apps show and indexing uses.
+_EMBEDDING_MODEL_KEYS = ("embeddingModelConversations", "embeddingModel", "embeddingModelNotes")
+
+
 def embedding_model_of(customer_id: str) -> tuple[str, str]:
     """(model_type, model_name) the customer embeds with."""
     from graph.credentials import _shared_clients
@@ -57,9 +62,9 @@ def embedding_model_of(customer_id: str) -> tuple[str, str]:
     ddb, _ = _shared_clients()
     item = ddb.Table(PREFERENCES_TABLE).get_item(
         Key={"customerId": customer_id},
-        ProjectionExpression="embeddingModel, embeddingModelConversations",
+        ProjectionExpression=", ".join(_EMBEDDING_MODEL_KEYS),
     ).get("Item") or {}
-    name = (item.get("embeddingModel") or item.get("embeddingModelConversations") or "").strip()
+    name = next((v.strip() for k in _EMBEDDING_MODEL_KEYS if (v := item.get(k)) and v.strip()), "")
     name = name or DEFAULT_EMBEDDING_MODEL
     return ("openai" if name.startswith("text-embedding") else "voyage"), name
 

@@ -75,7 +75,7 @@ class AttachHelpersTest(unittest.TestCase):
         return configs
 
     def test_the_tools_step_gets_exactly_the_listed_helpers_and_spawn_agent(self):
-        tools_cfg = {"tools": ["write_todos"], "subagents": [{"name": "inline-old"}]}
+        tools_cfg = {"tools": ["write_todos"]}
         configs = self._attach({
             "NODagent": {"output_key": "generated_response", "helperIds": ["HLP1", "HLP_REVIEWER"]},
             "NODtools": tools_cfg, "TOOL_EXECUTOR": tools_cfg,
@@ -85,7 +85,28 @@ class AttachHelpersTest(unittest.TestCase):
         self.assertTrue(tools[helper_loader.LIBRARY_ONLY_KEY])
         self.assertEqual(tools["tools"], ["write_todos", "spawn_agent"])
         self.assertIs(configs["TOOL_EXECUTOR"], tools)
-        self.assertEqual(tools_cfg["subagents"], [{"name": "inline-old"}])  # the loaded config is untouched
+        self.assertNotIn("subagents", tools_cfg)  # the loaded config is untouched
+
+    def test_a_library_helper_added_to_an_unmigrated_agent_keeps_its_inline_helpers_and_general(self):
+        tools_cfg = {"tools": ["spawn_agent"], "subagents": [{"name": "inline-old"}, {"name": "checker", "description": "mine"}]}
+        configs = self._attach({
+            "NODagent": {"output_key": "generated_response", "helperIds": ["HLP1"]},
+            "NODtools": tools_cfg,
+        })
+        tools = configs["NODtools"]
+        self.assertEqual([p["name"] for p in tools["subagents"]], ["checker", "inline-old"])
+        self.assertEqual(tools["subagents"][0]["description"], "checks facts")  # the library's checker wins
+        self.assertNotIn(helper_loader.LIBRARY_ONLY_KEY, tools)
+        self.assertIn("- general:", _subagent_listing({"node_configs": {"NODtools": tools}}))
+
+    def test_an_unlisted_tools_step_gets_spawn_agent_with_every_built_in(self):
+        from graph.tools_runtime import all_builtin_tool_names
+
+        configs = self._attach({
+            "NODagent": {"output_key": "generated_response", "helperIds": ["HLP1"]},
+            "NODtools": {},
+        })
+        self.assertEqual(configs["NODtools"]["tools"], [*all_builtin_tool_names(), "spawn_agent"])
 
     def test_a_graph_without_helper_ids_is_left_alone(self):
         tools_cfg = {"tools": ["write_todos"], "subagents": [{"name": "inline"}]}
