@@ -137,6 +137,7 @@ object GraphValidationService {
         toolNames: Set<String>? = null,
     ): GraphDataFlow.Result {
         val issues = mutableListOf<ValidationIssue>()
+        val warnings = mutableListOf<ValidationIssue>()
         fun collect(stepId: String? = null, field: String? = null, rule: () -> Unit) {
             try {
                 rule()
@@ -150,7 +151,14 @@ object GraphValidationService {
         collect(field = "name") { validateName(name) }
         collect(field = "maxIterations") { validateMaxIterations(maxIterations) }
         collect(field = "isDefault") { validateIsDefault(isDefault, isOnlyGraph) }
-        nodeIds.forEach { id -> collect(id, "nodeType") { validateNodeTypes(listOf(id), nodeTypeById) } }
+        // Rule 12 rejects a new node's type before this runs. A stored node of a
+        // removed type runs as an LLM step, so it is a warning and the other rules read it as one.
+        val types = nodeTypeById.mapValues { (id, type) ->
+            if (GraphNodeTypes.kinds[type] != null) return@mapValues type
+            warnings += ValidationIssue(id, "nodeType",
+                "Node '$id' has node type '$type', which is no longer offered; it runs as an LLM step.")
+            "GENERATION"
+        }
         nodePatchConfigs.forEach { (id, config) -> collect(id, "config") { validateNodeConfigs(mapOf(id to config)) } }
 
         // Parse the edges blob once — all structural checks use it.
@@ -158,7 +166,7 @@ object GraphValidationService {
             parseEdgesJson(edgesJson)
         } catch (e: IllegalArgumentException) {
             issues += ValidationIssue(null, "edges", e.message ?: "edges is not valid JSON.")
-            return GraphDataFlow.Result(issues, emptyMap())
+            return GraphDataFlow.Result(issues, emptyMap(), warnings)
         }
 
         collect(field = "entryPoint") { validateEntryPoint(entryPoint, nodeIdSet) }
@@ -166,19 +174,19 @@ object GraphValidationService {
         collect(field = "edges") { validateConditionalEdges(edgesObj, nodeIdSet) }
         collect(field = "edges") { validateCycleSafety(edgesObj) }
         val configs = nodeConfigs + nodePatchConfigs
-        val branchEdges = validateFlowSteps(nodeIds, nodeTypeById, entryPoint, edgesObj, configs, issues)
+        val branchEdges = validateFlowSteps(nodeIds, types, entryPoint, edgesObj, configs, issues)
         collect(field = "edges") { validateReachability(entryPoint, nodeIdSet, edgesObj, branchEdges) }
-        toolNames?.let { known -> validateTools(nodeIds, nodeTypeById, configs, known, issues) }
+        toolNames?.let { known -> validateTools(nodeIds, types, configs, known, warnings) }
 
         // What each step reads needs a sound structure and every step's config to follow.
         if (issues.any { it.field in setOf("edges", "entryPoint", "nodeType") } || !configs.keys.containsAll(nodeIds)) {
-            return GraphDataFlow.Result(issues, emptyMap())
+            return GraphDataFlow.Result(issues, emptyMap(), warnings)
         }
         val parsed = configs.mapNotNull { (id, raw) ->
             runCatching { jsonParser.parseToJsonElement(raw) as? JsonObject }.getOrNull()?.let { id to it }
         }.toMap()
-        val flow = GraphDataFlow.analyze(nodeIds, nodeTypeById, entryPoint, edgesObj, parsed, requestVariables)
-        return GraphDataFlow.Result(issues + flow.issues, flow.readableKeys)
+        val flow = GraphDataFlow.analyze(nodeIds, types, entryPoint, edgesObj, parsed, requestVariables)
+        return GraphDataFlow.Result(issues + flow.issues, flow.readableKeys, warnings)
     }
 
     private val stepIdPattern = Regex("""^(?:Node|Step) '([^']+)'""")
@@ -191,7 +199,7 @@ object GraphValidationService {
         nodeTypeById: Map<String, String>,
         configs: Map<String, String>,
         known: Set<String>,
-        issues: MutableList<ValidationIssue>,
+        warnings: MutableList<ValidationIssue>,
     ) {
         nodeIds.forEach { id ->
             val kind = GraphNodeTypes.kinds[nodeTypeById[id]]
@@ -199,7 +207,9 @@ object GraphValidationService {
             val config = configs[id]?.let { runCatching { jsonParser.parseToJsonElement(it) as? JsonObject }.getOrNull() }
             (config?.get("tools") as? JsonArray)?.forEach { el ->
                 val tool = (el as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return@forEach
-                if (tool !in known) issues += ValidationIssue(id, "tools", "Step '$id' lists tool '$tool', which doesn't exist.")
+                // A warning, not an issue: the runtime skips a tool the owner has since deleted,
+                // and an agent listing one must stay editable.
+                if (tool !in known) warnings += ValidationIssue(id, "tools", "Step '$id' lists tool '$tool', which doesn't exist.")
             }
         }
     }
