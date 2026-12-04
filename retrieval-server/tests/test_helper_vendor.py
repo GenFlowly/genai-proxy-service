@@ -30,6 +30,7 @@ class _Vendors:
     def __init__(self, keys: dict):
         self.keys = keys
         self.builds = []  # (provider, model, credentials, bound tool names)
+        self.max_tokens = []  # (provider, model, max_tokens)
         self.parent_calls = 0
         self.parent_messages = []
 
@@ -40,6 +41,7 @@ class _Vendors:
     def build(self, provider, creds, model, max_tokens, betas, tools_bound, tool_specs, *args, **kwargs):
         names = [s.get("name") or (s.get("function") or {}).get("name") for s in tool_specs or []]
         self.builds.append((provider, model, creds, names))
+        self.max_tokens.append((provider, model, max_tokens))
         vendors = self
 
         class _LLM:
@@ -91,13 +93,16 @@ def _parent_state(profile: dict) -> dict:
     }
 
 
-async def _run_parent(profile: dict, keys: dict):
+async def _run_parent(profile: dict, keys: dict, parent_max_tokens: int | None = None):
     vendors = _Vendors(keys)
     graph, limit = _parent_graph()
+    state = _parent_state(profile)
+    if parent_max_tokens:
+        state["llm_max_tokens"] = parent_max_tokens
     with patch.object(llm_node_module, "_build_llm_and_structured", side_effect=vendors.build), \
             patch.object(credentials_module, "resolve_credentials", side_effect=vendors.resolve), \
             patch.object(subagent_module, "resolve_credentials", side_effect=vendors.resolve):
-        result = await graph.ainvoke(_parent_state(profile), config={"recursion_limit": limit})
+        result = await graph.ainvoke(state, config={"recursion_limit": limit})
     return vendors, result
 
 
@@ -126,6 +131,22 @@ class HelperVendorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call["details"]["subagent_vendor"], "xai")
         self.assertEqual(call["details"]["subagent_model"], "grok-4.3")
         self.assertIn("Helper report from xai.", call["result_excerpt"])
+
+    async def test_a_helper_on_another_model_gets_that_models_output_limit(self):
+        keys = {"openai": "sk-parent", "xai": "xai-key"}
+        # gpt-4o writes at most 16,384 tokens; the parent's limit was resolved for its own model.
+        vendors, _ = await _run_parent({"name": "checker", "description": "checks", "model": "gpt-4o",
+                                        "tools": ["write_todos"]}, keys, parent_max_tokens=64000)
+        self.assertIn(("openai", "gpt-4o", 16384), vendors.max_tokens)
+        self.assertTrue(all(t == 64000 for p, m, t in vendors.max_tokens if m == "gpt-5.4-nano"))
+
+        # A model the price map doesn't know gets a safe limit, never more than the parent's.
+        vendors, _ = await _run_parent({"name": "checker", "description": "checks", "vendor": "xai",
+                                        "model": "grok-unknown", "tools": ["write_todos"]}, keys, parent_max_tokens=64000)
+        self.assertIn(("xai", "grok-unknown", 4096), vendors.max_tokens)
+        vendors, _ = await _run_parent({"name": "checker", "description": "checks", "model": "gpt-4.1",
+                                        "tools": ["write_todos"]}, keys, parent_max_tokens=8000)
+        self.assertIn(("openai", "gpt-4.1", 8000), vendors.max_tokens)
 
     async def test_vendor_names_from_the_proxy_are_accepted(self):
         profile = {"name": "checker", "vendor": "OPENAI", "tools": ["write_todos"]}
