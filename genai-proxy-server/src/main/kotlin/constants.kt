@@ -289,7 +289,8 @@ object DynamoDBConstants {
     const val SHARED_INSTRUCTIONS_GSI_KEY = "instructionIdIndex"
 
     // How each vendor + model's claims fared in an agent's comparison runs:
-    // PK "customerId#graphId", SK "recordedAt#runId#vendor#model".
+    // PK (agentKey) the customerId, so the account purge finds every row, SK
+    // (recordKey) "graphId#recordedAt#runId#vendor#model".
     const val AGENT_PROVIDER_STATS_TABLE = "AgentProviderStats"
     const val PROVIDER_STATS_AGENT_KEY = "agentKey"
     const val PROVIDER_STATS_RECORD_KEY = "recordKey"

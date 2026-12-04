@@ -158,6 +158,7 @@ class AccountDeletionService(
         purge.ownedNodeIds(customerId).forEach { purge.deleteNode(it) }
         purge.deleteRequestAgentOverrides(customerId)
         purge.deleteDeveloperApiKeys(customerId)
+        purge.deleteProviderStats(customerId)
         for ((table, sortKey) in CONTENT_PARTITIONS) purge.deleteCustomerPartition(customerId, table, sortKey)
         logger.info("Deleted the content of customer {} ({} conversation(s))", customerId, conversations.size)
     }

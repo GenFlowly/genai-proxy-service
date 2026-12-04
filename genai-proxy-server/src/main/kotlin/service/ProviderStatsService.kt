@@ -30,8 +30,12 @@ object ClaimAudit {
         val ids get() = agree + disagree
     }
 
-    /** An evidence check on the claims it names. */
-    data class Verdict(val claimIds: Set<String>, val verdict: String)
+    /**
+     * An evidence check on the claims it names. [sides] is the fact as the
+     * checked item states it: the claims of the statement it checked and the
+     * others. Without it, the fact is found among the clusters.
+     */
+    data class Verdict(val claimIds: Set<String>, val verdict: String, val sides: Cluster? = null)
 
     data class Run(val claims: List<Claim>, val clusters: List<Cluster>, val verdicts: List<Verdict>)
 
@@ -60,7 +64,9 @@ object ClaimAudit {
         val verdicts = checked.mapNotNull { (end, verdict) ->
             val item = items[end.text("forEach") to end.int("branch")] ?: return@mapNotNull null
             val ids = strings(item).filter { it in claims }.toSet()
-            ids.takeIf { it.isNotEmpty() }?.let { Verdict(it, normalized(verdict)) }
+            val sides = (item as? JsonObject)?.let(::clusterOf)
+                ?.let { Cluster(it.agree.filter(claims::containsKey).toSet(), it.disagree.filter(claims::containsKey).toSet()) }
+            ids.takeIf { it.isNotEmpty() }?.let { Verdict(it, normalized(verdict), sides) }
         }
         return Run(claims.values.toList(), clusters, verdicts)
     }
@@ -70,7 +76,9 @@ object ClaimAudit {
      * reference), disputed (it stated something else) or omitted; per
      * checked fact, its claim supported, contradicted or without evidence.
      * A claim that disagrees with a supported reference is contradicted; one
-     * that disagrees with a contradicted reference wasn't itself checked.
+     * that disagrees with a contradicted reference wasn't itself checked. A
+     * verdict counts for the sides its checked item names, so it follows the
+     * statement that was checked.
      */
     fun counts(run: Run): List<ProviderClaimCounts> {
         val vendorOf = run.claims.associate { it.id to (it.vendor to it.model) }
@@ -92,7 +100,7 @@ object ClaimAudit {
             }
         }
         run.verdicts.forEach { verdict ->
-            val cluster = run.clusters.firstOrNull { it.ids.any(verdict.claimIds::contains) }
+            val cluster = verdict.sides ?: run.clusters.firstOrNull { it.ids.any(verdict.claimIds::contains) }
             val agreeing = (cluster?.agree ?: verdict.claimIds).mapNotNull(vendorOf::get).toSet()
             val disagreeing = cluster?.disagree.orEmpty().mapNotNull(vendorOf::get).toSet() - agreeing
             agreeing.forEach { provider ->

@@ -23,10 +23,11 @@ data class ProviderStatsRow(
 )
 
 /**
- * Data access for the AgentProviderStats table: PK "customerId#graphId", SK
- * "recordedAt#runId#vendor#model", one row per vendor + model per comparison
- * run. Every read carries the account, and the sort key orders rows by time,
- * so a date range is one key condition.
+ * Data access for the AgentProviderStats table: PK (agentKey) the customerId,
+ * SK (recordKey) "graphId#recordedAt#runId#vendor#model", one row per vendor +
+ * model per comparison run. Every read carries the account, the sort key
+ * orders an agent's rows by time, so a date range is one key condition, and
+ * the account purge deletes the partition.
  */
 class ProviderStatsRepository(
     private val dynamoDbClient: DynamoDbClient,
@@ -54,23 +55,19 @@ class ProviderStatsRepository(
     suspend fun rows(customerId: String, graphId: String, fromKey: String?, toKey: String?): List<ProviderStatsRow> =
         withContext(Dispatchers.IO) {
             val names = mapOf("#a" to PROVIDER_STATS_AGENT_KEY, "#r" to PROVIDER_STATS_RECORD_KEY)
-            val values = mutableMapOf(":a" to s(agentKey(customerId, graphId)))
-            val condition = when {
-                fromKey != null && toKey != null -> "#a = :a AND #r BETWEEN :from AND :to"
-                fromKey != null -> "#a = :a AND #r >= :from"
-                toKey != null -> "#a = :a AND #r <= :to"
-                else -> "#a = :a"
-            }
-            fromKey?.let { values[":from"] = s(it) }
-            toKey?.let { values[":to"] = s(it) }
-            val usedNames = if (condition.contains("#r")) names else names - "#r"
+            val values = mapOf(
+                ":a" to s(customerId),
+                ":from" to s("$graphId#${fromKey.orEmpty()}"),
+                ":to" to s("$graphId#${toKey ?: "~"}"),
+            )
+            val condition = "#a = :a AND #r BETWEEN :from AND :to"
             val items = mutableListOf<Map<String, AttributeValue>>()
             var startKey: Map<String, AttributeValue>? = null
             do {
                 val builder = QueryRequest.builder()
                     .tableName(AGENT_PROVIDER_STATS_TABLE)
                     .keyConditionExpression(condition)
-                    .expressionAttributeNames(usedNames)
+                    .expressionAttributeNames(names)
                     .expressionAttributeValues(values)
                 if (!startKey.isNullOrEmpty()) builder.exclusiveStartKey(startKey)
                 val response = dynamoDbClient.query(builder.build())
@@ -83,8 +80,8 @@ class ProviderStatsRepository(
     private fun itemOf(customerId: String, graphId: String, row: ProviderStatsRow): Map<String, AttributeValue> {
         val c = row.counts
         return mapOf(
-            PROVIDER_STATS_AGENT_KEY to s(agentKey(customerId, graphId)),
-            PROVIDER_STATS_RECORD_KEY to s(listOf(row.recordedAt, row.runId, c.vendor, c.model).joinToString("#")),
+            PROVIDER_STATS_AGENT_KEY to s(customerId),
+            PROVIDER_STATS_RECORD_KEY to s(listOf(graphId, row.recordedAt, row.runId, c.vendor, c.model).joinToString("#")),
             "customerId" to s(customerId),
             "graphId" to s(graphId),
             "runId" to s(row.runId),
@@ -120,7 +117,6 @@ class ProviderStatsRepository(
         )
     }
 
-    private fun agentKey(customerId: String, graphId: String) = "$customerId#$graphId"
     private fun s(value: String) = AttributeValue.builder().s(value).build()
     private fun n(value: Int) = AttributeValue.builder().n(value.toString()).build()
 

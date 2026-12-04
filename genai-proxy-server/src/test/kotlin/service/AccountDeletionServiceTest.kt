@@ -157,6 +157,7 @@ class AccountDeletionServiceTest {
             purge.deleteSharesWith("CU1")
             purge.deleteGraph("G1")
             purge.deleteNode("N1")
+            purge.deleteProviderStats("CU1")
             purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_NOTES_TABLE, DynamoDBConstants.NOTE_KEY)
             purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_MEMORY_TABLE, DynamoDBConstants.MEMORY_ID_KEY)
             purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_AGENT_USAGE_TABLE, DynamoDBConstants.GRAPH_ID_KEY)
