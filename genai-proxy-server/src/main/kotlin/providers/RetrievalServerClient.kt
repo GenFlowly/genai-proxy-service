@@ -25,6 +25,7 @@ import com.genflowly.models.ModelCatalogEntry
 import com.genflowly.models.retrieval.ConversationMessage
 import com.genflowly.models.retrieval.FileRef
 import com.genflowly.models.retrieval.ImageRef
+import com.genflowly.models.retrieval.usageByModel
 import com.genflowly.models.retrieval.PayloadToolDefinition
 import com.genflowly.models.retrieval.PayloadToolResult
 import com.genflowly.models.retrieval.RetrievalResult
@@ -432,6 +433,7 @@ class RetrievalServerClient(
                 tokensReadFromCache = usageObj?.get("cache_read_tokens")?.jsonPrimitive?.intOrNull,
                 tokensWrittenToCache = usageObj?.get("cache_creation_tokens")?.jsonPrimitive?.intOrNull,
                 reasoningTokens = usageObj?.get("reasoning_tokens")?.jsonPrimitive?.intOrNull,
+                byModel = usageByModel(usageObj),
                 toolCallsJson = toolCallsElement?.toString(),
                 generatedArtifactsJson = artifactsElement?.toString(),
             )
@@ -534,6 +536,7 @@ class RetrievalServerClient(
                 tokensReadFromCache = usageObj?.get("cache_read_tokens")?.jsonPrimitive?.intOrNull,
                 tokensWrittenToCache = usageObj?.get("cache_creation_tokens")?.jsonPrimitive?.intOrNull,
                 reasoningTokens = usageObj?.get("reasoning_tokens")?.jsonPrimitive?.intOrNull,
+                byModel = usageByModel(usageObj),
             )
         } catch (e: Exception) {
             logger.error(e) { "Failed to execute agent graph $graphId" }
