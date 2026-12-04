@@ -87,6 +87,9 @@ class RetrievalState(TypedDict):
     # generator binds their specs alongside caller-defined tools; the
     # TOOL_EXECUTOR node executes their calls in-graph.
     builtin_tools: list
+    # What an answering step without its own `tools` list binds: the tools the
+    # graph's Tools steps enable, never another step's own list.
+    answer_tools: list
 
     # In-graph agent-loop turns for the CURRENT request, appended after the
     # current user message on each generator run:
