@@ -44,6 +44,12 @@ class BlindTest(unittest.TestCase):
                   for i in range(12)}
         self.assertGreater(len(orders), 1)
 
+    def test_the_seed_is_the_runs_id_so_try_it_runs_and_regenerations_differ(self):
+        durable = {"configurable": {"thread_id": "test_CU1_abc"}}
+        self.assertEqual("test_CU1_abc", for_each.shuffle_seed({"turn_id": None}, durable))
+        self.assertEqual("turn-7", for_each.shuffle_seed({"turn_id": "turn-7"}, {}))
+        self.assertNotEqual(for_each.shuffle_seed({}, {}), for_each.shuffle_seed({}, {}))
+
     def test_failed_branches_are_left_out_and_the_key_maps_every_label_back(self):
         shown, key = for_each.blind(ANSWERS, "t:f")
         self.assertEqual(3, len(shown))

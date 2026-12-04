@@ -156,6 +156,11 @@ class EmbeddingModelTest(unittest.TestCase):
         self.assertEqual(self._model({"embeddingModel": "voyage-3.5"}), ("voyage", "voyage-3.5"))
         self.assertEqual(self._model({"embeddingModelConversations": "voyage-3-lite"}), ("voyage", "voyage-3-lite"))
 
+    def test_the_model_the_proxy_shows_wins_when_the_fields_differ(self):
+        both = {"embeddingModel": "text-embedding-3-small", "embeddingModelConversations": "voyage-3-lite"}
+        self.assertEqual(self._model(both), ("voyage", "voyage-3-lite"))
+        self.assertEqual(self._model({"embeddingModelNotes": "voyage-3.5"}), ("voyage", "voyage-3.5"))
+
     def test_the_platform_default_model_before_one_is_chosen(self):
         self.assertEqual(self._model(None), ("voyage", "voyage-4-large"))
         self.assertEqual(self._model({"embeddingModel": " "}), ("voyage", "voyage-4-large"))

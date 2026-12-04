@@ -408,17 +408,18 @@ class GenerationOrchestrator(
             tokensReadFromCache = result.tokensReadFromCache,
             tokensWrittenToCache = result.tokensWrittenToCache,
             reasoningTokens = result.reasoningTokens,
-            costUsd = costCalculationService.computeCostUsd(
+            costUsd = costCalculationService.computeTurnCostUsd(
                 aiVendor, model,
                 TokenUsageBreakdown(
                     inputTokens = result.inputTokens,
                     outputTokens = result.outputTokens,
                     cacheReadTokens = result.tokensReadFromCache,
                     tokensWrittenToCache = result.tokensWrittenToCache
-                )
+                ),
+                result.byModel,
             ),
-            reasoningCostUsd = costCalculationService.computeReasoningCostUsd(
-                aiVendor, model, result.reasoningTokens
+            reasoningCostUsd = costCalculationService.computeTurnReasoningCostUsd(
+                aiVendor, model, result.reasoningTokens, result.byModel
             )
         )
 
@@ -839,19 +840,20 @@ class GenerationOrchestrator(
                         tokensWrittenToCache = capturedUsage?.tokensWrittenToCache,
                         reasoningTokens = capturedUsage?.reasoningTokens,
                         costUsd = capturedUsage?.let {
-                            costCalculationService.computeCostUsd(
+                            costCalculationService.computeTurnCostUsd(
                                 config.aiVendor, config.model,
                                 TokenUsageBreakdown(
                                     inputTokens = it.inputTokens,
                                     outputTokens = it.outputTokens,
                                     cacheReadTokens = it.tokensReadFromCache,
                                     tokensWrittenToCache = it.tokensWrittenToCache
-                                )
+                                ),
+                                it.byModel,
                             )
                         },
                         reasoningCostUsd = capturedUsage?.let {
-                            costCalculationService.computeReasoningCostUsd(
-                                config.aiVendor, config.model, it.reasoningTokens
+                            costCalculationService.computeTurnReasoningCostUsd(
+                                config.aiVendor, config.model, it.reasoningTokens, it.byModel
                             )
                         },
                         activityJson = ActivityLog.toPersistedJson(capturedActivity),
