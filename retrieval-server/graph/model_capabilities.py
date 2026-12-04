@@ -110,3 +110,21 @@ def supports_temperature(provider: str | None, model: str | None) -> bool:
     """Whether a step's temperature can be sent to this model."""
     prefixes = _NO_TEMPERATURE_PREFIXES.get((provider or "").lower(), ())
     return not (model or "").startswith(prefixes)
+
+
+def max_output_tokens(provider: str | None, model: str | None) -> int | None:
+    """The most a model can write in one call, from the LiteLLM price map, or
+    None when the map doesn't say."""
+    provider_l = (provider or "").lower()
+    try:
+        import litellm
+        info = (
+            litellm.model_cost.get(model or "")
+            or litellm.model_cost.get(f"{provider_l}/{model}")
+            or {}
+        )
+    except Exception as e:  # pragma: no cover - defensive; litellm import/map issues
+        logger.warning("model_capabilities: litellm lookup failed for %s/%s: %s", provider_l, model, e)
+        return None
+    value = info.get("max_output_tokens") or info.get("max_tokens")
+    return int(value) if value else None
