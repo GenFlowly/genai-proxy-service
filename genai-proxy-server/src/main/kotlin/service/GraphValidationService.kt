@@ -1,6 +1,5 @@
 package com.genflowly.service
 
-import com.genflowly.models.GraphNodeTypes
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
@@ -38,7 +37,10 @@ private val logger = KotlinLogging.logger {}
  *  9. Node config must be valid JSON when provided.
  * 10. name must be non-blank when provided.
  * 11. isDefault=false guard when there is only one graph.
- * 12. Every node type is in the shared allowed list ([GraphNodeTypes]).
+ * 12. A new node's type is in the shared allowed list ([GraphNodeTypes]). Only
+ *     new nodes are checked (GraphService.validateTempIds and the node
+ *     endpoints): a stored node of a removed type still runs as an LLM step, so
+ *     an agent holding one can still be edited.
  */
 object GraphValidationService {
 
@@ -77,7 +79,6 @@ object GraphValidationService {
         validateName(name)
         validateMaxIterations(maxIterations)
         validateIsDefault(isDefault, isOnlyGraph)
-        validateNodeTypes(nodeIds, nodeTypeById)
         validateNodeConfigs(nodePatchConfigs)
 
         // Parse the edges blob once — all structural checks use it.
@@ -113,13 +114,6 @@ object GraphValidationService {
                 "Cannot set isDefault to false — this is the customer's only graph. " +
                 "At least one graph must remain the default."
             )
-        }
-    }
-
-    /** Rule 12: every node of the graph has an allowed node type. */
-    private fun validateNodeTypes(nodeIds: List<String>, nodeTypeById: Map<String, String>) {
-        nodeIds.forEach { nodeId ->
-            GraphNodeTypes.requireAllowed(nodeTypeById[nodeId] ?: "", "Node '$nodeId'")
         }
     }
 
