@@ -506,6 +506,19 @@ class AgentSpecServiceTest {
     }
 
     @Test
+    fun `a long step name's id still imports, and a renamed long helper name stays valid`() {
+        val id = AgentSpecService.slug("Search the knowledge base and the web, then summarise what you found", '_')
+        assertTrue(id.length <= 56, id)
+        assertTrue(Regex("^[A-Za-z][A-Za-z0-9_-]{0,63}$").matches("${id}_10"), id)
+        assertFalse(id.endsWith("_"), id)
+
+        val long = "A helper whose name is fifty-eight characters long, exactl"
+        val taken = listOf(com.genflowly.models.api.Helper(id = "H1", name = long, description = "d"))
+        val free = HelperService.freeName(long, taken)
+        assertTrue(free.length <= 60 && free.endsWith(" (2)"), free)
+    }
+
+    @Test
     fun `the YAML writer keeps every text exactly`() {
         val texts = listOf(
             "plain", "yes", "No", "true", "null", "~", "12", "1.5", "{item.model}", "a: b", "a #b", "- x", "[x]",

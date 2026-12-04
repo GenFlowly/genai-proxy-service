@@ -380,6 +380,15 @@ describe('GraphAgentEditorPage', () => {
         expect(mockNavigate).toHaveBeenCalledWith('/agents/graph-new');
     });
 
+    test('a failed Import says why where its issues show, and stays', async () => {
+        await renderLoadedEditor();
+        (agentSpecService.importAgentSpec as jest.Mock).mockRejectedValueOnce(new Error('Importing the agent failed: 500'));
+        await expect(mockEditorProps.specApi.importFile(new File(['x'], 'a.yaml'))).resolves.toEqual({
+            issues: [{ message: 'Importing the agent failed: 500' }],
+        });
+        expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
     test('a new agent has no Export until it is saved', async () => {
         renderAt('/agents/new');
         await waitFor(() => expect(screen.getByTestId('agent-editor')).toBeInTheDocument());
@@ -518,6 +527,20 @@ describe('GraphAgentEditorPage', () => {
         expect(mockEditorProps.breadcrumbs.map((c: any) => c.label)).toEqual(['Agents', 'Memory']);
         act(() => mockEditorProps.breadcrumbs[0].onClick());
         expect(mockNavigate).toHaveBeenCalledWith('/agents');
+    });
+
+    test('with unsaved steps, the breadcrumb asks before leaving', async () => {
+        await renderLoadedEditor();
+        act(() => mockEditorProps.onDirtyChange(true));
+        const confirm = jest.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+
+        act(() => mockEditorProps.breadcrumbs[0].onClick());
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(mockNavigate).not.toHaveBeenCalledWith('/agents');
+
+        act(() => mockEditorProps.breadcrumbs[1].onClick());
+        expect(mockNavigate).toHaveBeenCalledWith('/agents');
+        confirm.mockRestore();
     });
 
     test('changing the category on an existing agent saves immediately', async () => {
@@ -881,6 +904,51 @@ describe('GraphAgentEditorPage', () => {
         const generationId = (generateTextStream as jest.Mock).mock.calls[0][1].generationId;
         expect(cancelGeneration).toHaveBeenCalledWith(mockToken, generationId);
         expect(mockTryItProps.runs[0]).toMatchObject({ status: 'stopped', stopReason: 'cancelled' });
+    });
+
+    test('leaving the editor cancels a running test run, not just its stream', async () => {
+        (generateTextStream as jest.Mock).mockImplementation(
+            (_token, _request, _onDelta, _onMetadata, onActivity, signal: AbortSignal) =>
+                new Promise((_resolve, reject) => {
+                    onActivity(turnStart);
+                    signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+                })
+        );
+        (cancelGeneration as jest.Mock).mockResolvedValue(true);
+        (agentsService.getAgent as jest.Mock).mockResolvedValue(baseAgent);
+        const { unmount } = renderAt(`/agents/${baseAgent.graphId}`);
+        await waitFor(() => expect(screen.getByTestId('agent-editor')).toBeInTheDocument());
+        await tryIt('A long question');
+        const generationId = (generateTextStream as jest.Mock).mock.calls[0][1].generationId;
+
+        await act(async () => unmount());
+
+        expect(cancelGeneration).toHaveBeenCalledWith(mockToken, generationId);
+    });
+
+    test('a reply that goes through clears the earlier failure', async () => {
+        (generateTextStream as jest.Mock).mockImplementation(
+            (_token, _request, _onDelta, _onMetadata, _onActivity, _signal, _onWebSources, _onAttachments, onAwaitingInput, _onReset, _onStop, resume) =>
+                new Promise<void>(() => {
+                    resume.onRun('test_CU1_abc');
+                    onAwaitingInput({ type: 'human_input', prompt: 'Which city?', run_id: 'test_CU1_abc' });
+                })
+        );
+        (resumeRun as jest.Mock).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        await renderLoadedEditor();
+        await tryIt('Weather?');
+
+        const send = async (text: string) => {
+            fireEvent.change(screen.getByPlaceholderText('Type your reply…'), { target: { value: text } });
+            await act(async () => {
+                fireEvent.click(screen.getByText('Send'));
+            });
+        };
+        await send('Paris');
+        await waitFor(() => expect(mockTryItProps.runs[0].error).toBeTruthy());
+        await send('Paris, France');
+        await waitFor(() => expect(resumeRun).toHaveBeenCalledTimes(2));
+        expect(mockTryItProps.runs[0].error).toBeUndefined();
     });
 
     test('a run that waits for a reply shows the reply box, and the reply resumes it', async () => {
