@@ -925,11 +925,17 @@ class AgentSpecService(
             else -> emptyList()
         }
 
-        /** "Fact checker" → "fact_checker" ('_') or "fact-checker" ('-'). */
+        /**
+         * "Fact checker" → "fact_checker" ('_') or "fact-checker" ('-'), at most
+         * [MAX_SLUG_LENGTH] long so freeId's suffix still fits an import's 64.
+         */
         fun slug(name: String, separator: Char): String {
             val s = name.lowercase().replace(Regex("[^a-z0-9]+"), separator.toString()).trim(separator)
-            return if (s.isNotEmpty() && !s.first().isLetter()) "s$separator$s" else s
+            val id = if (s.isNotEmpty() && !s.first().isLetter()) "s$separator$s" else s
+            return id.take(MAX_SLUG_LENGTH).trimEnd(separator)
         }
+
+        private const val MAX_SLUG_LENGTH = 56
 
         private fun humanize(id: String) = id.replace(Regex("[_-]+"), " ").trim().replaceFirstChar { it.uppercase() }
 
