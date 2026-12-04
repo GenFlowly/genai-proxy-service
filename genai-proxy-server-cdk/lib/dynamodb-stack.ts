@@ -698,9 +698,10 @@ export class DynamoDBStack extends cdk.Stack {
 
         // How each vendor + model's claims fared in an agent's comparison
         // runs (claims made, agreed, disputed, omitted, supported, contradicted,
-        // no evidence). One row per vendor + model per run. PK="customerId#graphId",
-        // SK="recordedAt#runId#vendor#model", so a UTC date range is one key
-        // condition. No GSI: every read carries the account and the agent.
+        // no evidence). One row per vendor + model per run. PK (agentKey) the
+        // customerId, so the account purge deletes the partition; SK (recordKey)
+        // "graphId#recordedAt#runId#vendor#model", so an agent's UTC date range
+        // is one key condition. No GSI: every read carries the account and the agent.
         const agentProviderStatsTableProps: CreateTableProps = {
             tableName: 'AgentProviderStats',
             partitionKey: {
