@@ -33,6 +33,13 @@ class CapabilityTest(unittest.TestCase):
         self.assertTrue(supports_temperature("anthropic", "claude-sonnet-4-6"))
         self.assertTrue(supports_temperature("gemini", "gemini-2.5-flash"))
 
+    def test_newer_claude_models_take_only_their_default(self):
+        for model in ("claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5",
+                      "claude-sonnet-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1"):
+            self.assertFalse(supports_temperature("anthropic", model), model)
+        for model in ("claude-opus-4-6", "claude-sonnet-4-6", "claude-sonnet-4-5", "claude-haiku-4-5"):
+            self.assertTrue(supports_temperature("anthropic", model), model)
+
 
 class FactoryTest(unittest.TestCase):
     def setUp(self):
@@ -60,6 +67,15 @@ class FactoryTest(unittest.TestCase):
         thinking = get_llm("anthropic", _CREDS, "claude-sonnet-4-6", thinking=True, temperature=0.7)
         self.assertNotIn("temperature", _payload(thinking))
         self.assertIn("thinking", _payload(thinking))
+
+    def test_newer_claude_models_get_no_temperature_even_without_thinking(self):
+        for model in ("claude-opus-4-7", "claude-sonnet-5", "claude-fable-5-1", "claude-haiku-5-5"):
+            self.assertNotIn("temperature", _payload(get_llm("anthropic", _CREDS, model, temperature=0.2)), model)
+
+    def test_anthropic_clamps_above_one(self):
+        self.assertEqual(_payload(get_llm("anthropic", _CREDS, "claude-sonnet-4-5", temperature=2.0))["temperature"], 1.0)
+        self.assertEqual(_payload(get_llm("anthropic", _CREDS, "claude-haiku-4-5", temperature=1.0))["temperature"], 1.0)
+        self.assertEqual(_payload(get_llm("openai", _CREDS, "gpt-4o", temperature=2.0))["temperature"], 2.0)
 
     def test_gemini_takes_it(self):
         self.assertEqual(get_llm("gemini", _CREDS, "gemini-2.5-flash", temperature=1.0).temperature, 1.0)

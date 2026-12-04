@@ -30,6 +30,8 @@ data class AgentValidationResponse(
     val valid: Boolean,
     val issues: List<ValidationIssue>,
     val readableKeys: Map<String, List<ReadableKey>>,
+    /** Problems that don't stop a save, e.g. a step listing a tool the owner has since deleted. */
+    val warnings: List<ValidationIssue> = emptyList(),
 )
 
 /** The 400 body when saving an agent fails validation: every issue, and the first as `error`. */

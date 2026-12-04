@@ -136,11 +136,22 @@ class GraphDataFlowTest {
     // ── Rule 21: tools exist ─────────────────────────────────────────────────
 
     @Test
-    fun `listed tools must be built-in or the owner's own`() {
+    fun `a tool that isn't built-in or the owner's own is a warning, not an issue`() {
         val steps = listOf(llm("A", "notes", extra = ""","tools":["web_search","my_crm","nope"]"""), answer("Z", "{notes}"))
-        val issues = check(steps, chain("A", "Z"), toolNames = setOf("web_search", "my_crm")).issues
+        val result = check(steps, chain("A", "Z"), toolNames = setOf("web_search", "my_crm"))
 
-        assertEquals(listOf(ValidationIssue("A", "tools", "Step 'A' lists tool 'nope', which doesn't exist.")), issues)
+        assertEquals(emptyList(), result.issues)
+        assertEquals(listOf(ValidationIssue("A", "tools", "Step 'A' lists tool 'nope', which doesn't exist.")), result.warnings)
+    }
+
+    @Test
+    fun `a stored step of a removed type is a warning and reads as an LLM step`() {
+        val steps = listOf(Step("A", "WEB_SEARCH", """{"output_key":"notes"}"""), answer("Z", "{notes}"))
+        val result = check(steps, chain("A", "Z"))
+
+        assertEquals(emptyList(), result.issues)
+        assertEquals(listOf("A"), result.warnings.map { it.stepId })
+        assertTrue(result.readableKeys.getValue("Z").any { it.key == "notes" && it.sourceStepId == "A" })
     }
 
     // ── Every issue at once ──────────────────────────────────────────────────
