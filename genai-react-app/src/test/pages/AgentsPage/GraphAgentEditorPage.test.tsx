@@ -50,8 +50,10 @@ jest.mock('../../../components/widgets/MobileHeader/MobileHeader', () => ({ swip
 
 jest.mock('../../../context/AuthContext', () => ({ useAuth: jest.fn() }));
 
+const mockDefaultAIConfigs = [{ aiVendor: 'OPENAI', model: 'gpt-5.4-nano' }];
+let mockAIConfigs: { aiVendor: string; model: string }[] = mockDefaultAIConfigs;
 jest.mock('../../../context/AIContext', () => ({
-    useAI: () => ({ config: [{ aiVendor: 'OPENAI', model: 'gpt-5.4-nano' }] }),
+    useAI: () => ({ config: mockAIConfigs }),
 }));
 
 jest.mock('../../../services/generateTextStreamService', () => ({
@@ -249,6 +251,7 @@ describe('GraphAgentEditorPage', () => {
         jest.clearAllMocks();
         mockEditorProps = null;
         mockTryItProps = null;
+        mockAIConfigs = mockDefaultAIConfigs;
         setViewport(true);
         (useAuth as jest.Mock).mockReturnValue({
             getAccessTokenSilently: jest.fn().mockResolvedValue(mockToken),
@@ -910,6 +913,21 @@ describe('GraphAgentEditorPage', () => {
         await renderLoadedEditor();
         await settle((await tryIt('Hi')).finished);
         expect(mockTryItProps.runs[0]).toMatchObject({ status: 'failed', error: 'Step needs a key' });
+    });
+
+    test('Try it skips a vendor switched off in the Models card, as the chat does', async () => {
+        mockAIConfigs = [{ aiVendor: 'OPENAI', model: '' }, { aiVendor: 'XAI', model: 'grok-4.3' }];
+        (generateTextStream as jest.Mock).mockResolvedValue(undefined);
+        await renderLoadedEditor();
+        expect(mockTryItProps.disabledReason).toBeNull();
+        await settle((await tryIt('Hi')).finished);
+        expect((generateTextStream as jest.Mock).mock.calls[0][1].aiConfig).toEqual({ aiVendor: 'XAI', model: 'grok-4.3' });
+    });
+
+    test('with every vendor switched off, Try it asks for a model', async () => {
+        mockAIConfigs = [{ aiVendor: 'OPENAI', model: ' ' }];
+        await renderLoadedEditor();
+        expect(mockTryItProps.disabledReason).toBe('Pick a model in the chat to try the agent.');
     });
 
     test('a new agent can be tried once it is saved', async () => {

@@ -236,9 +236,11 @@ export default function GraphAgentEditorPage() {
     const isReadOnly = !!agent?.isSystem
 
     // Try it runs the saved agent on the chat's first model (the vendor its
-    // "Platform default" steps use).
+    // "Platform default" steps use). A vendor switched off in the Models card
+    // stays in the config with no model, and the chat skips it, so Try it does too.
     const { config: aiConfigs } = useAI()
-    const testRuns = useAgentTestRuns(isNew ? null : agent?.graphId ?? null, aiConfigs[0], getAccessTokenSilently)
+    const tryItConfig = aiConfigs.find(c => c.aiVendor && c.model?.trim())
+    const testRuns = useAgentTestRuns(isNew ? null : agent?.graphId ?? null, tryItConfig, getAccessTokenSilently)
     const shownRun = testRuns.runs.find(r => r.id === testRuns.shownRunId)
     const tryItLabels = useMemo(() => ({
         title: t('agentsPage.graphEditorPage.tryIt.title'),
@@ -257,7 +259,7 @@ export default function GraphAgentEditorPage() {
     }), [t])
     const tryItDisabled = isNew
         ? t('agentsPage.graphEditorPage.tryIt.saveFirst')
-        : aiConfigs.length === 0
+        : !tryItConfig
             ? t('agentsPage.graphEditorPage.tryIt.noModel')
             : null
 
