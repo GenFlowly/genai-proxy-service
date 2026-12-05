@@ -442,6 +442,10 @@ class GraphRepository(
     private fun usageFrom(item: Map<String, AttributeValue>) =
         AgentUsage(item[GRAPH_USAGE_COUNT_KEY]?.n()?.toLongOrNull() ?: 0, item[GRAPH_LAST_USED_AT_KEY]?.s())
 
+    /** A template's mark, kept on the live record when it is rewritten (an admin edit, a rollback). */
+    private fun templateOf(current: Map<String, AttributeValue>): Map<String, AttributeValue> =
+        current[GRAPH_TEMPLATE_KEY]?.let { mapOf(GRAPH_TEMPLATE_KEY to it) }.orEmpty()
+
     suspend fun updateCustomerGraph(
         graphId: String,
         name: String,
@@ -469,7 +473,7 @@ class GraphRepository(
             VERSION_KEY to AttributeValue.builder().n(nextVersion.toString()).build(),
             "createdAt" to AttributeValue.builder().s(now).build(),
         )
-        val updatedCurrent = baseFields + mapOf(
+        val updatedCurrent = baseFields + templateOf(current) + mapOf(
             GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
             VERSION_KEY to AttributeValue.builder().n("0").build(),
             CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
@@ -725,7 +729,7 @@ class GraphRepository(
                 VERSION_KEY to AttributeValue.builder().n(latestVersion.toString()).build(),
                 "createdAt" to AttributeValue.builder().s(now).build(),
             )
-            val updatedCurrent = restoredFields + mapOf(
+            val updatedCurrent = restoredFields + templateOf(current) + mapOf(
                 GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
                 VERSION_KEY to AttributeValue.builder().n("0").build(),
                 CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),

@@ -67,7 +67,7 @@ export default function AgentsPage() {
     const { t } = useTranslation()
     const navigate = useNavigate()
     const { setLeftSidebarExpanded, setRightSidebarExpanded } = useLayout()
-    const { getAccessTokenSilently, customerName } = useAuth()
+    const { getAccessTokenSilently, customerName, aiConfigPreferences } = useAuth()
     const { showToast } = useToast()
     const { isNarrow, width } = useResponsiveBreakpoints()
     const canChangeAgents = width >= AGENT_EDITOR_MIN_WIDTH
@@ -213,10 +213,11 @@ export default function AgentsPage() {
             setAgents(list => list.filter(a => a.graphId !== agent.graphId))
             setSelectedId(null)
             setConfirmDelete(null)
-            // The agent picked for chat: every turn would name a deleted agent, so
-            // the pick goes, here and on the account, and chat falls back to the defaults.
-            if (agent.graphId === selectedAgentId) {
-                setSelectedAgentId(null)
+            // The agent picked for chat, here or on the account (another browser seeds
+            // from it): every turn would name a deleted agent, so the pick goes and chat
+            // falls back to the defaults.
+            if (agent.graphId === selectedAgentId) setSelectedAgentId(null)
+            if (agent.graphId === selectedAgentId || agent.graphId === aiConfigPreferences?.preferredAgentId) {
                 saveAIConfigPreferences(token, { aiConfigPreferences: { preferredAgentId: '' } })
                     .catch(err => console.error('Failed to clear the agent preference:', err))
             }
