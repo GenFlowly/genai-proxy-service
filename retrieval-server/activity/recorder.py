@@ -311,7 +311,7 @@ class ActivityRecorder:
                                self._duration_ms(step), **fields)
 
 
-_LIVE_CALL_KEYS = ("id", "seq", "name", "mode", "duration_ms", "result_count", "error")
+_LIVE_CALL_KEYS = ("id", "step", "seq", "name", "mode", "duration_ms", "result_count", "error")
 
 
 def _last_trace(output: dict) -> dict:

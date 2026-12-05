@@ -101,6 +101,9 @@ class RetrievalState(TypedDict):
     # generator binds their specs alongside caller-defined tools; the
     # TOOL_EXECUTOR node executes their calls in-graph.
     builtin_tools: list
+    # What an answering step without its own `tools` list binds: the tools the
+    # graph's Tools steps enable, never another step's own list.
+    answer_tools: list
 
     # In-graph agent-loop turns for the CURRENT request, appended after the
     # current user message on each generator run:
@@ -192,6 +195,9 @@ class RetrievalState(TypedDict):
     # Tool calls the response generator's model made: [{id, name, args}, ...].
     # Returned to the caller, who executes them and continues via tool_results.
     tool_calls: Optional[list]
+    # The LLM step whose tool_calls these are (its node id); the Tools step
+    # files the exchange under it, so each step keeps its own history.
+    tool_step: Optional[str]
     error: Optional[str]
 
     # Cycle termination signal — written by RESPONSE_GENERATOR_WITH_REFLECTION.
