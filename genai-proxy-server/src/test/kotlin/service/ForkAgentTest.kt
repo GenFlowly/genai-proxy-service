@@ -236,6 +236,35 @@ class ForkAgentTest {
     }
 
     @Test
+    fun `a request agent from before categories may read its request's variables on update, as validation allows`() = runTest {
+        val node = mapOf(
+            "nodeId" to av("NOD-OLD"), "nodeType" to av(GENERATION_NODE_TYPE), "name" to av("gen"),
+            "customerId" to av("CU1"),
+            "config" to av("""{"output_key":"generated_response","input_template":"A title for {name}"}"""),
+        )
+        val own = systemGraph("GRP-OLD", "OldTitleAgent").plus("customerId" to av("CU1"))
+            .plus("nodeIds" to AttributeValue.builder().l(av("NOD-OLD")).build())
+            .plus("entryPoint" to av("NOD-OLD"))
+            .plus("edges" to av("""{"edges":[{"from":"NOD-OLD","to":"__end__"}]}"""))
+        coEvery { graphRepo.getCustomerGraph("GRP-OLD") } returns own
+        coEvery { graphRepo.listCustomerGraphNodes("CU1") } returns listOf(node)
+        coEvery { graphRepo.listCustomerGraphs("CU1") } returns listOf(own)
+        coEvery { mapRepo.listMapEntries(SYSTEM_SCOPE) } returns emptyList()
+        coEvery { mapRepo.listMapEntries("CU1") } returns listOf(
+            RequestAgentMapEntry(scope = "CU1", requestType = "CONVERSATION_TITLE", mapKey = "k", graphId = "GRP-OLD")
+        )
+        coEvery {
+            graphRepo.updateCustomerGraph(
+                graphId = any(), name = any(), isDefault = any(), nodeIds = any(),
+                edges = any(), entryPoint = any(), maxIterations = any(),
+                layout = anyNullable(), category = anyNullable(),
+            )
+        } returns own
+
+        service.updateAgent("CU1", "GRP-OLD", UpdateAgentRequest(name = "Renamed title agent"))
+    }
+
+    @Test
     fun `an invalid category on update is rejected before any write`() = runTest {
         val own = systemGraph("GRP-OWN", "Mine").plus("customerId" to av("CU1"))
         coEvery { graphRepo.getCustomerGraph("GRP-OWN") } returns own

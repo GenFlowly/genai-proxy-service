@@ -1,5 +1,7 @@
 package com.genflowly.service
 
+import com.genflowly.models.GraphNodeTypes
+import com.genflowly.models.api.ValidationIssue
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -62,6 +64,14 @@ private val logger = KotlinLogging.logger {}
  *     names the key it saves its results to. maxParallel is 1 to 10
  *     (default 5), maxItems 1 to 100 (default 20), and a fixed list fits it.
  *     A step sits inside one Parallel or For each step at most.
+ * 18–20. Every path to End writes the answer, Parallel branches write
+ *     different keys, and a step reads only keys written before it on every
+ *     path: see GraphDataFlow.
+ * 21. The tools a step lists exist (built-in, or the owner's own), when the
+ *     caller passes the names it knows.
+ *
+ * Every issue is collected and reported at once, each on its step and field.
+ *
  * 17. A Loop step lists the LLM or Memory steps one pass runs (the step
  *     rules of 16), an exit route {key, type: value | bool | list_empty,
  *     value for "value"} and maxPasses, 1 to 10. Its passes repeat without
@@ -101,23 +111,107 @@ object GraphValidationService {
         nodePatchConfigs: Map<String, String>,
         /** Every node's config (patches applied), for rules that read other nodes. */
         nodeConfigs: Map<String, String> = emptyMap(),
+        /** True for an agent that runs for a request type: it also reads that request's variables. */
+        requestVariables: Boolean = false,
+        /** Tool names that exist for the owner; null skips rule 21. */
+        toolNames: Set<String>? = null,
     ) {
+        val result = check(nodeIds, nodeTypeById, entryPoint, edgesJson, maxIterations, name, isDefault, isOnlyGraph,
+            nodePatchConfigs, nodeConfigs, requestVariables, toolNames)
+        if (result.issues.isNotEmpty()) throw GraphValidationException(result.issues)
+    }
+
+    /** Every issue with the agent (none when it is valid), and what each step can read. */
+    fun check(
+        nodeIds: List<String>,
+        nodeTypeById: Map<String, String>,
+        entryPoint: String,
+        edgesJson: String,
+        maxIterations: Int,
+        name: String?,
+        isDefault: Boolean?,
+        isOnlyGraph: Boolean,
+        nodePatchConfigs: Map<String, String>,
+        nodeConfigs: Map<String, String> = emptyMap(),
+        requestVariables: Boolean = false,
+        toolNames: Set<String>? = null,
+    ): GraphDataFlow.Result {
+        val issues = mutableListOf<ValidationIssue>()
+        val warnings = mutableListOf<ValidationIssue>()
+        fun collect(stepId: String? = null, field: String? = null, rule: () -> Unit) {
+            try {
+                rule()
+            } catch (e: IllegalArgumentException) {
+                val message = e.message ?: "Invalid agent."
+                issues += ValidationIssue(stepId ?: stepIdIn(message), field, message)
+            }
+        }
         val nodeIdSet = nodeIds.toSet()
 
-        validateName(name)
-        validateMaxIterations(maxIterations)
-        validateIsDefault(isDefault, isOnlyGraph)
-        validateNodeConfigs(nodePatchConfigs)
+        collect(field = "name") { validateName(name) }
+        collect(field = "maxIterations") { validateMaxIterations(maxIterations) }
+        collect(field = "isDefault") { validateIsDefault(isDefault, isOnlyGraph) }
+        // Rule 12 rejects a new node's type before this runs. A stored node of a
+        // removed type runs as an LLM step, so it is a warning and the other rules read it as one.
+        val types = nodeTypeById.mapValues { (id, type) ->
+            if (GraphNodeTypes.kinds[type] != null) return@mapValues type
+            warnings += ValidationIssue(id, "nodeType",
+                "Node '$id' has node type '$type', which is no longer offered; it runs as an LLM step.")
+            "GENERATION"
+        }
+        nodePatchConfigs.forEach { (id, config) -> collect(id, "config") { validateNodeConfigs(mapOf(id to config)) } }
 
         // Parse the edges blob once — all structural checks use it.
-        val edgesObj = parseEdgesJson(edgesJson)
+        val edgesObj = try {
+            parseEdgesJson(edgesJson)
+        } catch (e: IllegalArgumentException) {
+            issues += ValidationIssue(null, "edges", e.message ?: "edges is not valid JSON.")
+            return GraphDataFlow.Result(issues, emptyMap(), warnings)
+        }
 
-        validateEntryPoint(entryPoint, nodeIdSet)
-        validateEdges(edgesObj, nodeIdSet)
-        validateConditionalEdges(edgesObj, nodeIdSet)
-        validateCycleSafety(edgesObj)
-        val branchEdges = validateFlowSteps(nodeIds, nodeTypeById, entryPoint, edgesObj, nodeConfigs + nodePatchConfigs)
-        validateReachability(entryPoint, nodeIdSet, edgesObj, branchEdges)
+        collect(field = "entryPoint") { validateEntryPoint(entryPoint, nodeIdSet) }
+        collect(field = "edges") { validateEdges(edgesObj, nodeIdSet) }
+        collect(field = "edges") { validateConditionalEdges(edgesObj, nodeIdSet) }
+        collect(field = "edges") { validateCycleSafety(edgesObj) }
+        val configs = nodeConfigs + nodePatchConfigs
+        val branchEdges = validateFlowSteps(nodeIds, types, entryPoint, edgesObj, configs, issues)
+        collect(field = "edges") { validateReachability(entryPoint, nodeIdSet, edgesObj, branchEdges) }
+        toolNames?.let { known -> validateTools(nodeIds, types, configs, known, warnings) }
+
+        // What each step reads needs a sound structure and every step's config to follow.
+        if (issues.any { it.field in setOf("edges", "entryPoint", "nodeType") } || !configs.keys.containsAll(nodeIds)) {
+            return GraphDataFlow.Result(issues, emptyMap(), warnings)
+        }
+        val parsed = configs.mapNotNull { (id, raw) ->
+            runCatching { jsonParser.parseToJsonElement(raw) as? JsonObject }.getOrNull()?.let { id to it }
+        }.toMap()
+        val flow = GraphDataFlow.analyze(nodeIds, types, entryPoint, edgesObj, parsed, requestVariables)
+        return GraphDataFlow.Result(issues + flow.issues, flow.readableKeys, warnings)
+    }
+
+    private val stepIdPattern = Regex("""^(?:Node|Step) '([^']+)'""")
+
+    private fun stepIdIn(message: String): String? = stepIdPattern.find(message)?.groupValues?.get(1)
+
+    /** Rule 21. */
+    private fun validateTools(
+        nodeIds: List<String>,
+        nodeTypeById: Map<String, String>,
+        configs: Map<String, String>,
+        known: Set<String>,
+        warnings: MutableList<ValidationIssue>,
+    ) {
+        nodeIds.forEach { id ->
+            val kind = GraphNodeTypes.kinds[nodeTypeById[id]]
+            if (kind != "llm" && kind != "tools") return@forEach
+            val config = configs[id]?.let { runCatching { jsonParser.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+            (config?.get("tools") as? JsonArray)?.forEach { el ->
+                val tool = (el as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return@forEach
+                // A warning, not an issue: the runtime skips a tool the owner has since deleted,
+                // and an agent listing one must stay editable.
+                if (tool !in known) warnings += ValidationIssue(id, "tools", "Step '$id' lists tool '$tool', which doesn't exist.")
+            }
+        }
     }
 
     // ── Individual rule implementations ──────────────────────────────────────
@@ -396,7 +490,16 @@ object GraphValidationService {
         entryPoint: String,
         edgesObj: JsonObject,
         configs: Map<String, String>,
+        issues: MutableList<ValidationIssue>,
     ): Map<String, List<String>> {
+        fun guard(flowId: String, block: () -> Unit) {
+            try {
+                block()
+            } catch (e: IllegalArgumentException) {
+                val message = e.message ?: "Invalid step."
+                issues += ValidationIssue(stepIdIn(message) ?: flowId, "config", message)
+            }
+        }
         fun configOf(id: String): JsonObject? = configs[id]?.let { runCatching { jsonParser.parseToJsonElement(it) as? JsonObject }.getOrNull() }
         fun strings(el: JsonElement?): List<String?>? = (el as? JsonArray)?.map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
         val withEdges = buildSet {
@@ -455,7 +558,7 @@ object GraphValidationService {
             return value
         }
 
-        nodeIds.filter { nodeTypeById[it] == "FOR_EACH" }.forEach { fid ->
+        nodeIds.filter { nodeTypeById[it] == "FOR_EACH" }.forEach { fid -> guard(fid) {
             val where = "Node '$fid'"
             val config = configOf(fid)
             val steps = strings(config?.get("steps"))
@@ -483,9 +586,9 @@ object GraphValidationService {
             val ids = steps.map { it!! }
             ids.forEach { checkStep(it, fid, where, toolsAllowed = true) }
             chain(fid, ids)
-        }
+        } }
 
-        nodeIds.filter { nodeTypeById[it] == "LOOP" }.forEach { lid ->
+        nodeIds.filter { nodeTypeById[it] == "LOOP" }.forEach { lid -> guard(lid) {
             val where = "Node '$lid'"
             val config = configOf(lid)
             val steps = strings(config?.get("steps"))
@@ -510,9 +613,9 @@ object GraphValidationService {
             val ids = steps.map { it!! }
             ids.forEach { checkStep(it, lid, where, toolsAllowed = true) }
             chain(lid, ids)
-        }
+        } }
 
-        nodeIds.filter { nodeTypeById[it] == "PARALLEL" }.forEach { pid ->
+        nodeIds.filter { nodeTypeById[it] == "PARALLEL" }.forEach { pid -> guard(pid) {
             val config = configOf(pid)
             val branches = (config?.get("branches") as? JsonArray)?.map { strings(it) }
             require(branches != null && branches.size >= 2 && branches.all { b -> !b.isNullOrEmpty() && b.all { it != null } }) {
@@ -527,7 +630,7 @@ object GraphValidationService {
                 steps.forEach { checkStep(it, pid, "Node '$pid' branch ${i + 1}", toolsAllowed = false) }
                 chain(pid, steps)
             }
-        }
+        } }
         return implied
     }
 

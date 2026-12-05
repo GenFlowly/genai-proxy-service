@@ -35,6 +35,7 @@ import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import kotlin.test.Test
@@ -98,9 +99,10 @@ class AgentNodeTypeRoutesTest {
 
     private fun graphBody(secondType: String) = """
         {"name":"Gate","maxIterations":10,"entryPoint":"m","isDefault":false,
-         "edges":"{\"edges\":[{\"from\":\"m\",\"to\":\"h\"},{\"from\":\"h\",\"to\":\"__end__\"}]}",
+         "edges":"{\"edges\":[{\"from\":\"m\",\"to\":\"h\"},{\"from\":\"h\",\"to\":\"w\"},{\"from\":\"w\",\"to\":\"__end__\"}]}",
          "nodes":[{"tempId":"m","nodeType":"MEMORY","name":"Memory","config":"{}"},
-                  {"tempId":"h","nodeType":"$secondType","name":"Second","config":"{}"}]}
+                  {"tempId":"h","nodeType":"$secondType","name":"Second","config":"{}"},
+                  {"tempId":"w","nodeType":"RESPONSE_GENERATOR","name":"Writer","config":"{\"output_key\":\"generated_response\"}"}]}
     """.trimIndent()
 
     @Test
@@ -269,5 +271,24 @@ class AgentNodeTypeRoutesTest {
         assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
         val steps = Json.parseToJsonElement(stored.getValue("Review loop").second).jsonObject.getValue("steps")
         assertEquals("""["${stored.getValue("Critique").first}"]""", steps.toString())
+    }
+
+    @Test
+    fun `saving an agent with three problems is a 400 listing all three, and writes nothing`() = testApplication {
+        setUpRoutes()
+
+        val response = send("/api/v1/agents/graph", """
+            {"name":"Broken","maxIterations":5,"entryPoint":"a","isDefault":false,
+             "edges":"{\"edges\":[{\"from\":\"a\",\"to\":\"b\"},{\"from\":\"b\",\"to\":\"__end__\"}]}",
+             "nodes":[{"tempId":"a","nodeType":"QUERY_ANALYZER","name":"Notes","config":"{\"output_key\":\"notes\",\"temperature\":3}"},
+                      {"tempId":"b","nodeType":"QUERY_ANALYZER","name":"Report","config":"{\"output_key\":\"summary\",\"input_template\":\"{verdicts}\"}"}]}
+        """.trimIndent())
+
+        assertEquals(HttpStatusCode.BadRequest, response.status)
+        val body = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+        val issues = body.getValue("issues").jsonArray.map { it.jsonObject.getValue("message").toString() }
+        assertEquals(3, issues.size, issues.toString())
+        assertTrue(body.getValue("error").toString().contains("temperature"))
+        coVerify(exactly = 0) { graphRepo.createCustomerGraphNode(any(), any(), any(), any(), any()) }
     }
 }

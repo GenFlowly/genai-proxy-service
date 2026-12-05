@@ -1,0 +1,19 @@
+{
+  "_comment": [
+    "The built-in tools an agent step may list, by name. A step may also list",
+    "its owner's own tools. retrieval-server/graph/builtin_tools.json is a",
+    "byte-identical copy; retrieval-server's tests/test_builtin_tools.py fails",
+    "when the two differ or when its tool registry names other tools."
+  ],
+  "tools": [
+    "generate_pdf",
+    "web_search",
+    "write_todos",
+    "search_knowledge_base",
+    "search_memories",
+    "fs_write",
+    "fs_read",
+    "fs_list",
+    "spawn_agent"
+  ]
+}

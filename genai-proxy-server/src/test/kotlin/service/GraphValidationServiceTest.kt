@@ -180,15 +180,15 @@ class GraphValidationServiceTest {
     }
 
     private fun validateConfig(config: String) = GraphValidationService.validateAgentUpdate(
-        nodeIds = listOf("NODgen"),
-        nodeTypeById = mapOf("NODgen" to "GENERATION"),
+        nodeIds = listOf("NODgen", "NODans"),
+        nodeTypeById = mapOf("NODgen" to "GENERATION", "NODans" to "RESPONSE_GENERATOR"),
         entryPoint = "NODgen",
-        edgesJson = """{"edges":[{"from":"NODgen","to":"__end__"}]}""",
+        edgesJson = """{"edges":[{"from":"NODgen","to":"NODans"},{"from":"NODans","to":"__end__"}]}""",
         maxIterations = 10,
         name = null,
         isDefault = null,
         isOnlyGraph = false,
-        nodePatchConfigs = mapOf("NODgen" to config),
+        nodePatchConfigs = mapOf("NODgen" to config, "NODans" to """{"output_key":"generated_response"}"""),
     )
 
     @Test
@@ -289,7 +289,8 @@ class GraphValidationServiceTest {
         assertTrue(e.message!!.contains("unreachable from entryPoint 'P': Q"), e.message)
     }
 
-    private fun validateForEach(forEachConfig: String, extra: Map<String, Pair<String, String>> = emptyMap()) {
+    private fun validateForEach(forEachConfig: String, extra: Map<String, Pair<String, String>> = emptyMap(),
+                                entry: String = "F", edges: String? = null) {
         val types = linkedMapOf("F" to "FOR_EACH", "A" to "GENERATION", "Z" to "RESPONSE_GENERATOR")
         val configs = mutableMapOf("F" to forEachConfig, "A" to """{"output_key":"answer","tools":["web_search"]}""",
             "Z" to """{"output_key":"generated_response"}""")
@@ -297,8 +298,8 @@ class GraphValidationServiceTest {
         GraphValidationService.validateAgentUpdate(
             nodeIds = types.keys.toList(),
             nodeTypeById = types,
-            entryPoint = "F",
-            edgesJson = """{"edges":[{"from":"F","to":"Z"},{"from":"Z","to":"__end__"}]}""",
+            entryPoint = entry,
+            edgesJson = edges ?: """{"edges":[{"from":"F","to":"Z"},{"from":"Z","to":"__end__"}]}""",
             maxIterations = 10,
             name = null,
             isDefault = null,
@@ -311,7 +312,9 @@ class GraphValidationServiceTest {
     @Test
     fun `a For each step over fixed items or itemsFrom is accepted, its steps may search the web`() {
         validateForEach("""{"items":[{"vendor":"openai","model":"gpt-5.4-nano"},{"vendor":"xai","model":"grok-4.3"}],"steps":["A"],"saves":"answers"}""")
-        validateForEach("""{"itemsFrom":"claims","steps":["A"],"saves":"evidence","maxParallel":2,"maxItems":40}""")
+        validateForEach("""{"itemsFrom":"claims","steps":["A"],"saves":"evidence","maxParallel":2,"maxItems":40}""",
+            extra = mapOf("X" to ("GENERATION" to """{"output_key":"claims"}""")), entry = "X",
+            edges = """{"edges":[{"from":"X","to":"F"},{"from":"F","to":"Z"},{"from":"Z","to":"__end__"}]}""")
     }
 
     @Test
@@ -373,7 +376,7 @@ class GraphValidationServiceTest {
     @Test
     fun `a Loop step with an exit route and a pass cap is accepted`() {
         validateLoop(goodLoop)
-        validateLoop("""{"steps":["C"],"exit":{"key":"issues","type":"list_empty"},"maxPasses":10}""",
+        validateLoop("""{"steps":["C"],"exit":{"key":"verdict","type":"list_empty"},"maxPasses":10}""",
             extra = mapOf("R" to ("MEMORY" to "{}")), edges = """{"edges":[{"from":"L","to":"R"},{"from":"R","to":"Z"},{"from":"Z","to":"__end__"}]}""")
     }
 
