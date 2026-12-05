@@ -29,7 +29,7 @@ const HARNESS_PROMPT = [
         'write_todos before starting, keep exactly one item in_progress, and mark ' +
         'items completed the moment they are done.',
     "Knowledge: when the answer may depend on the user's own data, search the " +
-        'knowledge base with search_knowledge_base before answering, and refine the ' +
+        'knowledge base with search_knowledge_base before answering. Refine the ' +
         'query and search again if the first results do not cover the question. Use ' +
         'web_search for current public information. Cite sources inline with their ' +
         '[n] markers.',
