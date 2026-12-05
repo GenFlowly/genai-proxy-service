@@ -6,6 +6,8 @@ import httpx
 import openai
 from dbos._error import DBOSMaxStepRetriesExceeded
 
+from graph.for_each import ForEachError
+from graph.nodes.llm_node import StepConfigError
 from streaming import user_facing_llm_error
 
 _OPENAI_TPM = (
@@ -54,6 +56,25 @@ class LlmErrorMessageTests(unittest.TestCase):
         self.assertNotIn("proj_", message)
         self.assertNotIn("org-", message)
         self.assertNotIn("platform.openai.com", message)
+
+
+class AgentErrorTests(unittest.TestCase):
+    def test_a_flow_step_that_cant_run_fails_the_turn_with_its_code(self):
+        kind, error = user_facing_llm_error(
+            ForEachError("FOR_EACH_ITEMS_NOT_A_LIST", step="Check each claim", key="claims"), "openai"
+        )
+        self.assertEqual(kind, "agent_error")
+        self.assertEqual(error, {
+            "error": "Step 'Check each claim' runs once per item of 'claims', which isn't a list.",
+            "code": "FOR_EACH_ITEMS_NOT_A_LIST",
+            "params": {"step": "Check each claim", "key": "claims"},
+        })
+
+    def test_a_step_on_a_vendor_without_a_model_fails_the_turn_with_its_code(self):
+        kind, error = user_facing_llm_error(StepConfigError("STEP_VENDOR_NO_MODEL", step="Reviewer", vendor="xAI"), "openai")
+        self.assertEqual(kind, "agent_error")
+        self.assertEqual(error["error"], "Step 'Reviewer' runs on xAI but names no model.")
+        self.assertEqual((error["code"], error["params"]), ("STEP_VENDOR_NO_MODEL", {"step": "Reviewer", "vendor": "xAI"}))
 
 
 if __name__ == "__main__":

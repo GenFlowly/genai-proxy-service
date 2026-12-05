@@ -265,7 +265,7 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
             req.customer_id,
         )
         if problem:
-            error = {"error": problem, "error_type": "agent_needs_keys"}
+            error = {**problem, "error_type": "agent_needs_keys"}
             await run_events.publish(run_id, error)
         resume_cycles = 0
         while not error:

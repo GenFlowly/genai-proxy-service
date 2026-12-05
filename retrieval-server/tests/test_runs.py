@@ -72,6 +72,13 @@ def _fake_resolve_cancelled(customer_id, graph_id, checkpointer):
     return _CancelledGraph(), {"n": "RESPONSE_GENERATOR"}, {"n": "Gen"}, {"n": {}}, {"n"}, 10
 
 
+def _fake_resolve_needs_keys(customer_id, graph_id, checkpointer):
+    config = {"items": [{"vendor": "openai", "model": "gpt-5.4-nano"}, {"vendor": "xai", "model": "grok-4.3"}],
+              "steps": ["n"], "saves": "answers", "minKeyedVendors": 2}
+    return (_FakeGraph(), {"F": "FOR_EACH", "n": "RESPONSE_GENERATOR"}, {"F": "Compare", "n": "Gen"},
+            {"F": config, "n": {}}, {"n"}, 10)
+
+
 _RUN_INPUT = {
     "customer_id": "cust-1", "client": "test", "data_type": "conversation",
     "raw_data": {"query_data": "hi"}, "llm_provider": "anthropic", "agentic": True,
@@ -190,6 +197,35 @@ class RunAgentGraphTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(terminals[0]["status"], "error")
         self.assertTrue(summary["error"])
 
+    async def test_a_failed_runs_open_step_and_terminal_event_carry_the_errors_code(self):
+        summary, published = await self._run(_fake_resolve_boom)
+
+        ended = [ev["activity"] for _, ev, _ in published if ev.get("activity", {}).get("type") == "step.end"]
+        self.assertEqual(len(ended), 1)
+        self.assertEqual(ended[0]["error_code"], "TURN_RATE_LIMIT")
+        self.assertEqual(ended[0]["error_params"], {"provider": "anthropic"})
+        self.assertEqual(ended[0]["error_detail"], "rate limit exceeded")
+        self.assertEqual(ended[0]["error"], "Rate limit or quota exceeded (anthropic): rate limit exceeded")
+        terminal = next(ev for _, ev, term in published if term)
+        self.assertEqual((terminal["code"], terminal["params"]), ("TURN_RATE_LIMIT", {"provider": "anthropic"}))
+
+    async def test_a_test_run_short_of_vendor_keys_stops_with_a_coded_error_before_any_call(self):
+        with patch("graph.for_each.resolve_credentials",
+                   side_effect=lambda customer, provider: {"openai_api_key": "k"} if provider == "openai" else {}):
+            summary, published = await self._run(_fake_resolve_needs_keys)
+
+        self.assertFalse(any("content" in ev for _, ev, _ in published))
+        error = next(ev for _, ev, term in published if not term and "error" in ev)
+        self.assertEqual(error["error_type"], "agent_needs_keys")
+        self.assertEqual(error["code"], "FOR_EACH_NEEDS_KEYS")
+        self.assertEqual(error["params"], {"step": "Compare", "needed": "2", "count": "1", "keyed": "OpenAI",
+                                           "missing": "xAI"})
+        self.assertEqual(error["error"], "Step 'Compare' needs answers from at least 2 vendors with a key; this "
+                                         "account has 1: OpenAI. Add a key for xAI in Settings, or change the "
+                                         "step's vendors.")
+        self.assertEqual((summary["error"], summary["code"]), (error["error"], "FOR_EACH_NEEDS_KEYS"))
+        terminal = next(ev for _, ev, term in published if term)
+        self.assertEqual((terminal["status"], terminal["code"]), ("error", "FOR_EACH_NEEDS_KEYS"))
 
     async def test_cancelled_run_publishes_no_terminal_and_counts_cancelled(self):
         from dbos._error import DBOSWorkflowCancelledError

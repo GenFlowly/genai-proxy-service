@@ -17,6 +17,31 @@ _HOST: dict[str, str] = {
     # An LLM step's reply broke its output contract on the retry too; the
     # validator's own words follow as the detail.
     "STEP_OUTPUT_INVALID": "Gave back output that doesn't match its fields, twice: {path}",
+    # A step on a vendor of its own (or running as a helper on one) names no model.
+    "STEP_VENDOR_NO_MODEL": "Step '{step}' runs on {vendor} but names no model.",
+    # A For each step can't run as configured; it stops before any call.
+    "FOR_EACH_ITEMS_NOT_A_LIST": "Step '{step}' runs once per item of '{key}', which isn't a list.",
+    "FOR_EACH_TOO_MANY_ITEMS": "Step '{step}' has {count} items; it runs at most {max}.",
+    "FOR_EACH_TOO_FEW_KEYED_VENDORS": "Step '{step}' needs answers from at least {needed} vendors with a key.",
+    # A run's For each step needs answers from more vendors with a key than the
+    # account has, so the run stops before any call. {keyed} lists the vendors
+    # it has a key for, {missing} the step's vendors it has none for.
+    "FOR_EACH_NEEDS_KEYS": (
+        "Step '{step}' needs answers from at least {needed} vendors with a key; this account has {count}: "
+        "{keyed}. Add a key for {missing} in Settings, or change the step's vendors."
+    ),
+    "FOR_EACH_NEEDS_KEYS_NONE_KEYED": (
+        "Step '{step}' needs answers from at least {needed} vendors with a key; this account has 0. "
+        "Add a key for {missing} in Settings, or change the step's vendors."
+    ),
+    "FOR_EACH_NEEDS_KEYS_ANOTHER_VENDOR": (
+        "Step '{step}' needs answers from at least {needed} vendors with a key; this account has {count}: "
+        "{keyed}. Add a key for another vendor in Settings, or change the step's vendors."
+    ),
+    "FOR_EACH_NEEDS_KEYS_NONE_KEYED_ANOTHER_VENDOR": (
+        "Step '{step}' needs answers from at least {needed} vendors with a key; this account has 0. "
+        "Add a key for another vendor in Settings, or change the step's vendors."
+    ),
     # A durable run stopped before it finished.
     "RUN_RESUME_LIMIT": "run exceeded the resume-cycle limit",
     "RUN_INPUT_TIMEOUT": "timed out waiting for input",
@@ -160,3 +185,11 @@ _HOST: dict[str, str] = {
 }
 assert not _HOST.keys() & ENGLISH.keys(), sorted(_HOST.keys() & ENGLISH.keys())
 ENGLISH.update(_HOST)
+
+
+def of_failure(e: BaseException, provider: str) -> dict:
+    """The message fields (see payload) of a failure inside a step, read the
+    way a failed turn's is (streaming.user_facing_llm_error)."""
+    from streaming import user_facing_llm_error
+
+    return user_facing_llm_error(e, provider)[1]

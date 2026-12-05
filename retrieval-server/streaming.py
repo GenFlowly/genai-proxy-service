@@ -119,6 +119,10 @@ def user_facing_llm_error(e: Exception, provider: str) -> tuple[str, dict]:
         # Our own attachment check, not a vendor failure: the message is already
         # a user-facing sentence (unsupported format, too large, unreadable).
         return "attachment_error", messages.payload(e.code, e.params)
+    if isinstance(e, messages.CodedMessage):
+        # The agent can't go on as configured (a For each step over too many
+        # items, a step on a vendor without a model): our own sentence.
+        return "agent_error", messages.payload(e.code, e.params)
     raw = f"{type(e).__name__}: {e}"
     low = raw.lower()
     kind, code = "provider_error", "TURN_PROVIDER_ERROR"
@@ -471,7 +475,7 @@ async def stream_events_dicts(
         rest, _ = reference_tail.finish()
         if rest:
             yield {"content": rest}
-        for activity_event in recorder.fail(error["error"]):
+        for activity_event in recorder.fail(error):
             yield {"activity": activity_event}
         if owns_recorder:
             for activity_event in recorder.finish(TURN_ERROR):

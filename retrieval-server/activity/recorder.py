@@ -218,15 +218,16 @@ class ActivityRecorder:
         turn.end so clients never have to guess from interim source lists."""
         self._cited = sorted({int(i) for i in indices})
 
-    def fail(self, error: str) -> list[dict]:
-        """The turn failed: steps still open end here, carrying `error`."""
+    def fail(self, error: dict) -> list[dict]:
+        """The turn failed with `error`, its message fields (graph.messages.payload):
+        steps still open end here, carrying them (schema.error_fields)."""
         out = []
         for key in list(self._open):
             step = self._open.pop(key)
             self._open_by_node[step.node].remove(key)
             out.append(schema.step_end(
                 self._at(), step.id, step.kind, step.node, step.name,
-                self._duration_ms(step), error=error,
+                self._duration_ms(step), **schema.error_fields(error),
                 **({"outcome": schema.OUTCOME_EMPTY} if step.kind == schema.KIND_LLM else {}),
                 **({"calls": []} if step.kind == schema.KIND_TOOLS else {}),
                 **({"counts": {"core": 0, "recalled": 0}} if step.kind == schema.KIND_MEMORY else {}),
@@ -400,6 +401,8 @@ class ActivityRecorder:
 
 
 _LIVE_CALL_KEYS = ("id", "step", "seq", "name", "mode", "duration_ms", "result_count", "error")
+# What a failed step's trace entry carries next to its `error` (schema.error_fields).
+_ERROR_DETAIL_KEYS = ("error_code", "error_params", "error_detail")
 
 
 def _last_trace(output: dict) -> dict:
@@ -471,6 +474,7 @@ def _llm_payload(output: dict, structured: bool) -> dict:
     entry = _last_trace(output)
     if entry.get("error"):
         fields["error"] = entry["error"]
+        fields.update({k: entry[k] for k in _ERROR_DETAIL_KEYS if entry.get(k)})
     if entry.get("audit"):
         fields["audit"] = entry["audit"]
     if entry.get("round") is not None:
