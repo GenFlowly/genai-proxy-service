@@ -2,7 +2,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { AgentEditor, DEFAULT_NODE_TYPE_INFOS, Icon } from '@genflowly/component-library'
-import type { AgentGraph, ConditionOption, InstructionOption, NodeCatalogEntry } from '@genflowly/component-library'
+import type {
+    AgentGraph,
+    ConditionOption,
+    HelperLibrary,
+    InstructionOption,
+    LibraryHelper,
+    NodeCatalogEntry,
+} from '@genflowly/component-library'
 import Navbar from '../../../components/navbar/Navbar'
 import MobileHeader from '../../../components/widgets/MobileHeader/MobileHeader'
 import { useAuth } from '../../../context/AuthContext'
@@ -10,10 +17,12 @@ import { useLayout } from '../../../context/LayoutContext'
 import { usePageTitle } from '../../../hooks/usePageTitle'
 import { createGraphAgent, forkAgent, getAgent, getAgentValidation, getCachedAgent, updateAgent } from '../../../services/agentsService'
 import { getCustomerInstructions } from '../../../services/instructionService'
+import { deleteHelper, listHelpers, saveHelper } from '../../../services/helpersService'
+import { useProviderCatalog } from '../../../hooks/queries/useProviderCatalog'
 import { getNodePresets } from '../../../services/nodePresetsService'
 import { getTextGenerationModels } from '../../../services/getTextGenerationModelsService'
 import { AGENT_EDITOR_MIN_WIDTH } from '../../../constants/breakpoints'
-import { AIVendor } from '../../../constants/vendors'
+import { AIVendor, catalogIdFor } from '../../../constants/vendors'
 import { ICONS } from '../../../constants/icons'
 import { useVendorDisplayNames } from '../../../hooks/useVendorDisplayNames'
 import { APIKeyStatus } from '../../../models/storeCustomerVendorAPIKeys.models'
@@ -190,6 +199,8 @@ export default function GraphAgentEditorPage() {
 
     const [agent, setAgent] = useState<Agent | null>(null)
     const [readableKeys, setReadableKeys] = useState<AgentValidationResponse['readableKeys'] | undefined>(undefined)
+    const [helpers, setHelpers] = useState<LibraryHelper[]>([])
+    const { data: providerCatalog } = useProviderCatalog()
     const [loadError, setLoadError] = useState<string | null>(null)
     const [instructions, setInstructions] = useState<InstructionOption[]>([])
     const [presets, setPresets] = useState<NodePreset[]>([])
@@ -262,6 +273,50 @@ export default function GraphAgentEditorPage() {
         check()
         return () => { cancelled = true }
     }, [agent, isDesktop, getAccessTokenSilently])
+
+    // The helper library; reloaded with every save, so "used by" counts follow the saved agents.
+    const loadHelpers = useCallback(async () => {
+        const token = await getAccessTokenSilently()
+        setHelpers(await listHelpers(token))
+    }, [getAccessTokenSilently])
+
+    useEffect(() => {
+        if (!isDesktop) return
+        loadHelpers().catch(() => setHelpers([]))
+    }, [agent, isDesktop, loadHelpers])
+
+    // Helpers run on any vendor the account has a key for; the other built-in
+    // providers, and any a helper already uses, are listed without one.
+    const helperLibrary = useMemo<HelperLibrary>(() => {
+        const keyed = new Set(
+            (aiVendorAPIKeyStatusList ?? [])
+                .filter(s => s.status === APIKeyStatus.VALID || s.isAPIKeyValid)
+                .map(s => catalogIdFor(s.aiVendor))
+        )
+        const inUse = new Set(helpers.map(h => h.vendor).filter((v): v is string => !!v))
+        const providers = providerCatalog?.providers ?? []
+        const listed = providers.filter(p => p.native || keyed.has(p.id) || inUse.has(p.id))
+        const unlisted = Array.from(inUse).filter(v => !providers.some(p => p.id === v))
+        return {
+            helpers,
+            vendors: [
+                ...listed.map(p => ({ id: p.id, label: p.displayName, hasKey: keyed.has(p.id) })),
+                ...unlisted.map(v => ({ id: v, label: vendorDisplayName(v), hasKey: keyed.has(v) })),
+            ],
+            getModelsForVendor: async (vendor: string) =>
+                providers.find(p => p.id === vendor)?.models.map(m => m.name) ?? [],
+            onSave: async (draft, helperId) => {
+                const saved = await saveHelper(await getAccessTokenSilently(), draft, helperId)
+                await loadHelpers()
+                return saved
+            },
+            onDelete: async helperId => {
+                const result = await deleteHelper(await getAccessTokenSilently(), helperId)
+                if (result.deleted) await loadHelpers()
+                return result
+            },
+        }
+    }, [helpers, aiVendorAPIKeyStatusList, providerCatalog, vendorDisplayName, getAccessTokenSilently, loadHelpers])
 
     // Load instructions (instruction picker) and node presets (palette) once
     useEffect(() => {
@@ -547,6 +602,7 @@ export default function GraphAgentEditorPage() {
                         onDirtyChange={handleDirtyChange}
                         onRequestCreateInstruction={handleRequestCreateInstruction}
                         readableKeys={readableKeys}
+                        helperLibrary={helperLibrary}
                     />
                 </div>
             )}

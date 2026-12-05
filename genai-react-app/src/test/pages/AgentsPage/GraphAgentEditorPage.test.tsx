@@ -7,6 +7,7 @@ import { useAuth } from '../../../context/AuthContext';
 import * as agentsService from '../../../services/agentsService';
 import * as instructionService from '../../../services/instructionService';
 import * as nodePresetsService from '../../../services/nodePresetsService';
+import * as helpersService from '../../../services/helpersService';
 import type { Agent } from '../../../models/agents.models';
 
 // ── Static mocks ──────────────────────────────────────────────────────────────
@@ -21,6 +22,7 @@ jest.mock('@genflowly/component-library', () => ({
         return <div data-testid="agent-editor" />;
     },
     Icon: ({ src }: { src: string }) => <span data-testid="icon" data-src={src} />,
+    catalogIdFor: (id: string) => ({ OPENAI: 'openai', CLAUDE: 'anthropic', GEMINI: 'gemini' } as Record<string, string>)[id] ?? id,
     // Trimmed stand-in for the library's primitive metadata (hasPrompt derivation)
     DEFAULT_NODE_TYPE_INFOS: [
         { nodeType: 'GENERATION', label: 'LLM', hasPrompt: true },
@@ -74,6 +76,25 @@ jest.mock('../../../services/instructionService', () => ({
 
 jest.mock('../../../services/nodePresetsService', () => ({
     getNodePresets: jest.fn(),
+}));
+
+jest.mock('../../../services/helpersService', () => ({
+    listHelpers: jest.fn(),
+    saveHelper: jest.fn(),
+    deleteHelper: jest.fn(),
+}));
+
+jest.mock('../../../hooks/queries/useProviderCatalog', () => ({
+    useProviderCatalog: () => ({
+        data: {
+            providers: [
+                { id: 'openai', displayName: 'OpenAI', native: true, models: [{ name: 'gpt-5.4-nano', supportsTools: true }] },
+                { id: 'anthropic', displayName: 'Anthropic', native: true, models: [{ name: 'claude-x', supportsTools: true }] },
+                { id: 'xai', displayName: 'xAI', native: false, models: [{ name: 'grok-4.3', supportsTools: true }] },
+                { id: 'groq', displayName: 'Groq', native: false, models: [] },
+            ],
+        },
+    }),
 }));
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -212,6 +233,7 @@ describe('GraphAgentEditorPage', () => {
             issues: [],
             readableKeys: {},
         });
+        (helpersService.listHelpers as jest.Mock).mockResolvedValue([]);
     });
 
     // ── Desktop: loading + props ──────────────────────────────────────────────
@@ -236,6 +258,51 @@ describe('GraphAgentEditorPage', () => {
 
         await act(async () => mockEditorProps.onSave({ ...emittedFrom(baseAgent), name: 'Renamed' }));
         await waitFor(() => expect(agentsService.getAgentValidation).toHaveBeenCalledTimes(2));
+    });
+
+    test('passes the helper library: its helpers, every keyed vendor and the built-in ones without a key', async () => {
+        const helper = { id: 'HLP1', name: 'checker', description: 'Checks.', tools: [], builtIn: false, usedBy: [] };
+        (helpersService.listHelpers as jest.Mock).mockResolvedValue([helper]);
+        (useAuth as jest.Mock).mockReturnValue({
+            getAccessTokenSilently: jest.fn().mockResolvedValue(mockToken),
+            aiVendorAPIKeyStatusList: [
+                { aiVendor: 'OPENAI', status: 'API key is valid', isAPIKeyValid: true },
+                { aiVendor: 'CLAUDE', status: 'API Key is not set', isAPIKeyValid: false },
+                { aiVendor: 'xai', status: 'API key is valid', isAPIKeyValid: true },
+            ],
+        });
+        await renderLoadedEditor();
+
+        await waitFor(() => expect(mockEditorProps.helperLibrary.helpers).toEqual([helper]));
+        expect(helpersService.listHelpers).toHaveBeenCalledWith(mockToken);
+        expect(mockEditorProps.helperLibrary.vendors).toEqual([
+            { id: 'openai', label: 'OpenAI', hasKey: true },
+            { id: 'anthropic', label: 'Anthropic', hasKey: false },
+            { id: 'xai', label: 'xAI', hasKey: true },
+        ]);
+        expect(await mockEditorProps.helperLibrary.getModelsForVendor('xai')).toEqual(['grok-4.3']);
+    });
+
+    test('saving a helper calls the helpers API and reloads the library; a helper in use comes back with its agents', async () => {
+        const saved = { id: 'HLP1', name: 'checker', description: 'Checks.', tools: [], builtIn: false, usedBy: [] };
+        (helpersService.saveHelper as jest.Mock).mockResolvedValue(saved);
+        const usedBy = [{ agentId: 'G1', name: 'Agent-1-forked' }];
+        (helpersService.deleteHelper as jest.Mock).mockResolvedValue({ deleted: false, usedBy });
+        await renderLoadedEditor();
+        await waitFor(() => expect(helpersService.listHelpers).toHaveBeenCalled());
+        const loads = (helpersService.listHelpers as jest.Mock).mock.calls.length;
+
+        const draft = { name: 'checker', description: 'Checks.', tools: [] };
+        await act(async () => {
+            await expect(mockEditorProps.helperLibrary.onSave(draft, 'HLP1')).resolves.toEqual(saved);
+        });
+        expect(helpersService.saveHelper).toHaveBeenCalledWith(mockToken, draft, 'HLP1');
+        expect((helpersService.listHelpers as jest.Mock).mock.calls.length).toBe(loads + 1);
+
+        await act(async () => {
+            await expect(mockEditorProps.helperLibrary.onDelete('HLP1')).resolves.toEqual({ deleted: false, usedBy });
+        });
+        expect((helpersService.listHelpers as jest.Mock).mock.calls.length).toBe(loads + 1);
     });
 
     test('a failed check leaves the editor without variable names', async () => {
