@@ -17,6 +17,8 @@ import hashlib
 import json
 import re
 
+from graph import messages
+
 from jsonschema import Draft202012Validator
 
 _SCALARS = {"text": {"type": "string"}, "number": {"type": "number"}}
@@ -25,8 +27,10 @@ _SCALARS = {"text": {"type": "string"}, "number": {"type": "number"}}
 class StepOutputError(ValueError):
     """A step's reply broke its contract twice; `path` names the field."""
 
+    code = "STEP_OUTPUT_INVALID"
+
     def __init__(self, step: str, path: str, problem: str):
-        super().__init__(f"Gave back output that doesn't match its fields, twice: {path}: {problem}")
+        super().__init__(messages.payload(self.code, {"path": path}, problem)["error"])
         self.step = step
         self.path = path
         self.problem = problem

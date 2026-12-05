@@ -250,6 +250,9 @@ class StreamTest(unittest.IsolatedAsyncioTestCase):
         error = payloads[-1]
         self.assertEqual(error["error_type"], "invalid_output")
         self.assertIn("claims[0].stance", error["error"])
+        self.assertEqual(error["code"], "STEP_OUTPUT_INVALID")
+        self.assertEqual(error["params"], {"path": "claims[0].stance"})
+        self.assertEqual(error["detail"], "'maybe' is not one of ['agree', 'disagree']")
 
 
 if __name__ == "__main__":

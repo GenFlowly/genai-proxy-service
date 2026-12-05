@@ -113,8 +113,8 @@ def user_facing_llm_error(e: Exception, provider: str) -> tuple[str, dict]:
         e = e.errors[-1]
     if isinstance(e, StepOutputError):
         # A step's reply broke its output contract twice; the message names
-        # the field.
-        return "invalid_output", str(e)
+        # the field, and the validator's own words follow as the detail.
+        return "invalid_output", messages.payload(e.code, {"path": e.path}, e.problem)
     if isinstance(e, ImageNormalizationError):
         # Our own attachment check, not a vendor failure: the message is already
         # a user-facing sentence (unsupported format, too large, unreadable).
@@ -471,7 +471,7 @@ async def stream_events_dicts(
         rest, _ = reference_tail.finish()
         if rest:
             yield {"content": rest}
-        for activity_event in recorder.fail(message):
+        for activity_event in recorder.fail(error["error"]):
             yield {"activity": activity_event}
         if owns_recorder:
             for activity_event in recorder.finish(TURN_ERROR):

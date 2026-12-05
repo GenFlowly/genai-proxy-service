@@ -14,6 +14,9 @@ _HOST: dict[str, str] = {
     "TURN_CONTEXT_TOO_LONG": "Input exceeds the model's context window ({provider})",
     "TURN_MODEL_NOT_FOUND": "Model not found or unavailable ({provider})",
     "TURN_PROVIDER_ERROR": "The provider returned an error ({provider})",
+    # An LLM step's reply broke its output contract on the retry too; the
+    # validator's own words follow as the detail.
+    "STEP_OUTPUT_INVALID": "Gave back output that doesn't match its fields, twice: {path}",
     # A durable run stopped before it finished.
     "RUN_RESUME_LIMIT": "run exceeded the resume-cycle limit",
     "RUN_INPUT_TIMEOUT": "timed out waiting for input",
