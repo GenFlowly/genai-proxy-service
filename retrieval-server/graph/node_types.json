@@ -20,6 +20,7 @@
     "RESPONSE_GENERATOR": "llm",
     "MEMORY": "memory",
     "TOOL_EXECUTOR": "tools",
-    "HUMAN_INPUT": "human_input"
+    "HUMAN_INPUT": "human_input",
+    "PARALLEL": "parallel"
   }
 }

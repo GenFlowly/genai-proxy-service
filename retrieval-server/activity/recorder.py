@@ -106,8 +106,11 @@ class ActivityRecorder:
         structured_output: bool = False,
         started_at: Optional[float] = None,
         clock: Callable[[], float] = time.monotonic,
+        branches: Optional[dict] = None,
     ):
         self._types = node_type_map or {}
+        # step id -> {"parallel": id, "branch": n} for steps inside a Parallel step
+        self._branches = branches or {}
         self._names = node_name_map or {}
         self._streaming = streaming_nodes or set()
         self._structured = structured_output
@@ -203,7 +206,9 @@ class ActivityRecorder:
         if not node:
             return out
         if event.get("name") == node and event_type == "on_chain_start":
-            out.append(self._start(node, event.get("run_id")))
+            started = self._start(node, event.get("run_id"))
+            if started:
+                out.append(started)
         elif event.get("name") == node and event_type == "on_chain_end":
             ended = self._end(node, event.get("run_id"), (event.get("data") or {}).get("output"))
             if ended:
@@ -225,7 +230,13 @@ class ActivityRecorder:
                 out.append(call)
         return out
 
-    def _start(self, node: str, run_id: Optional[str]) -> dict:
+    def _is_flow(self, node: str) -> bool:
+        """A Parallel step or its join: structure, not a step people see."""
+        return bool(self._types) and (node not in self._types or self._types[node] == "PARALLEL")
+
+    def _start(self, node: str, run_id: Optional[str]) -> Optional[dict]:
+        if self._is_flow(node):
+            return None
         n = self._occurrences.get(node, 0) + 1
         self._occurrences[node] = n
         node_type = self._types.get(node, node)
@@ -235,7 +246,7 @@ class ActivityRecorder:
         key = run_id or step.id
         self._open[key] = step
         self._open_by_node.setdefault(node, []).append(key)
-        return schema.step_start(self._at(), step.id, kind, node, name)
+        return schema.step_start(self._at(), step.id, kind, node, name, **self._branches.get(node, {}))
 
     def _pop(self, node: str, run_id: Optional[str]) -> Optional[_Step]:
         keys = self._open_by_node.get(node) or []
@@ -307,6 +318,7 @@ class ActivityRecorder:
             fields = _llm_payload(output, structured=self._structured)
             if step.first_token_ms is not None:
                 fields["first_token_ms"] = step.first_token_ms
+        fields.update(self._branches.get(node, {}))
         return schema.step_end(self._at(), step.id, step.kind, step.node, step.name,
                                self._duration_ms(step), **fields)
 
@@ -381,6 +393,8 @@ def _llm_payload(output: dict, structured: bool) -> dict:
         fields["outcome"] = schema.OUTCOME_EMPTY
 
     entry = _last_trace(output)
+    if entry.get("error"):
+        fields["error"] = entry["error"]
     if entry.get("round") is not None:
         fields["round"] = entry["round"]
         fields["maxRounds"] = entry.get("max_rounds")

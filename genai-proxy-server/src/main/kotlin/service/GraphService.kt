@@ -18,6 +18,7 @@ import com.genflowly.DynamoDBConstants.NODE_NAME_KEY
 import com.genflowly.DynamoDBConstants.NODE_TYPE_KEY
 import com.genflowly.DynamoDBConstants.VERSION_KEY
 import com.genflowly.GENERATION_NODE_TYPE
+import com.genflowly.PARALLEL_NODE_TYPE
 import com.genflowly.TOOL_EXECUTOR_NODE_TYPE
 import com.genflowly.models.AgentCategory
 import com.genflowly.models.GenerationNodeConfig
@@ -221,7 +222,9 @@ class GraphService(
         val entryPoint = nodeIdByTempId[req.entryPoint] ?: req.entryPoint
         val nodeIds = req.nodes.map { nodeIdByTempId.getValue(it.tempId) }
         val nodeTypeById = req.nodes.associate { nodeIdByTempId.getValue(it.tempId) to it.nodeType }
-        val configById = req.nodes.associate { nodeIdByTempId.getValue(it.tempId) to it.config }
+        val configById = req.nodes.associate {
+            nodeIdByTempId.getValue(it.tempId) to withBranchIds(it.nodeType, it.config, nodeIdByTempId)
+        }
 
         GraphValidationService.validateAgentUpdate(
             nodeIds          = nodeIds,
@@ -244,7 +247,7 @@ class GraphService(
                 nodeId = nodeIdByTempId.getValue(node.tempId),
                 nodeType = node.nodeType,
                 name = node.name,
-                config = storedConfig(node.nodeType, node.config),
+                config = storedConfig(node.nodeType, configById.getValue(nodeIdByTempId.getValue(node.tempId))),
             )
         }
         val created = graphRepository.createCustomerGraphIfAbsent(
@@ -704,7 +707,7 @@ class GraphService(
         val entryPoint = idMap[req.entryPoint] ?: req.entryPoint
         val nodeIds = req.nodes.map { idMap.getValue(it.tempId) }
         val nodeTypeById = req.nodes.associate { idMap.getValue(it.tempId) to it.nodeType }
-        val configById = req.nodes.associate { idMap.getValue(it.tempId) to it.config }
+        val configById = req.nodes.associate { idMap.getValue(it.tempId) to withBranchIds(it.nodeType, it.config, idMap) }
 
         GraphValidationService.validateAgentUpdate(
             nodeIds          = nodeIds,
@@ -727,7 +730,7 @@ class GraphService(
                 nodeId = idMap.getValue(node.tempId),
                 nodeType = node.nodeType,
                 name = node.name,
-                config = storedConfig(node.nodeType, node.config),
+                config = storedConfig(node.nodeType, configById.getValue(idMap.getValue(node.tempId))),
             )
         }
         val graphId = com.genflowly.models.generateGraphId()
@@ -854,9 +857,10 @@ class GraphService(
                 require(patch.nodeId !in removeSet) {
                     "Node '${patch.nodeId}' is being removed and patched in the same request."
                 }
-                patch.config?.let { put(patch.nodeId, it) }
+                val patchType = nodeById[patch.nodeId]?.get(NODE_TYPE_KEY)?.s() ?: ""
+                patch.config?.let { put(patch.nodeId, withBranchIds(patchType, it, idMap)) }
             }
-            addNodes.forEach { put(idMap.getValue(it.tempId), it.config) }
+            addNodes.forEach { put(idMap.getValue(it.tempId), withBranchIds(it.nodeType, it.config, idMap)) }
         }
 
         // Determine whether this is the owner's only graph (for the isDefault guard).
@@ -873,6 +877,8 @@ class GraphService(
             isDefault        = req.isDefault,
             isOnlyGraph      = isOnlyGraph,
             nodePatchConfigs = nodePatchConfigs,
+            nodeConfigs      = nodeById.filterKeys { it !in removeSet }
+                .mapValues { (_, item) -> item[NODE_CONFIG_KEY]?.s() ?: "{}" },
         )
         nodePatchConfigs.forEach { (nodeId, config) ->
             validateInstructionRef(nodeId, config, nodeTypeById[nodeId])
@@ -885,7 +891,7 @@ class GraphService(
                 nodeId = idMap.getValue(n.tempId),
                 nodeType = n.nodeType,
                 name = n.name,
-                config = storedConfig(n.nodeType, n.config),
+                config = storedConfig(n.nodeType, nodePatchConfigs.getValue(idMap.getValue(n.tempId))),
             )
         }
         req.nodes?.forEach { patch ->
@@ -897,7 +903,7 @@ class GraphService(
                     nodeId   = patch.nodeId,
                     nodeType = nodeType,
                     name     = patch.name   ?: existingNode[NODE_NAME_KEY]?.s()   ?: "",
-                    config   = storedConfig(nodeType, patch.config ?: existingNode[NODE_CONFIG_KEY]?.s() ?: "{}"),
+                    config   = storedConfig(nodeType, nodePatchConfigs[patch.nodeId] ?: existingNode[NODE_CONFIG_KEY]?.s() ?: "{}"),
                 )
                 logger.info { "Updated node ${patch.nodeId} for agent $graphId" }
             }
@@ -944,6 +950,21 @@ class GraphService(
             GraphNodeTypes.requireAllowed(n.nodeType, "Node '${n.tempId}'")
             require(n.name.isNotBlank()) { "Node '${n.tempId}' is missing a name." }
         }
+    }
+
+    /** A Parallel step's branches name steps by the client's tempIds until the real ids are assigned. */
+    private fun withBranchIds(nodeType: String, config: String, idMap: Map<String, String>): String {
+        if (nodeType != PARALLEL_NODE_TYPE || idMap.isEmpty()) return config
+        val obj = runCatching { nodeConfigJson.parseToJsonElement(config) as? JsonObject }.getOrNull() ?: return config
+        val branches = obj["branches"] as? JsonArray ?: return config
+        val swapped = JsonArray(branches.map { branch ->
+            (branch as? JsonArray)?.let { steps ->
+                JsonArray(steps.map { step ->
+                    (step as? JsonPrimitive)?.contentOrNull?.let { JsonPrimitive(idMap[it] ?: it) } ?: step
+                })
+            } ?: branch
+        })
+        return JsonObject(obj + ("branches" to swapped)).toString()
     }
 
     /**

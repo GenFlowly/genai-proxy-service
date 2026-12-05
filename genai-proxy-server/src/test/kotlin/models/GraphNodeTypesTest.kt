@@ -24,6 +24,7 @@ class GraphNodeTypesTest {
                 "MEMORY" to "memory",
                 "TOOL_EXECUTOR" to "tools",
                 "HUMAN_INPUT" to "human_input",
+                "PARALLEL" to "parallel",
             ),
             GraphNodeTypes.kinds,
         )

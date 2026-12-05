@@ -44,6 +44,7 @@ class SharedListTest(unittest.TestCase):
                 "MEMORY": "memory",
                 "TOOL_EXECUTOR": "tools",
                 "HUMAN_INPUT": "human_input",
+                "PARALLEL": "parallel",
             },
         )
 

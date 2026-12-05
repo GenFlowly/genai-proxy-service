@@ -14,6 +14,7 @@ LLM = "llm"
 MEMORY = "memory"
 TOOLS = "tools"
 HUMAN_INPUT = "human_input"
+PARALLEL = "parallel"
 
 NODE_KINDS: dict[str, str] = json.loads(
     (Path(__file__).with_name("node_types.json")).read_text(encoding="utf-8")

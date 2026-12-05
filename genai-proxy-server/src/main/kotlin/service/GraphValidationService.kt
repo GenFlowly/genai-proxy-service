@@ -50,6 +50,11 @@ private val logger = KotlinLogging.logger {}
  * 14. A node config's output contract, when set, is a list of fields with a
  *     key, a label and a type (text, number, list, choice); a choice lists its
  *     choices; a list may hold fields of its own; keys are unique per level.
+ * 15. A Parallel step has two or more branches of existing LLM or Memory
+ *     steps and names the keys its join waits for. A step sits in one branch
+ *     at most, isn't the entry point, has no edges of its own (the Parallel
+ *     step orders it), doesn't write the answer and calls no tools. Its
+ *     implied edges count for reachability (rule 7).
  */
 object GraphValidationService {
 
@@ -82,6 +87,8 @@ object GraphValidationService {
         isDefault: Boolean?,
         isOnlyGraph: Boolean,
         nodePatchConfigs: Map<String, String>,
+        /** Every node's config (patches applied), for rules that read other nodes. */
+        nodeConfigs: Map<String, String> = emptyMap(),
     ) {
         val nodeIdSet = nodeIds.toSet()
 
@@ -97,7 +104,8 @@ object GraphValidationService {
         validateEdges(edgesObj, nodeIdSet)
         validateConditionalEdges(edgesObj, nodeIdSet)
         validateCycleSafety(edgesObj)
-        validateReachability(entryPoint, nodeIdSet, edgesObj)
+        val branchEdges = validateParallels(nodeIds, nodeTypeById, entryPoint, edgesObj, nodeConfigs + nodePatchConfigs)
+        validateReachability(entryPoint, nodeIdSet, edgesObj, branchEdges)
     }
 
     // ── Individual rule implementations ──────────────────────────────────────
@@ -341,8 +349,10 @@ object GraphValidationService {
         entryPoint: String,
         nodeIdSet: Set<String>,
         edgesObj: JsonObject,
+        impliedEdges: Map<String, List<String>> = emptyMap(),
     ) {
-        val adjacency = buildAdjacency(edgesObj)
+        val adjacency = buildAdjacency(edgesObj).mapValues { it.value.toMutableSet() }.toMutableMap()
+        impliedEdges.forEach { (from, to) -> adjacency.getOrPut(from) { mutableSetOf() }.addAll(to) }
 
         // BFS from entryPoint
         val visited = mutableSetOf<String>()
@@ -365,6 +375,62 @@ object GraphValidationService {
                 "Connect them to the graph or remove them via the graph-node API."
             )
         }
+    }
+
+    /** Rule 15; returns each Parallel step's implied edges (to each branch's first step, then along it). */
+    private fun validateParallels(
+        nodeIds: List<String>,
+        nodeTypeById: Map<String, String>,
+        entryPoint: String,
+        edgesObj: JsonObject,
+        configs: Map<String, String>,
+    ): Map<String, List<String>> {
+        fun configOf(id: String): JsonObject? = configs[id]?.let { runCatching { jsonParser.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+        fun strings(el: JsonElement?): List<String?>? = (el as? JsonArray)?.map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+        val withEdges = buildSet {
+            edgesObj["edges"]?.jsonArray?.forEach { el -> el.jsonObject["from"]?.jsonPrimitive?.content?.let(::add) }
+            edgesObj["conditional_edges"]?.jsonArray?.forEach { el -> el.jsonObject["from"]?.jsonPrimitive?.content?.let(::add) }
+        }
+        val targeted = buildAdjacency(edgesObj).values.flatten().toSet()
+        val implied = mutableMapOf<String, MutableList<String>>()
+        val owner = mutableMapOf<String, String>()
+        nodeIds.filter { nodeTypeById[it] == "PARALLEL" }.forEach { pid ->
+            val config = configOf(pid)
+            val branches = (config?.get("branches") as? JsonArray)?.map { strings(it) }
+            require(branches != null && branches.size >= 2 && branches.all { b -> !b.isNullOrEmpty() && b.all { it != null } }) {
+                "Node '$pid': a Parallel step needs two or more branches, each a list of step ids."
+            }
+            val join = strings(config["join"])
+            require(!join.isNullOrEmpty() && join.all { !it.isNullOrBlank() }) {
+                "Node '$pid': a Parallel step names the keys its join waits for."
+            }
+            branches.forEachIndexed { i, branch ->
+                val where = "Node '$pid' branch ${i + 1}"
+                val steps = branch!!.map { it!! }
+                steps.forEach { id ->
+                    require(id in nodeIds) { "$where names unknown step '$id'." }
+                    require(id != pid && id != entryPoint) { "$where can't hold '$id'." }
+                    require(owner.put(id, pid) == null) { "Step '$id' is in more than one Parallel branch." }
+                    val kind = GraphNodeTypes.kinds[nodeTypeById[id]]
+                    require(kind == "llm" || kind == "memory") {
+                        "$where holds LLM and Memory steps only ('$id' is ${nodeTypeById[id]})."
+                    }
+                    require(id !in withEdges && id !in targeted) {
+                        "$where: '$id' has edges of its own; the Parallel step sets a branch's order."
+                    }
+                    val stepConfig = configOf(id)
+                    require((stepConfig?.get("output_key") as? JsonPrimitive)?.content != "generated_response") {
+                        "$where: '$id' writes the answer; steps inside a branch write their own keys."
+                    }
+                    require((stepConfig?.get("tools") as? JsonArray).isNullOrEmpty()) {
+                        "$where: '$id' calls tools; steps inside a branch can't call tools yet."
+                    }
+                }
+                implied.getOrPut(pid) { mutableListOf() }.add(steps.first())
+                steps.zipWithNext { a, b -> implied.getOrPut(a) { mutableListOf() }.add(b) }
+            }
+        }
+        return implied
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────

@@ -11,6 +11,7 @@ from activity.recorder import chunk_text, stop_reason_of as _stop_reason_of
 from activity.schema import TURN_COMPLETED, TURN_ERROR
 from encoding_library.observability import count
 from graph.image_normalize import ImageNormalizationError
+from graph import parallel
 from graph.output_contract import StepOutputError
 from graph.knowledge_references import ReferenceTail
 from graph.state import RetrievalState, merge_by_model
@@ -218,6 +219,7 @@ async def stream_events_dicts(
             streaming_nodes=streaming_nodes,
             structured_output=structured_output,
             started_at=request_start,
+            branches=parallel.branch_map(state.get("node_configs") or {}, node_type_map) if isinstance(state, dict) else None,
         )
 
     # `state` is the initial RetrievalState dict on a fresh run, but on a durable
