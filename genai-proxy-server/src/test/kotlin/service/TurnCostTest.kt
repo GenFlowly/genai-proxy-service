@@ -1,0 +1,54 @@
+package com.genflowly.service
+
+import com.genflowly.models.AIVendor
+import com.genflowly.models.ModelCatalogEntry
+import com.genflowly.models.retrieval.ModelUsage
+import io.mockk.coEvery
+import io.mockk.mockk
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+
+/** A turn with a helper or a For each vendor on another model: each part at its own model's rates. */
+class TurnCostTest {
+
+    private val catalog = mockk<ModelCatalogService>().also { c ->
+        coEvery { c.getCatalogEntry(AIVendor.OPENAI, "gpt-5.4-nano") } returns
+            ModelCatalogEntry("gpt-5.4-nano", null, null, inputCostPerMTok = 1.0, outputCostPerMTok = 2.0)
+        coEvery { c.getCatalogEntry(AIVendor.of("xai"), "grok-4.3") } returns
+            ModelCatalogEntry("grok-4.3", null, null, inputCostPerMTok = 10.0, outputCostPerMTok = 20.0)
+        coEvery { c.getCatalogEntry(AIVendor.of("xai"), "grok-unpriced") } returns null
+    }
+    private val costs = CostCalculationService(catalog)
+    private val turn = TokenUsageBreakdown(inputTokens = 3_000_000, outputTokens = 1_000_000)
+
+    @Test
+    fun `the helper's tokens are priced at its model, the rest at the turn's`() = runTest {
+        val helper = ModelUsage("xai", "grok-4.3", inputTokens = 1_000_000, outputTokens = 500_000)
+
+        // Turn's own: 2M in × $1 + 0.5M out × $2 = $3; helper: 1M × $10 + 0.5M × $20 = $20.
+        assertEquals(23.0, costs.computeTurnCostUsd(AIVendor.OPENAI, "gpt-5.4-nano", turn, listOf(helper)))
+        // Without the breakdown it was all at the turn's rates: 3M × $1 + 1M × $2.
+        assertEquals(5.0, costs.computeTurnCostUsd(AIVendor.OPENAI, "gpt-5.4-nano", turn, emptyList()))
+    }
+
+    @Test
+    fun `a part on a model with no pricing leaves the turn unpriced, never a guess`() = runTest {
+        val part = ModelUsage("xai", "grok-unpriced", inputTokens = 1_000, outputTokens = 10)
+        assertNull(costs.computeTurnCostUsd(AIVendor.OPENAI, "gpt-5.4-nano", turn, listOf(part)))
+    }
+
+    @Test
+    fun `reasoning on a part with no pricing leaves the reasoning cost unpriced too`() = runTest {
+        val part = ModelUsage("xai", "grok-unpriced", 0, 0, reasoningTokens = 10)
+        assertNull(costs.computeTurnReasoningCostUsd(AIVendor.OPENAI, "gpt-5.4-nano", 500, listOf(part)))
+    }
+
+    @Test
+    fun `reasoning tokens are split the same way`() = runTest {
+        val helper = ModelUsage("xai", "grok-4.3", 0, 0, reasoningTokens = 100_000)
+        // Own 400k × $2 + helper 100k × $20.
+        assertEquals(2.8, costs.computeTurnReasoningCostUsd(AIVendor.OPENAI, "gpt-5.4-nano", 500_000, listOf(helper)))
+    }
+}

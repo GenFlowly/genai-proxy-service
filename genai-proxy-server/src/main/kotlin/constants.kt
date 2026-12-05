@@ -351,6 +351,7 @@ object EmbeddingConstants {
 // Node type of a locally-executed single-LLM-call graph node whose config
 // references the instruction (system prompt) to use.
 const val GENERATION_NODE_TYPE = "GENERATION"
+const val TOOL_EXECUTOR_NODE_TYPE = "TOOL_EXECUTOR"
 @Serializable
 data class PersonaCategory(
     val categoryName: String,
