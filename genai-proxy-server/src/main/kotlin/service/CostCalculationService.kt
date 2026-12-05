@@ -146,7 +146,11 @@ class CostCalculationService(
         return (total * 1e10).roundToLong() / 1e10
     }
 
-    /** [computeReasoningCostUsd] for a turn with parts on other models, each at its model's output rate. */
+    /**
+     * [computeReasoningCostUsd] for a turn with parts on other models, each at its
+     * model's output rate. Like [computeTurnCostUsd], null when a part with
+     * reasoning tokens has no pricing: never a partial sum.
+     */
     suspend fun computeTurnReasoningCostUsd(
         vendor: AIVendor,
         model: String,
@@ -155,10 +159,13 @@ class CostCalculationService(
     ): Double? {
         if (byModel.isEmpty()) return computeReasoningCostUsd(vendor, model, reasoningTokens)
         val own = ((reasoningTokens ?: 0) - byModel.sumOf { it.reasoningTokens }).coerceAtLeast(0)
-        val costs = listOf(computeReasoningCostUsd(vendor, model, own)) +
-            byModel.map { computeReasoningCostUsd(AIVendor.of(it.vendor), it.model, it.reasoningTokens) }
-        val known = costs.filterNotNull()
-        return if (known.isEmpty()) null else (known.sum() * 1e10).roundToLong() / 1e10
+        val parts = listOf((vendor to model) to own) + byModel.map { (AIVendor.of(it.vendor) to it.model) to it.reasoningTokens }
+        var total = 0.0
+        for ((owner, tokens) in parts) {
+            if (tokens == 0) continue
+            total += computeReasoningCostUsd(owner.first, owner.second, tokens) ?: return null
+        }
+        return if (parts.all { it.second == 0 }) null else (total * 1e10).roundToLong() / 1e10
     }
 
     /**
