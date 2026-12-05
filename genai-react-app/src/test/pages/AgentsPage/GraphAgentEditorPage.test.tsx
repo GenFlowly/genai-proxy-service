@@ -21,9 +21,13 @@ import type { Agent } from '../../../models/agents.models';
 // onSave / onDirtyChange directly.
 let mockEditorProps: any = null;
 let mockTryItProps: any = null;
+let mockEditorMounts = 0;
 jest.mock('@genflowly/component-library', () => ({
     AgentEditor: (props: any) => {
         mockEditorProps = props;
+        require('react').useEffect(() => {
+            mockEditorMounts += 1;
+        }, []);
         return <div data-testid="agent-editor">{props.tryIt}</div>;
     },
     AgentTryIt: (props: any) => {
@@ -227,9 +231,18 @@ function setViewport(desktop: boolean) {
     })) as any;
 }
 
+// The page's own navigate is mocked; this one really moves the router, as an
+// Import or a Fork landing on another agent does.
+let mockGoTo: (path: string) => void = () => {};
+function GoTo() {
+    mockGoTo = jest.requireActual('react-router').useNavigate();
+    return null;
+}
+
 function renderAt(path: string) {
     return render(
         <MemoryRouter initialEntries={[path]}>
+            <GoTo />
             <Routes>
                 <Route path="/agents/new" element={<GraphAgentEditorPage />} />
                 <Route path="/agents/:graphId" element={<GraphAgentEditorPage />} />
@@ -378,6 +391,31 @@ describe('GraphAgentEditorPage', () => {
             await mockEditorProps.specApi.importFile(file);
         });
         expect(mockNavigate).toHaveBeenCalledWith('/agents/graph-new');
+    });
+
+    test('with unsaved steps, Import asks before the agent is created', async () => {
+        await renderLoadedEditor();
+        act(() => mockEditorProps.onDirtyChange(true));
+        const confirm = jest.spyOn(window, 'confirm').mockReturnValueOnce(false);
+
+        await expect(mockEditorProps.specApi.importFile(new File(['x'], 'a.yaml'))).resolves.toBeUndefined();
+
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(agentSpecService.importAgentSpec).not.toHaveBeenCalled();
+        confirm.mockRestore();
+    });
+
+    test('another agent landing here (an Import, a Fork) gets a fresh editor and fresh instructions', async () => {
+        await renderLoadedEditor();
+        const mounts = mockEditorMounts;
+        const loads = (instructionService.getCustomerInstructions as jest.Mock).mock.calls.length;
+        (agentsService.getAgent as jest.Mock).mockResolvedValue({ ...baseAgent, graphId: 'graph-new', name: 'Imported' });
+
+        await act(async () => mockGoTo('/agents/graph-new'));
+
+        await waitFor(() => expect(mockEditorProps.graph.graphId).toBe('graph-new'));
+        expect(mockEditorMounts).toBe(mounts + 1);
+        expect((instructionService.getCustomerInstructions as jest.Mock).mock.calls.length).toBeGreaterThan(loads);
     });
 
     test('a failed Import says why where its issues show, and stays', async () => {

@@ -262,6 +262,26 @@ class ContractWithToolsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["scratch"]["verdict"], "agree")
         self.assertEqual(result["rounds"], {"A": 2})
 
+    async def test_on_another_model_the_final_call_is_filed_under_that_model(self):
+        nodes = [{"nodeId": "A", "nodeType": "QUERY_ANALYZER"}, {"nodeId": "TA", "nodeType": "TOOL_EXECUTOR"}]
+        record = {"graphId": "GR", "entryPoint": "A", "maxIterations": 4, "edges": json.dumps({
+            "edges": [{"from": "TA", "to": "A"}],
+            "conditional_edges": [{"from": "A", **_ROUTE, "routes": {"builtin": "TA", "caller": "__end__", "none": "__end__"}}]})}
+        workflow, limit = _build_workflow(record, nodes)
+        configs = {"A": {"system_prompt": "STEP-A", "input_template": "{original_query}", "include_conversation_history": False,
+                         "tools": ["write_todos"], "model_override": "gpt-other",
+                         "output": [{"key": "verdict", "label": "Verdict", "type": "choice", "choices": ["agree", "disagree"]}]},
+                   "TA": {"tools": []}}
+        step = _ContractStep()
+        with patch.object(llm_node_module, "_build_llm_and_structured", side_effect=step.build), \
+                patch.object(llm_node_module, "credentials_for", return_value={}), \
+                patch.object(llm_node_module, "supports_structured_output", return_value=True):
+            result = await workflow.compile().ainvoke(_state(configs, ["write_todos"]), config={"recursion_limit": limit})
+
+        # Three calls of 4 tokens, all on the step's model: the two rounds and the final call.
+        self.assertEqual(result["usage"]["total_tokens"], 12)
+        self.assertEqual(result["usage"]["by_model"]["openai/gpt-other"]["total_tokens"], 12)
+
 
 if __name__ == "__main__":
     unittest.main()
