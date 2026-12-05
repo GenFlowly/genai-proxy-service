@@ -1,8 +1,12 @@
 package com.genflowly.activity.generation
 
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.ModerationMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
-import io.ktor.server.response.respond
 import kotlinx.serialization.SerializationException
 import org.slf4j.Logger
 
@@ -23,28 +27,16 @@ suspend inline fun ApplicationCall.handleGenerationErrors(
         block()
     } catch (e: SerializationException) {
         logger.error("Malformed {} request: {}", routeName, e.message, e)
-        respond(
-            HttpStatusCode.BadRequest,
-            mapOf("error" to "Invalid request format: ${e.message}")
-        )
+        respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT, detail = e.message)
     } catch (e: com.genflowly.service.ContentBlockedException) {
-        respond(
-            HttpStatusCode.UnprocessableEntity,
-            mapOf("error" to e.message.orEmpty(), "code" to "CONTENT_BLOCKED")
-        )
+        respondError(HttpStatusCode.UnprocessableEntity, e, ModerationMessage.MESSAGE_CONTENT_BLOCKED)
     } catch (e: IllegalArgumentException) {
         // A request the generation validator refused is the caller's mistake,
         // not a server fault — surface the client-facing message as a 400.
         logger.warn("Rejected {} request: {}", routeName, e.message)
-        respond(
-            HttpStatusCode.BadRequest,
-            mapOf("error" to (e.message ?: "Invalid request"))
-        )
+        respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
     } catch (e: Exception) {
         logger.error("Unexpected error in {} controller: {}", routeName, e.message, e)
-        respond(
-            HttpStatusCode.InternalServerError,
-            mapOf("error" to "Internal server error: ${e.message}")
-        )
+        respondInternalError(e)
     }
 }

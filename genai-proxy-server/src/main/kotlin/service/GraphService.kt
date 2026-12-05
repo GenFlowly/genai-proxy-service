@@ -22,6 +22,12 @@ import com.genflowly.models.AgentCategory
 import com.genflowly.models.GenerationNodeConfig
 import com.genflowly.models.NodeModelPreference
 import com.genflowly.SYSTEM_SCOPE
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.HasServerMessage
+import com.genflowly.messages.InvalidInputException
+import com.genflowly.messages.invalidInput
+import com.genflowly.messages.notFound
+import com.genflowly.messages.requireInput
 import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.repository.GraphRepository
 import com.genflowly.repository.InstructionRepository
@@ -52,9 +58,11 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 private val logger = KotlinLogging.logger {}
 
 /** Thrown when a non-admin tries to edit a System-owned agent in place (→ HTTP 403). */
-class SystemAgentEditForbiddenException(graphId: String) : RuntimeException(
-    "Agent '$graphId' is a shared System agent and is read-only — fork it to edit."
-)
+class SystemAgentEditForbiddenException(graphId: String) :
+    RuntimeException(AgentMessage.AGENT_SYSTEM_READ_ONLY.text(mapOf("graphId" to graphId))), HasServerMessage {
+    override val serverMessage = AgentMessage.AGENT_SYSTEM_READ_ONLY
+    override val params = mapOf("graphId" to graphId)
+}
 
 class GraphService(
     private val graphRepository: GraphRepository,
@@ -98,16 +106,19 @@ class GraphService(
      * @throws IllegalArgumentException on a blank name or missing instruction.
      */
     suspend fun createGenerationAgent(customerId: String, req: CreateAgentRequest): AgentResponse {
-        require(req.name.isNotBlank()) { "name must not be blank" }
-        require(req.thinkingLevel == null || req.thinkingLevel in setOf("none", "low", "medium", "high")) {
-            "thinkingLevel must be one of none|low|medium|high"
-        }
+        requireInput(req.name.isNotBlank(), AgentMessage.AGENT_NAME_BLANK)
+        requireInput(
+            req.thinkingLevel == null || req.thinkingLevel in setOf("none", "low", "medium", "high"),
+            AgentMessage.AGENT_THINKING_LEVEL_INVALID
+        )
         val instructionVersion = req.instructionVersion
             ?: instructionRepository.getLatestInstructionVersion(req.instructionId)
-        requireNotNull(instructionVersion) { "instruction ${req.instructionId} not found" }
-        requireNotNull(instructionRepository.getInstruction(req.instructionId, instructionVersion)) {
-            "instruction ${req.instructionId} v$instructionVersion not found"
-        }
+            ?: invalidInput(AgentMessage.AGENT_INSTRUCTION_NOT_FOUND, "instructionId" to req.instructionId)
+        requireInput(
+            instructionRepository.getInstruction(req.instructionId, instructionVersion) != null,
+            AgentMessage.AGENT_INSTRUCTION_VERSION_NOT_FOUND,
+            "instructionId" to req.instructionId, "version" to instructionVersion
+        )
 
         val nodeConfig = GenerationNodeConfig(
             instructionId = req.instructionId,
@@ -178,9 +189,10 @@ class GraphService(
      * @throws IllegalArgumentException when one is already published.
      */
     suspend fun publishSystemDefaultGraph(req: CreateGraphAgentRequest): AgentResponse {
-        require(graphRepository.getDefaultCustomerGraph(SYSTEM_GRAPH_OWNER) == null) {
-            "A System default graph is already published — update it instead."
-        }
+        requireInput(
+            graphRepository.getDefaultCustomerGraph(SYSTEM_GRAPH_OWNER) == null,
+            AgentMessage.AGENT_SYSTEM_DEFAULT_ALREADY_PUBLISHED
+        )
         return createGraphAgent(SYSTEM_GRAPH_OWNER, req.copy(isDefault = true), isSystem = true)
     }
 
@@ -208,8 +220,8 @@ class GraphService(
         graphId: String,
         nodeIdByTempId: Map<String, String>,
     ): AgentResponse {
-        require(req.name.isNotBlank()) { "name must not be blank" }
-        require(req.nodes.isNotEmpty()) { "A graph needs at least one node." }
+        requireInput(req.name.isNotBlank(), AgentMessage.AGENT_NAME_BLANK)
+        requireInput(req.nodes.isNotEmpty(), AgentMessage.AGENT_NODES_EMPTY)
         validateTempIds(req.nodes)
         req.nodes.forEach { require(it.tempId in nodeIdByTempId) { "node '${it.tempId}' is missing a seeded nodeId" } }
 
@@ -279,7 +291,7 @@ class GraphService(
      */
     suspend fun updateSystemDefaultGraph(req: UpdateAgentRequest): AgentResponse {
         val item = graphRepository.getDefaultCustomerGraph(SYSTEM_GRAPH_OWNER)
-            ?: throw IllegalStateException("No System default graph is published yet.")
+            ?: notFound(AgentMessage.AGENT_SYSTEM_DEFAULT_NOT_PUBLISHED)
         val graphId = item[GRAPH_ID_KEY]?.s()
             ?: throw IllegalStateException("System default graph is missing its graphId.")
         return applyAgentUpdate(item, SYSTEM_GRAPH_OWNER, graphId, req.copy(isDefault = null), isSystem = true)
@@ -350,11 +362,11 @@ class GraphService(
      */
     suspend fun forkAgent(customerId: String, graphId: String): AgentResponse {
         val source = graphRepository.getCustomerGraph(graphId)
-            ?: throw IllegalStateException("Agent (graph) '$graphId' not found.")
+            ?: notFound(AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to graphId)
         if (source["customerId"]?.s() != SYSTEM_GRAPH_OWNER) {
             // Only System agents are forkable; anything else reads as not-found
             // (customers fork their own agents by just editing them).
-            throw IllegalStateException("Agent (graph) '$graphId' not found.")
+            notFound(AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to graphId)
         }
 
         val requestTypeByGraphId = (
@@ -411,7 +423,7 @@ class GraphService(
         // Not-owned deliberately reads as not-found (no resource-existence
         // leak) and also shields System-owned graphs from customer deletes.
         if (graph == null || graph["customerId"]?.s() != customerId) {
-            throw IllegalStateException("Agent (graph) '$graphId' not found.")
+            notFound(AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to graphId)
         }
 
         val nodeIds = graph[GRAPH_NODE_IDS_KEY]?.l()?.map { it.s() } ?: emptyList()
@@ -656,11 +668,11 @@ class GraphService(
      */
     suspend fun getAgent(customerId: String, graphId: String): AgentResponse {
         val item = graphRepository.getCustomerGraph(graphId)
-            ?: throw IllegalStateException("Agent (graph) '$graphId' not found.")
+            ?: notFound(AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to graphId)
         val owner = item["customerId"]?.s()
         val isSystem = owner == SYSTEM_GRAPH_OWNER
         if (!isSystem && owner != customerId) {
-            throw IllegalStateException("Agent (graph) '$graphId' not found.")
+            notFound(AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to graphId)
         }
         val nodeById = graphRepository.listCustomerGraphNodes(if (isSystem) SYSTEM_GRAPH_OWNER else customerId)
             .associateBy { it[NODE_ID_KEY]?.s() ?: "" }
@@ -687,8 +699,8 @@ class GraphService(
         req: CreateGraphAgentRequest,
         isSystem: Boolean = false,
     ): AgentResponse {
-        require(req.name.isNotBlank()) { "name must not be blank" }
-        require(req.nodes.isNotEmpty()) { "A graph needs at least one node." }
+        requireInput(req.name.isNotBlank(), AgentMessage.AGENT_NAME_BLANK)
+        requireInput(req.nodes.isNotEmpty(), AgentMessage.AGENT_NODES_EMPTY)
         validateTempIds(req.nodes)
 
         val idMap = req.nodes.associate { it.tempId to com.genflowly.models.generateNodeId() }
@@ -774,7 +786,7 @@ class GraphService(
         isAdmin: Boolean = false,
     ): AgentResponse {
         val currentGraph = graphRepository.getCustomerGraph(graphId)
-            ?: throw IllegalStateException("Agent (graph) '$graphId' not found.")
+            ?: notFound(AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to graphId)
         val owner = currentGraph["customerId"]?.s()
 
         if (owner == SYSTEM_GRAPH_OWNER && isAdmin) {
@@ -789,7 +801,7 @@ class GraphService(
             throw SystemAgentEditForbiddenException(graphId)
         }
 
-        requireOwnership(currentGraph, customerId, "graph", graphId)
+        requireInput(owner == customerId, AgentMessage.AGENT_GRAPH_ID_NOT_FOUND, "graphId" to graphId)
         return applyAgentUpdate(currentGraph, customerId, graphId, req, isSystem = false)
     }
 
@@ -814,12 +826,12 @@ class GraphService(
         // ── Structural changes: removals and additions ────────────────────────
         val removeSet = (req.removeNodeIds ?: emptyList()).toSet()
         removeSet.forEach { rid ->
-            require(rid in currentNodeIds) { "removeNodeIds: node '$rid' is not part of graph '$graphId'." }
+            requireInput(rid in currentNodeIds, AgentMessage.AGENT_REMOVE_NODE_NOT_IN_GRAPH, "nodeId" to rid, "graphId" to graphId)
         }
         val addNodes = req.addNodes ?: emptyList()
         validateTempIds(addNodes)
         addNodes.forEach { n ->
-            require(n.tempId !in currentNodeIds) { "addNodes: tempId '${n.tempId}' collides with an existing nodeId." }
+            requireInput(n.tempId !in currentNodeIds, AgentMessage.AGENT_ADD_NODE_TEMP_ID_TAKEN, "tempId" to n.tempId)
         }
         val idMap = addNodes.associate { it.tempId to com.genflowly.models.generateNodeId() }
 
@@ -844,9 +856,7 @@ class GraphService(
         // Per-node config validation set: patches on surviving nodes + new nodes.
         val nodePatchConfigs: Map<String, String> = buildMap {
             req.nodes?.forEach { patch ->
-                require(patch.nodeId !in removeSet) {
-                    "Node '${patch.nodeId}' is being removed and patched in the same request."
-                }
+                requireInput(patch.nodeId !in removeSet, AgentMessage.AGENT_NODE_REMOVED_AND_PATCHED, "nodeId" to patch.nodeId)
                 patch.config?.let { put(patch.nodeId, it) }
             }
             addNodes.forEach { put(idMap.getValue(it.tempId), it.config) }
@@ -883,7 +893,7 @@ class GraphService(
         }
         req.nodes?.forEach { patch ->
             val existingNode = nodeById[patch.nodeId]
-                ?: throw IllegalArgumentException("Node '${patch.nodeId}' is not part of graph '$graphId'.")
+                ?: invalidInput(AgentMessage.AGENT_NODE_NOT_IN_GRAPH, "nodeId" to patch.nodeId, "graphId" to graphId)
             if (patch.name != null || patch.config != null) {
                 graphRepository.updateCustomerGraphNode(
                     nodeId   = patch.nodeId,
@@ -927,13 +937,11 @@ class GraphService(
     private fun validateTempIds(nodes: List<NewAgentNode>) {
         val seen = mutableSetOf<String>()
         nodes.forEach { n ->
-            require(tempIdPattern.matches(n.tempId)) {
-                "tempId '${n.tempId}' is invalid — use only letters, digits, '-' and '_'."
-            }
-            require(n.tempId != "__end__") { "tempId must not be '__end__'." }
-            require(seen.add(n.tempId)) { "Duplicate tempId '${n.tempId}'." }
-            require(n.nodeType.isNotBlank()) { "Node '${n.tempId}' is missing nodeType." }
-            require(n.name.isNotBlank()) { "Node '${n.tempId}' is missing a name." }
+            requireInput(tempIdPattern.matches(n.tempId), AgentMessage.AGENT_TEMP_ID_INVALID, "tempId" to n.tempId)
+            requireInput(n.tempId != "__end__", AgentMessage.AGENT_TEMP_ID_RESERVED)
+            requireInput(seen.add(n.tempId), AgentMessage.AGENT_TEMP_ID_DUPLICATE, "tempId" to n.tempId)
+            requireInput(n.nodeType.isNotBlank(), AgentMessage.AGENT_NODE_TYPE_MISSING, "tempId" to n.tempId)
+            requireInput(n.name.isNotBlank(), AgentMessage.AGENT_NODE_NAME_MISSING, "tempId" to n.tempId)
         }
     }
 
@@ -960,9 +968,7 @@ class GraphService(
             val config = try {
                 nodeConfigJson.decodeFromString(GenerationNodeConfig.serializer(), configJson)
             } catch (e: Exception) {
-                throw IllegalArgumentException(
-                    "Node '$nodeId' config is not a valid GENERATION config: ${e.message}"
-                )
+                throw InvalidInputException(AgentMessage.AGENT_NODE_GENERATION_CONFIG_INVALID, mapOf("nodeId" to nodeId), e)
             }
             requireInstructionExists(nodeId, config.instructionId, config.instructionVersion)
             return
@@ -980,10 +986,12 @@ class GraphService(
     private suspend fun requireInstructionExists(nodeId: String, instructionId: String, pinnedVersion: Int?) {
         val version = pinnedVersion
             ?: instructionRepository.getLatestInstructionVersion(instructionId)
-            ?: throw IllegalArgumentException("Node '$nodeId': instruction $instructionId not found.")
-        requireNotNull(instructionRepository.getInstruction(instructionId, version)) {
-            "Node '$nodeId': instruction $instructionId v$version not found."
-        }
+            ?: invalidInput(AgentMessage.AGENT_NODE_INSTRUCTION_NOT_FOUND, "nodeId" to nodeId, "instructionId" to instructionId)
+        requireInput(
+            instructionRepository.getInstruction(instructionId, version) != null,
+            AgentMessage.AGENT_NODE_INSTRUCTION_VERSION_NOT_FOUND,
+            "nodeId" to nodeId, "instructionId" to instructionId, "version" to version
+        )
     }
 
     /** Display name of the instruction referenced by a node config, or null. */

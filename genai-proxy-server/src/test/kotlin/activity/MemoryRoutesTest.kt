@@ -1,6 +1,7 @@
 package com.genflowly.activity
 
 import com.genflowly.activity.memory.registerMemoryRoutes
+import com.genflowly.messages.MemoryMessage
 import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.models.api.CustomerMemory
 import com.genflowly.models.api.DeleteMemoryResponse
@@ -105,11 +106,11 @@ class MemoryRoutesTest {
         val request = """{"fromProjectId":null,"toProjectId":"PRJa","kind":"CORE"}"""
         val parsed = MoveMemoryRequest(null, "PRJa", MemoryKind.CORE)
 
-        coEvery { memoryService.moveMemory("CU-1", "MEM#u1", parsed) } throws MemoryNotFoundException("MEM#u1")
+        coEvery { memoryService.moveMemory("CU-1", "MEM#u1", parsed) } throws MemoryNotFoundException()
         assertEquals(HttpStatusCode.NotFound, move(request))
-        coEvery { memoryService.moveMemory("CU-1", "MEM#u1", parsed) } throws MemoryConflictException("changed")
+        coEvery { memoryService.moveMemory("CU-1", "MEM#u1", parsed) } throws MemoryConflictException(MemoryMessage.MEMORY_CHANGED_WHILE_EDITING)
         assertEquals(HttpStatusCode.Conflict, move(request))
-        coEvery { memoryService.moveMemory("CU-1", "MEM#u1", parsed) } throws MemoryRequestException("already there")
+        coEvery { memoryService.moveMemory("CU-1", "MEM#u1", parsed) } throws MemoryRequestException(MemoryMessage.MEMORY_ALREADY_APPLIED_THERE)
         assertEquals(HttpStatusCode.BadRequest, move(request))
         assertEquals(HttpStatusCode.BadRequest, move("""{"kind":"SOMETIMES"}"""))
     }

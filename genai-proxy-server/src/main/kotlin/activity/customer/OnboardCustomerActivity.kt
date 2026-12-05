@@ -2,6 +2,8 @@ package com.genflowly.activity.customer
 
 import com.genflowly.Routes
 import com.genflowly.config.AppConfig
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.OnboardCustomerResponse
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.utils.LogSanitize
@@ -55,7 +57,7 @@ fun Route.registerOnboardCustomerRoutes(
                     "Onboarding sub mismatch: body sub={} token sub={}",
                     LogSanitize.sub(request.sub), LogSanitize.sub(tokenSub)
                 )
-                call.respond(HttpStatusCode.Forbidden, mapOf("error" to "sub does not match token"))
+                call.respondMessage(HttpStatusCode.Forbidden, GeneralMessage.TOKEN_SUBJECT_MISMATCH)
                 return@post
             }
 
@@ -74,9 +76,10 @@ fun Route.registerOnboardCustomerRoutes(
                     val rejected = if (appConfig.isProduction) "domain=${emailDomain ?: "none"}"
                                    else (request.email ?: "not provided")
                     logger.warn("Rejected admin-panel onboarding for {}", rejected)
-                    call.respond(
+                    call.respondMessage(
                         HttpStatusCode.Forbidden,
-                        mapOf("error" to "Admin panel requires a @${appConfig.adminEmailDomain} account")
+                        GeneralMessage.ADMIN_ACCOUNT_REQUIRED,
+                        "domain" to appConfig.adminEmailDomain
                     )
                     return@post
                 }

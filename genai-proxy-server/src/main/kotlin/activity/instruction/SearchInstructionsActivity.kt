@@ -1,6 +1,9 @@
 package com.genflowly.activity.instruction
 
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.InstructionMessage
+import com.genflowly.messages.respondMessage
 import com.genflowly.activity.search.respondSearchFailure
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.GetCustomerInstructionListResponse
@@ -69,7 +72,7 @@ fun Route.registerSearchInstructionsRoutes(
             try {
                 val customerId = call.getAuthenticatedCustomerId(customerProfileService)
                 if (customerId == null) {
-                    call.respond(HttpStatusCode.Forbidden, mapOf("error" to "Customer profile not found"))
+                    call.respondMessage(HttpStatusCode.Forbidden, GeneralMessage.CUSTOMER_PROFILE_NOT_FOUND)
                     return@get
                 }
                 if (!call.ensureAiDataConsent(customerProfileService)) return@get
@@ -80,7 +83,7 @@ fun Route.registerSearchInstructionsRoutes(
             } catch (e: Exception) {
                 if (call.respondSearchFailure(e)) return@get
                 logger.error("Error searching instructions", e)
-                call.respond(HttpStatusCode.InternalServerError, "Failed to search instructions")
+                call.respondMessage(HttpStatusCode.InternalServerError, InstructionMessage.INSTRUCTION_SEARCH_FAILED)
             }
         }
     }

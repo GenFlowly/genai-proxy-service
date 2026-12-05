@@ -3,6 +3,9 @@ package com.genflowly.service
 import com.genflowly.DynamoDBConstants
 import com.genflowly.config.AppConfig
 import com.genflowly.di.AppScope
+import com.genflowly.messages.AccountMessage
+import com.genflowly.messages.HasServerMessage
+import com.genflowly.messages.ServerMessage
 import com.genflowly.observability.Metrics
 import com.genflowly.providers.Auth0ManagementClient
 import com.genflowly.providers.CustomerDocumentsPurger
@@ -27,7 +30,10 @@ import kotlinx.serialization.json.contentOrNull
 import org.slf4j.LoggerFactory
 
 /** The account can't be deleted this way (e.g. an admin-panel account). */
-class AccountDeletionRefusedException(message: String) : Exception(message)
+class AccountDeletionRefusedException(
+    override val serverMessage: ServerMessage,
+    override val params: Map<String, String> = emptyMap(),
+) : Exception(serverMessage.text(params)), HasServerMessage
 
 /**
  * Self-service account deletion.
@@ -77,7 +83,7 @@ class AccountDeletionService(
         val profile = customerProfileRepository.getCustomerProfileByCustomerId(customerId)
         val client = profile?.get(DynamoDBConstants.CLIENT_SORT_KEY)?.s()
         if (client == AppConfig.CLIENT_ADMIN_PANEL) {
-            throw AccountDeletionRefusedException("Admin-panel accounts can't be deleted here")
+            throw AccountDeletionRefusedException(AccountMessage.ACCOUNT_DELETE_ADMIN_PANEL_REFUSED)
         }
 
         val now = clock()

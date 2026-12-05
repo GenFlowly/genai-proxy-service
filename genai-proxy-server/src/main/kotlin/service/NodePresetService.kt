@@ -1,5 +1,10 @@
 package com.genflowly.service
 
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.InvalidInputException
+import com.genflowly.messages.invalidInput
+import com.genflowly.messages.notFound
+import com.genflowly.messages.requireInput
 import com.genflowly.models.api.GetNodePresetsResponse
 import com.genflowly.models.api.NodePreset
 import com.genflowly.models.api.UpsertNodePresetRequest
@@ -50,7 +55,7 @@ class NodePresetService(
     /** @throws IllegalStateException when the preset does not exist (→ 404). */
     suspend fun updatePreset(presetId: String, req: UpsertNodePresetRequest): NodePreset {
         val existing = nodePresetRepository.getPreset(presetId)
-            ?: throw IllegalStateException("Node preset '$presetId' not found.")
+            ?: notFound(AgentMessage.AGENT_NODE_PRESET_NOT_FOUND, "presetId" to presetId)
         validate(req)
         val updated = existing.copy(
             name = req.name.trim(),
@@ -67,17 +72,17 @@ class NodePresetService(
     /** @throws IllegalStateException when the preset does not exist (→ 404). */
     suspend fun deletePreset(presetId: String) {
         nodePresetRepository.getPreset(presetId)
-            ?: throw IllegalStateException("Node preset '$presetId' not found.")
+            ?: notFound(AgentMessage.AGENT_NODE_PRESET_NOT_FOUND, "presetId" to presetId)
         nodePresetRepository.deletePreset(presetId)
     }
 
     private suspend fun validate(req: UpsertNodePresetRequest) {
-        require(req.name.isNotBlank()) { "Preset name must not be blank." }
-        require(req.nodeType.isNotBlank()) { "Preset nodeType must not be blank." }
+        requireInput(req.name.isNotBlank(), AgentMessage.AGENT_NODE_PRESET_NAME_BLANK)
+        requireInput(req.nodeType.isNotBlank(), AgentMessage.AGENT_NODE_PRESET_NODE_TYPE_BLANK)
         val obj = try {
             jsonParser.parseToJsonElement(req.config).jsonObject
         } catch (e: Exception) {
-            throw IllegalArgumentException("Preset config is not valid JSON: ${e.message}")
+            throw InvalidInputException(AgentMessage.AGENT_NODE_PRESET_CONFIG_INVALID_JSON, cause = e)
         }
         // Presets composing with the centralized-prompt system must reference
         // a real instruction — a broken ref would silently fall back at runtime.
@@ -86,10 +91,12 @@ class NodePresetService(
             val pinned = (obj["instruction_version"] as? JsonPrimitive)?.intOrNull
             val version = pinned
                 ?: instructionRepository.getLatestInstructionVersion(instructionId)
-                ?: throw IllegalArgumentException("Instruction $instructionId not found.")
-            requireNotNull(instructionRepository.getInstruction(instructionId, version)) {
-                "Instruction $instructionId v$version not found."
-            }
+                ?: invalidInput(AgentMessage.AGENT_NODE_PRESET_INSTRUCTION_NOT_FOUND, "instructionId" to instructionId)
+            requireInput(
+                instructionRepository.getInstruction(instructionId, version) != null,
+                AgentMessage.AGENT_NODE_PRESET_INSTRUCTION_VERSION_NOT_FOUND,
+                "instructionId" to instructionId, "version" to version
+            )
         }
         logger.debug { "Validated preset '${req.name}' (${req.nodeType})" }
     }

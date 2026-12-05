@@ -1,6 +1,10 @@
 package com.genflowly.activity.notes
 
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.NoteMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.DeleteNoteResponse
 import com.genflowly.models.api.GetNotesResponse
@@ -54,7 +58,7 @@ fun Route.registerNotesRoutes(
                 call.respond(HttpStatusCode.OK, response)
             } catch (e: Exception) {
                 logger.error("Error fetching notes", e)
-                call.respond(HttpStatusCode.InternalServerError, mapOf("error" to "Failed to fetch notes"))
+                call.respondMessage(HttpStatusCode.InternalServerError, NoteMessage.NOTE_FETCH_FAILED)
             }
         }
 
@@ -86,7 +90,7 @@ fun Route.registerNotesRoutes(
                 
                 val token = call.bearerToken()
                 if (token == null) {
-                    call.respond(HttpStatusCode.Unauthorized, mapOf("error" to "Missing authentication token"))
+                    call.respondMessage(HttpStatusCode.Unauthorized, GeneralMessage.NOT_SIGNED_IN)
                     return@post
                 }
 
@@ -96,7 +100,7 @@ fun Route.registerNotesRoutes(
                 call.respond(HttpStatusCode.OK, SaveNoteResponse(status = "success", title = title))
             } catch (e: Exception) {
                 logger.error("Error saving note", e)
-                call.respond(HttpStatusCode.InternalServerError, mapOf("error" to "Failed to save note"))
+                call.respondMessage(HttpStatusCode.InternalServerError, NoteMessage.NOTE_SAVE_FAILED)
             }
         }
 
@@ -135,16 +139,16 @@ fun Route.registerNotesRoutes(
                 val noteKey = call.parameters["noteKey"]
 
                 if (noteKey.isNullOrBlank()) {
-                    return@delete call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Missing noteKey"))
+                    return@delete call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "noteKey")
                 }
 
                 notesService.deleteNote(customerId, noteKey)
                 call.respond(HttpStatusCode.OK, DeleteNoteResponse(status = "success"))
             } catch (e: NoteNotFoundException) {
-                call.respond(HttpStatusCode.NotFound, mapOf("error" to "Note not found"))
+                call.respondError(HttpStatusCode.NotFound, e, NoteMessage.NOTE_NOT_FOUND)
             } catch (e: Exception) {
                 logger.error("Error deleting note", e)
-                call.respond(HttpStatusCode.InternalServerError, mapOf("error" to "Failed to delete note"))
+                call.respondMessage(HttpStatusCode.InternalServerError, NoteMessage.NOTE_DELETE_FAILED)
             }
         }
     }

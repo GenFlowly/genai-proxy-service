@@ -1,5 +1,11 @@
 package com.genflowly.service
 
+import com.genflowly.messages.ConversationMessage
+import com.genflowly.messages.HasServerMessage
+import com.genflowly.messages.ModerationMessage
+import com.genflowly.messages.ServerMessage
+import com.genflowly.messages.params
+import com.genflowly.messages.requireInput
 import com.genflowly.di.AppScope
 import com.genflowly.models.Conversation
 import com.genflowly.models.RequestType
@@ -19,6 +25,11 @@ import org.slf4j.LoggerFactory
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+
+class ConversationForbiddenException(
+    override val serverMessage: ServerMessage,
+    override val params: Map<String, String> = emptyMap(),
+) : SecurityException(serverMessage.text(params)), HasServerMessage
 
 /**
  * Conversation lifecycle administration: titles (manual and AI-generated),
@@ -155,7 +166,7 @@ class ConversationManagementService(
     ) {
         // Title update must be authorized by role, then persisted against the true owner
         // (the underlying row is keyed by owner customerId).
-        requireEditOrOwner(conversationId, customerId, action = "rename")
+        requireEditOrOwner(conversationId, customerId, ConversationMessage.CONVERSATION_RENAME_FORBIDDEN)
         val owner = conversationRepository.getConversationById(conversationId) ?: return
         conversationRepository.updateConversationTitle(conversationId, owner.customerId, title)
     }
@@ -188,7 +199,7 @@ class ConversationManagementService(
                 shareRepository.unshareConversationWithCustomer(conversationId, customerId)
                 DeleteResult.LEFT_SHARE
             }
-            null -> throw SecurityException("Customer $customerId cannot delete conversation $conversationId")
+            null -> throw forbidden(ConversationMessage.CONVERSATION_DELETE_FORBIDDEN, customerId, conversationId)
         }
     }
 
@@ -202,7 +213,7 @@ class ConversationManagementService(
         conversationId: String,
         customerId: String
     ) {
-        requireOwner(conversationId, customerId, action = "pin")
+        requireOwner(conversationId, customerId, ConversationMessage.CONVERSATION_PIN_FORBIDDEN)
         conversationRepository.pinConversation(conversationId, customerId)
     }
 
@@ -210,7 +221,7 @@ class ConversationManagementService(
         conversationId: String,
         customerId: String
     ) {
-        requireOwner(conversationId, customerId, action = "unpin")
+        requireOwner(conversationId, customerId, ConversationMessage.CONVERSATION_UNPIN_FORBIDDEN)
         conversationRepository.unpinConversation(conversationId, customerId)
     }
 
@@ -225,9 +236,9 @@ class ConversationManagementService(
         customerId: String,
         projectId: String
     ) {
-        requireOwner(conversationId, customerId, action = "assign-project")
+        requireOwner(conversationId, customerId, ConversationMessage.CONVERSATION_ASSIGN_PROJECT_FORBIDDEN)
         projectRepository.getProject(customerId, projectId)
-            ?: throw ProjectNotFoundException(projectId)
+            ?: throw ProjectNotFoundException()
         conversationRepository.setConversationProject(conversationId, customerId, projectId)
     }
 
@@ -235,7 +246,7 @@ class ConversationManagementService(
         conversationId: String,
         customerId: String
     ) {
-        requireOwner(conversationId, customerId, action = "unassign-project")
+        requireOwner(conversationId, customerId, ConversationMessage.CONVERSATION_UNASSIGN_PROJECT_FORBIDDEN)
         conversationRepository.removeConversationProject(conversationId, customerId)
     }
 
@@ -258,9 +269,9 @@ class ConversationManagementService(
         bearerToken: String? = null
     ): ForkConversationResponse {
         val role = conversationService.getConversationRole(conversationId, callerCustomerId)
-            ?: throw ConversationAccessDeniedException("Conversation not found or access denied")
+            ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
         val source = conversationRepository.getConversationById(conversationId)
-            ?: throw ConversationAccessDeniedException("Conversation not found")
+            ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
         val attributes = conversationRepository.getConversationAttributes(conversationId, source.customerId)
 
         // Same ordering the history endpoint renders (sequence, with createdAt
@@ -269,7 +280,12 @@ class ConversationManagementService(
         val messages = conversationRepository.getMessagesForConversation(conversationId)
             .sortedWith(compareBy({ it.sequence ?: 0 }, { it.createdAt ?: "" }))
         val forkIndex = messages.indexOfFirst { it.messageId == forkAtMessageId }
-        require(forkIndex >= 0) { "Message $forkAtMessageId not found in conversation $conversationId" }
+        requireInput(
+            forkIndex >= 0,
+            ConversationMessage.CONVERSATION_MESSAGE_NOT_FOUND,
+            "messageId" to forkAtMessageId,
+            "conversationId" to conversationId
+        )
         val toCopy = messages.subList(0, forkIndex + 1)
 
         val isOwner = role == ShareRole.OWNER
@@ -401,11 +417,11 @@ class ConversationManagementService(
         sharedByCustomerId: String,
         role: ShareRole
     ) {
-        requireEditOrOwner(conversationId, sharedByCustomerId, action = "share")
+        requireEditOrOwner(conversationId, sharedByCustomerId, ConversationMessage.CONVERSATION_SHARE_FORBIDDEN)
         val owner = conversationRepository.getConversationById(conversationId)
-            ?: throw ConversationAccessDeniedException("Conversation not found")
+            ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
         if (conversationRepository.isConversationArchived(conversationId, owner.customerId)) {
-            throw ConversationArchivedException("Cannot share an archived conversation")
+            throw ConversationArchivedException()
         }
         blockService.ensureNotBlocked(sharedByCustomerId, targetCustomerId)
         blockService.ensureNotBlocked(owner.customerId, targetCustomerId)
@@ -420,7 +436,7 @@ class ConversationManagementService(
         val texts = sequenceOf(title) + conversationRepository.getMessagesForConversation(conversationId).asSequence().map { it.text }
         if (texts.any { !contentFilter.isAllowed(it) }) {
             logger.warn("Refused to share conversation {}: it breaks the content rules", conversationId)
-            throw ContentBlockedException("This can't be shared because it contains language that breaks our content rules.")
+            throw ContentBlockedException(ModerationMessage.CONTENT_BLOCKED)
         }
     }
 
@@ -429,7 +445,7 @@ class ConversationManagementService(
         targetCustomerId: String,
         sharedByCustomerId: String
     ) {
-        requireEditOrOwner(conversationId, sharedByCustomerId, action = "unshare")
+        requireEditOrOwner(conversationId, sharedByCustomerId, ConversationMessage.CONVERSATION_UNSHARE_FORBIDDEN)
         shareRepository.unshareConversationWithCustomer(conversationId, targetCustomerId)
     }
 
@@ -437,23 +453,26 @@ class ConversationManagementService(
         conversationId: String,
         callerCustomerId: String
     ): List<com.genflowly.models.CustomerProfile> {
-        requireEditOrOwner(conversationId, callerCustomerId, action = "list-shares")
+        requireEditOrOwner(conversationId, callerCustomerId, ConversationMessage.CONVERSATION_LIST_SHARES_FORBIDDEN)
         return sharedUsersResolver.getUsersWithSharedConversation(conversationId)
     }
 
-    private suspend fun requireOwner(conversationId: String, callerCustomerId: String, action: String) {
+    private suspend fun requireOwner(conversationId: String, callerCustomerId: String, refusal: ConversationMessage) {
         val role = conversationService.getConversationRole(conversationId, callerCustomerId)
         if (role != ShareRole.OWNER) {
-            throw SecurityException("Customer $callerCustomerId cannot $action conversation $conversationId")
+            throw forbidden(refusal, callerCustomerId, conversationId)
         }
     }
 
-    private suspend fun requireEditOrOwner(conversationId: String, callerCustomerId: String, action: String) {
+    private suspend fun requireEditOrOwner(conversationId: String, callerCustomerId: String, refusal: ConversationMessage) {
         val role = conversationService.getConversationRole(conversationId, callerCustomerId)
         if (role == null || !role.canEdit) {
-            throw SecurityException("Customer $callerCustomerId cannot $action conversation $conversationId")
+            throw forbidden(refusal, callerCustomerId, conversationId)
         }
     }
+
+    private fun forbidden(refusal: ConversationMessage, customerId: String, conversationId: String) =
+        ConversationForbiddenException(refusal, params("customerId" to customerId, "conversationId" to conversationId))
 
     private companion object {
         // Below the shared HTTP client's 60s request timeout, so a slow

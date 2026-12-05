@@ -1,5 +1,10 @@
 package com.genflowly.service
 
+import com.genflowly.messages.HasServerMessage
+import com.genflowly.messages.InstructionMessage
+import com.genflowly.messages.ModerationMessage
+import com.genflowly.messages.ServerMessage
+import com.genflowly.messages.params
 import com.genflowly.di.AppScope
 import com.genflowly.models.api.GetCustomerInstructionListResponse
 import com.genflowly.models.ShareRole
@@ -25,6 +30,11 @@ import com.genflowly.models.encoding.EncodingSaveInstructionRequest
 import com.genflowly.providers.EncodingServerClient
 import com.genflowly.providers.RetrievalServerClient
 import mu.KotlinLogging
+
+class InstructionForbiddenException(
+    override val serverMessage: ServerMessage,
+    override val params: Map<String, String> = emptyMap(),
+) : SecurityException(serverMessage.text(params)), HasServerMessage
 
 private val logger = KotlinLogging.logger {}
 
@@ -281,7 +291,7 @@ class InstructionService(
     private fun ensureInstructionIsShareable(instructionId: String, name: String, text: String) {
         if (!contentFilter.isAllowed(name) || !contentFilter.isAllowed(text)) {
             logger.warn { "Refused shared instruction content on $instructionId: it breaks the content rules" }
-            throw ContentBlockedException("This can't be shared because it contains language that breaks our content rules.")
+            throw ContentBlockedException(ModerationMessage.CONTENT_BLOCKED)
         }
     }
 
@@ -444,10 +454,15 @@ class InstructionService(
         val instruction = if (latestVersion != null) instructionRepository.getInstruction(instructionId, latestVersion) else null
 
         if (instruction?.creator != customerId && !hasEditAccess(customerId, instructionId, instruction?.creator.orEmpty())) {
-            throw SecurityException("Customer $customerId does not own or have EDIT rights to instruction $instructionId")
+            throw editForbidden(customerId, instructionId)
         }
         return instruction
     }
+
+    private fun editForbidden(customerId: String, instructionId: String) = InstructionForbiddenException(
+        InstructionMessage.INSTRUCTION_EDIT_FORBIDDEN,
+        params("customerId" to customerId, "instructionId" to instructionId)
+    )
 
     suspend fun getSharedUsersForInstruction(customerId: String, instructionId: String): List<com.genflowly.models.CustomerProfile> {
         val latestVersion = instructionRepository.getLatestInstructionVersion(instructionId)
@@ -461,7 +476,7 @@ class InstructionService(
                 val publicShare = sharedUsers.find { it.customerId == "PUBLIC" }
                 val hasEdit = specificShare?.role == ShareRole.EDIT || publicShare?.role == ShareRole.EDIT
                 if (!hasEdit) {
-                    throw SecurityException("Customer $customerId does not own or have EDIT rights to instruction $instructionId")
+                    throw editForbidden(customerId, instructionId)
                 }
                 return sharedUsers
             }

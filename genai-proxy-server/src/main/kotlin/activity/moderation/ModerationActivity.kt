@@ -1,10 +1,14 @@
 package com.genflowly.activity.moderation
 
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.ReportMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.CreateBlockRequest
 import com.genflowly.models.api.CreateContentReportRequest
 import com.genflowly.models.api.CreateContentReportResponse
-import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.ReportedEntityType
 import com.genflowly.models.api.StatusResponse
 import com.genflowly.service.BlockService
@@ -51,8 +55,8 @@ fun Route.registerModerationRoutes(
                 val entityType = call.request.queryParameters["entityType"]
                     ?.let { runCatching { ReportedEntityType.valueOf(it) }.getOrNull() }
                 if (entityId.isNullOrBlank() || entityType == null) {
-                    return@handleModerationErrors call.respond(
-                        HttpStatusCode.BadRequest, ErrorResponse(error = "Missing entityId or entityType")
+                    return@handleModerationErrors call.respondMessage(
+                        HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "entityId, entityType"
                     )
                 }
                 call.respond(contentReportService.ownerOfSharedItem(customerId, entityType, entityId))
@@ -90,19 +94,19 @@ private suspend inline fun ApplicationCall.handleModerationErrors(action: String
     try {
         block()
     } catch (e: ReportNotAllowedException) {
-        respond(HttpStatusCode.Forbidden, ErrorResponse(error = e.message.orEmpty()))
+        respondError(HttpStatusCode.Forbidden, e, ReportMessage.REPORT_NOT_ALLOWED)
     } catch (e: BlockTargetNotFoundException) {
-        respond(HttpStatusCode.NotFound, ErrorResponse(error = e.message.orEmpty()))
+        respondError(HttpStatusCode.NotFound, e, ReportMessage.REPORT_BLOCK_TARGET_NOT_FOUND)
     } catch (e: IllegalArgumentException) {
-        respond(HttpStatusCode.BadRequest, ErrorResponse(error = e.message ?: "Invalid request"))
+        respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
     } catch (e: SerializationException) {
-        respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Invalid request format"))
+        respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
     } catch (e: BadRequestException) {
-        respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Invalid request format"))
+        respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
     } catch (e: IllegalStateException) {
         // requireAuthenticatedCustomerId already responded (403)
     } catch (e: Exception) {
         logger.error("Failed to {}", action, e)
-        respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+        respondInternalError(e)
     }
 }

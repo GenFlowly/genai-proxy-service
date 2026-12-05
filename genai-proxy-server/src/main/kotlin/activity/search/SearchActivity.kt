@@ -1,6 +1,9 @@
 package com.genflowly.activity.search
 
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.SearchErrorResponse
 import com.genflowly.models.api.SearchResponse
@@ -63,7 +66,7 @@ fun Route.registerSearchRoutes(
 
                 val query = call.request.queryParameters["q"]?.trim()
                 if (query.isNullOrBlank()) {
-                    call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Query parameter 'q' is required"))
+                    call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "q")
                     return@get
                 }
                 val limit = (call.request.queryParameters["limit"]?.toIntOrNull() ?: DEFAULT_LIMIT)
@@ -80,10 +83,7 @@ fun Route.registerSearchRoutes(
             } catch (e: Exception) {
                 if (call.respondSearchFailure(e)) return@get
                 logger.error("Unexpected error in Search controller: {}", e.message, e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    mapOf("error" to "Internal server error: ${e.message}")
-                )
+                call.respondInternalError(e)
             }
         }
     }
