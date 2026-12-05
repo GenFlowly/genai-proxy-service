@@ -48,7 +48,11 @@ class _Scripted:
                 scripted.calls.append((messages, response_schema))
                 reply = scripted.replies.pop(0)
                 raw = AIMessage(content=json.dumps(reply) if scripted.as_text else "")
-                raw.usage_metadata = {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
+                raw.usage_metadata = {
+                    "input_tokens": 10, "output_tokens": 5, "total_tokens": 15,
+                    "input_token_details": {"cache_read": 4, "cache_creation": 2},
+                    "output_token_details": {"reasoning": 3},
+                }
                 if response_schema is not None:
                     return {"raw": raw, "parsed": reply, "parsing_error": None}
                 return raw
@@ -130,6 +134,15 @@ class StepTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(usage["total_tokens"], 30)
         self.assertEqual(usage["by_model"]["openai/gpt-other"]["total_tokens"], 30)
         self.assertEqual(usage["by_model"]["openai/gpt-other"]["input_tokens"], 20)
+
+    async def test_a_retry_counts_its_cache_and_reasoning_tokens(self):
+        llm = _Scripted([_BAD, _GOOD])
+        result = await _run({"output": _CLAIMS_CONTRACT, "model_override": "gpt-other"}, llm)
+
+        for part in (result["usage"], result["usage"]["by_model"]["openai/gpt-other"]):
+            self.assertEqual(part["cache_read_tokens"], 8)
+            self.assertEqual(part["cache_creation_tokens"], 4)
+            self.assertEqual(part["reasoning_tokens"], 6)
 
     async def test_invalid_twice_fails_naming_the_field(self):
         llm = _Scripted([_BAD, _BAD])
