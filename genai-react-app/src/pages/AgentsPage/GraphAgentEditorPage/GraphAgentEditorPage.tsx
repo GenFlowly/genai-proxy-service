@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { DEFAULT_NODE_TYPE_INFOS, GraphEditor, Icon } from '@genflowly/component-library'
+import { AgentEditor, DEFAULT_NODE_TYPE_INFOS, Icon } from '@genflowly/component-library'
 import type { AgentGraph, ConditionOption, InstructionOption, NodeCatalogEntry } from '@genflowly/component-library'
 import Navbar from '../../../components/navbar/Navbar'
 import MobileHeader from '../../../components/widgets/MobileHeader/MobileHeader'
@@ -172,9 +172,9 @@ function DesktopNeededNotice({ graphId }: { graphId?: string }) {
 // ── GraphAgentEditorPage ──────────────────────────────────────────────────────
 
 /**
- * Full-screen visual agent editor. On desktop it renders the library's
- * GraphEditor; on small screens agents can't be opened, so it shows a notice
- * with the link to open on a desktop.
+ * Full-screen agent editor. On desktop it renders the library's AgentEditor
+ * (Steps, Graph and Code views); on small screens agents can't be opened, so
+ * it shows a notice with the link to open on a desktop.
  */
 export default function GraphAgentEditorPage() {
     const { t } = useTranslation()
@@ -194,6 +194,14 @@ export default function GraphAgentEditorPage() {
     const [saving, setSaving] = useState(false)
     const [errorMessage, setErrorMessage] = useState<string | null>(null)
     const [dirty, setDirty] = useState(false)
+    // Leaving with unsaved steps asks first, as browser back does. Read through
+    // a ref, so callbacks built on it keep their identity while the draft changes.
+    const dirtyRef = useRef(dirty)
+    useEffect(() => { dirtyRef.current = dirty }, [dirty])
+    const leave = useCallback((path: string) => {
+        if (dirtyRef.current && !window.confirm(t('agentsPage.graphEditorPage.unsavedChangesWarning'))) return
+        navigate(path)
+    }, [navigate, t])
     const [forking, setForking] = useState(false)
     // Category for NEW agents (existing agents save category changes immediately)
     const [newAgentCategory, setNewAgentCategory] = useState<AgentCategory>('CONVERSATION')
@@ -430,6 +438,24 @@ export default function GraphAgentEditorPage() {
 
     const handleDirtyChange = useCallback((value: boolean) => setDirty(value), [])
 
+    const categoryLabel = useCallback(
+        (c: AgentCategory) => t(`agentsPage.categories.${c === 'TITLE_CREATOR' ? 'titleCreator' : c.toLowerCase()}`),
+        [t],
+    )
+
+    const categoryOptions = useMemo(
+        () => AGENT_CATEGORIES.map(c => ({ value: c, label: categoryLabel(c) })),
+        [categoryLabel],
+    )
+
+    const breadcrumbs = useMemo(() => {
+        const toAgents = () => leave('/agents')
+        return [
+            { label: t('agentsPage.agentsPage.title'), onClick: toAgents },
+            { label: categoryLabel(agent ? agentCategory(agent) : newAgentCategory), onClick: toAgents },
+        ]
+    }, [agent, newAgentCategory, categoryLabel, leave, t])
+
     const handleRequestCreateInstruction = useCallback(() => {
         window.open('/instructions', '_blank')
     }, [])
@@ -463,29 +489,6 @@ export default function GraphAgentEditorPage() {
                 </div>
             )}
 
-            {/* Category lives outside the canvas: it groups the agent on the
-                Agents page and gates the conversation picker */}
-            {!loading && !loadError && !isReadOnly && (
-                <div className={styles.categoryBar}>
-                    <label className={styles.categoryLabel} htmlFor="agent-category-select">
-                        {t('agentsPage.graphEditorPage.categoryLabel')}
-                    </label>
-                    <select
-                        id="agent-category-select"
-                        className={styles.categorySelect}
-                        value={agent ? agentCategory(agent) : newAgentCategory}
-                        onChange={e => handleCategoryChange(e.target.value as AgentCategory)}
-                        data-testid="agent-category-select"
-                    >
-                        {AGENT_CATEGORIES.map(c => (
-                            <option key={c} value={c}>
-                                {t(`agentsPage.categories.${c === 'TITLE_CREATOR' ? 'titleCreator' : c.toLowerCase()}`)}
-                            </option>
-                        ))}
-                    </select>
-                </div>
-            )}
-
             {loading && (
                 <div className={styles.stateContainer}>
                     <div className={styles.spinner} />
@@ -505,8 +508,12 @@ export default function GraphAgentEditorPage() {
 
             {!loading && !loadError && (
                 <div className={styles.editorContainer}>
-                    <GraphEditor
+                    <AgentEditor
                         graph={graph}
+                        breadcrumbs={breadcrumbs}
+                        category={agent ? agentCategory(agent) : newAgentCategory}
+                        categoryOptions={isReadOnly ? undefined : categoryOptions}
+                        onCategoryChange={value => handleCategoryChange(value as AgentCategory)}
                         nodeCatalog={nodeCatalog}
                         instructions={instructions}
                         conditionOptions={conditionOptions}

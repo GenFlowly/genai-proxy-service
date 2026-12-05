@@ -12,13 +12,13 @@ import type { Agent } from '../../../models/agents.models';
 // ── Static mocks ──────────────────────────────────────────────────────────────
 
 // CRA's jsdom can't render React Flow — mock the whole library and capture the
-// props the page passes to GraphEditor so tests can inspect them and drive
+// props the page passes to AgentEditor so tests can inspect them and drive
 // onSave / onDirtyChange directly.
-let mockGraphEditorProps: any = null;
+let mockEditorProps: any = null;
 jest.mock('@genflowly/component-library', () => ({
-    GraphEditor: (props: any) => {
-        mockGraphEditorProps = props;
-        return <div data-testid="graph-editor" />;
+    AgentEditor: (props: any) => {
+        mockEditorProps = props;
+        return <div data-testid="agent-editor" />;
     },
     Icon: ({ src }: { src: string }) => <span data-testid="icon" data-src={src} />,
     // Trimmed stand-in for the library's primitive metadata (hasPrompt derivation)
@@ -187,7 +187,7 @@ function renderAt(path: string) {
 async function renderLoadedEditor(agent: Agent = baseAgent, path = `/agents/${agent.graphId}`) {
     (agentsService.getAgent as jest.Mock).mockResolvedValue(agent);
     renderAt(path);
-    await waitFor(() => expect(screen.getByTestId('graph-editor')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId('agent-editor')).toBeInTheDocument());
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -195,7 +195,7 @@ async function renderLoadedEditor(agent: Agent = baseAgent, path = `/agents/${ag
 describe('GraphAgentEditorPage', () => {
     beforeEach(() => {
         jest.clearAllMocks();
-        mockGraphEditorProps = null;
+        mockEditorProps = null;
         setViewport(true);
         (useAuth as jest.Mock).mockReturnValue({
             getAccessTokenSilently: jest.fn().mockResolvedValue(mockToken),
@@ -210,11 +210,11 @@ describe('GraphAgentEditorPage', () => {
 
     // ── Desktop: loading + props ──────────────────────────────────────────────
 
-    test('loads the agent and passes the graph to GraphEditor', async () => {
+    test('loads the agent and passes the graph to the editor', async () => {
         await renderLoadedEditor();
 
         expect(agentsService.getAgent).toHaveBeenCalledWith(mockToken, 'graph-001');
-        expect(mockGraphEditorProps.graph).toEqual(emittedFrom(baseAgent));
+        expect(mockEditorProps.graph).toEqual(emittedFrom(baseAgent));
     });
 
     test('shows the load error with a back link when getAgent fails', async () => {
@@ -224,17 +224,17 @@ describe('GraphAgentEditorPage', () => {
             expect(screen.getByText('Get Agent failed: 404 Not Found')).toBeInTheDocument()
         );
         expect(screen.getByRole('link', { name: 'Back to Agents' })).toHaveAttribute('href', '/agents');
-        expect(screen.queryByTestId('graph-editor')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('agent-editor')).not.toBeInTheDocument();
     });
 
     test('passes instructions (deduped to latest version, with preview) to the editor', async () => {
         await renderLoadedEditor();
 
-        await waitFor(() => expect(mockGraphEditorProps.instructions).toHaveLength(2));
-        const analyzer = mockGraphEditorProps.instructions.find((i: any) => i.instructionId === 'inst-1');
+        await waitFor(() => expect(mockEditorProps.instructions).toHaveLength(2));
+        const analyzer = mockEditorProps.instructions.find((i: any) => i.instructionId === 'inst-1');
         expect(analyzer.latestVersion).toBe(3);
         expect(analyzer.preview).toHaveLength(200);
-        expect(mockGraphEditorProps.instructions[1]).toEqual(
+        expect(mockEditorProps.instructions[1]).toEqual(
             expect.objectContaining({ instructionId: 'inst-2', name: 'Rewriter Prompt', latestVersion: 1 })
         );
     });
@@ -251,20 +251,20 @@ describe('GraphAgentEditorPage', () => {
         });
         await renderLoadedEditor();
 
-        await waitFor(() => expect(mockGraphEditorProps.vendors).toHaveLength(2));
-        expect(mockGraphEditorProps.vendors).toEqual([
+        await waitFor(() => expect(mockEditorProps.vendors).toHaveLength(2));
+        expect(mockEditorProps.vendors).toEqual([
             { id: 'OPENAI', label: 'OpenAI' },
             { id: 'GEMINI', label: 'Google Gemini' },
         ]);
-        expect(typeof mockGraphEditorProps.getModelsForVendor).toBe('function');
+        expect(typeof mockEditorProps.getModelsForVendor).toBe('function');
     });
 
     test('passes the fetched node presets as the catalog and the condition options to the editor', async () => {
         await renderLoadedEditor();
 
         expect(nodePresetsService.getNodePresets).toHaveBeenCalledWith(mockToken);
-        await waitFor(() => expect(mockGraphEditorProps.nodeCatalog).toHaveLength(3));
-        expect(mockGraphEditorProps.nodeCatalog).toEqual([
+        await waitFor(() => expect(mockEditorProps.nodeCatalog).toHaveLength(3));
+        expect(mockEditorProps.nodeCatalog).toEqual([
             {
                 // hasPrompt derived from the library's QUERY_ANALYZER primitive
                 nodeType: 'QUERY_ANALYZER',
@@ -293,7 +293,7 @@ describe('GraphAgentEditorPage', () => {
                 requiredAttributes: ['Does something new'],
             },
         ]);
-        expect(mockGraphEditorProps.conditionOptions).toEqual([
+        expect(mockEditorProps.conditionOptions).toEqual([
             { key: 'needs_rewrite', type: 'bool', label: 'Needs rewrite' },
             { key: 'needs_more_context', type: 'bool', label: 'Needs more context' },
             { key: 'retrieval_results', type: 'list_empty', label: 'Retrieval results empty' },
@@ -308,8 +308,8 @@ describe('GraphAgentEditorPage', () => {
         );
         await renderLoadedEditor();
 
-        await waitFor(() => expect(mockGraphEditorProps.nodeCatalog).toEqual([]));
-        expect(screen.getByTestId('graph-editor')).toBeInTheDocument();
+        await waitFor(() => expect(mockEditorProps.nodeCatalog).toEqual([]));
+        expect(screen.getByTestId('agent-editor')).toBeInTheDocument();
         errorSpy.mockRestore();
     });
 
@@ -319,27 +319,50 @@ describe('GraphAgentEditorPage', () => {
             screen.getByText('This is a shared system agent — it is read-only. Fork it to make an editable copy.')
         ).toBeInTheDocument();
         expect(screen.getByTestId('graph-editor-fork')).toBeInTheDocument();
-        expect(mockGraphEditorProps.readOnly).toBe(true);
-        // No category select for read-only agents
-        expect(screen.queryByTestId('agent-category-select')).not.toBeInTheDocument();
+        expect(mockEditorProps.readOnly).toBe(true);
+        // No category choice for read-only agents
+        expect(mockEditorProps.categoryOptions).toBeUndefined();
     });
 
-    test('own agents render editable with the category select', async () => {
+    test('own agents render editable with the category choice', async () => {
         await renderLoadedEditor({ ...baseAgent, category: 'MEMORY' } as Agent);
-        expect(mockGraphEditorProps.readOnly).toBe(false);
+        expect(mockEditorProps.readOnly).toBe(false);
         expect(screen.queryByTestId('graph-editor-fork')).not.toBeInTheDocument();
-        expect(screen.getByTestId('agent-category-select')).toHaveValue('MEMORY');
+        expect(mockEditorProps.category).toBe('MEMORY');
+        expect(mockEditorProps.categoryOptions).toEqual([
+            { value: 'CONVERSATION', label: 'Conversation' },
+            { value: 'MEMORY', label: 'Memory' },
+            { value: 'TITLE_CREATOR', label: 'Title Creator' },
+            { value: 'INSTRUCTIONS', label: 'Instructions' },
+        ]);
+    });
+
+    test('the breadcrumb leads back to Agents through the agent category', async () => {
+        await renderLoadedEditor({ ...baseAgent, category: 'MEMORY' } as Agent);
+        expect(mockEditorProps.breadcrumbs.map((c: any) => c.label)).toEqual(['Agents', 'Memory']);
+        act(() => mockEditorProps.breadcrumbs[0].onClick());
+        expect(mockNavigate).toHaveBeenCalledWith('/agents');
+    });
+
+    test('with unsaved steps, the breadcrumb asks before leaving', async () => {
+        await renderLoadedEditor();
+        act(() => mockEditorProps.onDirtyChange(true));
+        const confirm = jest.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+
+        act(() => mockEditorProps.breadcrumbs[0].onClick());
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(mockNavigate).not.toHaveBeenCalledWith('/agents');
+
+        act(() => mockEditorProps.breadcrumbs[1].onClick());
+        expect(mockNavigate).toHaveBeenCalledWith('/agents');
+        confirm.mockRestore();
     });
 
     test('changing the category on an existing agent saves immediately', async () => {
         (agentsService.updateAgent as jest.Mock).mockResolvedValue({ ...baseAgent, category: 'MEMORY' });
         await renderLoadedEditor();
 
-        const select = screen.getByTestId('agent-category-select');
-        await act(async () => {
-            const { fireEvent } = await import('@testing-library/react');
-            fireEvent.change(select, { target: { value: 'MEMORY' } });
-        });
+        await act(async () => mockEditorProps.onCategoryChange('MEMORY'));
 
         await waitFor(() =>
             expect(agentsService.updateAgent).toHaveBeenCalledWith(mockToken, 'graph-001', { category: 'MEMORY' })
@@ -350,7 +373,7 @@ describe('GraphAgentEditorPage', () => {
         const openSpy = jest.spyOn(window, 'open').mockImplementation(() => null);
         await renderLoadedEditor();
 
-        act(() => mockGraphEditorProps.onRequestCreateInstruction());
+        act(() => mockEditorProps.onRequestCreateInstruction());
         expect(openSpy).toHaveBeenCalledWith('/instructions', '_blank');
         openSpy.mockRestore();
     });
@@ -364,7 +387,7 @@ describe('GraphAgentEditorPage', () => {
         const emitted = emittedFrom(baseAgent);
         emitted.nodes[0] = { ...emitted.nodes[0], config: '{"input_template":"{query} extra"}' };
 
-        await act(async () => mockGraphEditorProps.onSave(emitted));
+        await act(async () => mockEditorProps.onSave(emitted));
 
         await waitFor(() => expect(agentsService.updateAgent).toHaveBeenCalledTimes(1));
         expect(agentsService.updateAgent).toHaveBeenCalledWith(mockToken, 'graph-001', {
@@ -389,7 +412,7 @@ describe('GraphAgentEditorPage', () => {
             emitted.nodes[1],
         ];
 
-        await act(async () => mockGraphEditorProps.onSave(emitted));
+        await act(async () => mockEditorProps.onSave(emitted));
 
         await waitFor(() => expect(agentsService.updateAgent).toHaveBeenCalledTimes(1));
         expect(agentsService.updateAgent).toHaveBeenCalledWith(mockToken, 'graph-001', {
@@ -408,7 +431,7 @@ describe('GraphAgentEditorPage', () => {
         emitted.edges = newEdges;
         emitted.nodes = [emitted.nodes[0]];
 
-        await act(async () => mockGraphEditorProps.onSave(emitted));
+        await act(async () => mockEditorProps.onSave(emitted));
 
         await waitFor(() => expect(agentsService.updateAgent).toHaveBeenCalledTimes(1));
         expect(agentsService.updateAgent).toHaveBeenCalledWith(mockToken, 'graph-001', {
@@ -426,7 +449,7 @@ describe('GraphAgentEditorPage', () => {
         emitted.maxIterations = 20;
         emitted.entryPoint = 'node-002';
 
-        await act(async () => mockGraphEditorProps.onSave(emitted));
+        await act(async () => mockEditorProps.onSave(emitted));
 
         await waitFor(() => expect(agentsService.updateAgent).toHaveBeenCalledTimes(1));
         expect(agentsService.updateAgent).toHaveBeenCalledWith(mockToken, 'graph-001', {
@@ -463,12 +486,12 @@ describe('GraphAgentEditorPage', () => {
 
         const emitted = emittedFrom(baseAgent);
         emitted.name = 'Broken';
-        await act(async () => mockGraphEditorProps.onSave(emitted));
+        await act(async () => mockEditorProps.onSave(emitted));
 
         await waitFor(() =>
-            expect(mockGraphEditorProps.errorMessage).toBe('entryPoint nodeId not in graph')
+            expect(mockEditorProps.errorMessage).toBe('entryPoint nodeId not in graph')
         );
-        expect(mockGraphEditorProps.saving).toBe(false);
+        expect(mockEditorProps.saving).toBe(false);
         expect(mockNavigate).not.toHaveBeenCalled();
     });
 
@@ -476,8 +499,8 @@ describe('GraphAgentEditorPage', () => {
 
     test('renders the editor with a null graph on /agents/new without fetching', async () => {
         renderAt('/agents/new');
-        await waitFor(() => expect(screen.getByTestId('graph-editor')).toBeInTheDocument());
-        expect(mockGraphEditorProps.graph).toBeNull();
+        await waitFor(() => expect(screen.getByTestId('agent-editor')).toBeInTheDocument());
+        expect(mockEditorProps.graph).toBeNull();
         expect(agentsService.getAgent).not.toHaveBeenCalled();
     });
 
@@ -488,12 +511,12 @@ describe('GraphAgentEditorPage', () => {
             name: 'Fresh Agent',
         });
         renderAt('/agents/new');
-        await waitFor(() => expect(screen.getByTestId('graph-editor')).toBeInTheDocument());
+        await waitFor(() => expect(screen.getByTestId('agent-editor')).toBeInTheDocument());
 
         const edges = '{"edges":[{"from":"new-1","to":"new-2"},{"from":"new-2","to":"__end__"}],"conditional_edges":[]}';
         const layout = '{"positions":{"new-1":{"x":0,"y":0},"new-2":{"x":0,"y":160}}}';
         await act(async () =>
-            mockGraphEditorProps.onSave({
+            mockEditorProps.onSave({
                 name: 'Fresh Agent',
                 entryPoint: 'new-1',
                 maxIterations: 10,
@@ -525,10 +548,10 @@ describe('GraphAgentEditorPage', () => {
     test('passes the server error message to the editor when createGraphAgent fails', async () => {
         (agentsService.createGraphAgent as jest.Mock).mockRejectedValue(new Error('edges JSON invalid'));
         renderAt('/agents/new');
-        await waitFor(() => expect(screen.getByTestId('graph-editor')).toBeInTheDocument());
+        await waitFor(() => expect(screen.getByTestId('agent-editor')).toBeInTheDocument());
 
         await act(async () =>
-            mockGraphEditorProps.onSave({
+            mockEditorProps.onSave({
                 name: 'Bad Agent',
                 entryPoint: 'new-1',
                 maxIterations: 10,
@@ -537,7 +560,7 @@ describe('GraphAgentEditorPage', () => {
             })
         );
 
-        await waitFor(() => expect(mockGraphEditorProps.errorMessage).toBe('edges JSON invalid'));
+        await waitFor(() => expect(mockEditorProps.errorMessage).toBe('edges JSON invalid'));
         expect(mockNavigate).not.toHaveBeenCalled();
     });
 
@@ -552,7 +575,7 @@ describe('GraphAgentEditorPage', () => {
         expect(screen.getByTestId('agent-desktop-url')).toHaveTextContent(`${window.location.origin}/agents/graph-001`);
         expect(screen.getByRole('link', { name: 'Back to Agents' })).toHaveAttribute('href', '/agents');
         expect(screen.getByTestId('mobile-header')).toHaveAttribute('data-swipe-back', '/agents');
-        expect(screen.queryByTestId('graph-editor')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('agent-editor')).not.toBeInTheDocument();
         expect(agentsService.getAgent).not.toHaveBeenCalled();
     });
 
@@ -562,7 +585,7 @@ describe('GraphAgentEditorPage', () => {
 
         expect(screen.getByText(/Agents can only be created on a desktop screen/)).toBeInTheDocument();
         expect(screen.getByTestId('agent-desktop-url')).toHaveTextContent(`${window.location.origin}/agents/new`);
-        expect(screen.queryByTestId('graph-editor')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('agent-editor')).not.toBeInTheDocument();
     });
 
     test('Copy puts the link on the clipboard and confirms it', async () => {
