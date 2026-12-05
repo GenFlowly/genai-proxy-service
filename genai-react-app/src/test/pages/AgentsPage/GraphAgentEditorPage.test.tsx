@@ -989,6 +989,30 @@ describe('GraphAgentEditorPage', () => {
         expect(mockTryItProps.runs[0].error).toBeUndefined();
     });
 
+    test('a failed reply is cleared when the run ends without a retry', async () => {
+        let finish: () => void = () => {};
+        (generateTextStream as jest.Mock).mockImplementation(
+            (_token, _request, _onDelta, _onMetadata, _onActivity, _signal, _onWebSources, _onAttachments, onAwaitingInput, _onReset, _onStop, resume) =>
+                new Promise<void>(resolve => {
+                    resume.onRun('test_CU1_abc');
+                    onAwaitingInput({ type: 'human_input', prompt: 'Which city?', run_id: 'test_CU1_abc' });
+                    finish = resolve;
+                })
+        );
+        (resumeRun as jest.Mock).mockResolvedValueOnce(false);
+        await renderLoadedEditor();
+        const { finished } = await tryIt('Weather?');
+        fireEvent.change(screen.getByPlaceholderText('Type your reply…'), { target: { value: 'Paris' } });
+        await act(async () => {
+            fireEvent.click(screen.getByText('Send'));
+        });
+        await waitFor(() => expect(mockTryItProps.runs[0].error).toBeTruthy());
+
+        finish();
+        await settle(finished);
+        expect(mockTryItProps.runs[0].error).toBeUndefined();
+    });
+
     test('a run that waits for a reply shows the reply box, and the reply resumes it', async () => {
         let finish: () => void = () => {};
         (generateTextStream as jest.Mock).mockImplementation(
