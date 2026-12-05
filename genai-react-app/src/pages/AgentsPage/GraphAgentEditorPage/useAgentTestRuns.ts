@@ -36,7 +36,8 @@ function ended(run: AgentTestRun, stopReason: string | null): Partial<AgentTestR
     const durationMs = turnEnd?.type === 'turn.end' && turnEnd.duration_ms != null
         ? turnEnd.duration_ms
         : Date.now() - run.startedAt
-    return { status, durationMs, awaiting: null }
+    // A reply that failed earlier is moot once the run has ended.
+    return { status, durationMs, awaiting: null, error: undefined }
 }
 
 /**
@@ -128,6 +129,8 @@ export function useAgentTestRuns(
                 undefined,
                 payload => patch(id, r => ({
                     awaiting: payload,
+                    // A new question: a failed reply to the last one is moot.
+                    error: undefined,
                     runId: typeof payload.run_id === 'string' ? payload.run_id : r.runId,
                 })),
                 () => patch(id, () => ({ answer: '' })),

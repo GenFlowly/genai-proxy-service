@@ -399,20 +399,23 @@ export default function GraphAgentEditorPage() {
             }
             : undefined,
         importFile: async file => {
+            // The import opens as the new agent, leaving this one: ask before anything is created.
+            if (dirtyRef.current && !window.confirm(t('agentsPage.graphEditorPage.unsavedChangesWarning'))) return
             try {
                 const text = await readText(file)
                 const format = /\.json$/i.test(file.name) ? 'json' : /\.ya?ml$/i.test(file.name) ? 'yaml' : undefined
                 const result = await importAgentSpec(await getAccessTokenSilently(), text, format)
                 if ('issues' in result) return { issues: result.issues }
-                leave(`/agents/${result.agent.graphId}`)
+                navigate(`/agents/${result.agent.graphId}`)
             } catch (err: any) {
                 // A refused or failed request shows where an import's issues do.
                 return { issues: [{ message: err?.message ?? String(err) }] }
             }
         },
-    }), [hasAgent, getAccessTokenSilently, leave, t])
+    }), [hasAgent, getAccessTokenSilently, navigate, t])
 
-    // Load instructions (instruction picker) and node presets (palette) once
+    // Load instructions (instruction picker) and node presets (palette) for
+    // each agent opened here: an import can add instructions.
     useEffect(() => {
         if (!isDesktop) return
         let cancelled = false
@@ -441,7 +444,7 @@ export default function GraphAgentEditorPage() {
         }
         load().catch(err => console.error('Failed to load editor data', err))
         return () => { cancelled = true }
-    }, [isDesktop, getAccessTokenSilently])
+    }, [isDesktop, getAccessTokenSilently, graphId])
 
     // Unsaved-changes guards: full page unloads + browser back navigation
     useEffect(() => {
@@ -682,7 +685,10 @@ export default function GraphAgentEditorPage() {
 
             {!loading && !loadError && (
                 <div className={styles.editorContainer}>
+                    {/* One editor per agent: after an Import or a Fork lands here, nothing
+                        of the previous agent (its draft, its Code view text) carries over. */}
                     <AgentEditor
+                        key={agent?.graphId ?? 'new'}
                         graph={graph}
                         initialStepId={initialStepId}
                         breadcrumbs={breadcrumbs}

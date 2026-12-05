@@ -1,10 +1,10 @@
 package com.genflowly.service
 
-import com.genflowly.DynamoDBConstants.GRAPH_ID_KEY
-import com.genflowly.DynamoDBConstants.GRAPH_NAME_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_TEMPLATE_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_NODE_IDS_KEY
 import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
+import com.genflowly.models.api.NewAgentNode
+import com.genflowly.models.api.UpdateAgentNodePatch
 import com.genflowly.models.api.UpdateAgentRequest
 import com.genflowly.repository.GraphRepository
 import kotlinx.serialization.json.Json
@@ -42,7 +42,6 @@ class AgentTemplateService(
     }
 
     suspend fun seed() {
-        val systemAgents = graphRepository.listCustomerGraphs(SYSTEM_GRAPH_OWNER)
         templates().forEach { (file, text) ->
             val spec = AgentSpecFormat.parse(text, "yaml").root as? JsonObject ?: return@forEach
             val name = (spec["name"] as? JsonPrimitive)?.content ?: return@forEach
@@ -56,26 +55,67 @@ class AgentTemplateService(
                 }
                 AgentSpecFormat.sameJson(canonical(agentSpecService.export(SYSTEM_GRAPH_OWNER, graphId)), canonical(spec)) -> Unit
                 else -> {
-                    val req = agentSpecService.templateRequest(text)
-                    graphService.updateAgent(SYSTEM_GRAPH_OWNER, graphId, UpdateAgentRequest(
-                        name = req.name,
-                        maxIterations = req.maxIterations,
-                        entryPoint = req.entryPoint,
-                        edges = req.edges,
-                        addNodes = req.nodes,
-                        removeNodeIds = current[GRAPH_NODE_IDS_KEY]?.l()?.map { it.s() }.orEmpty(),
-                        category = req.category,
-                    ), isAdmin = true)
+                    updateInPlace(graphId, text, current[GRAPH_NODE_IDS_KEY]?.l()?.map { it.s() }.orEmpty())
                     logger.info { "Updated agent template '$name' from $file in place ($graphId)" }
                 }
             }
-            // An update rewrites the record without its mark.
+            // A template from before the mark has none yet; an update keeps it.
             if (graphRepository.getCustomerGraph(graphId)?.get(GRAPH_TEMPLATE_KEY) == null) graphService.markTemplate(graphId, file)
-            // A copy an earlier seeder imported under a random id.
-            systemAgents.filter { it[GRAPH_NAME_KEY]?.s() == name && it[GRAPH_ID_KEY]?.s() != graphId }.forEach { old ->
-                val oldId = old[GRAPH_ID_KEY]!!.s()
-                graphService.deleteAgent(SYSTEM_GRAPH_OWNER, oldId)
-                logger.info { "Removed the earlier copy $oldId of agent template '$name'" }
+        }
+    }
+
+    /**
+     * Brings a template's agent to its file, keeping the node of every step
+     * that is still there with the same type, so a run paused in that step
+     * across a deploy can still reload it. Steps the file added or retyped are
+     * new nodes; steps it dropped are removed.
+     */
+    private suspend fun updateInPlace(graphId: String, text: String, currentIds: List<String>) {
+        val stored = agentSpecService.exportWithIds(SYSTEM_GRAPH_OWNER, graphId)
+        val file = AgentSpecFormat.parse(text, "yaml").root as JsonObject
+        val check = agentSpecService.validate(SYSTEM_GRAPH_OWNER, text, "yaml", fileStepIds(file, stored))
+        val graph = check.graph ?: error("Agent template $graphId doesn't match the System account: ${check.issues}")
+        val (kept, added) = graph.nodes.partition { it.nodeId in currentIds }
+        graphService.updateAgent(SYSTEM_GRAPH_OWNER, graphId, UpdateAgentRequest(
+            name = graph.name,
+            maxIterations = graph.maxIterations,
+            entryPoint = graph.entryPoint,
+            edges = graph.edges,
+            nodes = kept.map { UpdateAgentNodePatch(it.nodeId, it.name, it.config) },
+            addNodes = added.map { NewAgentNode(it.nodeId, it.nodeType, it.name, it.config) },
+            removeNodeIds = currentIds - graph.nodes.map { it.nodeId }.toSet(),
+            category = graph.category,
+        ), isAdmin = true)
+    }
+
+    /**
+     * The node each of the file's step ids stands for. An export names its step
+     * ids after the steps, the file names its own, so steps are matched by name
+     * (a step's tool loop with it).
+     */
+    private fun fileStepIds(file: JsonObject, stored: AgentSpecService.ExportedSpec): Map<String, String> {
+        fun namesOf(spec: JsonObject): List<Pair<String, String>> {
+            val out = mutableListOf<Pair<String, String>>()
+            fun collect(steps: JsonElement?) {
+                (steps as? JsonArray)?.forEach { el ->
+                    val step = el as? JsonObject ?: return@forEach
+                    val id = (step["id"] as? JsonPrimitive)?.content
+                    val name = (step["name"] as? JsonPrimitive)?.content
+                    if (id != null && name != null) out += id to name
+                    collect(step["steps"])
+                    (step["branches"] as? JsonArray)?.forEach { b -> collect((b as? JsonObject)?.get("steps")) }
+                }
+            }
+            collect(spec["steps"])
+            return out
+        }
+        val exported = namesOf(stored.spec)
+        val nodeOf = exported.mapNotNull { (id, name) -> stored.stepIds[id]?.let { name to it } }.toMap()
+        val loopOf = exported.mapNotNull { (id, name) -> stored.stepIds["$id$TOOLS_SUFFIX"]?.let { name to it } }.toMap()
+        return buildMap {
+            namesOf(file).forEach { (id, name) ->
+                nodeOf[name]?.let { put(id, it) }
+                loopOf[name]?.let { put("$id$TOOLS_SUFFIX", it) }
             }
         }
     }
@@ -125,6 +165,8 @@ class AgentTemplateService(
 
     companion object {
         private const val DIR = "config/agent-templates"
+        /** How a spec's step ids name a step's tool loop (AgentSpecService). */
+        private const val TOOLS_SUFFIX = "#tools"
 
         /** A template's graphId: the same on every machine and every start. */
         fun graphIdOf(file: String) = RequestAgentSeeder.seededId("GRP", "agent-template", file)
