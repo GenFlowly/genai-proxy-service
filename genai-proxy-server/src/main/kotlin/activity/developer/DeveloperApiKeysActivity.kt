@@ -1,8 +1,11 @@
 package com.genflowly.activity.developer
 
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.KeyMessage
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.CreateDeveloperApiKeyRequest
-import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.DeveloperApiKeyUsageTotals
 import com.genflowly.models.api.ListDeveloperApiKeysResponse
 import com.genflowly.service.CustomerProfileService
@@ -40,23 +43,17 @@ fun Route.registerDeveloperApiKeysRoutes(
 
                 val name = request.name.trim()
                 if (name.isEmpty() || name.length > 100) {
-                    call.respond(
-                        HttpStatusCode.BadRequest,
-                        ErrorResponse(error = "Key name must be between 1 and 100 characters")
-                    )
+                    call.respondMessage(HttpStatusCode.BadRequest, KeyMessage.KEY_DEVELOPER_NAME_LENGTH_INVALID)
                     return@post
                 }
 
                 val response = developerApiKeyService.createKey(customerId, name)
                 call.respond(response)
             } catch (e: SerializationException) {
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Invalid request format"))
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             } catch (e: Exception) {
                 logger.error("Failed to create developer API key", e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    ErrorResponse(error = "Internal server error")
-                )
+                call.respondInternalError(e)
             }
         }
 
@@ -67,10 +64,7 @@ fun Route.registerDeveloperApiKeysRoutes(
                 call.respond(ListDeveloperApiKeysResponse(keys = keys, totals = DeveloperApiKeyUsageTotals.of(keys)))
             } catch (e: Exception) {
                 logger.error("Failed to list developer API keys", e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    ErrorResponse(error = "Internal server error")
-                )
+                call.respondInternalError(e)
             }
         }
 
@@ -78,23 +72,21 @@ fun Route.registerDeveloperApiKeysRoutes(
             try {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 val keyId = call.parameters["keyId"]
-                    ?: return@delete call.respond(
+                    ?: return@delete call.respondMessage(
                         HttpStatusCode.BadRequest,
-                        ErrorResponse(error = "Missing keyId")
+                        GeneralMessage.MISSING_PARAMETER,
+                        "name" to "keyId"
                     )
 
                 val deleted = developerApiKeyService.revokeKey(customerId, keyId)
                 if (deleted) {
                     call.respond(HttpStatusCode.NoContent)
                 } else {
-                    call.respond(HttpStatusCode.NotFound, ErrorResponse(error = "API key not found"))
+                    call.respondMessage(HttpStatusCode.NotFound, KeyMessage.KEY_DEVELOPER_NOT_FOUND)
                 }
             } catch (e: Exception) {
                 logger.error("Failed to revoke developer API key", e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    ErrorResponse(error = "Internal server error")
-                )
+                call.respondInternalError(e)
             }
         }
     }

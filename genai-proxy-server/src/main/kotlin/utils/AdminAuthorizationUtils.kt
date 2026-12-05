@@ -1,6 +1,8 @@
 package com.genflowly.utils
 
 import com.genflowly.config.AppConfig
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondMessage
 import com.genflowly.service.CustomerProfileService
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
@@ -42,7 +44,7 @@ suspend fun ApplicationCall.requireAdminCustomerId(
     val customerId = requireAuthenticatedCustomerId(customerProfileService)
 
     if (!isAdminCustomer(customerId, customerProfileService, appConfig)) {
-        respond(HttpStatusCode.Forbidden, mapOf("error" to "Admin access required"))
+        respondMessage(HttpStatusCode.Forbidden, GeneralMessage.ADMIN_ACCESS_REQUIRED)
         error("Customer $customerId is not an admin")
     }
 

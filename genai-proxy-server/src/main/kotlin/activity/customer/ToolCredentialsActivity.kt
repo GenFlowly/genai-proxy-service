@@ -1,6 +1,10 @@
 package com.genflowly.activity.customer
 
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondMessage
+import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.GetToolCredentialStatusListResponse
 import com.genflowly.models.api.StoreToolCredentialsRequest
 import com.genflowly.models.api.StoreToolCredentialsResponse
@@ -53,7 +57,7 @@ fun Route.registerToolCredentialsRoutes(
                     settings = request.settings,
                 )
             } catch (e: IllegalArgumentException) {
-                return@post call.respond(HttpStatusCode.BadRequest, e.message ?: "Invalid request")
+                return@post call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             }
             call.respond(response)
         }
@@ -89,13 +93,13 @@ fun Route.registerToolCredentialsRoutes(
                 }
                 code(HttpStatusCode.BadRequest) {
                     description = "Missing toolType"
-                    body<String>()
+                    body<ErrorResponse>()
                 }
             }
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
             val toolType = call.parameters["toolType"]
-                ?: return@delete call.respond(HttpStatusCode.BadRequest, "Missing toolType")
+                ?: return@delete call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "toolType")
             customerCredentialsService.removeToolCredentials(customerId, toolType)
             call.respond(HttpStatusCode.NoContent)
         }

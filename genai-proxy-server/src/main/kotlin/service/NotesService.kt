@@ -2,6 +2,8 @@ package com.genflowly.service
 
 import com.genflowly.EmbeddingConstants
 import com.genflowly.di.AppScope
+import com.genflowly.messages.HasServerMessage
+import com.genflowly.messages.NoteMessage
 import com.genflowly.models.api.SaveNoteRequest
 import com.genflowly.models.api.CustomerNote
 import com.genflowly.models.api.GetNotesResponse
@@ -16,7 +18,10 @@ import com.genflowly.models.RequestType
 import kotlinx.coroutines.launch
 import org.slf4j.LoggerFactory
 
-class NoteNotFoundException(noteKey: String) : Exception("Note $noteKey not found")
+class NoteNotFoundException : Exception(NoteMessage.NOTE_NOT_FOUND.english), HasServerMessage {
+    override val serverMessage = NoteMessage.NOTE_NOT_FOUND
+    override val params = emptyMap<String, String>()
+}
 
 class NotesService(
     private val encodingServerClient: EncodingServerClient,
@@ -195,7 +200,7 @@ class NotesService(
      * doesn't exist.
      */
     suspend fun deleteNote(customerId: String, noteKey: String) {
-        notesRepository.getNote(customerId, noteKey) ?: throw NoteNotFoundException(noteKey)
+        notesRepository.getNote(customerId, noteKey) ?: throw NoteNotFoundException()
         contentDeletionService.requestNoteDeletion(customerId, noteKey)
     }
 }

@@ -1,6 +1,10 @@
 package com.genflowly.activity.generation
 
 import com.genflowly.Routes
+import com.genflowly.messages.GenerationMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.EmbeddingModelLockedException
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.PreferencesRequest
@@ -74,10 +78,7 @@ fun Route.registerSaveAIConfigPreferencesRoutes(
                     prefs?.embeddingModel, prefs?.embeddingModelConversations, prefs?.embeddingModelNotes
                 ).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
                 if (requestedEmbeddingModels.size > 1) {
-                    call.respond(
-                        HttpStatusCode.BadRequest,
-                        mapOf("error" to "One embedding model is used for all data; send a single embeddingModel.")
-                    )
+                    call.respondMessage(HttpStatusCode.BadRequest, GenerationMessage.GENERATION_ONE_EMBEDDING_MODEL)
                     return@post
                 }
                 val embeddingModel = requestedEmbeddingModels.singleOrNull()
@@ -85,7 +86,7 @@ fun Route.registerSaveAIConfigPreferencesRoutes(
                     customerCredentialsService.assertEmbeddingModelSupported(customerId, embeddingModel)
                 } catch (e: IllegalArgumentException) {
                     logger.warn("Rejected preferences save for customer {}: {}", customerId, e.message)
-                    call.respond(HttpStatusCode.BadRequest, mapOf("error" to (e.message ?: "Unsupported embedding model")))
+                    call.respondError(HttpStatusCode.BadRequest, e, GenerationMessage.GENERATION_EMBEDDING_MODEL_UNSUPPORTED)
                     return@post
                 }
 
@@ -95,7 +96,8 @@ fun Route.registerSaveAIConfigPreferencesRoutes(
                     call.respond(
                         HttpStatusCode.Conflict,
                         mapOf(
-                            "error" to "The embedding model is locked and can't be changed.",
+                            "error" to GenerationMessage.GENERATION_EMBEDDING_MODEL_LOCKED.english,
+                            "code" to GenerationMessage.GENERATION_EMBEDDING_MODEL_LOCKED.name,
                             "embeddingModel" to (e.lockedModel ?: "")
                         )
                     )
@@ -109,10 +111,7 @@ fun Route.registerSaveAIConfigPreferencesRoutes(
                     e.message,
                     e
                 )
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    mapOf("error" to "Internal server error: ${e.message}")
-                )
+                call.respondInternalError(e)
             }
 
         }

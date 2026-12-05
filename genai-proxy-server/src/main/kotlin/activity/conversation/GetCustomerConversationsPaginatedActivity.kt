@@ -1,6 +1,7 @@
 package com.genflowly.activity.conversation
 
 import com.genflowly.Routes
+import com.genflowly.messages.respondInternalError
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.GetCustomerConversationsResponse
 import com.genflowly.service.ConversationManagementService
@@ -71,10 +72,7 @@ fun Route.registerGetCustomerConversationsPaginatedRoutes(
                     "Unexpected error in GetCustomerConversationsPaginated controller: {}",
                     e.message, e
                 )
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    mapOf("error" to "Internal server error: ${e.message}")
-                )
+                call.respondInternalError(e)
             }
         }
     }

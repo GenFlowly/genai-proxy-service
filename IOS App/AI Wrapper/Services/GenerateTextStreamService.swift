@@ -92,11 +92,15 @@ enum GenerateTextStreamService {
                 cb.onAwaitingInput(AwaitingInput(prompt: v["prompt"] as? String, runId: (v["run_id"] as? String) ?? (v["runId"] as? String)))
             }
         case "err":
-            throw StreamGenerationError(message: (msg["v"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? L("conversation.response.generationFailedDefault"))
+            throw StreamGenerationError(message: serverMessageText(
+                ServerMessage(frame: msg, textField: "v"), fallback: L("conversation.response.generationFailedDefault")
+            ))
         case "done":
             if (msg["status"] as? String) == "cancelled" { cb.onStopReason(StopReasonNote.cancelled) }
             if (msg["status"] as? String) == "error" {
-                throw StreamGenerationError(message: (msg["m"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? L("conversation.response.generationFailedDefault"))
+                throw StreamGenerationError(message: serverMessageText(
+                    ServerMessage(frame: msg, textField: "m"), fallback: L("conversation.response.generationFailedDefault")
+                ))
             }
             if let seq { cb.onSeq(seq) }
             return true

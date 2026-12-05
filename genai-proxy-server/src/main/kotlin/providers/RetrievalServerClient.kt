@@ -1,5 +1,7 @@
 package com.genflowly.providers
 
+import com.genflowly.messages.params
+import com.genflowly.messages.TurnMessage
 import com.genflowly.models.AIVendor
 import io.ktor.client.*
 import io.ktor.client.plugins.HttpTimeoutConfig
@@ -260,6 +262,7 @@ data class RealtimeClientSecretResult(
     val value: String? = null,
     val expiresAt: Long? = null,
     val error: String? = null,
+    val missingKey: Boolean = false,
 )
 
 // --- /models/metadata wire types ---
@@ -587,7 +590,7 @@ class RetrievalServerClient(
                 if (!response.status.isSuccess()) {
                     val body = runCatching { response.bodyAsText() }.getOrNull()
                     logger.error { "Retrieval server error ${response.status}: $body" }
-                    send(StreamChunk.Error(message = "Retrieval server returned ${response.status}", errorType = "retrieval_server_error"))
+                    send(StreamChunk.Error.of(TurnMessage.TURN_RETRIEVAL_SERVER_ERROR, "retrieval_server_error", params("status" to response.status)))
                     return@execute
                 }
                 val channel = response.bodyAsChannel()
@@ -613,7 +616,7 @@ class RetrievalServerClient(
             // retrieval-server OOM mid-stream produced a truncated "final"
             // message with no error shown to the user).
             logger.error(e) { "Streaming from retrieval server failed" }
-            send(StreamChunk.Error(message = "Connection to the retrieval server was lost mid-response.", errorType = "transport_error"))
+            send(StreamChunk.Error.of(TurnMessage.TURN_CONNECTION_LOST, "transport_error"))
         }
     }.flowOn(Dispatchers.IO)
 

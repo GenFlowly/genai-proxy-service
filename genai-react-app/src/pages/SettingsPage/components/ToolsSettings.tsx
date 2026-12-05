@@ -42,6 +42,7 @@ import {
     urlOriginIsLiteral,
 } from '../../../services/customerToolsService'
 import styles from './ToolsSettings.module.scss'
+import { serverMessageText } from '../../../utils/serverMessage'
 
 /** Credentials stored from this page are plain secret values, not OAuth. */
 const AUTH_TYPE = 'api_key'
@@ -994,7 +995,7 @@ export function ToolsSettings(): React.ReactElement {
                                         })}
                                 </p>
                                 {dryRunResult.error && (
-                                    <p className={styles.dryRunErrorDetail}>{dryRunResult.error}</p>
+                                    <p className={styles.dryRunErrorDetail}>{serverMessageText(dryRunResult)}</p>
                                 )}
 
                                 <div className={styles.dryRunBlock}>

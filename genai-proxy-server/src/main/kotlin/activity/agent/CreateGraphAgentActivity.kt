@@ -1,6 +1,9 @@
 package com.genflowly.activity.agent
 
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondInternalError
 import com.genflowly.models.api.AgentResponse
 import com.genflowly.models.api.CreateGraphAgentRequest
 import com.genflowly.models.api.ErrorResponse
@@ -67,10 +70,10 @@ fun Route.registerCreateGraphAgentRoutes(
                 call.respond(HttpStatusCode.BadRequest, AgentValidationErrorResponse(e.issues.first().message, e.issues))
             } catch (e: IllegalArgumentException) {
                 logger.warn("Graph agent creation validation failed: ${e.message}")
-                call.respond(HttpStatusCode.BadRequest, mapOf("error" to e.message))
+                call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             } catch (e: Exception) {
                 logger.error("Failed to create graph agent", e)
-                call.respond(HttpStatusCode.InternalServerError, mapOf("error" to e.message))
+                call.respondInternalError(e)
             }
         }
     }

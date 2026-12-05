@@ -1,6 +1,11 @@
 package com.genflowly.activity.agent
 
 import com.genflowly.Routes
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.GraphService
@@ -44,31 +49,22 @@ fun Route.registerDeleteAgentRoutes(
                 }
             }
         }) {
-            val graphId = call.parameters["graphId"] ?: return@delete call.respond(
-                HttpStatusCode.BadRequest, ErrorResponse(error = "Missing graphId")
+            val graphId = call.parameters["graphId"] ?: return@delete call.respondMessage(
+                HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "graphId"
             )
             try {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 try {
                     graphService.deleteAgent(customerId, graphId)
                 } catch (e: IllegalStateException) {
-                    return@delete call.respond(
-                        HttpStatusCode.NotFound,
-                        ErrorResponse(error = e.message ?: "Agent not found")
-                    )
+                    return@delete call.respondError(HttpStatusCode.NotFound, e, AgentMessage.AGENT_NOT_FOUND)
                 } catch (e: IllegalArgumentException) {
-                    return@delete call.respond(
-                        HttpStatusCode.BadRequest,
-                        ErrorResponse(error = e.message ?: "Invalid request")
-                    )
+                    return@delete call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
                 }
                 call.respond(HttpStatusCode.NoContent)
             } catch (e: Exception) {
                 logger.error("Unexpected error deleting agent {}: {}", graphId, e.message, e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    ErrorResponse(error = "Internal server error")
-                )
+                call.respondInternalError(e)
             }
         }
     }

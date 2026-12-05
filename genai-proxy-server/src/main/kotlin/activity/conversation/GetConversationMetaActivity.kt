@@ -1,6 +1,9 @@
 package com.genflowly.activity.conversation
 
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.GetConversationMetaResponse
 import com.genflowly.service.ConversationAccessDeniedException
@@ -55,7 +58,7 @@ fun Route.registerGetConversationMetaRoutes(
             try {
                 val conversationId = call.request.queryParameters["conversationId"]
                 if (conversationId.isNullOrBlank()) {
-                    call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Missing conversationId"))
+                    call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "conversationId")
                     return@get
                 }
 
@@ -64,13 +67,10 @@ fun Route.registerGetConversationMetaRoutes(
                 val title = conversationService.getConversationTitle(conversationId, customerId)
                 call.respond(GetConversationMetaResponse(title = title))
             } catch (e: ConversationAccessDeniedException) {
-                call.respond(HttpStatusCode.Forbidden, mapOf("error" to "Access denied"))
+                call.respondMessage(HttpStatusCode.Forbidden, GeneralMessage.ACCESS_DENIED)
             } catch (e: Exception) {
                 logger.error("Unexpected error in Get Conversation Meta controller: {}", e.message, e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    mapOf("error" to "Internal server error: ${e.message}")
-                )
+                call.respondInternalError(e)
             }
         }
     }

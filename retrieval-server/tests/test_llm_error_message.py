@@ -24,26 +24,32 @@ def _openai_error(message: str) -> openai.APIError:
 class LlmErrorMessageTests(unittest.TestCase):
     def test_exhausted_retries_report_the_last_vendor_error(self):
         errors = [_openai_error(_OPENAI_TPM.replace("36465", "1")), _openai_error(_OPENAI_TPM)]
-        kind, message = user_facing_llm_error(
+        kind, error = user_facing_llm_error(
             DBOSMaxStepRetriesExceeded("llm_invoke", 3, errors), "openai"
         )
-        self.assertEqual(kind, "rate_limit")
-        self.assertEqual(
-            message,
-            "Rate limit or quota exceeded (openai): Rate limit reached for gpt-6.2-astra "
-            "on tokens per min (TPM): Limit 50000, Used 36465, Requested 18522. "
-            "Please try again in 5.985s.",
+        vendor_words = (
+            "Rate limit reached for gpt-6.2-astra on tokens per min (TPM): Limit 50000, "
+            "Used 36465, Requested 18522. Please try again in 5.985s."
         )
+        self.assertEqual(kind, "rate_limit")
+        self.assertEqual(error, {
+            "error": f"Rate limit or quota exceeded (openai): {vendor_words}",
+            "code": "TURN_RATE_LIMIT",
+            "params": {"provider": "openai"},
+            "detail": vendor_words,
+        })
 
     def test_exhausted_retries_without_errors_keep_the_dbos_message(self):
-        kind, message = user_facing_llm_error(
+        kind, error = user_facing_llm_error(
             DBOSMaxStepRetriesExceeded("llm_invoke", 3, []), "openai"
         )
         self.assertEqual(kind, "provider_error")
-        self.assertIn("exceeded its maximum of 3 retries", message)
+        self.assertEqual(error["code"], "TURN_PROVIDER_ERROR")
+        self.assertIn("exceeded its maximum of 3 retries", error["detail"])
 
     def test_unwrapped_vendor_error_is_classified_directly(self):
-        kind, message = user_facing_llm_error(_openai_error(_OPENAI_TPM), "openai")
+        kind, error = user_facing_llm_error(_openai_error(_OPENAI_TPM), "openai")
+        message = error["error"]
         self.assertEqual(kind, "rate_limit")
         self.assertNotIn("proj_", message)
         self.assertNotIn("org-", message)

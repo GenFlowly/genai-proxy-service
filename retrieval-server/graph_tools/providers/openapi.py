@@ -31,6 +31,8 @@ import logging
 import re
 from typing import Any
 
+from graph_tools.messages import CodedMessage
+
 logger = logging.getLogger(__name__)
 
 MAX_OPERATIONS = 200
@@ -50,8 +52,9 @@ _NAME_CLEAN = re.compile(r"[^a-z0-9_]+")
 _NAME_VALID = re.compile(r"^[a-z][a-z0-9_]{2,63}$")
 
 
-class SpecError(ValueError):
-    """The document is not a usable OpenAPI spec."""
+class SpecError(CodedMessage, ValueError):
+    """The document is not a usable OpenAPI spec. str(e) is a user-readable
+    sentence, and `code` and `params` name it for the apps (graph_tools/messages.py)."""
 
 
 def _slug(text: str) -> str:
@@ -94,17 +97,17 @@ def _resolve_ref(spec: dict, ref: str, depth: int) -> dict:
     """Resolve a local #/... reference. Remote refs are refused: following one
     would be a fetch to an address the user chose."""
     if depth > MAX_REF_DEPTH:
-        raise SpecError("$ref nesting is too deep")
+        raise SpecError("SPEC_REF_TOO_DEEP")
     if not ref.startswith("#/"):
-        raise SpecError(f"Only local $ref is supported, got '{ref}'")
+        raise SpecError("SPEC_REF_NOT_LOCAL", ref=ref)
     node: Any = spec
     for part in ref[2:].split("/"):
         part = part.replace("~1", "/").replace("~0", "~")
         if not isinstance(node, dict) or part not in node:
-            raise SpecError(f"$ref '{ref}' does not resolve")
+            raise SpecError("SPEC_REF_UNRESOLVED", ref=ref)
         node = node[part]
     if not isinstance(node, dict):
-        raise SpecError(f"$ref '{ref}' does not point at an object")
+        raise SpecError("SPEC_REF_NOT_AN_OBJECT", ref=ref)
     return node
 
 
@@ -115,7 +118,7 @@ def _deref(spec: dict, node: Any, depth: int = 0) -> Any:
         node = _resolve_ref(spec, node["$ref"], depth + seen)
         seen += 1
         if seen > MAX_REF_DEPTH:
-            raise SpecError("$ref chain is too long")
+            raise SpecError("SPEC_REF_CHAIN_TOO_LONG")
     return node
 
 
@@ -137,10 +140,7 @@ def _server_url(spec: dict) -> str:
             scheme = schemes[0]
         base = (spec.get("basePath") or "").rstrip("/")
         return f"{scheme}://{host}{base}"
-    raise SpecError(
-        "The spec does not say which server to call. Add a servers entry, or "
-        "define the tool by hand with the base URL."
-    )
+    raise SpecError("SPEC_NO_SERVER")
 
 
 def _property_schema(schema: dict, description: str) -> dict | None:
@@ -286,15 +286,12 @@ def operations_from_spec(spec: dict) -> tuple[dict, list[dict], list[dict]]:
     written for them rather than for a log.
     """
     if not isinstance(spec, dict):
-        raise SpecError("The spec is not a JSON object.")
+        raise SpecError("SPEC_NOT_AN_OBJECT")
     if not (spec.get("openapi") or spec.get("swagger")):
-        raise SpecError(
-            "This does not look like an OpenAPI or Swagger document (no openapi "
-            "or swagger version field)."
-        )
+        raise SpecError("SPEC_NOT_OPENAPI")
     paths = spec.get("paths")
     if not isinstance(paths, dict) or not paths:
-        raise SpecError("The spec defines no paths.")
+        raise SpecError("SPEC_NO_PATHS")
 
     server_url = _server_url(spec)
     info = {

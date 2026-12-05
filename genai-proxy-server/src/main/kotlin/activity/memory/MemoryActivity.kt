@@ -2,6 +2,10 @@ package com.genflowly.activity.memory
 
 import com.genflowly.DynamoDBConstants
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.MemoryMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.CopyMemoryRequest
 import com.genflowly.models.api.CreateMemoryRequest
 import com.genflowly.models.api.DeleteAllMemoriesResponse
@@ -82,13 +86,13 @@ fun Route.registerMemoryRoutes(
             val conversationId = call.request.queryParameters["conversationId"]
             val messageId = call.request.queryParameters["messageId"]
             if (conversationId.isNullOrBlank() || messageId.isNullOrBlank()) {
-                return@get call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Missing ids"))
+                return@get call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "conversationId, messageId")
             }
             try {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 val message = conversationService.getMessage(conversationId, messageId)
                 if (message == null || message.customerId != customerId) {
-                    return@get call.respond(HttpStatusCode.NotFound, mapOf("error" to "Message not found"))
+                    return@get call.respondMessage(HttpStatusCode.NotFound, MemoryMessage.MEMORY_MESSAGE_NOT_FOUND)
                 }
                 val factsJson = message.learnedFactsJson
                 if (factsJson == null) {
@@ -101,7 +105,7 @@ fun Route.registerMemoryRoutes(
                 }
             } catch (e: Exception) {
                 logger.error("Error fetching learned facts for $messageId", e)
-                call.respond(HttpStatusCode.InternalServerError, mapOf("error" to "Failed to fetch learned facts"))
+                call.respondMessage(HttpStatusCode.InternalServerError, MemoryMessage.MEMORY_LEARNED_FACTS_FETCH_FAILED)
             }
         }
 
@@ -121,7 +125,7 @@ fun Route.registerMemoryRoutes(
                 }
             }
         }) {
-            call.handleMemoryErrors("list memories") {
+            call.handleMemoryErrors(MemoryMessage.MEMORY_LIST_FAILED) {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 call.respond(HttpStatusCode.OK, memoryService.getMemories(customerId))
             }
@@ -146,7 +150,7 @@ fun Route.registerMemoryRoutes(
                 badRequest("Blank or too-long text, or an unknown project")
             }
         }) {
-            call.handleMemoryErrors("add a memory") {
+            call.handleMemoryErrors(MemoryMessage.MEMORY_ADD_FAILED) {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 if (!call.ensureAiDataConsent(customerProfileService)) return@handleMemoryErrors
                 val request = call.receive<CreateMemoryRequest>()
@@ -170,7 +174,7 @@ fun Route.registerMemoryRoutes(
                 }
             }
         }) {
-            call.handleMemoryErrors("delete memories") {
+            call.handleMemoryErrors(MemoryMessage.MEMORY_DELETE_ALL_FAILED) {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 val deleted = memoryService.deleteAllMemories(customerId)
                 call.respond(HttpStatusCode.OK, DeleteAllMemoriesResponse(status = "success", deleted = deleted))
@@ -192,7 +196,7 @@ fun Route.registerMemoryRoutes(
                 notFound()
             }
         }) {
-            call.handleMemoryErrors("read a memory") {
+            call.handleMemoryErrors(MemoryMessage.MEMORY_READ_FAILED) {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 call.respond(HttpStatusCode.OK, memoryService.getMemoryDetail(customerId, call.memoryId()))
             }
@@ -217,7 +221,7 @@ fun Route.registerMemoryRoutes(
                 conflict()
             }
         }) {
-            call.handleMemoryErrors("edit a memory") {
+            call.handleMemoryErrors(MemoryMessage.MEMORY_EDIT_FAILED) {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 if (!call.ensureAiDataConsent(customerProfileService)) return@handleMemoryErrors
                 val request = call.receive<EditMemoryRequest>()
@@ -249,7 +253,7 @@ fun Route.registerMemoryRoutes(
                 conflict()
             }
         }) {
-            call.handleMemoryErrors("delete a memory") {
+            call.handleMemoryErrors(MemoryMessage.MEMORY_DELETE_FAILED) {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 val projectId = call.request.queryParameters["projectId"]?.takeIf { it.isNotBlank() }
                 val deleted = memoryService.deleteMemory(customerId, call.memoryId(), projectId)
@@ -277,7 +281,7 @@ fun Route.registerMemoryRoutes(
                 conflict()
             }
         }) {
-            call.handleMemoryErrors("move a memory") {
+            call.handleMemoryErrors(MemoryMessage.MEMORY_MOVE_FAILED) {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 val request = call.receive<MoveMemoryRequest>()
                 call.respond(HttpStatusCode.OK, MemoryResponse(memoryService.moveMemory(customerId, call.memoryId(), request)))
@@ -304,7 +308,7 @@ fun Route.registerMemoryRoutes(
                 conflict()
             }
         }) {
-            call.handleMemoryErrors("copy a memory") {
+            call.handleMemoryErrors(MemoryMessage.MEMORY_COPY_FAILED) {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 val request = call.receive<CopyMemoryRequest>()
                 call.respond(HttpStatusCode.OK, MemoryResponse(memoryService.copyMemory(customerId, call.memoryId(), request)))
@@ -335,7 +339,7 @@ fun Route.registerMemoryRoutes(
                 notFound()
             }
         }) {
-            call.handleMemoryErrors("read a memory's usage") {
+            call.handleMemoryErrors(MemoryMessage.MEMORY_USAGE_READ_FAILED) {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: DEFAULT_USAGE_PAGE
                 val cursor = call.request.queryParameters["cursor"]?.takeIf { it.isNotBlank() }
@@ -363,10 +367,10 @@ fun Route.registerMemoryRoutes(
                 notFound()
             }
         }) {
-            call.handleMemoryErrors("read how a memory was inferred") {
+            call.handleMemoryErrors(MemoryMessage.MEMORY_INFERENCE_READ_FAILED) {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 val runId = call.parameters["runId"]?.takeIf { it.isNotBlank() }
-                    ?: throw MemoryNotFoundException(call.memoryId())
+                    ?: throw MemoryNotFoundException()
                 call.respond(HttpStatusCode.OK, memoryService.getInference(customerId, call.memoryId(), runId))
             }
         }
@@ -378,29 +382,29 @@ private const val DEFAULT_USAGE_PAGE = 25
 private fun ApplicationCall.memoryId(): String {
     val id = parameters["memoryId"]
     if (id.isNullOrBlank() || !id.startsWith(DynamoDBConstants.MEMORY_ITEM_PREFIX)) {
-        throw MemoryNotFoundException(id ?: "")
+        throw MemoryNotFoundException()
     }
     return id
 }
 
-private suspend fun ApplicationCall.handleMemoryErrors(action: String, block: suspend () -> Unit) {
+private suspend fun ApplicationCall.handleMemoryErrors(failure: MemoryMessage, block: suspend () -> Unit) {
     try {
         block()
     } catch (e: MemoryNotFoundException) {
-        respond(HttpStatusCode.NotFound, mapOf("error" to "Memory not found"))
+        respondError(HttpStatusCode.NotFound, e, MemoryMessage.MEMORY_NOT_FOUND)
     } catch (e: MemoryConflictException) {
-        respond(HttpStatusCode.Conflict, mapOf("error" to (e.message ?: "The memory changed; reload it")))
+        respondError(HttpStatusCode.Conflict, e, MemoryMessage.MEMORY_CHANGED)
     } catch (e: MemoryRequestException) {
-        respond(HttpStatusCode.BadRequest, mapOf("error" to (e.message ?: "Invalid request")))
+        respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
     } catch (e: BadRequestException) {
-        respond(HttpStatusCode.BadRequest, mapOf("error" to "Invalid request body"))
+        respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_BODY)
     } catch (e: SerializationException) {
-        respond(HttpStatusCode.BadRequest, mapOf("error" to "Invalid request body"))
+        respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_BODY)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        logger.error("Error trying to $action", e)
-        respond(HttpStatusCode.InternalServerError, mapOf("error" to "Failed to $action"))
+        logger.error(failure.english, e)
+        respondMessage(HttpStatusCode.InternalServerError, failure)
     }
 }
 

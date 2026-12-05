@@ -1,0 +1,65 @@
+import Foundation
+
+/// A message the server wrote for a person: its English text (`error`), the code the app
+/// translates it by, the code's params, and `detail` — text the server didn't write (a vendor's
+/// or an exception's), shown after it as is. Mirrors genai-react-app/src/utils/serverMessage.ts.
+nonisolated struct ServerMessage: Decodable, Equatable {
+    var error: String?
+    var code: String?
+    var params: [String: String]?
+    var detail: String?
+
+    init(error: String? = nil, code: String? = nil, params: [String: String]? = nil, detail: String? = nil) {
+        self.error = error
+        self.code = code
+        self.params = params
+        self.detail = detail
+    }
+
+    /// The message in a failed response's JSON body, if it has one.
+    init?(body: Data) {
+        guard let decoded = try? JSONDecoder().decode(ServerMessage.self, from: body),
+              decoded.error != nil || decoded.code != nil else { return nil }
+        self = decoded
+    }
+
+    /// The message a result body carries next to `ok: false` (a tool test call, a connector
+    /// preview or discovery).
+    @MainActor init(json: JSONValue) {
+        self.init(
+            error: json["error"]?.string,
+            code: json["code"]?.string,
+            params: json["params"]?.pairs.map { pairs in
+                Dictionary(pairs.compactMap { key, value in value.string.map { (key, $0) } }, uniquingKeysWith: { first, _ in first })
+            },
+            detail: json["detail"]?.string
+        )
+    }
+
+    /// The message an NDJSON stream frame carries: `textField` holds the English, `c`, `p` and
+    /// `d` the code, params and detail.
+    init(frame: [String: Any], textField: String) {
+        self.init(
+            error: frame[textField] as? String,
+            code: frame["c"] as? String,
+            params: (frame["p"] as? [String: Any])?.compactMapValues { $0 as? String },
+            detail: frame["d"] as? String
+        )
+    }
+}
+
+/// The text to show for a server message: the app's own wording of its code
+/// (`serverMessages.<CODE>`) with the params filled in and the detail after it, or the server's
+/// English when this app doesn't know the code. `fallback` covers a message with neither.
+nonisolated func serverMessageText(_ message: ServerMessage?, fallback: String = "") -> String {
+    if let code = message?.code {
+        let key = "serverMessages.\(code)"
+        let text = L(key, (message?.params ?? [:]).mapValues { $0 as CustomStringConvertible })
+        if text != key {
+            if let detail = message?.detail, !detail.isEmpty { return "\(text): \(detail)" }
+            return text
+        }
+    }
+    if let english = message?.error, !english.isEmpty { return english }
+    return fallback
+}

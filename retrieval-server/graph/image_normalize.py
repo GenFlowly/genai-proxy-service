@@ -77,6 +77,8 @@ from dataclasses import dataclass
 import pi_heif
 from PIL import Image, ImageOps, JpegImagePlugin, UnidentifiedImageError
 
+from graph.messages import CodedMessage
+
 logger = logging.getLogger(__name__)
 
 # HEIF/HEIC decoding (decode-only build of pillow-heif: BSD + LGPL libheif/
@@ -303,9 +305,10 @@ _RAW_UID = _env_int("IMAGE_RAW_UID", 65534)
 _HEAVY_LOCK = threading.Lock()
 
 
-class ImageNormalizationError(ValueError):
+class ImageNormalizationError(CodedMessage, ValueError):
     """An attached image could not be prepared for the model. str(e) is a
-    complete, user-readable sentence — it is shown to the user as-is."""
+    complete, user-readable sentence, and `code` and `params` name it for the
+    apps to translate (graph/messages.py)."""
 
 
 class UnsupportedImageError(ImageNormalizationError):
@@ -417,9 +420,11 @@ def normalize_image(
     declared = _clean_media_type(declared_media_type)
 
     if not data:
-        raise UnsupportedImageError(f"The attached file is empty{_paren(_declared(declared))}.")
+        if _declared(declared):
+            raise UnsupportedImageError("ATTACHMENT_EMPTY_DECLARED", mediaType=declared)
+        raise UnsupportedImageError("ATTACHMENT_EMPTY")
     if len(data) > max_source_bytes:
-        raise ImageTooLargeError(source_too_large_message(len(data), max_source_bytes))
+        raise source_too_large(len(data), max_source_bytes)
 
     def camera_raw(raw_kind: str) -> NormalizedImage:
         try:
@@ -476,14 +481,14 @@ def normalize_image(
     if is_jpeg:
         jpeg_limit = max(_JPEG_MAX_HEADER_PIXELS, int(max_decode_bytes / _BYTES_PER_PIXEL["JPEG"]))
         if pixels > jpeg_limit:
-            raise ImageTooLargeError(_pixels_message(im.size, jpeg_limit, fmt))
+            raise _too_many_pixels(im.size, jpeg_limit, fmt)
         # Progressive and multi-scan JPEGs buffer every DCT coefficient
         # regardless of draft scale.
         progressive = _jpeg_buffers_coefficients(im, data)
         if progressive:
             progressive_limit = int(max_decode_bytes / _progressive_jpeg_bytes_per_pixel(im))
             if pixels > progressive_limit:
-                raise ImageTooLargeError(_pixels_message(im.size, progressive_limit, "progressive/multi-scan JPEG"))
+                raise _too_many_pixels(im.size, progressive_limit, "progressive/multi-scan JPEG")
     else:
         if fmt == "JPEG2000":
             jp2_reduce = _jp2_reduce_factor(im.size, max_edge)
@@ -504,17 +509,17 @@ def normalize_image(
         except ImageNormalizationError:
             raise
         except MemoryError:
-            raise ImageTooLargeError(_pixels_message(source_size, 0, fmt)) from None
+            raise _too_many_pixels(source_size, 0, fmt) from None
         except Exception as e:  # truncated / corrupt / unsupported codec inside a known container
             if is_jpeg and progressive and pixels > _JPEG_SUSPECT_COEFFICIENT_PIXELS:
                 # Most likely libjpeg's JPEGMEM cap on the coefficient buffer,
                 # which surfaces as the same "broken data stream" error as
                 # corruption. (Single-scan baseline JPEGs never allocate it.)
-                raise ImageTooLargeError(_pixels_message(source_size, 0, fmt)) from e
-            raise UnsupportedImageError(
-                f"The attached image could not be decoded{_paren(_join(fmt, _declared(declared)))}: "
-                "the file appears to be corrupt or truncated."
-            ) from e
+                raise _too_many_pixels(source_size, 0, fmt) from e
+            described = _join(fmt, _declared(declared))
+            if described:
+                raise UnsupportedImageError("ATTACHMENT_IMAGE_CORRUPT", format=described) from e
+            raise UnsupportedImageError("ATTACHMENT_IMAGE_CORRUPT_UNKNOWN") from e
         if fmt == "WEBP":
             # libwebp's animation decoder keeps ~10 B/px of buffers alive until
             # the file is closed: keep only the decoded frame.
@@ -529,12 +534,9 @@ def normalize_image(
         except ImageNormalizationError:
             raise
         except MemoryError:
-            raise ImageTooLargeError(_pixels_message(source_size, 0, fmt)) from None
+            raise _too_many_pixels(source_size, 0, fmt) from None
         except Exception as e:  # e.g. a colour mode Pillow cannot convert
-            raise UnsupportedImageError(
-                f"The attached image uses a colour format that couldn't be converted ({fmt}, {im.mode}). "
-                "Export it as PNG or JPEG and try again."
-            ) from e
+            raise UnsupportedImageError("ATTACHMENT_IMAGE_COLOUR_FORMAT", format=fmt, mode=im.mode) from e
         del im
 
     return NormalizedImage(
@@ -568,10 +570,9 @@ def normalize_camera_raw_file(
     )
 
 
-def source_too_large_message(size: int, limit: int) -> str:
-    return (
-        f"The attached image is too large to process ({size / 2**20:.0f} MB; "
-        f"the limit is {limit / 2**20:.0f} MB). Please export a smaller version and try again."
+def source_too_large(size: int, limit: int) -> "ImageTooLargeError":
+    return ImageTooLargeError(
+        "ATTACHMENT_IMAGE_TOO_LARGE", sizeMb=f"{size / 2**20:.0f}", limitMb=f"{limit / 2**20:.0f}"
     )
 
 
@@ -592,13 +593,10 @@ def _open(data: bytes, declared: str) -> Image.Image:
             except Exception as e:
                 raise _unsupported(data, declared) from e
         raise ImageTooLargeError(
-            "The attached image is too large to process (more than "
-            f"{2 * Image.MAX_IMAGE_PIXELS / 1e6:.0f} megapixels). Please export a smaller version."
+            "ATTACHMENT_IMAGE_OVER_PIXEL_GUARD", megapixels=f"{2 * Image.MAX_IMAGE_PIXELS / 1e6:.0f}"
         ) from None
     except MemoryError:
-        raise ImageTooLargeError(
-            "The attached image is too large to process. Please export a smaller version."
-        ) from None
+        raise ImageTooLargeError("ATTACHMENT_IMAGE_OUT_OF_MEMORY") from None
     except Exception as e:  # any plugin failure on untrusted bytes: not a supported image
         raise _unsupported(data, declared) from e
 
@@ -606,17 +604,15 @@ def _open(data: bytes, declared: str) -> Image.Image:
 def _unsupported(data: bytes, declared: str) -> UnsupportedImageError:
     kind = _sniff_label(data)
     if kind in ("SVG", "PDF"):
-        hint = " Vector graphics and PDFs aren't supported as image attachments — export it as PNG or JPEG."
+            code = "ATTACHMENT_NOT_AN_IMAGE_VECTOR"
     elif kind and "RAW" in kind:
-        hint = " This camera RAW file couldn't be read — export it as JPEG, PNG or HEIC."
+        code = "ATTACHMENT_NOT_AN_IMAGE_RAW"
     elif kind == "video":
-        hint = " Videos aren't supported as image attachments."
+        code = "ATTACHMENT_NOT_AN_IMAGE_VIDEO"
     else:
-        hint = " Export it as PNG or JPEG and try again."
+        code = "ATTACHMENT_NOT_AN_IMAGE"
     detected = f"detected: {kind}" if kind else "format not recognized"
-    return UnsupportedImageError(
-        f"The attached file isn't a supported image ({_join(detected, _declared(declared), sep='; ')}).{hint}"
-    )
+    return UnsupportedImageError(code, found=_join(detected, _declared(declared), sep="; "))
 
 
 # Recognizable formats that are deliberately not opened (see _OPEN_FORMATS).
@@ -771,16 +767,13 @@ def camera_raw_kind_with_ifd0(head: bytes, ifd0: bytes) -> str | None:
 
 
 def _raw_unreadable(raw_kind: str, declared: str) -> UnsupportedImageError:
-    return UnsupportedImageError(
-        f"The attached {raw_kind} file couldn't be read{_paren(_declared(declared))}. "
-        "Export it as JPEG, PNG or HEIC and try again."
-    )
+    if _declared(declared):
+        return UnsupportedImageError("ATTACHMENT_RAW_UNREADABLE_DECLARED", rawKind=raw_kind, mediaType=declared)
+    return UnsupportedImageError("ATTACHMENT_RAW_UNREADABLE", rawKind=raw_kind)
 
 
 def _raw_too_slow() -> ImageTooLargeError:
-    return ImageTooLargeError(
-        "The attached camera RAW file took too long to process. Export it as JPEG and try again."
-    )
+    return ImageTooLargeError("ATTACHMENT_RAW_TOO_SLOW")
 
 
 def _file_only(e: ImageNormalizationError) -> ImageNormalizationError:
@@ -793,7 +786,7 @@ def _file_only(e: ImageNormalizationError) -> ImageNormalizationError:
 def spool_unavailable(e: OSError) -> ImageTemporarilyUnavailableError:
     """A camera RAW couldn't be written to local disk (full, ...)."""
     logger.error("Camera RAW could not be written to disk: %s", e)
-    return ImageTemporarilyUnavailableError("An attached image could not be loaded right now. Please try again.")
+    return ImageTemporarilyUnavailableError("ATTACHMENT_IMAGE_UNAVAILABLE")
 
 
 def _raw_child_identity() -> dict:
@@ -824,7 +817,7 @@ def _normalize_camera_raw(path: str, size: int, declared: str, raw_kind: str, *,
         try:
             out, out_size, strategy = _encode_within_budget(_normalize_mode(rendered), budget, max_edge)
         except MemoryError:
-            raise ImageTooLargeError(_pixels_message(rendered.size, 0, "camera RAW")) from None
+            raise _too_many_pixels(rendered.size, 0, "camera RAW") from None
         del rendered
     sensor = header.get("sensor") or [0, 0]
     return NormalizedImage(
@@ -932,9 +925,7 @@ def _decode_camera_raw(path: str, declared: str, raw_kind: str,
     file_only = proc.returncode == 2 and kind in ("too_large", "unsupported")
     if kind == "too_large" or proc.returncode == -signal.SIGKILL:  # SIGKILL: the OOM killer
         logger.warning("Camera RAW too large to process (rc=%s): %s", proc.returncode, detail)
-        e = ImageTooLargeError(
-            "The attached camera RAW file is too large to process. Export it as JPEG and try again."
-        )
+        e = ImageTooLargeError("ATTACHMENT_RAW_TOO_LARGE")
         raise _file_only(e) if file_only else e
     if proc.returncode == -signal.SIGXCPU:
         logger.warning("Camera RAW decode hit the %ss CPU-time cap", _RAW_CPU_SECONDS)
@@ -1176,13 +1167,10 @@ def _check_decode_cost(im: Image.Image, fmt: str, decoded: tuple[int, int],
         # Only the machine's headroom right now says no: a smaller export
         # wouldn't necessarily help, so don't tell the user to make one.
         w, h = source_size
-        raise ImageTooLargeError(
-            f"The attached image ({w}x{h}) couldn't be processed because the server is short on memory "
-            "right now. Please try again later."
-        )
+        raise ImageTooLargeError("ATTACHMENT_IMAGE_SERVER_BUSY", width=w, height=h)
     has_alpha = im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info
     label = f"{fmt} (with transparency)" if has_alpha else fmt
-    raise ImageTooLargeError(_pixels_message(source_size, int(max_decode_bytes / per_pixel), label))
+    raise _too_many_pixels(source_size, int(max_decode_bytes / per_pixel), label)
 
 
 def _jp2_reduce_factor(size: tuple[int, int], max_edge: int) -> int:
@@ -1232,13 +1220,15 @@ def _jpeg_draft(im: Image.Image, max_edge: int) -> None:
     im.draft(im.mode if im.mode in ("L", "RGB") else None, (max(1, math.ceil(w * s)), max(1, math.ceil(h * s))))
 
 
-def _pixels_message(size: tuple[int, int], limit: int, fmt: str) -> str:
+def _too_many_pixels(size: tuple[int, int], limit: int, fmt: str) -> ImageTooLargeError:
     w, h = size
-    limit_text = f"; the limit for {fmt} images is {limit / 1e6:.0f} megapixels" if limit else ""
-    return (
-        f"The attached image is too large to process ({w}x{h} = {w * h / 1e6:.0f} megapixels{limit_text}). "
-        "Please export a smaller version and try again."
-    )
+    megapixels = f"{w * h / 1e6:.0f}"
+    if limit:
+        return ImageTooLargeError(
+            "ATTACHMENT_IMAGE_OVER_FORMAT_LIMIT",
+            width=w, height=h, megapixels=megapixels, format=fmt, limitMegapixels=f"{limit / 1e6:.0f}",
+        )
+    return ImageTooLargeError("ATTACHMENT_IMAGE_TOO_MANY_PIXELS", width=w, height=h, megapixels=megapixels)
 
 
 def _clean_media_type(value: str | None) -> str:
@@ -1432,7 +1422,4 @@ def _encode_within_budget(im: Image.Image, budget: int, max_edge: int) -> tuple[
         if scale <= min_scale:
             break
         scale = max(min_scale, scale * 0.75)
-    raise ImageTooLargeError(
-        "The attached image could not be compressed enough for the model. "
-        "Please export a smaller version and try again."
-    )
+    raise ImageTooLargeError("ATTACHMENT_IMAGE_NOT_COMPRESSIBLE")
