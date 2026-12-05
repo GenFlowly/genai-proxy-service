@@ -46,6 +46,7 @@ class SharedListTest(unittest.TestCase):
                 "HUMAN_INPUT": "human_input",
                 "PARALLEL": "parallel",
                 "FOR_EACH": "for_each",
+                "LOOP": "loop",
             },
         )
 

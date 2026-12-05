@@ -105,11 +105,11 @@ def specs(nodes: list[dict]) -> dict[str, dict]:
 
 
 def hidden_steps(node_configs: dict, node_type_map: dict) -> tuple[dict, dict]:
-    """(types, names) of the hidden Tools steps inside For each steps, so the
-    activity log shows their calls like any Tools step's."""
+    """(types, names) of the hidden Tools steps inside For each and Loop
+    steps, so the activity log shows their calls like any Tools step's."""
     types, names = {}, {}
     for node_id, node_type in node_type_map.items():
-        if node_type != FOR_EACH:
+        if node_type not in (FOR_EACH, "LOOP"):
             continue
         for step in (node_configs.get(node_id) or {}).get("steps") or []:
             types[tools_id(node_id, step)] = "TOOL_EXECUTOR"

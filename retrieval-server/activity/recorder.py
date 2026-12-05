@@ -200,9 +200,9 @@ class ActivityRecorder:
     def observe(self, event: dict) -> list[dict]:
         out = self.begin()
         meta = event.get("metadata") or {}
-        # A For each branch runs its steps as a graph inside the step; those
-        # show (a subagent's don't).
-        if self._finished or (_is_nested(event) and not meta.get("for_each")):
+        # A For each branch or a Loop pass runs its steps as a graph inside
+        # the step; those show (a subagent's don't).
+        if self._finished or (_is_nested(event) and not (meta.get("for_each") or meta.get("loop"))):
             return out
         event_type = event.get("event", "")
         node = meta.get("langgraph_node", "")
@@ -243,11 +243,13 @@ class ActivityRecorder:
         if meta.get("for_each"):
             return {"forEach": meta["for_each"], "branch": meta.get("for_each_branch"),
                     "label": meta.get("for_each_label")}
+        if meta.get("loop"):
+            return {"loop": meta["loop"], "pass": meta.get("loop_pass"), "passes": meta.get("loop_cap")}
         return self._branches.get(node, {})
 
     def _is_flow(self, node: str) -> bool:
-        """A Parallel or For each step, or a join: structure, not a step people see."""
-        return bool(self._types) and (node not in self._types or self._types[node] in ("PARALLEL", "FOR_EACH"))
+        """A Parallel, For each or Loop step, or a join: structure, not a step people see."""
+        return bool(self._types) and (node not in self._types or self._types[node] in ("PARALLEL", "FOR_EACH", "LOOP"))
 
     def _start(self, node: str, run_id: Optional[str], extra: Optional[dict] = None) -> Optional[dict]:
         if self._is_flow(node):
