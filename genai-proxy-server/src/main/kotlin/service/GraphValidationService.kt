@@ -171,7 +171,7 @@ object GraphValidationService {
         fields.forEachIndexed { i, element ->
             val where = "$at[$i]"
             val field = element as? JsonObject ?: throw IllegalArgumentException("Node '$nodeId': $where must be a field object.")
-            fun text(name: String) = (field[name] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+            fun text(name: String): String? = (field[name] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
             val key = text("key")
             require(key != null && outputKeyPattern.matches(key)) {
                 "Node '$nodeId': $where needs a key of letters, digits and '_' (not starting with a digit)."
@@ -397,8 +397,8 @@ object GraphValidationService {
         edgesObj: JsonObject,
         configs: Map<String, String>,
     ): Map<String, List<String>> {
-        fun configOf(id: String) = configs[id]?.let { runCatching { jsonParser.parseToJsonElement(it) as? JsonObject }.getOrNull() }
-        fun strings(el: JsonElement?) = (el as? JsonArray)?.map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+        fun configOf(id: String): JsonObject? = configs[id]?.let { runCatching { jsonParser.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+        fun strings(el: JsonElement?): List<String?>? = (el as? JsonArray)?.map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
         val withEdges = buildSet {
             edgesObj["edges"]?.jsonArray?.forEach { el -> el.jsonObject["from"]?.jsonPrimitive?.content?.let(::add) }
             edgesObj["conditional_edges"]?.jsonArray?.forEach { el -> el.jsonObject["from"]?.jsonPrimitive?.content?.let(::add) }
