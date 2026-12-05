@@ -484,6 +484,25 @@ class AgentSpecServiceTest {
     }
 
     @Test
+    fun `the template lists as a template for every account, and a fork of it doesn't`() = runTest {
+        f.graphs.clear()
+        val templates = AgentTemplateService(specs, f.graphRepo, f.graphService)
+        templates.seed()
+        val template = f.graphService.getCustomerAgents("A").agents.single { it.name == "Claim comparison" }
+        assertTrue(template.isSystem && template.isTemplate)
+        val fork = f.graphService.forkAgent("A", template.graphId)
+        assertFalse(fork.isTemplate)
+        assertFalse(f.graphService.getCustomerAgents("A").agents.single { it.graphId == fork.graphId }.isTemplate)
+
+        // A template seeded before the mark gets it at the next start, without a new import.
+        f.graphs.computeIfPresent(template.graphId) { _, g -> g - "template" }
+        templates.seed()
+        val again = f.graphService.getCustomerAgents("B").agents.single { it.name == "Claim comparison" }
+        assertEquals(template.graphId, again.graphId)
+        assertTrue(again.isTemplate)
+    }
+
+    @Test
     fun `a step running as a helper counts as using it`() = runTest {
         f.graphs.clear()
         AgentTemplateService(specs, f.graphRepo, f.graphService).seed()

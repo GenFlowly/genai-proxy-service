@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.DynamoDBConstants.GRAPH_TEMPLATE_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_NODE_IDS_KEY
 import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
 import com.genflowly.models.api.NewAgentNode
@@ -24,7 +25,8 @@ private val logger = KotlinLogging.logger {}
  * outlive a change to the file. At startup a missing template is created at
  * that id (a racing instance can't add a second); one that no longer matches
  * its file has its steps replaced in place (forks are copies, so they keep
- * theirs).
+ * theirs). Each is marked with its file, which makes it a template in agent
+ * lists.
  */
 class AgentTemplateService(
     private val agentSpecService: AgentSpecService,
@@ -57,6 +59,8 @@ class AgentTemplateService(
                     logger.info { "Updated agent template '$name' from $file in place ($graphId)" }
                 }
             }
+            // A template from before the mark has none yet; an update keeps it.
+            if (graphRepository.getCustomerGraph(graphId)?.get(GRAPH_TEMPLATE_KEY) == null) graphService.markTemplate(graphId, file)
         }
     }
 

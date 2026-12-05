@@ -156,6 +156,31 @@ export async function updateAgent(
     return updated
 }
 
+/** Deletes one of the account's own agents and its steps. The default agent can't be deleted. */
+export async function deleteAgent(token: string, graphId: string): Promise<void> {
+    const response = await fetchWithRetry(`${endpoints.getCustomerAgents}/${graphId}`, {
+        method: HttpMethod.DELETE,
+        headers: { Authorization: `Bearer ${token}` },
+    })
+
+    if (!response.ok) {
+        const body = await response.json().catch(() => ({}))
+        throw new Error(body?.error ?? `Delete agent failed: ${response.status} ${response.statusText}`)
+    }
+
+    queryClient.removeQueries({ queryKey: [AGENT_DETAIL_QUERY_KEY, graphId] })
+    const drop = (old: GetCustomerAgentsResponse): GetCustomerAgentsResponse =>
+        old?.agents ? { ...old, agents: old.agents.filter(a => a.graphId !== graphId) } : old
+    queryClient.setQueriesData<GetCustomerAgentsResponse>(
+        { queryKey: [CUSTOMER_AGENTS_QUERY_KEY] },
+        (old: GetCustomerAgentsResponse | undefined) => (old ? drop(old) : old)
+    )
+    customerAgentsCache.patchData(drop)
+    // The server also drops this account's request-agent overrides that named
+    // the agent (a forked title agent, say), so Settings › Defaults refetches.
+    void queryClient.invalidateQueries({ queryKey: [REQUEST_AGENTS_QUERY_KEY] })
+}
+
 /**
  * Forks a System (shared) agent into a customer-owned editable copy named
  * `<agent-name>-<version>-forked`. The only way to derive an editable copy —

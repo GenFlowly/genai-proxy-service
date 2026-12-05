@@ -45,6 +45,12 @@ export interface Agent {
     category?: AgentCategory
     createdAt?: string
     updatedAt?: string
+    /** Chat turns that ran this agent; test runs from the editor don't count. */
+    usageCount?: number
+    /** When a chat turn last ran this agent (UTC ISO-8601). */
+    lastUsedAt?: string | null
+    /** A System agent to start from: Use template makes an editable copy. */
+    isTemplate?: boolean
 }
 
 export interface GetCustomerAgentsResponse {

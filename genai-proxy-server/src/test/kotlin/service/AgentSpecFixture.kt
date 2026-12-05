@@ -78,6 +78,10 @@ class AgentSpecFixture {
             graphItem(owner, graphId, secondArg(), arg(3), arg(4), arg(5), arg(6), arg(8)).also { graphs[graphId] = it }
         }
         coEvery { repo.getCustomerGraph(any()) } answers { graphs[firstArg()] }
+        coEvery { repo.setGraphTemplate(any(), any()) } answers {
+            graphs.computeIfPresent(firstArg()) { _, g -> g + ("template" to s(secondArg())) }
+            Unit
+        }
         coEvery { repo.deleteCustomerGraph(any()) } answers { graphs.remove(firstArg<String>()) }
         coEvery { repo.updateCustomerGraphNode(any(), any(), any(), any()) } answers {
             writes++

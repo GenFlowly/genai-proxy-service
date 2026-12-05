@@ -2,6 +2,7 @@ package com.genflowly.service
 
 import com.genflowly.DynamoDBConstants.DELETED_AT_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_CATEGORY_KEY
+import com.genflowly.DynamoDBConstants.GRAPH_TEMPLATE_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_EDGES_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_ENTRY_POINT_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_ID_KEY
@@ -733,6 +734,12 @@ class GraphService(
         return typesOf(graphRepository.listCustomerGraphNodes(SYSTEM_GRAPH_OWNER)) + own
     }
 
+    /** Marks a System agent as the template seeded from [file], which agent lists badge, and tells clients. */
+    suspend fun markTemplate(graphId: String, file: String) {
+        graphRepository.setGraphTemplate(graphId, file)
+        bumpAgentsVersion(SYSTEM_GRAPH_OWNER)
+    }
+
     suspend fun getAgent(customerId: String, graphId: String): AgentResponse {
         val item = graphRepository.getCustomerGraph(graphId)
             ?: throw IllegalStateException("Agent (graph) '$graphId' not found.")
@@ -1182,6 +1189,7 @@ class GraphService(
             updatedAt = graphItem["updatedAt"]?.s(),
             usageCount = usage[graphId]?.count ?: 0,
             lastUsedAt = usage[graphId]?.lastUsedAt,
+            isTemplate = isSystem && graphItem[GRAPH_TEMPLATE_KEY] != null,
         )
     }
 
