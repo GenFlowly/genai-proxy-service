@@ -79,6 +79,19 @@ class AgentSpecFixture {
         }
         coEvery { repo.getCustomerGraph(any()) } answers { graphs[firstArg()] }
         coEvery { repo.deleteCustomerGraph(any()) } answers { graphs.remove(firstArg<String>()) }
+        coEvery { repo.updateCustomerGraphNode(any(), any(), any(), any()) } answers {
+            writes++
+            val id = firstArg<String>()
+            var updated: Map<String, AttributeValue> = emptyMap()
+            nodes.values.forEach { list ->
+                val i = list.indexOfFirst { it["nodeId"]?.s() == id }
+                if (i >= 0) {
+                    list[i] = list[i] + mapOf("nodeType" to s(secondArg()), "name" to s(thirdArg()), "config" to s(arg(3)))
+                    updated = list[i]
+                }
+            }
+            updated
+        }
         coEvery { repo.deleteCustomerGraphNode(any()) } answers {
             nodes.values.forEach { list -> list.removeAll { it["nodeId"]?.s() == firstArg<String>() } }
         }

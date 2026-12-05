@@ -72,6 +72,10 @@ class AgentSpecService(
     suspend fun export(customerId: String, graphId: String): JsonObject =
         exportOf(customerId, graphService.getAgent(customerId, graphId)).spec
 
+    /** The saved agent as a spec, with the node each step id stands for. */
+    suspend fun exportWithIds(customerId: String, graphId: String): ExportedSpec =
+        exportOf(customerId, graphService.getAgent(customerId, graphId))
+
     /** An editor's graph, saved or not, as a spec. */
     suspend fun specOf(customerId: String, graph: EditorGraph): ExportedSpec =
         exportOf(

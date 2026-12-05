@@ -428,11 +428,17 @@ class AgentSpecServiceTest {
         val id = AgentTemplateService.graphIdOf("claim-comparison.agent.yaml")
         assertEquals(listOf(id), f.graphs.values.filter { it["customerId"]?.s() == "System" }.map { it["graphId"]!!.s() })
         // Someone changed the stored template: the file wins at the next start.
+        val nodeIds = { f.graphs.getValue(id)["nodeIds"]!!.l().map { it.s() } }
+        val before = nodeIds()
         val nodes = f.nodes.getValue("System")
         val i = nodes.indexOfFirst { it["name"]!!.s() == "Reviewer" }
         nodes[i] = nodes[i] + ("config" to AttributeValue.builder().s("""{"helper":"HLP_REVIEWER","output_key":"x"}""").build())
         templates.seed()
         assertEquals(listOf(id), f.graphs.values.filter { it["customerId"]?.s() == "System" }.map { it["graphId"]!!.s() })
+        // Every step kept its node, so a run paused in one can still reload it.
+        assertEquals(before.toSet(), nodeIds().toSet())
+        val reviewer = f.nodes.getValue("System").single { it["name"]!!.s() == "Reviewer" }["config"]!!.s()
+        assertTrue("\"output_key\":\"x\"" !in reviewer, reviewer)
         val (_, text) = templates.templates().single { it.first == "claim-comparison.agent.yaml" }
         val file = AgentSpecFormat.parse(text, "yaml").root.jsonObject
         assertEquals(file["steps"]!!.jsonArray.size, specs.export("System", id)["steps"]!!.jsonArray.size)
@@ -442,7 +448,7 @@ class AgentSpecServiceTest {
     }
 
     @Test
-    fun `a racing start adds no second template, and a copy an earlier seeder made under a random id is removed`() = runTest {
+    fun `a racing start adds no second template, and a System agent with the template's name is left alone`() = runTest {
         f.graphs["GRPOLD000000001"] = mapOf(
             "customerId" to AttributeValue.builder().s("System").build(),
             "graphId" to AttributeValue.builder().s("GRPOLD000000001").build(),
@@ -453,8 +459,8 @@ class AgentSpecServiceTest {
         val b = AgentTemplateService(specs, f.graphRepo, f.graphService)
         a.seed()
         b.seed()
-        assertEquals(listOf(AgentTemplateService.graphIdOf("claim-comparison.agent.yaml")),
-            f.graphs.values.filter { it["customerId"]?.s() == "System" }.map { it["graphId"]!!.s() })
+        assertEquals(setOf("GRPOLD000000001", AgentTemplateService.graphIdOf("claim-comparison.agent.yaml")),
+            f.graphs.values.filter { it["customerId"]?.s() == "System" }.map { it["graphId"]!!.s() }.toSet())
     }
 
     @Test
