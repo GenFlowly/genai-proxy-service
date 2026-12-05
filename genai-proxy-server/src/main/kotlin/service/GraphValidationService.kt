@@ -199,7 +199,7 @@ object GraphValidationService {
     private fun vendorOf(raw: String?): String? =
         raw?.trim()?.takeIf { it.isNotEmpty() && !it.contains('{') }?.let { LEGACY_VENDORS[it.uppercase()] ?: it.lowercase() }
 
-    private fun vendorLabel(vendor: String) = VENDOR_LABELS[vendor] ?: vendor.replaceFirstChar { it.uppercase() }
+    private fun vendorLabel(vendor: String): String = VENDOR_LABELS[vendor] ?: vendor.replaceFirstChar { it.uppercase() }
 
     /**
      * A step that reads the results of a For each over vendors, on one of
