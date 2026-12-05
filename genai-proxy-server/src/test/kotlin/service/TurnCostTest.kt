@@ -40,6 +40,12 @@ class TurnCostTest {
     }
 
     @Test
+    fun `reasoning on a part with no pricing leaves the reasoning cost unpriced too`() = runTest {
+        val part = ModelUsage("xai", "grok-unpriced", 0, 0, reasoningTokens = 10)
+        assertNull(costs.computeTurnReasoningCostUsd(AIVendor.OPENAI, "gpt-5.4-nano", 500, listOf(part)))
+    }
+
+    @Test
     fun `reasoning tokens are split the same way`() = runTest {
         val helper = ModelUsage("xai", "grok-4.3", 0, 0, reasoningTokens = 100_000)
         // Own 400k × $2 + helper 100k × $20.

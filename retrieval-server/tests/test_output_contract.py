@@ -122,6 +122,15 @@ class StepTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["scratch"]["claims"][0]["stance"], "agree")
         self.assertEqual(result["usage"]["total_tokens"], 30)
 
+    async def test_a_retry_on_another_model_is_filed_under_that_model(self):
+        llm = _Scripted([_BAD, _GOOD])
+        result = await _run({"output": _CLAIMS_CONTRACT, "model_override": "gpt-other"}, llm)
+
+        usage = result["usage"]
+        self.assertEqual(usage["total_tokens"], 30)
+        self.assertEqual(usage["by_model"]["openai/gpt-other"]["total_tokens"], 30)
+        self.assertEqual(usage["by_model"]["openai/gpt-other"]["input_tokens"], 20)
+
     async def test_invalid_twice_fails_naming_the_field(self):
         llm = _Scripted([_BAD, _BAD])
         with self.assertRaises(StepOutputError) as caught:
