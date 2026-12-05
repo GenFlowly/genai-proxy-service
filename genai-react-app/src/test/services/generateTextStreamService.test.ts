@@ -547,6 +547,19 @@ describe('readNdjsonStream, resuming a durable run', () => {
             .rejects.toThrow(/^Rate limit or quota exceeded \(openai\): slow down$/);
     });
 
+    test("a failed step's and branch's errors show in the app's wording by their code", async () => {
+        const onActivity = jest.fn();
+        await readNdjsonStream(responseOf([
+            '{"t":"ac","v":{"v":2,"at":900,"type":"step.end","id":"a","kind":"llm","node":"a","name":"A","error":"x","error_code":"TURN_RATE_LIMIT","error_params":{"provider":"openai"},"error_detail":"slow down"}}',
+            '{"t":"ac","v":{"v":2,"at":950,"type":"step.branch","node":"each","name":"Each","branch":1,"label":"B","status":"failed","duration_ms":5,"error":"Something new","error_code":"NOT_A_CODE_YET"}}',
+            '{"t":"done","status":"ok"}',
+        ]), { onDelta: jest.fn(), onActivity });
+        expect(onActivity.mock.calls.map(([event]) => event.error)).toEqual([
+            'Rate limit or quota exceeded (openai): slow down',
+            'Something new',
+        ]);
+    });
+
     test("a failed done frame's code shows the app's wording", async () => {
         const frame = '{"t":"done","status":"error","m":"x","c":"TURN_CONNECTION_LOST"}';
         await expect(readNdjsonStream(responseOf([frame]), { onDelta: jest.fn() }))

@@ -6,7 +6,7 @@ import { ActivityEvent, isActivityEvent } from "@genflowly/component-library";
 import { AttachmentRef } from "../models/attachment.models";
 import { fetchWithRetry } from "../utils/apiUtils";
 import { timeReply } from "../observability/sentry";
-import { serverMessageText } from '../utils/serverMessage';
+import { serverMessageText, translatedActivity } from '../utils/serverMessage';
 
 /** Vendor failure relayed mid-stream by the proxy ({"t":"err"} chunk, or a {"t":"done","status":"error"} terminal frame). */
 export class StreamGenerationError extends Error {}
@@ -110,7 +110,7 @@ export async function readNdjsonStream(response: Response, cb: StreamCallbacks):
                 if (typeof msg.v === "string" && msg.v) cb.onStopReason?.(msg.v);
             }
             else if (msg.t === "ac") {
-                if (isActivityEvent(msg.v)) cb.onActivity?.(msg.v);
+                if (isActivityEvent(msg.v)) cb.onActivity?.(translatedActivity(msg.v));
             }
             else if (msg.t === "ws") {
                 if (Array.isArray(msg.v) && msg.v.length > 0) cb.onWebSources?.(msg.v);

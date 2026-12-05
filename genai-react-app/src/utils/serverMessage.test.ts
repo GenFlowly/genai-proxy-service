@@ -1,7 +1,8 @@
 import fs from 'fs'
 import path from 'path'
 import en from '../i18n/locales/en/translation.json'
-import { serverMessageText } from './serverMessage'
+import type { ActivityEvent } from '@genflowly/component-library'
+import { serverMessageText, translatedActivity, translatedIssue } from './serverMessage'
 
 const repo = path.resolve(__dirname, '../../..')
 
@@ -57,6 +58,44 @@ describe('serverMessageText', () => {
                 params: { field: 'query', key: 'limit', argsLimitExample: '{{args.limit}}' },
             })
         ).toBe('Tool request \'query.limit\' must be a text value — templates such as "{{args.limit}}" are strings.')
+    })
+})
+
+describe('translatedIssue', () => {
+    it("shows an issue's code in the app's wording and keeps where it is", () => {
+        const issue = { stepId: 'answer', line: 4, message: 'x', code: 'AGENT_MAX_ITERATIONS_OUT_OF_RANGE', params: { maxIterations: '0' } }
+        expect(translatedIssue(issue)).toEqual({ ...issue, message: 'maxIterations must be between 1 and 100 (got 0).' })
+    })
+
+    it("keeps the server's English for a code this app doesn't know, or none", () => {
+        expect(translatedIssue({ message: 'Something new', code: 'NOT_A_CODE_YET' }).message).toBe('Something new')
+        expect(translatedIssue({ message: 'Bad.' })).toEqual({ message: 'Bad.' })
+    })
+})
+
+describe('translatedActivity', () => {
+    const failedStep = {
+        v: 2, at: 900, type: 'step.end', id: 'answer', kind: 'llm', node: 'answer', name: 'Answer', error: 'x',
+        error_code: 'TURN_RATE_LIMIT', error_params: { provider: 'openai' }, error_detail: 'slow down',
+    } as unknown as ActivityEvent
+
+    it("shows a failed step's code in the app's wording, the detail after it", () => {
+        expect(translatedActivity(failedStep)).toMatchObject({ error: 'Rate limit or quota exceeded (openai): slow down' })
+    })
+
+    it("shows a failed branch's code in the app's wording", () => {
+        const branch = {
+            v: 2, at: 900, type: 'step.branch', node: 'each', name: 'Each', branch: 2, label: 'B', status: 'failed',
+            duration_ms: 10, error: 'x', error_code: 'TURN_CONNECTION_LOST',
+        } as unknown as ActivityEvent
+        expect(translatedActivity(branch)).toMatchObject({ error: 'Connection to the retrieval server was lost mid-response.' })
+    })
+
+    it("keeps the server's English for a code this app doesn't know, and leaves uncoded events as they are", () => {
+        const unknown = { ...failedStep, error: 'Something new', error_code: 'NOT_A_CODE_YET' } as ActivityEvent
+        expect(translatedActivity(unknown)).toMatchObject({ error: 'Something new' })
+        const plain = { v: 2, at: 0, type: 'step.end', id: 'a', kind: 'llm', node: 'a', name: 'A', error: 'Boom' } as ActivityEvent
+        expect(translatedActivity(plain)).toBe(plain)
     })
 })
 

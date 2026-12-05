@@ -166,7 +166,7 @@ export async function deleteAgent(token: string, graphId: string): Promise<void>
 
     if (!response.ok) {
         const body = await response.json().catch(() => ({}))
-        throw new Error(body?.error ?? `Delete agent failed: ${response.status} ${response.statusText}`)
+        throw new Error(serverMessageText(body, `Delete agent failed: ${response.status} ${response.statusText}`))
     }
 
     queryClient.removeQueries({ queryKey: [AGENT_DETAIL_QUERY_KEY, graphId] })

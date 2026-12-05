@@ -1,3 +1,4 @@
+import type { ActivityEvent } from '@genflowly/component-library'
 import i18n from '../i18n'
 
 /**
@@ -25,6 +26,36 @@ export function serverMessageText(message: ServerMessage | null | undefined, fal
         return message?.detail ? `${text}: ${message.detail}` : text
     }
     return message?.error || fallback
+}
+
+/** An issue the server found in an agent or a spec: `message` is its English, `code` and `params` name it. */
+export interface ServerIssue {
+    message: string
+    code?: string | null
+    params?: Record<string, string> | null
+}
+
+/** The issue with its message in the app's wording. */
+export function translatedIssue<T extends ServerIssue>(issue: T): T {
+    return {
+        ...issue,
+        message: serverMessageText({ error: issue.message, code: issue.code, params: issue.params }, issue.message),
+    }
+}
+
+/** The code, params and detail a failed step or branch of the activity log carries next to its `error`. */
+interface ActivityErrorCode {
+    error_code?: string | null
+    error_params?: Record<string, string> | null
+    error_detail?: string | null
+}
+
+/** The activity event with a failed step's or branch's `error` in the app's wording. */
+export function translatedActivity(event: ActivityEvent): ActivityEvent {
+    if (event.type !== 'step.end' && event.type !== 'step.branch') return event
+    const { error_code: code, error_params: params, error_detail: detail } = event as ActivityErrorCode
+    if (!code) return event
+    return { ...event, error: serverMessageText({ error: event.error, code, params, detail }) }
 }
 
 /** The server message in a failed response's JSON body, if it has one. */
