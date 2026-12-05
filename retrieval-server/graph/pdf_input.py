@@ -125,7 +125,7 @@ def _fetch_pdf_bytes_sync(s3_key: str) -> bytes:
         obj = s3_images._client().get_object(Bucket=bucket, Key=s3_key)
         size = obj.get("ContentLength")
         if size is not None and size > MAX_PDF_BYTES:
-            raise PdfInputError("This PDF is too large to read (the limit is 10 MB).")
+            raise PdfInputError("ATTACHMENT_PDF_TOO_LARGE", limitMb=10)
         data = obj["Body"].read()
     except PdfInputError:
         raise
@@ -133,11 +133,11 @@ def _fetch_pdf_bytes_sync(s3_key: str) -> bytes:
         code = getattr(e, "response", None) or {}
         code = code.get("Error", {}).get("Code") if isinstance(code, dict) else None
         if code in ("NoSuchKey", "404", "NotFound"):
-            raise PdfInputError("An attached PDF is no longer available. Please attach it again.") from e
+            raise PdfInputError("ATTACHMENT_PDF_GONE") from e
         logger.warning("Attachment PDF %s could not be read from S3: %s", s3_key, e)
-        raise PdfInputError("An attached PDF could not be loaded right now. Please try again.") from e
+        raise PdfInputError("ATTACHMENT_PDF_UNAVAILABLE") from e
     if len(data) > MAX_PDF_BYTES:
-        raise PdfInputError("This PDF is too large to read (the limit is 10 MB).")
+        raise PdfInputError("ATTACHMENT_PDF_TOO_LARGE", limitMb=10)
     return data
 
 
@@ -209,7 +209,7 @@ def _run_child(op: str, pdf_bytes: bytes, **kwargs):
         status, payload = q.get(timeout=PDF_PARSE_TIMEOUT_SEC)
     except _queue.Empty:
         logger.warning("PDF %s parse timed out / was killed (op=%s)", "<pdf>", op)
-        raise PdfInputError("This PDF took too long to process. Try a smaller or simpler file.")
+        raise PdfInputError("ATTACHMENT_PDF_TOO_SLOW")
     finally:
         p.join(0.2)
         if p.is_alive():
@@ -217,7 +217,7 @@ def _run_child(op: str, pdf_bytes: bytes, **kwargs):
             p.join(0.5)
     if status == "err":
         logger.warning("PDF parse child failed (op=%s): %s", op, payload)
-        raise PdfInputError("This PDF could not be read. It may be corrupt, encrypted, or unsupported.")
+        raise PdfInputError("ATTACHMENT_PDF_UNREADABLE")
     return payload
 
 
@@ -282,7 +282,7 @@ async def native_pdf_block(provider: str, s3_key: str, filename: str | None) -> 
     the provider has no native form (shouldn't happen — gated on caps.pdf_input)."""
     form = native_form(provider)
     if form is None:
-        raise PdfInputError("This model cannot read PDFs directly.")
+        raise PdfInputError("ATTACHMENT_PDF_NOT_SUPPORTED")
     payload = await (document_data_url(s3_key) if form == "data_url" else document_base64(s3_key))
     return native_block(provider, payload, filename)
 
@@ -308,7 +308,7 @@ async def pdf_page_image_blocks(s3_key: str, provider: str, other_images: int = 
         blocks.append({"type": "text", "text":
                        f"[Showing the first {result['rendered']} of {result['total']} PDF pages.]"})
     if not blocks:
-        raise PdfInputError("This PDF has no renderable pages.")
+        raise PdfInputError("ATTACHMENT_PDF_NO_PAGES")
     return blocks
 
 

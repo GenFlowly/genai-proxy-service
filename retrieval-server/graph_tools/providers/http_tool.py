@@ -29,6 +29,7 @@ import json
 import logging
 from urllib.parse import urlsplit, urlunsplit
 
+from graph_tools.messages import CodedMessage
 from graph_tools.base import GraphTool, ToolContext, ToolResult
 from graph_tools.providers import safe_client, template
 from graph_tools.providers.template import TemplateError
@@ -41,8 +42,10 @@ MAX_MAX_CHARS = 32000
 _ALLOWED_BODY_TYPES = frozenset({"json", "form"})
 
 
-class ToolDefinitionError(ValueError):
-    """The stored record is not a usable tool definition."""
+class ToolDefinitionError(CodedMessage, ValueError):
+    """The stored record is not a usable tool definition. str(e) is a
+    user-readable sentence, and `code` and `params` name it for the apps
+    (graph_tools/messages.py)."""
 
 
 def pin_origin(url_template: str) -> tuple[str, str]:
@@ -52,17 +55,14 @@ def pin_origin(url_template: str) -> tuple[str, str]:
     at definition time so no runtime value can move the request.
     """
     if not url_template or not isinstance(url_template, str):
-        raise ToolDefinitionError("request.url is required")
+        raise ToolDefinitionError("TOOL_DEFINITION_URL_REQUIRED")
     parts = urlsplit(url_template)
     if parts.scheme != "https":
-        raise ToolDefinitionError("request.url must be an https URL")
+        raise ToolDefinitionError("TOOL_DEFINITION_URL_NOT_HTTPS")
     if not parts.netloc:
-        raise ToolDefinitionError("request.url must include a host")
+        raise ToolDefinitionError("TOOL_DEFINITION_URL_NO_HOST")
     if template.has_placeholder(parts.scheme) or template.has_placeholder(parts.netloc):
-        raise ToolDefinitionError(
-            "request.url may not template its scheme or host — the destination "
-            "is fixed when the tool is defined"
-        )
+        raise ToolDefinitionError("TOOL_DEFINITION_URL_TEMPLATED_ORIGIN")
     origin = urlunsplit((parts.scheme, parts.netloc, "", "", ""))
     remainder = urlunsplit(("", "", parts.path, parts.query, ""))
     return origin, remainder
@@ -70,10 +70,10 @@ def pin_origin(url_template: str) -> tuple[str, str]:
 
 def _validate_parameters(parameters) -> dict:
     if not isinstance(parameters, dict) or parameters.get("type") != "object":
-        raise ToolDefinitionError("parameters must be a JSON Schema object")
+        raise ToolDefinitionError("TOOL_DEFINITION_PARAMETERS_NOT_A_SCHEMA")
     properties = parameters.get("properties")
     if not isinstance(properties, dict):
-        raise ToolDefinitionError("parameters.properties must be an object")
+        raise ToolDefinitionError("TOOL_DEFINITION_PROPERTIES_NOT_AN_OBJECT")
     return parameters
 
 
@@ -86,9 +86,9 @@ def as_dict(value, field: str) -> dict:
         try:
             value = json.loads(value)
         except json.JSONDecodeError as e:
-            raise ToolDefinitionError(f"{field} is not valid JSON") from e
+            raise ToolDefinitionError("TOOL_DEFINITION_FIELD_NOT_JSON", field=field) from e
     if not isinstance(value, dict):
-        raise ToolDefinitionError(f"{field} must be an object")
+        raise ToolDefinitionError("TOOL_DEFINITION_FIELD_NOT_AN_OBJECT", field=field)
     return value
 
 
@@ -124,10 +124,10 @@ class HttpTool(GraphTool):
     def __init__(self, record: dict):
         name = (record.get("name") or "").strip()
         if not name:
-            raise ToolDefinitionError("name is required")
+            raise ToolDefinitionError("TOOL_DEFINITION_NAME_REQUIRED")
         description = (record.get("description") or "").strip()
         if not description:
-            raise ToolDefinitionError(f"Tool '{name}' has no description")
+            raise ToolDefinitionError("TOOL_DEFINITION_NO_DESCRIPTION", name=name)
 
         self.name = name
         self.description = description
@@ -138,7 +138,7 @@ class HttpTool(GraphTool):
         self.method = (request.get("method") or "GET").upper()
         if self.method not in safe_client.ALLOWED_METHODS:
             raise ToolDefinitionError(
-                f"Tool '{name}' uses method '{self.method}', which is not allowed"
+                "TOOL_DEFINITION_METHOD_NOT_ALLOWED", method=self.method, name=name
             )
         self.origin, self.path_template = pin_origin(request.get("url"))
         self.header_templates = request.get("headers") or {}
@@ -147,20 +147,18 @@ class HttpTool(GraphTool):
         self.body_type = (request.get("bodyType") or "json").lower()
         if self.body_type not in _ALLOWED_BODY_TYPES:
             raise ToolDefinitionError(
-                f"Tool '{name}' has bodyType '{self.body_type}', expected json or form"
+                "TOOL_DEFINITION_BODY_TYPE_INVALID", name=name, bodyType=self.body_type
             )
 
         transform = as_dict(record.get("responseTransform"), "responseTransform")
         self.response_mode = (transform.get("mode") or "text").lower()
         if self.response_mode not in ("text", "json", "json_path"):
             raise ToolDefinitionError(
-                f"Tool '{name}' has responseTransform.mode '{self.response_mode}'"
+                "TOOL_DEFINITION_RESPONSE_MODE_INVALID", name=name, mode=self.response_mode
             )
         self.response_path = transform.get("path") or ""
         if self.response_mode == "json_path" and not self.response_path:
-            raise ToolDefinitionError(
-                f"Tool '{name}' uses json_path but sets no path"
-            )
+            raise ToolDefinitionError("TOOL_DEFINITION_JSON_PATH_MISSING", name=name)
         try:
             self.max_chars = int(transform.get("maxChars") or DEFAULT_MAX_CHARS)
         except (TypeError, ValueError):
@@ -182,7 +180,7 @@ class HttpTool(GraphTool):
         unknown = sorted(referenced - declared)
         if unknown:
             raise ToolDefinitionError(
-                f"Tool '{self.name}' references undeclared argument(s): {', '.join(unknown)}"
+                "TOOL_DEFINITION_UNDECLARED_ARGUMENTS", arguments=", ".join(unknown), name=self.name
             )
 
     def _body_arg_names(self, body) -> set[str]:
@@ -217,9 +215,7 @@ class HttpTool(GraphTool):
         # quietly move the destination.
         assembled = urlsplit(url)
         if urlunsplit((assembled.scheme, assembled.netloc, "", "", "")) != self.origin:
-            raise TemplateError(
-                "Rendered URL does not match the tool's pinned destination"
-            )
+            raise TemplateError("TEMPLATE_DESTINATION_MOVED")
 
         return {
             "method": self.method,

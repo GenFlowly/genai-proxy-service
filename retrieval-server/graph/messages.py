@@ -1,0 +1,159 @@
+"""Every message the retrieval server shows a person. The apps translate one by
+its code — `serverMessages.<CODE>` in the web's en.json and in the iOS
+Localizable.strings — and fill in each `{param}`; the English here goes out
+alongside as the fallback. These codes join the tool runtime's
+(graph_tools/messages.py) in one catalog, and codes are unique across it and
+the proxy's `messages` package."""
+
+from graph_tools.messages import ENGLISH, CodedMessage, payload, text  # noqa: F401
+
+_HOST: dict[str, str] = {
+    # A turn's model call failed; the provider's own words follow as the detail.
+    "TURN_RATE_LIMIT": "Rate limit or quota exceeded ({provider})",
+    "TURN_KEY_REJECTED": "API key rejected by the provider ({provider})",
+    "TURN_CONTEXT_TOO_LONG": "Input exceeds the model's context window ({provider})",
+    "TURN_MODEL_NOT_FOUND": "Model not found or unavailable ({provider})",
+    "TURN_PROVIDER_ERROR": "The provider returned an error ({provider})",
+    # A durable run stopped before it finished.
+    "RUN_RESUME_LIMIT": "run exceeded the resume-cycle limit",
+    "RUN_INPUT_TIMEOUT": "timed out waiting for input",
+    # An attached image couldn't be prepared for the model.
+    "ATTACHMENT_EMPTY": "The attached file is empty.",
+    "ATTACHMENT_EMPTY_DECLARED": "The attached file is empty (declared {mediaType}).",
+    "ATTACHMENT_IMAGE_TOO_LARGE": (
+        "The attached image is too large to process ({sizeMb} MB; the limit is {limitMb} MB). "
+        "Please export a smaller version and try again."
+    ),
+    "ATTACHMENT_IMAGE_TOO_MANY_PIXELS": (
+        "The attached image is too large to process ({width}x{height} = {megapixels} megapixels). "
+        "Please export a smaller version and try again."
+    ),
+    "ATTACHMENT_IMAGE_OVER_FORMAT_LIMIT": (
+        "The attached image is too large to process ({width}x{height} = {megapixels} megapixels; "
+        "the limit for {format} images is {limitMegapixels} megapixels). "
+        "Please export a smaller version and try again."
+    ),
+    "ATTACHMENT_IMAGE_OVER_PIXEL_GUARD": (
+        "The attached image is too large to process (more than {megapixels} megapixels). "
+        "Please export a smaller version."
+    ),
+    "ATTACHMENT_IMAGE_OUT_OF_MEMORY": "The attached image is too large to process. Please export a smaller version.",
+    "ATTACHMENT_IMAGE_SERVER_BUSY": (
+        "The attached image ({width}x{height}) couldn't be processed because the server is short on memory "
+        "right now. Please try again later."
+    ),
+    "ATTACHMENT_IMAGE_NOT_COMPRESSIBLE": (
+        "The attached image could not be compressed enough for the model. "
+        "Please export a smaller version and try again."
+    ),
+    "ATTACHMENT_IMAGE_CORRUPT": (
+        "The attached image could not be decoded ({format}): the file appears to be corrupt or truncated."
+    ),
+    "ATTACHMENT_IMAGE_CORRUPT_UNKNOWN": (
+        "The attached image could not be decoded: the file appears to be corrupt or truncated."
+    ),
+    "ATTACHMENT_IMAGE_COLOUR_FORMAT": (
+        "The attached image uses a colour format that couldn't be converted ({format}, {mode}). "
+        "Export it as PNG or JPEG and try again."
+    ),
+    "ATTACHMENT_NOT_AN_IMAGE_VECTOR": (
+        "The attached file isn't a supported image ({found}). "
+        "Vector graphics and PDFs aren't supported as image attachments — export it as PNG or JPEG."
+    ),
+    "ATTACHMENT_NOT_AN_IMAGE_RAW": (
+        "The attached file isn't a supported image ({found}). "
+        "This camera RAW file couldn't be read — export it as JPEG, PNG or HEIC."
+    ),
+    "ATTACHMENT_NOT_AN_IMAGE_VIDEO": (
+        "The attached file isn't a supported image ({found}). Videos aren't supported as image attachments."
+    ),
+    "ATTACHMENT_NOT_AN_IMAGE": (
+        "The attached file isn't a supported image ({found}). Export it as PNG or JPEG and try again."
+    ),
+    "ATTACHMENT_RAW_UNREADABLE": (
+        "The attached {rawKind} file couldn't be read. Export it as JPEG, PNG or HEIC and try again."
+    ),
+    "ATTACHMENT_RAW_UNREADABLE_DECLARED": (
+        "The attached {rawKind} file couldn't be read (declared {mediaType}). "
+        "Export it as JPEG, PNG or HEIC and try again."
+    ),
+    "ATTACHMENT_RAW_TOO_LARGE": (
+        "The attached camera RAW file is too large to process. Export it as JPEG and try again."
+    ),
+    "ATTACHMENT_RAW_TOO_SLOW": (
+        "The attached camera RAW file took too long to process. Export it as JPEG and try again."
+    ),
+    "ATTACHMENT_IMAGE_UNAVAILABLE": "An attached image could not be loaded right now. Please try again.",
+    "ATTACHMENT_IMAGE_GONE": "An attached image is no longer available. Please attach it again.",
+    # An attached PDF couldn't be read.
+    "ATTACHMENT_PDF_TOO_LARGE": "This PDF is too large to read (the limit is {limitMb} MB).",
+    "ATTACHMENT_PDF_GONE": "An attached PDF is no longer available. Please attach it again.",
+    "ATTACHMENT_PDF_UNAVAILABLE": "An attached PDF could not be loaded right now. Please try again.",
+    "ATTACHMENT_PDF_TOO_SLOW": "This PDF took too long to process. Try a smaller or simpler file.",
+    "ATTACHMENT_PDF_UNREADABLE": "This PDF could not be read. It may be corrupt, encrypted, or unsupported.",
+    "ATTACHMENT_PDF_NOT_SUPPORTED": "This model cannot read PDFs directly.",
+    "ATTACHMENT_PDF_NO_PAGES": "This PDF has no renderable pages.",
+    # An API spec couldn't be previewed.
+    "CONNECTOR_PREVIEW_URL_MISSING": "Enter the URL of the API's spec.",
+    "CONNECTOR_PREVIEW_FETCH_FAILED": "Could not fetch that URL",
+    "CONNECTOR_PREVIEW_HTTP_STATUS": "The spec URL returned HTTP {status}.",
+    "CONNECTOR_PREVIEW_TOO_LARGE": "That document is too large to read as a spec.",
+    "CONNECTOR_PREVIEW_UNREADABLE": "That spec could not be read. It may use features we do not support yet.",
+    "CONNECTOR_PREVIEW_NO_OPERATIONS": "No operation in that spec could be turned into a tool.",
+    # An MCP server's tools couldn't be listed.
+    "CONNECTOR_DISCOVER_URL_MISSING": "Enter the MCP server's URL.",
+    "CONNECTOR_DISCOVER_CREDENTIALS_UNREADABLE": "Could not read the stored credentials. Try again.",
+    "CONNECTOR_DISCOVER_NO_CREDENTIALS": (
+        "No credentials are stored for this connector yet. Save the key first, then connect."
+    ),
+    "CONNECTOR_DISCOVER_UNREACHABLE": (
+        "Could not reach that MCP server, or it refused the credentials. Check the URL and the key."
+    ),
+    "CONNECTOR_DISCOVER_NO_TOOLS": "That server is reachable but offers no tools.",
+    # A tool's dry run didn't prove it.
+    "DRY_RUN_CREDENTIALS_UNREADABLE": "Could not read the stored credentials for this tool. Try again.",
+    "DRY_RUN_NO_CREDENTIALS": (
+        "No credentials are stored for '{credentialRef}'. Connect the tool's key first, then run this again."
+    ),
+    "DRY_RUN_UNREACHABLE": "Could not reach {origin}",
+    "DRY_RUN_HTTP_STATUS": "Upstream returned HTTP {status}",
+    "DRY_RUN_MCP_NOT_APPROVED": (
+        "This server has no approved tool list yet. Connect it again and approve the tools it offers."
+    ),
+    "DRY_RUN_MCP_CREDENTIALS_UNREADABLE": "Could not read the stored credentials. Try again.",
+    "DRY_RUN_MCP_NO_CREDENTIALS": (
+        "No credentials are stored for '{credentialRef}'. Connect the key first, then run this again."
+    ),
+    "DRY_RUN_MCP_UNREACHABLE": "Could not reach that MCP server, or it refused the credentials.",
+    "DRY_RUN_MCP_TOOLS_CHANGED_MISSING": (
+        "The server's tools have changed since you approved them (no longer offered: {missing}). "
+        "Re-connect it to approve the current list."
+    ),
+    "DRY_RUN_MCP_TOOLS_CHANGED_ADDED": (
+        "The server's tools have changed since you approved them (newly offered (not approved): {added}). "
+        "Re-connect it to approve the current list."
+    ),
+    "DRY_RUN_MCP_TOOLS_CHANGED_REWORDED": (
+        "The server's tools have changed since you approved them (description changed: {reworded}). "
+        "Re-connect it to approve the current list."
+    ),
+    "DRY_RUN_MCP_TOOLS_CHANGED_MISSING_ADDED": (
+        "The server's tools have changed since you approved them (no longer offered: {missing}; "
+        "newly offered (not approved): {added}). Re-connect it to approve the current list."
+    ),
+    "DRY_RUN_MCP_TOOLS_CHANGED_MISSING_REWORDED": (
+        "The server's tools have changed since you approved them (no longer offered: {missing}; "
+        "description changed: {reworded}). Re-connect it to approve the current list."
+    ),
+    "DRY_RUN_MCP_TOOLS_CHANGED_ADDED_REWORDED": (
+        "The server's tools have changed since you approved them (newly offered (not approved): {added}; "
+        "description changed: {reworded}). Re-connect it to approve the current list."
+    ),
+    "DRY_RUN_MCP_TOOLS_CHANGED_MISSING_ADDED_REWORDED": (
+        "The server's tools have changed since you approved them (no longer offered: {missing}; "
+        "newly offered (not approved): {added}; description changed: {reworded}). "
+        "Re-connect it to approve the current list."
+    ),
+}
+assert not _HOST.keys() & ENGLISH.keys(), sorted(_HOST.keys() & ENGLISH.keys())
+ENGLISH.update(_HOST)

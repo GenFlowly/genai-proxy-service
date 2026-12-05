@@ -1875,7 +1875,7 @@ class LlmWiringTests(unittest.IsolatedAsyncioTestCase):
         fetch.assert_awaited_once_with("new", limits_for_request("groq", 5))
 
     async def test_strict_failure_raises_and_history_degrades(self):
-        fetch = AsyncMock(side_effect=UnsupportedImageError("The attached file isn't a supported image (detected: SVG)."))
+        fetch = AsyncMock(side_effect=UnsupportedImageError("ATTACHMENT_NOT_AN_IMAGE_VECTOR", found="detected: SVG"))
         images = [{"s3_key": "cust/a.svg", "media_type": "image/svg+xml"}]
         limits = limits_for_request("openai", 1)
         with patch.object(llm_node_module, "image_data_url", fetch):
@@ -1928,27 +1928,38 @@ class LlmWiringTests(unittest.IsolatedAsyncioTestCase):
             llm_credentials={"anthropic_api_key": "sk-test"}, llm_provider="anthropic",
             llm_model="claude-test", stream=False, agentic=False,
         )
-        failure = UnsupportedImageError("The attached file isn't a supported image (detected: SVG).")
+        failure = UnsupportedImageError("ATTACHMENT_NOT_AN_IMAGE_VECTOR", found="detected: SVG")
         # Only the streaming branch reads the raw request (is_disconnected polling).
         http_request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
         with patch.object(llm_node_module, "image_data_url", AsyncMock(side_effect=failure)):
             with self.assertRaises(HTTPException) as ctx:
                 await retrieve_route.retrieve(req, http_request)
         self.assertEqual(ctx.exception.status_code, 422)
-        self.assertEqual(ctx.exception.detail, {"error_type": "attachment_error", "message": str(failure)})
+        self.assertEqual(ctx.exception.detail, {
+            "error_type": "attachment_error", "message": str(failure),
+            "code": "ATTACHMENT_NOT_AN_IMAGE_VECTOR", "params": {"found": "detected: SVG"},
+        })
 
     async def test_attachment_errors_reach_the_stream_verbatim(self):
-        message = "The attached image is too large to process (9000x8000 = 72 megapixels; the limit for PNG images is 52 megapixels)."
-        self.assertEqual(user_facing_llm_error(ImageTooLargeError(message), "anthropic"), ("attachment_error", message))
+        too_large = ImageTooLargeError("ATTACHMENT_IMAGE_TOO_LARGE", sizeMb=40, limitMb=32)
+        self.assertEqual(user_facing_llm_error(too_large, "anthropic"), ("attachment_error", {
+            "error": "The attached image is too large to process (40 MB; the limit is 32 MB). "
+                     "Please export a smaller version and try again.",
+            "code": "ATTACHMENT_IMAGE_TOO_LARGE",
+            "params": {"sizeMb": "40", "limitMb": "32"},
+        }))
         payloads = [
             p async for p in stream_events_dicts(
                 {"llm_provider": "anthropic", "customer_id": "cust-1"},
-                graph=_RaisingGraph(UnsupportedImageError("The attached file isn't a supported image (detected: SVG).")),
+                graph=_RaisingGraph(UnsupportedImageError("ATTACHMENT_NOT_AN_IMAGE_VECTOR", found="detected: SVG")),
                 streaming_nodes=set(),
             )
         ]
         self.assertEqual(payloads[-1], {
-            "error": "The attached file isn't a supported image (detected: SVG).",
+            "error": "The attached file isn't a supported image (detected: SVG). "
+                     "Vector graphics and PDFs aren't supported as image attachments — export it as PNG or JPEG.",
+            "code": "ATTACHMENT_NOT_AN_IMAGE_VECTOR",
+            "params": {"found": "detected: SVG"},
             "error_type": "attachment_error",
         })
 

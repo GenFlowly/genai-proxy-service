@@ -315,10 +315,18 @@ async def retrieve(req: RetrieveRequest, request: Request):
         # A user-input problem (unsupported / unreadable / too large attachment),
         # not a server failure: the message is a user-facing sentence.
         logger.warning("Attachment could not be prepared (non-streaming): %s", e)
-        raise HTTPException(status_code=422, detail={"error_type": "attachment_error", "message": str(e)})
+        raise HTTPException(
+            status_code=422,
+            detail={"error_type": "attachment_error", "message": str(e), **_coded(e)},
+        )
     except Exception as e:
         logger.error("Graph invocation failed: %s", e, exc_info=True)
         raise HTTPException(status_code=500, detail=f"Graph error: {e}")
+
+
+def _coded(e: ImageNormalizationError) -> dict:
+    """The code and params the apps translate an attachment error by."""
+    return {"code": e.code, **({"params": e.params} if e.params else {})}
 
 
 def _render_agent_variables(node_configs: dict, variables: dict) -> None:

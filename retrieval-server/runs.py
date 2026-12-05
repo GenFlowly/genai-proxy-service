@@ -38,7 +38,7 @@ import durable_runtime
 import run_cleanup
 import run_events
 from encoding_library.observability import count, observe
-from graph import allocator
+from graph import allocator, messages
 from graph.dynamic_graph import get_or_build_durable_graph
 from graph.graph_loader import get_default_graph_and_nodes, get_graph_and_nodes_by_id
 from models import ExecuteAgentGraphRequest, RetrieveRequest
@@ -265,7 +265,7 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
                 break
             resume_cycles += 1
             if resume_cycles > _MAX_RESUME_CYCLES:
-                error = {"error": "run exceeded the resume-cycle limit", "error_type": "runaway"}
+                error = {**messages.payload("RUN_RESUME_LIMIT"), "error_type": "runaway"}
                 break
             _ai = pending[0]
             _ai_payload = {**_ai, "run_id": run_id} if isinstance(_ai, dict) else {"value": _ai, "run_id": run_id}
@@ -279,7 +279,7 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
 
             value = await DBOS.recv_async(topic=_RESUME_TOPIC, timeout_seconds=_RESUME_TIMEOUT_SEC)
             if value is None:
-                error = {"error": "timed out waiting for input", "error_type": "resume_timeout"}
+                error = {**messages.payload("RUN_INPUT_TIMEOUT"), "error_type": "resume_timeout"}
                 break
             graph_input = Command(resume=value)
             recorder.resume()
@@ -304,6 +304,7 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
             "usage": usage or final.get("usage", {}),
             "error": error.get("error") or final.get("error"),
             "error_type": error.get("error_type"),
+            **{key: error[key] for key in ("code", "params", "detail") if key in error},
         }
         status = "error" if summary["error"] else "completed"
         await run_events.publish(run_id, {"status": status, **summary}, terminal=True)

@@ -42,6 +42,8 @@ import socket
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from graph_tools.messages import CodedMessage
+
 logger = logging.getLogger(__name__)
 
 ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
@@ -58,8 +60,10 @@ _RESERVED_HEADERS = frozenset({
 })
 
 
-class UnsafeRequestError(ValueError):
-    """The request was refused before anything left the process."""
+class UnsafeRequestError(CodedMessage, ValueError):
+    """The request was refused before anything left the process. str(e) is a
+    user-readable sentence, and `code` and `params` name it for the apps
+    (graph_tools/messages.py)."""
 
 
 class ResponseTooLargeError(ValueError):
@@ -111,7 +115,7 @@ def resolve_public_addresses(host: str, port: int) -> list[str]:
     record would otherwise be a coin flip at connection time.
     """
     if not host:
-        raise UnsafeRequestError("Request has no host")
+        raise UnsafeRequestError("UNSAFE_REQUEST_NO_HOST")
     # A bare IP literal is checked directly rather than resolved.
     try:
         ipaddress.ip_address(host.strip("[]"))
@@ -120,28 +124,26 @@ def resolve_public_addresses(host: str, port: int) -> list[str]:
         try:
             infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
         except socket.gaierror as e:
-            raise UnsafeRequestError(f"Could not resolve host '{host}'") from e
+            raise UnsafeRequestError("UNSAFE_REQUEST_HOST_UNRESOLVED", host=host) from e
         candidates = sorted({info[4][0] for info in infos})
 
     if not candidates:
-        raise UnsafeRequestError(f"Host '{host}' resolved to no addresses")
+        raise UnsafeRequestError("UNSAFE_REQUEST_HOST_NO_ADDRESSES", host=host)
     unsafe = [ip for ip in candidates if not _is_public_address(ip)]
     if unsafe:
-        raise UnsafeRequestError(
-            f"Host '{host}' resolves to a non-public address and cannot be called"
-        )
+        raise UnsafeRequestError("UNSAFE_REQUEST_HOST_NOT_PUBLIC", host=host)
     return candidates
 
 
 def validate_url(url: str) -> tuple[str, int]:
     """Check scheme and host reachability. Returns (host, port)."""
     parts = urlsplit(url)
+    if not parts.scheme:
+        raise UnsafeRequestError("UNSAFE_REQUEST_NO_SCHEME")
     if parts.scheme != "https":
-        raise UnsafeRequestError(
-            f"Only https URLs are allowed (got '{parts.scheme or 'no scheme'}')"
-        )
+        raise UnsafeRequestError("UNSAFE_REQUEST_NOT_HTTPS", scheme=parts.scheme)
     if not parts.hostname:
-        raise UnsafeRequestError("URL has no host")
+        raise UnsafeRequestError("UNSAFE_REQUEST_URL_NO_HOST")
     port = parts.port or 443
     resolve_public_addresses(parts.hostname, port)
     return parts.hostname, port
@@ -172,9 +174,7 @@ def sanitize_headers(headers: dict) -> dict:
             continue
         text = "" if value is None else str(value)
         if "\n" in text or "\r" in text or "\n" in str(name) or "\r" in str(name):
-            raise UnsafeRequestError(
-                f"Header '{name}' contains a newline and would allow header injection"
-            )
+            raise UnsafeRequestError("UNSAFE_REQUEST_HEADER_NEWLINE", header=name)
         clean[str(name)] = text
     return clean
 
@@ -196,7 +196,7 @@ async def request(
 
     upper = (method or "").upper()
     if upper not in ALLOWED_METHODS:
-        raise UnsafeRequestError(f"HTTP method '{method}' is not allowed")
+        raise UnsafeRequestError("UNSAFE_REQUEST_METHOD_NOT_ALLOWED", method=method)
 
     validate_url(url)
     safe_headers = sanitize_headers(headers or {})
