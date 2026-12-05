@@ -33,6 +33,7 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
+import software.amazon.awssdk.services.dynamodb.model.ScanRequest
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 
 /**
@@ -184,6 +185,28 @@ class GraphRepository(
                 logger.error("Failed to list graph nodes for customer $customerId", e)
                 emptyList()
             }
+        }
+
+    /** Live (version 0, not deleted) nodes of one type across every account: a full-table scan for admin migrations. */
+    suspend fun scanLiveGraphNodesOfType(nodeType: String): List<Map<String, AttributeValue>> =
+        withContext(Dispatchers.IO) {
+            val items = mutableListOf<Map<String, AttributeValue>>()
+            var startKey: Map<String, AttributeValue>? = null
+            do {
+                val builder = ScanRequest.builder()
+                    .tableName(CUSTOMER_GRAPH_NODES_TABLE)
+                    .filterExpression("#v = :zero AND #t = :type AND attribute_not_exists(#da)")
+                    .expressionAttributeNames(mapOf("#v" to VERSION_KEY, "#t" to NODE_TYPE_KEY, "#da" to DELETED_AT_KEY))
+                    .expressionAttributeValues(mapOf(
+                        ":zero" to AttributeValue.builder().n("0").build(),
+                        ":type" to AttributeValue.builder().s(nodeType).build(),
+                    ))
+                if (!startKey.isNullOrEmpty()) builder.exclusiveStartKey(startKey)
+                val response = dynamoDbClient.scan(builder.build())
+                items.addAll(response.items())
+                startKey = if (response.hasLastEvaluatedKey()) response.lastEvaluatedKey() else null
+            } while (!startKey.isNullOrEmpty())
+            items
         }
 
     suspend fun getCustomerGraphNodeVersions(nodeId: String): List<Map<String, AttributeValue>> =
@@ -516,6 +539,29 @@ class GraphRepository(
                 emptyList()
             }
         }
+
+    /**
+     * [listCustomerGraphs] and [listCustomerGraphNodes] for a check that must
+     * fail closed: every page is read, and a failed read throws instead of
+     * reading as "none".
+     */
+    suspend fun listCustomerGraphsOrThrow(customerId: String): List<Map<String, AttributeValue>> =
+        withContext(Dispatchers.IO) { liveItemsOf(CUSTOMER_GRAPHS_TABLE, CUSTOMER_GRAPHS_GSI_KEY, customerId) }
+
+    suspend fun listCustomerGraphNodesOrThrow(customerId: String): List<Map<String, AttributeValue>> =
+        withContext(Dispatchers.IO) { liveItemsOf(CUSTOMER_GRAPH_NODES_TABLE, CUSTOMER_GRAPH_NODES_GSI_KEY, customerId) }
+
+    private fun liveItemsOf(table: String, index: String, customerId: String): List<Map<String, AttributeValue>> =
+        dynamoDbClient.queryPaginator(
+            QueryRequest.builder()
+                .tableName(table)
+                .indexName(index)
+                .keyConditionExpression("#cid = :cid")
+                .filterExpression("attribute_not_exists(#da)")
+                .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY, "#da" to DELETED_AT_KEY))
+                .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
+                .build()
+        ).items().toList()
 
     suspend fun getDefaultCustomerGraph(customerId: String): Map<String, AttributeValue>? =
         withContext(Dispatchers.IO) {

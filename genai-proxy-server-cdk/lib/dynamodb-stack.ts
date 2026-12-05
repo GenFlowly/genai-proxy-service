@@ -680,6 +680,22 @@ export class DynamoDBStack extends cdk.Stack {
             },
         };
 
+        // The helper library: helper profiles (spawn_agent subagents) an
+        // account defines once and any of its agents reuses. PK=customerId
+        // ("System" for the read-only built-ins every account sees),
+        // SK=helperId. No GSI: listing and lookups always carry the account.
+        const customerHelpersTableProps: CreateTableProps = {
+            tableName: 'CustomerHelpers',
+            partitionKey: {
+                name: 'customerId',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'helperId',
+                type: dynamodb.AttributeType.STRING,
+            },
+        };
+
         // One customer's use of one agent, their own or a System one: chat
         // turns that ran it (atomic ADD) and when the last one did. PK=customerId,
         // SK=graphId, so a System agent's use is never shared between customers
@@ -808,6 +824,7 @@ export class DynamoDBStack extends cdk.Stack {
         const customerMemoryTable = createDefaultDynamoDbTable(this, customerMemoryTableProps);
         const nodePresetsTable = createDefaultDynamoDbTable(this, nodePresetsTableProps);
         const customerProjectsTable = createDefaultDynamoDbTable(this, customerProjectsTableProps);
+        const customerHelpersTable = createDefaultDynamoDbTable(this, customerHelpersTableProps);
         const customerAgentUsageTable = createDefaultDynamoDbTable(this, customerAgentUsageTableProps);
         const purgeJobsTable = createDefaultDynamoDbTable(this, purgeJobsTableProps);
         const usageRateCardTable = createDefaultDynamoDbTable(this, usageRateCardTableProps);
@@ -823,7 +840,7 @@ export class DynamoDBStack extends cdk.Stack {
             usernameLookupTable, customerNotesTable, customerDeveloperApiKeyTable,
             requestAgentMapTable, customerMemoryTable, nodePresetsTable, customerProjectsTable,
             purgeJobsTable, usageRateCardTable, vectorSyncPendingTable, contentReportsTable, customerBlocksTable,
-            customerAgentUsageTable
+            customerHelpersTable, customerAgentUsageTable
         );
     }
 }

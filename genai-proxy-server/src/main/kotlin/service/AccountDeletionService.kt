@@ -264,6 +264,7 @@ class AccountDeletionService(
             DynamoDBConstants.VECTOR_SYNC_PENDING_TABLE to DynamoDBConstants.VECTOR_SYNC_ITEM_KEY,
             DynamoDBConstants.CUSTOMER_TOOLS_TABLE to DynamoDBConstants.TOOL_NAME_KEY,
             DynamoDBConstants.CUSTOMER_AGENT_USAGE_TABLE to DynamoDBConstants.GRAPH_ID_KEY,
+            DynamoDBConstants.CUSTOMER_HELPERS_TABLE to DynamoDBConstants.HELPER_ID_KEY,
         )
 
         /** Keys and connection settings, deleted only after the vectors they reach. */

@@ -14,6 +14,7 @@ from content_logging import LOG_USER_CONTENT
 from graph import node_types
 from graph.dynamic_graph import get_or_build_graph, _DEFAULT_MAX_ITERATIONS
 from graph.graph_loader import get_default_graph_and_nodes, get_graph_and_nodes_by_id
+from graph.helper_loader import attach_helpers
 from graph.image_normalize import ImageNormalizationError
 from graph.instruction_loader import get_instruction_text
 from graph.entitlements import entitled_tools
@@ -254,6 +255,7 @@ def _resolve_graph(customer_id: str, graph_id: str | None = None) -> tuple:
     cache_key = f"graph#{graph_id}" if graph_id else customer_id
     graph, max_iterations = get_or_build_graph(cache_key, graph_record, nodes)
     node_type_map, node_configs, streaming_nodes = _build_node_configs(nodes)
+    attach_helpers(customer_id, node_type_map, node_configs)
     node_name_map = {n["nodeId"]: n.get("name") or n["nodeType"] for n in nodes}
 
     return graph, node_type_map, node_name_map, node_configs, streaming_nodes, max_iterations

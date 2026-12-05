@@ -124,15 +124,17 @@ class SpawnAgentTool(GraphTool):
             )
 
         agent_type = (args.get("agent_type") or "").strip() or None
-        profile = resolve_profile(context.runtime.get("subagents"), agent_type)
+        library_only = bool(context.runtime.get("library_only"))
+        profile = resolve_profile(context.runtime.get("subagents"), agent_type, implicit_general=not library_only)
         if profile is None:
             known = ", ".join(
                 p.get("name", "?") for p in context.runtime.get("subagents") or []
             )
+            hint = "" if library_only else " (or omit agent_type for general)"
             return ToolResult(
                 content=(
-                    f"Error: unknown agent_type '{agent_type}'. Available: "
-                    f"{known or 'general'} (or omit agent_type for general)."
+                    f"Error: unknown agent_type '{agent_type or 'general'}'. Available: "
+                    f"{known or ('none' if library_only else 'general')}{hint}."
                 )
             )
 

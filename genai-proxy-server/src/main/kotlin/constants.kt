@@ -288,6 +288,11 @@ object DynamoDBConstants {
     // GSI on SharedInstructions keyed by instructionId (who is an entity shared with).
     const val SHARED_INSTRUCTIONS_GSI_KEY = "instructionIdIndex"
 
+    // The helper library (spawn_agent subagent profiles). PK customerId
+    // ("System" for the built-ins every account sees), SK helperId.
+    const val CUSTOMER_HELPERS_TABLE = "CustomerHelpers"
+    const val HELPER_ID_KEY = "helperId"
+
     // Admin-curated pre-made nodes for the graph editor palette. PK=presetId.
     // Attributes: name, nodeType, description, config (JSON string),
     // requiredAttributes (list<string>), sortOrder (number).

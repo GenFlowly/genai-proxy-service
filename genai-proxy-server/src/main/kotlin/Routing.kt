@@ -8,6 +8,8 @@ import com.genflowly.activity.agent.registerForkAgentRoutes
 import com.genflowly.activity.agent.registerGetAgentRoutes
 import com.genflowly.activity.agent.registerGetCustomerAgentsRoutes
 import com.genflowly.activity.agent.registerNodePresetRoutes
+import com.genflowly.activity.helper.registerHelperAdminRoutes
+import com.genflowly.activity.helper.registerHelperRoutes
 import com.genflowly.activity.agent.registerUpdateAgentRoutes
 import com.genflowly.activity.conversation.registerCreateConversationShareRoutes
 import com.genflowly.activity.conversation.registerCreateConversationTitleRoutes
@@ -209,6 +211,9 @@ object Routes {
     const val ADMIN_DEFAULT_GRAPH = "$API_V1/admin/default-graph"
     const val ADMIN_SYSTEM_AGENTS = "$API_V1/admin/system-agents"
 
+    const val HELPERS = "$API_V1/helpers"
+    const val HELPER = "$API_V1/helpers/{helperId}"
+    const val ADMIN_HELPERS_MIGRATE = "$API_V1/admin/helpers/migrate"
     const val NODE_PRESETS = "$API_V1/node-presets"
     const val ADMIN_NODE_PRESETS = "$API_V1/admin/node-presets"
     const val ADMIN_NODE_PRESET = "$API_V1/admin/node-presets/{presetId}"
@@ -273,6 +278,8 @@ fun Application.configureRouting(
     conversationIndexingService: com.genflowly.service.ConversationIndexingService,
     contentReportService: com.genflowly.service.ContentReportService,
     blockService: com.genflowly.service.BlockService,
+    helperService: com.genflowly.service.HelperService,
+    helperMigrationService: com.genflowly.service.HelperMigrationService,
     appConfig: AppConfig,
 ) {
     routing {
@@ -375,6 +382,8 @@ fun Application.configureRouting(
         registerDefaultGraphRoutes(graphService, customerProfileService, appConfig)
         registerSystemAgentsRoutes(graphService, customerProfileService, appConfig)
         registerNodePresetRoutes(nodePresetService, customerProfileService, appConfig)
+        registerHelperRoutes(helperService, customerProfileService)
+        registerHelperAdminRoutes(helperMigrationService, customerProfileService, appConfig)
         registerVoiceSessionRoutes(customerProfileService, voiceSessionService)
         registerGetVoiceModelsRoutes(aiModelsService, customerProfileService)
         registerVoiceClientSecretRoutes(customerProfileService, voiceSessionService)

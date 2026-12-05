@@ -71,6 +71,8 @@ class GraphService(
     private val instructionRepository: InstructionRepository,
     private val requestAgentMapRepository: RequestAgentMapRepository,
     private val cacheVersionService: CacheVersionService,
+    /** Checks the helperIds an LLM step lists; null skips the check. */
+    private val helperService: HelperService? = null,
     /** The owner's own tools, which a step may list besides the built-ins; null skips the tools check. */
     private val customerToolsRepository: CustomerToolsRepository? = null,
 ) {
@@ -248,6 +250,7 @@ class GraphService(
         )
         configById.forEach { (nodeId, config) ->
             validateInstructionRef(nodeId, config, nodeTypeById[nodeId])
+            validateHelperRefs(SYSTEM_GRAPH_OWNER, nodeId, config)
         }
 
         req.nodes.forEach { node ->
@@ -775,6 +778,7 @@ class GraphService(
         )
         configById.forEach { (nodeId, config) ->
             validateInstructionRef(nodeId, config, nodeTypeById[nodeId])
+            validateHelperRefs(ownerId, nodeId, config)
         }
 
         req.nodes.forEach { node ->
@@ -938,6 +942,7 @@ class GraphService(
         )
         nodePatchConfigs.forEach { (nodeId, config) ->
             validateInstructionRef(nodeId, config, nodeTypeById[nodeId])
+            validateHelperRefs(ownerId, nodeId, config)
         }
 
         // ── Apply: create added nodes, patch nodes, remove nodes, patch graph ─
@@ -1021,6 +1026,14 @@ class GraphService(
         } else {
             val branches = obj["branches"] as? JsonArray ?: return config
             JsonObject(obj + ("branches" to JsonArray(branches.map { (it as? JsonArray)?.let(::swap) ?: it }))).toString()
+        }
+    }
+
+    /** An LLM step may list only helpers its owner can use: its own or a built-in. */
+    private suspend fun validateHelperRefs(ownerId: String, nodeId: String, config: String) {
+        val service = helperService ?: return
+        HelperService.helperIdsOf(config).forEach { helperId ->
+            require(service.isUsableBy(ownerId, helperId)) { "Node '$nodeId' lists unknown helper '$helperId'." }
         }
     }
 
