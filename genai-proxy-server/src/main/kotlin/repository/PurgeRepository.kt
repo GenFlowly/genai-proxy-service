@@ -388,6 +388,13 @@ class PurgeRepository(
     suspend fun deleteCustomerPartition(customerId: String, table: String, sortKey: String?): Int =
         deletePartition(table, CUSTOMER_ID_KEY, customerId, sortKey)
 
+    /** Every provider stats row of [customerId]'s agents: the table's partition key holds the customerId. */
+    suspend fun deleteProviderStats(customerId: String): Int =
+        deletePartition(
+            DynamoDBConstants.AGENT_PROVIDER_STATS_TABLE, DynamoDBConstants.PROVIDER_STATS_AGENT_KEY, customerId,
+            DynamoDBConstants.PROVIDER_STATS_RECORD_KEY,
+        )
+
     /** Customer ids of every profile under the login [sub], one per app. */
     suspend fun customerIdsForSub(sub: String): List<String> =
         values(

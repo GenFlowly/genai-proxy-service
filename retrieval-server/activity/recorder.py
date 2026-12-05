@@ -471,6 +471,8 @@ def _llm_payload(output: dict, structured: bool) -> dict:
     entry = _last_trace(output)
     if entry.get("error"):
         fields["error"] = entry["error"]
+    if entry.get("audit"):
+        fields["audit"] = entry["audit"]
     if entry.get("round") is not None:
         fields["round"] = entry["round"]
         fields["maxRounds"] = entry.get("max_rounds")

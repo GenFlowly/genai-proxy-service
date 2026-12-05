@@ -121,6 +121,14 @@ class LlmStepTests(unittest.TestCase):
         payload = _llm_payload({"tool_calls": calls}, structured=False)
         self.assertEqual([c["id"] for c in payload["tool_calls"]], ["c0", "c1", "c2"])
 
+    def test_a_step_s_audited_values_reach_its_end(self):
+        audit = {"atomic_claims": [{"id": "c1", "answer": {"vendor": "xai", "model": "grok-4.3"}, "claim": "324 m."}]}
+        payload = _llm_payload({"scratch": {"atomic_claims": []},
+                                "trace": [{"node": "QUERY_ANALYZER", "prompt": "p", "audit": audit}]},
+                               structured=False)
+        self.assertEqual(payload["audit"], audit)
+        self.assertNotIn("audit", _llm_payload({"generated_response": "Hi"}, structured=False))
+
     def test_an_answer_and_a_structured_answer(self):
         self.assertEqual(_llm_payload({"generated_response": "Hi"}, structured=False)["outcome"], "answer")
         self.assertEqual(_llm_payload({"generated_response": "{}"}, structured=True)["outcome"], "structured")

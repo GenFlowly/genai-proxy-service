@@ -1,0 +1,29 @@
+[
+  {"v": 2, "at": 0, "type": "turn.start"},
+  {"v": 2, "at": 50, "type": "step.start", "id": "ANS:1", "kind": "llm", "node": "ANS", "name": "Answer + claims", "forEach": "FE1", "branch": 1, "label": "OpenAI · gpt-5.4-nano"},
+  {"v": 2, "at": 50, "type": "step.start", "id": "ANS:2", "kind": "llm", "node": "ANS", "name": "Answer + claims", "forEach": "FE1", "branch": 2, "label": "xAI · grok-4.3"},
+  {"v": 2, "at": 2700, "type": "step.end", "id": "ANS:1", "kind": "llm", "node": "ANS", "name": "Answer + claims", "duration_ms": 2650, "outcome": "output", "forEach": "FE1", "branch": 1, "label": "OpenAI · gpt-5.4-nano"},
+  {"v": 2, "at": 2700, "type": "step.branch", "node": "FE1", "name": "Each vendor answers", "branch": 1, "label": "OpenAI · gpt-5.4-nano", "status": "ok", "duration_ms": 2650, "item": {"vendor": "openai", "model": "gpt-5.4-nano"}},
+  {"v": 2, "at": 6700, "type": "step.end", "id": "ANS:2", "kind": "llm", "node": "ANS", "name": "Answer + claims", "duration_ms": 6650, "outcome": "output", "forEach": "FE1", "branch": 2, "label": "xAI · grok-4.3"},
+  {"v": 2, "at": 6700, "type": "step.branch", "node": "FE1", "name": "Each vendor answers", "branch": 2, "label": "xAI · grok-4.3", "status": "ok", "duration_ms": 6650, "item": {"vendor": "xai", "model": "grok-4.3"}},
+  {"v": 2, "at": 6700, "type": "step.start", "id": "EXT:1", "kind": "llm", "node": "EXT", "name": "Extract claims"},
+  {"v": 2, "at": 8900, "type": "step.end", "id": "EXT:1", "kind": "llm", "node": "EXT", "name": "Extract claims", "duration_ms": 2200, "outcome": "output", "audit": {"atomic_claims": [
+    {"answer": {"vendor": "openai", "model": "gpt-5.4-nano"}, "claim": "The Eiffel Tower is about 330 meters tall.", "id": "c0000000001"},
+    {"answer": {"vendor": "openai", "model": "gpt-5.4-nano"}, "claim": "The Eiffel Tower was built from 1887 to 1889.", "id": "c0000000002"},
+    {"answer": {"vendor": "openai", "model": "gpt-5.4-nano"}, "claim": "The Eiffel Tower was completed in 1889.", "id": "c0000000003"},
+    {"answer": {"vendor": "xai", "model": "grok-4.3"}, "claim": "The Eiffel Tower is 324 meters tall including antennas.", "id": "c0000000004"},
+    {"answer": {"vendor": "xai", "model": "grok-4.3"}, "claim": "The Eiffel Tower was completed in 1889.", "id": "c0000000005"}
+  ]}},
+  {"v": 2, "at": 8900, "type": "step.start", "id": "ALN:1", "kind": "llm", "node": "ALN", "name": "Align"},
+  {"v": 2, "at": 14000, "type": "step.end", "id": "ALN:1", "kind": "llm", "node": "ALN", "name": "Align", "duration_ms": 5100, "outcome": "output", "round": 2, "maxRounds": 12, "audit": {"matrix": [
+    {"fact": "Height", "reference": "The Eiffel Tower is about 330 meters tall.", "labels": "OpenAI: agree; xAI: disagree", "agree": ["c0000000001"], "disagree": ["c0000000004"], "difference": "330 m vs 324 m"},
+    {"fact": "Construction years", "reference": "The Eiffel Tower was built from 1887 to 1889.", "labels": "OpenAI: agree; xAI: omitted", "agree": ["c0000000002"], "disagree": [], "difference": ""},
+    {"fact": "Completion", "reference": "The Eiffel Tower was completed in 1889.", "labels": "OpenAI: agree; xAI: agree", "agree": ["c0000000003", "c0000000005"], "disagree": [], "difference": ""}
+  ]}},
+  {"v": 2, "at": 14000, "type": "step.start", "id": "CHK:1", "kind": "llm", "node": "CHK", "name": "Check evidence", "forEach": "FE2", "branch": 1, "label": "The Eiffel Tower is about 330 meters tall."},
+  {"v": 2, "at": 21000, "type": "step.end", "id": "CHK:1", "kind": "llm", "node": "CHK", "name": "Check evidence", "duration_ms": 7000, "outcome": "output", "forEach": "FE2", "branch": 1, "label": "The Eiffel Tower is about 330 meters tall.", "audit": {"verdict": "supported", "citations": "[1] [2]"}},
+  {"v": 2, "at": 21000, "type": "step.branch", "node": "FE2", "name": "Each disputed claim", "branch": 1, "label": "The Eiffel Tower is about 330 meters tall.", "status": "ok", "duration_ms": 7000, "item": {"claim": "The Eiffel Tower is about 330 meters tall.", "why": "324 m vs 330 m", "claims": ["c0000000001", "c0000000004"]}},
+  {"v": 2, "at": 21000, "type": "step.start", "id": "REP:1", "kind": "llm", "node": "REP", "name": "Report"},
+  {"v": 2, "at": 24600, "type": "step.end", "id": "REP:1", "kind": "llm", "node": "REP", "name": "Report", "duration_ms": 3600, "outcome": "answer"},
+  {"v": 2, "at": 24700, "type": "turn.end", "duration_ms": 24700, "outcome": "completed", "cited": [1, 2]}
+]

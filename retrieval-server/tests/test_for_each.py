@@ -233,6 +233,7 @@ class ForEachTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(isinstance(e["duration_ms"], int) and e["node"] == "FE" for e in branches))
         self.assertEqual(branches[0]["name"], "For each vendor")
         self.assertIn("claude-c is down", branches[2]["error"])
+        self.assertEqual([e.get("item") for e in branches], VENDORS)  # each branch names its item
         starts = [e for e in events if e["type"] == "step.start"]
         self.assertNotIn("FE", {e["node"] for e in starts})
         inner = sorted((e["branch"], e["label"], e["forEach"]) for e in starts if e["node"] == "Ans")

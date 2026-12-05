@@ -122,6 +122,9 @@ def specs(nodes: list[dict]) -> dict[str, dict]:
 
 
 _BLIND_LABELS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+# A branch's item goes into its activity record (a claim and its ids, a
+# vendor and model) when it is at most this long as JSON.
+_ITEM_IN_LOG_MAX_CHARS = 2000
 
 
 # Names a vendor's models go by besides the vendor's and the model ids'.
@@ -404,6 +407,8 @@ def node(for_each_id: str, spec: dict, branch_graph, calls_per_step: int, recurs
                           "duration_ms": int((time.monotonic() - started) * 1000)}
                 if error:
                     record["error"] = error
+                if len(json.dumps(item, ensure_ascii=False, default=str)) <= _ITEM_IN_LOG_MAX_CHARS:
+                    record["item"] = item
                 await adispatch_custom_event(BRANCH_FINISHED_EVENT, record, config=config)
                 return entry, out, record
 

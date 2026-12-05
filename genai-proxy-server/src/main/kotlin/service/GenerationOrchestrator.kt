@@ -61,7 +61,8 @@ class GenerationOrchestrator(
     private val appScope: AppScope,
     private val runsClient: RunsClient,
     private val conversationManagementService: ConversationManagementService,
-    private val customerEntitlementService: CustomerEntitlementService
+    private val customerEntitlementService: CustomerEntitlementService,
+    private val providerStatsService: ProviderStatsService? = null,
 ) {
     private val logger = LoggerFactory.getLogger("GenerationOrchestrator")
 
@@ -189,6 +190,25 @@ class GenerationOrchestrator(
                     ?: return@runCatching
                 graphRepository.recordAgentUse(customerId, graphId)
             }.onFailure { logger.warn("Could not count a turn on agent {}: {}", agentId ?: "(default)", it.message) }
+        }
+    }
+
+    /**
+     * A finished comparison run's per-provider stats, under the agent it ran
+     * (resolved like [recordAgentUse]). Launched, so the stats never delay
+     * the turn; a run without claims records nothing.
+     */
+    private fun recordProviderStats(customerId: String, agentId: String?, runId: String, activity: List<String>) {
+        val stats = providerStatsService ?: return
+        appScope.launch {
+            runCatching {
+                if (ClaimAudit.of(activity) == null) return@runCatching
+                val graphId = agentId?.takeIf { it.isNotBlank() }
+                    ?: defaultGraphId(customerId)
+                    ?: defaultGraphId(SYSTEM_GRAPH_OWNER)
+                    ?: return@runCatching
+                stats.recordRun(customerId, graphId, runId, activity, java.time.Instant.now().toString())
+            }.onFailure { logger.warn("Could not record provider stats of run {}: {}", runId, it.message) }
         }
     }
 
@@ -631,6 +651,7 @@ class GenerationOrchestrator(
             // set (one entry per vendor), captured so the finally removes exactly
             // this one — not the sibling vendors' still-in-flight runs.
             var pendingRunEntry: com.genflowly.repository.PendingRun? = null
+            var durableRunId: String? = null
             try {
                 val resolvedMaxTokens = modelCatalogService.resolveMaxTokens(
                     vendor = config.aiVendor,
@@ -696,6 +717,7 @@ class GenerationOrchestrator(
                             turnId = turnId,
                             runId = if (testRun) TestRuns.newRunId(customerId) else null
                         )
+                        durableRunId = startedRunId
                         if (startedRunId != null) {
                             // Register for durable cancel FIRST — addPendingRun below
                             // suspends, and a user cancel landing in that gap would
@@ -838,6 +860,7 @@ class GenerationOrchestrator(
                         stopReason = capturedStopReason
                     )
                     conversationService.addMessageInConversation(responseMessage)
+                    if (success && !cancelled) recordProviderStats(customerId, agentId, durableRunId ?: responseMessageId, capturedActivity.toList())
                 }
                 // Durable run finished — remove just this run from the pending set
                 // (the other vendors' in-flight runs stay reattachable). No-op when

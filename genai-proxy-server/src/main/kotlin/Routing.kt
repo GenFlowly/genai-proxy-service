@@ -7,6 +7,7 @@ import com.genflowly.activity.agent.registerDeleteAgentRoutes
 import com.genflowly.activity.agent.registerForkAgentRoutes
 import com.genflowly.activity.agent.registerGetAgentRoutes
 import com.genflowly.activity.agent.registerAgentSpecRoutes
+import com.genflowly.activity.agent.registerProviderStatsRoutes
 import com.genflowly.activity.agent.registerGetCustomerAgentsRoutes
 import com.genflowly.activity.agent.registerNodePresetRoutes
 import com.genflowly.activity.helper.registerHelperAdminRoutes
@@ -192,6 +193,7 @@ object Routes {
     const val UPDATE_AGENT = "$API_V1/agents/{graphId}"
     const val DELETE_AGENT = "$API_V1/agents/{graphId}"
     const val FORK_AGENT = "$API_V1/agents/{graphId}/fork"
+    const val AGENT_PROVIDER_STATS = "$API_V1/agents/{graphId}/provider-stats"
 
     const val DEVELOPER_API_KEYS = "$API_V1/developer/api-keys"
     const val DEVELOPER_API_KEY = "$API_V1/developer/api-keys/{keyId}"
@@ -286,6 +288,7 @@ fun Application.configureRouting(
     helperService: com.genflowly.service.HelperService,
     helperMigrationService: com.genflowly.service.HelperMigrationService,
     agentSpecService: com.genflowly.service.AgentSpecService,
+    providerStatsService: com.genflowly.service.ProviderStatsService,
     appConfig: AppConfig,
 ) {
     routing {
@@ -360,6 +363,7 @@ fun Application.configureRouting(
         registerCreateGraphAgentRoutes(graphService, customerProfileService)
         registerGetAgentRoutes(graphService, customerProfileService)
         registerAgentSpecRoutes(agentSpecService, customerProfileService)
+        registerProviderStatsRoutes(providerStatsService, customerProfileService)
         registerUpdateAgentRoutes(graphService, customerProfileService, appConfig)
         registerForkAgentRoutes(graphService, customerProfileService)
         registerCustomerRequestAgentRoutes(customerRequestAgentMapService, customerProfileService)

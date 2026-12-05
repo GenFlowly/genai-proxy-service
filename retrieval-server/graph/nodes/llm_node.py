@@ -788,6 +788,16 @@ async def _compact_loop_messages(
     return replay, {"compaction": {"summary": new_summary.strip(), "upto": upto + last_assistant}}, usage
 
 
+def _run_id(state: RetrievalState) -> str:
+    """The durable run's id (its checkpoint thread), else the turn's."""
+    try:
+        from langgraph.config import get_config
+        thread = (get_config().get("configurable") or {}).get("thread_id")
+    except RuntimeError:
+        thread = None
+    return str(thread or state.get("turn_id") or "")
+
+
 def _trace_entry(node_label: str, prompt: str, response) -> dict:
     text = response if isinstance(response, str) else json.dumps(response, default=str)
     return {"trace": [{
@@ -1413,9 +1423,14 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                 if found:
                     path, problem = found[0]
                     raise output_contract.StepOutputError(node_id or agent_type, path, problem)
+            labels = output_contract.blind_labels(state.get("scratch") or {})
+            value = output_contract.stamp_ids(value, output_fields, _run_id(state), labels)
             result = _merge_outputs([_route_output(f["key"], value.get(f["key"])) for f in output_fields])
             result["usage"] = usage
             result.update(_trace_entry(agent_type, rendered_input, json.dumps(value, ensure_ascii=False)))
+            audit = output_contract.audit_of(value, output_fields, labels)
+            if audit:
+                result["trace"][0]["audit"] = audit
             if round_no is not None:
                 result["rounds"] = {round_key: round_no}
                 result["trace"][0].update(round=round_no, max_rounds=rounds_cap)
