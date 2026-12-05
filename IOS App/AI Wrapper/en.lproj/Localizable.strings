@@ -62,7 +62,7 @@
 "agentsPage.agentTile.toolCount_one" = "{{count}} tool";
 "agentsPage.agentTile.toolCount_other" = "{{count}} tools";
 "agentsPage.agentTile.toolsUnlisted" = "tools";
-"agentsPage.agentTile.loopLine" = "calls tools in a loop · up to {{rounds}} rounds";
+"agentsPage.agentTile.loopLine" = "calls tools in a loop until it answers · up to {{rounds}} rounds";
 "agentsPage.agentTile.toolsLabel" = "Tools";
 "agentsPage.agentTile.moreTools" = "+{{more}}";
 "agentsPage.agentTile.moreToolsAriaLabel" = "Show {{more}} more tools";

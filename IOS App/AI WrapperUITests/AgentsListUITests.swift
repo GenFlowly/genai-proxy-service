@@ -40,7 +40,7 @@ final class AgentsListUITests: XCTestCase {
 
         toggle.tap()
         XCTAssertTrue(steps.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["calls tools in a loop · up to 40 rounds"].exists)
+        XCTAssertTrue(app.staticTexts["calls tools in a loop until it answers · up to 40 rounds"].exists)
         XCTAssertTrue(app.staticTexts["8 tools"].exists)
         shot(app, "expanded-light")
 

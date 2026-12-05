@@ -125,12 +125,16 @@ extension AgentPath {
             }
         }
 
-        let writesAnswer: (String) -> Bool = { id in
+        let writesAnswerItself: (String) -> Bool = { id in
             guard let node = nodes[id] else { return false }
             if node.nodeType == "RESPONSE_GENERATOR" { return true }
             guard node.nodeType == "GENERATION" else { return false }
             let key = configs[id]?["output_key"] as? String ?? ""
             return key.isEmpty || key == "generated_response"
+        }
+        // A flow step writes the answer when a step inside it does.
+        let writesAnswer: (String) -> Bool = { id in
+            writesAnswerItself(id) || innerOf(id).contains(where: writesAnswerItself)
         }
         let answerId = mainLine.last(where: writesAnswer)
 
@@ -150,7 +154,7 @@ extension AgentPath {
             return Self.chip(
                 node: node,
                 config: configs[id] ?? [:],
-                isAnswer: id == answerId,
+                isAnswer: id == answerId && Self.llmTypes.contains(node.nodeType),
                 callsTools: callsTools(id),
                 toolCount: Self.llmTypes.contains(node.nodeType) ? toolsOf(id)?.count : nil,
                 innerCount: innerOf(id).count
@@ -256,8 +260,9 @@ extension AgentPath {
             noun = String(name.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
         } else if let from = config["itemsFrom"] as? String {
             noun = from.hasSuffix("s") ? String(from.dropLast()) : from
-        } else if let first = (config["items"] as? [[String: Any]])?.first?.keys.sorted().first {
-            noun = first
+        } else if let keys = (config["items"] as? [[String: Any]])?.first?.keys.sorted(), !keys.isEmpty {
+            // Items with a vendor are vendors, whatever else they carry (a model).
+            noun = keys.contains("vendor") ? "vendor" : keys[0]
         }
         if noun.isEmpty { noun = L("agentsPage.agentTile.item") }
         if let items = config["items"] as? [Any] {

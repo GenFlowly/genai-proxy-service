@@ -110,6 +110,48 @@ struct AgentPathTests {
         #expect(AgentPath.forEachTitle(name: "Run", config: ["items": [1, 2]]) == "2 items")
     }
 
+    @Test func vendorItemsAreVendorsWhateverElseTheyCarry() {
+        let items: [[String: Any]] = [["vendor": "openai", "model": "gpt-5.4-nano"], ["vendor": "xai", "model": "grok-4.3"]]
+        #expect(AgentPath.forEachTitle(name: "Each vendor answers", config: ["items": items]) == "2 vendors")
+        #expect(AgentPath.forEachTitle(name: "Cities", config: ["items": [["city": "Kyoto"]]]) == "1 city")
+    }
+
+    @Test func aLongPathKeepsTheLoopThatHoldsTheAnswer() {
+        let path = AgentPath(agent: Self.agent(
+            nodes: [
+                ("classify", "GENERATION", "Classify", ["output_key": "kind"]),
+                ("plan", "GENERATION", "Plan", ["output_key": "plan"]),
+                ("research", "GENERATION", "Research", ["output_key": "notes"]),
+                ("drafting", "LOOP", "Drafting", ["steps": ["draft", "critique"], "maxPasses": 3]),
+                ("draft", "GENERATION", "Draft", [:]),
+                ("critique", "GENERATION", "Critique", ["output_key": "critique"]),
+                ("review", "HUMAN_INPUT", "Review", [:]),
+            ],
+            plain: [("classify", "plan"), ("plan", "research"), ("research", "drafting"), ("drafting", "review"), ("review", AgentPath.endId)],
+            entry: "classify"
+        ))
+        #expect(titles(path) == ["Classify", "+2 steps", "Drafting", "Review"])
+        #expect(path.chips[2].kind == .loop && path.chips[2].line == "Loop · ≤ 3")
+    }
+
+    @Test func helpersCountLibraryHelpersStepsRunAsAHelperAndInlineOnesOnce() {
+        let path = AgentPath(agent: Self.agent(
+            nodes: [
+                ("agent", "GENERATION", "Agent", ["output_key": "draft", "helperIds": ["HLP_A", "HLP_B"]]),
+                ("check", "GENERATION", "Check", ["output_key": "notes", "helperIds": ["HLP_B"]]),
+                ("reviewer", "QUERY_ANALYZER", "Reviewer", ["output_key": "verdict", "helper": "HLP_REVIEWER"]),
+                ("tools", "TOOL_EXECUTOR", "Tools", ["subagents": [["name": "researcher"]]]),
+            ],
+            plain: [("agent", "check"), ("check", "reviewer"), ("reviewer", AgentPath.endId)],
+            entry: "agent"
+        ))
+        #expect(path.helperCount == 4)
+    }
+
+    @Test func theLoopLineSaysTheLoopRunsUntilItAnswers() {
+        #expect(L("agentsPage.agentTile.loopLine", ["rounds": 40]) == "calls tools in a loop until it answers · up to 40 rounds")
+    }
+
     @Test func helpersCountLibraryInlineAndStepHelpersOnce() {
         let agent = Self.agent(
             nodes: [
