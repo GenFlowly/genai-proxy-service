@@ -165,6 +165,20 @@ class ProviderStatsServiceTest {
     }
 
     @Test
+    fun `a checked item whose agreeing ids aren't claims counts by the matrix`() {
+        val edited = events.map { e ->
+            if ("\"step.branch\"" in e && "\"FE2\"" in e) {
+                e.replace(Regex("\"item\": ?\\{.*\\}\\}$"), "\"item\": {\"reference\": \"330 m\", " +
+                    "\"why\": \"x\", \"agree\": [\"Answer A\"], \"disagree\": [\"c0000000004\"]}}")
+            } else e
+        }
+        val counts = ClaimAudit.counts(ClaimAudit.of(edited)!!).associateBy { it.vendor }
+        // Supported, credited to the matrix's agreeing side (OpenAI), as without sides.
+        assertEquals(1, counts.getValue("openai").supported)
+        assertEquals(1, counts.getValue("xai").contradicted)
+    }
+
+    @Test
     fun `a verdict counts for the sides its checked item names, even when that is the minority statement`() {
         // Align put xAI's 324 m statement up for checking, and the evidence contradicts it.
         val edited = events.map { e ->
