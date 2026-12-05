@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -55,6 +56,12 @@ private val logger = KotlinLogging.logger {}
  *     at most, isn't the entry point, has no edges of its own (the Parallel
  *     step orders it), doesn't write the answer and calls no tools. Its
  *     implied edges count for reachability (rule 7).
+ * 16. A For each step lists the LLM or Memory steps each branch runs (the
+ *     same step rules as 15, except its LLM steps may call tools other than
+ *     helpers), takes either a fixed list of items or itemsFrom a key, and
+ *     names the key it saves its results to. maxParallel is 1 to 10
+ *     (default 5), maxItems 1 to 100 (default 20), and a fixed list fits it.
+ *     A step sits inside one Parallel or For each step at most.
  */
 object GraphValidationService {
 
@@ -104,7 +111,7 @@ object GraphValidationService {
         validateEdges(edgesObj, nodeIdSet)
         validateConditionalEdges(edgesObj, nodeIdSet)
         validateCycleSafety(edgesObj)
-        val branchEdges = validateParallels(nodeIds, nodeTypeById, entryPoint, edgesObj, nodeConfigs + nodePatchConfigs)
+        val branchEdges = validateFlowSteps(nodeIds, nodeTypeById, entryPoint, edgesObj, nodeConfigs + nodePatchConfigs)
         validateReachability(entryPoint, nodeIdSet, edgesObj, branchEdges)
     }
 
@@ -377,8 +384,8 @@ object GraphValidationService {
         }
     }
 
-    /** Rule 15; returns each Parallel step's implied edges (to each branch's first step, then along it). */
-    private fun validateParallels(
+    /** Rules 15 and 16; returns each flow step's implied edges (to each branch's first step, then along it). */
+    private fun validateFlowSteps(
         nodeIds: List<String>,
         nodeTypeById: Map<String, String>,
         entryPoint: String,
@@ -394,6 +401,78 @@ object GraphValidationService {
         val targeted = buildAdjacency(edgesObj).values.flatten().toSet()
         val implied = mutableMapOf<String, MutableList<String>>()
         val owner = mutableMapOf<String, String>()
+
+        fun checkStep(id: String, flowId: String, where: String, toolsAllowed: Boolean) {
+            require(id in nodeIds) { "$where names unknown step '$id'." }
+            require(id != flowId && id != entryPoint) { "$where can't hold '$id'." }
+            val previous = owner.put(id, flowId)
+            require(previous == null) {
+                if (previous == flowId || nodeTypeById[previous] == nodeTypeById[flowId] && nodeTypeById[flowId] == "PARALLEL")
+                    "Step '$id' is in more than one Parallel branch."
+                else "Step '$id' is inside both '$previous' and '$flowId'."
+            }
+            val kind = GraphNodeTypes.kinds[nodeTypeById[id]]
+            require(kind == "llm" || kind == "memory") {
+                "$where holds LLM and Memory steps only ('$id' is ${nodeTypeById[id]})."
+            }
+            require(id !in withEdges && id !in targeted) {
+                "$where: '$id' has edges of its own; the ${if (toolsAllowed) "For each" else "Parallel"} step sets a branch's order."
+            }
+            val stepConfig = configOf(id)
+            require((stepConfig?.get("output_key") as? JsonPrimitive)?.content != "generated_response") {
+                "$where: '$id' writes the answer; steps inside a branch write their own keys."
+            }
+            val tools = strings(stepConfig?.get("tools")).orEmpty()
+            require(toolsAllowed || tools.isEmpty()) {
+                "$where: '$id' calls tools; steps inside a branch can't call tools yet."
+            }
+            require("spawn_agent" !in tools) {
+                "$where: '$id' uses helpers; steps inside a For each step can't yet."
+            }
+        }
+
+        fun chain(flowId: String, steps: List<String>) {
+            implied.getOrPut(flowId) { mutableListOf() }.add(steps.first())
+            steps.zipWithNext { a, b -> implied.getOrPut(a) { mutableListOf() }.add(b) }
+        }
+
+        fun intIn(el: JsonElement?, range: IntRange, default: Int, what: String): Int {
+            if (el == null || el is JsonNull) return default
+            val value = (el as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+            require(value != null && value in range) { "$what must be a whole number from ${range.first} to ${range.last}." }
+            return value
+        }
+
+        nodeIds.filter { nodeTypeById[it] == "FOR_EACH" }.forEach { fid ->
+            val where = "Node '$fid'"
+            val config = configOf(fid)
+            val steps = strings(config?.get("steps"))
+            require(config != null && !steps.isNullOrEmpty() && steps.all { !it.isNullOrBlank() }) {
+                "$where: a For each step lists the steps each branch runs."
+            }
+            val items = config["items"]?.takeIf { it !is JsonNull }
+            val itemsFrom = config["itemsFrom"]?.takeIf { it !is JsonNull }
+            require((items == null) != (itemsFrom == null)) {
+                "$where: a For each step runs over a fixed list of items or itemsFrom a key, one of the two."
+            }
+            require(items == null || items is JsonArray) { "$where: items is a list." }
+            require(itemsFrom == null || (itemsFrom as? JsonPrimitive)?.takeIf { it.isString }?.content?.isNotBlank() == true) {
+                "$where: itemsFrom names the key that holds the list."
+            }
+            val saves = (config["saves"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            require(saves != null && outputKeyPattern.matches(saves) && saves != "generated_response") {
+                "$where: saves names the key its results go to (letters, digits and _), never the answer."
+            }
+            intIn(config["maxParallel"], 1..10, 5, "$where: maxParallel")
+            val maxItems = intIn(config["maxItems"], 1..100, 20, "$where: maxItems")
+            require(items == null || (items as JsonArray).size <= maxItems) {
+                "$where has ${(items as JsonArray).size} items; it runs at most $maxItems."
+            }
+            val ids = steps.map { it!! }
+            ids.forEach { checkStep(it, fid, where, toolsAllowed = true) }
+            chain(fid, ids)
+        }
+
         nodeIds.filter { nodeTypeById[it] == "PARALLEL" }.forEach { pid ->
             val config = configOf(pid)
             val branches = (config?.get("branches") as? JsonArray)?.map { strings(it) }
@@ -405,29 +484,9 @@ object GraphValidationService {
                 "Node '$pid': a Parallel step names the keys its join waits for."
             }
             branches.forEachIndexed { i, branch ->
-                val where = "Node '$pid' branch ${i + 1}"
                 val steps = branch!!.map { it!! }
-                steps.forEach { id ->
-                    require(id in nodeIds) { "$where names unknown step '$id'." }
-                    require(id != pid && id != entryPoint) { "$where can't hold '$id'." }
-                    require(owner.put(id, pid) == null) { "Step '$id' is in more than one Parallel branch." }
-                    val kind = GraphNodeTypes.kinds[nodeTypeById[id]]
-                    require(kind == "llm" || kind == "memory") {
-                        "$where holds LLM and Memory steps only ('$id' is ${nodeTypeById[id]})."
-                    }
-                    require(id !in withEdges && id !in targeted) {
-                        "$where: '$id' has edges of its own; the Parallel step sets a branch's order."
-                    }
-                    val stepConfig = configOf(id)
-                    require((stepConfig?.get("output_key") as? JsonPrimitive)?.content != "generated_response") {
-                        "$where: '$id' writes the answer; steps inside a branch write their own keys."
-                    }
-                    require((stepConfig?.get("tools") as? JsonArray).isNullOrEmpty()) {
-                        "$where: '$id' calls tools; steps inside a branch can't call tools yet."
-                    }
-                }
-                implied.getOrPut(pid) { mutableListOf() }.add(steps.first())
-                steps.zipWithNext { a, b -> implied.getOrPut(a) { mutableListOf() }.add(b) }
+                steps.forEach { checkStep(it, pid, "Node '$pid' branch ${i + 1}", toolsAllowed = false) }
+                chain(pid, steps)
             }
         }
         return implied

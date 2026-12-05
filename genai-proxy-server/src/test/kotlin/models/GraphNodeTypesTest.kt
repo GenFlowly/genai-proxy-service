@@ -25,6 +25,7 @@ class GraphNodeTypesTest {
                 "TOOL_EXECUTOR" to "tools",
                 "HUMAN_INPUT" to "human_input",
                 "PARALLEL" to "parallel",
+                "FOR_EACH" to "for_each",
             ),
             GraphNodeTypes.kinds,
         )

@@ -38,7 +38,7 @@ import durable_runtime
 import run_cleanup
 import run_events
 from encoding_library.observability import count, observe
-from graph import allocator, parallel
+from graph import allocator, for_each, parallel
 from graph.dynamic_graph import get_or_build_durable_graph
 from graph.graph_loader import get_default_graph_and_nodes, get_graph_and_nodes_by_id
 from models import ExecuteAgentGraphRequest, RetrieveRequest
@@ -211,9 +211,10 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
     cfg = {"configurable": {"thread_id": run_id}}
     graph_input = state  # dict on a fresh run; Command(resume=...) after an interrupt
     # One activity log for the whole run, across every human-input resume.
+    hidden_types, hidden_names = for_each.hidden_steps(node_configs, node_type_map)
     recorder = ActivityRecorder(
-        node_type_map=node_type_map,
-        node_name_map=node_name_map,
+        node_type_map={**node_type_map, **hidden_types},
+        node_name_map={**node_name_map, **hidden_names},
         streaming_nodes=streaming_nodes,
         structured_output=bool(req.response_schema),
         started_at=request_start,

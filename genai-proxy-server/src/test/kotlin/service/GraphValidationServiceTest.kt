@@ -288,4 +288,64 @@ class GraphValidationServiceTest {
         }
         assertTrue(e.message!!.contains("unreachable from entryPoint 'P': Q"), e.message)
     }
+
+    private fun validateForEach(forEachConfig: String, extra: Map<String, Pair<String, String>> = emptyMap()) {
+        val types = linkedMapOf("F" to "FOR_EACH", "A" to "GENERATION", "Z" to "RESPONSE_GENERATOR")
+        val configs = mutableMapOf("F" to forEachConfig, "A" to """{"output_key":"answer","tools":["web_search"]}""",
+            "Z" to """{"output_key":"generated_response"}""")
+        extra.forEach { (id, typeAndConfig) -> types[id] = typeAndConfig.first; configs[id] = typeAndConfig.second }
+        GraphValidationService.validateAgentUpdate(
+            nodeIds = types.keys.toList(),
+            nodeTypeById = types,
+            entryPoint = "F",
+            edgesJson = """{"edges":[{"from":"F","to":"Z"},{"from":"Z","to":"__end__"}]}""",
+            maxIterations = 10,
+            name = null,
+            isDefault = null,
+            isOnlyGraph = false,
+            nodePatchConfigs = emptyMap(),
+            nodeConfigs = configs,
+        )
+    }
+
+    @Test
+    fun `a For each step over fixed items or itemsFrom is accepted, its steps may search the web`() {
+        validateForEach("""{"items":[{"vendor":"openai","model":"gpt-5.4-nano"},{"vendor":"xai","model":"grok-4.3"}],"steps":["A"],"saves":"answers"}""")
+        validateForEach("""{"itemsFrom":"claims","steps":["A"],"saves":"evidence","maxParallel":2,"maxItems":40}""")
+    }
+
+    @Test
+    fun `a malformed For each step is rejected with what to fix`() {
+        val cases = listOf(
+            Triple("""{"items":[1],"saves":"answers"}""", emptyMap<String, Pair<String, String>>(), "lists the steps each branch runs"),
+            Triple("""{"steps":["A"],"saves":"answers"}""", emptyMap(), "fixed list of items or itemsFrom a key, one of the two"),
+            Triple("""{"items":[1],"itemsFrom":"claims","steps":["A"],"saves":"answers"}""", emptyMap(), "one of the two"),
+            Triple("""{"items":{"a":1},"steps":["A"],"saves":"answers"}""", emptyMap(), "items is a list"),
+            Triple("""{"itemsFrom":" ","steps":["A"],"saves":"answers"}""", emptyMap(), "itemsFrom names the key"),
+            Triple("""{"items":[1],"steps":["A"]}""", emptyMap(), "saves names the key its results go to"),
+            Triple("""{"items":[1],"steps":["A"],"saves":"generated_response"}""", emptyMap(), "never the answer"),
+            Triple("""{"items":[1],"steps":["A"],"saves":"answers","maxParallel":0}""", emptyMap(), "maxParallel must be a whole number from 1 to 10"),
+            Triple("""{"items":[1],"steps":["A"],"saves":"answers","maxItems":"20"}""", emptyMap(), "maxItems must be a whole number from 1 to 100"),
+            Triple("""{"items":[1,2,3],"steps":["A"],"saves":"answers","maxItems":2}""", emptyMap(), "has 3 items; it runs at most 2"),
+            Triple("""{"items":[1],"steps":["X"],"saves":"answers"}""", emptyMap(), "names unknown step 'X'"),
+            Triple("""{"items":[1],"steps":["Z"],"saves":"answers"}""", emptyMap(), "'Z' has edges of its own; the For each step sets a branch's order"),
+            Triple("""{"items":[1],"steps":["H"],"saves":"answers"}""", mapOf("H" to ("GENERATION" to """{"output_key":"x","tools":["spawn_agent"]}""")), "'H' uses helpers"),
+            Triple("""{"items":[1],"steps":["W"],"saves":"answers"}""", mapOf("W" to ("GENERATION" to """{"output_key":"generated_response"}""")), "'W' writes the answer"),
+        )
+        for ((config, extra, message) in cases) {
+            val e = assertFailsWith<IllegalArgumentException>(config) { validateForEach(config, extra) }
+            assertTrue(e.message!!.contains(message), "${e.message} should contain $message")
+        }
+    }
+
+    @Test
+    fun `a step can't sit inside both a Parallel and a For each step`() {
+        val e = assertFailsWith<IllegalArgumentException> {
+            validateForEach("""{"items":[1],"steps":["A"],"saves":"answers"}""", mapOf(
+                "P" to ("PARALLEL" to """{"branches":[["A"],["B"]],"join":["answer"]}"""),
+                "B" to ("MEMORY" to "{}"),
+            ))
+        }
+        assertTrue(e.message!!.contains("Step 'A' is inside both 'F' and 'P'."), e.message)
+    }
 }
