@@ -29,11 +29,26 @@ nonisolated struct ServerMessage: Decodable, Equatable {
         self.init(
             error: json["error"]?.string,
             code: json["code"]?.string,
-            params: json["params"]?.pairs.map { pairs in
-                Dictionary(pairs.compactMap { key, value in value.string.map { (key, $0) } }, uniquingKeysWith: { first, _ in first })
-            },
+            params: Self.strings(json["params"]),
             detail: json["detail"]?.string
         )
+    }
+
+    /// The message a failed step or branch of the activity log carries: `error` holds the
+    /// English, `error_code`, `error_params` and `error_detail` the code, params and detail.
+    @MainActor init(activity json: JSONValue) {
+        self.init(
+            error: json["error"]?.string,
+            code: json["error_code"]?.string,
+            params: Self.strings(json["error_params"]),
+            detail: json["error_detail"]?.string
+        )
+    }
+
+    @MainActor private static func strings(_ object: JSONValue?) -> [String: String]? {
+        object?.pairs.map { pairs in
+            Dictionary(pairs.compactMap { key, value in value.string.map { (key, $0) } }, uniquingKeysWith: { first, _ in first })
+        }
     }
 
     /// The message an NDJSON stream frame carries: `textField` holds the English, `c`, `p` and

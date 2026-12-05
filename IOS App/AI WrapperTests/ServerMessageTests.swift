@@ -27,6 +27,21 @@ struct ServerMessageTests {
         #expect(serverMessageText(ServerMessage(frame: frame, textField: "v")) == "Retrieval server returned 502")
     }
 
+    @MainActor @Test func aFailedStepShowsTheAppsWordingByItsCode() throws {
+        let known = try #require(JSONValue.parse(
+            #"{"v":2,"at":900,"type":"step.end","id":"a","kind":"llm","node":"a","name":"A","error":"x","error_code":"TURN_RATE_LIMIT","error_params":{"provider":"openai"},"error_detail":"slow down"}"#
+        ))
+        #expect(ActivityEvent(json: known)?.error == "Rate limit or quota exceeded (openai): slow down")
+
+        let unknown = try #require(JSONValue.parse(
+            #"{"v":2,"at":900,"type":"step.end","id":"a","kind":"llm","node":"a","name":"A","error":"Something new","error_code":"NOT_A_CODE_YET"}"#
+        ))
+        #expect(ActivityEvent(json: unknown)?.error == "Something new")
+
+        let plain = try #require(JSONValue.parse(#"{"v":2,"at":900,"type":"step.end","id":"a","kind":"llm","node":"a","name":"A"}"#))
+        #expect(ActivityEvent(json: plain)?.error == nil)
+    }
+
     /// Localizable.strings holds the same serverMessages text as the web's translation.json.
     @Test func theCatalogMatchesTheWeb() throws {
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
