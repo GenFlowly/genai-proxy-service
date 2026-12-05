@@ -6,6 +6,7 @@ import { ActivityEvent, isActivityEvent } from "@genflowly/component-library";
 import { AttachmentRef } from "../models/attachment.models";
 import { fetchWithRetry } from "../utils/apiUtils";
 import { timeReply } from "../observability/sentry";
+import { serverMessageText } from '../utils/serverMessage';
 
 /** Vendor failure relayed mid-stream by the proxy ({"t":"err"} chunk, or a {"t":"done","status":"error"} terminal frame). */
 export class StreamGenerationError extends Error {}
@@ -142,7 +143,10 @@ export async function readNdjsonStream(response: Response, cb: StreamCallbacks):
                 // — the proxy relays the concise reason; surface it so the
                 // response card shows what actually happened.
                 throw new StreamGenerationError(
-                    typeof msg.v === "string" && msg.v ? msg.v : "Generation failed"
+                    serverMessageText(
+                        { error: typeof msg.v === "string" ? msg.v : undefined, code: msg.c, params: msg.p, detail: msg.d },
+                        "Generation failed"
+                    )
                 );
             }
             else if (msg.t === "done") {
@@ -152,7 +156,10 @@ export async function readNdjsonStream(response: Response, cb: StreamCallbacks):
                 if (msg.status === "cancelled") cb.onStopReason?.(STOP_REASON_CANCELLED);
                 if (msg.status === "error") {
                     throw new StreamGenerationError(
-                        typeof msg.m === "string" && msg.m ? msg.m : "Generation failed"
+                        serverMessageText(
+                            { error: typeof msg.m === "string" ? msg.m : undefined, code: msg.c, params: msg.p, detail: msg.d },
+                            "Generation failed"
+                        )
                     );
                 }
             }
@@ -240,7 +247,7 @@ export async function generateTextStream(
                 const body = await response.text();
                 try {
                     const parsed = JSON.parse(body);
-                    reason = parsed?.error ?? '';
+                    reason = serverMessageText(parsed);
                     code = parsed?.code;
                 } catch {
                     reason = body;
@@ -250,7 +257,7 @@ export async function generateTextStream(
             }
             reason = (reason || '').trim();
             // Written for the person who sent it, so it needs no status code.
-            if (code === 'CONTENT_BLOCKED' && reason) throw new Error(reason);
+            if ((code === 'CONTENT_BLOCKED' || code === 'MESSAGE_CONTENT_BLOCKED') && reason) throw new Error(reason);
             throw new Error(
                 reason
                     ? `${reason} (HTTP ${response.status})`

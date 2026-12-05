@@ -1,6 +1,7 @@
 import { endpoints } from '../config/endpoints'
 import { HttpMethod } from '../constants/http'
 import { fetchWithRetry } from '../utils/apiUtils'
+import { ServerMessage, serverMessageText } from '../utils/serverMessage'
 
 export type ReportedEntityType = 'CONVERSATION' | 'INSTRUCTION'
 
@@ -38,14 +39,14 @@ export class ModerationError extends Error {
 
 /** The error for a failed share or save: a [ModerationError] when the content rules refused it. */
 export async function moderationErrorFrom(response: Response, action: string): Promise<Error> {
-    let body: { error?: string; code?: string } | null = null
+    let body: ServerMessage | null = null
     try {
         body = await response.json()
     } catch {
         // No JSON body: an ordinary failure.
     }
     if (body?.code === 'CONTENT_BLOCKED' || body?.code === 'BLOCKED') {
-        return new ModerationError(body.error ?? action, body.code)
+        return new ModerationError(serverMessageText(body, action), body.code)
     }
     return new Error(`${action}: ${response.status} ${response.statusText}`)
 }

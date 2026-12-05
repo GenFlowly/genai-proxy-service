@@ -236,14 +236,14 @@ describe('generateTextStreamService', () => {
             ok: false,
             status: 422,
             statusText: 'Unprocessable Entity',
-            text: jest.fn().mockResolvedValue('{"error":"This can\'t be posted.","code":"CONTENT_BLOCKED"}')
+            text: jest.fn().mockResolvedValue('{"error":"This can\'t be posted.","code":"MESSAGE_CONTENT_BLOCKED"}')
         });
 
         await expect(generateTextStream(
             mockToken,
             mockGenerateTextStreamRequest as GenerateTextStreamRequest,
             jest.fn()
-        )).rejects.toThrow(/^This can't be posted\.$/);
+        )).rejects.toThrow(/^This can't be posted because it contains language that breaks our content rules\.$/);
     });
 
     test('generateTextStream surfaces the error reason from a JSON error body', async () => {
@@ -539,5 +539,17 @@ describe('readNdjsonStream, resuming a durable run', () => {
         await expect(readNdjsonStream(responseOf(['{"t":"err","v":"quota","s":9}']), { onDelta: jest.fn(), onSeq }))
             .rejects.toBeInstanceOf(StreamGenerationError);
         expect(onSeq).not.toHaveBeenCalled();
+    });
+
+    test("an error frame's code shows the app's wording, the vendor's words after it", async () => {
+        const frame = '{"t":"err","v":"x","c":"TURN_RATE_LIMIT","p":{"provider":"openai"},"d":"slow down"}';
+        await expect(readNdjsonStream(responseOf([frame]), { onDelta: jest.fn() }))
+            .rejects.toThrow(/^Rate limit or quota exceeded \(openai\): slow down$/);
+    });
+
+    test("a failed done frame's code shows the app's wording", async () => {
+        const frame = '{"t":"done","status":"error","m":"x","c":"TURN_CONNECTION_LOST"}';
+        await expect(readNdjsonStream(responseOf([frame]), { onDelta: jest.fn() }))
+            .rejects.toThrow(/^Connection to the retrieval server was lost mid-response\.$/);
     });
 });

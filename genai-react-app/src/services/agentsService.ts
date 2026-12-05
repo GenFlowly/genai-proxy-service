@@ -17,6 +17,7 @@ import {
     REQUEST_AGENTS_QUERY_KEY,
 } from '../hooks/queries/queryKeys'
 import { customerAgentsCache } from './defaultsCacheService'
+import { serverMessageText } from '../utils/serverMessage'
 
 // Mutations return the full hydrated agent, so the caches are updated locally
 // here — no refetch round trip, and no call site can forget. The version-gated
@@ -106,7 +107,7 @@ export async function createGraphAgent(
 
     if (!response.ok) {
         const body = await response.json().catch(() => ({}))
-        throw new Error(body?.error ?? `Create graph agent failed: ${response.status} ${response.statusText}`)
+        throw new Error(serverMessageText(body, `Create graph agent failed: ${response.status} ${response.statusText}`))
     }
 
     const created = (await response.json()) as CreateGraphAgentResponse
@@ -130,7 +131,7 @@ export async function updateAgent(
 
     if (!response.ok) {
         const body = await response.json().catch(() => ({}))
-        throw new Error(body?.error ?? `Update agent failed: ${response.status} ${response.statusText}`)
+        throw new Error(serverMessageText(body, `Update agent failed: ${response.status} ${response.statusText}`))
     }
 
     const updated = (await response.json()) as UpdateAgentResponse
@@ -154,7 +155,7 @@ export async function forkAgent(token: string, graphId: string): Promise<ForkAge
 
     if (!response.ok) {
         const body = await response.json().catch(() => ({}))
-        throw new Error(body?.error ?? `Fork agent failed: ${response.status} ${response.statusText}`)
+        throw new Error(serverMessageText(body, `Fork agent failed: ${response.status} ${response.statusText}`))
     }
 
     const fork = (await response.json()) as ForkAgentResponse

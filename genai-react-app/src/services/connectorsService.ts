@@ -67,6 +67,10 @@ export interface SpecPreviewResult {
     operations: SpecOperation[]
     skipped: SkippedOperation[]
     error?: string | null
+    /** `error`'s code, params and detail: the app translates by them (utils/serverMessage). */
+    code?: string | null
+    params?: Record<string, string> | null
+    detail?: string | null
 }
 
 /** One tool an MCP server says it offers, exactly as it described it. */
@@ -83,6 +87,10 @@ export interface McpDiscoveryResult {
     tool_count: number
     tools: DiscoveredTool[]
     error?: string | null
+    /** `error`'s code, params and detail: the app translates by them (utils/serverMessage). */
+    code?: string | null
+    params?: Record<string, string> | null
+    detail?: string | null
 }
 
 export interface PreviewSpecConnectorRequest {
