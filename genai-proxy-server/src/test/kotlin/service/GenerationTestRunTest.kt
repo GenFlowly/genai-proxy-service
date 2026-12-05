@@ -64,6 +64,7 @@ class GenerationTestRunTest {
         coEvery { memoryService.getMemorySettings(cust) } returns
             MemorySettings(learnFromChats = true, learnFromNotes = true, useInReplies = true)
         coEvery { credentialsService.getCustomerApiKeyForVendor(any(), cust) } returns "api-key"
+        coEvery { graphRepository.recordAgentUse(any(), any(), any()) } returns Unit
         coEvery { graphRepository.getCustomerGraph(agent) } returns mapOf(
             "graphId" to AttributeValue.builder().s(agent).build(),
             "customerId" to AttributeValue.builder().s(cust).build(),
@@ -118,6 +119,7 @@ class GenerationTestRunTest {
         coVerify(exactly = 0) { conversationService.removePendingRun(any(), any(), any()) }
         coVerify(exactly = 0) { conversationManagement.launchTitleGenerationAsync(any(), any(), any(), any()) }
         coVerify(exactly = 0) { instructionService.trackInstructionUsage(any(), any(), any()) }
+        coVerify(exactly = 0) { graphRepository.recordAgentUse(any(), any(), any()) }
     }
 
     @Test
@@ -177,5 +179,30 @@ class GenerationTestRunTest {
         coVerify(exactly = 2) { conversationService.addMessageInConversation(any()) }
         coVerify(exactly = 1) { conversationService.addPendingRun(cust, "conv-1", any()) }
         coVerify(exactly = 1) { conversationManagement.launchTitleGenerationAsync("conv-1", cust, "hi", any()) }
+    }
+
+    @Test
+    fun `a chat turn counts once on its agent for its customer, a test run never`() = runTest {
+        coEvery { conversationService.resolveWritableConversationId(cust, any(), any(), any(), any()) } returns "conv-1"
+
+        orchestrator.processTextGenerateStreamRequest(aiConfig, "", "", "hi", null, null, "REACT_APP", cust, agentId = agent)
+            .flow.toList()
+        testRun().flow.toList()
+
+        coVerify(timeout = 5_000, exactly = 1) { graphRepository.recordAgentUse(cust, agent, any()) }
+        val before = java.time.Instant.now().minusSeconds(60)
+        coVerify { graphRepository.recordAgentUse(cust, agent, match { it.isAfter(before) }) }
+    }
+
+    @Test
+    fun `a turn that runs no agent counts on none`() = runTest {
+        coEvery { conversationService.resolveWritableConversationId(cust, any(), any(), any(), any()) } returns "conv-1"
+
+        orchestrator.processTextGenerateStreamRequest(
+            aiConfig, "", "", "hi", null, null, "REACT_APP", cust, agentId = agent, agentic = false,
+        ).flow.toList()
+
+        kotlinx.coroutines.delay(200)
+        coVerify(exactly = 0) { graphRepository.recordAgentUse(any(), any(), any()) }
     }
 }

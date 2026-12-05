@@ -639,8 +639,9 @@ class GraphService(
                 requestAgentMapRepository.listMapEntries(customerId)
             ).associate { it.graphId to it.requestType }
 
+        val usage = usageOf(customerId)
         val ownAgents = graphs.map { graphItem ->
-            agentResponseFrom(graphItem, nodeById, isSystem = false, requestTypeByGraphId)
+            agentResponseFrom(graphItem, nodeById, isSystem = false, requestTypeByGraphId, usage)
         }
 
         // System-owned agents follow the instruction ownership model: they are
@@ -655,7 +656,7 @@ class GraphService(
                 .associateBy { it[NODE_ID_KEY]?.s() ?: "" }
             systemGraphs.forEach { graphItem ->
                 val isDefaultGraph = graphItem[GRAPH_IS_DEFAULT_KEY]?.bool() ?: false
-                val response = agentResponseFrom(graphItem, systemNodeById, isSystem = true, requestTypeByGraphId)
+                val response = agentResponseFrom(graphItem, systemNodeById, isSystem = true, requestTypeByGraphId, usage)
                 if (isDefaultGraph) agents.add(0, response) else agents.add(response)
             }
         }
@@ -730,7 +731,7 @@ class GraphService(
             requestAgentMapRepository.listMapEntries(SYSTEM_SCOPE) +
                 requestAgentMapRepository.listMapEntries(customerId)
             ).associate { it.graphId to it.requestType }
-        return agentResponseFrom(item, nodeById, isSystem = isSystem, requestTypeByGraphId)
+        return agentResponseFrom(item, nodeById, isSystem = isSystem, requestTypeByGraphId, usageOf(customerId, graphId))
     }
 
     // ─── Create Agent (multi-node graph from the visual editor) ───────────────
@@ -986,7 +987,7 @@ class GraphService(
         // ── Re-fetch updated nodes and build hydrated response ────────────────
         val refreshedById = graphRepository.listCustomerGraphNodes(ownerId)
             .associateBy { it[NODE_ID_KEY]?.s() ?: "" }
-        return agentResponseFrom(updatedGraph, refreshedById, isSystem = isSystem)
+        return agentResponseFrom(updatedGraph, refreshedById, isSystem = isSystem, usage = usageOf(ownerId, graphId))
     }
 
     // ─── Helpers ──────────────────────────────────────────────────────────────
@@ -1097,12 +1098,25 @@ class GraphService(
         null
     }
 
+    /** The customer's use of their agents, by graphId. Display only: a failed read shows none. */
+    private suspend fun usageOf(customerId: String): Map<String, GraphRepository.AgentUsage> =
+        runCatching { graphRepository.agentUsage(customerId) }
+            .onFailure { logger.warn { "Could not read agent usage of $customerId: ${it.message}" } }
+            .getOrDefault(emptyMap())
+
+    private suspend fun usageOf(customerId: String, graphId: String): Map<String, GraphRepository.AgentUsage> =
+        runCatching { graphRepository.agentUsage(customerId, graphId) }
+            .onFailure { logger.warn { "Could not read the usage of agent $graphId: ${it.message}" } }
+            .getOrNull()?.let { mapOf(graphId to it) } ?: emptyMap()
+
     /** Builds a hydrated [AgentResponse] from a live graph item + the owner's nodes. */
     private suspend fun agentResponseFrom(
         graphItem: Map<String, AttributeValue>,
         nodeById: Map<String, Map<String, AttributeValue>>,
         isSystem: Boolean,
         requestTypeByGraphId: Map<String, String> = emptyMap(),
+        /** The requesting customer's usage, by graphId. */
+        usage: Map<String, GraphRepository.AgentUsage> = emptyMap(),
     ): AgentResponse {
         val nodeIds = graphItem[GRAPH_NODE_IDS_KEY]?.l()?.map { it.s() } ?: emptyList()
         val hydratedNodes = nodeIds.mapNotNull { nid ->
@@ -1138,6 +1152,8 @@ class GraphService(
             nodes = hydratedNodes,
             createdAt = graphItem["createdAt"]?.s(),
             updatedAt = graphItem["updatedAt"]?.s(),
+            usageCount = usage[graphId]?.count ?: 0,
+            lastUsedAt = usage[graphId]?.lastUsedAt,
         )
     }
 

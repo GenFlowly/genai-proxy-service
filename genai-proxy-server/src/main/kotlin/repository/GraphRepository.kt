@@ -1,7 +1,10 @@
 package com.genflowly.repository
 
 import com.genflowly.DynamoDBConstants.CUSTOMER_GRAPHS_GSI_KEY
+import com.genflowly.DynamoDBConstants.CUSTOMER_AGENT_USAGE_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_GRAPHS_TABLE
+import com.genflowly.DynamoDBConstants.GRAPH_LAST_USED_AT_KEY
+import com.genflowly.DynamoDBConstants.GRAPH_USAGE_COUNT_KEY
 import com.genflowly.DynamoDBConstants.CUSTOMER_GRAPH_NODES_GSI_KEY
 import com.genflowly.DynamoDBConstants.CUSTOMER_GRAPH_NODES_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
@@ -358,6 +361,62 @@ class GraphRepository(
             (layout?.let { mapOf(GRAPH_LAYOUT_KEY to AttributeValue.builder().s(it).build()) } ?: emptyMap()) +
             (category?.let { mapOf(GRAPH_CATEGORY_KEY to AttributeValue.builder().s(it).build()) } ?: emptyMap())
     }
+
+    /** One customer's use of one agent. */
+    data class AgentUsage(val count: Long, val lastUsedAt: String?)
+
+    /**
+     * One more chat turn ran this agent for this customer: an atomic ADD on the
+     * customer's own row, so concurrent turns never lose a count and a System
+     * agent's use is never shared between customers.
+     */
+    suspend fun recordAgentUse(customerId: String, graphId: String, at: Instant = Instant.now()) {
+        withContext(Dispatchers.IO) {
+            dynamoDbClient.updateItem(
+                UpdateItemRequest.builder()
+                    .tableName(CUSTOMER_AGENT_USAGE_TABLE)
+                    .key(mapOf(
+                        CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+                        GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
+                    ))
+                    .updateExpression("ADD #count :one SET #last = :at")
+                    .expressionAttributeNames(mapOf("#count" to GRAPH_USAGE_COUNT_KEY, "#last" to GRAPH_LAST_USED_AT_KEY))
+                    .expressionAttributeValues(mapOf(
+                        ":one" to AttributeValue.builder().n("1").build(),
+                        ":at" to AttributeValue.builder().s(at.toString()).build(),
+                    ))
+                    .build()
+            )
+        }
+    }
+
+    /** The customer's use of every agent they have run, by graphId. */
+    suspend fun agentUsage(customerId: String): Map<String, AgentUsage> = withContext(Dispatchers.IO) {
+        dynamoDbClient.queryPaginator(
+            QueryRequest.builder()
+                .tableName(CUSTOMER_AGENT_USAGE_TABLE)
+                .keyConditionExpression("#cid = :cid")
+                .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY))
+                .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
+                .build()
+        ).items().associate { (it[GRAPH_ID_KEY]?.s() ?: "") to usageFrom(it) }
+    }
+
+    /** The customer's use of one agent; null when they never ran it. */
+    suspend fun agentUsage(customerId: String, graphId: String): AgentUsage? = withContext(Dispatchers.IO) {
+        dynamoDbClient.getItem(
+            GetItemRequest.builder()
+                .tableName(CUSTOMER_AGENT_USAGE_TABLE)
+                .key(mapOf(
+                    CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+                    GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
+                ))
+                .build()
+        ).item()?.takeIf { it.isNotEmpty() }?.let(::usageFrom)
+    }
+
+    private fun usageFrom(item: Map<String, AttributeValue>) =
+        AgentUsage(item[GRAPH_USAGE_COUNT_KEY]?.n()?.toLongOrNull() ?: 0, item[GRAPH_LAST_USED_AT_KEY]?.s())
 
     suspend fun updateCustomerGraph(
         graphId: String,
