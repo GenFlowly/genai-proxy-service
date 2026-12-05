@@ -2,7 +2,10 @@ package com.genflowly.activity.admin
 
 import com.genflowly.Routes
 import com.genflowly.config.AppConfig
-import com.genflowly.models.api.ErrorResponse
+import com.genflowly.messages.AdminMessage
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.GetVendorAllowlistResponse
 import com.genflowly.models.api.PutVendorAllowlistRequest
 import com.genflowly.models.api.VendorAllowlistEntry
@@ -52,7 +55,7 @@ fun Route.registerVendorAllowlistRoutes(
                 // requireAdminCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to load vendor allowlist", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondInternalError(e)
             }
         }
 
@@ -63,9 +66,8 @@ fun Route.registerVendorAllowlistRoutes(
                 val knownIds = aiModelsService.getProviderCatalog().providers.map { it.id }.toSet()
                 val unknown = request.allowedVendors.filter { it.lowercase() !in knownIds }
                 if (unknown.isNotEmpty()) {
-                    return@put call.respond(
-                        HttpStatusCode.BadRequest,
-                        ErrorResponse(error = "Unknown vendor id(s): ${unknown.joinToString()}")
+                    return@put call.respondMessage(
+                        HttpStatusCode.BadRequest, AdminMessage.ADMIN_VENDOR_IDS_UNKNOWN, "vendorIds" to unknown.joinToString()
                     )
                 }
                 logger.info(
@@ -75,12 +77,12 @@ fun Route.registerVendorAllowlistRoutes(
                 vendorAllowlistService.saveAllowedProviderIds(request.allowedVendors, customerId)
                 call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
             } catch (e: SerializationException) {
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Invalid request format"))
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             } catch (e: IllegalStateException) {
                 // requireAdminCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to save vendor allowlist", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondInternalError(e)
             }
         }
     }

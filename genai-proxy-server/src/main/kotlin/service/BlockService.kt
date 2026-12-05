@@ -1,6 +1,10 @@
 package com.genflowly.service
 
 import com.genflowly.DynamoDBConstants
+import com.genflowly.messages.HasServerMessage
+import com.genflowly.messages.ModerationMessage
+import com.genflowly.messages.ReportMessage
+import com.genflowly.messages.requireInput
 import com.genflowly.models.api.BlockedUserResponse
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerBlock
@@ -12,8 +16,14 @@ import com.genflowly.repository.ShareRepository
 import java.time.Instant
 import org.slf4j.LoggerFactory
 
-class UserBlockedException : Exception("You can't share with this user.")
-class BlockTargetNotFoundException : Exception("User not found")
+class UserBlockedException : Exception(ModerationMessage.BLOCKED.english), HasServerMessage {
+    override val serverMessage = ModerationMessage.BLOCKED
+    override val params = emptyMap<String, String>()
+}
+class BlockTargetNotFoundException : Exception(ReportMessage.REPORT_BLOCK_TARGET_NOT_FOUND.english), HasServerMessage {
+    override val serverMessage = ReportMessage.REPORT_BLOCK_TARGET_NOT_FOUND
+    override val params = emptyMap<String, String>()
+}
 
 /**
  * Blocking works both ways: neither side can find the other by username or
@@ -32,8 +42,8 @@ class BlockService(
     private val logger = LoggerFactory.getLogger(BlockService::class.java)
 
     suspend fun block(blockerCustomerId: String, blockedCustomerId: String) {
-        require(blockedCustomerId != blockerCustomerId) { "You can't block yourself." }
-        require(blockedCustomerId != PUBLIC) { "That isn't a user." }
+        requireInput(blockedCustomerId != blockerCustomerId, ReportMessage.REPORT_BLOCK_SELF)
+        requireInput(blockedCustomerId != PUBLIC, ReportMessage.REPORT_BLOCK_NOT_A_USER)
         val profile = customerProfileRepository.getCustomerProfileByCustomerId(blockedCustomerId)
             ?: throw BlockTargetNotFoundException()
 

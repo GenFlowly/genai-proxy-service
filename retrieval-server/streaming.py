@@ -10,6 +10,7 @@ from activity import ActivityRecorder
 from activity.recorder import chunk_text, stop_reason_of as _stop_reason_of
 from activity.schema import TURN_COMPLETED, TURN_ERROR
 from encoding_library.observability import count
+from graph import messages
 from graph.image_normalize import ImageNormalizationError
 from graph.knowledge_references import ReferenceTail
 from graph.state import RetrievalState
@@ -60,15 +61,15 @@ def _cited_web_sources(sources: list, answer: str) -> Optional[list]:
 _LLM_ERROR_KINDS = [
     (("ratelimit", "rate limit", "resource_exhausted", "too many requests", "429",
       "quota", "insufficient balance", "exceeded_current_quota"),
-     "rate_limit", "Rate limit or quota exceeded"),
+     "rate_limit", "TURN_RATE_LIMIT"),
     (("authentication", "unauthorized", "invalid api key", "api key not valid",
       "invalid_api_key", "401", "permission denied", "403"),
-     "auth", "API key rejected by the provider"),
+     "auth", "TURN_KEY_REJECTED"),
     (("context length", "context_length", "contextwindow", "maximum context",
       "prompt is too long", "input is too long"),
-     "context_length", "Input exceeds the model's context window"),
+     "context_length", "TURN_CONTEXT_TOO_LONG"),
     (("not found", "does not exist", "model_not_found", "404"),
-     "model_not_found", "Model not found or unavailable"),
+     "model_not_found", "TURN_MODEL_NOT_FOUND"),
 ]
 
 
@@ -97,8 +98,9 @@ def _extract_provider_detail(raw: str) -> str:
     return " ".join(detail.split())[:300]
 
 
-def user_facing_llm_error(e: Exception, provider: str) -> tuple[str, str]:
-    """Classify an LLM-call failure into (error_type, concise user message).
+def user_facing_llm_error(e: Exception, provider: str) -> tuple[str, dict]:
+    """Classify an LLM-call failure into (error_type, the error event's
+    message fields — see graph.messages.payload).
 
     Vendor-agnostic by design: works off exception type/message markers, not
     per-vendor exception classes, so new BYOK providers are covered for free.
@@ -110,17 +112,16 @@ def user_facing_llm_error(e: Exception, provider: str) -> tuple[str, str]:
     if isinstance(e, ImageNormalizationError):
         # Our own attachment check, not a vendor failure: the message is already
         # a user-facing sentence (unsupported format, too large, unreadable).
-        return "attachment_error", str(e)
+        return "attachment_error", messages.payload(e.code, e.params)
     raw = f"{type(e).__name__}: {e}"
     low = raw.lower()
-    kind, label = "provider_error", "The provider returned an error"
-    for needles, k, l in _LLM_ERROR_KINDS:
+    kind, code = "provider_error", "TURN_PROVIDER_ERROR"
+    for needles, k, c in _LLM_ERROR_KINDS:
         if any(n in low for n in needles):
-            kind, label = k, l
+            kind, code = k, c
             break
     detail = _extract_provider_detail(str(e))
-    message = f"{label} ({provider}): {detail}" if detail else f"{label} ({provider})"
-    return kind, message
+    return kind, messages.payload(code, {"provider": provider}, detail or None)
 
 
 async def stream_events_dicts(
@@ -437,14 +438,14 @@ async def stream_events_dicts(
         # failure signal for errors surfaced mid-stream.
         count("stream_error_total", vendor=_provider)
         logger.error("Stream: unhandled exception — %s", e, exc_info=True)
-        kind, message = user_facing_llm_error(e, _provider)
+        kind, error = user_facing_llm_error(e, _provider)
         rest, _ = reference_tail.finish()
         if rest:
             yield {"content": rest}
         if owns_recorder:
             for activity_event in recorder.finish(TURN_ERROR):
                 yield {"activity": activity_event}
-        yield {"error": message, "error_type": kind}
+        yield {**error, "error_type": kind}
 
 
 async def stream_response(

@@ -1,6 +1,9 @@
 package com.genflowly.activity.instruction
 
 import com.genflowly.Routes
+import com.genflowly.messages.ModerationMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondInternalError
 import com.genflowly.models.api.CreateInstructionRequest
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.InstructionResponse
@@ -65,17 +68,14 @@ fun Route.registerCreateInstructionRoutes(
                 call.respond(response)
 
             } catch (e: com.genflowly.service.ContentBlockedException) {
-                call.respond(HttpStatusCode.UnprocessableEntity, mapOf("error" to e.message.orEmpty(), "code" to "CONTENT_BLOCKED"))
+                call.respondError(HttpStatusCode.UnprocessableEntity, e, ModerationMessage.CONTENT_BLOCKED)
             } catch (e: Exception) {
                 logger.error(
                     "Unexpected error in Create Instruction controller: {}",
                     e.message,
                     e
                 )
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    mapOf("error" to "Internal server error: ${e.message}")
-                )
+                call.respondInternalError(e)
             }
         }
     }

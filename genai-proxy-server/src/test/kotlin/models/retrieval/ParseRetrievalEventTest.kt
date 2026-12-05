@@ -115,6 +115,21 @@ class ParseRetrievalEventTest {
     }
 
     @Test
+    fun `error keeps the code, params and detail the apps translate by`() {
+        val chunk = parse(
+            """{"error":"Rate limit or quota exceeded (openai): slow down","error_type":"rate_limit",""" +
+                """"code":"TURN_RATE_LIMIT","params":{"provider":"openai"},"detail":"slow down"}"""
+        )
+        assertEquals(
+            StreamChunk.Error(
+                "Rate limit or quota exceeded (openai): slow down", "rate_limit",
+                "TURN_RATE_LIMIT", mapOf("provider" to "openai"), "slow down",
+            ),
+            chunk,
+        )
+    }
+
+    @Test
     fun `error without type maps to Error with null type`() {
         assertEquals(StreamChunk.Error("boom", null), parse("""{"error":"boom"}"""))
     }

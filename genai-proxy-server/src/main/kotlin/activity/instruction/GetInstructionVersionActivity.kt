@@ -1,6 +1,9 @@
 package com.genflowly.activity.instruction
 
 import com.genflowly.Routes
+import com.genflowly.messages.InstructionMessage
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.InstructionResponse
 import com.genflowly.service.CustomerProfileService
@@ -60,7 +63,7 @@ fun Route.registerGetInstructionVersionRoutes(
                 val version = versionStr?.toIntOrNull()
 
                 if (instructionId == null || version == null) {
-                    call.respond(HttpStatusCode.BadRequest, "Missing or invalid instructionId/version")
+                    call.respondMessage(HttpStatusCode.BadRequest, InstructionMessage.INSTRUCTION_ID_OR_VERSION_INVALID)
                     return@get
                 }
 
@@ -69,7 +72,7 @@ fun Route.registerGetInstructionVersionRoutes(
                 if (response != null) {
                     call.respond(response)
                 } else {
-                    call.respond(HttpStatusCode.NotFound, "Instruction version not found")
+                    call.respondMessage(HttpStatusCode.NotFound, InstructionMessage.INSTRUCTION_VERSION_NOT_FOUND)
                 }
             } catch (e: Exception) {
                 logger.error(
@@ -77,10 +80,7 @@ fun Route.registerGetInstructionVersionRoutes(
                     e.message,
                     e
                 )
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    mapOf("error" to "Internal server error: ${e.message}")
-                )
+                call.respondInternalError(e)
             }
         }
     }

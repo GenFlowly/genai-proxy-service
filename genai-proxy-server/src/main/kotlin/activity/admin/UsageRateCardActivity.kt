@@ -2,7 +2,10 @@ package com.genflowly.activity.admin
 
 import com.genflowly.Routes
 import com.genflowly.config.AppConfig
-import com.genflowly.models.api.ErrorResponse
+import com.genflowly.messages.AdminMessage
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.GetUsageRateCardResponse
 import com.genflowly.models.api.PutUsageRateCardRequest
 import com.genflowly.models.api.UsageRateCardEntry
@@ -54,7 +57,7 @@ fun Route.registerUsageRateCardRoutes(
                 // requireAdminCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to load usage rate card", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondInternalError(e)
             }
         }
 
@@ -63,15 +66,15 @@ fun Route.registerUsageRateCardRoutes(
                 val customerId = call.requireAdminCustomerId(customerProfileService, appConfig)
                 val request = call.receive<PutUsageRateCardRequest>()
                 if (request.category !in MANAGED_CATEGORIES) {
-                    return@put call.respond(
+                    return@put call.respondMessage(
                         HttpStatusCode.BadRequest,
-                        ErrorResponse(error = "Unknown category '${request.category}' — expected one of $MANAGED_CATEGORIES")
+                        AdminMessage.ADMIN_RATE_CARD_CATEGORY_UNKNOWN,
+                        "category" to request.category,
+                        "categories" to MANAGED_CATEGORIES.joinToString()
                     )
                 }
                 if (request.rateKey.isBlank()) {
-                    return@put call.respond(
-                        HttpStatusCode.BadRequest, ErrorResponse(error = "rateKey must not be blank")
-                    )
+                    return@put call.respondMessage(HttpStatusCode.BadRequest, AdminMessage.ADMIN_RATE_KEY_BLANK)
                 }
                 logger.info(
                     "Admin {} setting usage rate card {}/{} = {}",
@@ -80,12 +83,12 @@ fun Route.registerUsageRateCardRoutes(
                 usageRateCardRepository.putRate(request.category, request.rateKey, request.usdRate, customerId)
                 call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
             } catch (e: SerializationException) {
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Invalid request format"))
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             } catch (e: IllegalStateException) {
                 // requireAdminCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to save usage rate card", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondInternalError(e)
             }
         }
     }

@@ -1,6 +1,9 @@
 package com.genflowly.service
 
 import com.genflowly.DynamoDBConstants
+import com.genflowly.messages.HasServerMessage
+import com.genflowly.messages.ReportMessage
+import com.genflowly.messages.requireInput
 import com.genflowly.models.ShareRole
 import com.genflowly.models.api.ContentReportResponse
 import com.genflowly.models.api.CreateContentReportRequest
@@ -22,9 +25,18 @@ import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import org.slf4j.LoggerFactory
 
-class ReportNotAllowedException : Exception("You can't report this item.")
-class ReportNotFoundException : Exception("Report not found")
-class ReportAlreadyResolvedException : Exception("This report has already been resolved.")
+class ReportNotAllowedException : Exception(ReportMessage.REPORT_NOT_ALLOWED.english), HasServerMessage {
+    override val serverMessage = ReportMessage.REPORT_NOT_ALLOWED
+    override val params = emptyMap<String, String>()
+}
+class ReportNotFoundException : Exception(ReportMessage.REPORT_NOT_FOUND.english), HasServerMessage {
+    override val serverMessage = ReportMessage.REPORT_NOT_FOUND
+    override val params = emptyMap<String, String>()
+}
+class ReportAlreadyResolvedException : Exception(ReportMessage.REPORT_ALREADY_RESOLVED.english), HasServerMessage {
+    override val serverMessage = ReportMessage.REPORT_ALREADY_RESOLVED
+    override val params = emptyMap<String, String>()
+}
 
 /** Reports of items shared with someone, and what an admin does about them. */
 class ContentReportService(
@@ -44,7 +56,7 @@ class ContentReportService(
     /** False when this person had already reported the item. */
     suspend fun createReport(reporterCustomerId: String, request: CreateContentReportRequest): Boolean {
         val details = request.details?.trim()?.takeIf { it.isNotEmpty() }
-        require((details?.length ?: 0) <= MAX_DETAILS_CHARS) { "Details can be at most $MAX_DETAILS_CHARS characters." }
+        requireInput((details?.length ?: 0) <= MAX_DETAILS_CHARS, ReportMessage.REPORT_DETAILS_TOO_LONG, "max" to MAX_DETAILS_CHARS)
         val ownerId = ownerIfReportable(request.entityType, request.entityId, reporterCustomerId)
         val content = snapshot(request.entityType, request.entityId, ownerId, request.messageId)
 

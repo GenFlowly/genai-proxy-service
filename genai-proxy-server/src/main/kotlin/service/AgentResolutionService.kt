@@ -6,6 +6,10 @@ import com.genflowly.DynamoDBConstants.NODE_CONFIG_KEY
 import com.genflowly.DynamoDBConstants.NODE_TYPE_KEY
 import com.genflowly.GENERATION_NODE_TYPE
 import com.genflowly.SYSTEM_SCOPE
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.InvalidInputException
+import com.genflowly.messages.invalidInput
+import com.genflowly.messages.requireInput
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
 import com.genflowly.models.AgentOutputFormat
@@ -150,12 +154,12 @@ class AgentResolutionService(
         mapKey: String
     ): ResolvedAgent {
         val graphItem = graphRepository.getCustomerGraph(graphId)
-        requireNotNull(graphItem) { "graph $graphId not found" }
+            ?: invalidInput(AgentMessage.AGENT_GRAPH_ID_NOT_FOUND, "graphId" to graphId)
 
         val entryPoint = graphItem[GRAPH_ENTRY_POINT_KEY]?.s()?.takeIf { it.isNotBlank() }
-        requireNotNull(entryPoint) { "graph $graphId has no entry point" }
+            ?: invalidInput(AgentMessage.AGENT_GRAPH_ENTRY_POINT_MISSING, "graphId" to graphId)
         val nodeItem = graphRepository.getCustomerGraphNode(entryPoint)
-        requireNotNull(nodeItem) { "entry node $entryPoint not found" }
+            ?: invalidInput(AgentMessage.AGENT_ENTRY_NODE_NOT_FOUND, "entryPoint" to entryPoint)
 
         val nodeCount = graphItem[DynamoDBConstants.GRAPH_NODE_IDS_KEY]?.l()?.size ?: 1
         if (nodeCount > 1 || nodeItem[NODE_TYPE_KEY]?.s() != GENERATION_NODE_TYPE) {
@@ -172,22 +176,25 @@ class AgentResolutionService(
         val config = try {
             json.decodeFromString<GenerationNodeConfig>(nodeItem[NODE_CONFIG_KEY]?.s() ?: "{}")
         } catch (e: Exception) {
-            throw IllegalArgumentException(
-                "entry node config is not valid $GENERATION_NODE_TYPE config JSON: ${e.message}", e
-            )
+            throw InvalidInputException(AgentMessage.AGENT_ENTRY_NODE_CONFIG_INVALID, cause = e)
         }
 
         val version = config.instructionVersion
             ?: instructionRepository.getLatestInstructionVersion(config.instructionId)
-        requireNotNull(version) { "instruction ${config.instructionId} not found" }
-        val instruction = instructionRepository.getInstruction(config.instructionId, version)
-        requireNotNull(instruction) { "instruction ${config.instructionId} v$version not found" }
+            ?: invalidInput(AgentMessage.AGENT_INSTRUCTION_NOT_FOUND, "instructionId" to config.instructionId)
+        requireInput(
+            instructionRepository.getInstruction(config.instructionId, version) != null,
+            AgentMessage.AGENT_INSTRUCTION_VERSION_NOT_FOUND,
+            "instructionId" to config.instructionId, "version" to version
+        )
 
         val modelPreference = config.modelPreference?.let { pref ->
             val vendor = try {
                 AIVendor.valueOf(pref.vendor)
             } catch (e: IllegalArgumentException) {
-                throw IllegalArgumentException("unknown model_preference vendor '${pref.vendor}'", e)
+                throw InvalidInputException(
+                    AgentMessage.AGENT_MODEL_PREFERENCE_VENDOR_UNKNOWN, mapOf("vendor" to pref.vendor), e
+                )
             }
             AIConfig(vendor, pref.model)
         }

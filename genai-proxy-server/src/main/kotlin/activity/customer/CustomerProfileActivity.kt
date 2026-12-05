@@ -1,6 +1,8 @@
 package com.genflowly.activity.customer
 
 import com.genflowly.Routes
+import com.genflowly.messages.AccountMessage
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.AiDataConsentResponse
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.SuccessResponse
@@ -41,7 +43,7 @@ fun Route.registerCustomerProfileSettingsRoutes(
                 }
                 code(HttpStatusCode.NotFound) {
                     description = "Customer profile not found"
-                    body<String>()
+                    body<ErrorResponse>()
                 }
                 code(HttpStatusCode.Conflict) {
                     description = "Username is already taken"
@@ -61,7 +63,7 @@ fun Route.registerCustomerProfileSettingsRoutes(
             try {
                 val profile = customerProfileService.getProfile(sub, client)
                 if (profile == null) {
-                    call.respond(HttpStatusCode.NotFound, "Profile not found")
+                    call.respondMessage(HttpStatusCode.NotFound, AccountMessage.ACCOUNT_PROFILE_NOT_FOUND)
                     return@post
                 }
                 
@@ -71,7 +73,7 @@ fun Route.registerCustomerProfileSettingsRoutes(
                 customerProfileService.updateUsername(sub, client, customerId, oldUsername, request.username)
                 call.respond(HttpStatusCode.OK, mapOf("success" to true))
             } catch (e: IllegalArgumentException) {
-                call.respond(HttpStatusCode.Conflict, mapOf("error" to "Username is already taken"))
+                call.respondMessage(HttpStatusCode.Conflict, AccountMessage.ACCOUNT_USERNAME_TAKEN)
             } catch (e: Exception) {
                 logger.error("Failed to update username", e)
                 call.respond(HttpStatusCode.InternalServerError)

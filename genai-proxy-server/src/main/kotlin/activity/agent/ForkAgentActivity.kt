@@ -1,6 +1,11 @@
 package com.genflowly.activity.agent
 
 import com.genflowly.Routes
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.AgentResponse
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.service.CustomerProfileService
@@ -61,8 +66,8 @@ fun Route.registerForkAgentRoutes(
                 }
             }
         }) {
-            val graphId = call.parameters["graphId"] ?: return@post call.respond(
-                HttpStatusCode.BadRequest, mapOf("error" to "Missing graphId")
+            val graphId = call.parameters["graphId"] ?: return@post call.respondMessage(
+                HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "graphId"
             )
             try {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
@@ -70,10 +75,10 @@ fun Route.registerForkAgentRoutes(
                 call.respond(HttpStatusCode.Created, response)
             } catch (e: IllegalStateException) {
                 logger.warn("Agent fork not found for graphId=$graphId: ${e.message}")
-                call.respond(HttpStatusCode.NotFound, mapOf("error" to e.message))
+                call.respondError(HttpStatusCode.NotFound, e, AgentMessage.AGENT_NOT_FOUND)
             } catch (e: Exception) {
                 logger.error("Failed to fork agent graphId=$graphId", e)
-                call.respond(HttpStatusCode.InternalServerError, mapOf("error" to e.message))
+                call.respondInternalError(e)
             }
         }
     }

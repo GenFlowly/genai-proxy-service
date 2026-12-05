@@ -118,6 +118,10 @@ data class PreviewOpenApiConnectorResponse(
     val operations: List<ConnectorOperation> = emptyList(),
     val skipped: List<ConnectorSkippedOperation> = emptyList(),
     val error: String? = null,
+    /** [error]'s code, params and detail, as in [ErrorResponse]: the apps translate by them. */
+    val code: String? = null,
+    val params: Map<String, String>? = null,
+    val detail: String? = null,
 )
 
 /**
@@ -176,6 +180,10 @@ data class DiscoverMcpConnectorResponse(
     val tool_count: Int = 0,
     val tools: List<McpConnectorTool> = emptyList(),
     val error: String? = null,
+    /** [error]'s code, params and detail, as in [ErrorResponse]: the apps translate by them. */
+    val code: String? = null,
+    val params: Map<String, String>? = null,
+    val detail: String? = null,
 )
 
 /**

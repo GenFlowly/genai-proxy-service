@@ -1,7 +1,9 @@
 package com.genflowly.activity.usage
 
 import com.genflowly.Routes
-import com.genflowly.models.api.ErrorResponse
+import com.genflowly.messages.SearchMessage
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.UsageSummaryService
 import com.genflowly.utils.requireAuthenticatedCustomerId
@@ -39,15 +41,15 @@ fun Route.registerUsageRoutes(
         }) {
             try {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
-                val (from, to) = call.resolveDateRange() ?: return@get call.respond(
-                    HttpStatusCode.BadRequest, ErrorResponse(error = "from/to must be YYYY-MM-DD")
+                val (from, to) = call.resolveDateRange() ?: return@get call.respondMessage(
+                    HttpStatusCode.BadRequest, SearchMessage.SEARCH_USAGE_DATE_INVALID
                 )
                 call.respond(HttpStatusCode.OK, usageSummaryService.getLlmUsage(customerId, from, to))
             } catch (e: IllegalStateException) {
                 // requireAuthenticatedCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to fetch LLM usage", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondInternalError(e)
             }
         }
 
@@ -58,15 +60,15 @@ fun Route.registerUsageRoutes(
         }) {
             try {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
-                val (from, to) = call.resolveDateRange() ?: return@get call.respond(
-                    HttpStatusCode.BadRequest, ErrorResponse(error = "from/to must be YYYY-MM-DD")
+                val (from, to) = call.resolveDateRange() ?: return@get call.respondMessage(
+                    HttpStatusCode.BadRequest, SearchMessage.SEARCH_USAGE_DATE_INVALID
                 )
                 call.respond(HttpStatusCode.OK, usageSummaryService.getEmbeddingUsage(customerId, from, to))
             } catch (e: IllegalStateException) {
                 // requireAuthenticatedCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to fetch embedding usage", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondInternalError(e)
             }
         }
 
@@ -77,15 +79,15 @@ fun Route.registerUsageRoutes(
         }) {
             try {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
-                val (from, to) = call.resolveDateRange() ?: return@get call.respond(
-                    HttpStatusCode.BadRequest, ErrorResponse(error = "from/to must be YYYY-MM-DD")
+                val (from, to) = call.resolveDateRange() ?: return@get call.respondMessage(
+                    HttpStatusCode.BadRequest, SearchMessage.SEARCH_USAGE_DATE_INVALID
                 )
                 call.respond(HttpStatusCode.OK, usageSummaryService.getVectorDbUsage(customerId, from, to))
             } catch (e: IllegalStateException) {
                 // requireAuthenticatedCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to fetch vector DB usage", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondInternalError(e)
             }
         }
 
@@ -96,15 +98,15 @@ fun Route.registerUsageRoutes(
         }) {
             try {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
-                val (from, to) = call.resolveDateRange() ?: return@get call.respond(
-                    HttpStatusCode.BadRequest, ErrorResponse(error = "from/to must be YYYY-MM-DD")
+                val (from, to) = call.resolveDateRange() ?: return@get call.respondMessage(
+                    HttpStatusCode.BadRequest, SearchMessage.SEARCH_USAGE_DATE_INVALID
                 )
                 call.respond(HttpStatusCode.OK, usageSummaryService.getWebSearchUsage(customerId, from, to))
             } catch (e: IllegalStateException) {
                 // requireAuthenticatedCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to fetch web search usage", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondInternalError(e)
             }
         }
     }

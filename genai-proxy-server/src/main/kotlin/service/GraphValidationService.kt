@@ -1,5 +1,9 @@
 package com.genflowly.service
 
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.InvalidInputException
+import com.genflowly.messages.invalidInput
+import com.genflowly.messages.requireInput
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
@@ -92,24 +96,19 @@ object GraphValidationService {
     /** Rule 10: name must be non-blank when provided. */
     private fun validateName(name: String?) {
         if (name != null) {
-            require(name.isNotBlank()) { "Agent name must not be blank." }
+            requireInput(name.isNotBlank(), AgentMessage.AGENT_RENAME_BLANK)
         }
     }
 
     /** Rule 8: maxIterations must be in [1, 100]. */
     private fun validateMaxIterations(maxIterations: Int) {
-        require(maxIterations in 1..100) {
-            "maxIterations must be between 1 and 100 (got $maxIterations)."
-        }
+        requireInput(maxIterations in 1..100, AgentMessage.AGENT_MAX_ITERATIONS_OUT_OF_RANGE, "maxIterations" to maxIterations)
     }
 
     /** Rule 11: cannot unset isDefault when this is the customer's only graph. */
     private fun validateIsDefault(isDefault: Boolean?, isOnlyGraph: Boolean) {
         if (isDefault == false && isOnlyGraph) {
-            throw IllegalArgumentException(
-                "Cannot set isDefault to false — this is the customer's only graph. " +
-                "At least one graph must remain the default."
-            )
+            invalidInput(AgentMessage.AGENT_ONLY_GRAPH_MUST_STAY_DEFAULT)
         }
     }
 
@@ -119,18 +118,14 @@ object GraphValidationService {
             try {
                 jsonParser.parseToJsonElement(config)
             } catch (e: Exception) {
-                throw IllegalArgumentException(
-                    "Node '$nodeId' has an invalid config (not valid JSON): ${e.message}"
-                )
+                throw InvalidInputException(AgentMessage.AGENT_NODE_CONFIG_INVALID_JSON, mapOf("nodeId" to nodeId), e)
             }
         }
     }
 
     /** Rule 1: entryPoint must be a known nodeId. */
     private fun validateEntryPoint(entryPoint: String, nodeIdSet: Set<String>) {
-        require(entryPoint in nodeIdSet) {
-            "entryPoint '$entryPoint' is not in the graph's nodeIds."
-        }
+        requireInput(entryPoint in nodeIdSet, AgentMessage.AGENT_ENTRY_POINT_UNKNOWN, "entryPoint" to entryPoint)
     }
 
     /** Rules 2–3: standard (non-conditional) edges. */
@@ -138,14 +133,12 @@ object GraphValidationService {
         edgesObj["edges"]?.jsonArray?.forEach { el ->
             val edge = el.jsonObject
             val from = edge["from"]?.jsonPrimitive?.content
-                ?: throw IllegalArgumentException("Edge is missing 'from' field.")
+                ?: invalidInput(AgentMessage.AGENT_EDGE_FROM_MISSING)
             val to = edge["to"]?.jsonPrimitive?.content
-                ?: throw IllegalArgumentException("Edge is missing 'to' field.")
+                ?: invalidInput(AgentMessage.AGENT_EDGE_TO_MISSING)
 
-            require(from in nodeIdSet) { "Edge 'from' references unknown nodeId '$from'." }
-            require(to in nodeIdSet || to == "__end__") {
-                "Edge 'to' references unknown nodeId '$to' (use '__end__' to terminate)."
-            }
+            requireInput(from in nodeIdSet, AgentMessage.AGENT_EDGE_SOURCE_UNKNOWN, "from" to from)
+            requireInput(to in nodeIdSet || to == "__end__", AgentMessage.AGENT_EDGE_TARGET_UNKNOWN, "to" to to)
         }
     }
 
@@ -155,10 +148,8 @@ object GraphValidationService {
             val cond = el.jsonObject
 
             val from = cond["from"]?.jsonPrimitive?.content
-                ?: throw IllegalArgumentException("Conditional edge is missing 'from' field.")
-            require(from in nodeIdSet) {
-                "Conditional edge 'from' references unknown nodeId '$from'."
-            }
+                ?: invalidInput(AgentMessage.AGENT_CONDITIONAL_EDGE_FROM_MISSING)
+            requireInput(from in nodeIdSet, AgentMessage.AGENT_CONDITIONAL_EDGE_SOURCE_UNKNOWN, "from" to from)
 
             val conditionType = cond["condition_type"]?.jsonPrimitive?.content ?: "bool"
             // tool_route inspects state["tool_calls"], never a condition key —
@@ -167,31 +158,28 @@ object GraphValidationService {
             // runtime learned the same lesson; see _make_condition_router).
             if (conditionType != "tool_route") {
                 val conditionKey = cond["condition_key"]?.jsonPrimitive?.content
-                    ?: throw IllegalArgumentException("Conditional edge is missing 'condition_key'.")
-                require(conditionKey.isNotBlank()) {
-                    "Conditional edge from '$from' has a blank condition_key."
-                }
+                    ?: invalidInput(AgentMessage.AGENT_CONDITIONAL_EDGE_KEY_MISSING)
+                requireInput(conditionKey.isNotBlank(), AgentMessage.AGENT_CONDITIONAL_EDGE_KEY_BLANK, "from" to from)
             }
 
             val routes = cond["routes"]?.jsonObject
-                ?: throw IllegalArgumentException(
-                    "Conditional edge from '$from' is missing 'routes' map."
-                )
+                ?: invalidInput(AgentMessage.AGENT_CONDITIONAL_EDGE_ROUTES_MISSING, "from" to from)
             if (conditionType in BOOLEAN_CONDITION_TYPES) {
-                require(routes.keys == setOf("true", "false")) {
-                    "Conditional edge from '$from' ($conditionType) must have exactly " +
-                    "'true' and 'false' routes."
-                }
+                requireInput(
+                    routes.keys == setOf("true", "false"),
+                    AgentMessage.AGENT_CONDITIONAL_EDGE_ROUTES_NOT_BOOLEAN,
+                    "from" to from, "conditionType" to conditionType
+                )
             } else {
-                require(routes.isNotEmpty()) {
-                    "Conditional edge from '$from' needs at least one route."
-                }
+                requireInput(routes.isNotEmpty(), AgentMessage.AGENT_CONDITIONAL_EDGE_ROUTES_EMPTY, "from" to from)
             }
             routes.values.forEach { routeVal ->
                 val target = routeVal.jsonPrimitive.content
-                require(target in nodeIdSet || target == "__end__") {
-                    "Conditional edge route target '$target' is unknown (use a nodeId or '__end__')."
-                }
+                requireInput(
+                    target in nodeIdSet || target == "__end__",
+                    AgentMessage.AGENT_CONDITIONAL_EDGE_TARGET_UNKNOWN,
+                    "target" to target
+                )
             }
         }
     }
@@ -210,11 +198,10 @@ object GraphValidationService {
      * runtime's recursion limit (maxIterations) bounds it regardless.
      */
     private fun validateCycleSafety(edgesObj: JsonObject) {
-        require(!hasDirectedCycle(buildAdjacency(edgesObj, includeToolRoutes = false))) {
-            "This graph contains a cycle. Loops are only supported through a " +
-            "TOOL_EXECUTOR node's tool_route edges, which terminate when the " +
-            "model stops calling tools."
-        }
+        requireInput(
+            !hasDirectedCycle(buildAdjacency(edgesObj, includeToolRoutes = false)),
+            AgentMessage.AGENT_GRAPH_HAS_CYCLE
+        )
     }
 
     /**
@@ -303,10 +290,9 @@ object GraphValidationService {
 
         val unreachable = nodeIdSet - visited
         if (unreachable.isNotEmpty()) {
-            throw IllegalArgumentException(
-                "The following nodes are unreachable from entryPoint '$entryPoint': " +
-                unreachable.joinToString() + ". " +
-                "Connect them to the graph or remove them via the graph-node API."
+            invalidInput(
+                AgentMessage.AGENT_NODES_UNREACHABLE,
+                "entryPoint" to entryPoint, "nodeIds" to unreachable.joinToString()
             )
         }
     }
@@ -317,9 +303,7 @@ object GraphValidationService {
         return try {
             jsonParser.parseToJsonElement(edgesJson).jsonObject
         } catch (e: Exception) {
-            throw IllegalArgumentException(
-                "edges is not valid JSON: ${e.message}"
-            )
+            throw InvalidInputException(AgentMessage.AGENT_EDGES_INVALID_JSON, cause = e)
         }
     }
 }

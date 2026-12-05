@@ -1,6 +1,8 @@
 package com.genflowly.activity.generation
 
 import com.genflowly.Routes
+import com.genflowly.messages.GenerationMessage
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.utils.bearerToken
 import com.genflowly.utils.developerApiKeyId
@@ -88,10 +90,7 @@ fun Route.registerGenerateTextRoutes(
                         "Received GenerateText request with no AI " +
                                 "config"
                     )
-                    call.respond(
-                        HttpStatusCode.BadRequest,
-                        mapOf("error" to "At least one AI vendor must be provided")
-                    )
+                    call.respondMessage(HttpStatusCode.BadRequest, GenerationMessage.GENERATION_NO_AI_VENDOR)
                     return@post
                 }
 

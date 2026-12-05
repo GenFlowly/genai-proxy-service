@@ -1,6 +1,7 @@
 package com.genflowly.activity.conversation
 
 import com.genflowly.Routes
+import com.genflowly.messages.respondInternalError
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.GetPinnedConversationsResponse
 import com.genflowly.service.ConversationManagementService
@@ -60,10 +61,7 @@ fun Route.registerGetPinnedConversationsRoutes(
                 call.respond(HttpStatusCode.OK, response)
             } catch (e: Exception) {
                 logger.error("Unexpected error in Get Pinned Conversations controller: {}", e.message, e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    mapOf("error" to "Internal server error: ${e.message}")
-                )
+                call.respondInternalError(e)
             }
         }
     }

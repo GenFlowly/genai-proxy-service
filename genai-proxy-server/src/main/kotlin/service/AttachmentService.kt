@@ -1,5 +1,7 @@
 package com.genflowly.service
 
+import com.genflowly.messages.AttachmentMessage
+import com.genflowly.messages.requireInput
 import com.genflowly.providers.S3Provider
 import java.util.UUID
 import com.genflowly.models.AttachmentUpload
@@ -33,13 +35,15 @@ class AttachmentService(
      * re-checks the real size before the PDF ever reaches the model.
      */
     suspend fun createUploadUrl(customerId: String, mediaType: String?, sizeBytes: Long): AttachmentUpload {
-        require(sizeBytes >= 1) { "Attachment size must be at least 1 byte" }
+        requireInput(sizeBytes >= 1, AttachmentMessage.ATTACHMENT_SIZE_TOO_SMALL)
 
         val effectiveMediaType = normalizeAttachmentMediaType(mediaType)
         if (isPdfAttachmentMediaType(effectiveMediaType)) {
-            require(sizeBytes <= MAX_PDF_SIZE_BYTES) {
-                "PDF attachments must be at most ${MAX_PDF_SIZE_BYTES / (1024 * 1024)} MB"
-            }
+            requireInput(
+                sizeBytes <= MAX_PDF_SIZE_BYTES,
+                AttachmentMessage.ATTACHMENT_UPLOAD_PDF_TOO_LARGE,
+                "maxMb" to MAX_PDF_SIZE_BYTES / (1024 * 1024)
+            )
         }
         val attachmentId = UUID.randomUUID().toString()
         val s3Key = attachmentS3Key(customerId, attachmentId)

@@ -6,7 +6,7 @@ import Foundation
 ///
 /// Interpolation follows i18next: `{{name}}` placeholders, and a `count` argument
 /// selects the `_one` / `_other` plural key the same way the web does.
-func L(_ key: String, _ args: [String: CustomStringConvertible] = [:]) -> String {
+nonisolated func L(_ key: String, _ args: [String: CustomStringConvertible] = [:]) -> String {
     var resolvedKey = key
     if let count = args["count"] {
         resolvedKey = key + (String(describing: count) == "1" ? "_one" : "_other")

@@ -1,6 +1,8 @@
 package com.genflowly.activity.voice
 
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.AttachVoiceCallRequest
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.SendVoiceCallEventsRequest
@@ -50,7 +52,7 @@ fun Route.registerVoiceCallControlRoutes(
             val request = call.receive<AttachVoiceCallRequest>()
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
             if (request.callId.isBlank()) {
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse("callId is required"))
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "callId")
                 return@post
             }
             call.respond(voiceSessionService.attachCallControl(customerId, request))

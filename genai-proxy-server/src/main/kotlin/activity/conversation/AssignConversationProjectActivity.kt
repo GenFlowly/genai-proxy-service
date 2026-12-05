@@ -1,6 +1,11 @@
 package com.genflowly.activity.conversation
 
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.ProjectMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.StatusResponse
 import com.genflowly.service.ConversationManagementService
@@ -65,9 +70,10 @@ fun Route.registerAssignConversationProjectRoutes(
                 val projectId = call.request.queryParameters["projectId"]
 
                 if (conversationId.isNullOrBlank() || projectId.isNullOrBlank()) {
-                    return@post call.respond(
+                    return@post call.respondMessage(
                         HttpStatusCode.BadRequest,
-                        mapOf("error" to "Missing conversationId or projectId")
+                        GeneralMessage.MISSING_PARAMETER,
+                        "name" to "conversationId, projectId"
                     )
                 }
 
@@ -80,15 +86,12 @@ fun Route.registerAssignConversationProjectRoutes(
                 call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
             } catch (e: SecurityException) {
                 logger.warn("Unauthorized conversation assign-project attempt: {}", e.message)
-                call.respond(HttpStatusCode.Forbidden, mapOf("error" to (e.message ?: "Forbidden")))
+                call.respondError(HttpStatusCode.Forbidden, e, GeneralMessage.FORBIDDEN)
             } catch (e: ProjectNotFoundException) {
-                call.respond(HttpStatusCode.NotFound, mapOf("error" to "Project not found"))
+                call.respondError(HttpStatusCode.NotFound, e, ProjectMessage.PROJECT_NOT_FOUND)
             } catch (e: Exception) {
                 logger.error("Unexpected error in Assign Conversation Project controller: {}", e.message, e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    mapOf("error" to "Internal server error: ${e.message}")
-                )
+                call.respondInternalError(e)
             }
         }
 
@@ -127,9 +130,10 @@ fun Route.registerAssignConversationProjectRoutes(
                 val conversationId = call.request.queryParameters["conversationId"]
 
                 if (conversationId.isNullOrBlank()) {
-                    return@post call.respond(
+                    return@post call.respondMessage(
                         HttpStatusCode.BadRequest,
-                        mapOf("error" to "Missing conversationId")
+                        GeneralMessage.MISSING_PARAMETER,
+                        "name" to "conversationId"
                     )
                 }
 
@@ -141,13 +145,10 @@ fun Route.registerAssignConversationProjectRoutes(
                 call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
             } catch (e: SecurityException) {
                 logger.warn("Unauthorized conversation unassign-project attempt: {}", e.message)
-                call.respond(HttpStatusCode.Forbidden, mapOf("error" to (e.message ?: "Forbidden")))
+                call.respondError(HttpStatusCode.Forbidden, e, GeneralMessage.FORBIDDEN)
             } catch (e: Exception) {
                 logger.error("Unexpected error in Unassign Conversation Project controller: {}", e.message, e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    mapOf("error" to "Internal server error: ${e.message}")
-                )
+                call.respondInternalError(e)
             }
         }
     }

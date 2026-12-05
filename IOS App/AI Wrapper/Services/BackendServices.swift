@@ -431,7 +431,8 @@ enum SaveAIConfigService {
             // The server's validation message (e.g. an unsupported embedding model), else the
             // status line, as the web shows it.
             let json = error.body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            let serverError = json?["error"] as? String
+            let shown = serverMessageText(error.body.flatMap(ServerMessage.init(body:)))
+            let serverError: String? = shown.isEmpty ? nil : shown
             if error.status == 409, let locked = json?["embeddingModel"] as? String, !locked.isEmpty {
                 throw EmbeddingModelLockedError(message: serverError ?? "The embedding model is locked.", lockedModel: locked)
             }

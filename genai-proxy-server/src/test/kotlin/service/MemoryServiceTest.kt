@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import com.genflowly.di.AppScope
+import com.genflowly.messages.ConversationMessage
 import com.genflowly.models.Message
 import com.genflowly.models.api.CopyMemoryRequest
 import com.genflowly.models.api.CreateMemoryRequest
@@ -316,7 +317,7 @@ class MemoryServiceTest {
             MemoryChange("c2", MemoryChangeType.UPDATED, "t2", version = 2, conversationId = "GONE", messageId = "M9"),
         )
         coEvery { conversations.getConversationTitle("CONV1", "CU1") } returns "Shared plan"
-        coEvery { conversations.getConversationTitle("GONE", "CU1") } throws ConversationAccessDeniedException("not found")
+        coEvery { conversations.getConversationTitle("GONE", "CU1") } throws ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
         coEvery { conversations.getMessage("CONV1", "M2") } returns userMessage("CU-other", "My secret.")
 
         val detail = service.getMemoryDetail("CU1", "MEM#1")
@@ -354,7 +355,7 @@ class MemoryServiceTest {
             ) to "next"
         )
         coEvery { conversations.getConversationTitle("CONV1", "CU1") } returns "Weekly Report Format"
-        coEvery { conversations.getConversationTitle("GONE", "CU1") } throws ConversationAccessDeniedException("not found")
+        coEvery { conversations.getConversationTitle("GONE", "CU1") } throws ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
 
         val page = service.getUsagePage("CU1", "MEM#1", 25, null)
 
@@ -421,7 +422,7 @@ class MemoryServiceTest {
         stored(memory(profileCore))
         coEvery { memoryRepo.getRun("CU1", "RUN1") } returns inferenceRun()
         coEvery { memoryRepo.getChanges("CU1", "MEM#1") } returns emptyList()
-        coEvery { conversations.getConversationTitle("CONV1", "CU1") } throws ConversationAccessDeniedException("not found")
+        coEvery { conversations.getConversationTitle("CONV1", "CU1") } throws ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
         coEvery { memoryRepo.getMemories("CU1") } returns listOf(memory(profileCore))
 
         val inference = service.getInference("CU1", "MEM#1", "RUN1")
@@ -508,7 +509,7 @@ class MemoryServiceTest {
         )
         coEvery { memoryRepo.getChanges("CU1", "MEM#1") } returns emptyList()
         coEvery { memoryRepo.getMemories("CU1") } returns listOf(memory(profileCore))
-        coEvery { conversations.getConversationTitle("CONV1", "CU1") } throws ConversationAccessDeniedException("not found")
+        coEvery { conversations.getConversationTitle("CONV1", "CU1") } throws ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
 
         val ops = service.getInference("CU1", "MEM#1", "RUN1").run.operations
 
