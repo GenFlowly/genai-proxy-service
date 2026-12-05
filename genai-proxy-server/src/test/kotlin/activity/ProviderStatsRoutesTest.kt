@@ -10,6 +10,7 @@ import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.ProviderStatsService
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
+import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
@@ -106,9 +107,20 @@ class ProviderStatsRoutesTest {
         setUp()
         row("A", "run_1", "2026-12-01T08:00:00Z", "openai", 3)
 
-        assertEquals(HttpStatusCode.NotFound, client.get("/api/v1/agents/$agentId/provider-stats") { bearerAuth("B") }.status)
-        assertEquals(HttpStatusCode.BadRequest, client.get("/api/v1/agents/$agentId/provider-stats?from=yesterday") { bearerAuth("A") }.status)
-        assertEquals(HttpStatusCode.BadRequest,
-            client.get("/api/v1/agents/$agentId/provider-stats?from=2026-12-02&to=2026-12-01") { bearerAuth("A") }.status)
+        val foreign = client.get("/api/v1/agents/$agentId/provider-stats") { bearerAuth("B") }
+        assertEquals(HttpStatusCode.NotFound, foreign.status)
+        assertEquals("AGENT_GRAPH_NOT_FOUND", codeOf(foreign))
+        val badDate = client.get("/api/v1/agents/$agentId/provider-stats?from=yesterday") { bearerAuth("A") }
+        assertEquals(HttpStatusCode.BadRequest, badDate.status)
+        assertEquals("STATS_DATE_INVALID", codeOf(badDate))
+        val body = Json.parseToJsonElement(badDate.bodyAsText()).jsonObject
+        assertEquals("Dates are YYYY-MM-DD (UTC); got 'yesterday'.", body["error"]!!.jsonPrimitive.content)
+        assertEquals("yesterday", body["params"]!!.jsonObject["value"]!!.jsonPrimitive.content)
+        val reversed = client.get("/api/v1/agents/$agentId/provider-stats?from=2026-12-02&to=2026-12-01") { bearerAuth("A") }
+        assertEquals(HttpStatusCode.BadRequest, reversed.status)
+        assertEquals("STATS_FROM_AFTER_TO", codeOf(reversed))
     }
+
+    private suspend fun codeOf(response: HttpResponse): String =
+        Json.parseToJsonElement(response.bodyAsText()).jsonObject["code"]!!.jsonPrimitive.content
 }

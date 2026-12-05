@@ -93,7 +93,11 @@ class AgentSpecRoutesTest {
         assertEquals("web_search", steps.single().jsonObject["config"]!!.jsonObject["tools"]!!.jsonArray.single().jsonPrimitive.content)
 
         assertEquals(HttpStatusCode.NotFound, client.get("/api/v1/agents/$graphId/export") { bearerAuth("B") }.status)
-        assertEquals(HttpStatusCode.BadRequest, client.get("/api/v1/agents/$graphId/export?format=xml") { bearerAuth("A") }.status)
+        val xml = client.get("/api/v1/agents/$graphId/export?format=xml") { bearerAuth("A") }
+        assertEquals(HttpStatusCode.BadRequest, xml.status)
+        val refused = Json.parseToJsonElement(xml.bodyAsText()).jsonObject
+        assertEquals("AGENT_SPEC_FORMAT_INVALID", refused["code"]?.jsonPrimitive?.content, refused.toString())
+        assertEquals("format is yaml or json.", refused["error"]?.jsonPrimitive?.content)
     }
 
     @Test
@@ -102,8 +106,14 @@ class AgentSpecRoutesTest {
         val broken = spec.replace("to: END", "to: ENDD").replace("tools: [web_search]", "tools: [web_search]\n      helperIds: [ghost]")
         val res = client.post("/api/v1/agents/import") { bearerAuth("A"); contentType(ContentType.Application.Json); setBody(body(broken)) }
         assertEquals(HttpStatusCode.BadRequest, res.status)
-        val issues = Json.parseToJsonElement(res.bodyAsText()).jsonObject["issues"]!!.jsonArray.map { it.jsonObject }
+        val body = Json.parseToJsonElement(res.bodyAsText()).jsonObject
+        val issues = body["issues"]!!.jsonArray.map { it.jsonObject }
         assertEquals(listOf(11, 14), issues.mapNotNull { it["line"]?.jsonPrimitive?.content?.toIntOrNull() }.sorted(), issues.toString())
+        assertEquals(listOf("AGENT_SPEC_STEP_HELPER_UNKNOWN", "AGENT_SPEC_ROUTE_TARGET_UNKNOWN"), issues.map { it["code"]?.jsonPrimitive?.content })
+        // The body's error is the first issue, with its code and params.
+        assertEquals("AGENT_SPEC_STEP_HELPER_UNKNOWN", body["code"]?.jsonPrimitive?.content, body.toString())
+        assertEquals("ghost", body["params"]!!.jsonObject["helperId"]?.jsonPrimitive?.content)
+        assertEquals(issues.first()["message"], body["error"])
         assertEquals(0, f.writes)
     }
 }

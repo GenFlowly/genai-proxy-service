@@ -84,17 +84,17 @@ fun Route.registerGetAgentRoutes(
                 }
             }
         }) {
-            val graphId = call.parameters["graphId"] ?: return@get call.respond(
-                HttpStatusCode.BadRequest, mapOf("error" to "Missing graphId")
+            val graphId = call.parameters["graphId"] ?: return@get call.respondMessage(
+                HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "graphId"
             )
             try {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 call.respond(graphService.validationOf(customerId, graphId))
             } catch (e: IllegalStateException) {
-                call.respond(HttpStatusCode.NotFound, mapOf("error" to e.message))
+                call.respondError(HttpStatusCode.NotFound, e, AgentMessage.AGENT_NOT_FOUND)
             } catch (e: Exception) {
                 logger.error("Failed to check agent graphId=$graphId", e)
-                call.respond(HttpStatusCode.InternalServerError, mapOf("error" to e.message))
+                call.respondInternalError(e)
             }
         }
     }

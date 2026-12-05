@@ -1,5 +1,10 @@
 package com.genflowly.service
 
+import com.genflowly.messages.AgentSpecMessage
+import com.genflowly.messages.HasServerMessage
+import com.genflowly.messages.ServerMessage
+import com.genflowly.messages.invalidInput
+import com.genflowly.messages.params
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
@@ -31,8 +36,13 @@ class ParsedSpec(val root: JsonElement, private val lines: Map<List<Any>, Int>) 
     fun lineOf(path: List<Any>): Int? = lines[path]
 }
 
-/** The text isn't valid YAML or JSON. */
-class SpecSyntaxException(message: String, val line: Int?) : IllegalArgumentException(message)
+/** The text isn't valid YAML or JSON. [detail] is the parser's own words, after the message. */
+class SpecSyntaxException(
+    override val serverMessage: ServerMessage,
+    val line: Int?,
+    override val params: Map<String, String> = emptyMap(),
+    val detail: String? = null,
+) : IllegalArgumentException(serverMessage.text(params) + (detail?.let { ": $it" } ?: "")), HasServerMessage
 
 /**
  * Agent specs as YAML or JSON. YAML reads with the YAML 1.2 core schema
@@ -48,7 +58,7 @@ object AgentSpecFormat {
             "json" -> true
             "yaml", "yml" -> false
             null, "" -> text.trimStart().startsWith("{")
-            else -> throw IllegalArgumentException("format is yaml or json.")
+            else -> invalidInput(AgentSpecMessage.AGENT_SPEC_FORMAT_INVALID)
         }
         return if (asJson) parseJson(text) else parseYaml(text)
     }
@@ -70,7 +80,7 @@ object AgentSpecFormat {
         } catch (e: SerializationException) {
             val offset = Regex("""offset (\d+)""").find(e.message ?: "")?.groupValues?.get(1)?.toIntOrNull()
             val line = offset?.let { o -> text.take(o).count { it == '\n' } + 1 }
-            throw SpecSyntaxException("The spec isn't valid JSON: ${e.message?.lineSequence()?.firstOrNull()}", line)
+            throw SpecSyntaxException(AgentSpecMessage.AGENT_SPEC_NOT_JSON, line, detail = "${e.message?.lineSequence()?.firstOrNull()}")
         }
         // JSON is YAML too: its lines come from the YAML reader when it accepts the text.
         val lines = runCatching { compose(text)?.let { node -> mutableMapOf<List<Any>, Int>().also { lines(node, emptyList(), it) } } }
@@ -82,10 +92,10 @@ object AgentSpecFormat {
         val node = try {
             compose(text)
         } catch (e: MarkedYAMLException) {
-            throw SpecSyntaxException("The spec isn't valid YAML: ${e.problem ?: e.message}", e.problemMark?.line?.plus(1))
+            throw SpecSyntaxException(AgentSpecMessage.AGENT_SPEC_NOT_YAML, e.problemMark?.line?.plus(1), detail = "${e.problem ?: e.message}")
         } catch (e: YAMLException) {
-            throw SpecSyntaxException("The spec isn't valid YAML: ${e.message}", null)
-        } ?: throw SpecSyntaxException("The spec is empty.", null)
+            throw SpecSyntaxException(AgentSpecMessage.AGENT_SPEC_NOT_YAML, null, detail = "${e.message}")
+        } ?: throw SpecSyntaxException(AgentSpecMessage.AGENT_SPEC_EMPTY, null)
         val lines = mutableMapOf<List<Any>, Int>()
         lines(node, emptyList(), lines)
         return ParsedSpec(toJsonElement(node), lines)
@@ -109,7 +119,7 @@ object AgentSpecFormat {
     private fun rejectAnchors(yaml: Yaml, text: String) {
         yaml.parse(StringReader(text)).forEach { event ->
             if (event is NodeEvent && event.anchor != null) {
-                throw SpecSyntaxException("Anchors and aliases (& and *) aren't supported.", event.startMark.line + 1)
+                throw SpecSyntaxException(AgentSpecMessage.AGENT_SPEC_ANCHORS_UNSUPPORTED, event.startMark.line + 1)
             }
         }
     }
@@ -136,10 +146,10 @@ object AgentSpecFormat {
             val entries = linkedMapOf<String, JsonElement>()
             node.value.forEach { tuple ->
                 val keyNode = tuple.keyNode as? ScalarNode
-                    ?: throw SpecSyntaxException("Keys must be plain text.", line(tuple.keyNode))
-                if (keyNode.value == "<<") throw SpecSyntaxException("Merge keys (<<) aren't supported.", line(keyNode))
+                    ?: throw SpecSyntaxException(AgentSpecMessage.AGENT_SPEC_KEY_NOT_TEXT, line(tuple.keyNode))
+                if (keyNode.value == "<<") throw SpecSyntaxException(AgentSpecMessage.AGENT_SPEC_MERGE_KEYS_UNSUPPORTED, line(keyNode))
                 if (entries.containsKey(keyNode.value)) {
-                    throw SpecSyntaxException("The key '${keyNode.value}' appears twice.", line(keyNode))
+                    throw SpecSyntaxException(AgentSpecMessage.AGENT_SPEC_KEY_TWICE, line(keyNode), params("key" to keyNode.value))
                 }
                 entries[keyNode.value] = toJsonElement(tuple.valueNode)
             }
@@ -147,7 +157,7 @@ object AgentSpecFormat {
         }
         is SequenceNode -> JsonArray(node.value.map { toJsonElement(it) })
         is ScalarNode -> scalar(node)
-        else -> throw SpecSyntaxException("Unsupported YAML value.", line(node))
+        else -> throw SpecSyntaxException(AgentSpecMessage.AGENT_SPEC_VALUE_UNSUPPORTED, line(node))
     }
 
     private fun scalar(node: ScalarNode): JsonElement {
@@ -159,11 +169,12 @@ object AgentSpecFormat {
                 when {
                     v.startsWith("0x") -> v.substring(2).toLong(16)
                     v.startsWith("0o") -> v.substring(2).toLong(8)
-                    else -> v.toLongOrNull() ?: throw SpecSyntaxException("'$v' is too large a number.", line(node))
+                    else -> v.toLongOrNull()
+                        ?: throw SpecSyntaxException(AgentSpecMessage.AGENT_SPEC_NUMBER_TOO_LARGE, line(node), params("value" to v))
                 }
             )
             Tag.FLOAT -> v.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { JsonPrimitive(it) }
-                ?: throw SpecSyntaxException("'$v' isn't a number JSON can hold.", line(node))
+                ?: throw SpecSyntaxException(AgentSpecMessage.AGENT_SPEC_NUMBER_NOT_JSON, line(node), params("value" to v))
             else -> JsonPrimitive(v)
         }
     }

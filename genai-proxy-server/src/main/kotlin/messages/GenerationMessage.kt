@@ -28,4 +28,6 @@ enum class GenerationMessage(override val english: String) : ServerMessage {
     ),
     GENERATION_TOOL_RESULT_IMAGE_EMPTY("Tool result image must provide either data or s3Key"),
     GENERATION_TOOL_RESULT_IMAGE_NOT_OWNED("Tool result image s3Key does not belong to the authenticated customer"),
+    GENERATION_TEST_RUN_NEEDS_AGENT("testRun needs an agentId."),
+    GENERATION_TEST_RUN_IN_CONVERSATION("A test run can't continue a conversation."),
 }

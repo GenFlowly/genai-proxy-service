@@ -2,6 +2,11 @@ package com.genflowly.activity.helper
 
 import com.genflowly.Routes
 import com.genflowly.config.AppConfig
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.HelperMessage
+import com.genflowly.messages.errorResponse
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.GetHelpersResponse
 import com.genflowly.models.api.Helper
@@ -132,7 +137,7 @@ fun Route.registerHelperAdminRoutes(
                 call.respond(helperMigrationService.migrate(apply))
             } catch (e: Exception) {
                 logger.error("Helper migration failed", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondMessage(HttpStatusCode.InternalServerError, GeneralMessage.INTERNAL_ERROR)
             }
         }
     }
@@ -156,17 +161,18 @@ private suspend fun handle(
     try {
         block(customerId)
     } catch (e: SerializationException) {
-        call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Invalid request format"))
+        call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
     } catch (e: IllegalArgumentException) {
-        call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = e.message ?: "Invalid request"))
+        call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
     } catch (e: BuiltInHelperException) {
-        call.respond(HttpStatusCode.Forbidden, ErrorResponse(error = e.message ?: "Forbidden"))
+        call.respondError(HttpStatusCode.Forbidden, e, GeneralMessage.FORBIDDEN)
     } catch (e: HelperInUseException) {
-        call.respond(HttpStatusCode.Conflict, HelperInUseResponse(error = e.message ?: "In use", usedBy = e.usedBy))
+        val body = errorResponse(e.serverMessage, e.params)
+        call.respond(HttpStatusCode.Conflict, HelperInUseResponse(body.error, e.usedBy, body.code, body.params))
     } catch (e: IllegalStateException) {
-        call.respond(HttpStatusCode.NotFound, ErrorResponse(error = e.message ?: "Not found"))
+        call.respondError(HttpStatusCode.NotFound, e, HelperMessage.HELPER_NOT_FOUND, "helperId" to call.parameters["helperId"])
     } catch (e: Exception) {
         logger.error("Helper request failed for $customerId", e)
-        call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+        call.respondMessage(HttpStatusCode.InternalServerError, GeneralMessage.INTERNAL_ERROR)
     }
 }

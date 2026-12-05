@@ -3,6 +3,7 @@ package com.genflowly.service
 import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.invalidInput
+import com.genflowly.messages.params
 import com.genflowly.messages.requireInput
 import com.genflowly.models.GraphNodeTypes
 import com.genflowly.models.api.ValidationIssue
@@ -147,8 +148,7 @@ object GraphValidationService {
             try {
                 rule()
             } catch (e: IllegalArgumentException) {
-                val message = e.message ?: "Invalid agent."
-                issues += ValidationIssue(stepId ?: stepIdIn(message), field, message)
+                issues += ValidationIssue.of(stepId ?: stepIdIn(e.message.orEmpty()), field, e)
             }
         }
         val nodeIdSet = nodeIds.toSet()
@@ -160,8 +160,8 @@ object GraphValidationService {
         // removed type runs as an LLM step, so it is a warning and the other rules read it as one.
         val types = nodeTypeById.mapValues { (id, type) ->
             if (GraphNodeTypes.kinds[type] != null) return@mapValues type
-            warnings += ValidationIssue(id, "nodeType",
-                "Node '$id' has node type '$type', which is no longer offered; it runs as an LLM step.")
+            warnings += ValidationIssue.of(id, "nodeType", AgentMessage.AGENT_NODE_TYPE_RETIRED,
+                params("nodeId" to id, "nodeType" to type))
             "GENERATION"
         }
         nodePatchConfigs.forEach { (id, config) -> collect(id, "config") { validateNodeConfigs(mapOf(id to config)) } }
@@ -170,7 +170,7 @@ object GraphValidationService {
         val edgesObj = try {
             parseEdgesJson(edgesJson)
         } catch (e: IllegalArgumentException) {
-            issues += ValidationIssue(null, "edges", e.message ?: "edges is not valid JSON.")
+            issues += ValidationIssue.of(null, "edges", e)
             return GraphDataFlow.Result(issues, emptyMap(), warnings)
         }
 
@@ -232,9 +232,11 @@ object GraphValidationService {
                 val reads = keys.any { k -> Regex("\\{" + Regex.escape(k) + "[.}]").containsMatchIn(template) }
                 val vendor = vendorOf((step["vendor"] as? JsonPrimitive)?.contentOrNull)
                 if (reads && vendor != null && vendor in vendors) {
-                    warnings += ValidationIssue(id, "vendor",
-                        "Step '$id' judges answers from ${vendors.joinToString(" and ") { vendorLabel(it) }} on " +
-                            "${vendorLabel(vendor)}, one of them. A vendor none of the answers used judges more fairly.")
+                    warnings += ValidationIssue.of(id, "vendor", AgentMessage.AGENT_STEP_JUDGES_OWN_VENDOR, params(
+                        "stepId" to id,
+                        "vendors" to vendors.joinToString(" and ") { vendorLabel(it) },
+                        "vendor" to vendorLabel(vendor),
+                    ))
                 }
             }
         }
@@ -261,7 +263,9 @@ object GraphValidationService {
                 val tool = (el as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return@forEach
                 // A warning, not an issue: the runtime skips a tool the owner has since deleted,
                 // and an agent listing one must stay editable.
-                if (tool !in known) warnings += ValidationIssue(id, "tools", "Step '$id' lists tool '$tool', which doesn't exist.")
+                if (tool !in known) {
+                    warnings += ValidationIssue.of(id, "tools", AgentMessage.AGENT_STEP_TOOL_UNKNOWN, params("stepId" to id, "tool" to tool))
+                }
             }
         }
     }
@@ -304,28 +308,29 @@ object GraphValidationService {
     private val outputTypes = setOf("text", "number", "list", "choice")
 
     private fun validateOutputFields(nodeId: String, value: JsonElement, at: String) {
-        val fields = value as? JsonArray
-        require(fields != null && fields.isNotEmpty()) { "Node '$nodeId': $at must be a non-empty list of fields." }
+        val fields = (value as? JsonArray)?.takeIf { it.isNotEmpty() }
+            ?: invalidInput(AgentMessage.AGENT_OUTPUT_FIELDS_EMPTY, "nodeId" to nodeId, "path" to at)
         val keys = mutableSetOf<String>()
         fields.forEachIndexed { i, element ->
             val where = "$at[$i]"
-            val field = element as? JsonObject ?: throw IllegalArgumentException("Node '$nodeId': $where must be a field object.")
+            val field = element as? JsonObject
+                ?: invalidInput(AgentMessage.AGENT_OUTPUT_FIELD_NOT_OBJECT, "nodeId" to nodeId, "path" to where)
             fun text(name: String): String? = (field[name] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
-            val key = text("key")
-            require(key != null && outputKeyPattern.matches(key)) {
-                "Node '$nodeId': $where needs a key of letters, digits and '_' (not starting with a digit)."
-            }
-            require(keys.add(key)) { "Node '$nodeId': $at has the key '$key' twice." }
-            require(!text("label").isNullOrEmpty()) { "Node '$nodeId': $at.$key needs a label." }
+            val key = text("key")?.takeIf { outputKeyPattern.matches(it) }
+                ?: invalidInput(AgentMessage.AGENT_OUTPUT_FIELD_KEY_INVALID, "nodeId" to nodeId, "path" to where)
+            requireInput(keys.add(key), AgentMessage.AGENT_OUTPUT_FIELD_KEY_DUPLICATE, "nodeId" to nodeId, "path" to at, "key" to key)
+            requireInput(!text("label").isNullOrEmpty(), AgentMessage.AGENT_OUTPUT_FIELD_LABEL_MISSING, "nodeId" to nodeId, "path" to "$at.$key")
             val type = text("type")
-            require(type in outputTypes) {
-                "Node '$nodeId': $at.$key has type '$type'; use one of ${outputTypes.joinToString(", ")}."
-            }
+            requireInput(
+                type in outputTypes, AgentMessage.AGENT_OUTPUT_FIELD_TYPE_INVALID,
+                "nodeId" to nodeId, "path" to "$at.$key", "type" to type, "allowed" to outputTypes.joinToString(", ")
+            )
             if (type == "choice") {
                 val choices = field["choices"] as? JsonArray
-                require(choices != null && choices.isNotEmpty() && choices.all { (it as? JsonPrimitive)?.isString == true }) {
-                    "Node '$nodeId': $at.$key is a choice and needs a list of choices."
-                }
+                requireInput(
+                    choices != null && choices.isNotEmpty() && choices.all { (it as? JsonPrimitive)?.isString == true },
+                    AgentMessage.AGENT_OUTPUT_FIELD_CHOICES_MISSING, "nodeId" to nodeId, "path" to "$at.$key"
+                )
             }
             if (type == "list") {
                 field["fields"]?.takeIf { it !is JsonNull }?.let { validateOutputFields(nodeId, it, "$at.$key.fields") }
@@ -336,9 +341,7 @@ object GraphValidationService {
     private fun validateTemperature(nodeId: String, value: JsonElement) {
         if (value is JsonNull) return
         val number = (value as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull
-        require(number != null && number in 0.0..2.0) {
-            "Node '$nodeId': temperature must be a number from 0 to 2 (got $value)."
-        }
+        requireInput(number != null && number in 0.0..2.0, AgentMessage.AGENT_NODE_TEMPERATURE_INVALID, "nodeId" to nodeId, "value" to value)
     }
 
     /** Rule 1: entryPoint must be a known nodeId. */
@@ -530,8 +533,7 @@ object GraphValidationService {
             try {
                 block()
             } catch (e: IllegalArgumentException) {
-                val message = e.message ?: "Invalid step."
-                issues += ValidationIssue(stepIdIn(message) ?: flowId, "config", message)
+                issues += ValidationIssue.of(stepIdIn(e.message.orEmpty()) ?: flowId, "config", e)
             }
         }
         fun configOf(id: String): JsonObject? = configs[id]?.let { runCatching { jsonParser.parseToJsonElement(it) as? JsonObject }.getOrNull() }
@@ -544,44 +546,42 @@ object GraphValidationService {
         val implied = mutableMapOf<String, MutableList<String>>()
         val owner = mutableMapOf<String, String>()
 
-        fun flowName(flowId: String): String = when (nodeTypeById[flowId]) {
-            "FOR_EACH" -> "For each"
-            "LOOP" -> "Loop"
-            else -> "Parallel"
-        }
-
-        fun checkStep(id: String, flowId: String, where: String, toolsAllowed: Boolean) {
-            require(id in nodeIds) { "$where names unknown step '$id'." }
-            require(id != flowId && id != entryPoint) { "$where can't hold '$id'." }
+        /** [branch] is the Parallel branch (from 1) the step is in; null inside a For each or Loop step. */
+        fun checkStep(id: String, flowId: String, branch: Int?) {
+            val at = listOfNotNull<Pair<String, Any?>>("nodeId" to flowId, "stepId" to id, branch?.let { "branch" to it }).toTypedArray()
+            fun pick(inside: AgentMessage, inBranch: AgentMessage) = if (branch == null) inside else inBranch
+            requireInput(id in nodeIds, pick(AgentMessage.AGENT_INNER_STEP_UNKNOWN, AgentMessage.AGENT_BRANCH_STEP_UNKNOWN), *at)
+            requireInput(
+                id != flowId && id != entryPoint,
+                pick(AgentMessage.AGENT_INNER_STEP_NOT_ALLOWED, AgentMessage.AGENT_BRANCH_STEP_NOT_ALLOWED), *at
+            )
             val previous = owner.put(id, flowId)
-            require(previous == null) {
+            if (previous != null) {
                 if (previous == flowId || nodeTypeById[previous] == nodeTypeById[flowId] && nodeTypeById[flowId] == "PARALLEL")
-                    "Step '$id' is in more than one Parallel branch."
-                else "Step '$id' is inside both '$previous' and '$flowId'."
+                    invalidInput(AgentMessage.AGENT_STEP_IN_TWO_BRANCHES, "stepId" to id)
+                else invalidInput(AgentMessage.AGENT_STEP_IN_TWO_FLOWS, "stepId" to id, "first" to previous, "second" to flowId)
             }
             val kind = GraphNodeTypes.kinds[nodeTypeById[id]]
-            require(kind == "llm" || kind == "memory") {
-                "$where holds LLM and Memory steps only ('$id' is ${nodeTypeById[id]})."
-            }
-            require(id !in withEdges && id !in targeted) {
-                "$where: '$id' has edges of its own; the ${flowName(flowId)} step sets " +
-                    if (nodeTypeById[flowId] == "LOOP") "the order of its steps." else "a branch's order."
-            }
+            requireInput(
+                kind == "llm" || kind == "memory",
+                pick(AgentMessage.AGENT_INNER_STEP_TYPE_INVALID, AgentMessage.AGENT_BRANCH_STEP_TYPE_INVALID),
+                *at, "nodeType" to nodeTypeById[id]
+            )
+            requireInput(id !in withEdges && id !in targeted, when (nodeTypeById[flowId]) {
+                "FOR_EACH" -> AgentMessage.AGENT_FOR_EACH_STEP_HAS_EDGES
+                "LOOP" -> AgentMessage.AGENT_LOOP_STEP_HAS_EDGES
+                else -> AgentMessage.AGENT_BRANCH_STEP_HAS_EDGES
+            }, *at)
             val stepConfig = configOf(id)
-            require((stepConfig?.get("output_key") as? JsonPrimitive)?.content != "generated_response") {
-                "$where: '$id' writes the answer; steps inside a branch write their own keys."
-            }
+            requireInput(
+                (stepConfig?.get("output_key") as? JsonPrimitive)?.content != "generated_response",
+                pick(AgentMessage.AGENT_INNER_STEP_WRITES_ANSWER, AgentMessage.AGENT_BRANCH_STEP_WRITES_ANSWER), *at
+            )
             val tools = strings(stepConfig?.get("tools")).orEmpty()
-            require(toolsAllowed || tools.isEmpty()) {
-                "$where: '$id' calls tools; steps inside a branch can't call tools yet."
-            }
-            require("spawn_agent" !in tools) {
-                "$where: '$id' uses helpers; steps inside a For each or Loop step can't yet."
-            }
+            requireInput(branch == null || tools.isEmpty(), AgentMessage.AGENT_BRANCH_STEP_CALLS_TOOLS, *at)
+            requireInput("spawn_agent" !in tools, AgentMessage.AGENT_INNER_STEP_USES_HELPERS, *at)
             // Its pause would run every branch again when the person replies.
-            require("ask_user" !in tools) {
-                "$where: '$id' asks the person; only steps outside a For each, Parallel or Loop step can."
-            }
+            requireInput("ask_user" !in tools, AgentMessage.AGENT_INNER_STEP_ASKS_PERSON, *at)
         }
 
         fun chain(flowId: String, steps: List<String>) {
@@ -589,94 +589,100 @@ object GraphValidationService {
             steps.zipWithNext { a, b -> implied.getOrPut(a) { mutableListOf() }.add(b) }
         }
 
-        fun intIn(el: JsonElement?, range: IntRange, default: Int, what: String): Int {
+        fun intIn(el: JsonElement?, range: IntRange, default: Int, nodeId: String, setting: String): Int {
             if (el == null || el is JsonNull) return default
             val value = (el as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
-            require(value != null && value in range) { "$what must be a whole number from ${range.first} to ${range.last}." }
+            if (value == null || value !in range) {
+                invalidInput(AgentMessage.AGENT_FLOW_SETTING_OUT_OF_RANGE,
+                    "nodeId" to nodeId, "setting" to setting, "min" to range.first, "max" to range.last)
+            }
             return value
         }
 
         nodeIds.filter { nodeTypeById[it] == "FOR_EACH" }.forEach { fid -> guard(fid) {
-            val where = "Node '$fid'"
             val config = configOf(fid)
             val steps = strings(config?.get("steps"))
-            require(config != null && !steps.isNullOrEmpty() && steps.all { !it.isNullOrBlank() }) {
-                "$where: a For each step lists the steps each branch runs."
+            if (config == null || steps.isNullOrEmpty() || steps.any { it.isNullOrBlank() }) {
+                invalidInput(AgentMessage.AGENT_FOR_EACH_STEPS_MISSING, "nodeId" to fid)
             }
             val items = config["items"]?.takeIf { it !is JsonNull }
             val itemsFrom = config["itemsFrom"]?.takeIf { it !is JsonNull }
-            require((items == null) != (itemsFrom == null)) {
-                "$where: a For each step runs over a fixed list of items or itemsFrom a key, one of the two."
-            }
-            require(items == null || items is JsonArray) { "$where: items is a list." }
-            require(itemsFrom == null || (itemsFrom as? JsonPrimitive)?.takeIf { it.isString }?.content?.isNotBlank() == true) {
-                "$where: itemsFrom names the key that holds the list."
-            }
+            requireInput((items == null) != (itemsFrom == null), AgentMessage.AGENT_FOR_EACH_ITEMS_SOURCE, "nodeId" to fid)
+            requireInput(items == null || items is JsonArray, AgentMessage.AGENT_FOR_EACH_ITEMS_NOT_LIST, "nodeId" to fid)
+            requireInput(
+                itemsFrom == null || (itemsFrom as? JsonPrimitive)?.takeIf { it.isString }?.content?.isNotBlank() == true,
+                AgentMessage.AGENT_FOR_EACH_ITEMS_FROM_INVALID, "nodeId" to fid
+            )
             val saves = (config["saves"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-            require(saves != null && outputKeyPattern.matches(saves) && saves != "generated_response") {
-                "$where: saves names the key its results go to (letters, digits and _), never the answer."
-            }
-            intIn(config["maxParallel"], 1..10, 5, "$where: maxParallel")
-            val maxItems = intIn(config["maxItems"], 1..100, 20, "$where: maxItems")
-            require(items == null || (items as JsonArray).size <= maxItems) {
-                "$where has ${(items as JsonArray).size} items; it runs at most $maxItems."
-            }
+            requireInput(
+                saves != null && outputKeyPattern.matches(saves) && saves != "generated_response",
+                AgentMessage.AGENT_FOR_EACH_SAVES_INVALID, "nodeId" to fid
+            )
+            intIn(config["maxParallel"], 1..10, 5, fid, "maxParallel")
+            val maxItems = intIn(config["maxItems"], 1..100, 20, fid, "maxItems")
+            val itemCount = (items as? JsonArray)?.size ?: 0
+            requireInput(itemCount <= maxItems, AgentMessage.AGENT_FOR_EACH_TOO_MANY_ITEMS, "nodeId" to fid, "count" to itemCount, "max" to maxItems)
             config["blind"]?.takeIf { it !is JsonNull }?.let { blind ->
                 val key = (blind as? JsonPrimitive)?.takeIf { it.isString }?.content
-                require(key != null && outputKeyPattern.matches(key) && key != "generated_response" && key != saves) {
-                    "$where: blind names the key its shuffled results without their items go to (letters, digits and _), not saves."
-                }
+                requireInput(
+                    key != null && outputKeyPattern.matches(key) && key != "generated_response" && key != saves,
+                    AgentMessage.AGENT_FOR_EACH_BLIND_INVALID, "nodeId" to fid
+                )
             }
             config["minKeyedVendors"]?.takeIf { it !is JsonNull }?.let {
                 val vendors = (items as? JsonArray)?.count { item -> (item as? JsonObject)?.get("vendor") != null } ?: 0
-                require(vendors > 0) { "$where: minKeyedVendors needs a fixed list of items that name their vendor." }
-                intIn(it, 1..10, 1, "$where: minKeyedVendors")
+                requireInput(vendors > 0, AgentMessage.AGENT_FOR_EACH_KEYED_VENDORS_NEED_ITEMS, "nodeId" to fid)
+                intIn(it, 1..10, 1, fid, "minKeyedVendors")
             }
             val ids = steps.map { it!! }
-            ids.forEach { checkStep(it, fid, where, toolsAllowed = true) }
+            ids.forEach { checkStep(it, fid, branch = null) }
             chain(fid, ids)
         } }
 
         nodeIds.filter { nodeTypeById[it] == "LOOP" }.forEach { lid -> guard(lid) {
-            val where = "Node '$lid'"
             val config = configOf(lid)
             val steps = strings(config?.get("steps"))
-            require(config != null && !steps.isNullOrEmpty() && steps.all { !it.isNullOrBlank() }) {
-                "$where: a Loop step lists the steps each pass runs."
+            if (config == null || steps.isNullOrEmpty() || steps.any { it.isNullOrBlank() }) {
+                invalidInput(AgentMessage.AGENT_LOOP_STEPS_MISSING, "nodeId" to lid)
             }
-            val exit = config["exit"] as? JsonObject
-            require(exit != null) { "$where: a Loop step needs an exit route." }
+            val exit = config["exit"] as? JsonObject ?: invalidInput(AgentMessage.AGENT_LOOP_EXIT_MISSING, "nodeId" to lid)
             val key = (exit["key"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-            require(!key.isNullOrBlank()) { "$where: the exit route names the key it checks." }
+            requireInput(!key.isNullOrBlank(), AgentMessage.AGENT_LOOP_EXIT_KEY_MISSING, "nodeId" to lid)
             val type = (exit["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: "value"
-            require(type in setOf("value", "bool", "list_empty")) {
-                "$where: the exit route's type is value, bool or list_empty (got $type)."
-            }
+            requireInput(
+                type in setOf("value", "bool", "list_empty"),
+                AgentMessage.AGENT_LOOP_EXIT_TYPE_INVALID, "nodeId" to lid, "type" to type
+            )
             val value = exit["value"]
-            require(type != "value" || value is JsonPrimitive && value.isString ||
-                value is JsonArray && value.isNotEmpty() && value.all { it is JsonPrimitive && it.isString }) {
-                "$where: an exit route by value names the value (or values) that end the loop."
-            }
-            require(config["maxPasses"] != null && config["maxPasses"] !is JsonNull) { "$where: a Loop step needs a pass cap (maxPasses)." }
-            intIn(config["maxPasses"], 1..10, 1, "$where: maxPasses")
+            requireInput(
+                type != "value" || value is JsonPrimitive && value.isString ||
+                    value is JsonArray && value.isNotEmpty() && value.all { it is JsonPrimitive && it.isString },
+                AgentMessage.AGENT_LOOP_EXIT_VALUE_MISSING, "nodeId" to lid
+            )
+            requireInput(
+                config["maxPasses"] != null && config["maxPasses"] !is JsonNull,
+                AgentMessage.AGENT_LOOP_MAX_PASSES_MISSING, "nodeId" to lid
+            )
+            intIn(config["maxPasses"], 1..10, 1, lid, "maxPasses")
             val ids = steps.map { it!! }
-            ids.forEach { checkStep(it, lid, where, toolsAllowed = true) }
+            ids.forEach { checkStep(it, lid, branch = null) }
             chain(lid, ids)
         } }
 
         nodeIds.filter { nodeTypeById[it] == "PARALLEL" }.forEach { pid -> guard(pid) {
             val config = configOf(pid)
             val branches = (config?.get("branches") as? JsonArray)?.map { strings(it) }
-            require(branches != null && branches.size >= 2 && branches.all { b -> !b.isNullOrEmpty() && b.all { it != null } }) {
-                "Node '$pid': a Parallel step needs two or more branches, each a list of step ids."
+            if (config == null || branches == null || branches.size < 2 ||
+                branches.any { b -> b.isNullOrEmpty() || b.any { it == null } }) {
+                invalidInput(AgentMessage.AGENT_PARALLEL_BRANCHES_INVALID, "nodeId" to pid)
             }
             val join = strings(config["join"])
-            require(!join.isNullOrEmpty() && join.all { !it.isNullOrBlank() }) {
-                "Node '$pid': a Parallel step names the keys its join waits for."
+            if (join.isNullOrEmpty() || join.any { it.isNullOrBlank() }) {
+                invalidInput(AgentMessage.AGENT_PARALLEL_JOIN_MISSING, "nodeId" to pid)
             }
             branches.forEachIndexed { i, branch ->
                 val steps = branch!!.map { it!! }
-                steps.forEach { checkStep(it, pid, "Node '$pid' branch ${i + 1}", toolsAllowed = false) }
+                steps.forEach { checkStep(it, pid, branch = i + 1) }
                 chain(pid, steps)
             }
         } }

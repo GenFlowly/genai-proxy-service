@@ -1,5 +1,7 @@
 package com.genflowly.models
 
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.InvalidInputException
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -41,9 +43,15 @@ class GraphNodeTypesTest {
     }
 
     @Test
-    fun `requireAllowed names the subject and the allowed types`() {
-        GraphNodeTypes.requireAllowed("TOOL_EXECUTOR", "Node 'x'")
-        val e = assertFailsWith<IllegalArgumentException> { GraphNodeTypes.requireAllowed("WEB_SEARCH", "Preset 'Web'") }
+    fun `requireAllowed names the subject and the allowed types, with its caller's code`() {
+        GraphNodeTypes.requireAllowed("TOOL_EXECUTOR", AgentMessage.AGENT_NODE_TYPE_UNKNOWN, "node" to "x")
+        val e = assertFailsWith<InvalidInputException> {
+            GraphNodeTypes.requireAllowed("WEB_SEARCH", AgentMessage.AGENT_NODE_PRESET_TYPE_UNKNOWN, "name" to "Web")
+        }
         assertTrue(e.message!!.startsWith("Preset 'Web' has unknown node type 'WEB_SEARCH'. Allowed types: GENERATION,"))
+        assertEquals(AgentMessage.AGENT_NODE_PRESET_TYPE_UNKNOWN, e.serverMessage)
+        assertEquals("Web", e.params["name"])
+        assertEquals("WEB_SEARCH", e.params["nodeType"])
+        assertTrue(e.params.getValue("allowed").startsWith("GENERATION, "), e.params.toString())
     }
 }

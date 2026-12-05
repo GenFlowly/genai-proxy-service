@@ -471,10 +471,11 @@ class GenerationOrchestrator(
     ): StreamExecutionResult {
 
         if (testRun) {
-            require(!agentId.isNullOrBlank()) { "testRun needs an agentId." }
-            require(conversationId.isNullOrBlank() && selectedResponseId.isNullOrBlank() && regenerateMessageId.isNullOrBlank()) {
-                "A test run can't continue a conversation."
-            }
+            requireInput(!agentId.isNullOrBlank(), GenerationMessage.GENERATION_TEST_RUN_NEEDS_AGENT)
+            requireInput(
+                conversationId.isNullOrBlank() && selectedResponseId.isNullOrBlank() && regenerateMessageId.isNullOrBlank(),
+                GenerationMessage.GENERATION_TEST_RUN_IN_CONVERSATION,
+            )
         }
         requestValidator.validateAttachments(attachments, customerId)
         requestValidator.validateTools(tools, toolResults, aiConfig.map { it.aiVendor }, customerId)

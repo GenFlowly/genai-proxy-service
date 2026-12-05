@@ -52,6 +52,12 @@ data class UpsertHelperRequest(
     val maxTurnTokens: Int? = null,
 )
 
-/** 409 body: the helper is still used by these agents. */
+/** 409 body: the helper is still used by these agents. [code] and [params] name [error] for the
+ *  apps to translate, as in [ErrorResponse]. */
 @Serializable
-data class HelperInUseResponse(val error: String, val usedBy: List<HelperUsage>)
+data class HelperInUseResponse(
+    val error: String,
+    val usedBy: List<HelperUsage>,
+    val code: String? = null,
+    val params: Map<String, String>? = null,
+)

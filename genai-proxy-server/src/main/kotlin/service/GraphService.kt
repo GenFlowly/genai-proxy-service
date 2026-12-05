@@ -466,7 +466,7 @@ class GraphService(
     // ─── Graph Nodes ──────────────────────────────────────────────────────────
 
     suspend fun createGraphNode(customerId: String, req: CreateGraphNodeRequest): GraphNodeResponse {
-        GraphNodeTypes.requireAllowed(req.nodeType, "Node '${req.name}'")
+        GraphNodeTypes.requireAllowed(req.nodeType, AgentMessage.AGENT_NODE_TYPE_UNKNOWN, "node" to req.name)
         val nodeId = com.genflowly.models.generateNodeId()
         graphRepository.createCustomerGraphNode(customerId, nodeId, req.nodeType, req.name, storedConfig(req.nodeType, req.config))
         logger.info { "Created graph node $nodeId for customer $customerId" }
@@ -485,7 +485,7 @@ class GraphService(
         val current = graphRepository.getCustomerGraphNode(nodeId)
             ?: error("Graph node $nodeId not found")
         requireOwnership(current, customerId, "node", nodeId)
-        req.nodeType?.let { GraphNodeTypes.requireAllowed(it, "Node '$nodeId'") }
+        req.nodeType?.let { GraphNodeTypes.requireAllowed(it, AgentMessage.AGENT_NODE_TYPE_UNKNOWN, "node" to nodeId) }
 
         val nodeType = req.nodeType ?: current[NODE_TYPE_KEY]!!.s()
         val updated = graphRepository.updateCustomerGraphNode(
@@ -1038,7 +1038,7 @@ class GraphService(
             requireInput(n.tempId != "__end__", AgentMessage.AGENT_TEMP_ID_RESERVED)
             requireInput(seen.add(n.tempId), AgentMessage.AGENT_TEMP_ID_DUPLICATE, "tempId" to n.tempId)
             requireInput(n.nodeType.isNotBlank(), AgentMessage.AGENT_NODE_TYPE_MISSING, "tempId" to n.tempId)
-            GraphNodeTypes.requireAllowed(n.nodeType, "Node '${n.tempId}'")
+            GraphNodeTypes.requireAllowed(n.nodeType, AgentMessage.AGENT_NODE_TYPE_UNKNOWN, "node" to n.tempId)
             requireInput(n.name.isNotBlank(), AgentMessage.AGENT_NODE_NAME_MISSING, "tempId" to n.tempId)
         }
     }
@@ -1063,7 +1063,7 @@ class GraphService(
     private suspend fun validateHelperRefs(ownerId: String, nodeId: String, config: String) {
         val service = helperService ?: return
         HelperService.helperIdsOf(config).forEach { helperId ->
-            require(service.isUsableBy(ownerId, helperId)) { "Node '$nodeId' lists unknown helper '$helperId'." }
+            requireInput(service.isUsableBy(ownerId, helperId), AgentMessage.AGENT_NODE_HELPER_UNKNOWN, "nodeId" to nodeId, "helperId" to helperId)
         }
     }
 

@@ -30,6 +30,7 @@ import io.ktor.server.testing.testApplication
 import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -110,6 +111,9 @@ class HelperRoutesTest {
 
     private val parse = Json { ignoreUnknownKeys = true }
     private fun helperOf(r: HttpResponse) = suspend { parse.decodeFromString<Helper>(r.bodyAsText()) }
+    private suspend fun bodyOf(r: HttpResponse): JsonObject = Json.parseToJsonElement(r.bodyAsText()).jsonObject
+    private fun JsonObject.text(key: String): String? = this[key]?.jsonPrimitive?.content
+    private fun JsonObject.param(key: String): String? = (this["params"] as? JsonObject)?.text(key)
 
     private val checker = """{"name":"checker","description":"Checks one claim.","vendor":"xai","model":"grok-4.3",
         "tools":["web_search"],"maxRounds":4}"""
@@ -203,20 +207,52 @@ class HelperRoutesTest {
     fun `invalid helpers are refused with what to fix`() = testApplication {
         setUp()
         helperOf(send("A", "POST", "/api/v1/helpers", checker))()
-        val cases = mapOf(
-            """{"name":"","description":"x"}""" to "A helper needs a name.",
-            """{"name":"x","description":""}""" to "Say when to use the helper",
-            """{"name":"CHECKER","description":"x"}""" to "There is already a helper named 'CHECKER'.",
-            """{"name":"reviewer","description":"x"}""" to "There is already a helper named 'reviewer'.",
-            """{"name":"x","description":"x","tools":["spawn_agent","search_memories"]}""" to "A helper can't use spawn_agent, search_memories.",
-            """{"name":"x","description":"x","vendor":"xai"}""" to "A helper on its own vendor needs a model.",
-            """{"name":"x","description":"x","maxRounds":0}""" to "maxRounds must be between 1 and 100 (got 0).",
-            """{"name":"bad/name","description":"x"}""" to "A helper's name uses only letters",
+        val cases = listOf(
+            Triple("""{"name":"","description":"x"}""", "A helper needs a name.", "HELPER_NAME_MISSING"),
+            Triple("""{"name":"x","description":""}""", "Say when to use the helper", "HELPER_DESCRIPTION_MISSING"),
+            Triple("""{"name":"CHECKER","description":"x"}""", "There is already a helper named 'CHECKER'.", "HELPER_NAME_TAKEN"),
+            Triple("""{"name":"reviewer","description":"x"}""", "There is already a helper named 'reviewer'.", "HELPER_NAME_TAKEN"),
+            Triple(
+                """{"name":"x","description":"x","tools":["spawn_agent","search_memories"]}""",
+                "A helper can't use spawn_agent, search_memories.", "HELPER_TOOLS_NOT_ALLOWED",
+            ),
+            Triple("""{"name":"x","description":"x","vendor":"xai"}""", "A helper on its own vendor needs a model.", "HELPER_VENDOR_NEEDS_MODEL"),
+            Triple("""{"name":"x","description":"x","maxRounds":0}""", "maxRounds must be between 1 and 100 (got 0).", "HELPER_MAX_ROUNDS_OUT_OF_RANGE"),
+            Triple("""{"name":"bad/name","description":"x"}""", "A helper's name uses only letters", "HELPER_NAME_INVALID"),
         )
-        for ((body, message) in cases) {
+        for ((body, message, code) in cases) {
             val response = send("A", "POST", "/api/v1/helpers", body)
             assertEquals(HttpStatusCode.BadRequest, response.status, body)
             assertTrue(response.bodyAsText().contains(message), "${response.bodyAsText()} should contain $message")
+            assertEquals(code, bodyOf(response).text("code"), body)
         }
+    }
+
+    @Test
+    fun `refusals carry the code and params the apps translate`() = testApplication {
+        setUp()
+        val id = helperOf(send("A", "POST", "/api/v1/helpers", checker))().id
+        agents["A"] = mutableMapOf("GR1" to ("Simple" to listOf(id)))
+
+        val missing = bodyOf(send("A", "GET", "/api/v1/helpers/HLPNOPE"))
+        assertEquals("HELPER_NOT_FOUND", missing.text("code"))
+        assertEquals("Helper 'HLPNOPE' not found.", missing.text("error"))
+        assertEquals("HLPNOPE", missing.param("helperId"))
+
+        val builtIn = bodyOf(send("A", "PUT", "/api/v1/helpers/HLP_REVIEWER", checker))
+        assertEquals("HELPER_BUILT_IN_READ_ONLY", builtIn.text("code"))
+        assertEquals("Built-in helpers can't be changed or deleted.", builtIn.text("error"))
+
+        val inUse = send("A", "DELETE", "/api/v1/helpers/$id")
+        assertEquals(HttpStatusCode.Conflict, inUse.status)
+        val inUseBody = bodyOf(inUse)
+        assertEquals("HELPER_IN_USE", inUseBody.text("code"))
+        assertEquals("This helper is used by 1 agent(s); remove it from them first.", inUseBody.text("error"))
+        assertEquals("1", inUseBody.param("count"))
+        assertEquals(listOf("GR1"), inUseBody.getValue("usedBy").jsonArray.map { it.jsonObject.getValue("agentId").jsonPrimitive.content })
+
+        val taken = bodyOf(send("A", "POST", "/api/v1/helpers", checker))
+        assertEquals("HELPER_NAME_TAKEN", taken.text("code"))
+        assertEquals("checker", taken.param("name"))
     }
 }

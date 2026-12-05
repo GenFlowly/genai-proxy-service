@@ -1,5 +1,9 @@
 package com.genflowly.service
 
+import com.genflowly.messages.InvalidInputException
+import com.genflowly.messages.ProviderStatsMessage
+import com.genflowly.messages.params
+import com.genflowly.messages.requireInput
 import com.genflowly.models.api.ProviderClaimCounts
 import com.genflowly.models.api.ProviderStatsResponse
 import com.genflowly.repository.ProviderStatsRepository
@@ -178,7 +182,7 @@ class ProviderStatsService(
         graphService.getAgent(customerId, graphId)
         val fromDate = from?.let(::date)
         val toDate = to?.let(::date)
-        require(fromDate == null || toDate == null || !fromDate.isAfter(toDate)) { "from is after to." }
+        requireInput(fromDate == null || toDate == null || !fromDate.isAfter(toDate), ProviderStatsMessage.STATS_FROM_AFTER_TO)
         val rows = repository.rows(
             customerId, graphId,
             fromKey = fromDate?.let { "${it}T00:00:00" },
@@ -211,6 +215,6 @@ class ProviderStatsService(
     private fun date(value: String): LocalDate = try {
         LocalDate.parse(value.trim())
     } catch (e: DateTimeParseException) {
-        throw IllegalArgumentException("Dates are YYYY-MM-DD (UTC); got '$value'.")
+        throw InvalidInputException(ProviderStatsMessage.STATS_DATE_INVALID, params("value" to value), e)
     }
 }

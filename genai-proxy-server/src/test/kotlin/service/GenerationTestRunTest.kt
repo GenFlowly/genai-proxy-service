@@ -1,6 +1,8 @@
 package com.genflowly.service
 
 import com.genflowly.di.AppScope
+import com.genflowly.messages.GenerationMessage
+import com.genflowly.messages.InvalidInputException
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
 import com.genflowly.providers.MemoryContext
@@ -145,21 +147,23 @@ class GenerationTestRunTest {
 
     @Test
     fun `a test run needs an agent and can't continue a conversation`() = runTest {
-        val noAgent = assertFailsWith<IllegalArgumentException> {
+        val noAgent = assertFailsWith<InvalidInputException> {
             orchestrator.processTextGenerateStreamRequest(aiConfig, "", "", "hi", null, null, "REACT_APP", cust, testRun = true)
         }
         assertEquals("testRun needs an agentId.", noAgent.message)
+        assertEquals(GenerationMessage.GENERATION_TEST_RUN_NEEDS_AGENT, noAgent.serverMessage)
 
         for ((conversation, selected, regenerate) in listOf(
             Triple("CONV1", null, null), Triple(null, "MSG1", null), Triple(null, null, "MSG1"),
         )) {
-            val e = assertFailsWith<IllegalArgumentException> {
+            val e = assertFailsWith<InvalidInputException> {
                 orchestrator.processTextGenerateStreamRequest(
                     aiConfig, "", "", "hi", conversation, selected, "REACT_APP", cust,
                     agentId = agent, regenerateMessageId = regenerate, testRun = true,
                 )
             }
             assertEquals("A test run can't continue a conversation.", e.message)
+            assertEquals(GenerationMessage.GENERATION_TEST_RUN_IN_CONVERSATION, e.serverMessage)
         }
         coVerify(exactly = 0) { conversationService.addMessageInConversation(any()) }
     }

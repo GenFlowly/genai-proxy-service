@@ -102,7 +102,7 @@ fun Route.registerUpdateAgentRoutes(
                 call.respond(response)
             } catch (e: GraphValidationException) {
                 logger.warn("Agent validation failed: ${e.issues.size} issue(s): ${e.message}")
-                call.respond(HttpStatusCode.BadRequest, AgentValidationErrorResponse(e.issues.first().message, e.issues))
+                call.respond(HttpStatusCode.BadRequest, AgentValidationErrorResponse.of(e.issues))
             } catch (e: IllegalArgumentException) {
                 // Structural validation failure or node-not-in-graph error
                 logger.warn("Agent update validation failed for graphId=$graphId: ${e.message}")

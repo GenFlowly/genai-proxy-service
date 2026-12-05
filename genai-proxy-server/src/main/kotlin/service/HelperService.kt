@@ -6,6 +6,13 @@ import com.genflowly.DynamoDBConstants.GRAPH_NODE_IDS_KEY
 import com.genflowly.DynamoDBConstants.NODE_CONFIG_KEY
 import com.genflowly.DynamoDBConstants.NODE_ID_KEY
 import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
+import com.genflowly.messages.HasServerMessage
+import com.genflowly.messages.HelperMessage
+import com.genflowly.messages.InvalidInputException
+import com.genflowly.messages.invalidInput
+import com.genflowly.messages.notFound
+import com.genflowly.messages.params
+import com.genflowly.messages.requireInput
 import com.genflowly.models.api.Helper
 import com.genflowly.models.api.HelperUsage
 import com.genflowly.models.api.UpsertHelperRequest
@@ -26,11 +33,17 @@ import java.time.Instant
 private val logger = KotlinLogging.logger {}
 
 /** A built-in helper can't be changed or deleted (→ 403). */
-class BuiltInHelperException(message: String) : RuntimeException(message)
+class BuiltInHelperException : RuntimeException(HelperMessage.HELPER_BUILT_IN_READ_ONLY.english), HasServerMessage {
+    override val serverMessage = HelperMessage.HELPER_BUILT_IN_READ_ONLY
+    override val params = emptyMap<String, String>()
+}
 
 /** The helper is still listed by these agents (→ 409); nothing was deleted. */
 class HelperInUseException(val usedBy: List<HelperUsage>) :
-    RuntimeException("This helper is used by ${usedBy.size} agent(s); remove it from them first.")
+    RuntimeException(HelperMessage.HELPER_IN_USE.text(mapOf("count" to usedBy.size.toString()))), HasServerMessage {
+    override val serverMessage = HelperMessage.HELPER_IN_USE
+    override val params = mapOf("count" to usedBy.size.toString())
+}
 
 /**
  * The account's helper library. Built-ins are System rows every account
@@ -77,9 +90,9 @@ class HelperService(
         return (builtIns + own).map { it.copy(usedBy = usage[it.id].orEmpty()) }
     }
 
-    /** @throws IllegalStateException (→ 404) when the account can't see it. */
+    /** @throws com.genflowly.messages.NotFoundException (→ 404) when the account can't see it. */
     suspend fun getHelper(customerId: String, helperId: String): Helper {
-        val helper = findVisible(customerId, helperId) ?: throw IllegalStateException("Helper '$helperId' not found.")
+        val helper = findVisible(customerId, helperId) ?: notFound(HelperMessage.HELPER_NOT_FOUND, "helperId" to helperId)
         return helper.copy(usedBy = usageByHelper(customerId)[helperId].orEmpty())
     }
 
@@ -93,7 +106,7 @@ class HelperService(
 
     /**
      * @throws BuiltInHelperException (→ 403) for a built-in.
-     * @throws IllegalStateException (→ 404) when the account has no such helper.
+     * @throws com.genflowly.messages.NotFoundException (→ 404) when the account has no such helper.
      */
     suspend fun updateHelper(customerId: String, helperId: String, req: UpsertHelperRequest): Helper {
         val existing = ownOrThrow(customerId, helperId)
@@ -106,7 +119,7 @@ class HelperService(
     /**
      * @throws BuiltInHelperException (→ 403) for a built-in.
      * @throws HelperInUseException (→ 409) while an agent still lists it.
-     * @throws IllegalStateException (→ 404) when the account has no such helper.
+     * @throws com.genflowly.messages.NotFoundException (→ 404) when the account has no such helper.
      */
     suspend fun deleteHelper(customerId: String, helperId: String) {
         ownOrThrow(customerId, helperId)
@@ -125,18 +138,18 @@ class HelperService(
 
     private suspend fun ownOrThrow(customerId: String, helperId: String): Helper {
         if (builtIns.any { it.id == helperId }) {
-            throw BuiltInHelperException("Built-in helpers can't be changed or deleted.")
+            throw BuiltInHelperException()
         }
         return helperRepository.getHelper(customerId, helperId)
-            ?: throw IllegalStateException("Helper '$helperId' not found.")
+            ?: notFound(HelperMessage.HELPER_NOT_FOUND, "helperId" to helperId)
     }
 
     private suspend fun validate(customerId: String, req: UpsertHelperRequest, selfId: String?): Helper {
-        profileIssues(req).firstOrNull()?.let { throw IllegalArgumentException(it) }
+        profileProblems(req).firstOrNull()?.let { throw it }
         val name = req.name.trim()
         val taken = (builtIns + helperRepository.listHelpers(customerId))
             .any { it.id != selfId && it.name.equals(name, ignoreCase = true) }
-        require(!taken) { "There is already a helper named '$name'." }
+        requireInput(!taken, HelperMessage.HELPER_NAME_TAKEN, "name" to name)
         val description = req.description.trim()
         val tools = req.tools.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val vendor = req.vendor?.trim()?.takeIf { it.isNotEmpty() }
@@ -146,10 +159,11 @@ class HelperService(
         if (instructionId != null) {
             val version = req.instructionVersion
                 ?: instructionRepository.getLatestInstructionVersion(instructionId)
-                ?: throw IllegalArgumentException("Instruction $instructionId not found.")
-            requireNotNull(instructionRepository.getInstruction(instructionId, version)) {
-                "Instruction $instructionId v$version not found."
-            }
+                ?: invalidInput(HelperMessage.HELPER_INSTRUCTION_NOT_FOUND, "instructionId" to instructionId)
+            requireInput(
+                instructionRepository.getInstruction(instructionId, version) != null,
+                HelperMessage.HELPER_INSTRUCTION_VERSION_NOT_FOUND, "instructionId" to instructionId, "version" to version,
+            )
         }
         return Helper(
             id = selfId ?: "",
@@ -200,23 +214,31 @@ class HelperService(
 
         private val configJson = Json { ignoreUnknownKeys = true }
 
-        /** What's wrong with a helper's own fields (its name's uniqueness and instruction aside). */
-        fun profileIssues(req: UpsertHelperRequest): List<String> {
-            val issues = mutableListOf<String>()
+        /** What's wrong with a helper's own fields (its name's uniqueness and instruction aside), as the failures a person sees. */
+        fun profileProblems(req: UpsertHelperRequest): List<InvalidInputException> {
+            val issues = mutableListOf<InvalidInputException>()
+            fun issue(message: HelperMessage, vararg values: Pair<String, Any?>) {
+                issues += InvalidInputException(message, params(*values))
+            }
             val name = req.name.trim()
             when {
-                name.isEmpty() -> issues += "A helper needs a name."
-                name.length > MAX_NAME_LENGTH -> issues += "A helper's name is at most $MAX_NAME_LENGTH characters."
-                !NAME_PATTERN.matches(name) -> issues += "A helper's name uses only letters, digits, spaces, brackets, '-' and '_'."
+                name.isEmpty() -> issue(HelperMessage.HELPER_NAME_MISSING)
+                name.length > MAX_NAME_LENGTH -> issue(HelperMessage.HELPER_NAME_TOO_LONG, "max" to MAX_NAME_LENGTH)
+                !NAME_PATTERN.matches(name) -> issue(HelperMessage.HELPER_NAME_INVALID)
             }
-            if (req.description.isBlank()) issues += "Say when to use the helper: the agent reads this to decide."
+            if (req.description.isBlank()) issue(HelperMessage.HELPER_DESCRIPTION_MISSING)
             val unknown = req.tools.map { it.trim() }.filter { it.isNotEmpty() && it !in HELPER_TOOLS }.distinct()
             if (unknown.isNotEmpty()) {
-                issues += "A helper can't use ${unknown.joinToString(", ")}. Tools a helper can use: ${HELPER_TOOLS.joinToString(", ")}."
+                issue(
+                    HelperMessage.HELPER_TOOLS_NOT_ALLOWED,
+                    "tools" to unknown.joinToString(", "), "allowed" to HELPER_TOOLS.joinToString(", "),
+                )
             }
-            if (!req.vendor.isNullOrBlank() && req.model.isNullOrBlank()) issues += "A helper on its own vendor needs a model."
-            req.maxRounds?.let { if (it !in 1..100) issues += "maxRounds must be between 1 and 100 (got $it)." }
-            req.maxTurnTokens?.let { if (it !in 1_000..500_000) issues += "maxTurnTokens must be between 1000 and 500000 (got $it)." }
+            if (!req.vendor.isNullOrBlank() && req.model.isNullOrBlank()) issue(HelperMessage.HELPER_VENDOR_NEEDS_MODEL)
+            req.maxRounds?.let { if (it !in 1..100) issue(HelperMessage.HELPER_MAX_ROUNDS_OUT_OF_RANGE, "maxRounds" to it) }
+            req.maxTurnTokens?.let {
+                if (it !in 1_000..500_000) issue(HelperMessage.HELPER_MAX_TURN_TOKENS_OUT_OF_RANGE, "maxTurnTokens" to it)
+            }
             return issues
         }
 

@@ -79,7 +79,7 @@ class NodePresetService(
 
     private suspend fun validate(req: UpsertNodePresetRequest) {
         requireInput(req.name.isNotBlank(), AgentMessage.AGENT_NODE_PRESET_NAME_BLANK)
-        GraphNodeTypes.requireAllowed(req.nodeType.trim(), "Preset '${req.name.trim()}'")
+        GraphNodeTypes.requireAllowed(req.nodeType.trim(), AgentMessage.AGENT_NODE_PRESET_TYPE_UNKNOWN, "name" to req.name.trim())
         val obj = try {
             jsonParser.parseToJsonElement(req.config).jsonObject
         } catch (e: Exception) {

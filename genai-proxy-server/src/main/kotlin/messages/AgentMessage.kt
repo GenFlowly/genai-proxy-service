@@ -63,4 +63,98 @@ enum class AgentMessage(override val english: String) : ServerMessage {
     AGENT_NOT_FOUND("Agent not found"),
     AGENT_NODE_PRESET_MISSING("Node preset not found"),
     AGENT_CATEGORY_INVALID("category must be one of {allowed}"),
+    AGENT_NODE_TYPE_RETIRED("Node '{nodeId}' has node type '{nodeType}', which is no longer offered; it runs as an LLM step."),
+    AGENT_STEP_JUDGES_OWN_VENDOR(
+        "Step '{stepId}' judges answers from {vendors} on {vendor}, one of them. " +
+            "A vendor none of the answers used judges more fairly."
+    ),
+    AGENT_STEP_TOOL_UNKNOWN("Step '{stepId}' lists tool '{tool}', which doesn't exist."),
+    AGENT_OUTPUT_FIELDS_EMPTY("Node '{nodeId}': {path} must be a non-empty list of fields."),
+    AGENT_OUTPUT_FIELD_NOT_OBJECT("Node '{nodeId}': {path} must be a field object."),
+    AGENT_OUTPUT_FIELD_KEY_INVALID("Node '{nodeId}': {path} needs a key of letters, digits and '_' (not starting with a digit)."),
+    AGENT_OUTPUT_FIELD_KEY_DUPLICATE("Node '{nodeId}': {path} has the key '{key}' twice."),
+    AGENT_OUTPUT_FIELD_LABEL_MISSING("Node '{nodeId}': {path} needs a label."),
+    AGENT_OUTPUT_FIELD_TYPE_INVALID("Node '{nodeId}': {path} has type '{type}'; use one of {allowed}."),
+    AGENT_OUTPUT_FIELD_CHOICES_MISSING("Node '{nodeId}': {path} is a choice and needs a list of choices."),
+    AGENT_NODE_TEMPERATURE_INVALID("Node '{nodeId}': temperature must be a number from 0 to 2 (got {value})."),
+    AGENT_INNER_STEP_UNKNOWN("Node '{nodeId}' names unknown step '{stepId}'."),
+    AGENT_BRANCH_STEP_UNKNOWN("Node '{nodeId}' branch {branch} names unknown step '{stepId}'."),
+    AGENT_INNER_STEP_NOT_ALLOWED("Node '{nodeId}' can't hold '{stepId}'."),
+    AGENT_BRANCH_STEP_NOT_ALLOWED("Node '{nodeId}' branch {branch} can't hold '{stepId}'."),
+    AGENT_STEP_IN_TWO_BRANCHES("Step '{stepId}' is in more than one Parallel branch."),
+    AGENT_STEP_IN_TWO_FLOWS("Step '{stepId}' is inside both '{first}' and '{second}'."),
+    AGENT_INNER_STEP_TYPE_INVALID("Node '{nodeId}' holds LLM and Memory steps only ('{stepId}' is {nodeType})."),
+    AGENT_BRANCH_STEP_TYPE_INVALID("Node '{nodeId}' branch {branch} holds LLM and Memory steps only ('{stepId}' is {nodeType})."),
+    AGENT_FOR_EACH_STEP_HAS_EDGES(
+        "Node '{nodeId}': '{stepId}' has edges of its own; the For each step sets a branch's order."
+    ),
+    AGENT_LOOP_STEP_HAS_EDGES(
+        "Node '{nodeId}': '{stepId}' has edges of its own; the Loop step sets the order of its steps."
+    ),
+    AGENT_BRANCH_STEP_HAS_EDGES(
+        "Node '{nodeId}' branch {branch}: '{stepId}' has edges of its own; the Parallel step sets a branch's order."
+    ),
+    AGENT_INNER_STEP_WRITES_ANSWER(
+        "Node '{nodeId}': '{stepId}' writes the answer; steps inside a branch write their own keys."
+    ),
+    AGENT_BRANCH_STEP_WRITES_ANSWER(
+        "Node '{nodeId}' branch {branch}: '{stepId}' writes the answer; steps inside a branch write their own keys."
+    ),
+    AGENT_BRANCH_STEP_CALLS_TOOLS(
+        "Node '{nodeId}' branch {branch}: '{stepId}' calls tools; steps inside a branch can't call tools yet."
+    ),
+    AGENT_INNER_STEP_USES_HELPERS(
+        "Node '{nodeId}': '{stepId}' uses helpers; steps inside a For each or Loop step can't yet."
+    ),
+    AGENT_INNER_STEP_ASKS_PERSON(
+        "Node '{nodeId}': '{stepId}' asks the person; only steps outside a For each, Parallel or Loop step can."
+    ),
+    AGENT_FLOW_SETTING_OUT_OF_RANGE("Node '{nodeId}': {setting} must be a whole number from {min} to {max}."),
+    AGENT_FOR_EACH_STEPS_MISSING("Node '{nodeId}': a For each step lists the steps each branch runs."),
+    AGENT_FOR_EACH_ITEMS_SOURCE(
+        "Node '{nodeId}': a For each step runs over a fixed list of items or itemsFrom a key, one of the two."
+    ),
+    AGENT_FOR_EACH_ITEMS_NOT_LIST("Node '{nodeId}': items is a list."),
+    AGENT_FOR_EACH_ITEMS_FROM_INVALID("Node '{nodeId}': itemsFrom names the key that holds the list."),
+    AGENT_FOR_EACH_SAVES_INVALID(
+        "Node '{nodeId}': saves names the key its results go to (letters, digits and _), never the answer."
+    ),
+    AGENT_FOR_EACH_TOO_MANY_ITEMS("Node '{nodeId}' has {count} items; it runs at most {max}."),
+    AGENT_FOR_EACH_BLIND_INVALID(
+        "Node '{nodeId}': blind names the key its shuffled results without their items go to " +
+            "(letters, digits and _), not saves."
+    ),
+    AGENT_FOR_EACH_KEYED_VENDORS_NEED_ITEMS(
+        "Node '{nodeId}': minKeyedVendors needs a fixed list of items that name their vendor."
+    ),
+    AGENT_LOOP_STEPS_MISSING("Node '{nodeId}': a Loop step lists the steps each pass runs."),
+    AGENT_LOOP_EXIT_MISSING("Node '{nodeId}': a Loop step needs an exit route."),
+    AGENT_LOOP_EXIT_KEY_MISSING("Node '{nodeId}': the exit route names the key it checks."),
+    AGENT_LOOP_EXIT_TYPE_INVALID("Node '{nodeId}': the exit route's type is value, bool or list_empty (got {type})."),
+    AGENT_LOOP_EXIT_VALUE_MISSING(
+        "Node '{nodeId}': an exit route by value names the value (or values) that end the loop."
+    ),
+    AGENT_LOOP_MAX_PASSES_MISSING("Node '{nodeId}': a Loop step needs a pass cap (maxPasses)."),
+    AGENT_PARALLEL_BRANCHES_INVALID(
+        "Node '{nodeId}': a Parallel step needs two or more branches, each a list of step ids."
+    ),
+    AGENT_PARALLEL_JOIN_MISSING("Node '{nodeId}': a Parallel step names the keys its join waits for."),
+    AGENT_STEP_READS_ITEM_OUTSIDE_FOR_EACH(
+        "Step '{stepId}' reads {placeholder}, but {item…} is only for steps inside a For each step."
+    ),
+    AGENT_STEP_READS_BEFORE_WRITTEN("Step '{stepId}' reads '{key}' before every path to it has written it."),
+    AGENT_STEP_READS_UNWRITTEN("Step '{stepId}' reads '{key}', which no step writes."),
+    AGENT_STEP_USES_ITEM_OUTSIDE_FOR_EACH(
+        "Step '{stepId}' uses {item…} in {field}, but {item…} is only for steps inside a For each step."
+    ),
+    AGENT_LOOP_EXIT_KEY_UNWRITTEN("Step '{stepId}' exits on '{key}', which none of its steps writes."),
+    AGENT_STEP_ROUTES_BEFORE_WRITTEN("Step '{stepId}' routes on '{key}' before every path to it has written it."),
+    AGENT_STEP_ROUTES_ON_UNWRITTEN("Step '{stepId}' routes on '{key}', which no step writes."),
+    AGENT_STEP_ENDS_WITHOUT_ANSWER("Step '{stepId}' ends the run on a path where no step writes the answer."),
+    AGENT_BRANCHES_WRITE_SAME_KEY(
+        "Step '{stepId}': branches {first} and {second} both write '{key}'; each branch writes its own keys."
+    ),
+    AGENT_NODE_TYPE_UNKNOWN("Node '{node}' has unknown node type '{nodeType}'. Allowed types: {allowed}."),
+    AGENT_NODE_HELPER_UNKNOWN("Node '{nodeId}' lists unknown helper '{helperId}'."),
+    AGENT_NODE_PRESET_TYPE_UNKNOWN("Preset '{name}' has unknown node type '{nodeType}'. Allowed types: {allowed}."),
 }

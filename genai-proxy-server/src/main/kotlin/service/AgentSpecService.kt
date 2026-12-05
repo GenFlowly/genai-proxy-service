@@ -6,6 +6,10 @@ import com.genflowly.GENERATION_NODE_TYPE
 import com.genflowly.LOOP_NODE_TYPE
 import com.genflowly.PARALLEL_NODE_TYPE
 import com.genflowly.TOOL_EXECUTOR_NODE_TYPE
+import com.genflowly.messages.ALL_SERVER_MESSAGES
+import com.genflowly.messages.AgentSpecMessage
+import com.genflowly.messages.ServerMessage
+import com.genflowly.messages.params
 import com.genflowly.models.AgentCategory
 import com.genflowly.models.GenerationNodeConfig
 import com.genflowly.models.GraphNodeTypes
@@ -400,7 +404,7 @@ class AgentSpecService(
         plan.instructions.forEach { si ->
             val match = matchingInstruction(customerId, si)
             if (match != null) instructions[si.specId] = match
-            else issues += ValidationIssue(null, "instructions", "Instruction '${si.name}' isn't in your account yet. Import the file to add it.", si.line)
+            else issues += ValidationIssue.of(null, "instructions", AgentSpecMessage.AGENT_SPEC_INSTRUCTION_NOT_IN_ACCOUNT, params("name" to si.name), si.line)
         }
         val library = helperService.listHelpers(customerId)
         val helperIds = builtInIdsByRef().toMutableMap()
@@ -412,8 +416,8 @@ class AgentSpecService(
             ))
             val match = library.firstOrNull { HelperService.sameHelper(it, candidate) }
             if (match != null) helperIds[sh.specId] = match.id
-            else issues += ValidationIssue(null, "helpers",
-                "Helper '${sh.request.name.trim()}' isn't in your library as written. Import the file to add it, or pick it under the step's Helpers.", sh.line)
+            else issues += ValidationIssue.of(null, "helpers", AgentSpecMessage.AGENT_SPEC_HELPER_NOT_IN_LIBRARY,
+                params("name" to sh.request.name.trim()), sh.line)
         }
         if (issues.isNotEmpty()) return null to issues
 
@@ -613,12 +617,13 @@ class AgentSpecService(
     private suspend fun check(customerId: String, text: String, format: String?): Checked {
         val bytes = text.toByteArray(Charsets.UTF_8).size
         if (bytes > MAX_SPEC_BYTES) {
-            return Checked(listOf(ValidationIssue(null, null, "The spec is ${bytes / 1024} KB; the most is ${MAX_SPEC_BYTES / 1024} KB.")), emptyMap(), null)
+            val tooLarge = ValidationIssue.of(null, null, AgentSpecMessage.AGENT_SPEC_TOO_LARGE, params("size" to bytes / 1024, "max" to MAX_SPEC_BYTES / 1024))
+            return Checked(listOf(tooLarge), emptyMap(), null)
         }
         val parsed = try {
             AgentSpecFormat.parse(text, format)
         } catch (e: SpecSyntaxException) {
-            return Checked(listOf(ValidationIssue(null, null, e.message ?: "The spec can't be read.", e.line)), emptyMap(), null)
+            return Checked(listOf(ValidationIssue.of(null, null, e, e.line).copy(message = e.message.orEmpty())), emptyMap(), null)
         }
         val reader = SpecReader(parsed, builtInRefs())
         val plan = reader.read()
@@ -671,8 +676,17 @@ class AgentSpecService(
             }
         }
 
-        private fun issue(path: List<Any>, message: String, stepId: String? = null, field: String? = null) {
-            issues += ValidationIssue(stepId, field, message, lineOf(path))
+        /** [detail] is text the spec's own code didn't write (a parser's), after the message. */
+        private fun issue(
+            path: List<Any>,
+            message: ServerMessage,
+            vararg values: Pair<String, Any?>,
+            stepId: String? = null,
+            field: String? = null,
+            detail: String? = null,
+        ) {
+            val issue = ValidationIssue.of(stepId, field, message, params(*values), lineOf(path))
+            issues += if (detail == null) issue else issue.copy(message = "${issue.message}: $detail")
         }
 
         /** A validator issue in the spec's words, on the line of the step or field it is about. */
@@ -684,8 +698,12 @@ class AgentSpecService(
                 "edges", "entryPoint" -> "routes"
                 else -> i.field
             }
-            var message = i.message.replace(NODE_TOKEN) { specIdOf(it.value) }.replace("'$END_NODE'", END)
-            message = message.replace("nodeId", "step id")
+            fun specTerms(text: String) =
+                text.replace(NODE_TOKEN) { specIdOf(it.value) }.replace("'$END_NODE'", END).replace("nodeId", "step id")
+            val message = specTerms(i.message)
+            // A code whose own words the spec rewords no longer says what the message does.
+            val code = i.code?.takeIf { it !in SPEC_REWORDED_CODES }
+            val params = i.params?.takeIf { code != null }?.mapValues { (_, v) -> specTerms(v) }
             val step = stepId?.let { bySpecId[it] }
             val line = when {
                 step == null -> lineOf(listOf(TOP_LEVEL_KEY[field] ?: field ?: ""))
@@ -694,37 +712,39 @@ class AgentSpecService(
                 field != null -> parsed.lineOf(step.path + field) ?: parsed.lineOf(step.path + "config") ?: lineOf(step.path)
                 else -> lineOf(step.path)
             }
-            return ValidationIssue(stepId, field, message, line)
+            return ValidationIssue(stepId, field, message, line, code, params)
         }
 
         fun read(): Plan? {
             val root = parsed.root as? JsonObject
             if (root == null) {
-                issue(emptyList(), "A spec is a mapping with specVersion, name, steps and routes.")
+                issue(emptyList(), AgentSpecMessage.AGENT_SPEC_NOT_MAPPING)
                 return null
             }
             root.keys.filter { it !in TOP_KEYS }.forEach {
-                issue(listOf(it), "Unknown key '$it'. A spec has ${TOP_KEYS.joinToString(", ")}.")
+                issue(listOf(it), AgentSpecMessage.AGENT_SPEC_KEY_UNKNOWN, "key" to it, "keys" to TOP_KEYS.joinToString(", "))
             }
             val version = root.int("specVersion")
             when {
-                version == null -> issue(listOf("specVersion"), "Say which spec version this is: specVersion: $SPEC_VERSION.")
-                version > SPEC_VERSION -> issue(listOf("specVersion"), "Spec version $version is newer than this app reads ($SPEC_VERSION).")
-                version < 1 -> issue(listOf("specVersion"), "Spec version $version doesn't exist; the first is 1.")
+                version == null -> issue(listOf("specVersion"), AgentSpecMessage.AGENT_SPEC_VERSION_MISSING, "version" to SPEC_VERSION)
+                version > SPEC_VERSION ->
+                    issue(listOf("specVersion"), AgentSpecMessage.AGENT_SPEC_VERSION_TOO_NEW, "version" to version, "supported" to SPEC_VERSION)
+                version < 1 -> issue(listOf("specVersion"), AgentSpecMessage.AGENT_SPEC_VERSION_INVALID, "version" to version)
             }
             val name = root.string("name")?.trim()
-            if (name.isNullOrEmpty()) issue(listOf("name"), "Give the agent a name.", field = "name")
+            if (name.isNullOrEmpty()) issue(listOf("name"), AgentSpecMessage.AGENT_SPEC_NAME_MISSING, field = "name")
             val category = root["category"]?.let { el ->
                 val value = (el as? JsonPrimitive)?.contentOrNull?.trim()?.uppercase()
                 AgentCategory.entries.firstOrNull { it.name == value }?.name ?: run {
-                    issue(listOf("category"), "category is one of ${AgentCategory.entries.joinToString(", ") { it.name.lowercase() }}.", field = "category")
+                    issue(listOf("category"), AgentSpecMessage.AGENT_SPEC_CATEGORY_INVALID,
+                        "allowed" to AgentCategory.entries.joinToString(", ") { it.name.lowercase() }, field = "category")
                     null
                 }
             } ?: AgentCategory.CONVERSATION.name
             val maxRounds = when (val el = root["maxRounds"]) {
                 null -> DEFAULT_MAX_ROUNDS
                 else -> (el as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull ?: run {
-                    issue(listOf("maxRounds"), "maxRounds is a whole number.", field = "maxRounds")
+                    issue(listOf("maxRounds"), AgentSpecMessage.AGENT_SPEC_MAX_ROUNDS_NOT_INTEGER, field = "maxRounds")
                     DEFAULT_MAX_ROUNDS
                 }
             }
@@ -733,11 +753,11 @@ class AgentSpecService(
             val helpers = readHelpers(root["helpers"], instructions.map { it.specId }.toSet())
             val stepsEl = root["steps"] as? JsonArray
             if (stepsEl == null || stepsEl.isEmpty()) {
-                issue(listOf("steps"), "An agent needs at least one step.")
+                issue(listOf("steps"), AgentSpecMessage.AGENT_SPEC_STEPS_MISSING)
                 return null
             }
             readSteps(stepsEl, listOf("steps"))
-            if (steps.size > MAX_STEPS) issue(listOf("steps"), "The spec has ${steps.size} steps; the most is $MAX_STEPS.")
+            if (steps.size > MAX_STEPS) issue(listOf("steps"), AgentSpecMessage.AGENT_SPEC_TOO_MANY_STEPS, "count" to steps.size, "max" to MAX_STEPS)
             checkReferences(helpers.map { it.specId }.toSet(), instructions.map { it.specId }.toSet())
 
             val (entry, edges) = readRoutes(root["routes"]) ?: return null
@@ -759,22 +779,23 @@ class AgentSpecService(
             val path = base + i
             val obj = el as? JsonObject
             if (obj == null) {
-                issue(path, "Each step is a mapping with an id and a type.")
+                issue(path, AgentSpecMessage.AGENT_SPEC_STEP_NOT_MAPPING)
                 return@mapIndexedNotNull null
             }
             val specId = obj.string("id")?.trim()
             when {
-                specId.isNullOrEmpty() -> { issue(path, "Give the step an id."); return@mapIndexedNotNull null }
+                specId.isNullOrEmpty() -> { issue(path, AgentSpecMessage.AGENT_SPEC_STEP_ID_MISSING); return@mapIndexedNotNull null }
                 !STEP_ID.matches(specId) || specId == START || specId == END ->
-                    issue(path + "id", "Step id '$specId' starts with a letter and uses only letters, digits, '-' and '_' (and isn't START or END).", specId, "id")
+                    issue(path + "id", AgentSpecMessage.AGENT_SPEC_STEP_ID_INVALID, "stepId" to specId, stepId = specId, field = "id")
                 bySpecId.containsKey(specId) -> {
-                    issue(path + "id", "Two steps have the id '$specId'.", specId, "id")
+                    issue(path + "id", AgentSpecMessage.AGENT_SPEC_STEP_ID_DUPLICATE, "stepId" to specId, stepId = specId, field = "id")
                     return@mapIndexedNotNull null
                 }
             }
             val type = obj.string("type")?.trim() ?: ""
             if (type !in GraphNodeTypes.allowed) {
-                issue(path + "type", "Step '$specId' has type '$type'; a step's type is one of ${GraphNodeTypes.allowed.joinToString(", ")}.", specId, "type")
+                issue(path + "type", AgentSpecMessage.AGENT_SPEC_STEP_TYPE_UNKNOWN,
+                    "stepId" to specId, "type" to type, "allowed" to GraphNodeTypes.allowed.joinToString(", "), stepId = specId, field = "type")
                 badTypes += "__s${steps.size + 1}"
             }
             val name = obj.string("name")?.trim()?.takeIf { it.isNotEmpty() } ?: humanize(specId!!)
@@ -789,26 +810,31 @@ class AgentSpecService(
                     obj.filterKeys { it !in setOf("id", "type", "name", "config", "steps", "branches") }.forEach { (k, v) -> config[k] = v }
                     if (type == PARALLEL_NODE_TYPE) {
                         val branches = obj["branches"] as? JsonArray
-                        if (branches == null) issue(path, "Step '$specId' lists its branches: branches: [{ steps: [...] }, ...].", specId, "branches")
+                        if (branches == null) {
+                            issue(path, AgentSpecMessage.AGENT_SPEC_BRANCHES_MISSING, "stepId" to specId, stepId = specId, field = "branches")
+                        }
                         config["branches"] = JsonArray(branches.orEmpty().mapIndexed { b, branch ->
                             val inner = (branch as? JsonObject)?.get("steps") as? JsonArray
-                            if (inner == null) issue(path + "branches" + b, "Each branch of step '$specId' lists its steps: { steps: [...] }.", specId, "branches")
+                            if (inner == null) {
+                                issue(path + "branches" + b, AgentSpecMessage.AGENT_SPEC_BRANCH_STEPS_MISSING, "stepId" to specId,
+                                    stepId = specId, field = "branches")
+                            }
                             JsonArray(readSteps(inner.orEmpty().let(::JsonArray), path + "branches" + b + "steps").map(::JsonPrimitive))
                         })
                     } else {
                         val inner = obj["steps"] as? JsonArray
-                        if (inner == null) issue(path, "Step '$specId' lists the steps it runs: steps: [...].", specId, "steps")
+                        if (inner == null) issue(path, AgentSpecMessage.AGENT_SPEC_FLOW_STEPS_MISSING, "stepId" to specId, stepId = specId, field = "steps")
                         config["steps"] = JsonArray(readSteps(inner ?: JsonArray(emptyList()), path + "steps").map(::JsonPrimitive))
                     }
                 }
                 else -> {
                     obj.keys.filter { it !in setOf("id", "type", "name", "config") }.forEach {
-                        issue(path + it, "Step '$specId' has an unknown key '$it'. A step has id, type, name and config.", specId, it)
+                        issue(path + it, AgentSpecMessage.AGENT_SPEC_STEP_KEY_UNKNOWN, "stepId" to specId, "key" to it, stepId = specId, field = it)
                     }
                     when (val c = obj["config"]) {
                         null -> {}
                         is JsonObject -> config.putAll(c)
-                        else -> issue(path + "config", "Step '$specId' config is a mapping.", specId, "config")
+                        else -> issue(path + "config", AgentSpecMessage.AGENT_SPEC_STEP_CONFIG_NOT_MAPPING, "stepId" to specId, stepId = specId, field = "config")
                     }
                 }
             }
@@ -818,25 +844,27 @@ class AgentSpecService(
 
         private fun readInstructions(el: JsonElement?): List<SpecInstruction> {
             val arr = el as? JsonArray ?: run {
-                if (el != null) issue(listOf("instructions"), "instructions is a list.")
+                if (el != null) issue(listOf("instructions"), AgentSpecMessage.AGENT_SPEC_INSTRUCTIONS_NOT_LIST)
                 return emptyList()
             }
             val seen = mutableSetOf<String>()
             return arr.mapIndexedNotNull { i, item ->
                 val path = listOf("instructions", i)
-                val obj = item as? JsonObject ?: run { issue(path, "Each instruction is a mapping with id, name, version and text."); return@mapIndexedNotNull null }
+                val obj = item as? JsonObject
+                    ?: run { issue(path, AgentSpecMessage.AGENT_SPEC_INSTRUCTION_NOT_MAPPING); return@mapIndexedNotNull null }
                 obj.keys.filter { it !in setOf("id", "name", "version", "text") }.forEach {
-                    issue(path + it, "Instruction has an unknown key '$it'. An instruction has id, name, version and text.")
+                    issue(path + it, AgentSpecMessage.AGENT_SPEC_INSTRUCTION_KEY_UNKNOWN, "key" to it)
                 }
                 val id = obj.string("id")?.trim()
                 val name = obj.string("name")?.trim()
                 val text = obj.string("text")
                 when {
-                    id.isNullOrEmpty() || !STEP_ID.matches(id) -> issue(path + "id", "Give the instruction an id: letters, digits, '-' and '_'.")
-                    !seen.add(id) -> issue(path + "id", "Two instructions have the id '$id'.")
-                    name.isNullOrEmpty() -> issue(path + "name", "Instruction '$id' needs a name.")
-                    text.isNullOrBlank() -> issue(path + "text", "Instruction '$id' needs its text.")
-                    obj["version"] != null && (obj.int("version") ?: 0) < 1 -> issue(path + "version", "Instruction '$id' version is a whole number from 1.")
+                    id.isNullOrEmpty() || !STEP_ID.matches(id) -> issue(path + "id", AgentSpecMessage.AGENT_SPEC_INSTRUCTION_ID_INVALID)
+                    !seen.add(id) -> issue(path + "id", AgentSpecMessage.AGENT_SPEC_INSTRUCTION_ID_DUPLICATE, "instructionId" to id)
+                    name.isNullOrEmpty() -> issue(path + "name", AgentSpecMessage.AGENT_SPEC_INSTRUCTION_NAME_MISSING, "instructionId" to id)
+                    text.isNullOrBlank() -> issue(path + "text", AgentSpecMessage.AGENT_SPEC_INSTRUCTION_TEXT_MISSING, "instructionId" to id)
+                    obj["version"] != null && (obj.int("version") ?: 0) < 1 ->
+                        issue(path + "version", AgentSpecMessage.AGENT_SPEC_INSTRUCTION_VERSION_INVALID, "instructionId" to id)
                     else -> return@mapIndexedNotNull SpecInstruction(id, name, text, lineOf(path))
                 }
                 null
@@ -845,23 +873,24 @@ class AgentSpecService(
 
         private fun readHelpers(el: JsonElement?, instructionIds: Set<String>): List<SpecHelper> {
             val arr = el as? JsonArray ?: run {
-                if (el != null) issue(listOf("helpers"), "helpers is a list.")
+                if (el != null) issue(listOf("helpers"), AgentSpecMessage.AGENT_SPEC_HELPERS_NOT_LIST)
                 return emptyList()
             }
             val seen = mutableSetOf<String>()
             return arr.mapIndexedNotNull { i, item ->
                 val path = listOf("helpers", i)
-                val obj = item as? JsonObject ?: run { issue(path, "Each helper is a mapping with id, name and whenToUse."); return@mapIndexedNotNull null }
+                val obj = item as? JsonObject
+                    ?: run { issue(path, AgentSpecMessage.AGENT_SPEC_HELPER_NOT_MAPPING); return@mapIndexedNotNull null }
                 obj.keys.filter { it !in HELPER_KEYS }.forEach {
-                    issue(path + it, "Helper has an unknown key '$it'. A helper has ${HELPER_KEYS.joinToString(", ")}.")
+                    issue(path + it, AgentSpecMessage.AGENT_SPEC_HELPER_KEY_UNKNOWN, "key" to it, "keys" to HELPER_KEYS.joinToString(", "))
                 }
                 val id = obj.string("id")?.trim()
                 if (id.isNullOrEmpty() || !STEP_ID.matches(id)) {
-                    issue(path + "id", "Give the helper an id: letters, digits, '-' and '_'.")
+                    issue(path + "id", AgentSpecMessage.AGENT_SPEC_HELPER_ID_INVALID)
                     return@mapIndexedNotNull null
                 }
-                if (id in builtIns) issue(path + "id", "'$id' is a built-in helper; give this one another id.")
-                if (!seen.add(id)) issue(path + "id", "Two helpers have the id '$id'.")
+                if (id in builtIns) issue(path + "id", AgentSpecMessage.AGENT_SPEC_HELPER_ID_BUILT_IN, "helperId" to id)
+                if (!seen.add(id)) issue(path + "id", AgentSpecMessage.AGENT_SPEC_HELPER_ID_DUPLICATE, "helperId" to id)
                 val (vendor, model) = if (obj.containsKey("vendor")) {
                     obj.string("vendor") to obj.string("model")
                 } else {
@@ -870,7 +899,7 @@ class AgentSpecService(
                 }
                 val instructionRef = obj.string("instruction")
                 if (instructionRef != null && instructionRef !in instructionIds) {
-                    issue(path + "instruction", "Helper '$id' uses instruction '$instructionRef', which isn't in the spec's instructions.")
+                    issue(path + "instruction", AgentSpecMessage.AGENT_SPEC_HELPER_INSTRUCTION_UNKNOWN, "helperId" to id, "instructionId" to instructionRef)
                 }
                 val request = UpsertHelperRequest(
                     name = obj.string("name") ?: "",
@@ -883,7 +912,10 @@ class AgentSpecService(
                     maxRounds = obj.int("maxRounds"),
                     maxTurnTokens = obj.int("maxTurnTokens"),
                 )
-                HelperService.profileIssues(request).forEach { issue(path, "Helper '$id': $it") }
+                HelperService.profileProblems(request).forEach {
+                    val problem = ValidationIssue.of(null, null, it, lineOf(path))
+                    issues += problem.copy(message = "Helper '$id': ${problem.message}")
+                }
                 SpecHelper(id, request, instructionRef, lineOf(path))
             }
         }
@@ -894,17 +926,20 @@ class AgentSpecService(
                 val path = step.path + "config"
                 HelperService.helperIdsOf(step.config.toString()).forEach { ref ->
                     if (ref !in helperIds && ref !in builtIns) {
-                        issue(path + "helperIds", "Step '${step.specId}' lists helper '$ref', which isn't a built-in (${builtIns.filter { !it.startsWith("HLP_") }.joinToString(", ")}) or in the spec's helpers.", step.specId, "config")
+                        issue(path + "helperIds", AgentSpecMessage.AGENT_SPEC_STEP_HELPER_UNKNOWN, "stepId" to step.specId, "helperId" to ref,
+                            "builtIns" to builtIns.filter { !it.startsWith("HLP_") }.joinToString(", "), stepId = step.specId, field = "config")
                     }
                 }
                 step.config.string("instruction_id")?.let { ref ->
                     if (ref !in instructionIds) {
-                        issue(path + "instruction_id", "Step '${step.specId}' uses instruction '$ref', which isn't in the spec's instructions.", step.specId, "config")
+                        issue(path + "instruction_id", AgentSpecMessage.AGENT_SPEC_STEP_INSTRUCTION_UNKNOWN, "stepId" to step.specId, "instructionId" to ref,
+                            stepId = step.specId, field = "config")
                     }
                 }
                 if (step.type == GENERATION_NODE_TYPE) {
                     runCatching { configJson.decodeFromString(GenerationNodeConfig.serializer(), step.config.toString()) }.onFailure {
-                        issue(path, "Step '${step.specId}' config isn't a valid GENERATION config: ${it.message?.lineSequence()?.firstOrNull()}", step.specId, "config")
+                        issue(path, AgentSpecMessage.AGENT_SPEC_STEP_GENERATION_CONFIG_INVALID, "stepId" to step.specId,
+                            stepId = step.specId, field = "config", detail = "${it.message?.lineSequence()?.firstOrNull()}")
                     }
                 }
             }
@@ -912,55 +947,75 @@ class AgentSpecService(
 
         private inner class Edges(val plain: MutableList<JsonObject>, val conditional: MutableList<JsonObject>)
 
-        private fun target(value: String?, path: List<Any>, what: String, from: SpecStep?): String? = when {
-            value == null -> { issue(path, "$what needs a target: a step id or END.", from?.specId, "routes"); null }
-            value == END -> END_NODE
-            bySpecId.containsKey(value) -> bySpecId.getValue(value).nodeId
-            else -> { issue(path, "$what goes to '$value': no step has that id.", from?.specId, "routes"); null }
+        /** [routeValue] is the value a route by value goes on; null for a plain route. */
+        private fun target(value: String?, path: List<Any>, from: String?, routeValue: String?, fromStep: SpecStep?): String? {
+            val route = listOfNotNull<Pair<String, Any?>>("from" to from, routeValue?.let { "value" to it }).toTypedArray()
+            return when {
+                value == null -> {
+                    val missing = if (routeValue == null) AgentSpecMessage.AGENT_SPEC_ROUTE_TARGET_MISSING
+                        else AgentSpecMessage.AGENT_SPEC_ROUTE_VALUE_TARGET_MISSING
+                    issue(path, missing, *route, stepId = fromStep?.specId, field = "routes")
+                    null
+                }
+                value == END -> END_NODE
+                bySpecId.containsKey(value) -> bySpecId.getValue(value).nodeId
+                else -> {
+                    val unknown = if (routeValue == null) AgentSpecMessage.AGENT_SPEC_ROUTE_TARGET_UNKNOWN
+                        else AgentSpecMessage.AGENT_SPEC_ROUTE_VALUE_TARGET_UNKNOWN
+                    issue(path, unknown, *route, "target" to value, stepId = fromStep?.specId, field = "routes")
+                    null
+                }
+            }
         }
 
         private fun readRoutes(el: JsonElement?): Pair<String, Edges>? {
             val arr = el as? JsonArray
             if (arr == null) {
-                issue(listOf("routes"), "List the routes between steps: routes: [{ from: START, to: <step> }, ...].")
+                issue(listOf("routes"), AgentSpecMessage.AGENT_SPEC_ROUTES_MISSING)
                 return null
             }
             var entry: String? = null
             val edges = Edges(mutableListOf(), mutableListOf())
             arr.forEachIndexed { i, item ->
                 val path = listOf("routes", i)
-                val obj = item as? JsonObject ?: run { issue(path, "Each route is a mapping with from and to."); return@forEachIndexed }
+                val obj = item as? JsonObject ?: run { issue(path, AgentSpecMessage.AGENT_SPEC_ROUTE_NOT_MAPPING); return@forEachIndexed }
                 val from = obj.string("from")
                 val fromStep = from?.let { bySpecId[it] }
                 if (from != START && fromStep == null) {
-                    issue(path, if (from == null) "A route needs from: START or a step id." else "Route from '$from': no step has that id.")
+                    if (from == null) issue(path, AgentSpecMessage.AGENT_SPEC_ROUTE_FROM_MISSING)
+                    else issue(path, AgentSpecMessage.AGENT_SPEC_ROUTE_FROM_UNKNOWN, "from" to from)
                     return@forEachIndexed
                 }
                 fromStep?.let { routePaths += it.specId to path }
                 val conditional = obj.containsKey("route") || obj.containsKey("type") || obj["routes"] is JsonObject
                 if (!conditional) {
-                    obj.keys.filter { it !in setOf("from", "to") }.forEach { issue(path + it, "A route has from and to; '$it' needs route: <key> to route by a value.") }
-                    val to = target(obj.string("to"), path, "Route from '$from'", fromStep) ?: return@forEachIndexed
+                    obj.keys.filter { it !in setOf("from", "to") }.forEach { issue(path + it, AgentSpecMessage.AGENT_SPEC_ROUTE_KEY_UNEXPECTED, "key" to it) }
+                    val to = target(obj.string("to"), path, from, null, fromStep) ?: return@forEachIndexed
                     if (from == START) {
-                        if (entry != null) issue(path, "Only one route leaves START.") else entry = to
+                        if (entry != null) issue(path, AgentSpecMessage.AGENT_SPEC_START_ROUTE_TWICE) else entry = to
                     } else {
                         edges.plain += JsonObject(mapOf("from" to JsonPrimitive(fromStep!!.nodeId), "to" to JsonPrimitive(to)))
                     }
                     return@forEachIndexed
                 }
                 if (fromStep == null) {
-                    issue(path, "The run starts with one step: { from: START, to: <step> }.")
+                    issue(path, AgentSpecMessage.AGENT_SPEC_START_ROUTE_BY_VALUE)
                     return@forEachIndexed
                 }
                 val type = obj.string("type") ?: "value"
-                if (type !in CONDITION_TYPES) issue(path + "type", "A route's type is one of ${CONDITION_TYPES.joinToString(", ")}.", fromStep.specId, "routes")
+                if (type !in CONDITION_TYPES) {
+                    issue(path + "type", AgentSpecMessage.AGENT_SPEC_ROUTE_TYPE_INVALID, "allowed" to CONDITION_TYPES.joinToString(", "),
+                        stepId = fromStep.specId, field = "routes")
+                }
                 // A tool loop routes on the step's tool calls; it names no key of its own.
                 val key = obj.string("route")
-                if (key == null && type != "tool_route") issue(path, "Say which value the route reads: route: <key>.", fromStep.specId, "routes")
+                if (key == null && type != "tool_route") {
+                    issue(path, AgentSpecMessage.AGENT_SPEC_ROUTE_KEY_MISSING, stepId = fromStep.specId, field = "routes")
+                }
                 val values = (obj["routes"] as? JsonObject) ?: JsonObject(obj.filterKeys { it !in ROUTE_KEYS })
                 val routes = linkedMapOf<String, JsonElement>()
                 values.forEach { (value, t) ->
-                    target((t as? JsonPrimitive)?.contentOrNull, path, "Route '$value' from '$from'", fromStep)?.let { routes[value] = JsonPrimitive(it) }
+                    target((t as? JsonPrimitive)?.contentOrNull, path, from, value, fromStep)?.let { routes[value] = JsonPrimitive(it) }
                 }
                 edges.conditional += JsonObject(
                     linkedMapOf<String, JsonElement>("from" to JsonPrimitive(fromStep.nodeId)) +
@@ -969,7 +1024,7 @@ class AgentSpecService(
                 )
             }
             if (entry == null) {
-                issue(listOf("routes"), "Say which step runs first: { from: START, to: <step> }.", field = "routes")
+                issue(listOf("routes"), AgentSpecMessage.AGENT_SPEC_ENTRY_MISSING, field = "routes")
                 return null
             }
             return entry!! to edges
@@ -985,7 +1040,7 @@ class AgentSpecService(
                 if (own.any { it.string("condition_type") == "tool_route" }) return@forEach
                 if (own.isNotEmpty()) {
                     issue(routePaths.firstOrNull { it.first == step.specId }?.second ?: step.path,
-                        "Step '${step.specId}' calls tools, so it goes on by one plain route, not a route by value.", step.specId, "routes")
+                        AgentSpecMessage.AGENT_SPEC_TOOL_STEP_ROUTED_BY_VALUE, "stepId" to step.specId, stepId = step.specId, field = "routes")
                     return@forEach
                 }
                 val next = edges.plain.firstOrNull { it.string("from") == step.nodeId }?.string("to") ?: END_NODE
@@ -1049,6 +1104,12 @@ class AgentSpecService(
         private val HELPER_KEYS = listOf("id", "name", "whenToUse", "vendor", "model", "tools", "maxRounds", "maxTurnTokens", "prompt", "instruction", "instructionVersion")
         private val ROUTE_KEYS = setOf("from", "to", "route", "type", "routes")
         private val CONDITION_TYPES = listOf("value", "bool", "list_empty", "tool_route")
+        /** Codes whose own words (placeholders aside) say nodeId or '__end__', which a spec calls a step id and END. */
+        private val SPEC_REWORDED_CODES by lazy {
+            val placeholder = Regex("""\{[A-Za-z][A-Za-z0-9]*\}""")
+            ALL_SERVER_MESSAGES.filter { m -> placeholder.replace(m.english, "").let { "nodeId" in it || "'$END_NODE'" in it } }
+                .map { it.name }.toSet()
+        }
         /** What a Tools step without a `tools` list runs: the built-ins enabled by default. */
         private val UNLISTED_TOOLS_STEP_RUNS = listOf("generate_pdf", "web_search", "search_knowledge_base")
 

@@ -5,17 +5,20 @@ val ALL_SERVER_MESSAGES: List<ServerMessage> =
     AccountMessage.entries +
     AdminMessage.entries +
     AgentMessage.entries +
+    AgentSpecMessage.entries +
     AttachmentMessage.entries +
     ConnectorMessage.entries +
     ConversationMessage.entries +
     GeneralMessage.entries +
     GenerationMessage.entries +
+    HelperMessage.entries +
     InstructionMessage.entries +
     KeyMessage.entries +
     MemoryMessage.entries +
     ModerationMessage.entries +
     NoteMessage.entries +
     ProjectMessage.entries +
+    ProviderStatsMessage.entries +
     ReportMessage.entries +
     SearchMessage.entries +
     ToolMessage.entries +
