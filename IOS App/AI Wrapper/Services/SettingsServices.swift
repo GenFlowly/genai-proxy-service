@@ -1,14 +1,10 @@
 import Foundation
 
-/// The server's own message when a validation failure came back as `{ error }`.
+/// The server's own message when a validation failure came back with one.
 private func serverMessage(_ error: Error, fallback: String) -> String {
     guard let apiError = error as? APIError else { return fallback }
-    if let range = apiError.message.range(of: "{"),
-       let data = String(apiError.message[range.lowerBound...]).data(using: .utf8),
-       let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-       let message = object["error"] as? String {
-        return message
-    }
+    let shown = serverMessageText(apiError.body.flatMap(ServerMessage.init(body:)))
+    if !shown.isEmpty { return shown }
     return apiError.message.isEmpty ? fallback : apiError.message
 }
 
