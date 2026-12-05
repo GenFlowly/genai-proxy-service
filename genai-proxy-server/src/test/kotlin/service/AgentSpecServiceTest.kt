@@ -1,0 +1,383 @@
+package com.genflowly.service
+
+import com.genflowly.models.api.CreateGraphAgentRequest
+import com.genflowly.models.api.Helper
+import com.genflowly.models.api.NewAgentNode
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Agent specs: export → import → export is stable, YAML and JSON make the
+ * same agent, an invalid spec writes nothing and reports every issue on its
+ * line, and import reuses or creates helpers and instructions.
+ */
+class AgentSpecServiceTest {
+
+    private val f = AgentSpecFixture()
+    private val specs get() = f.specService
+
+    private val fixture = """
+        specVersion: 1
+        name: Vendor check
+        category: conversation
+        maxRounds: 12
+        steps:
+          - id: memory
+            type: MEMORY
+            name: Memory
+            config:
+              max_memories: 20
+          - id: per_vendor
+            type: FOR_EACH
+            name: Per vendor
+            items:
+              - { vendor: openai, model: gpt-5.4-nano }
+              - { vendor: xai, model: grok-4.3 }
+            saves: answers
+            steps:
+              - id: answer
+                type: GENERATION
+                name: Answer
+                config:
+                  instruction_id: careful
+                  output_key: answer
+                  input_template: "{original_query}"
+                  tools: [web_search]
+          - id: agent
+            type: RESPONSE_GENERATOR
+            name: Agent
+            config:
+              output_key: generated_response
+              input_template: |-
+                Question: {original_query}
+                Answers: {answers}
+              harness_prompt: |
+                Search before answering.
+                Cite every source.
+              tools: [web_search, spawn_agent]
+              helperIds: [reviewer, fact-checker]
+        routes:
+          - { from: START, to: memory }
+          - { from: memory, to: per_vendor }
+          - { from: per_vendor, to: agent }
+          - { from: agent, to: END }
+        helpers:
+          - id: fact-checker
+            name: Fact checker
+            whenToUse: Use after drafting an answer with facts.
+            model: xai/grok-4.3
+            tools: [web_search]
+            maxRounds: 6
+        instructions:
+          - id: careful
+            name: Careful answers
+            version: 1
+            text: |-
+              Answer carefully.
+              Say when you are unsure.
+    """.trimIndent()
+
+    private suspend fun exportYaml(owner: String, graphId: String) = specs.render(specs.export(owner, graphId), "yaml")
+
+    @Test
+    fun `export, import and export again give the same spec`() = runTest {
+        val first = specs.import("A", fixture, null, null).agent
+        val exported = exportYaml("A", first.graphId)
+        val second = specs.import("A", exported, "yaml", null)
+        assertEquals(exported, exportYaml("A", second.agent.graphId))
+        assertEquals(listOf("Fact checker"), second.helpersReused)
+        assertEquals(listOf("Careful answers"), second.instructionsReused)
+        assertTrue(second.helpersCreated.isEmpty() && second.instructionsCreated.isEmpty())
+    }
+
+    @Test
+    fun `the export reads like the editor - no ids, the tool loop as the step's tools, routes from START to END`() = runTest {
+        val agent = specs.import("A", fixture, null, null).agent
+        val spec = specs.export("A", agent.graphId)
+        val text = specs.render(spec, "yaml")
+        assertFalse(Regex("""\b(NOD|GRP|HLP|INS-)[A-Z0-9]""").containsMatchIn(text), text)
+        assertEquals(listOf("memory", "per_vendor", "agent"), spec["steps"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content })
+        val agentStep = spec["steps"]!!.jsonArray[2].jsonObject
+        assertEquals(listOf("web_search", "spawn_agent"), agentStep["config"]!!.jsonObject["tools"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("reviewer", "fact-checker"), agentStep["config"]!!.jsonObject["helperIds"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertTrue("- { from: agent, to: END }" in text, text)
+        assertTrue("  - { vendor: openai, model: gpt-5.4-nano }" in text, text)
+        assertTrue("harness_prompt: |\n        Search before answering.\n        Cite every source.\n" in text, text)
+        // The stored agent has its Tools step back, wired as the editor wires it.
+        val stored = f.graphService.getAgent("A", agent.graphId)
+        val tools = stored.nodes.single { it.nodeType == "TOOL_EXECUTOR" }
+        assertEquals("""{"tools":[]}""", tools.config)
+        val agentNode = stored.nodes.single { it.name == "Agent" }
+        assertTrue(""""builtin":"${tools.nodeId}","caller":"__end__","none":"__end__"""" in stored.edges, stored.edges)
+        assertTrue(""""from":"${tools.nodeId}","to":"${agentNode.nodeId}"""" in stored.edges, stored.edges)
+    }
+
+    @Test
+    fun `YAML and JSON of the same spec make the same agent`() = runTest {
+        val json = AgentSpecFormat.toJson(AgentSpecFormat.parse(fixture, "yaml").root.jsonObject)
+        val fromYaml = specs.import("A", fixture, "yaml", null).agent
+        val fromJson = specs.import("B", json, null, null).agent
+        assertEquals(exportYaml("A", fromYaml.graphId), exportYaml("B", fromJson.graphId))
+        assertEquals(specs.export("A", fromYaml.graphId), AgentSpecFormat.parse(specs.render(specs.export("A", fromYaml.graphId), "json"), "json").root)
+    }
+
+    @Test
+    fun `an invalid spec writes nothing and every issue comes back on its line`() = runTest {
+        val broken = """
+            specVersion: 1
+            name: Claim check
+            steps:
+              - id: extract
+                type: GENERATION
+                name: Extract
+                config:
+                  instruction_id: careful
+                  output_key: claims
+                  helperIds: [nobody]
+              - id: report
+                type: RESPONSE_GENERATOR
+                name: Report
+                config: { output_key: generated_response, input_template: "{claims} {verdicts}" }
+            routes:
+              - { from: START, to: extract }
+              - { from: extract, to: report }
+              - { from: report, to: END }
+              - { from: report, to: nowhere }
+            helpers:
+              - id: checker
+                name: Checker
+                whenToUse: Checks claims.
+                tools: [spawn_agent]
+            instructions:
+              - id: careful
+                name: Careful answers
+                text: Answer carefully.
+        """.trimIndent()
+        val e = assertFailsWith<AgentSpecInvalidException> { specs.import("A", broken, null, null) }
+        assertEquals(0, f.writes)
+        fun lineOf(part: String) = e.issues.single { part in it.message }.line
+        assertEquals(10, lineOf("lists helper 'nobody'"), e.issues.toString())
+        assertEquals(19, lineOf("goes to 'nowhere'"), e.issues.toString())
+        assertEquals(21, lineOf("can't use spawn_agent"), e.issues.toString())
+        // The checker's own rules come back too, in the spec's words, on the step's config line.
+        val reads = e.issues.single { it.stepId == "report" && "verdicts" in it.message }
+        assertEquals(14, reads.line, e.issues.toString())
+        assertTrue(e.issues.none { "__s" in it.message }, e.issues.toString())
+
+        val check = specs.validate("A", broken, null)
+        assertFalse(check.valid)
+        assertEquals(e.issues, check.issues)
+    }
+
+    @Test
+    fun `a YAML syntax error has its line`() = runTest {
+        val check = specs.validate("A", "specVersion: 1\nname: x\nsteps:\n  - id: a\n    type: [GENERATION\n", null)
+        assertFalse(check.valid)
+        assertEquals(6, check.issues.single().line)
+    }
+
+    @Test
+    fun `a missing instruction is created, an identical helper reused, a different one with the same name becomes Name (2)`() = runTest {
+        f.addHelper("A", Helper(id = "HLPSAME", name = "Fact checker", description = "Use after drafting an answer with facts.",
+            vendor = "xai", model = "grok-4.3", tools = listOf("web_search"), maxRounds = 6))
+        val reused = specs.import("A", fixture, null, null)
+        assertEquals(listOf("Fact checker"), reused.helpersReused)
+        assertEquals(listOf("Careful answers"), reused.instructionsCreated)
+        assertTrue(f.instructions.single().creator == "A")
+
+        f.helpers.clear()
+        f.addHelper("B", Helper(id = "HLPOTHER", name = "Fact checker", description = "Something else entirely."))
+        val renamed = specs.import("B", fixture, null, null)
+        assertEquals(listOf("Fact checker (2)"), renamed.helpersCreated)
+        val agentStep = renamed.agent.nodes.single { it.name == "Agent" }
+        val created = f.helpers.values.single { it.name == "Fact checker (2)" }
+        assertTrue(created.id in agentStep.config, agentStep.config)
+        assertTrue("HLP_REVIEWER" in agentStep.config, agentStep.config)
+    }
+
+    @Test
+    fun `an instruction whose text matches an older version stays pinned to it`() = runTest {
+        f.addInstruction("A", "INS-OLD", "Careful answers", "Answer carefully.\nSay when you are unsure.", version = 1)
+        f.addInstruction("A", "INS-OLD", "Careful answers", "Answer carefully, v2.", version = 2)
+        val imported = specs.import("A", fixture, null, null)
+        assertEquals(listOf("Careful answers"), imported.instructionsReused)
+        val answer = Json.parseToJsonElement(imported.agent.nodes.single { it.name == "Answer" }.config).jsonObject
+        assertEquals("INS-OLD", answer["instruction_id"]!!.jsonPrimitive.content)
+        assertEquals("1", answer["instruction_version"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `over-size and over-step-count specs are rejected`() = runTest {
+        val big = fixture + "\n# " + "x".repeat(AgentSpecService.MAX_SPEC_BYTES)
+        assertTrue(specs.validate("A", big, null).issues.single().message.contains("the most is 256 KB"))
+
+        val steps = (1..201).joinToString("\n") { "  - { id: s$it, type: MEMORY }" }
+        val many = "specVersion: 1\nname: Many\nsteps:\n$steps\nroutes:\n  - { from: START, to: s1 }\n"
+        val issues = specs.validate("A", many, null).issues
+        assertTrue(issues.any { it.message == "The spec has 201 steps; the most is 200." }, issues.toString())
+        assertFailsWith<AgentSpecInvalidException> { specs.import("A", many, null, null) }
+        assertEquals(0, f.writes)
+    }
+
+    @Test
+    fun `import into a second account creates what it needs there`() = runTest {
+        val original = specs.import("A", fixture, null, null).agent
+        val exported = exportYaml("A", original.graphId)
+        val writesBefore = f.writes
+        val copy = specs.import("B", exported, null, null)
+        assertEquals(listOf("Fact checker"), copy.helpersCreated)
+        assertEquals(listOf("Careful answers"), copy.instructionsCreated)
+        assertTrue(f.helpers.keys.any { it.first == "B" } && f.instructions.any { it.creator == "B" })
+        assertTrue(f.writes > writesBefore)
+        assertEquals(exported, exportYaml("B", copy.agent.graphId))
+    }
+
+    @Test
+    fun `a legacy tool loop exports as the answering step's tools and imports as its own list`() = runTest {
+        val legacy = f.graphService.createGraphAgent("A", CreateGraphAgentRequest(
+            name = "Legacy",
+            maxIterations = 10,
+            entryPoint = "a",
+            edges = """{"edges":[{"from":"t","to":"a"}],"conditional_edges":[{"from":"a",""" +
+                """"routes":{"builtin":"t","caller":"__end__","none":"__end__"},"condition_type":"tool_route"}]}""",
+            nodes = listOf(
+                NewAgentNode("a", "RESPONSE_GENERATOR", "Agent", """{"output_key":"generated_response","input_template":"{original_query}"}"""),
+                // As older agents hold it: an empty inline helper list beside the tools.
+                NewAgentNode("t", "TOOL_EXECUTOR", "Tools", """{"tools":["web_search","generate_pdf"],"max_web_searches":3,"subagents":[]}"""),
+            ),
+        ))
+        val spec = specs.export("A", legacy.graphId)
+        val agentConfig = spec["steps"]!!.jsonArray.single().jsonObject["config"]!!.jsonObject
+        assertEquals(JsonArray(listOf(JsonPrimitive("web_search"), JsonPrimitive("generate_pdf"))), agentConfig["tools"])
+        assertEquals(JsonPrimitive(3), agentConfig["maxWebSearches"])
+
+        val imported = specs.import("A", specs.render(spec, "yaml"), null, null).agent
+        assertEquals("""{"tools":[]}""", imported.nodes.single { it.nodeType == "TOOL_EXECUTOR" }.config)
+        assertEquals(spec, specs.export("A", imported.graphId))
+    }
+
+    @Test
+    fun `a Tools step that isn't a plain loop stays a step`() = runTest {
+        val agent = f.graphService.createGraphAgent("A", CreateGraphAgentRequest(
+            name = "Shared tools",
+            maxIterations = 10,
+            entryPoint = "a",
+            edges = """{"edges":[{"from":"t","to":"a"}],"conditional_edges":[{"from":"a",""" +
+                """"condition_type":"tool_route","routes":{"builtin":"t","caller":"__end__","none":"__end__"}}]}""",
+            nodes = listOf(
+                NewAgentNode("a", "RESPONSE_GENERATOR", "Agent", """{"output_key":"generated_response"}"""),
+                NewAgentNode("t", "TOOL_EXECUTOR", "Tools", """{"tools":["web_search"],"max_tool_result_chars":4000}"""),
+            ),
+        ))
+        val spec = specs.export("A", agent.graphId)
+        assertEquals(listOf("agent", "tools"), spec["steps"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content })
+        val loop = spec["routes"]!!.jsonArray.map { it.jsonObject }.single { it["type"] != null }
+        assertEquals("tool_route", loop["type"]!!.jsonPrimitive.content)
+        assertEquals("tools", loop["builtin"]!!.jsonPrimitive.content)
+        assertNull(loop["route"], loop.toString())
+        val again = specs.import("A", specs.render(spec, "yaml"), null, null).agent
+        assertEquals(spec, specs.export("A", again.graphId))
+        assertFalse("condition_key" in again.edges, again.edges)
+    }
+
+    @Test
+    fun `a route by value round-trips with its key and targets`() = runTest {
+        val routed = """
+            specVersion: 1
+            name: Judge
+            steps:
+              - id: judge
+                type: QUERY_ANALYZER
+                name: Judge
+                config: { output_key: verdict, input_template: "{original_query}" }
+              - id: agent
+                type: RESPONSE_GENERATOR
+                name: Agent
+                config: { output_key: generated_response, input_template: "{original_query} {verdict}" }
+              - id: fallback
+                type: RESPONSE_GENERATOR
+                name: Fallback
+                config: { output_key: generated_response, input_template: "{original_query}" }
+            routes:
+              - { from: START, to: judge }
+              - { from: judge, route: verdict, approved: agent, fixable: fallback }
+              - { from: agent, to: END }
+              - { from: fallback, to: END }
+        """.trimIndent()
+        val agent = specs.import("A", routed, null, null).agent
+        val text = exportYaml("A", agent.graphId)
+        assertTrue("  - { from: judge, route: verdict, approved: agent, fixable: fallback }\n" in text, text)
+        assertNull(Regex("""type: value""").find(text))
+        val again = specs.import("A", text, null, null).agent
+        assertEquals(text, exportYaml("A", again.graphId))
+    }
+
+    @Test
+    fun `anchors and aliases are a syntax issue on their line, before any expansion`() = runTest {
+        val laughs = buildString {
+            append("specVersion: 1\nname: x\na0: &a0 [x, x, x]\n")
+            for (i in 1..12) append("a$i: &a$i [*a${i - 1}, *a${i - 1}, *a${i - 1}]\n")
+            append("steps: []\n")
+        }
+        val cases = mapOf(
+            laughs to 3,
+            "specVersion: 1\nname: x\nsteps: &s [1, *s]\n" to 3,
+            "specVersion: 1\nname: &n x\ndescription: *n\n" to 2,
+        )
+        for ((text, line) in cases) {
+            val check = specs.validate("A", text, null)
+            assertFalse(check.valid)
+            assertEquals("Anchors and aliases (& and *) aren't supported.", check.issues.single().message)
+            assertEquals(line, check.issues.single().line)
+        }
+    }
+
+    @Test
+    fun `a long step name's id still imports, and a renamed long helper name stays valid`() {
+        val id = AgentSpecService.slug("Search the knowledge base and the web, then summarise what you found", '_')
+        assertTrue(id.length <= 56, id)
+        assertTrue(Regex("^[A-Za-z][A-Za-z0-9_-]{0,63}$").matches("${id}_10"), id)
+        assertFalse(id.endsWith("_"), id)
+
+        val long = "A helper whose name is fifty-eight characters long, exactl"
+        val taken = listOf(com.genflowly.models.api.Helper(id = "H1", name = long, description = "d"))
+        val free = HelperService.freeName(long, taken)
+        assertTrue(free.length <= 60 && free.endsWith(" (2)"), free)
+    }
+
+    @Test
+    fun `the YAML writer keeps every text exactly`() {
+        val texts = listOf(
+            "plain", "yes", "No", "true", "null", "~", "12", "1.5", "{item.model}", "a: b", "a #b", "- x", "[x]",
+            "line one\nline two", "two trailing\n\n", "one trailing\n", "  leading spaces\nnext", "tab\tinside",
+            "quotes \" and ' and \\ backslash", "ünïcödé — dash", "", " ", "trailing space ", "middle\n   \nblank-ish",
+        )
+        val spec = JsonObject(mapOf("texts" to JsonArray(texts.map(::JsonPrimitive)),
+            "map" to JsonObject(texts.mapIndexed { i, t -> "k$i" to JsonPrimitive(t) }.toMap())))
+        val yaml = AgentSpecFormat.toYaml(spec)
+        assertEquals(spec, AgentSpecFormat.parse(yaml, "yaml").root, yaml)
+    }
+
+    @Test
+    fun `yes, no, on and off stay text in YAML`() {
+        val root = AgentSpecFormat.parse("a: yes\nb: off\nc: true\nd: 3\ne: 0.75\nf: null\n", "yaml").root.jsonObject
+        assertEquals(JsonPrimitive("yes"), root["a"])
+        assertEquals(JsonPrimitive("off"), root["b"])
+        assertEquals(JsonPrimitive(true), root["c"])
+        assertEquals("3", root["d"]!!.jsonPrimitive.content)
+        assertEquals("0.75", root["e"]!!.jsonPrimitive.content)
+        assertEquals(kotlinx.serialization.json.JsonNull, root["f"])
+    }
+}

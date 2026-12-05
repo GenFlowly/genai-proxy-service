@@ -146,7 +146,7 @@ class HelperMigrationService(
 
             val ids = toolsNodes.flatMap { inlineProfiles(it[NODE_CONFIG_KEY]?.s()) }.map { profile ->
                 val candidate = toHelper(profile)
-                val match = library.firstOrNull { sameHelper(it, candidate) }
+                val match = library.firstOrNull { HelperService.sameHelper(it, candidate) }
                 if (match != null) {
                     val sink = if (toCreate.any { it.id == match.id }) created else reused
                     sink[match.id] = (sink[match.id] ?: MigratedHelper(match.id, match.name, emptyList()))
@@ -155,7 +155,7 @@ class HelperMigrationService(
                 } else {
                     val helper = candidate.copy(
                         id = com.genflowly.models.generateHelperId(),
-                        name = freeName(candidate.name, library),
+                        name = HelperService.freeName(candidate.name, library),
                     )
                     library.add(helper)
                     toCreate.add(helper)
@@ -250,17 +250,6 @@ class HelperMigrationService(
             maxRounds = int("max_iterations"),
             maxTurnTokens = int("max_turn_tokens"),
         )
-    }
-
-    private fun sameHelper(a: Helper, b: Helper): Boolean =
-        a.name.equals(b.name, ignoreCase = true) &&
-            a.copy(id = "", name = "", builtIn = false, createdAt = null, updatedAt = null, usedBy = emptyList()) ==
-            b.copy(id = "", name = "", builtIn = false, createdAt = null, updatedAt = null, usedBy = emptyList())
-
-    private fun freeName(name: String, library: List<Helper>): String {
-        val taken = library.map { it.name.lowercase() }.toSet()
-        if (name.lowercase() !in taken) return name
-        return generateSequence(2) { it + 1 }.map { "$name ($it)" }.first { it.lowercase() !in taken }
     }
 
     private fun withHelperIds(config: String, ids: List<String>): String {
