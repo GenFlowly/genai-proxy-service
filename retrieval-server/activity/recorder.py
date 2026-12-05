@@ -284,6 +284,10 @@ class ActivityRecorder:
             data = event.get("data")
             if isinstance(data, dict):
                 out.append(schema.step_branch(self._at(), node, self._names.get(node) or node, **data))
+        elif event_type == "on_custom_event" and event.get("name") == schema.BRANCH_SOURCES_EVENT:
+            data = event.get("data")
+            if isinstance(data, dict):
+                out.append(schema.step_sources(self._at(), node, self._names.get(node) or node, **data))
         return out
 
     def _branch_fields(self, node: str, meta: dict) -> dict:

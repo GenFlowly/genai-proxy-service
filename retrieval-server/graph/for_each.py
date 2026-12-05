@@ -54,7 +54,7 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.runnables.config import patch_config
 from langgraph.errors import GraphBubbleUp
 
-from activity.schema import BRANCH_FINISHED_EVENT
+from activity.schema import BRANCH_FINISHED_EVENT, BRANCH_SOURCES_EVENT
 from graph import parallel
 from graph.credentials import provider_for_vendor, provider_label, resolve_credentials
 from graph.state import _merge_usage
@@ -412,7 +412,7 @@ def node(for_each_id: str, spec: dict, branch_graph, calls_per_step: int, recurs
 
         usage: dict = {}
         trace, artifacts, sources = [], [], []
-        for entry, out, _ in done:
+        for entry, out, record in done:
             if out is None:
                 continue
             usage = _merge_usage(usage, out.get("usage") or {})
@@ -423,6 +423,9 @@ def node(for_each_id: str, spec: dict, branch_graph, calls_per_step: int, recurs
             sources += found
             if renumber and "result" in entry:
                 entry["result"] = _remark(entry["result"], renumber)
+            if renumber:
+                await adispatch_custom_event(
+                    BRANCH_SOURCES_EVENT, {"branch": record["branch"], "renumber": renumber}, config=config)
         failed = {record["branch"]: record["error"] for _, _, record in done if record.get("error")}
         entries = [entry for entry, _, _ in done]
         saved = {spec["saves"]: entries, result_key(for_each_id): {"failed": failed}}

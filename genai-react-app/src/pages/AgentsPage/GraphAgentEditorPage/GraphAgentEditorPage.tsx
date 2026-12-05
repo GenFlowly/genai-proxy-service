@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { AgentEditor, DEFAULT_NODE_TYPE_INFOS, Icon } from '@genflowly/component-library'
+import { AgentEditor, AgentTryIt, DEFAULT_NODE_TYPE_INFOS, Icon, TextContainer } from '@genflowly/component-library'
 import type {
     AgentGraph,
     AgentSpecApi,
@@ -14,6 +14,9 @@ import type {
 import Navbar from '../../../components/navbar/Navbar'
 import MobileHeader from '../../../components/widgets/MobileHeader/MobileHeader'
 import { useAuth } from '../../../context/AuthContext'
+import { useAI } from '../../../context/AIContext'
+import { RunReplyBox } from '../../../components/widgets/CenterWidgets/ConversationListWidget/RunReplyBox'
+import { useAgentTestRuns } from './useAgentTestRuns'
 import { useLayout } from '../../../context/LayoutContext'
 import { usePageTitle } from '../../../hooks/usePageTitle'
 import { createGraphAgent, forkAgent, getAgent, getAgentValidation, getCachedAgent, updateAgent } from '../../../services/agentsService'
@@ -239,6 +242,34 @@ export default function GraphAgentEditorPage() {
     const [newAgentCategory, setNewAgentCategory] = useState<AgentCategory>('CONVERSATION')
 
     const isReadOnly = !!agent?.isSystem
+
+    // Try it runs the saved agent on the chat's first model (the vendor its
+    // "Platform default" steps use). A vendor switched off in the Models card
+    // stays in the config with no model, and the chat skips it, so Try it does too.
+    const { config: aiConfigs } = useAI()
+    const tryItConfig = aiConfigs.find(c => c.aiVendor && c.model?.trim())
+    const testRuns = useAgentTestRuns(isNew ? null : agent?.graphId ?? null, tryItConfig, getAccessTokenSilently)
+    const shownRun = testRuns.runs.find(r => r.id === testRuns.shownRunId)
+    const tryItLabels = useMemo(() => ({
+        title: t('agentsPage.graphEditorPage.tryIt.title'),
+        placeholder: t('agentsPage.graphEditorPage.tryIt.placeholder'),
+        note: t('agentsPage.graphEditorPage.tryIt.note'),
+        run: t('agentsPage.graphEditorPage.tryIt.run'),
+        stop: t('agentsPage.graphEditorPage.tryIt.stop'),
+        chip: t('agentsPage.graphEditorPage.tryIt.chip'),
+        chipRunning: t('agentsPage.graphEditorPage.tryIt.chipRunning'),
+        chipStopped: t('agentsPage.graphEditorPage.tryIt.chipStopped'),
+        chipFailed: t('agentsPage.graphEditorPage.tryIt.chipFailed'),
+        runTitle: t('agentsPage.graphEditorPage.tryIt.runTitle'),
+        justNow: t('agentsPage.graphEditorPage.tryIt.justNow'),
+        minutesAgo: t('agentsPage.graphEditorPage.tryIt.minutesAgo'),
+        testRun: t('agentsPage.graphEditorPage.tryIt.testRun'),
+    }), [t])
+    const tryItDisabled = isNew
+        ? t('agentsPage.graphEditorPage.tryIt.saveFirst')
+        : !tryItConfig
+            ? t('agentsPage.graphEditorPage.tryIt.noModel')
+            : null
 
     useEffect(() => {
         setLeftSidebarExpanded(false)
@@ -673,6 +704,32 @@ export default function GraphAgentEditorPage() {
                         readableKeys={readableKeys}
                         helperLibrary={helperLibrary}
                         specApi={specApi}
+                        tryIt={
+                            <AgentTryIt
+                                prompt={testRuns.prompt}
+                                onPromptChange={testRuns.setPrompt}
+                                onRun={testRuns.run}
+                                onStop={testRuns.stop}
+                                runs={testRuns.runs}
+                                shownRunId={testRuns.shownRunId}
+                                onShowRun={testRuns.setShownRunId}
+                                replyBox={shownRun?.awaiting ? (
+                                    <RunReplyBox
+                                        prompt={shownRun.awaiting.prompt}
+                                        onSend={testRuns.reply}
+                                    />
+                                ) : undefined}
+                                disabledReason={tryItDisabled}
+                                labels={tryItLabels}
+                            />
+                        }
+                        run={shownRun ? {
+                            events: shownRun.events,
+                            isLive: shownRun.status === 'running',
+                            answer: shownRun.answer ? <TextContainer content={shownRun.answer} variant="turn" /> : undefined,
+                        } : null}
+                        runName={shownRun ? t('agentsPage.graphEditorPage.tryIt.runName', { n: shownRun.number }) : undefined}
+                        onHideRun={() => testRuns.setShownRunId(null)}
                     />
                 </div>
             )}

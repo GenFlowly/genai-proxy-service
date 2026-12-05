@@ -233,3 +233,50 @@ class CitedWebSourcesHelperTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+_REPORT = "REPORT_NODE"
+
+
+def _report_end_event(text: str, nested: bool = False) -> dict:
+    ns = f"FOREACH:task|{_REPORT}:task" if nested else f"{_REPORT}:task"
+    return {
+        "event": "on_chain_end",
+        "name": _REPORT,
+        "metadata": {"langgraph_node": _REPORT, "langgraph_checkpoint_ns": ns},
+        "data": {"output": {"generated_response": text}},
+    }
+
+
+class UnstreamedAnswerTests(unittest.IsolatedAsyncioTestCase):
+    """A pipeline's answer step need not stream tokens: the answer it wrote
+    still decides what the turn cites."""
+
+    async def test_a_report_that_streamed_nothing_still_cites(self):
+        payloads = await _collect([
+            _executor_end_event(_SOURCES),
+            _report_end_event("Draft per [1]."),
+            _report_end_event("Revised per [3] and [1]."),
+        ])
+        turn_end = [p["activity"] for p in payloads if "activity" in p][-1]
+        self.assertEqual(turn_end["cited"], [1, 3])
+        self.assertEqual(_web_sources_events(payloads)[-1], [_SOURCES[0], _SOURCES[2]])
+        self.assertEqual(_content(payloads), "")
+
+    async def test_a_step_inside_a_branch_is_not_the_answer(self):
+        payloads = await _collect([
+            _executor_end_event(_SOURCES),
+            _report_end_event("Branch note per [2].", nested=True),
+        ])
+        turn_end = [p["activity"] for p in payloads if "activity" in p][-1]
+        self.assertEqual(turn_end["cited"], [])
+
+    async def test_a_streamed_answer_wins_over_a_written_one(self):
+        payloads = await _collect([
+            _executor_end_event(_SOURCES),
+            _report_end_event("Draft per [1]."),
+            _stream_event("Final per [2]."),
+            _model_end_event([]),
+        ])
+        turn_end = [p["activity"] for p in payloads if "activity" in p][-1]
+        self.assertEqual(turn_end["cited"], [2])

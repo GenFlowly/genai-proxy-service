@@ -22,6 +22,7 @@ STEP_WRITING = "step.writing"
 STEP_CALL = "step.call"
 STEP_END = "step.end"
 STEP_BRANCH = "step.branch"
+STEP_SOURCES = "step.sources"
 TURN_END = "turn.end"
 EVENT_TYPES = (TURN_START, STEP_START, STEP_PROGRESS, STEP_CALLING, STEP_WRITING, STEP_CALL, STEP_END, STEP_BRANCH,
                TURN_END)
@@ -61,6 +62,8 @@ TURN_OUTCOMES = (TURN_COMPLETED, TURN_ERROR)
 CALL_FINISHED_EVENT = "activity.call"
 # ... and the one a For each step dispatches when one of its branches finishes.
 BRANCH_FINISHED_EVENT = "activity.branch"
+# ... and, once every branch is done, for each branch whose sources it renumbered.
+BRANCH_SOURCES_EVENT = "activity.branch_sources"
 
 
 def _event(type_: str, at: Optional[int], **fields: Any) -> dict:
@@ -121,6 +124,14 @@ def step_branch(at: Optional[int], node: str, name: str, branch: int, label: str
                   duration_ms=duration_ms, **fields)
 
 
+def step_sources(at: Optional[int], node: str, name: str, branch: int, renumber: dict) -> dict:
+    """A For each step numbered one branch's sources after the earlier
+    branches' (each branch numbered its own from where the run had got to):
+    `renumber` maps the indices that branch's steps reported to the run's."""
+    return _event(STEP_SOURCES, at, node=node, name=name, branch=branch,
+                  renumber={str(old): new for old, new in renumber.items()})
+
+
 def turn_end(at: Optional[int], duration_ms: Optional[int], outcome: str,
              cited: Optional[list] = None) -> dict:
     """`cited`: the source indices the final answer cites, present when the
@@ -137,6 +148,7 @@ _REQUIRED = {
     STEP_CALL: ("id", "call"),
     STEP_END: ("id", "kind", "node", "name"),
     STEP_BRANCH: ("node", "name", "branch", "label", "status", "duration_ms"),
+    STEP_SOURCES: ("node", "name", "branch", "renumber"),
     TURN_END: ("outcome",),
 }
 
