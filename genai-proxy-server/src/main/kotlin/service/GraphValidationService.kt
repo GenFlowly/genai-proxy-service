@@ -159,7 +159,7 @@ object GraphValidationService {
         fields.forEachIndexed { i, element ->
             val where = "$at[$i]"
             val field = element as? JsonObject ?: throw IllegalArgumentException("Node '$nodeId': $where must be a field object.")
-            fun text(name: String) = (field[name] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+            fun text(name: String): String? = (field[name] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
             val key = text("key")
             require(key != null && outputKeyPattern.matches(key)) {
                 "Node '$nodeId': $where needs a key of letters, digits and '_' (not starting with a digit)."
