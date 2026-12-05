@@ -680,6 +680,23 @@ export class DynamoDBStack extends cdk.Stack {
             },
         };
 
+        // One customer's use of one agent, their own or a System one: chat
+        // turns that ran it (atomic ADD) and when the last one did. PK=customerId,
+        // SK=graphId, so a System agent's use is never shared between customers
+        // and the account purge deletes the partition. No GSI: every read
+        // carries the account.
+        const customerAgentUsageTableProps: CreateTableProps = {
+            tableName: 'CustomerAgentUsage',
+            partitionKey: {
+                name: 'customerId',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'graphId',
+                type: dynamodb.AttributeType.STRING,
+            },
+        };
+
         // Customer-owned projects grouping conversations in the history
         // sidebar. PK=customerId, SK=projectId. No GSI: every access path
         // (list, get, rename, delete) already carries the authenticated
@@ -791,6 +808,7 @@ export class DynamoDBStack extends cdk.Stack {
         const customerMemoryTable = createDefaultDynamoDbTable(this, customerMemoryTableProps);
         const nodePresetsTable = createDefaultDynamoDbTable(this, nodePresetsTableProps);
         const customerProjectsTable = createDefaultDynamoDbTable(this, customerProjectsTableProps);
+        const customerAgentUsageTable = createDefaultDynamoDbTable(this, customerAgentUsageTableProps);
         const purgeJobsTable = createDefaultDynamoDbTable(this, purgeJobsTableProps);
         const usageRateCardTable = createDefaultDynamoDbTable(this, usageRateCardTableProps);
         const vectorSyncPendingTable = createDefaultDynamoDbTable(this, vectorSyncPendingTableProps);
@@ -804,7 +822,8 @@ export class DynamoDBStack extends cdk.Stack {
             instructionUsageTable, instructionUsageSeenTable,
             usernameLookupTable, customerNotesTable, customerDeveloperApiKeyTable,
             requestAgentMapTable, customerMemoryTable, nodePresetsTable, customerProjectsTable,
-            purgeJobsTable, usageRateCardTable, vectorSyncPendingTable, contentReportsTable, customerBlocksTable
+            purgeJobsTable, usageRateCardTable, vectorSyncPendingTable, contentReportsTable, customerBlocksTable,
+            customerAgentUsageTable
         );
     }
 }
