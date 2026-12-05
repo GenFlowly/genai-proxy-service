@@ -407,7 +407,7 @@ object GraphValidationService {
         val implied = mutableMapOf<String, MutableList<String>>()
         val owner = mutableMapOf<String, String>()
 
-        fun flowName(flowId: String) = when (nodeTypeById[flowId]) {
+        fun flowName(flowId: String): String = when (nodeTypeById[flowId]) {
             "FOR_EACH" -> "For each"
             "LOOP" -> "Loop"
             else -> "Parallel"
