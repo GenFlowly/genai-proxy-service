@@ -446,9 +446,11 @@ class ConnectorsService(
     /**
      * The shared [Json] omits fields that equal their default, which would drop
      * an empty `credential_ref` or `headers` from the wire record. The retrieval
-     * server reads the whole payload, so encode every field.
+     * server reads the whole payload, so encode every field. It sends null for
+     * the fields a failed preview or discovery leaves out, so read null as the
+     * default.
      */
-    private val wireJson = Json(json) { encodeDefaults = true }
+    private val wireJson = Json(json) { encodeDefaults = true; coerceInputValues = true }
 
     private val parser = Json { ignoreUnknownKeys = true; isLenient = true }
 
