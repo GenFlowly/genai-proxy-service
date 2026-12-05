@@ -199,7 +199,7 @@ object GraphValidationService {
     private fun vendorOf(raw: String?): String? =
         raw?.trim()?.takeIf { it.isNotEmpty() && !it.contains('{') }?.let { LEGACY_VENDORS[it.uppercase()] ?: it.lowercase() }
 
-    private fun vendorLabel(vendor: String) = VENDOR_LABELS[vendor] ?: vendor.replaceFirstChar { it.uppercase() }
+    private fun vendorLabel(vendor: String): String = VENDOR_LABELS[vendor] ?: vendor.replaceFirstChar { it.uppercase() }
 
     /**
      * A step that reads the results of a For each over vendors, on one of
@@ -313,7 +313,7 @@ object GraphValidationService {
         fields.forEachIndexed { i, element ->
             val where = "$at[$i]"
             val field = element as? JsonObject ?: throw IllegalArgumentException("Node '$nodeId': $where must be a field object.")
-            fun text(name: String) = (field[name] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+            fun text(name: String): String? = (field[name] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
             val key = text("key")
             require(key != null && outputKeyPattern.matches(key)) {
                 "Node '$nodeId': $where needs a key of letters, digits and '_' (not starting with a digit)."
@@ -548,8 +548,8 @@ object GraphValidationService {
                 issues += ValidationIssue(stepIdIn(message) ?: flowId, "config", message)
             }
         }
-        fun configOf(id: String) = configs[id]?.let { runCatching { jsonParser.parseToJsonElement(it) as? JsonObject }.getOrNull() }
-        fun strings(el: JsonElement?) = (el as? JsonArray)?.map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+        fun configOf(id: String): JsonObject? = configs[id]?.let { runCatching { jsonParser.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+        fun strings(el: JsonElement?): List<String?>? = (el as? JsonArray)?.map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
         val withEdges = buildSet {
             edgesObj["edges"]?.jsonArray?.forEach { el -> el.jsonObject["from"]?.jsonPrimitive?.content?.let(::add) }
             edgesObj["conditional_edges"]?.jsonArray?.forEach { el -> el.jsonObject["from"]?.jsonPrimitive?.content?.let(::add) }
@@ -558,7 +558,7 @@ object GraphValidationService {
         val implied = mutableMapOf<String, MutableList<String>>()
         val owner = mutableMapOf<String, String>()
 
-        fun flowName(flowId: String) = when (nodeTypeById[flowId]) {
+        fun flowName(flowId: String): String = when (nodeTypeById[flowId]) {
             "FOR_EACH" -> "For each"
             "LOOP" -> "Loop"
             else -> "Parallel"
