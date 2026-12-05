@@ -22,6 +22,7 @@ import io.mockk.verify
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -273,6 +274,25 @@ class RunsClientTest {
 
         assertTrue(streamRequests(captured).size > 1, "retried before giving up")
         assertEquals(listOf(StreamChunk.StopReason(STOP_REASON_INTERRUPTED)), chunks)
+    }
+
+    @Test
+    fun `a quiet run's keep-alives reach the client and keep its reconnect window open`() = runBlocking {
+        var calls = 0
+        val (runs, captured) = client(reconnectWindowMillis = 50L) { req ->
+            calls++
+            when (calls) {
+                1 -> sse("id: 1\ndata: {\"content\":\"Hi\"}\n\n")
+                // Longer than the window after the last event, but the run is alive.
+                2 -> { delay(120); sse(": keepalive\n\n") }
+                else -> sse("id: 2\ndata: {\"status\":\"completed\",\"run_id\":\"run_abc\"}\n\ndata: [DONE]\n\n")
+            }
+        }
+
+        val chunks = runs.streamRun("run_abc").toList().relayed()
+
+        assertEquals(listOf("0", "1", "1"), streamRequests(captured).map { it.url.parameters["from_seq"] })
+        assertEquals(listOf(StreamChunk.Content("Hi"), StreamChunk.KeepAlive), chunks)
     }
 
     @Test

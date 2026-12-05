@@ -34,8 +34,17 @@ router = APIRouter()
 # small enough to feel live, large enough not to hammer the pooler.
 _POLL_INTERVAL_SEC = 0.4
 # Safety cap so a stuck/lost run never tails forever (a run that never publishes
-# a terminal row and whose workflow status never goes terminal).
-_STREAM_MAX_SEC = 30 * 60
+# a terminal row and whose workflow status never goes terminal). A run waiting
+# on the person is quiet for up to its resume timeout, so the cap outlasts that.
+_STREAM_MAX_SEC = runs_module._RESUME_TIMEOUT_SEC + 5 * 60
+# A run parked on the person sends an SSE comment this often, so no idle
+# timeout between here and the client drops a reply that only waits. Only
+# then: the proxy counts a comment as progress, so one from a stuck run would
+# keep its reconnect window open forever.
+_KEEPALIVE_SEC = 15
+# How long DBOS may not know a run before its stream ends: a run swept after
+# it ended is gone for good, a failed status read is not.
+_UNKNOWN_RUN_SEC = 10
 # DBOS workflow statuses that mean "no more events will ever come".
 _TERMINAL_STATES = {
     "SUCCESS", "ERROR", "CANCELLED",
@@ -90,6 +99,13 @@ async def stream_run(run_id: str, request: Request, from_seq: int = 0):
     async def gen():
         last = start_seq
         waited = 0.0
+        quiet = 0.0
+        unknown = 0.0
+        try:
+            parked = await run_events.awaiting_input(run_id)
+        except Exception:
+            logger.warning("Stream %s: could not read whether the run waits on the person", run_id, exc_info=True)
+            parked = False
         # No `id:`: the clock is not a log event, so it never moves the seq.
         try:
             clock = await run_events.elapsed_ms(run_id)
@@ -104,8 +120,10 @@ async def stream_run(run_id: str, request: Request, from_seq: int = 0):
             rows = await run_events.read_since(run_id, last)
             if rows:
                 waited = 0.0
+                quiet = 0.0
                 for row in rows:
                     last = row["seq"]
+                    parked = "awaiting_input" in (row["event"] or {})
                     yield f"id: {row['seq']}\ndata: {json.dumps(row['event'])}\n\n"
                     if row["terminal"]:
                         yield "data: [DONE]\n\n"
@@ -114,6 +132,11 @@ async def stream_run(run_id: str, request: Request, from_seq: int = 0):
             # No new events: stop if the workflow is finished (covers a crash
             # that never wrote a terminal row) or if we've tailed too long.
             st = await _status(run_id)
+            unknown = unknown + _POLL_INTERVAL_SEC if st is None else 0.0
+            if unknown >= _UNKNOWN_RUN_SEC:
+                logger.warning("Stream %s: the run is unknown to DBOS, closing", run_id)
+                yield "data: [DONE]\n\n"
+                return
             if st is not None and st.status in _TERMINAL_STATES:
                 # One last drain in case events landed between read and status.
                 for row in await run_events.read_since(run_id, last):
@@ -127,6 +150,11 @@ async def stream_run(run_id: str, request: Request, from_seq: int = 0):
                 yield "data: [DONE]\n\n"
                 return
             await asyncio.sleep(_POLL_INTERVAL_SEC)
+            quiet += _POLL_INTERVAL_SEC
+            if quiet >= _KEEPALIVE_SEC:
+                quiet = 0.0
+                if parked:
+                    yield ": keepalive\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers=_SSE_HEADERS)
 

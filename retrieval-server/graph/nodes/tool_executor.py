@@ -32,8 +32,11 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from functools import partial
 
+from langgraph.types import interrupt
+
 from activity.facts import report_call
 from encoding_library.observability import count, observe
+from graph.ask_user_tool import ASK_USER_TOOL, UNAVAILABLE_TEXT, reply_text
 from graph.fs_tools import SCRATCH_TAGS
 from graph.lookup_pool import OUTCOME_DEDUPLICATED, OUTCOME_SHARED, lookup_pool
 from graph.state import RetrievalState, merge_by_model
@@ -303,6 +306,14 @@ def _elapsed_ms(start: float) -> int:
     return int(round((time.perf_counter() - start) * 1000))
 
 
+def _result_count(name: str, result) -> int | None:
+    """How many sources a call found, for its "N results" line. A question
+    to the person finds none: its result is the reply, so it has no count."""
+    if result is None or name == ASK_USER_TOOL:
+        return None
+    return len(result.sources)
+
+
 def _source_entry(index: int, source) -> dict:
     """The client-facing form of one numbered source: {index, title, url} plus
     the site icon and publish date when the tool has them."""
@@ -321,6 +332,16 @@ def _step_text(state: RetrievalState, step_config: dict) -> str:
         return ""
     value = state.get(key) if key in state else (state.get("scratch") or {}).get(key)
     return value if isinstance(value, str) else ""
+
+
+def _resumable() -> bool:
+    """The run can pause and be resumed: it has a checkpoint thread (a durable
+    /runs run, Try it's included)."""
+    try:
+        from langgraph.config import get_config
+        return bool((get_config().get("configurable") or {}).get("thread_id"))
+    except RuntimeError:
+        return False
 
 
 def tool_executor(node_id: str | None = None):
@@ -514,6 +535,23 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
     # panel shows for it (what ran, how the budget treated it, what came back).
     calls_trace: list[dict] = []
 
+    # The person's answers, before any other tool runs: the pause is the
+    # Human check's interrupt, and a resumed round re-runs this node from the
+    # top, so nothing may have run yet. Each question asked in turn.
+    answers: dict[int, str] = {}
+    can_ask = _resumable()
+    for seq, call in enumerate(builtin_calls, start=1):
+        if call.get("name") != ASK_USER_TOOL:
+            continue
+        question = " ".join(str((call.get("args") or {}).get("question") or "").split())
+        if not can_ask or not question:
+            answers[seq] = UNAVAILABLE_TEXT if not can_ask else "Ask a question to get a reply."
+            continue
+        logger.info("Node tool_executor: asking the person (call %s)", call.get("id"))
+        value = interrupt({"type": ASK_USER_TOOL, "node": node_id or "TOOL_EXECUTOR",
+                           "prompt": question, "call_id": call.get("id", "")})
+        answers[seq] = reply_text(value)
+
     async def _run_one(seq: int, call: dict, mode: str = "run"):
         """Execute one call with per-call error isolation. Returns
         (result | None, error | None, duration_ms) — never raises, so one
@@ -534,7 +572,7 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
             "name": call.get("name", ""),
             "mode": mode,
             "duration_ms": duration_ms,
-            "result_count": len(result.sources) if result is not None else None,
+            "result_count": _result_count(call.get("name", ""), result),
             "error": error,
         })
         return result, error, duration_ms
@@ -554,6 +592,9 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
         if mode == "skip":
             count("tool_execution_total", status="budget_skipped", tool=name)
             return ToolResult(content=_search_budget_skip_message(searches_after_round)), None, 0
+        if seq in answers:
+            count("tool_execution_total", status="ok", tool=name)
+            return ToolResult(content=answers[seq]), None, 0
         start = time.perf_counter()
         tool = by_name[name]
         args = call.get("args") or {}
@@ -650,7 +691,7 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
             "args": args,
             "mode": mode,
             "duration_ms": duration_ms,
-            "result_count": len(result.sources) if result is not None else None,
+            "result_count": _result_count(name, result),
             "result_excerpt": (result.content or "")[:_RESULT_EXCERPT_CHARS] if result is not None else None,
             # This call's own slice of new_sources — reuses the already-numbered
             # entries above rather than re-deriving titles/urls from result.sources.

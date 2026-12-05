@@ -43,6 +43,7 @@ from graph.dynamic_graph import get_or_build_durable_graph
 from graph.graph_loader import get_default_graph_and_nodes, get_graph_and_nodes_by_id
 from graph.helper_loader import attach_helpers
 from activity.recorder import ROUTE_OUT_KEY, value_routes
+from graph.ask_user_tool import ASK_USER_TOOL, NO_REPLY
 from models import ExecuteAgentGraphRequest, RetrieveRequest
 from routes.retrieve import (
     _FALLBACK_CONFIG,
@@ -79,6 +80,23 @@ _RECOVERY_HEARTBEAT_SEC = 30.0
 _RECOVERY_POLL_SEC = 0.5
 _recovery_lock = threading.Lock()
 _recovering = 0
+
+
+async def _drain_replies() -> int:
+    """Takes every reply already waiting on the run's resume topic; returns how many."""
+    from dbos import DBOS
+
+    drained = 0
+    while await DBOS.recv_async(topic=_RESUME_TOPIC, timeout_seconds=0) is not None:
+        drained += 1
+    return drained
+
+
+def _unanswered(request):
+    """What a run waiting on `request` resumes with when no reply came in
+    time: a question the model asked (ask_user) goes on with "no reply" as
+    its tool result; anything else (a Human check) ends the run."""
+    return NO_REPLY if isinstance(request, dict) and request.get("type") == ASK_USER_TOOL else None
 
 
 async def _pending_interrupts(graph, cfg) -> list:
@@ -290,15 +308,24 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
                 break
             _ai = pending[0]
             _ai_payload = {**_ai, "run_id": run_id} if isinstance(_ai, dict) else {"value": _ai, "run_id": run_id}
+            from dbos import DBOS
+            from langgraph.types import Command
+
+            # A reply sent while nothing waited (a late answer to a question that
+            # went unanswered) is dropped before the person is asked again, so it
+            # never answers this question.
+            stale = await _drain_replies()
+            if stale:
+                logger.info("agent_run run_id=%s: dropped %d late repl(ies) before asking again", run_id, stale)
             # Time spent waiting on the human is not counted as the agent's time.
             for activity_event in recorder.pause():
                 await run_events.publish(run_id, {"activity": activity_event})
             await run_events.publish(run_id, {"awaiting_input": _ai_payload})
             count("agent_run_awaiting_input_total")
-            from dbos import DBOS
-            from langgraph.types import Command
 
             value = await DBOS.recv_async(topic=_RESUME_TOPIC, timeout_seconds=_RESUME_TIMEOUT_SEC)
+            if value is None:
+                value = _unanswered(_ai)
             if value is None:
                 error = {"error": "timed out waiting for input", "error_type": "resume_timeout"}
                 break

@@ -592,6 +592,10 @@ object GraphValidationService {
             require("spawn_agent" !in tools) {
                 "$where: '$id' uses helpers; steps inside a For each or Loop step can't yet."
             }
+            // Its pause would run every branch again when the person replies.
+            require("ask_user" !in tools) {
+                "$where: '$id' asks the person; only steps outside a For each, Parallel or Loop step can."
+            }
         }
 
         fun chain(flowId: String, steps: List<String>) {

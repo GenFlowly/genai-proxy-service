@@ -54,8 +54,9 @@ _EXECUTOR_ID = "subagent_tools"
 MAX_DEPTH = 1
 
 # A helper never gets these, whatever its profile lists: delegation stays
-# with the main agent, and learned memories belong to the person's own turn.
-_HELPER_BLOCKED_TOOLS = frozenset({"spawn_agent", "search_memories"})
+# with the main agent, learned memories belong to the person's own turn, and
+# only the main agent asks the person anything.
+_HELPER_BLOCKED_TOOLS = frozenset({"spawn_agent", "search_memories", "ask_user"})
 
 DEFAULT_SUBAGENT_TOOLS = [
     "search_knowledge_base", "web_search", "fs_write", "fs_read", "fs_list",

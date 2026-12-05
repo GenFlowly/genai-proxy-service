@@ -312,3 +312,26 @@ struct ActivityKnowledgeSourceTests {
         #expect(view.knowledge.isEmpty)
     }
 }
+
+struct ActivityAskUserTests {
+    private func events(_ lines: [String]) throws -> [ActivityEvent] {
+        try lines.map { line in
+            let json = try #require(JSONValue.parse(Data(line.utf8)))
+            return try #require(ActivityEvent(json: json))
+        }
+    }
+
+    @Test func aRoundThatAsksThePersonWaitsLikeAHumanCheck() throws {
+        let log = try events([
+            #"{"v":2,"at":0,"type":"turn.start"}"#,
+            #"{"v":2,"at":0,"type":"step.start","id":"A:1","kind":"llm","node":"A","name":"Agent"}"#,
+            #"{"v":2,"at":2300,"type":"step.end","id":"A:1","kind":"llm","node":"A","name":"Agent","duration_ms":2300,"outcome":"tool_calls","tool_calls":[{"id":"q1","name":"ask_user","args":{"question":"Which city?"}}]}"#,
+            #"{"v":2,"at":2300,"type":"step.start","id":"T:1","kind":"tools","node":"T","name":"Tools"}"#,
+            #"{"v":2,"at":2500,"type":"step.end","id":"T:1","kind":"tools","node":"T","name":"Tools","duration_ms":200,"interrupted":true,"calls":[]}"#,
+        ])
+        let view = reduceActivity(log, isLive: true, nowMs: 3000)
+        #expect(view.beats.map(\.typeName) == ["plan", "input"])
+        #expect(ActivityFormat.beatTitle(view.beats[0]) == "Decided to use the ask-the-person tool")
+        #expect(ActivityFormat.toolLabel("ask_user") == "the ask-the-person tool")
+    }
+}

@@ -70,6 +70,14 @@ class StreamChunkNdjsonTest {
     }
 
     @Test
+    fun `a keep-alive is a bare space, skipped by clients, even after a position`() {
+        assertEquals(" ", StreamChunk.KeepAlive.toNdjsonFrame())
+        val framer = NdjsonFramer()
+        framer.frame(StreamChunk.Position(7))
+        assertEquals(" ", framer.frame(StreamChunk.KeepAlive))
+    }
+
+    @Test
     fun `position carries no frame of its own`() {
         assertNull(StreamChunk.Position(9).toNdjsonFrame())
     }

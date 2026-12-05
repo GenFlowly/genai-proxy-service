@@ -10,7 +10,7 @@ read from the checkpointed final state. Run with:
 """
 import asyncio
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import run_events
 import runs
@@ -93,6 +93,18 @@ class RunRequestTest(unittest.TestCase):
         self.assertEqual(rr.llm_credentials, {})
         self.assertEqual(rr.raw_data.query_data, "hi")
         self.assertEqual(rr.llm_provider, "anthropic")
+
+
+class LateReplyTest(unittest.IsolatedAsyncioTestCase):
+    async def test_replies_waiting_before_a_question_are_dropped_not_taken_as_its_answer(self):
+        from dbos import DBOS
+
+        recv = AsyncMock(side_effect=[{"reply": "late"}, {"reply": "later"}, None])
+        with patch.object(DBOS, "recv_async", recv):
+            dropped = await runs._drain_replies()
+
+        self.assertEqual(dropped, 2)
+        self.assertEqual(recv.await_args_list[-1].kwargs, {"topic": runs._RESUME_TOPIC, "timeout_seconds": 0})
 
 
 class RunAgentGraphTest(unittest.IsolatedAsyncioTestCase):
@@ -374,6 +386,7 @@ class StreamRouteClockTest(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(runs_route, "_require_ready", lambda: None), \
              patch.object(run_events, "elapsed_ms", fake_elapsed), \
+             patch.object(run_events, "awaiting_input", AsyncMock(return_value=False)), \
              patch.object(run_events, "read_since", fake_read_since):
             response = await runs_route.stream_run("run_x", _ConnectedRequest(), from_seq=3)
             return [chunk async for chunk in response.body_iterator]

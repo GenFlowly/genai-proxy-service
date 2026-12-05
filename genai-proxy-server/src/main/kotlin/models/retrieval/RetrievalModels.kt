@@ -118,6 +118,14 @@ sealed class StreamChunk {
      * durable /runs stream.
      */
     data class Position(val seq: Long) : StreamChunk()
+
+    /**
+     * The run's stream is open but quiet, mostly while the run waits on the
+     * person: retrieval sends an SSE comment every few seconds. Relayed as a
+     * bare space, which clients skip, so no idle timeout on either hop ends a
+     * reply that is only waiting. Only emitted on the durable /runs stream.
+     */
+    object KeepAlive : StreamChunk()
 }
 
 /**

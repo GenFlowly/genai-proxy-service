@@ -552,7 +552,8 @@
                 "fileRead": "file read",
                 "fileWrite": "file write",
                 "fileList": "file list",
-                "pdf": "PDF creation"
+                "pdf": "PDF creation",
+                "askUser": "the ask-the-person tool"
             },
             "round": {
                 "label": "Round {{round}} of {{max}}",

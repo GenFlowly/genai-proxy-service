@@ -420,6 +420,7 @@
 "conversation.activity.tool.fileWrite" = "file write";
 "conversation.activity.tool.fileList" = "file list";
 "conversation.activity.tool.pdf" = "PDF creation";
+"conversation.activity.tool.askUser" = "the ask-the-person tool";
 "conversation.instructionPicker.error" = "Failed to load instructions. Please try again.";
 "conversation.instructionPicker.loading" = "Loading…";
 "conversation.instructionPicker.noRecent" = "No recently used instructions yet.";
