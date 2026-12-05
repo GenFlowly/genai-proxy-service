@@ -43,16 +43,27 @@ data class AccountMigration(
     /** Inline profiles that matched a helper already in the library (or a built-in). */
     val helpersReused: List<MigratedHelper>,
     val agents: List<MigratedAgent>,
-    /** Agents left as they are: a helper there uses tools a library helper can't. */
+    /** Agents left as they are: moving a helper there would change what it does. */
     val skipped: List<SkippedAgent> = emptyList(),
 )
 
 @Serializable
 data class SkippedAgent(val agentId: String, val name: String, val helpers: List<SkippedHelper>)
 
-/** An inline helper and the tools it would lose in the library (only built-in helper tools are allowed). */
+/**
+ * An inline helper the library can't take as it is, and why: [TOOLS_LOST] (it
+ * would lose [tools]; a library helper keeps only built-in helper tools, and
+ * one left with none runs with the default ones) or [STANDS_IN_FOR_GENERAL]
+ * (named "general", it is what a helper call without a name runs; in the
+ * library it would be renamed and the call would run the built-in instead).
+ */
 @Serializable
-data class SkippedHelper(val name: String, val tools: List<String>)
+data class SkippedHelper(val name: String, val reason: String, val tools: List<String> = emptyList()) {
+    companion object {
+        const val TOOLS_LOST = "tools_lost"
+        const val STANDS_IN_FOR_GENERAL = "stands_in_for_general"
+    }
+}
 
 @Serializable
 data class MigratedHelper(val id: String, val name: String, val fromAgents: List<String>)
@@ -113,13 +124,19 @@ class HelperMigrationService(
                 it[NODE_TYPE_KEY]?.s() == TOOL_EXECUTOR_NODE_TYPE && inlineProfiles(it[NODE_CONFIG_KEY]?.s()).isNotEmpty()
             }
             if (toolsNodes.isEmpty()) return@forEach
-            // A library helper uses only built-in tools. Moving a helper that lists the owner's own tools
-            // would drop them and make it a different helper: leave the agent as it is.
+            // A helper the library would change is left where it is, with its agent: one that lists
+            // the owner's own tools, or that the library would leave with no tools (it would then
+            // run the default ones), or one named "general", which stands in for the built-in.
             val losing = toolsNodes.flatMap { inlineProfiles(it[NODE_CONFIG_KEY]?.s()) }.mapNotNull { profile ->
+                val name = (profile["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                 val tools = (profile["tools"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
-                val dropped = tools.filter { it !in BuiltinTools.names }
-                if (dropped.isEmpty()) null
-                else SkippedHelper((profile["name"] as? JsonPrimitive)?.contentOrNull.orEmpty(), dropped)
+                val dropped = tools.filter { it !in HelperService.HELPER_TOOLS }
+                when {
+                    name == GENERAL_NAME -> SkippedHelper(name, SkippedHelper.STANDS_IN_FOR_GENERAL)
+                    dropped.any { it !in BuiltinTools.names } || (tools.isNotEmpty() && dropped.size == tools.size) ->
+                        SkippedHelper(name, SkippedHelper.TOOLS_LOST, dropped)
+                    else -> null
+                }
             }
             if (losing.isNotEmpty()) {
                 skipped += SkippedAgent(graphId, graphName, losing)
@@ -148,9 +165,7 @@ class HelperMigrationService(
             }.distinct().let { migrated ->
                 // A Tools step that enables spawn_agent also offered the built-in general helper.
                 // Library helpers replace that implicit one, so a migrated agent lists it.
-                val profiles = toolsNodes.flatMap { inlineProfiles(it[NODE_CONFIG_KEY]?.s()) }
-                val offeredGeneral = toolsNodes.any { enablesSpawnAgent(it[NODE_CONFIG_KEY]?.s()) } &&
-                    profiles.none { (it["name"] as? JsonPrimitive)?.contentOrNull?.trim().equals("general", ignoreCase = true) }
+                val offeredGeneral = toolsNodes.any { enablesSpawnAgent(it[NODE_CONFIG_KEY]?.s()) }
                 if (offeredGeneral) (migrated + HelperService.GENERAL_HELPER_ID).distinct() else migrated
             }
 
@@ -202,6 +217,9 @@ class HelperMigrationService(
             ?.filter { (it["name"] as? JsonPrimitive)?.contentOrNull?.isNotBlank() == true }
             .orEmpty()
     }
+
+    /** What a helper call without a name runs (retrieval-server subagent.resolve_profile matches it exactly). */
+    private val GENERAL_NAME = "general"
 
     private fun enablesSpawnAgent(config: String?): Boolean {
         val obj = config?.let { runCatching { json.parseToJsonElement(it) as? JsonObject }.getOrNull() } ?: return false

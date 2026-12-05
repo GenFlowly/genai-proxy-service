@@ -114,14 +114,36 @@ class HelperMigrationServiceTest {
     }
 
     @Test
-    fun `the general helper comes along only where spawn_agent offered it and no inline one replaced it`() = runTest {
+    fun `the general helper comes along wherever spawn_agent offered it`() = runTest {
         node("T1", "TOOL_EXECUTOR", """{"subagents":[$checkerB]}""")
+        // "General" never stood in for the built-in: names match exactly at run time.
         node("T2", "TOOL_EXECUTOR", """{"tools":["spawn_agent"],"subagents":[{"name":"General","description":"mine"}]}""")
 
         val agents = migration.migrate(apply = false).accounts.single().agents
 
         assertFalse("HLP_GENERAL" in agents.single { it.agentId == "GR1" }.helperIds)
-        assertFalse("HLP_GENERAL" in agents.single { it.agentId == "GR2" }.helperIds)
+        assertTrue("HLP_GENERAL" in agents.single { it.agentId == "GR2" }.helperIds)
+    }
+
+    @Test
+    fun `an agent whose own helper is named general is left as it is and reported`() = runTest {
+        node("T2", "TOOL_EXECUTOR", """{"tools":["spawn_agent"],"subagents":[{"name":"general","description":"mine"}]}""")
+
+        val account = migration.migrate(apply = true).accounts.single()
+
+        assertEquals(listOf(SkippedHelper("general", SkippedHelper.STANDS_IN_FOR_GENERAL)), account.skipped.single { it.agentId == "GR2" }.helpers)
+        assertTrue(config("T2").containsKey("subagents"))
+        assertEquals(listOf("HLP_REVIEWER"), config("A2").getValue("helperIds").jsonArray.map { it.jsonPrimitive.content })
+    }
+
+    @Test
+    fun `a helper the library would leave with no tools is left as it is`() = runTest {
+        node("T1", "TOOL_EXECUTOR", """{"tools":["spawn_agent"],"subagents":[{"name":"recall","description":"d","tools":["search_memories","spawn_agent"]}]}""")
+
+        val account = migration.migrate(apply = false).accounts.single()
+
+        assertEquals(listOf(SkippedHelper("recall", SkippedHelper.TOOLS_LOST, listOf("search_memories", "spawn_agent"))),
+            account.skipped.single { it.agentId == "GR1" }.helpers)
     }
 
     @Test
@@ -131,7 +153,7 @@ class HelperMigrationServiceTest {
         val account = migration.migrate(apply = true).accounts.single()
 
         assertEquals(listOf("GR1"), account.skipped.map { it.agentId })
-        assertEquals(listOf(SkippedHelper("crm", listOf("my_crm"))), account.skipped.single().helpers)
+        assertEquals(listOf(SkippedHelper("crm", SkippedHelper.TOOLS_LOST, listOf("my_crm"))), account.skipped.single().helpers)
         assertEquals(listOf("GR2"), account.agents.map { it.agentId })
         assertTrue(config("T1").containsKey("subagents"))
         assertFalse(config("A1").containsKey("helperIds"))
