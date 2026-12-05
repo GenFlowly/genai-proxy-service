@@ -100,7 +100,10 @@ object ClaimAudit {
             }
         }
         run.verdicts.forEach { verdict ->
-            val cluster = verdict.sides ?: run.clusters.firstOrNull { it.ids.any(verdict.claimIds::contains) }
+            // The item's own sides, unless they name no real claim on the agreeing side (made-up
+            // or label ids): then the matrix's fact.
+            val cluster = verdict.sides?.takeIf { it.agree.isNotEmpty() }
+                ?: run.clusters.firstOrNull { it.ids.any(verdict.claimIds::contains) }
             val agreeing = (cluster?.agree ?: verdict.claimIds).mapNotNull(vendorOf::get).toSet()
             val disagreeing = cluster?.disagree.orEmpty().mapNotNull(vendorOf::get).toSet() - agreeing
             agreeing.forEach { provider ->

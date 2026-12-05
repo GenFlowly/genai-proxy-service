@@ -670,6 +670,15 @@ def filed_by_model(usage: dict, state: dict, provider: str, model: str | None) -
     return {**usage, "by_model": {f"{provider}/{model}": dict(usage)}}
 
 
+def add_call_usage(usage: dict, reply) -> None:
+    """Adds one more call of the step's own model to `usage`: to the totals,
+    and to that model's part when it was filed under `by_model`."""
+    extra = _usage_of(reply)
+    for part in [usage, *(usage.get("by_model") or {}).values()]:
+        for key, n in extra.items():
+            part[key] = part.get(key, 0) + n
+
+
 def _usage_of(response) -> dict:
     meta = getattr(response, "usage_metadata", None) or {}
     details = meta.get("input_token_details") or {}
@@ -1373,11 +1382,6 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                 return "".join(b.get("text", "") if isinstance(b, dict) else str(b) for b in content)
             return str(content)
 
-        def _add_usage(reply):
-            meta = getattr(reply, "usage_metadata", None) or {}
-            for key in ("input_tokens", "output_tokens", "total_tokens"):
-                usage[key] += meta.get(key, 0)
-
         if contract_schema is not None:
             def _value(reply, reply_parsed):
                 return output_contract.parse_json_reply(_get_text(reply.content)) if json_mode else reply_parsed
@@ -1400,7 +1404,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                     HumanMessage(content="Give back your result now, in the required format."),
                 ]
                 response, parsed, parsing_error = await _call(messages, schema=final_schema, bind=False)
-                _add_usage(response)
+                add_call_usage(usage, response)
 
             value = _value(response, parsed)
             found = output_contract.problems(contract_schema, value)
@@ -1413,7 +1417,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                     content=f"Your reply was:\n{given[:4000]}\n\n{output_contract.retry_instruction(found)}"
                 )]
                 response, parsed, parsing_error = await _call(retry, schema=final_schema, bind=False)
-                _add_usage(response)
+                add_call_usage(usage, response)
                 value = _value(response, parsed)
                 found = output_contract.problems(contract_schema, value)
                 if found:

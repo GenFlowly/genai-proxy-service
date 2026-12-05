@@ -90,4 +90,20 @@ class AgentUsageTest {
             assertFalse(item.containsKey("lastUsedAt"))
         }
     }
+
+    @Test
+    fun `an edit or a rollback keeps a template's mark on the live record`() = runTest {
+        every { client.getItem(any<GetItemRequest>()) } returns GetItemResponse.builder().item(mapOf(
+            DynamoDBConstants.GRAPH_ID_KEY to s("GRP1"), DynamoDBConstants.CUSTOMER_ID_KEY to s("System"),
+            DynamoDBConstants.LATEST_VERSION_KEY to n(3), DynamoDBConstants.GRAPH_TEMPLATE_KEY to s("claim-comparison.agent.yaml"),
+        )).build()
+        val puts = mutableListOf<PutItemRequest>()
+        every { client.putItem(capture(puts)) } returns PutItemResponse.builder().build()
+
+        repository.updateCustomerGraph("GRP1", "Claim comparison", false, listOf("N1"), "{}", "N1", 10)
+
+        val (history, live) = puts.map { it.item() }
+        assertEquals("claim-comparison.agent.yaml", live[DynamoDBConstants.GRAPH_TEMPLATE_KEY]?.s())
+        assertFalse(history.containsKey(DynamoDBConstants.GRAPH_TEMPLATE_KEY))
+    }
 }

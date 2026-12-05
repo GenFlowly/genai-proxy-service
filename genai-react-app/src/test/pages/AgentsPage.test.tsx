@@ -62,6 +62,7 @@ jest.mock('../../components/widgets/MobileHeader/MobileHeader', () => ({
 
 const mockShowToast = jest.fn();
 let mockSelectedAgentId: string | null = null;
+let mockAiPreferences: { preferredAgentId?: string } | undefined;
 const mockSetSelectedAgentId = jest.fn();
 jest.mock('../../context/AIContext', () => ({
     useAI: () => ({ selectedAgentId: mockSelectedAgentId, setSelectedAgentId: mockSetSelectedAgentId }),
@@ -128,10 +129,11 @@ describe('AgentsPage', () => {
         jest.clearAllMocks();
         window.localStorage.clear();
         mockGetAccessTokenSilently.mockResolvedValue(mockToken);
-        (useAuth as jest.Mock).mockReturnValue({
+        (useAuth as jest.Mock).mockImplementation(() => ({
             getAccessTokenSilently: mockGetAccessTokenSilently,
             customerName: 'nkrt',
-        });
+            aiConfigPreferences: mockAiPreferences,
+        }));
         (useWindowSize as jest.Mock).mockReturnValue({ width: 1440 });
     });
 
@@ -344,6 +346,23 @@ describe('AgentsPage', () => {
         await waitFor(() => expect(screen.queryByTestId('agent-tile-GRPOWN0000001')).not.toBeInTheDocument());
         expect(dock().getByTestId('agent-dock-empty')).toBeInTheDocument();
         expect(mockSetSelectedAgentId).not.toHaveBeenCalled();
+    });
+
+    test("deleting the account's picked agent clears it on the account when this browser picked another", async () => {
+        mockAiPreferences = { preferredAgentId: 'GRPOWN0000001' };
+        mockSelectedAgentId = 'GRPSYS0000001';
+        (agentsService.deleteAgent as jest.Mock).mockResolvedValue(undefined);
+        await renderWithBoardAgents();
+        await userEvent.click(screen.getByTestId('agent-tile-GRPOWN0000001'));
+        await userEvent.click(dock().getByTestId('agent-dock-delete'));
+        await userEvent.click(screen.getByTestId('agents-delete-confirm-button'));
+
+        await waitFor(() =>
+            expect(saveAIConfigPreferences).toHaveBeenCalledWith(mockToken, { aiConfigPreferences: { preferredAgentId: '' } })
+        );
+        expect(mockSetSelectedAgentId).not.toHaveBeenCalled();
+        mockAiPreferences = undefined;
+        mockSelectedAgentId = null;
     });
 
     test('deleting the agent picked for chat clears the pick, here and on the account', async () => {
