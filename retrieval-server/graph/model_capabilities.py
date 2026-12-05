@@ -90,6 +90,25 @@ def model_capabilities(provider: str | None, model: str | None) -> ModelCaps:
     return caps_from_info(provider_l, model, info)
 
 
+# Providers whose chat classes give structured output (tool calling) for
+# every current model; others are looked up in the LiteLLM map.
+_STRUCTURED_NATIVE = {"openai", "anthropic", "gemini", "xai"}
+
+
+def supports_structured_output(provider: str | None, model: str | None) -> bool:
+    """Whether an output contract can use the vendor's structured output;
+    otherwise the step asks for JSON in the prompt and validates the reply."""
+    p = (provider or "").lower()
+    if p in _STRUCTURED_NATIVE:
+        return True
+    try:
+        import litellm
+        info = litellm.model_cost.get(model or "") or litellm.model_cost.get(f"{p}/{model}") or {}
+    except Exception:  # pragma: no cover - defensive; litellm import/map issues
+        info = {}
+    return bool(info.get("supports_function_calling") or info.get("supports_response_schema"))
+
+
 # Models that take only their default temperature: any other value is a 400,
 # so the factory leaves temperature out for them. OpenAI's reasoning models;
 # Claude Opus 4.7 and later, Sonnet 5 and Fable reject the parameter whether

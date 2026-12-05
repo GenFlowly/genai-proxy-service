@@ -12,7 +12,9 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from content_logging import LOG_USER_CONTENT, redact
 from encoding_library.observability import count, observe
 from graph.credentials import credentials_for, resolve_credentials
+from graph import output_contract
 from graph.llm_factory import THINKING_LEVELS, get_llm
+from graph.model_capabilities import supports_structured_output
 from graph.image_normalize import ImageLimits, ImageNormalizationError, limits_for_request, max_images_for_request
 from graph.s3_images import image_data_url
 from graph.state import RetrievalState
@@ -659,6 +661,15 @@ def filed_by_model(usage: dict, state: dict, provider: str, model: str | None) -
     return {**usage, "by_model": {f"{provider}/{model}": dict(usage)}}
 
 
+def add_call_usage(usage: dict, reply) -> None:
+    """Adds one more call of the step's own model to `usage`: to the totals,
+    and to that model's part when it was filed under `by_model`."""
+    extra = _usage_of(reply)
+    for part in [usage, *(usage.get("by_model") or {}).values()]:
+        for key, n in extra.items():
+            part[key] = part.get(key, 0) + n
+
+
 def _usage_of(response) -> dict:
     meta = getattr(response, "usage_metadata", None) or {}
     details = meta.get("input_token_details") or {}
@@ -1035,6 +1046,18 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         # free-form prose. Mutually exclusive with tools (validated upstream).
         response_schema = state.get("response_schema") if is_response_node and response_format == "text" else None
 
+        # Output contract ("What it gives back"): the step's reply must match
+        # the fields' schema, through the vendor's structured output, or the
+        # prompt plus validation where the model has none.
+        output_fields = config.get("output") or None
+        contract_schema = output_contract.compile_schema(output_fields) if output_fields else None
+        json_mode = False
+        if contract_schema is not None:
+            json_mode = not supports_structured_output(state["llm_provider"], effective_model)
+            response_schema = None if json_mode else contract_schema
+            if json_mode:
+                system_prompt += "\n\n" + output_contract.json_mode_instruction(contract_schema)
+
         # Caller-defined tools bind only to the plain-text response generator;
         # JSON-format nodes and pipeline nodes never see them. Native Anthropic
         # tools (computer use etc.) may require beta headers, which must be set
@@ -1221,23 +1244,23 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
             for idx, m in enumerate(messages):
                 logger.info("Node %s - Message %d [%s]:\n%s\n---", agent_type, idx, type(m).__name__, _content_summary(m.content))
 
-        parsed = None
-        parsing_error = None
-        llm_start = time.perf_counter()
-        try:
+        async def _call(call_messages):
             if use_durable:
                 out = await _durable_llm_invoke(
                     state["llm_provider"], state["customer_id"], effective_model,
                     state.get("llm_max_tokens", 4096), llm_betas, tools_bound, tool_specs,
-                    tool_choice, response_schema, messages,
+                    tool_choice, response_schema, call_messages,
                     allow_thinking=allow_thinking, thinking_level=thinking_level,
                     temperature=temperature,
                 )
-                response = out["response"]
-                parsed = out["parsed"]
-                parsing_error = out["parsing_error"]
-            else:
-                response, parsed, parsing_error = await _invoke_llm(llm, structured_llm, messages)
+                return out["response"], out["parsed"], out["parsing_error"]
+            return await _invoke_llm(llm, structured_llm, call_messages)
+
+        parsed = None
+        parsing_error = None
+        llm_start = time.perf_counter()
+        try:
+            response, parsed, parsing_error = await _call(messages)
             if response_schema:
                 logger.info("Node %s - Received structured response: parsed=%s error=%s", agent_type, parsed is not None, parsing_error)
             elif LOG_USER_CONTENT:
@@ -1294,6 +1317,32 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
             elif isinstance(content, list):
                 return "".join(b.get("text", "") if isinstance(b, dict) else str(b) for b in content)
             return str(content)
+
+        if contract_schema is not None:
+            def _value(reply, reply_parsed):
+                return output_contract.parse_json_reply(_get_text(reply.content)) if json_mode else reply_parsed
+
+            value = _value(response, parsed)
+            found = output_contract.problems(contract_schema, value)
+            if found:
+                # One retry, told exactly what was wrong; the failed reply is
+                # quoted as text so no unanswered tool call is replayed.
+                logger.warning("Node %s: output contract broken (%s) — retrying once", agent_type, found[:3])
+                given = json.dumps(value, ensure_ascii=False) if value is not None else _get_text(response.content)
+                retry = messages + [HumanMessage(
+                    content=f"Your reply was:\n{given[:4000]}\n\n{output_contract.retry_instruction(found)}"
+                )]
+                response, parsed, parsing_error = await _call(retry)
+                add_call_usage(usage, response)
+                value = _value(response, parsed)
+                found = output_contract.problems(contract_schema, value)
+                if found:
+                    path, problem = found[0]
+                    raise output_contract.StepOutputError(node_id or agent_type, path, problem)
+            result = _merge_outputs([_route_output(f["key"], value.get(f["key"])) for f in output_fields])
+            result["usage"] = usage
+            result.update(_trace_entry(agent_type, rendered_input, json.dumps(value, ensure_ascii=False)))
+            return result
 
         if response_format == "json":
             try:
