@@ -239,11 +239,18 @@ class HelperService(
                 .first { it.lowercase() !in taken }
         }
 
-        /** The helperIds an LLM step's config lists (empty for any other config). */
+        /** The helpers an LLM step's config uses: the helperIds it may call, then the helper it runs as (`helper`). */
         fun helperIdsOf(config: String?): List<String> {
-            val obj = config?.let { runCatching { configJson.parseToJsonElement(it) as? JsonObject }.getOrNull() }
-                ?: return emptyList()
-            return (obj["helperIds"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+            val obj = configOf(config) ?: return emptyList()
+            val runsAs = (obj["helper"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+            return (callableHelperIdsOf(config) + listOfNotNull(runsAs)).distinct()
         }
+
+        /** The helperIds an LLM step may call through spawn_agent (empty for any other config). */
+        fun callableHelperIdsOf(config: String?): List<String> =
+            (configOf(config)?.get("helperIds") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+
+        private fun configOf(config: String?): JsonObject? =
+            config?.let { runCatching { configJson.parseToJsonElement(it) as? JsonObject }.getOrNull() }
     }
 }

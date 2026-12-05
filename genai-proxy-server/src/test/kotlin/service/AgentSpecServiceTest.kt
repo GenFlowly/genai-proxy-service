@@ -4,6 +4,7 @@ import com.genflowly.models.api.CreateGraphAgentRequest
 import com.genflowly.models.api.Helper
 import com.genflowly.models.api.NewAgentNode
 import kotlinx.coroutines.test.runTest
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -391,6 +392,103 @@ class AgentSpecServiceTest {
         assertTrue(messages.any { "Helper 'Fact checker' isn't in your library" in it }, messages.toString())
         assertTrue(messages.any { "Instruction 'Careful answers' isn't in your account" in it }, messages.toString())
         assertEquals(0, f.writes)
+    }
+
+    @Test
+    fun `the claim comparison template validates, with a warning for judges on an answer vendor`() = runTest {
+        val (_, text) = AgentTemplateService(specs, f.graphRepo, f.graphService).templates().single { it.first == "claim-comparison.agent.yaml" }
+        val check = specs.validate("A", text, "yaml")
+        assertTrue(check.valid, check.issues.toString())
+        assertEquals(setOf("extract", "align"), check.warnings.map { it.stepId }.toSet(), check.warnings.toString())
+        assertTrue(check.warnings.all { "judges answers from OpenAI and xAI on OpenAI" in it.message }, check.warnings.toString())
+        // Align reads the blind answers, never the answers with their vendors.
+        assertTrue(check.readableKeys.getValue("align").any { it.key == "answers_blind" })
+    }
+
+    @Test
+    fun `templates are imported into System once, and the reviewer step keeps its helper`() = runTest {
+        val templates = AgentTemplateService(specs, f.graphRepo, f.graphService)
+        templates.seed()
+        templates.seed()
+        val system = f.graphs.values.filter { it["customerId"]?.s() == "System" }
+        assertEquals(listOf("Claim comparison"), system.map { it["name"]!!.s() })
+        val graphId = system.single()["graphId"]!!.s()
+        val exported = specs.export("System", graphId)
+        val reviewer = exported["steps"]!!.jsonArray.map { it.jsonObject }.single { it["id"]!!.jsonPrimitive.content == "reviewer" }
+        assertEquals("reviewer", reviewer["config"]!!.jsonObject["helper"]!!.jsonPrimitive.content)
+        val stored = f.nodes.getValue("System").single { it["name"]!!.s() == "Reviewer" }["config"]!!.s()
+        assertTrue(""""helper":"HLP_REVIEWER"""" in stored, stored)
+        assertTrue(f.helpers.isEmpty() && f.instructions.isEmpty())
+    }
+
+    @Test
+    fun `a System template that no longer matches its file is updated in place, keeping its id`() = runTest {
+        val templates = AgentTemplateService(specs, f.graphRepo, f.graphService)
+        templates.seed()
+        val id = AgentTemplateService.graphIdOf("claim-comparison.agent.yaml")
+        assertEquals(listOf(id), f.graphs.values.filter { it["customerId"]?.s() == "System" }.map { it["graphId"]!!.s() })
+        // Someone changed the stored template: the file wins at the next start.
+        val nodeIds = { f.graphs.getValue(id)["nodeIds"]!!.l().map { it.s() } }
+        val before = nodeIds()
+        val nodes = f.nodes.getValue("System")
+        val i = nodes.indexOfFirst { it["name"]!!.s() == "Reviewer" }
+        nodes[i] = nodes[i] + ("config" to AttributeValue.builder().s("""{"helper":"HLP_REVIEWER","output_key":"x"}""").build())
+        templates.seed()
+        assertEquals(listOf(id), f.graphs.values.filter { it["customerId"]?.s() == "System" }.map { it["graphId"]!!.s() })
+        // Every step kept its node, so a run paused in one can still reload it.
+        assertEquals(before.toSet(), nodeIds().toSet())
+        val reviewer = f.nodes.getValue("System").single { it["name"]!!.s() == "Reviewer" }["config"]!!.s()
+        assertTrue("\"output_key\":\"x\"" !in reviewer, reviewer)
+        val (_, text) = templates.templates().single { it.first == "claim-comparison.agent.yaml" }
+        val file = AgentSpecFormat.parse(text, "yaml").root.jsonObject
+        assertEquals(file["steps"]!!.jsonArray.size, specs.export("System", id)["steps"]!!.jsonArray.size)
+        val writes = f.writes
+        templates.seed()
+        assertEquals(writes, f.writes)
+    }
+
+    @Test
+    fun `a racing start adds no second template, and a System agent with the template's name is left alone`() = runTest {
+        f.graphs["GRPOLD000000001"] = mapOf(
+            "customerId" to AttributeValue.builder().s("System").build(),
+            "graphId" to AttributeValue.builder().s("GRPOLD000000001").build(),
+            "name" to AttributeValue.builder().s("Claim comparison").build(),
+            "nodeIds" to AttributeValue.builder().l(emptyList()).build(),
+        )
+        val a = AgentTemplateService(specs, f.graphRepo, f.graphService)
+        val b = AgentTemplateService(specs, f.graphRepo, f.graphService)
+        a.seed()
+        b.seed()
+        assertEquals(setOf("GRPOLD000000001", AgentTemplateService.graphIdOf("claim-comparison.agent.yaml")),
+            f.graphs.values.filter { it["customerId"]?.s() == "System" }.map { it["graphId"]!!.s() }.toSet())
+    }
+
+    @Test
+    fun `forking the template gives a valid copy the account can edit`() = runTest {
+        f.graphs.clear()
+        AgentTemplateService(specs, f.graphRepo, f.graphService).seed()
+        val template = f.graphs.values.single { it["customerId"]?.s() == "System" }["graphId"]!!.s()
+        val fork = f.graphService.forkAgent("A", template)
+        assertFalse(fork.isSystem)
+        val check = f.graphService.validationOf("A", fork.graphId)
+        assertTrue(check.valid, check.issues.toString())
+        // Its For each steps name the copies of their steps, not the template's.
+        val forEach = fork.nodes.filter { it.nodeType == "FOR_EACH" }
+        val copies = fork.nodes.map { it.nodeId }.toSet()
+        forEach.forEach { n ->
+            val inner = Json.parseToJsonElement(n.config).jsonObject["steps"]!!.jsonArray.map { it.jsonPrimitive.content }
+            assertTrue(inner.isNotEmpty() && copies.containsAll(inner), n.config)
+        }
+        // An edit passes the checks (before the fix, the copy named the template's steps and was refused).
+        f.graphService.updateAgent("A", fork.graphId, com.genflowly.models.api.UpdateAgentRequest(name = "My claim comparison"))
+    }
+
+    @Test
+    fun `a step running as a helper counts as using it`() = runTest {
+        f.graphs.clear()
+        AgentTemplateService(specs, f.graphRepo, f.graphService).seed()
+        val reviewer = f.helperService.getHelper("System", "HLP_REVIEWER")
+        assertEquals(listOf("Claim comparison"), reviewer.usedBy.map { it.name })
     }
 
     @Test

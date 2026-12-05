@@ -10,6 +10,7 @@ inside a tool call and its events surface in the same stream; they are
 ignored here, and the subagent's trace reaches the panel through the call's
 `details` instead.
 """
+import json
 import time
 from typing import Callable, Optional
 
@@ -97,6 +98,49 @@ class _Step:
         self.writing = False
 
 
+# Set on a step's run config: where its route by value can go.
+ROUTE_OUT_KEY = "route_out"
+
+
+def value_routes(graph_record: dict) -> dict:
+    """step -> {key, type, routes} for every route by value (bool,
+    list_empty or value) in the graph's edges; tool loops aren't routes."""
+    raw = (graph_record or {}).get("edges") or "{}"
+    try:
+        edges = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return {}
+    out = {}
+    for edge in (edges or {}).get("conditional_edges") or []:
+        ctype = edge.get("condition_type", "bool")
+        if ctype == "tool_route" or not edge.get("from") or not edge.get("condition_key"):
+            continue
+        out[edge["from"]] = {"key": edge["condition_key"], "type": ctype, "routes": edge.get("routes") or {}}
+    return out
+
+
+def _route_taken(route: dict, output: dict, names: dict) -> Optional[dict]:
+    """The route a finished step's output sends the run down, as the router decides it."""
+    key = route["key"]
+    if key in output:
+        value = output[key]
+    elif key in (output.get("scratch") or {}):
+        value = output["scratch"][key]
+    else:
+        return None
+    routes = route.get("routes") or {}
+    if route["type"] == "value":
+        label = "" if value is None else str(value)
+    elif route["type"] == "list_empty":
+        label = "true" if not value else "false"
+    else:
+        label = "true" if value else "false"
+    target = routes.get(label) or routes.get("__default__")
+    if not target:
+        return None
+    return {"key": key, "value": label, "to": "End" if target == "__end__" else names.get(target, target)}
+
+
 class ActivityRecorder:
     def __init__(
         self,
@@ -107,8 +151,11 @@ class ActivityRecorder:
         started_at: Optional[float] = None,
         clock: Callable[[], float] = time.monotonic,
         branches: Optional[dict] = None,
+        routes: Optional[dict] = None,
     ):
         self._types = node_type_map or {}
+        # step id -> {key, type, routes} for a step that routes by a value
+        self._routes = routes or {}
         # step id -> {"parallel": id, "branch": n} for steps inside a Parallel step
         self._branches = branches or {}
         self._names = node_name_map or {}
@@ -339,6 +386,10 @@ class ActivityRecorder:
             fields = _llm_payload(output, structured=self._structured)
             if step.first_token_ms is not None:
                 fields["first_token_ms"] = step.first_token_ms
+        if step.node in self._routes:
+            taken = _route_taken(self._routes[step.node], output, self._names)
+            if taken:
+                fields["route"] = taken
         fields.update(extra or {})
         return schema.step_end(self._at(), step.id, step.kind, step.node, step.name,
                                self._duration_ms(step), **fields)

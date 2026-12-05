@@ -324,12 +324,14 @@ class GraphService(
         oldNodeIds.forEach { oldId ->
             val node = systemNodes[oldId]
                 ?: throw IllegalStateException("System graph references missing node '$oldId'.")
+            val nodeType = node[NODE_TYPE_KEY]?.s() ?: ""
             graphRepository.createCustomerGraphNode(
                 customerId = customerId,
                 nodeId = idMap.getValue(oldId),
-                nodeType = node[NODE_TYPE_KEY]?.s() ?: "",
+                nodeType = nodeType,
                 name = node[NODE_NAME_KEY]?.s() ?: "",
-                config = node[NODE_CONFIG_KEY]?.s() ?: "{}",
+                // A For each, Loop or Parallel step names its steps by id: the copies'.
+                config = withBranchIds(nodeType, node[NODE_CONFIG_KEY]?.s() ?: "{}", idMap),
             )
         }
 

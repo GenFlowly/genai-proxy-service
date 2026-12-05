@@ -419,6 +419,9 @@ fun Application.module() {
     kotlinx.coroutines.runBlocking {
         runCatching { get<com.genflowly.service.HelperService>().seedBuiltIns() }
             .onFailure { logger.warn("Built-in helpers not seeded: {}", it.message) }
+        // Agent templates (e.g. Claim comparison) as System agents every account can fork.
+        runCatching { get<com.genflowly.service.AgentTemplateService>().seed() }
+            .onFailure { logger.warn("Agent templates not seeded: {}", it.message) }
     }
 
     val requestAgentMapAdminService = get<com.genflowly.service.RequestAgentMapAdminService>()

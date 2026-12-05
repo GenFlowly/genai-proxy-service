@@ -105,6 +105,9 @@ def step_call(at: Optional[int], step_id: str, call: dict) -> dict:
 
 def step_end(at: Optional[int], step_id: str, kind: str, node: str, name: str,
              duration_ms: Optional[int], **payload: Any) -> dict:
+    """A finished step. A step that routes by a value also carries
+    `route`: {key, value, to} — the value its output had and the step (or
+    "End") the run went on to."""
     return _event(STEP_END, at, id=step_id, kind=kind, node=node, name=name,
                   duration_ms=duration_ms, **payload)
 

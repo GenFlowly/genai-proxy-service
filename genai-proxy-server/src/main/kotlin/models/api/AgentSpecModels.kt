@@ -55,6 +55,8 @@ data class AgentSpecCheckResponse(
     val issues: List<ValidationIssue>,
     val readableKeys: Map<String, List<ReadableKey>>,
     val graph: EditorGraph? = null,
+    /** Worth a look but no reason to refuse the spec. */
+    val warnings: List<ValidationIssue> = emptyList(),
 )
 
 /** The imported agent, and the helpers and instructions the import created or found in the account. */

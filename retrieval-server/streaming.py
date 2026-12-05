@@ -307,7 +307,10 @@ async def stream_events_dicts(
                     # the search node completes — before generation streams.
                     # Artifacts produced by built-in tools (e.g. generated
                     # PDFs) go to the caller for persistence + download links.
-                    if node_type and node_type.upper() == "TOOL_EXECUTOR":
+                    # A flow step (For each, Loop, Parallel) brings back the
+                    # sources its inner Tools steps found, renumbered after the
+                    # run's, so it sends them like a Tools step.
+                    if node_type and node_type.upper() in ("TOOL_EXECUTOR", "FOR_EACH", "LOOP", "PARALLEL"):
                         artifacts = output.get("generated_artifacts", [])
                         if artifacts:
                             yield {"generated_artifacts": artifacts}

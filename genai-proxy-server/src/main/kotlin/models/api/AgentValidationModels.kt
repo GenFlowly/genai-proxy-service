@@ -28,13 +28,13 @@ data class ReadableKey(
     val fields: List<String> = emptyList(),
 )
 
-/** An agent's issues (all of them) and the values each step can read. */
+/** An agent's issues (all of them), the values each step can read, and what is worth a look but allowed. */
 @Serializable
 data class AgentValidationResponse(
     val valid: Boolean,
     val issues: List<ValidationIssue>,
     val readableKeys: Map<String, List<ReadableKey>>,
-    /** Problems that don't stop a save, e.g. a step listing a tool the owner has since deleted. */
+    /** Worth a look but no reason to refuse the agent, e.g. a step listing a tool the owner has since deleted. */
     val warnings: List<ValidationIssue> = emptyList(),
 )
 
