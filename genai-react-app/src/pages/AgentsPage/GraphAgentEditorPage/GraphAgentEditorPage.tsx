@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { AgentEditor, DEFAULT_NODE_TYPE_INFOS, Icon } from '@genflowly/component-library'
 import type {
     AgentGraph,
+    AgentSpecApi,
     ConditionOption,
     HelperLibrary,
     InstructionOption,
@@ -18,6 +19,13 @@ import { usePageTitle } from '../../../hooks/usePageTitle'
 import { createGraphAgent, forkAgent, getAgent, getAgentValidation, getCachedAgent, updateAgent } from '../../../services/agentsService'
 import { getCustomerInstructions } from '../../../services/instructionService'
 import { deleteHelper, listHelpers, saveHelper } from '../../../services/helpersService'
+import {
+    checkAgentSpec,
+    downloadSpec,
+    exportAgentSpec,
+    importAgentSpec,
+    renderAgentSpec,
+} from '../../../services/agentSpecService'
 import { useProviderCatalog } from '../../../hooks/queries/useProviderCatalog'
 import { getNodePresets } from '../../../services/nodePresetsService'
 import { getTextGenerationModels } from '../../../services/getTextGenerationModelsService'
@@ -42,6 +50,17 @@ import { NodePreset } from '../../../models/nodePresets.models'
 import styles from './GraphAgentEditorPage.module.scss'
 
 // ── Constants ─────────────────────────────────────────────────────────────────
+
+/** A picked file's text. */
+function readText(file: File): Promise<string> {
+    if (typeof file.text === 'function') return file.text()
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result ?? ''))
+        reader.onerror = () => reject(reader.error)
+        reader.readAsText(file)
+    })
+}
 
 /** Editor-created nodes carry ids with this prefix until the server assigns real ones. */
 const TEMP_NODE_ID_PREFIX = 'new-'
@@ -318,7 +337,50 @@ export default function GraphAgentEditorPage() {
         }
     }, [helpers, aiVendorAPIKeyStatusList, providerCatalog, vendorDisplayName, getAccessTokenSilently, loadHelpers])
 
-    // Load instructions (instruction picker) and node presets (palette) once
+    // The Code view, Import and Export: the spec endpoints. Export downloads the
+    // export endpoint's text as it is; an imported file opens as the new agent.
+    // The agent is read through a ref: a new api makes the Code view render its
+    // text again, so a category-only change must leave it as it is.
+    const agentRef = useRef(agent)
+    useEffect(() => { agentRef.current = agent }, [agent])
+    const hasAgent = agent != null
+    const specApi = useMemo<AgentSpecApi>(() => ({
+        render: async (g, category, format) => renderAgentSpec(await getAccessTokenSilently(), g, category, format),
+        check: async (text, format, stepIds) =>
+            checkAgentSpec(await getAccessTokenSilently(), text, format, stepIds),
+        exportFile: hasAgent
+            ? format => {
+                const run = async () => {
+                    const current = agentRef.current
+                    if (!current) return
+                    try {
+                        const text = await exportAgentSpec(await getAccessTokenSilently(), current.graphId, format)
+                        downloadSpec(text, current.name, format)
+                    } catch (err: any) {
+                        setErrorMessage(err?.message ?? t('agentsPage.graphEditorPage.exportFailed'))
+                    }
+                }
+                run()
+            }
+            : undefined,
+        importFile: async file => {
+            // The import opens as the new agent, leaving this one: ask before anything is created.
+            if (dirtyRef.current && !window.confirm(t('agentsPage.graphEditorPage.unsavedChangesWarning'))) return
+            try {
+                const text = await readText(file)
+                const format = /\.json$/i.test(file.name) ? 'json' : /\.ya?ml$/i.test(file.name) ? 'yaml' : undefined
+                const result = await importAgentSpec(await getAccessTokenSilently(), text, format)
+                if ('issues' in result) return { issues: result.issues }
+                navigate(`/agents/${result.agent.graphId}`)
+            } catch (err: any) {
+                // A refused or failed request shows where an import's issues do.
+                return { issues: [{ message: err?.message ?? String(err) }] }
+            }
+        },
+    }), [hasAgent, getAccessTokenSilently, navigate, t])
+
+    // Load instructions (instruction picker) and node presets (palette) for
+    // each agent opened here: an import can add instructions.
     useEffect(() => {
         if (!isDesktop) return
         let cancelled = false
@@ -347,7 +409,7 @@ export default function GraphAgentEditorPage() {
         }
         load().catch(err => console.error('Failed to load editor data', err))
         return () => { cancelled = true }
-    }, [isDesktop, getAccessTokenSilently])
+    }, [isDesktop, getAccessTokenSilently, graphId])
 
     // Unsaved-changes guards: full page unloads + browser back navigation
     useEffect(() => {
@@ -394,9 +456,11 @@ export default function GraphAgentEditorPage() {
         [customerId, getAccessTokenSilently]
     )
 
-    const graph: AgentGraph | null = useMemo(() => {
+    // The editor resets its draft whenever `graph` changes identity, so it only
+    // changes when a graph field does: a category save leaves unsaved edits alone.
+    const graphJson = useMemo(() => {
         if (!agent) return null
-        return {
+        const value: AgentGraph = {
             graphId: agent.graphId,
             name: agent.name,
             isDefault: agent.isDefault,
@@ -411,7 +475,9 @@ export default function GraphAgentEditorPage() {
                 config: n.config,
             })),
         }
+        return JSON.stringify(value)
     }, [agent])
+    const graph: AgentGraph | null = useMemo(() => (graphJson ? JSON.parse(graphJson) : null), [graphJson])
 
     // Pre-made palette nodes from the API, mapped onto the library's catalog
     // shape. hasPrompt comes from the underlying primitive; an empty
@@ -584,7 +650,10 @@ export default function GraphAgentEditorPage() {
 
             {!loading && !loadError && (
                 <div className={styles.editorContainer}>
+                    {/* One editor per agent: after an Import or a Fork lands here, nothing
+                        of the previous agent (its draft, its Code view text) carries over. */}
                     <AgentEditor
+                        key={agent?.graphId ?? 'new'}
                         graph={graph}
                         breadcrumbs={breadcrumbs}
                         category={agent ? agentCategory(agent) : newAgentCategory}
@@ -603,6 +672,7 @@ export default function GraphAgentEditorPage() {
                         onRequestCreateInstruction={handleRequestCreateInstruction}
                         readableKeys={readableKeys}
                         helperLibrary={helperLibrary}
+                        specApi={specApi}
                     />
                 </div>
             )}

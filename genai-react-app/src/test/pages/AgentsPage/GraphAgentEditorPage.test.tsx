@@ -8,6 +8,7 @@ import * as agentsService from '../../../services/agentsService';
 import * as instructionService from '../../../services/instructionService';
 import * as nodePresetsService from '../../../services/nodePresetsService';
 import * as helpersService from '../../../services/helpersService';
+import * as agentSpecService from '../../../services/agentSpecService';
 import type { Agent } from '../../../models/agents.models';
 
 // ── Static mocks ──────────────────────────────────────────────────────────────
@@ -16,9 +17,13 @@ import type { Agent } from '../../../models/agents.models';
 // props the page passes to AgentEditor so tests can inspect them and drive
 // onSave / onDirtyChange directly.
 let mockEditorProps: any = null;
+let mockEditorMounts = 0;
 jest.mock('@genflowly/component-library', () => ({
     AgentEditor: (props: any) => {
         mockEditorProps = props;
+        require('react').useEffect(() => {
+            mockEditorMounts += 1;
+        }, []);
         return <div data-testid="agent-editor" />;
     },
     Icon: ({ src }: { src: string }) => <span data-testid="icon" data-src={src} />,
@@ -76,6 +81,14 @@ jest.mock('../../../services/instructionService', () => ({
 
 jest.mock('../../../services/nodePresetsService', () => ({
     getNodePresets: jest.fn(),
+}));
+
+jest.mock('../../../services/agentSpecService', () => ({
+    renderAgentSpec: jest.fn(),
+    checkAgentSpec: jest.fn(),
+    exportAgentSpec: jest.fn(),
+    importAgentSpec: jest.fn(),
+    downloadSpec: jest.fn(),
 }));
 
 jest.mock('../../../services/helpersService', () => ({
@@ -195,9 +208,18 @@ function setViewport(desktop: boolean) {
     })) as any;
 }
 
+// The page's own navigate is mocked; this one really moves the router, as an
+// Import or a Fork landing on another agent does.
+let mockGoTo: (path: string) => void = () => {};
+function GoTo() {
+    mockGoTo = jest.requireActual('react-router').useNavigate();
+    return null;
+}
+
 function renderAt(path: string) {
     return render(
         <MemoryRouter initialEntries={[path]}>
+            <GoTo />
             <Routes>
                 <Route path="/agents/new" element={<GraphAgentEditorPage />} />
                 <Route path="/agents/:graphId" element={<GraphAgentEditorPage />} />
@@ -303,6 +325,87 @@ describe('GraphAgentEditorPage', () => {
             await expect(mockEditorProps.helperLibrary.onDelete('HLP1')).resolves.toEqual({ deleted: false, usedBy });
         });
         expect((helpersService.listHelpers as jest.Mock).mock.calls.length).toBe(loads + 1);
+    });
+
+    test('Code view: the spec API renders and checks through the spec endpoints', async () => {
+        (agentSpecService.renderAgentSpec as jest.Mock).mockResolvedValue({ spec: 'specVersion: 1', stepIds: { agent: 'node-001' } });
+        (agentSpecService.checkAgentSpec as jest.Mock).mockResolvedValue({ valid: true, issues: [] });
+        await renderLoadedEditor();
+        const graph = mockEditorProps.graph;
+        await expect(mockEditorProps.specApi.render(graph, 'CONVERSATION', 'yaml')).resolves.toEqual({
+            spec: 'specVersion: 1',
+            stepIds: { agent: 'node-001' },
+        });
+        expect(agentSpecService.renderAgentSpec).toHaveBeenCalledWith(mockToken, graph, 'CONVERSATION', 'yaml');
+        await mockEditorProps.specApi.check('specVersion: 1', 'yaml', { agent: 'node-001' });
+        expect(agentSpecService.checkAgentSpec).toHaveBeenCalledWith(mockToken, 'specVersion: 1', 'yaml', { agent: 'node-001' });
+    });
+
+    test('Export downloads the export endpoint’s text as it is, named after the agent', async () => {
+        (agentSpecService.exportAgentSpec as jest.Mock).mockResolvedValue('specVersion: 1\nname: Agent\n');
+        await renderLoadedEditor();
+        await act(async () => {
+            mockEditorProps.specApi.exportFile('json');
+        });
+        await waitFor(() => expect(agentSpecService.downloadSpec).toHaveBeenCalled());
+        expect(agentSpecService.exportAgentSpec).toHaveBeenCalledWith(mockToken, 'graph-001', 'json');
+        expect(agentSpecService.downloadSpec).toHaveBeenCalledWith('specVersion: 1\nname: Agent\n', baseAgent.name, 'json');
+    });
+
+    test('Import opens the new agent, or hands back every issue and stays', async () => {
+        await renderLoadedEditor();
+        const file = new File(['specVersion: 1'], 'claims.YAML');
+        const issues = [{ stepId: 'report', message: 'Reads verdicts.', line: 32 }];
+        (agentSpecService.importAgentSpec as jest.Mock).mockResolvedValueOnce({ issues });
+        await expect(mockEditorProps.specApi.importFile(file)).resolves.toEqual({ issues });
+        expect(agentSpecService.importAgentSpec).toHaveBeenCalledWith(mockToken, 'specVersion: 1', 'yaml');
+        expect(mockNavigate).not.toHaveBeenCalledWith('/agents/graph-new');
+
+        (agentSpecService.importAgentSpec as jest.Mock).mockResolvedValueOnce({ agent: { ...baseAgent, graphId: 'graph-new' } });
+        await act(async () => {
+            await mockEditorProps.specApi.importFile(file);
+        });
+        expect(mockNavigate).toHaveBeenCalledWith('/agents/graph-new');
+    });
+
+    test('with unsaved steps, Import asks before the agent is created', async () => {
+        await renderLoadedEditor();
+        act(() => mockEditorProps.onDirtyChange(true));
+        const confirm = jest.spyOn(window, 'confirm').mockReturnValueOnce(false);
+
+        await expect(mockEditorProps.specApi.importFile(new File(['x'], 'a.yaml'))).resolves.toBeUndefined();
+
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(agentSpecService.importAgentSpec).not.toHaveBeenCalled();
+        confirm.mockRestore();
+    });
+
+    test('another agent landing here (an Import, a Fork) gets a fresh editor and fresh instructions', async () => {
+        await renderLoadedEditor();
+        const mounts = mockEditorMounts;
+        const loads = (instructionService.getCustomerInstructions as jest.Mock).mock.calls.length;
+        (agentsService.getAgent as jest.Mock).mockResolvedValue({ ...baseAgent, graphId: 'graph-new', name: 'Imported' });
+
+        await act(async () => mockGoTo('/agents/graph-new'));
+
+        await waitFor(() => expect(mockEditorProps.graph.graphId).toBe('graph-new'));
+        expect(mockEditorMounts).toBe(mounts + 1);
+        expect((instructionService.getCustomerInstructions as jest.Mock).mock.calls.length).toBeGreaterThan(loads);
+    });
+
+    test('a failed Import says why where its issues show, and stays', async () => {
+        await renderLoadedEditor();
+        (agentSpecService.importAgentSpec as jest.Mock).mockRejectedValueOnce(new Error('Importing the agent failed: 500'));
+        await expect(mockEditorProps.specApi.importFile(new File(['x'], 'a.yaml'))).resolves.toEqual({
+            issues: [{ message: 'Importing the agent failed: 500' }],
+        });
+        expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
+    test('a new agent has no Export until it is saved', async () => {
+        renderAt('/agents/new');
+        await waitFor(() => expect(screen.getByTestId('agent-editor')).toBeInTheDocument());
+        expect(mockEditorProps.specApi.exportFile).toBeUndefined();
     });
 
     test('a failed check leaves the editor without variable names', async () => {
@@ -462,6 +565,18 @@ describe('GraphAgentEditorPage', () => {
         await waitFor(() =>
             expect(agentsService.updateAgent).toHaveBeenCalledWith(mockToken, 'graph-001', { category: 'MEMORY' })
         );
+    });
+
+    test('a category change leaves the graph and the spec api as they were, so unsaved edits stay', async () => {
+        (agentsService.updateAgent as jest.Mock).mockResolvedValue({ ...baseAgent, category: 'MEMORY', updatedAt: 'later' });
+        await renderLoadedEditor();
+        const { graph, specApi } = mockEditorProps;
+
+        await act(async () => mockEditorProps.onCategoryChange('MEMORY'));
+
+        await waitFor(() => expect(mockEditorProps.category).toBe('MEMORY'));
+        expect(mockEditorProps.graph).toBe(graph);
+        expect(mockEditorProps.specApi).toBe(specApi);
     });
 
     test('opens /instructions in a new tab on onRequestCreateInstruction', async () => {

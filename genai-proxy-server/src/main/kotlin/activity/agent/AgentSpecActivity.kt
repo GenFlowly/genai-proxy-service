@@ -3,7 +3,9 @@ package com.genflowly.activity.agent
 import com.genflowly.Routes
 import com.genflowly.models.api.AgentSpecRequest
 import com.genflowly.models.api.AgentValidationErrorResponse
-import com.genflowly.models.api.AgentValidationResponse
+import com.genflowly.models.api.AgentSpecCheckResponse
+import com.genflowly.models.api.AgentSpecRenderRequest
+import com.genflowly.models.api.AgentSpecRenderResponse
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.ImportAgentResponse
 import com.genflowly.service.AgentSpecInvalidException
@@ -45,13 +47,32 @@ fun Route.registerAgentSpecRoutes(
                     "can be imported) and what each step can read. Writes nothing."
             request { body<AgentSpecRequest>() }
             response {
-                code(HttpStatusCode.OK) { body<AgentValidationResponse>() }
+                code(HttpStatusCode.OK) { body<AgentSpecCheckResponse>() }
                 code(HttpStatusCode.BadRequest) { body<ErrorResponse>() }
             }
         }) {
             handle(call, customerProfileService) { customerId ->
                 val req = call.receive<AgentSpecRequest>()
-                call.respond(agentSpecService.validate(customerId, req.spec, req.format))
+                call.respond(agentSpecService.validate(customerId, req.spec, req.format, req.stepIds))
+            }
+        }
+
+        post(Routes.AGENT_SPEC_RENDER, {
+            tags("Agents")
+            summary = "Show an editor's agent as a spec"
+            description = "The agent the editor holds, saved or not, as YAML or JSON, and the node each step id " +
+                    "stands for, to pass back to validate. Writes nothing."
+            request { body<AgentSpecRenderRequest>() }
+            response {
+                code(HttpStatusCode.OK) { body<AgentSpecRenderResponse>() }
+            }
+        }) {
+            handle(call, customerProfileService) { customerId ->
+                val req = call.receive<AgentSpecRenderRequest>()
+                val format = req.format.lowercase()
+                require(format == "yaml" || format == "json") { "format is yaml or json." }
+                val exported = agentSpecService.specOf(customerId, req.graph)
+                call.respond(AgentSpecRenderResponse(agentSpecService.render(exported.spec, format), exported.stepIds))
             }
         }
 

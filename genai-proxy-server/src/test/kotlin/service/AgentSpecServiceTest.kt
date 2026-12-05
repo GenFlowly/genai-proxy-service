@@ -325,6 +325,75 @@ class AgentSpecServiceTest {
     }
 
     @Test
+    fun `an editor's unsaved graph renders as the saved agent's spec, with its step ids`() = runTest {
+        val agent = specs.import("A", fixture, null, null).agent
+        val graph = com.genflowly.models.api.EditorGraph(
+            name = agent.name, category = agent.category, maxIterations = agent.maxIterations,
+            entryPoint = agent.entryPoint, edges = agent.edges,
+            nodes = agent.nodes.map { com.genflowly.models.api.EditorGraphNode(it.nodeId, it.nodeType, it.name, it.config) },
+        )
+        val rendered = specs.specOf("A", graph)
+        assertEquals(specs.export("A", agent.graphId), rendered.spec)
+        val agentNode = agent.nodes.single { it.name == "Agent" }
+        val toolsNode = agent.nodes.single { it.nodeType == "TOOL_EXECUTOR" }
+        assertEquals(agentNode.nodeId, rendered.stepIds["agent"])
+        assertEquals(toolsNode.nodeId, rendered.stepIds["agent#tools"])
+    }
+
+    @Test
+    fun `a code edit comes back as the editor's graph, keeping each step's node`() = runTest {
+        val agent = specs.import("A", fixture, null, null).agent
+        val exported = specs.render(specs.export("A", agent.graphId), "yaml")
+        val stepIds = agent.nodes.associate { n ->
+            val id = when (n.nodeType) { "TOOL_EXECUTOR" -> "agent#tools"; else -> AgentSpecService.slug(n.name, '_') }
+            id to n.nodeId
+        }
+        val edited = exported.replace("    name: Agent\n", "    name: Main agent\n")
+        val check = specs.validate("A", edited, "yaml", stepIds)
+        assertTrue(check.valid, check.issues.toString())
+        val graph = check.graph!!
+        val main = graph.nodes.single { it.name == "Main agent" }
+        assertEquals(agent.nodes.single { it.name == "Agent" }.nodeId, main.nodeId)
+        assertEquals(agent.nodes.single { it.nodeType == "TOOL_EXECUTOR" }.nodeId, graph.nodes.single { it.nodeType == "TOOL_EXECUTOR" }.nodeId)
+        assertEquals(agent.entryPoint, graph.entryPoint)
+        assertTrue("HLP_REVIEWER" in main.config && f.helpers.values.single { it.name == "Fact checker" }.id in main.config, main.config)
+
+        // A step the editor didn't have gets a new id; the others keep theirs.
+        val added = edited.replace("routes:\n", "  - id: extra\n    type: MEMORY\n    name: Extra\nroutes:\n")
+            .replace("  - { from: memory, to: per_vendor }", "  - { from: memory, to: extra }\n  - { from: extra, to: per_vendor }")
+        val withExtra = specs.validate("A", added, "yaml", stepIds)
+        assertTrue(withExtra.valid, withExtra.issues.toString())
+        assertEquals("new-1", withExtra.graph!!.nodes.single { it.name == "Extra" }.nodeId)
+
+        // A step whose type changed is a new node, and the routes follow it.
+        val memoryNode = agent.nodes.single { it.nodeType == "MEMORY" }
+        val instruction = Regex("""instruction_id: (\S+)""").find(edited)!!.groupValues[1]
+        val retypedText = edited.replace(
+            "    type: MEMORY\n    name: Memory\n    config:\n      max_memories: 20\n",
+            "    type: GENERATION\n    name: Memory\n    config:\n      instruction_id: $instruction\n" +
+                "      output_key: recalled\n      input_template: \"{original_query}\"\n",
+        )
+        assertTrue("output_key: recalled" in retypedText, edited)
+        val retyped = specs.validate("A", retypedText, "yaml", stepIds)
+        assertTrue(retyped.valid, retyped.issues.toString())
+        val newNode = retyped.graph!!.nodes.single { it.nodeType == "GENERATION" && it.nodeId.startsWith("new-") }
+        assertFalse(retyped.graph!!.nodes.any { it.nodeId == memoryNode.nodeId })
+        assertTrue("\"${newNode.nodeId}\"" in retyped.graph!!.edges, retyped.graph!!.edges)
+        assertEquals(main.nodeId, retyped.graph!!.nodes.single { it.name == "Main agent" }.nodeId)
+    }
+
+    @Test
+    fun `in the editor, a helper the account doesn't have yet is an issue, since only an import creates it`() = runTest {
+        val check = specs.validate("A", fixture, "yaml", emptyMap())
+        assertFalse(check.valid)
+        assertNull(check.graph)
+        val messages = check.issues.map { it.message }
+        assertTrue(messages.any { "Helper 'Fact checker' isn't in your library" in it }, messages.toString())
+        assertTrue(messages.any { "Instruction 'Careful answers' isn't in your account" in it }, messages.toString())
+        assertEquals(0, f.writes)
+    }
+
+    @Test
     fun `anchors and aliases are a syntax issue on their line, before any expansion`() = runTest {
         val laughs = buildString {
             append("specVersion: 1\nname: x\na0: &a0 [x, x, x]\n")

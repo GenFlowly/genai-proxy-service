@@ -10,7 +10,10 @@ import com.genflowly.models.AgentCategory
 import com.genflowly.models.GenerationNodeConfig
 import com.genflowly.models.GraphNodeTypes
 import com.genflowly.models.api.AgentNodeResponse
-import com.genflowly.models.api.AgentValidationResponse
+import com.genflowly.models.api.AgentResponse
+import com.genflowly.models.api.AgentSpecCheckResponse
+import com.genflowly.models.api.EditorGraph
+import com.genflowly.models.api.EditorGraphNode
 import com.genflowly.models.api.CreateGraphAgentRequest
 import com.genflowly.models.api.Helper
 import com.genflowly.models.api.ImportAgentResponse
@@ -62,9 +65,31 @@ class AgentSpecService(
 
     // ── Export ────────────────────────────────────────────────────────────────
 
+    /** A spec, and the node each of its step ids stands for ("<step>#tools" for a step's tool loop). */
+    class ExportedSpec(val spec: JsonObject, val stepIds: Map<String, String>)
+
     /** The agent as a spec, without ids or account data. */
-    suspend fun export(customerId: String, graphId: String): JsonObject {
-        val agent = graphService.getAgent(customerId, graphId)
+    suspend fun export(customerId: String, graphId: String): JsonObject =
+        exportOf(customerId, graphService.getAgent(customerId, graphId)).spec
+
+    /** An editor's graph, saved or not, as a spec. */
+    suspend fun specOf(customerId: String, graph: EditorGraph): ExportedSpec =
+        exportOf(
+            customerId,
+            AgentResponse(
+                graphId = "",
+                name = graph.name,
+                isDefault = false,
+                entryPoint = graph.entryPoint,
+                maxIterations = graph.maxIterations,
+                edges = graph.edges,
+                nodes = graph.nodes.map { AgentNodeResponse(it.nodeId, it.nodeType, it.name, it.config) },
+                category = graph.category?.let { c -> AgentCategory.entries.firstOrNull { it.name == c.uppercase() }?.name }
+                    ?: AgentCategory.CONVERSATION.name,
+            ),
+        )
+
+    private suspend fun exportOf(customerId: String, agent: AgentResponse): ExportedSpec {
         val nodes = agent.nodes
         val byId = nodes.associateBy { it.nodeId }
         val configs = nodes.associate { it.nodeId to objectOf(it.config) }
@@ -152,7 +177,7 @@ class AgentSpecService(
         }
         nodes.forEach { n -> if (n.nodeId !in seen) outgoing[n.nodeId].orEmpty().forEach { routes += it } }
 
-        return JsonObject(linkedMapOf(
+        val spec = JsonObject(linkedMapOf(
             "specVersion" to JsonPrimitive(SPEC_VERSION),
             "name" to JsonPrimitive(agent.name),
             "category" to JsonPrimitive(agent.category.lowercase()),
@@ -162,6 +187,9 @@ class AgentSpecService(
             "helpers" to JsonArray(helpers.withInstructionRefs(instructions.refs)),
             "instructions" to JsonArray(instructions.specs),
         ))
+        val stepIds = specIds.entries.associate { (nodeId, specId) -> specId to nodeId } +
+            folds.mapNotNull { (step, fold) -> specIds[step]?.let { "$it$LOOP_SUFFIX" to fold.toolsStep } }
+        return ExportedSpec(spec, stepIds)
     }
 
     fun render(spec: JsonObject, format: String): String = when (format.lowercase()) {
@@ -334,10 +362,86 @@ class AgentSpecService(
 
     // ── Check and import ──────────────────────────────────────────────────────
 
-    /** Every issue with the spec (none when it can be imported) and what each step can read. Writes nothing. */
-    suspend fun validate(customerId: String, text: String, format: String?): AgentValidationResponse {
+    /**
+     * Every issue with the spec (none when it can be imported) and what each
+     * step can read. Writes nothing. With [stepIds] (an editor's: the node each
+     * step id stood for) a valid spec also comes back as the editor's graph,
+     * with those nodes kept and the account's own helpers and instructions; a
+     * helper or instruction the account doesn't have yet is an issue, since
+     * only an import creates it.
+     */
+    suspend fun validate(
+        customerId: String,
+        text: String,
+        format: String?,
+        stepIds: Map<String, String>? = null,
+    ): AgentSpecCheckResponse {
         val checked = check(customerId, text, format)
-        return AgentValidationResponse(checked.issues.isEmpty(), checked.issues, checked.readableKeys)
+        if (checked.issues.isNotEmpty() || stepIds == null) {
+            return AgentSpecCheckResponse(checked.issues.isEmpty(), checked.issues, checked.readableKeys)
+        }
+        val (graph, issues) = editorGraph(customerId, checked.plan!!, stepIds)
+        return AgentSpecCheckResponse(issues.isEmpty(), issues, checked.readableKeys, graph)
+    }
+
+    /** The plan as the editor's graph, using only helpers and instructions the account has. */
+    private suspend fun editorGraph(
+        customerId: String,
+        plan: Plan,
+        stepIds: Map<String, String>,
+    ): Pair<EditorGraph?, List<ValidationIssue>> {
+        val issues = mutableListOf<ValidationIssue>()
+        val instructions = mutableMapOf<String, ResolvedInstruction>()
+        plan.instructions.forEach { si ->
+            val match = matchingInstruction(customerId, si)
+            if (match != null) instructions[si.specId] = match
+            else issues += ValidationIssue(null, "instructions", "Instruction '${si.name}' isn't in your account yet. Import the file to add it.", si.line)
+        }
+        val library = helperService.listHelpers(customerId)
+        val helperIds = builtInIdsByRef().toMutableMap()
+        plan.helpers.forEach { sh ->
+            val instruction = sh.instructionRef?.let { instructions[it] }
+            val candidate = helperFrom(sh.request.copy(
+                instructionId = instruction?.id,
+                instructionVersion = sh.request.instructionVersion?.let { instruction?.version },
+            ))
+            val match = library.firstOrNull { HelperService.sameHelper(it, candidate) }
+            if (match != null) helperIds[sh.specId] = match.id
+            else issues += ValidationIssue(null, "helpers",
+                "Helper '${sh.request.name.trim()}' isn't in your library as written. Import the file to add it, or pick it under the step's Helpers.", sh.line)
+        }
+        if (issues.isNotEmpty()) return null to issues
+
+        // Each step keeps the node it stood for; a new step gets a "new-n" id, as the editor names them.
+        // So does a step whose type changed: a save can't retype a node, so it removes the old one
+        // and adds this.
+        val storedTypes = graphService.storedNodeTypes(customerId, stepIds.values)
+        val taken = stepIds.values.toMutableSet()
+        val kept = mutableSetOf<String>()
+        var fresh = 0
+        fun newId(): String {
+            var id: String
+            do { id = "new-${++fresh}" } while (id in taken)
+            taken += id
+            return id
+        }
+        val nodeIds = plan.steps.associate { s ->
+            val key = s.loopOf?.let { "$it$LOOP_SUFFIX" } ?: s.specId
+            val keep = stepIds[key]?.takeIf { id -> storedTypes[id].let { it == null || it == s.type } && kept.add(id) }
+            s.nodeId to (keep ?: newId())
+        }
+        fun ids(json: String) = nodeIds.entries.fold(json) { acc, (temp, real) -> acc.replace("\"$temp\"", "\"$real\"") }
+        val graph = EditorGraph(
+            name = plan.name,
+            category = plan.category,
+            maxIterations = plan.maxRounds,
+            entryPoint = nodeIds.getValue(plan.entry),
+            edges = ids(plan.edges.toString()),
+            nodes = plan.steps.map { s ->
+                EditorGraphNode(nodeIds.getValue(s.nodeId), s.type, s.name, ids(accountConfig(s.config, helperIds, instructions).toString()))
+            },
+        )
+        return graph to emptyList()
     }
 
     /**
@@ -457,9 +561,9 @@ class AgentSpecService(
         val loopOf: String? = null,
     )
 
-    private class SpecHelper(val specId: String, val request: UpsertHelperRequest, val instructionRef: String?)
+    private class SpecHelper(val specId: String, val request: UpsertHelperRequest, val instructionRef: String?, val line: Int?)
 
-    private class SpecInstruction(val specId: String, val name: String, val text: String)
+    private class SpecInstruction(val specId: String, val name: String, val text: String, val line: Int?)
 
     private class Plan(
         val name: String,
@@ -705,7 +809,7 @@ class AgentSpecService(
                     name.isNullOrEmpty() -> issue(path + "name", "Instruction '$id' needs a name.")
                     text.isNullOrBlank() -> issue(path + "text", "Instruction '$id' needs its text.")
                     obj["version"] != null && (obj.int("version") ?: 0) < 1 -> issue(path + "version", "Instruction '$id' version is a whole number from 1.")
-                    else -> return@mapIndexedNotNull SpecInstruction(id, name, text)
+                    else -> return@mapIndexedNotNull SpecInstruction(id, name, text, lineOf(path))
                 }
                 null
             }
@@ -752,7 +856,7 @@ class AgentSpecService(
                     maxTurnTokens = obj.int("maxTurnTokens"),
                 )
                 HelperService.profileIssues(request).forEach { issue(path, "Helper '$id': $it") }
-                SpecHelper(id, request, instructionRef)
+                SpecHelper(id, request, instructionRef, lineOf(path))
             }
         }
 
@@ -908,6 +1012,8 @@ class AgentSpecService(
         private const val END = "END"
         private const val END_NODE = "__end__"
         private const val ANSWER_KEY = "generated_response"
+        /** How an editor's step ids name a step's tool loop. */
+        private const val LOOP_SUFFIX = "#tools"
         private val STEP_ID = Regex("^[A-Za-z][A-Za-z0-9_-]{0,63}$")
         private val NODE_TOKEN = Regex("""__[st]\d+""")
         private val TOP_KEYS = listOf("specVersion", "name", "category", "maxRounds", "steps", "routes", "helpers", "instructions")
