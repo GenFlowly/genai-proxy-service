@@ -9,6 +9,7 @@ import { AttachmentRef } from '../models/attachment.models';
 import { AIVendor } from '../constants/vendors';
 import { SearchUserResponse } from '../models/user.models';
 import { parseServerDate } from '../utils/timeUtils';
+import { translatedActivity } from '../utils/serverMessage';
 
 export type ConversationRole = 'OWNER' | 'EDIT' | 'VIEW';
 
@@ -156,7 +157,7 @@ export async function getConversation(
                     stopReason: resp.stopReason ?? null,
                     // An in-flight placeholder's log continues over the reattach
                     // stream, which replays it from the start.
-                    activity: resp.inFlight ? [] : (resp.activity ?? []).filter(isActivityEvent),
+                    activity: resp.inFlight ? [] : (resp.activity ?? []).filter(isActivityEvent).map(translatedActivity),
                     webSources: resp.webSources ?? null,
                     generatedAttachments: resp.generatedAttachments ?? null,
                     // Always set for historical messages (null = extraction

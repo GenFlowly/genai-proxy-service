@@ -155,6 +155,30 @@ describe('conversationService', () => {
         ]);
     });
 
+    test("getConversation shows a saved reply's failed step in the app's wording by its code", async () => {
+        const failedStep = {
+            v: 2, at: 900, type: 'step.end', id: 'a', kind: 'llm', node: 'a', name: 'A', error: 'x',
+            error_code: 'TURN_CONNECTION_LOST',
+        };
+        const newStep = { ...failedStep, id: 'b', node: 'b', error: 'Something new', error_code: 'NOT_A_CODE_YET' };
+        mockFetchWithRetry.mockResolvedValue({
+            ok: true,
+            json: jest.fn().mockResolvedValue({
+                promptAndResponseList: [{
+                    prompt: { instructionId: '', instructionVersion: '', prompt: 'Hi' },
+                    responses: [{ text: 'Partial', aiVendor: 'OPENAI', conversationId: 'c1', messageId: 'rm1', activity: [failedStep, newStep] }],
+                }],
+            }),
+        });
+
+        const result = await getConversation(mockToken, mockConversationId);
+
+        expect(result?.blocks[0].responseMessages[0].activity?.map(e => ('error' in e ? e.error : null))).toEqual([
+            'Connection to the retrieval server was lost mid-response.',
+            'Something new',
+        ]);
+    });
+
     test('getConversation throws error on non-ok response', async () => {
         // Arrange
         mockFetchWithRetry.mockResolvedValue({

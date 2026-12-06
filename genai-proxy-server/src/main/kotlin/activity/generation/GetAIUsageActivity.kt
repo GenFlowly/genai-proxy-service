@@ -1,6 +1,10 @@
 package com.genflowly.activity.generation
 
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.GenerationMessage
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
 import io.github.smiley4.ktoropenapi.get
 import io.ktor.http.HttpStatusCode
@@ -58,7 +62,11 @@ fun Route.registerGetAIUsageActivityRoutes(
                 val messageId = call.request.queryParameters["messageId"]
 
                 if (conversationId.isNullOrBlank() || messageId.isNullOrBlank()) {
-                    call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Missing conversationId or messageId"))
+                    call.respondMessage(
+                        HttpStatusCode.BadRequest,
+                        GeneralMessage.MISSING_PARAMETER,
+                        "name" to "conversationId, messageId"
+                    )
                     return@get
                 }
 
@@ -68,7 +76,7 @@ fun Route.registerGetAIUsageActivityRoutes(
                 if (usage != null) {
                     call.respond(usage)
                 } else {
-                    call.respond(HttpStatusCode.NotFound, mapOf("error" to "Message not found or usage not available"))
+                    call.respondMessage(HttpStatusCode.NotFound, GenerationMessage.GENERATION_USAGE_NOT_FOUND)
                 }
 
             } catch (e: Exception) {
@@ -77,10 +85,7 @@ fun Route.registerGetAIUsageActivityRoutes(
                     e.message,
                     e
                 )
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    mapOf("error" to "Internal server error: ${e.message}")
-                )
+                call.respondInternalError(e)
             }
         }
     }

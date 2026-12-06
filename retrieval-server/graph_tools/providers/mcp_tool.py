@@ -191,20 +191,16 @@ def mcp_tools_from_record(record: dict) -> dict[str, GraphTool]:
     """
     record_name = (record.get("name") or "").strip()
     if not record_name:
-        raise ToolDefinitionError("name is required")
+        raise ToolDefinitionError("TOOL_DEFINITION_NAME_REQUIRED")
 
     request = as_dict(record.get("request"), "request")
     url = (request.get("url") or "").strip()
     if not url:
-        raise ToolDefinitionError(f"MCP tool '{record_name}' has no server url")
+        raise ToolDefinitionError("TOOL_DEFINITION_MCP_URL_MISSING", name=record_name)
     if not url.startswith("https://"):
-        raise ToolDefinitionError(
-            f"MCP tool '{record_name}' must use an https server url"
-        )
+        raise ToolDefinitionError("TOOL_DEFINITION_MCP_URL_NOT_HTTPS", name=record_name)
     if has_placeholder(url):
-        raise ToolDefinitionError(
-            f"MCP tool '{record_name}' may not template its server url"
-        )
+        raise ToolDefinitionError("TOOL_DEFINITION_MCP_URL_TEMPLATED", name=record_name)
 
     headers = request.get("headers") or {}
     credential_ref = (record.get("credentialRef") or "").strip() or None
@@ -221,9 +217,7 @@ def mcp_tools_from_record(record: dict) -> dict[str, GraphTool]:
         try:
             discovered = json.loads(discovered)
         except json.JSONDecodeError as e:
-            raise ToolDefinitionError(
-                f"MCP tool '{record_name}' has a malformed discoveredTools manifest"
-            ) from e
+            raise ToolDefinitionError("TOOL_DEFINITION_MCP_MANIFEST_MALFORMED", name=record_name) from e
     if not discovered:
         logger.warning(
             "MCP record '%s' has no pinned manifest — connect and approve it before use",
@@ -231,9 +225,7 @@ def mcp_tools_from_record(record: dict) -> dict[str, GraphTool]:
         )
         return {}
     if not isinstance(discovered, list):
-        raise ToolDefinitionError(
-            f"MCP tool '{record_name}' discoveredTools must be a list"
-        )
+        raise ToolDefinitionError("TOOL_DEFINITION_MCP_MANIFEST_NOT_A_LIST", name=record_name)
 
     built: dict[str, GraphTool] = {}
     for entry in discovered:

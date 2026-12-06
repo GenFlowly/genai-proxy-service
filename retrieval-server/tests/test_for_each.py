@@ -19,6 +19,7 @@ from graph import for_each, parallel
 from graph.dynamic_graph import _build_workflow
 from graph_tools.base import Source, ToolResult
 from graph_tools.tools.web_search import WebSearchTool
+from streaming import stream_events_dicts
 
 VENDORS = [{"vendor": "OPENAI", "model": "gpt-a"}, {"vendor": "xai", "model": "grok-b"},
            {"vendor": "anthropic", "model": "claude-c"}]
@@ -140,6 +141,31 @@ class ForEachTest(unittest.IsolatedAsyncioTestCase):
         prompts = sorted(last for step, _, _, last in vendors.calls if step == "ANS")
         self.assertEqual(prompts, ["Answer q as OPENAI", "Answer q as anthropic", "Answer q as xai"])
 
+    async def test_a_step_that_names_no_model_still_runs_on_each_items_vendor_and_model(self):
+        vendors = _Vendors()
+        own = {k: v for k, v in _ANS.items() if k not in ("vendor", "model_override")}
+        await _run(_fe(), vendors, inner=(("Ans", own),))
+
+        asked = sorted((p, m) for step, p, m, _ in vendors.calls if step == "ANS")
+        self.assertEqual(asked, [("anthropic", "claude-c"), ("openai", "gpt-a"), ("xai", "grok-b")])
+
+    async def test_the_items_vendor_and_model_win_over_the_steps_own(self):
+        vendors = _Vendors()
+        own = {**_ANS, "vendor": "openai", "model_override": "gpt-fixed"}
+        await _run(_fe(), vendors, inner=(("Ans", own),))
+
+        asked = sorted((p, m) for step, p, m, _ in vendors.calls if step == "ANS")
+        self.assertEqual(asked, [("anthropic", "claude-c"), ("openai", "gpt-a"), ("xai", "grok-b")])
+
+    async def test_items_without_a_vendor_and_model_leave_the_steps_own(self):
+        vendors = _Vendors()
+        own = {**_ANS, "vendor": "xai", "model_override": "grok-fixed", "input_template": "Check: {item.claim}"}
+        await _run({"items": [{"claim": "a"}, {"claim": "b", "vendor": "openai"}], "steps": ["Ans"],
+                    "saves": "evidence"}, vendors, inner=(("Ans", own),))
+
+        asked = sorted((p, m) for step, p, m, _ in vendors.calls if step == "ANS")
+        self.assertEqual(asked, [("xai", "grok-fixed"), ("xai", "grok-fixed")])
+
     async def test_results_keep_item_order_when_the_last_branch_finishes_first(self):
         vendors = _Vendors(delays={("ANS", "gpt-a"): 0.2, ("ANS", "grok-b"): 0.1})
         result = await _run(_fe(), vendors)
@@ -178,7 +204,33 @@ class ForEachTest(unittest.IsolatedAsyncioTestCase):
             await _run(_fe(items=items), vendors)
 
         self.assertEqual(vendors.calls, [])
-        self.assertIn("'For each vendor' has 21 items; it runs at most 20", str(caught.exception))
+        self.assertEqual(str(caught.exception), "Step 'For each vendor' has 21 items; it runs at most 20.")
+        self.assertEqual(caught.exception.code, "FOR_EACH_TOO_MANY_ITEMS")
+        self.assertEqual(caught.exception.params, {"step": "For each vendor", "count": "21", "max": "20"})
+
+    async def test_a_step_over_too_many_items_fails_the_turn_with_its_code(self):
+        vendors = _Vendors()
+        workflow, limit, configs, types = _graph(_fe(items=[{"vendor": "openai", "model": f"m{i}"} for i in range(21)]))
+        payloads = []
+        patches = _patches(vendors)
+        for p in patches:
+            p.start()
+        try:
+            async for payload in stream_events_dicts(_state(configs), graph=workflow.compile(), node_type_map=types,
+                                                     node_name_map={"FE": "For each vendor"}, streaming_nodes=set(),
+                                                     recursion_limit=limit):
+                payloads.append(payload)
+        finally:
+            for p in patches:
+                p.stop()
+
+        self.assertEqual(vendors.calls, [])
+        self.assertEqual(payloads[-1], {
+            "error": "Step 'For each vendor' has 21 items; it runs at most 20.",
+            "code": "FOR_EACH_TOO_MANY_ITEMS",
+            "params": {"step": "For each vendor", "count": "21", "max": "20"},
+            "error_type": "agent_error",
+        })
 
     async def test_at_most_max_parallel_branches_run_at_once(self):
         items = [{"vendor": "openai", "model": f"m{i}"} for i in range(5)]
@@ -194,7 +246,7 @@ class ForEachTest(unittest.IsolatedAsyncioTestCase):
 
         answers = result["scratch"]["answers"]
         self.assertEqual(answers[0]["result"], "ANS gpt-a")
-        self.assertIn("grok-b is down", answers[1]["error"])
+        self.assertEqual(answers[1]["error"], "RuntimeError: grok-b is down")  # the next step reads the raw failure
         self.assertEqual(answers[2]["result"], "ANS claude-c")
         self.assertEqual(list(result["scratch"][for_each.result_key("FE")]["failed"]), [2])
         self.assertEqual(result["generated_response"], "AFTER gpt-run")
@@ -232,7 +284,11 @@ class ForEachTest(unittest.IsolatedAsyncioTestCase):
                          [(1, "OpenAI · gpt-a", "ok"), (2, "xAI · grok-b", "ok"), (3, "Anthropic · claude-c", "failed")])
         self.assertTrue(all(isinstance(e["duration_ms"], int) and e["node"] == "FE" for e in branches))
         self.assertEqual(branches[0]["name"], "For each vendor")
-        self.assertIn("claude-c is down", branches[2]["error"])
+        self.assertEqual(branches[2]["error"], "The provider returned an error (anthropic): claude-c is down")
+        self.assertEqual(branches[2]["error_code"], "TURN_PROVIDER_ERROR")
+        self.assertEqual(branches[2]["error_params"], {"provider": "anthropic"})
+        self.assertEqual(branches[2]["error_detail"], "claude-c is down")
+        self.assertNotIn("error_code", branches[0])
         self.assertEqual([e.get("item") for e in branches], VENDORS)  # each branch names its item
         starts = [e for e in events if e["type"] == "step.start"]
         self.assertNotIn("FE", {e["node"] for e in starts})

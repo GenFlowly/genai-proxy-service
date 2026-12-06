@@ -1,11 +1,15 @@
 package com.genflowly.models.retrieval
 
+import com.genflowly.messages.ServerMessage
+import com.genflowly.messages.errorResponse
 import com.genflowly.models.AIVendor
 import com.genflowly.models.ModelCatalogEntry
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -90,9 +94,28 @@ sealed class StreamChunk {
      * Generation failed mid-stream: the retrieval server's concise,
      * user-facing description of the vendor error (quota exceeded, key
      * rejected, ...). errorType is its machine class (rate_limit, auth,
-     * context_length, model_not_found, provider_error).
+     * context_length, model_not_found, provider_error). [code] and [params]
+     * name the message the apps translate; [detail] is the vendor's own words.
      */
-    data class Error(val message: String, val errorType: String? = null) : StreamChunk()
+    data class Error(
+        val message: String,
+        val errorType: String? = null,
+        val code: String? = null,
+        val params: Map<String, String> = emptyMap(),
+        val detail: String? = null,
+    ) : StreamChunk() {
+        companion object {
+            fun of(
+                message: ServerMessage,
+                errorType: String,
+                params: Map<String, String> = emptyMap(),
+                detail: String? = null,
+            ): Error {
+                val body = errorResponse(message, params, detail)
+                return Error(body.error, errorType, body.code, body.params.orEmpty(), body.detail)
+            }
+        }
+    }
 
     /**
      * A durable run paused on an in-graph interrupt() and is awaiting human /
@@ -174,7 +197,13 @@ fun parseRetrievalEvent(jsonObj: JsonObject): StreamChunk? = when {
         val message = jsonObj["error"]?.jsonPrimitive?.content
         if (!message.isNullOrBlank()) StreamChunk.Error(
             message = message,
-            errorType = jsonObj["error_type"]?.jsonPrimitive?.content
+            errorType = jsonObj["error_type"]?.jsonPrimitive?.content,
+            code = (jsonObj["code"] as? JsonPrimitive)?.contentOrNull,
+            params = (jsonObj["params"] as? JsonObject)
+                ?.mapNotNull { (key, value) -> (value as? JsonPrimitive)?.contentOrNull?.let { key to it } }
+                ?.toMap()
+                .orEmpty(),
+            detail = (jsonObj["detail"] as? JsonPrimitive)?.contentOrNull,
         ) else null
     }
     jsonObj.containsKey("usage") -> {

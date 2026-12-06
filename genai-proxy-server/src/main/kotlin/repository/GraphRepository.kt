@@ -26,6 +26,8 @@ import com.genflowly.DynamoDBConstants.NODE_ID_KEY
 import com.genflowly.DynamoDBConstants.NODE_NAME_KEY
 import com.genflowly.DynamoDBConstants.NODE_TYPE_KEY
 import com.genflowly.DynamoDBConstants.VERSION_KEY
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.notFound
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -100,7 +102,7 @@ class GraphRepository(
         name: String,
         config: String
     ): Map<String, AttributeValue> = withContext(Dispatchers.IO) {
-        val current = getCustomerGraphNode(nodeId) ?: error("Graph node $nodeId not found")
+        val current = getCustomerGraphNode(nodeId) ?: notFound(AgentMessage.AGENT_GRAPH_NODE_GONE, "nodeId" to nodeId)
         val latestVersion = current[LATEST_VERSION_KEY]?.n()?.toInt() ?: 1
         val nextVersion = latestVersion + 1
         val customerId = current[CUSTOMER_ID_KEY]?.s() ?: error("Missing customerId on node $nodeId")
@@ -463,7 +465,7 @@ class GraphRepository(
         category: String? = null,
         inputName: String? = null,
     ): Map<String, AttributeValue> = withContext(Dispatchers.IO) {
-        val current = getCustomerGraph(graphId) ?: error("Graph $graphId not found")
+        val current = getCustomerGraph(graphId) ?: notFound(AgentMessage.AGENT_GRAPH_GONE, "graphId" to graphId)
         val latestVersion = current[LATEST_VERSION_KEY]?.n()?.toInt() ?: 1
         val nextVersion = latestVersion + 1
         val customerId = current[CUSTOMER_ID_KEY]?.s() ?: error("Missing customerId on graph $graphId")

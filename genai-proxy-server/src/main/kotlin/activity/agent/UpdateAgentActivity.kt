@@ -1,6 +1,11 @@
 package com.genflowly.activity.agent
 
 import com.genflowly.Routes
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.config.AppConfig
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.service.CustomerProfileService
@@ -86,8 +91,8 @@ fun Route.registerUpdateAgentRoutes(
                 }
             }
         }) {
-            val graphId = call.parameters["graphId"] ?: return@put call.respond(
-                HttpStatusCode.BadRequest, mapOf("error" to "Missing graphId")
+            val graphId = call.parameters["graphId"] ?: return@put call.respondMessage(
+                HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "graphId"
             )
             try {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
@@ -97,21 +102,21 @@ fun Route.registerUpdateAgentRoutes(
                 call.respond(response)
             } catch (e: GraphValidationException) {
                 logger.warn("Agent validation failed: ${e.issues.size} issue(s): ${e.message}")
-                call.respond(HttpStatusCode.BadRequest, AgentValidationErrorResponse(e.issues.first().message, e.issues))
+                call.respond(HttpStatusCode.BadRequest, AgentValidationErrorResponse.of(e.issues))
             } catch (e: IllegalArgumentException) {
                 // Structural validation failure or node-not-in-graph error
                 logger.warn("Agent update validation failed for graphId=$graphId: ${e.message}")
-                call.respond(HttpStatusCode.BadRequest, mapOf("error" to e.message))
+                call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             } catch (e: SystemAgentEditForbiddenException) {
                 logger.warn("Non-admin tried to edit System agent graphId=$graphId")
-                call.respond(HttpStatusCode.Forbidden, mapOf("error" to e.message))
+                call.respondError(HttpStatusCode.Forbidden, e, GeneralMessage.FORBIDDEN)
             } catch (e: IllegalStateException) {
                 // Graph not found or ownership check failed
                 logger.warn("Agent update not found for graphId=$graphId: ${e.message}")
-                call.respond(HttpStatusCode.NotFound, mapOf("error" to e.message))
+                call.respondError(HttpStatusCode.NotFound, e, AgentMessage.AGENT_NOT_FOUND)
             } catch (e: Exception) {
                 logger.error("Failed to update agent graphId=$graphId", e)
-                call.respond(HttpStatusCode.InternalServerError, mapOf("error" to e.message))
+                call.respondInternalError(e)
             }
         }
     }

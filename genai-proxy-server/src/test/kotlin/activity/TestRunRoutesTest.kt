@@ -149,9 +149,10 @@ class TestRunRoutesTest {
     fun `a test run without an agent or inside a conversation is a 400`() = testApplication {
         application { module() }
 
-        for ((request, message) in listOf(
-            body(testRun = true, agentId = null) to "testRun needs an agentId.",
-            body(testRun = true, conversationId = "CONV1") to "A test run can't continue a conversation.",
+        for ((request, message, code) in listOf(
+            Triple(body(testRun = true, agentId = null), "testRun needs an agentId.", "GENERATION_TEST_RUN_NEEDS_AGENT"),
+            Triple(body(testRun = true, conversationId = "CONV1"), "A test run can't continue a conversation.",
+                "GENERATION_TEST_RUN_IN_CONVERSATION"),
         )) {
             val response = client.post(Routes.GENERATE_TEXT_STREAM) {
                 bearerAuth("gfy_test")
@@ -160,6 +161,7 @@ class TestRunRoutesTest {
             }
             assertEquals(HttpStatusCode.BadRequest, response.status)
             assertTrue(response.bodyAsText().contains(message), response.bodyAsText())
+            assertTrue(response.bodyAsText().contains("\"code\":\"$code\""), response.bodyAsText())
         }
         coVerify(exactly = 0) { conversationService.addMessageInConversation(any()) }
     }

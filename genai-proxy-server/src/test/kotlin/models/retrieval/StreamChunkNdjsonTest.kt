@@ -93,6 +93,24 @@ class StreamChunkNdjsonTest {
     }
 
     @Test
+    fun `an error frame carries the code, params and detail the apps translate by`() {
+        val error = StreamChunk.Error.of(
+            com.genflowly.messages.TurnMessage.TURN_RETRIEVAL_SERVER_ERROR, "retrieval_server_error",
+            mapOf("status" to "502"), detail = "upstream",
+        )
+        assertEquals(
+            "{\"t\":\"err\",\"v\":\"Retrieval server returned 502: upstream\"," +
+                "\"c\":\"TURN_RETRIEVAL_SERVER_ERROR\",\"p\":{\"status\":\"502\"},\"d\":\"upstream\"}\n",
+            error.toNdjsonFrame(),
+        )
+        assertEquals(
+            "{\"t\":\"done\",\"status\":\"error\",\"m\":\"Retrieval server returned 502: upstream\"," +
+                "\"c\":\"TURN_RETRIEVAL_SERVER_ERROR\",\"p\":{\"status\":\"502\"},\"d\":\"upstream\"}\n",
+            NdjsonFramer().done("error", error),
+        )
+    }
+
+    @Test
     fun `stateless frames carry no seq`() {
         val framer = NdjsonFramer()
         assertEquals("{\"t\":\"c\",\"v\":\"a\"}\n", framer.frame(StreamChunk.Content("a")))

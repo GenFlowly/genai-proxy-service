@@ -121,18 +121,18 @@ class _FailureMemory:
     def remember(self, key, e: ImageNormalizationError, ttl_s: float) -> None:
         with self._lock:
             self._entries.pop(key, None)
-            self._entries[key] = (type(e), str(e), time.monotonic() + ttl_s)
+            self._entries[key] = (type(e), e.code, e.params, time.monotonic() + ttl_s)
             while len(self._entries) > self._max_entries:
                 self._entries.popitem(last=False)
 
     def raise_if_remembered(self, key) -> None:
         with self._lock:
             entry = self._entries.get(key)
-            if entry is not None and time.monotonic() >= entry[2]:
+            if entry is not None and time.monotonic() >= entry[3]:
                 del self._entries[key]  # retry: the failure may have been transient
                 entry = None
         if entry is not None:
-            raise entry[0](entry[1])  # a fresh instance: re-raising one would grow its traceback
+            raise entry[0](entry[1], **entry[2])  # a fresh instance: re-raising one would grow its traceback
 
     def clear(self) -> None:
         with self._lock:
@@ -366,9 +366,9 @@ def _normalize_large_camera_raw(bucket: str, s3_key: str, obj: dict, size: int,
         head = body.read(_RAW_HEAD_BYTES)
         raw_kind = image_normalize.camera_raw_kind(head) or _raw_kind_of_late_ifd0(bucket, s3_key, head, size)
         if raw_kind is None:
-            raise ImageTooLargeError(image_normalize.source_too_large_message(size, image_normalize.MAX_SOURCE_BYTES))
+            raise image_normalize.source_too_large(size, image_normalize.MAX_SOURCE_BYTES)
         if size > image_normalize.MAX_RAW_SOURCE_BYTES:
-            raise ImageTooLargeError(image_normalize.source_too_large_message(size, image_normalize.MAX_RAW_SOURCE_BYTES))
+            raise image_normalize.source_too_large(size, image_normalize.MAX_RAW_SOURCE_BYTES)
         try:
             spool = image_normalize.camera_raw_spool()
         except OSError as e:
@@ -411,5 +411,5 @@ def _fetch_error(s3_key: str, e: Exception) -> AttachmentFetchError:
     code = response.get("Error", {}).get("Code") or type(e).__name__
     logger.warning("Attachment %s could not be read from S3: %s", s3_key, code)
     if code in ("NoSuchKey", "404", "NotFound"):
-        return AttachmentFetchError("An attached image is no longer available. Please attach it again.")
-    return AttachmentFetchError("An attached image could not be loaded right now. Please try again.")
+        return AttachmentFetchError("ATTACHMENT_IMAGE_GONE")
+    return AttachmentFetchError("ATTACHMENT_IMAGE_UNAVAILABLE")

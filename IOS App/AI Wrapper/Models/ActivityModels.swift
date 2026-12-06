@@ -142,6 +142,8 @@ struct ActivityEvent: Equatable {
     /// turn.end: completed | error, and the source indices the answer cites.
     var turnOutcome: String?
     var cited: [Int]?
+    /// step.end: why the step failed, in the app's wording.
+    var error: String?
 
     /// nil for anything that is not a v2 activity event.
     init?(json: JSONValue) {
@@ -184,5 +186,6 @@ struct ActivityEvent: Equatable {
             outcome = json["outcome"]?.string
         }
         cited = json["cited"]?.array?.compactMap(\.int)
+        error = json["error"]?.string.map { _ in serverMessageText(ServerMessage(activity: json)) }
     }
 }

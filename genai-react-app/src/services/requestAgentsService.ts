@@ -3,6 +3,7 @@ import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
 import { queryClient } from '../queryClient'
 import { CUSTOMER_AGENTS_QUERY_KEY, REQUEST_AGENTS_QUERY_KEY } from '../hooks/queries/queryKeys'
+import { serverMessageText } from '../utils/serverMessage'
 
 // Mapping writes also retag agents server-side (requestType / category), so
 // BOTH version-gated caches must refresh now rather than at the next /onboard
@@ -72,7 +73,7 @@ export async function putRequestAgentMapping(
 
     if (!response.ok) {
         const detail = await response.json().catch(() => null)
-        throw new Error(detail?.error || `Save mapping failed: ${response.status} ${response.statusText}`)
+        throw new Error(serverMessageText(detail, `Save mapping failed: ${response.status} ${response.statusText}`))
     }
 
     invalidateMappingQueries()

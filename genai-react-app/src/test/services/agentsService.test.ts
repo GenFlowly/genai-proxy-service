@@ -189,6 +189,15 @@ describe('agentsService', () => {
             expect(invalidate).toHaveBeenCalledWith({ queryKey: [REQUEST_AGENTS_QUERY_KEY] });
             invalidate.mockRestore();
         });
+
+        test("a refused delete shows the server's message by its code, the English when the code is new", async () => {
+            (apiUtils.fetchWithRetry as jest.Mock)
+                .mockResolvedValueOnce({ ok: false, status: 403, statusText: 'Forbidden', json: async () => ({ error: 'x', code: 'AGENT_SYSTEM_READ_ONLY', params: { graphId: 'g1' } }) })
+                .mockResolvedValueOnce({ ok: false, status: 400, statusText: 'Bad Request', json: async () => ({ error: 'Something new', code: 'NOT_A_CODE_YET' }) });
+
+            await expect(deleteAgent(mockToken, 'g1')).rejects.toThrow("Agent 'g1' is a shared System agent and is read-only — fork it to edit.");
+            await expect(deleteAgent(mockToken, 'g1')).rejects.toThrow(/^Something new$/);
+        });
     });
 
     describe('forkAgent', () => {

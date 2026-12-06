@@ -110,16 +110,36 @@ def step_end(at: Optional[int], step_id: str, kind: str, node: str, name: str,
              duration_ms: Optional[int], **payload: Any) -> dict:
     """A finished step. A step that routes by a value also carries
     `route`: {key, value, to} — the value its output had and the step (or
-    "End") the run went on to."""
+    "End") the run went on to. A failed step carries error_fields."""
     return _event(STEP_END, at, id=step_id, kind=kind, node=node, name=name,
                   duration_ms=duration_ms, **payload)
 
 
+def error_fields(message: dict) -> dict:
+    """A failure on a step.end or step.branch, from its message fields
+    (graph.messages.payload): `error`, the English the apps fall back to;
+    `error_code`, the message the apps translate; and, when it has them,
+    `error_params` and `error_detail` (text the server didn't write)."""
+    fields = {"error": message["error"]}
+    if message.get("code"):
+        fields["error_code"] = message["code"]
+    if message.get("params"):
+        fields["error_params"] = message["params"]
+    if message.get("detail"):
+        fields["error_detail"] = message["detail"]
+    return fields
+
+
 def step_branch(at: Optional[int], node: str, name: str, branch: int, label: str, status: str,
-                duration_ms: int, error: Optional[str] = None, item: Any = None) -> dict:
+                duration_ms: int, error: Optional[str] = None, item: Any = None,
+                error_code: Optional[str] = None, error_params: Optional[dict] = None,
+                error_detail: Optional[str] = None) -> dict:
     """One finished branch of a For each step: its 1-based index, the item's
-    label, "ok" or "failed", how long it ran and, when small, the item."""
-    fields: dict = {"error": error} if error else {}
+    label, "ok" or "failed", how long it ran and, when small, the item. A
+    failed branch carries error_fields."""
+    fields: dict = error_fields(
+        {"error": error, "code": error_code, "params": error_params, "detail": error_detail}
+    ) if error else {}
     if item is not None:
         fields["item"] = item
     return _event(STEP_BRANCH, at, node=node, name=name, branch=branch, label=label, status=status,

@@ -14,13 +14,16 @@ Each branch runs its steps as a small graph of their own. An LLM step there
 that lists tools gets its tool rounds wired in, and its web-search budget is
 the branch's own. A branch sees the item as {item} (and {item.field}) in its
 templates; other string config values (vendor, model_override) have
-{item.field} filled in before the branch runs. Branches write into a state of
+{item.field} filled in before the branch runs. When the item names a vendor
+and a model, every LLM step in its branch runs on them, whatever the step's
+own vendor and model say. Branches write into a state of
 their own, so they never overwrite each other; what comes back to the run is
 the results list, the usage, the trace and any new sources and files.
 
 A result is {"item": item, "result": value}, where value is the last step's
 output fields (with an output contract) or its output_key; a failed branch is
-{"item": item, "error": message} and the others still finish.
+{"item": item, "error": "<exception type>: <its text>"} and the others still
+finish.
 
 With "blind", the step also writes the results shuffled and labelled
 "Answer A", "Answer B"…, with no item and every item's vendor and model
@@ -54,8 +57,8 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.runnables.config import patch_config
 from langgraph.errors import GraphBubbleUp
 
-from activity.schema import BRANCH_FINISHED_EVENT, BRANCH_SOURCES_EVENT
-from graph import parallel
+from activity.schema import BRANCH_FINISHED_EVENT, BRANCH_SOURCES_EVENT, error_fields
+from graph import messages, node_types, parallel
 from graph.credentials import provider_for_vendor, provider_label, resolve_credentials
 from graph.state import _merge_usage
 
@@ -72,7 +75,7 @@ _LABEL_FIELDS = ("label", "name", "title", "text", "claim")
 _LABEL_MAX_CHARS = 80
 
 
-class ForEachError(ValueError):
+class ForEachError(messages.CodedMessage, ValueError):
     """A For each step that can't run as configured; raised before any call."""
 
 
@@ -98,6 +101,7 @@ def config_of(node: dict) -> dict:
 
 def specs(nodes: list[dict]) -> dict[str, dict]:
     """for each node id -> its spec (steps, items or itemsFrom, saves, label, limits)."""
+    types = {n.get("nodeId"): n.get("nodeType") or "" for n in nodes}
     out = {}
     for node in nodes:
         if node.get("nodeType") != FOR_EACH:
@@ -109,6 +113,7 @@ def specs(nodes: list[dict]) -> dict[str, dict]:
         out[node["nodeId"]] = {
             "name": node.get("name") or node["nodeId"],
             "steps": steps,
+            "llmSteps": [s for s in steps if node_types.node_kind(types.get(s, ""), s) == node_types.LLM],
             "items": config.get("items"),
             "itemsFrom": config.get("itemsFrom"),
             "saves": config.get("saves") or node["nodeId"],
@@ -215,9 +220,10 @@ def keyed_items(spec: dict, items: list, customer_id: str) -> list:
     return out
 
 
-def preflight(nodes: list[dict], customer_id: str) -> str | None:
-    """Why the run can't start, before any call: a For each step that needs
-    answers from more vendors with keys than the account has."""
+def preflight(nodes: list[dict], customer_id: str) -> dict | None:
+    """Why the run can't start, before any call, as the error event's message
+    fields (graph.messages.payload): a For each step that needs answers from
+    more vendors with keys than the account has."""
     for for_each_id, spec in specs(nodes).items():
         needed = spec.get("minKeyedVendors") or 0
         if not needed or spec.get("itemsFrom"):
@@ -228,11 +234,18 @@ def preflight(nodes: list[dict], customer_id: str) -> str | None:
             have = [provider_label(provider_for_vendor(i["vendor"])) for i in keyed]
             missing = sorted({provider_label(provider_for_vendor(i["vendor"])) for i in items
                               if isinstance(i, dict) and isinstance(i.get("vendor"), str) and i not in keyed})
-            return (
-                f"Step '{spec['name']}' needs answers from at least {needed} vendors with a key; "
-                f"this account has {len(keyed)}{': ' + ', '.join(have) if have else ''}. "
-                f"Add a key for {', '.join(missing) or 'another vendor'} in Settings, or change the step's vendors."
-            )
+            code = {
+                (True, True): "FOR_EACH_NEEDS_KEYS",
+                (False, True): "FOR_EACH_NEEDS_KEYS_NONE_KEYED",
+                (True, False): "FOR_EACH_NEEDS_KEYS_ANOTHER_VENDOR",
+                (False, False): "FOR_EACH_NEEDS_KEYS_NONE_KEYED_ANOTHER_VENDOR",
+            }[(bool(have), bool(missing))]
+            params = {"step": spec["name"], "needed": needed}
+            if have:
+                params.update(count=len(keyed), keyed=", ".join(have))
+            if missing:
+                params["missing"] = ", ".join(missing)
+            return messages.payload(code, params)
     return None
 
 
@@ -284,6 +297,12 @@ def label_of(spec: dict, item, index: int) -> str:
     return label[:_LABEL_MAX_CHARS - 1] + "…" if len(label) > _LABEL_MAX_CHARS else label or f"Item {index}"
 
 
+def _provider_of(state: dict, item) -> str:
+    """The provider a branch ran on: its item's vendor, else the run's."""
+    vendor = item.get("vendor") if isinstance(item, dict) else None
+    return (provider_for_vendor(vendor) if isinstance(vendor, str) else "") or state.get("llm_provider") or ""
+
+
 def items_of(spec: dict, state: dict) -> list:
     if spec.get("itemsFrom"):
         key = spec["itemsFrom"]
@@ -291,14 +310,12 @@ def items_of(spec: dict, state: dict) -> list:
         if value is None:
             return []
         if not isinstance(value, list):
-            raise ForEachError(f"Step '{spec['name']}' runs once per item of '{key}', which isn't a list.")
+            raise ForEachError("FOR_EACH_ITEMS_NOT_A_LIST", step=spec["name"], key=key)
         items = value
     else:
         items = spec.get("items") or []
     if len(items) > spec["maxItems"]:
-        raise ForEachError(
-            f"Step '{spec['name']}' has {len(items)} items; it runs at most {spec['maxItems']}."
-        )
+        raise ForEachError("FOR_EACH_TOO_MANY_ITEMS", step=spec["name"], count=len(items), max=spec["maxItems"])
     return list(items)
 
 
@@ -313,10 +330,22 @@ def _result_of(out: dict, last_config: dict):
     return _value(out, last_config.get("output_key") or "")
 
 
+def _item_model(item) -> tuple[str, str] | None:
+    """The vendor and model an item names, if it names both."""
+    if isinstance(item, dict):
+        vendor, model = item.get("vendor"), item.get("model")
+        if isinstance(vendor, str) and vendor and isinstance(model, str) and model:
+            return vendor, model
+    return None
+
+
 def _branch_state(state: dict, for_each_id: str, spec: dict, index: int, item) -> dict:
     configs = dict(state.get("node_configs") or {})
+    on_item = _item_model(item)
     for step in spec["steps"]:
         configs[step] = _fill_config(configs.get(step) or {}, item)
+        if on_item and step in spec["llmSteps"]:
+            configs[step] = {**configs[step], "vendor": on_item[0], "model_override": on_item[1]}
     return {
         **state,
         "node_configs": configs,
@@ -370,9 +399,7 @@ def node(for_each_id: str, spec: dict, branch_graph, calls_per_step: int, recurs
         if spec.get("minKeyedVendors"):
             items = await asyncio.to_thread(keyed_items, spec, items, state.get("customer_id") or "")
             if len(items) < spec["minKeyedVendors"]:
-                raise ForEachError(
-                    f"Step '{spec['name']}' needs answers from at least {spec['minKeyedVendors']} vendors with a key."
-                )
+                raise ForEachError("FOR_EACH_TOO_FEW_KEYED_VENDORS", step=spec["name"], needed=spec["minKeyedVendors"])
         parent_sources = list(state.get("tool_sources") or [])
         if not items:
             empty = {spec["saves"]: [], result_key(for_each_id): {"failed": {}}}
@@ -400,13 +427,13 @@ def node(for_each_id: str, spec: dict, branch_graph, calls_per_step: int, recurs
                 except GraphBubbleUp:
                     raise
                 except Exception as e:
-                    out, error = None, f"{type(e).__name__}: {e}"
-                    entry = {"item": item, "error": error}
-                    logger.warning("For each %s branch %d (%s) failed — %s", for_each_id, index, label, error)
+                    out, error = None, e
+                    entry = {"item": item, "error": f"{type(e).__name__}: {e}"}
+                    logger.warning("For each %s branch %d (%s) failed — %s", for_each_id, index, label, entry["error"])
                 record = {"branch": index, "label": label, "status": "failed" if error else "ok",
                           "duration_ms": int((time.monotonic() - started) * 1000)}
                 if error:
-                    record["error"] = error
+                    record.update(error_fields(messages.of_failure(error, _provider_of(state, item))))
                 if len(json.dumps(item, ensure_ascii=False, default=str)) <= _ITEM_IN_LOG_MAX_CHARS:
                     record["item"] = item
                 await adispatch_custom_event(BRANCH_FINISHED_EVENT, record, config=config)
@@ -431,7 +458,7 @@ def node(for_each_id: str, spec: dict, branch_graph, calls_per_step: int, recurs
             if renumber:
                 await adispatch_custom_event(
                     BRANCH_SOURCES_EVENT, {"branch": record["branch"], "renumber": renumber}, config=config)
-        failed = {record["branch"]: record["error"] for _, _, record in done if record.get("error")}
+        failed = {record["branch"]: entry["error"] for entry, _, record in done if "error" in entry}
         entries = [entry for entry, _, _ in done]
         saved = {spec["saves"]: entries, result_key(for_each_id): {"failed": failed}}
         if spec.get("blind"):

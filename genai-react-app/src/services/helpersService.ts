@@ -2,6 +2,7 @@ import type { HelperDeleteResult, HelperDraft, HelperUsage, LibraryHelper } from
 import { HttpMethod } from '../constants/http'
 import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
+import { serverMessageText } from '../utils/serverMessage'
 
 const headers = (token: string) => ({
     'Content-Type': 'application/json',
@@ -11,7 +12,7 @@ const headers = (token: string) => ({
 /** The server's error message, or the status when the body has none. */
 async function errorOf(response: Response, what: string): Promise<Error> {
     const body = await response.json().catch(() => null)
-    return new Error(body?.error ?? `${what} failed: ${response.status} ${response.statusText}`)
+    return new Error(serverMessageText(body, `${what} failed: ${response.status} ${response.statusText}`))
 }
 
 /** The account's helper library: built-ins first, then its own, each with the agents that use it. */

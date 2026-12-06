@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.messages.TurnMessage
 import com.genflowly.models.AIVendor
 import com.genflowly.models.api.InstructionResponse
 import com.genflowly.models.ToolDefinition
@@ -21,6 +22,9 @@ import com.genflowly.providers.RunsClient
 import com.genflowly.repository.GraphRepository
 import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
 import com.genflowly.di.AppScope
+import com.genflowly.messages.GenerationMessage
+import com.genflowly.messages.invalidInput
+import com.genflowly.messages.requireInput
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
@@ -170,9 +174,11 @@ class GenerationOrchestrator(
         if (agentId.isNullOrBlank()) return
         val item = graphRepository.getCustomerGraph(agentId)
         val owner = item?.get("customerId")?.s()
-        require(item != null && item["deletedAt"] == null && (owner == customerId || owner == SYSTEM_GRAPH_OWNER)) {
-            "Agent '$agentId' not found."
-        }
+        requireInput(
+            item != null && item["deletedAt"] == null && (owner == customerId || owner == SYSTEM_GRAPH_OWNER),
+            GenerationMessage.GENERATION_AGENT_NOT_FOUND,
+            "agentId" to agentId
+        )
     }
 
     /**
@@ -240,9 +246,7 @@ class GenerationOrchestrator(
 
         requestValidator.validateAttachments(attachments, customerId)
         requestValidator.validateTools(tools, toolResults, aiConfig.map { it.aiVendor }, customerId)
-        require(responseSchema == null || tools.isEmpty()) {
-            "responseSchema and tools are mutually exclusive — structured output reserves the vendor's tool channel"
-        }
+        requireInput(responseSchema == null || tools.isEmpty(), GenerationMessage.GENERATION_SCHEMA_WITH_TOOLS)
         validateAgentAccess(agentId, customerId)
         if (agentic) recordAgentUse(customerId, agentId)
 
@@ -339,7 +343,7 @@ class GenerationOrchestrator(
         turnStartedAt: String? = null
     ): Message {
         val apiKey = customerCredentialsService.getCustomerApiKeyForVendor(aiVendor, message.customerId)
-            ?: throw IllegalArgumentException("API key not found for vendor: $aiVendor")
+            ?: invalidInput(GenerationMessage.GENERATION_API_KEY_NOT_FOUND, "vendor" to aiVendor)
         // Chosen before the call so the MEMORY node can log which reply used each memory.
         val responseMessageId = java.util.UUID.randomUUID().toString()
 
@@ -467,16 +471,15 @@ class GenerationOrchestrator(
     ): StreamExecutionResult {
 
         if (testRun) {
-            require(!agentId.isNullOrBlank()) { "testRun needs an agentId." }
-            require(conversationId.isNullOrBlank() && selectedResponseId.isNullOrBlank() && regenerateMessageId.isNullOrBlank()) {
-                "A test run can't continue a conversation."
-            }
+            requireInput(!agentId.isNullOrBlank(), GenerationMessage.GENERATION_TEST_RUN_NEEDS_AGENT)
+            requireInput(
+                conversationId.isNullOrBlank() && selectedResponseId.isNullOrBlank() && regenerateMessageId.isNullOrBlank(),
+                GenerationMessage.GENERATION_TEST_RUN_IN_CONVERSATION,
+            )
         }
         requestValidator.validateAttachments(attachments, customerId)
         requestValidator.validateTools(tools, toolResults, aiConfig.map { it.aiVendor }, customerId)
-        require(responseSchema == null || tools.isEmpty()) {
-            "responseSchema and tools are mutually exclusive — structured output reserves the vendor's tool channel"
-        }
+        requireInput(responseSchema == null || tools.isEmpty(), GenerationMessage.GENERATION_SCHEMA_WITH_TOOLS)
         validateAgentAccess(agentId, customerId)
         if (agentic && !testRun) recordAgentUse(customerId, agentId)
 
@@ -595,7 +598,7 @@ class GenerationOrchestrator(
 
         // Fetch API key before building the flow so auth errors surface immediately
         val apiKey = customerCredentialsService.getCustomerApiKeyForVendor(config.aiVendor, customerId)
-            ?: throw IllegalArgumentException("API key not found for vendor: ${config.aiVendor}")
+            ?: invalidInput(GenerationMessage.GENERATION_API_KEY_NOT_FOUND, "vendor" to config.aiVendor)
 
         val llmCredentials = mapOf(config.aiVendor.toCredentialKey() to apiKey)
         val llmProvider = config.aiVendor.toProviderString()
@@ -640,6 +643,7 @@ class GenerationOrchestrator(
             var capturedUsage: StreamChunk.Usage? = null
             var capturedErrorMessage: String? = null
             var capturedErrorType: String? = null
+            var capturedError: StreamChunk.Error? = null
             var capturedToolCallsJson: String? = null
             var capturedWebSourcesJson: String? = null
             var capturedGeneratedArtifactsJson: String? = null
@@ -763,6 +767,7 @@ class GenerationOrchestrator(
                             capturedUsage = null
                             capturedErrorMessage = null
                             capturedErrorType = null
+                            capturedError = null
                         }
                         // Last writer wins: only the terminal round emits this,
                         // and after a content_reset any earlier round's reason is
@@ -780,6 +785,7 @@ class GenerationOrchestrator(
                             // relayed (below) and any partial text is kept and persisted.
                             capturedErrorMessage = chunk.message
                             capturedErrorType = chunk.errorType ?: "provider_error"
+                            capturedError = chunk.copy(errorType = capturedErrorType)
                             logger.warn(
                                 "Generation {} failed mid-stream ({}): {}",
                                 responseMessageId, capturedErrorType, chunk.message
@@ -801,7 +807,9 @@ class GenerationOrchestrator(
                 logger.error("Error during streaming", e)
                 capturedErrorMessage = capturedErrorMessage ?: e.message
                 capturedErrorType = capturedErrorType ?: "exception"
-                runCatching { emit("\n\n[Error: ${e.message}]") }
+                val failure = StreamChunk.Error.of(TurnMessage.TURN_FAILED, "exception", detail = e.message)
+                capturedError = capturedError ?: failure
+                runCatching { framer.frame(failure)?.let { emit(it) } }
             } finally {
                 val responseText = sb.toString()
                 logger.info(
@@ -897,7 +905,7 @@ class GenerationOrchestrator(
                         "vendor" to config.aiVendor.metricVendor(),
                         "model" to config.model,
                     )
-                    runCatching { emit(framer.done(doneStatus, capturedErrorMessage)) }
+                    runCatching { emit(framer.done(doneStatus, capturedError)) }
                     // Close AFTER persistence so a connected client's stream end
                     // implies the message is queryable (usage fetch follows it).
                     chunkChannel.close()

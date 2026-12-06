@@ -1,6 +1,12 @@
 package com.genflowly.activity.agent
 
 import com.genflowly.Routes
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.AgentSpecMessage
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.requireInput
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.AgentSpecRequest
 import com.genflowly.models.api.AgentValidationErrorResponse
 import com.genflowly.models.api.AgentSpecCheckResponse
@@ -11,6 +17,7 @@ import com.genflowly.models.api.ImportAgentResponse
 import com.genflowly.service.AgentSpecInvalidException
 import com.genflowly.service.AgentSpecService
 import com.genflowly.service.CustomerProfileService
+import com.genflowly.service.GraphValidationException
 import com.genflowly.utils.bearerToken
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.get
@@ -70,7 +77,7 @@ fun Route.registerAgentSpecRoutes(
             handle(call, customerProfileService) { customerId ->
                 val req = call.receive<AgentSpecRenderRequest>()
                 val format = req.format.lowercase()
-                require(format == "yaml" || format == "json") { "format is yaml or json." }
+                requireInput(format == "yaml" || format == "json", AgentSpecMessage.AGENT_SPEC_FORMAT_INVALID)
                 val exported = agentSpecService.specOf(customerId, req.graph)
                 call.respond(AgentSpecRenderResponse(agentSpecService.render(exported.spec, format), exported.stepIds))
             }
@@ -110,7 +117,7 @@ fun Route.registerAgentSpecRoutes(
         }) {
             handle(call, customerProfileService) { customerId ->
                 val format = call.request.queryParameters["format"]?.lowercase() ?: "yaml"
-                require(format == "yaml" || format == "json") { "format is yaml or json." }
+                requireInput(format == "yaml" || format == "json", AgentSpecMessage.AGENT_SPEC_FORMAT_INVALID)
                 val spec = agentSpecService.export(customerId, call.parameters["graphId"]!!)
                 val name = AgentSpecService.slug((spec["name"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "", '-')
                     .ifEmpty { "agent" }
@@ -141,15 +148,17 @@ private suspend fun handle(
     try {
         block(customerId)
     } catch (e: SerializationException) {
-        call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Invalid request format"))
+        call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
     } catch (e: AgentSpecInvalidException) {
-        call.respond(HttpStatusCode.BadRequest, AgentValidationErrorResponse(e.message ?: "The spec isn't valid.", e.issues))
+        call.respond(HttpStatusCode.BadRequest, AgentValidationErrorResponse.of(e.issues))
+    } catch (e: GraphValidationException) {
+        call.respond(HttpStatusCode.BadRequest, AgentValidationErrorResponse.of(e.issues))
     } catch (e: IllegalArgumentException) {
-        call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = e.message ?: "Invalid request"))
+        call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
     } catch (e: IllegalStateException) {
-        call.respond(HttpStatusCode.NotFound, ErrorResponse(error = e.message ?: "Not found"))
+        call.respondError(HttpStatusCode.NotFound, e, AgentMessage.AGENT_NOT_FOUND)
     } catch (e: Exception) {
         logger.error("Agent spec request failed for $customerId", e)
-        call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+        call.respondMessage(HttpStatusCode.InternalServerError, GeneralMessage.INTERNAL_ERROR)
     }
 }

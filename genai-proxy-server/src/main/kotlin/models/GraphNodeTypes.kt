@@ -1,5 +1,7 @@
 package com.genflowly.models
 
+import com.genflowly.messages.ServerMessage
+import com.genflowly.messages.requireInput
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -23,10 +25,7 @@ object GraphNodeTypes {
 
     val allowed: Set<String> get() = kinds.keys
 
-    /** @throws IllegalArgumentException (→ 400) naming the allowed types. */
-    fun requireAllowed(nodeType: String, subject: String) {
-        require(nodeType in kinds) {
-            "$subject has unknown node type '$nodeType'. Allowed types: ${kinds.keys.joinToString(", ")}."
-        }
-    }
+    /** @throws com.genflowly.messages.InvalidInputException (→ 400) as [message] about [subject], naming the allowed types. */
+    fun requireAllowed(nodeType: String, message: ServerMessage, vararg subject: Pair<String, Any?>) =
+        requireInput(nodeType in kinds, message, *subject, "nodeType" to nodeType, "allowed" to kinds.keys.joinToString(", "))
 }

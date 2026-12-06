@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.models.api.ValidationIssue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -440,6 +441,38 @@ class GraphValidationServiceTest {
             val e = assertFailsWith<IllegalArgumentException>(config) { validateLoop(config) }
             assertTrue(e.message!!.contains(message), "${e.message} should contain $message")
         }
+    }
+
+    @Test
+    fun `a rule's issue carries its code and params, with its English unchanged`() {
+        val contract = assertFailsWith<GraphValidationException> {
+            validateConfig("""{"output":[{"key":"1st","label":"x","type":"text"}]}""")
+        }
+        assertEquals(
+            ValidationIssue("NODgen", "config",
+                "Node 'NODgen': output[0] needs a key of letters, digits and '_' (not starting with a digit).",
+                null, "AGENT_OUTPUT_FIELD_KEY_INVALID", mapOf("nodeId" to "NODgen", "path" to "output[0]")),
+            contract.issues.single(),
+        )
+
+        val loop = assertFailsWith<GraphValidationException> {
+            validateLoop("""{"steps":["C","Z"],"exit":{"key":"verdict","value":"approved"},"maxPasses":3}""")
+        }.issues.single { it.code == "AGENT_LOOP_STEP_HAS_EDGES" }
+        assertEquals("L" to "config", loop.stepId to loop.field)
+        assertEquals("Node 'L': 'Z' has edges of its own; the Loop step sets the order of its steps.", loop.message)
+        assertEquals(mapOf("nodeId" to "L", "stepId" to "Z"), loop.params)
+
+        val forEach = assertFailsWith<GraphValidationException> {
+            validateForEach("""{"items":[1],"steps":["A"],"saves":"answers","maxParallel":0}""")
+        }.issues.single { it.code == "AGENT_FLOW_SETTING_OUT_OF_RANGE" }
+        assertEquals("Node 'F': maxParallel must be a whole number from 1 to 10.", forEach.message)
+        assertEquals(mapOf("nodeId" to "F", "setting" to "maxParallel", "min" to "1", "max" to "10"), forEach.params)
+
+        val branch = assertFailsWith<GraphValidationException> {
+            validateParallel("""{"branches":[["A"],["X"]],"join":["facts"]}""")
+        }.issues.single { it.code == "AGENT_BRANCH_STEP_UNKNOWN" }
+        assertEquals("Node 'P' branch 2 names unknown step 'X'.", branch.message)
+        assertEquals(mapOf("nodeId" to "P", "branch" to "2", "stepId" to "X"), branch.params)
     }
 
     @Test

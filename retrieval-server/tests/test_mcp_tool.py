@@ -126,8 +126,10 @@ class RecordValidationTests(unittest.TestCase):
             mcp_tools_from_record(_record(request={"url": ""}))
 
     def test_plain_http_url_is_rejected(self):
-        with self.assertRaises(ToolDefinitionError):
+        with self.assertRaises(ToolDefinitionError) as ctx:
             mcp_tools_from_record(_record(request={"url": "http://mcp.example.com/mcp"}))
+        self.assertEqual(ctx.exception.code, "TOOL_DEFINITION_MCP_URL_NOT_HTTPS")
+        self.assertEqual(str(ctx.exception), "MCP tool 'notion' must use an https server url")
 
     def test_a_templated_server_url_is_rejected(self):
         # Same rule as the HTTP tier: the destination is fixed at definition.
@@ -181,7 +183,7 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_an_unsafe_server_address_is_refused(self):
         tool = self._tool()
-        error = mcp_tool.UnsafeRequestError("resolves to a non-public address")
+        error = mcp_tool.UnsafeRequestError("UNSAFE_REQUEST_HOST_NOT_PUBLIC", host="mcp.notion.com")
         with patch.object(McpTool, "_call", AsyncMock()) as call, \
                 patch.object(mcp_tool, "validate_url", side_effect=error):
             result = await tool.run({"q": "x"}, _ctx({"NOTION": {"token": "t"}}))

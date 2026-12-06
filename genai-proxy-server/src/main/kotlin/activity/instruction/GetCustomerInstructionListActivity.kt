@@ -1,6 +1,8 @@
 package com.genflowly.activity.instruction
 
 import com.genflowly.Routes
+import com.genflowly.messages.InstructionMessage
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.GetCustomerInstructionListResponse
 import com.genflowly.utils.getAuthenticatedCustomerId
 import com.genflowly.service.CustomerProfileService
@@ -44,7 +46,7 @@ fun Route.registerGetCustomerInstructionListRoutes(
 
             } catch (e: Exception) {
                 logger.error("Error fetching customer instructions", e)
-                call.respond(HttpStatusCode.InternalServerError, "Failed to fetch instructions")
+                call.respondMessage(HttpStatusCode.InternalServerError, InstructionMessage.INSTRUCTION_LIST_FETCH_FAILED)
             }
         }
     }

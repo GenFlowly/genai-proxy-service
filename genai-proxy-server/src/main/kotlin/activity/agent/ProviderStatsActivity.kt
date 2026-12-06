@@ -1,6 +1,10 @@
 package com.genflowly.activity.agent
 
 import com.genflowly.Routes
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.ProviderStatsResponse
 import com.genflowly.service.CustomerProfileService
@@ -50,12 +54,12 @@ fun Route.registerProviderStatsRoutes(
                     )
                 )
             } catch (e: IllegalArgumentException) {
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = e.message ?: "Invalid request"))
+                call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             } catch (e: IllegalStateException) {
-                call.respond(HttpStatusCode.NotFound, ErrorResponse(error = e.message ?: "Not found"))
+                call.respondError(HttpStatusCode.NotFound, e, AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to call.parameters["graphId"])
             } catch (e: Exception) {
                 logger.error("Provider stats failed for $customerId", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondMessage(HttpStatusCode.InternalServerError, GeneralMessage.INTERNAL_ERROR)
             }
         }
     }

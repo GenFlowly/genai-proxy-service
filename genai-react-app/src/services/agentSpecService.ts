@@ -6,6 +6,7 @@ import { Agent } from '../models/agents.models'
 import { applyAgentToCaches } from './agentsService'
 import { getCustomerInstructions } from './instructionService'
 import { upsertInstruction } from '../stores/instructionsStore'
+import { serverMessageText, translatedIssue } from '../utils/serverMessage'
 
 const headers = (token: string) => ({
     'Content-Type': 'application/json',
@@ -14,7 +15,7 @@ const headers = (token: string) => ({
 
 async function failure(response: Response, what: string): Promise<Error> {
     const body = await response.json().catch(() => null)
-    return new Error(body?.error ?? `${what} failed: ${response.status} ${response.statusText}`)
+    return new Error(serverMessageText(body, `${what} failed: ${response.status} ${response.statusText}`))
 }
 
 /** The editor's agent, saved or not, as spec text, with the node each step id stands for. */
@@ -58,7 +59,8 @@ export async function checkAgentSpec(
         retries: 0,
     })
     if (!response.ok) throw await failure(response, 'Checking the spec')
-    return (await response.json()) as SpecCheck
+    const check = (await response.json()) as SpecCheck
+    return { ...check, issues: check.issues.map(translatedIssue) }
 }
 
 /** The saved agent's spec exactly as the export endpoint returns it. */
@@ -85,7 +87,7 @@ export async function importAgentSpec(
     })
     if (response.status === 400) {
         const body = await response.json().catch(() => null)
-        return { issues: body?.issues ?? [{ message: body?.error ?? 'The spec isn’t valid.' }] }
+        return { issues: body?.issues?.map(translatedIssue) ?? [{ message: serverMessageText(body, 'The spec isn’t valid.') }] }
     }
     if (!response.ok) throw await failure(response, 'Importing the agent')
     const body = (await response.json()) as { agent: Agent; instructionsCreated?: string[] }

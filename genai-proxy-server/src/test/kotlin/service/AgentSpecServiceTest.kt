@@ -223,6 +223,39 @@ class AgentSpecServiceTest {
     }
 
     @Test
+    fun `spec issues carry their code and params, in the spec's words`() = runTest {
+        val syntax = specs.validate("A", "specVersion: 1\nname: x\nsteps:\n  - id: a\n    type: [GENERATION\n", null).issues.single()
+        assertEquals("AGENT_SPEC_NOT_YAML" to 6, syntax.code to syntax.line)
+        assertTrue(syntax.message.startsWith("The spec isn't valid YAML: "), syntax.message)
+
+        val broken = """
+            specVersion: 1
+            name: Broken
+            steps:
+              - id: extract
+                type: QUERY_ANALYZER
+                config: { output_key: claims, input_template: "{original_query}" }
+              - id: report
+                type: RESPONSE_GENERATOR
+                config: { output_key: generated_response, input_template: "{claims} {verdicts}" }
+            routes:
+              - { from: START, to: extract }
+              - { from: extract, to: report }
+              - { from: report, to: END }
+              - { from: report, to: nowhere }
+        """.trimIndent()
+        val issues = specs.validate("A", broken, null).issues
+        val route = issues.single { it.code == "AGENT_SPEC_ROUTE_TARGET_UNKNOWN" }
+        assertEquals("Route from 'report' goes to 'nowhere': no step has that id.", route.message)
+        assertEquals(mapOf("from" to "report", "target" to "nowhere"), route.params)
+        assertEquals(14, route.line)
+        // A checker issue names the spec's step id in its params too, not the node it stood for.
+        val reads = issues.single { it.code == "AGENT_STEP_READS_UNWRITTEN" }
+        assertEquals("Step 'report' reads 'verdicts', which no step writes.", reads.message)
+        assertEquals(mapOf("stepId" to "report", "key" to "verdicts"), reads.params)
+    }
+
+    @Test
     fun `a missing instruction is created, an identical helper reused, a different one with the same name becomes Name (2)`() = runTest {
         f.addHelper("A", Helper(id = "HLPSAME", name = "Fact checker", description = "Use after drafting an answer with facts.",
             vendor = "xai", model = "grok-4.3", tools = listOf("web_search"), maxRounds = 6))

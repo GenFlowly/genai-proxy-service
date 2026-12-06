@@ -2,6 +2,11 @@ package com.genflowly.activity.agent
 
 import com.genflowly.Routes
 import com.genflowly.config.AppConfig
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.GetNodePresetsResponse
 import com.genflowly.models.api.NodePreset
@@ -48,7 +53,7 @@ fun Route.registerNodePresetRoutes(
                 call.respond(nodePresetService.listPresets())
             } catch (e: Exception) {
                 logger.error("Failed to list node presets", e)
-                call.respond(HttpStatusCode.InternalServerError, mapOf("error" to e.message))
+                call.respondInternalError(e)
             }
         }
     }
@@ -62,21 +67,21 @@ fun Route.registerNodePresetRoutes(
                     logger.info("Admin {} creating node preset '{}'", adminId, req.name)
                     call.respond(nodePresetService.createPreset(req))
                 } catch (e: IllegalArgumentException) {
-                    call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "${e.message}"))
+                    call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
                 }
             } catch (e: SerializationException) {
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Invalid request format"))
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             } catch (e: IllegalStateException) {
                 // requireAdminCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to create node preset", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondInternalError(e)
             }
         }
 
         put(Routes.ADMIN_NODE_PRESET, { hidden = true }) {
-            val presetId = call.parameters["presetId"] ?: return@put call.respond(
-                HttpStatusCode.BadRequest, ErrorResponse(error = "Missing presetId")
+            val presetId = call.parameters["presetId"] ?: return@put call.respondMessage(
+                HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "presetId"
             )
             try {
                 call.requireAdminCustomerId(customerProfileService, appConfig)
@@ -84,23 +89,23 @@ fun Route.registerNodePresetRoutes(
                 try {
                     call.respond(nodePresetService.updatePreset(presetId, req))
                 } catch (e: IllegalArgumentException) {
-                    call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "${e.message}"))
+                    call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
                 } catch (e: IllegalStateException) {
-                    call.respond(HttpStatusCode.NotFound, ErrorResponse(error = "${e.message}"))
+                    call.respondError(HttpStatusCode.NotFound, e, AgentMessage.AGENT_NODE_PRESET_MISSING)
                 }
             } catch (e: SerializationException) {
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Invalid request format"))
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             } catch (e: IllegalStateException) {
                 // requireAdminCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to update node preset $presetId", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondInternalError(e)
             }
         }
 
         delete(Routes.ADMIN_NODE_PRESET, { hidden = true }) {
-            val presetId = call.parameters["presetId"] ?: return@delete call.respond(
-                HttpStatusCode.BadRequest, ErrorResponse(error = "Missing presetId")
+            val presetId = call.parameters["presetId"] ?: return@delete call.respondMessage(
+                HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "presetId"
             )
             try {
                 call.requireAdminCustomerId(customerProfileService, appConfig)
@@ -108,13 +113,13 @@ fun Route.registerNodePresetRoutes(
                     nodePresetService.deletePreset(presetId)
                     call.respond(HttpStatusCode.NoContent)
                 } catch (e: IllegalStateException) {
-                    call.respond(HttpStatusCode.NotFound, ErrorResponse(error = "${e.message}"))
+                    call.respondError(HttpStatusCode.NotFound, e, AgentMessage.AGENT_NODE_PRESET_MISSING)
                 }
             } catch (e: IllegalStateException) {
                 // requireAdminCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to delete node preset $presetId", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondInternalError(e)
             }
         }
     }

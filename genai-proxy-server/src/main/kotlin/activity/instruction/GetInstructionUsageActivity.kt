@@ -1,6 +1,9 @@
 package com.genflowly.activity.instruction
 
 import com.genflowly.Routes
+import com.genflowly.messages.InstructionMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.InstructionUsageResponse
 import com.genflowly.service.CustomerProfileService
@@ -51,10 +54,10 @@ fun Route.registerGetInstructionUsageRoutes(
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 call.respond(instructionUsageService.getUsage(customerId, instructionId))
             } catch (e: InstructionNotFoundException) {
-                call.respond(HttpStatusCode.NotFound, mapOf("error" to "Instruction not found"))
+                call.respondError(HttpStatusCode.NotFound, e, InstructionMessage.INSTRUCTION_NOT_FOUND)
             } catch (e: Exception) {
                 logger.error("Failed to read usage of instruction {}", instructionId, e)
-                call.respond(HttpStatusCode.InternalServerError, mapOf("error" to "Failed to read instruction usage"))
+                call.respondMessage(HttpStatusCode.InternalServerError, InstructionMessage.INSTRUCTION_USAGE_READ_FAILED)
             }
         }
     }

@@ -69,9 +69,30 @@ class KeyedVendorsTest(unittest.TestCase):
     def test_too_few_vendors_with_keys_stops_the_run_before_any_call(self):
         with self._keys("openai"):
             problem = for_each.preflight(self.NODES, "CU1")
-        self.assertIn("needs answers from at least 2 vendors with a key", problem)
-        self.assertIn("this account has 1: OpenAI", problem)
-        self.assertIn("Add a key for Mistral", problem)
+        self.assertEqual(problem, {
+            "error": "Step 'F' needs answers from at least 2 vendors with a key; this account has 1: OpenAI. "
+                     "Add a key for Mistral in Settings, or change the step's vendors.",
+            "code": "FOR_EACH_NEEDS_KEYS",
+            "params": {"step": "F", "needed": "2", "count": "1", "keyed": "OpenAI", "missing": "Mistral"},
+        })
+
+    def test_an_account_without_any_of_the_keys_gets_its_own_message(self):
+        with self._keys():
+            problem = for_each.preflight(self.NODES, "CU1")
+        self.assertEqual(problem["code"], "FOR_EACH_NEEDS_KEYS_NONE_KEYED")
+        self.assertEqual(problem["params"], {"step": "F", "needed": "2", "missing": "Mistral, OpenAI"})
+        self.assertEqual(problem["error"], "Step 'F' needs answers from at least 2 vendors with a key; this account "
+                                           "has 0. Add a key for Mistral, OpenAI in Settings, or change the step's vendors.")
+
+    def test_a_step_with_fewer_vendors_than_it_needs_asks_for_another_vendor(self):
+        nodes = [{"nodeId": "F", "nodeType": "FOR_EACH", "name": "Compare", "config": {
+            "items": [{"vendor": "openai", "model": "gpt-5.4-nano"}], "steps": ["A"], "saves": "s", "minKeyedVendors": 2}}]
+        with self._keys("openai"):
+            problem = for_each.preflight(nodes, "CU1")
+        self.assertEqual(problem["code"], "FOR_EACH_NEEDS_KEYS_ANOTHER_VENDOR")
+        self.assertEqual(problem["error"], "Step 'Compare' needs answers from at least 2 vendors with a key; this "
+                                           "account has 1: OpenAI. Add a key for another vendor in Settings, or "
+                                           "change the step's vendors.")
 
     def test_enough_keys_passes_and_items_without_a_key_are_left_out(self):
         with self._keys("openai", "mistral"):

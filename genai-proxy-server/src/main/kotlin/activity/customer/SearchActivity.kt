@@ -1,6 +1,8 @@
 package com.genflowly.activity.customer
 
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.SearchCustomerResponse
 import com.genflowly.service.BlockService
@@ -49,7 +51,7 @@ fun Route.registerSearchRoutes(
         }) {
             val username = call.request.queryParameters["username"]
             if (username.isNullOrBlank()) {
-                call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Missing username parameter"))
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "username")
                 return@get
             }
             

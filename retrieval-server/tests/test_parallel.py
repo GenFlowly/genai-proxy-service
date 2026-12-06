@@ -179,7 +179,10 @@ class ParallelTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("branch", starts["After"])
         b_end = next(e for e in events if e["type"] == "step.end" and e["node"] == "B")
         self.assertEqual(b_end["branch"], 2)
-        self.assertIn("B vendor down", b_end["error"])
+        self.assertEqual(b_end["error"], "The provider returned an error (openai): B vendor down")
+        self.assertEqual(b_end["error_code"], "TURN_PROVIDER_ERROR")
+        self.assertEqual(b_end["error_params"], {"provider": "openai"})
+        self.assertEqual(b_end["error_detail"], "B vendor down")
 
 
 class _FakeDBOS:

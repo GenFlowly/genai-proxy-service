@@ -14,6 +14,7 @@ from encoding_library.observability import count, observe
 from graph.credentials import credentials_for, provider_for_vendor, provider_label, resolve_credentials
 from graph import output_contract, parallel
 from graph.llm_factory import THINKING_LEVELS, get_llm
+from graph.messages import CodedMessage
 from graph.model_capabilities import supports_structured_output
 from graph.image_normalize import ImageLimits, ImageNormalizationError, limits_for_request, max_images_for_request
 from graph.s3_images import image_data_url
@@ -23,6 +24,10 @@ from graph.tools_runtime import specs_for
 import durable_runtime
 
 logger = logging.getLogger(__name__)
+
+
+class StepConfigError(CodedMessage, ValueError):
+    """A step that can't run as configured; it fails the turn with this message."""
 
 
 # --- LLM construction + invocation (shared by the stateless and durable paths) ---
@@ -1082,7 +1087,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         # its model and uses that vendor's key, like a helper on another vendor.
         provider = (provider_for_vendor(config.get("vendor") or "") if not is_response_node else "") or state["llm_provider"]
         if provider != state["llm_provider"] and not model_override:
-            raise ValueError(f"Step '{node_id or agent_type}' runs on {provider_label(provider)} but names no model.")
+            raise StepConfigError("STEP_VENDOR_NO_MODEL", step=node_id or agent_type, vendor=provider_label(provider))
         step_state = state if provider == state["llm_provider"] else {**state, "llm_provider": provider}
 
         # Structured output: a caller-supplied JSON Schema the response must

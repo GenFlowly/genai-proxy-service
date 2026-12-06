@@ -42,6 +42,10 @@ class GraphDataFlowTest {
 
     private fun List<ValidationIssue>.messages() = map { it.message }
 
+    /** An issue as the apps get it: the English, and the code and params they translate it by. */
+    private fun issue(stepId: String, field: String?, message: String, code: String, vararg params: Pair<String, String>) =
+        ValidationIssue(stepId, field, message, null, code, mapOf(*params))
+
     // ── Rule 18: an answer on every path to End ──────────────────────────────
 
     @Test
@@ -56,7 +60,8 @@ class GraphDataFlowTest {
             "conditional_edges":[{"from":"A","condition_key":"mood","condition_type":"value","routes":{"happy":"B","__default__":"C"}}]}"""
         val issues = check(steps, edges).issues
 
-        assertEquals(listOf(ValidationIssue("C", null, "Step 'C' ends the run on a path where no step writes the answer.")), issues)
+        assertEquals(listOf(issue("C", null, "Step 'C' ends the run on a path where no step writes the answer.",
+            "AGENT_STEP_ENDS_WITHOUT_ANSWER", "stepId" to "C")), issues)
     }
 
     // ── Rule 19: Parallel branches write different keys ──────────────────────
@@ -70,8 +75,9 @@ class GraphDataFlowTest {
         ).issues
 
         assertEquals(emptyList(), parallel("tips"))
-        assertEquals(listOf("Step 'P': branches 1 and 2 both write 'facts'; each branch writes its own keys."),
-            parallel("facts").messages())
+        assertEquals(listOf(issue("P", "branches", "Step 'P': branches 1 and 2 both write 'facts'; each branch writes its own keys.",
+            "AGENT_BRANCHES_WRITE_SAME_KEY", "stepId" to "P", "first" to "1", "second" to "2", "key" to "facts")),
+            parallel("facts"))
     }
 
     // ── Rule 20: reads ───────────────────────────────────────────────────────
@@ -85,7 +91,8 @@ class GraphDataFlowTest {
         ).issues
 
         assertEquals(emptyList(), graph("notes"))
-        assertEquals(listOf(ValidationIssue("Z", "input_template", "Step 'Z' reads 'notes' before every path to it has written it.")),
+        assertEquals(listOf(issue("Z", "input_template", "Step 'Z' reads 'notes' before every path to it has written it.",
+            "AGENT_STEP_READS_BEFORE_WRITTEN", "stepId" to "Z", "key" to "notes")),
             graph("other"))
     }
 
@@ -93,7 +100,8 @@ class GraphDataFlowTest {
     fun `reading a key no step writes is an issue, unless the agent runs for a request type`() {
         val steps = listOf(llm("A", "notes"), answer("Report", "{notes} {verdicts}"))
 
-        assertEquals(listOf(ValidationIssue("Report", "input_template", "Step 'Report' reads 'verdicts', which no step writes.")),
+        assertEquals(listOf(issue("Report", "input_template", "Step 'Report' reads 'verdicts', which no step writes.",
+            "AGENT_STEP_READS_UNWRITTEN", "stepId" to "Report", "key" to "verdicts")),
             check(steps, chain("A", "Report")).issues)
         assertEquals(emptyList(), check(steps, chain("A", "Report"), requestVariables = true).issues)
     }
@@ -113,8 +121,10 @@ class GraphDataFlowTest {
         val outside = check(listOf(llm("A", "x", "{item.vendor}", ""","model_override":"{item.model}""""), answer("Z", "{x}")),
             chain("A", "Z")).issues
         assertEquals(listOf(
-            ValidationIssue("A", "input_template", "Step 'A' reads {item.vendor}, but {item…} is only for steps inside a For each step."),
-            ValidationIssue("A", "model_override", "Step 'A' uses {item…} in model_override, but {item…} is only for steps inside a For each step."),
+            issue("A", "input_template", "Step 'A' reads {item.vendor}, but {item…} is only for steps inside a For each step.",
+                "AGENT_STEP_READS_ITEM_OUTSIDE_FOR_EACH", "stepId" to "A", "placeholder" to "{item.vendor}"),
+            issue("A", "model_override", "Step 'A' uses {item…} in model_override, but {item…} is only for steps inside a For each step.",
+                "AGENT_STEP_USES_ITEM_OUTSIDE_FOR_EACH", "stepId" to "A", "field" to "model_override"),
         ), outside)
 
         val inside = check(listOf(
@@ -141,7 +151,8 @@ class GraphDataFlowTest {
         val result = check(steps, chain("A", "Z"), toolNames = setOf("web_search", "my_crm"))
 
         assertEquals(emptyList(), result.issues)
-        assertEquals(listOf(ValidationIssue("A", "tools", "Step 'A' lists tool 'nope', which doesn't exist.")), result.warnings)
+        assertEquals(listOf(issue("A", "tools", "Step 'A' lists tool 'nope', which doesn't exist.",
+            "AGENT_STEP_TOOL_UNKNOWN", "stepId" to "A", "tool" to "nope")), result.warnings)
     }
 
     @Test
@@ -224,6 +235,7 @@ class GraphDataFlowTest {
         }
         val issues = check(broken, chain("Vendors", "Extract", "Align", "Claims", "Report")).issues
 
-        assertEquals(listOf(ValidationIssue("Report", "input_template", "Step 'Report' reads 'verdicts', which no step writes.")), issues)
+        assertEquals(listOf(issue("Report", "input_template", "Step 'Report' reads 'verdicts', which no step writes.",
+            "AGENT_STEP_READS_UNWRITTEN", "stepId" to "Report", "key" to "verdicts")), issues)
     }
 }

@@ -1,5 +1,8 @@
 package com.genflowly.service
 
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.ServerMessage
+import com.genflowly.messages.params
 import com.genflowly.models.GraphNodeTypes
 import com.genflowly.models.api.ReadableKey
 import com.genflowly.models.api.ValidationIssue
@@ -67,6 +70,9 @@ object GraphDataFlow {
         requestVariables: Boolean,
     ): Result {
         val issues = mutableListOf<ValidationIssue>()
+        fun issue(stepId: String, field: String?, message: ServerMessage, vararg values: Pair<String, Any?>) {
+            issues += ValidationIssue.of(stepId, field, message, params("stepId" to stepId, *values))
+        }
         fun cfg(id: String) = configs[id] ?: JsonObject(emptyMap())
         fun str(o: JsonObject, k: String) = (o[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
         fun strings(el: JsonElement?) = (el as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
@@ -189,14 +195,11 @@ object GraphDataFlow {
             steps.forEach { step -> readable[step] = seen; seen = seen + stepWrites(step).map(Written::key) }
         }
 
-        fun stepName(id: String) = "Step '$id'"
-
         // ── Rule 20: reads ──────────────────────────────────────────────────
         fun checkRead(stepId: String, field: String, key: String, optional: Boolean, inForEach: Boolean) {
             val head = key.substringBefore('.')
             if (head == "item") {
-                if (!inForEach) issues += ValidationIssue(stepId, field,
-                    "${stepName(stepId)} reads {$key}, but {item…} is only for steps inside a For each step.")
+                if (!inForEach) issue(stepId, field, AgentMessage.AGENT_STEP_READS_ITEM_OUTSIDE_FOR_EACH, "placeholder" to "{$key}")
                 return
             }
             if (head in builtins) return
@@ -204,10 +207,9 @@ object GraphDataFlow {
             when {
                 head in canRead -> {}
                 head in writtenAnywhere && optional -> {}
-                head in writtenAnywhere -> issues += ValidationIssue(stepId, field,
-                    "${stepName(stepId)} reads '$head' before every path to it has written it.")
+                head in writtenAnywhere -> issue(stepId, field, AgentMessage.AGENT_STEP_READS_BEFORE_WRITTEN, "key" to head)
                 requestVariables -> {}
-                else -> issues += ValidationIssue(stepId, field, "${stepName(stepId)} reads '$head', which no step writes.")
+                else -> issue(stepId, field, AgentMessage.AGENT_STEP_READS_UNWRITTEN, "key" to head)
             }
         }
 
@@ -228,8 +230,7 @@ object GraphDataFlow {
             cfg(stepId).forEach { (field, value) ->
                 if (field != "input_template" && value is JsonPrimitive && value.isString &&
                     placeholder.findAll(value.content).any { it.groupValues[1].substringBefore('.') == "item" }) {
-                    issues += ValidationIssue(stepId, field,
-                        "${stepName(stepId)} uses {item…} in $field, but {item…} is only for steps inside a For each step.")
+                    issue(stepId, field, AgentMessage.AGENT_STEP_USES_ITEM_OUTSIDE_FOR_EACH, "field" to field)
                 }
             }
         }
@@ -249,7 +250,7 @@ object GraphDataFlow {
             val key = (cfg(lid)["exit"] as? JsonObject)?.let { str(it, "key") } ?: return@forEach
             val afterPass = inKeys[lid].orEmpty() + steps.flatMap(::stepWrites).map(Written::key)
             if (key !in afterPass && key !in builtins && (key in writtenAnywhere || !requestVariables)) {
-                issues += ValidationIssue(lid, "exit", "Step '$lid' exits on '$key', which none of its steps writes.")
+                issue(lid, "exit", AgentMessage.AGENT_LOOP_EXIT_KEY_UNWRITTEN, "key" to key)
             }
         }
         edgesObj["conditional_edges"]?.jsonArray?.forEach { el ->
@@ -258,16 +259,16 @@ object GraphDataFlow {
             val key = c["condition_key"]?.jsonPrimitive?.contentOrNull ?: return@forEach
             if (c["condition_type"]?.jsonPrimitive?.contentOrNull == "tool_route" || from !in outKeys) return@forEach
             if (key !in outKeys.getValue(from) && key !in builtins) {
-                issues += ValidationIssue(from, "routes",
-                    if (key in writtenAnywhere) "Step '$from' routes on '$key' before every path to it has written it."
-                    else "Step '$from' routes on '$key', which no step writes.")
+                issue(from, "routes",
+                    if (key in writtenAnywhere) AgentMessage.AGENT_STEP_ROUTES_BEFORE_WRITTEN else AgentMessage.AGENT_STEP_ROUTES_ON_UNWRITTEN,
+                    "key" to key)
             }
         }
 
         // ── Rule 18: an answer on every path to End ─────────────────────────
         toEnd.filter { it in outKeys }.sorted().forEach { id ->
             if (ANSWER !in outKeys.getValue(id)) {
-                issues += ValidationIssue(id, null, "${stepName(id)} ends the run on a path where no step writes the answer.")
+                issue(id, null, AgentMessage.AGENT_STEP_ENDS_WITHOUT_ANSWER)
             }
         }
 
@@ -277,8 +278,9 @@ object GraphDataFlow {
             branches.forEachIndexed { i, branch ->
                 branch.flatMap(::stepWrites).map(Written::key).distinct().forEach { key ->
                     val earlier = firstWriter.putIfAbsent(key, i + 1)
-                    if (earlier != null) issues += ValidationIssue(pid, "branches",
-                        "Step '$pid': branches $earlier and ${i + 1} both write '$key'; each branch writes its own keys.")
+                    if (earlier != null) {
+                        issue(pid, "branches", AgentMessage.AGENT_BRANCHES_WRITE_SAME_KEY, "first" to earlier, "second" to i + 1, "key" to key)
+                    }
                 }
             }
         }

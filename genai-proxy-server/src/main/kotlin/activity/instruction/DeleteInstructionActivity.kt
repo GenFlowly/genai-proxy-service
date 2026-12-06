@@ -1,6 +1,10 @@
 package com.genflowly.activity.instruction
 
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.InstructionMessage
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.StatusResponse
 import com.genflowly.utils.requireAuthenticatedCustomerId
@@ -52,7 +56,7 @@ fun Route.registerDeleteInstructionRoutes(
                 val instructionId = call.parameters["instructionId"]
                 
                 if (instructionId == null) {
-                    call.respond(HttpStatusCode.BadRequest, mapOf("error" to "instructionId path parameter is required"))
+                    call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "instructionId")
                     return@delete
                 }
 
@@ -62,13 +66,10 @@ fun Route.registerDeleteInstructionRoutes(
 
             } catch (e: SecurityException) {
                 logger.warn("Unauthorized delete attempt: {}", e.message)
-                call.respond(HttpStatusCode.Forbidden, mapOf("error" to "You do not have permission to delete this instruction"))
+                call.respondMessage(HttpStatusCode.Forbidden, InstructionMessage.INSTRUCTION_DELETE_FORBIDDEN)
             } catch (e: Exception) {
                 logger.error("Unexpected error in Delete Instruction controller: {}", e.message, e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    mapOf("error" to "Internal server error: ${e.message}")
-                )
+                call.respondInternalError(e)
             }
         }
     }

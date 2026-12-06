@@ -15,6 +15,7 @@ import unittest
 from activity import ActivityRecorder
 from activity.recorder import _llm_payload, _memory_payload
 from activity.schema import TURN_COMPLETED, validate
+from graph import messages
 from tests import activity_scenarios as sc
 
 
@@ -128,6 +129,14 @@ class LlmStepTests(unittest.TestCase):
                                structured=False)
         self.assertEqual(payload["audit"], audit)
         self.assertNotIn("audit", _llm_payload({"generated_response": "Hi"}, structured=False))
+
+    def test_a_failed_step_s_trace_entry_reaches_its_end_with_its_code(self):
+        failure = {"node": "B", "error": "The provider returned an error (openai): down", "error_code": "TURN_PROVIDER_ERROR",
+                   "error_params": {"provider": "openai"}, "error_detail": "down"}
+        payload = _llm_payload({"trace": [failure]}, structured=False)
+        self.assertEqual({k: payload[k] for k in ("error", "error_code", "error_params", "error_detail")},
+                         {k: failure[k] for k in ("error", "error_code", "error_params", "error_detail")})
+        self.assertNotIn("error_code", _llm_payload({"generated_response": "Hi"}, structured=False))
 
     def test_an_answer_and_a_structured_answer(self):
         self.assertEqual(_llm_payload({"generated_response": "Hi"}, structured=False)["outcome"], "answer")
@@ -298,6 +307,45 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(resumed_end["id"], f"{sc.INPUT}:2")
         self.assertEqual(resumed_end["at"], 2000)
         self.assertEqual(rec.finish(TURN_COMPLETED)[0]["duration_ms"], 2000)
+
+    def test_a_failed_turn_ends_open_steps_with_the_failure_s_code(self):
+        rec, clock = _recorder()
+        rec.observe(sc.start(sc.AGENT, "a1"))
+        clock.t += 1
+        error = messages.payload("STEP_OUTPUT_INVALID", {"path": "claims[0].stance"},
+                                 "'maybe' is not one of ['agree', 'disagree']")
+        ended = rec.fail(error)
+
+        self.assertEqual(_types(ended), ["step.end"])
+        validate(ended[0])
+        self.assertEqual(ended[0]["error"], error["error"])
+        self.assertEqual(ended[0]["error_code"], "STEP_OUTPUT_INVALID")
+        self.assertEqual(ended[0]["error_params"], {"path": "claims[0].stance"})
+        self.assertEqual(ended[0]["error_detail"], "'maybe' is not one of ['agree', 'disagree']")
+
+    def test_a_failure_without_params_or_detail_carries_only_its_code(self):
+        rec, _ = _recorder()
+        rec.observe(sc.start(sc.AGENT, "a1"))
+        ended = rec.fail(messages.payload("RUN_INPUT_TIMEOUT"))[0]
+        self.assertEqual((ended["error"], ended["error_code"]), ("timed out waiting for input", "RUN_INPUT_TIMEOUT"))
+        self.assertNotIn("error_params", ended)
+        self.assertNotIn("error_detail", ended)
+
+    def test_a_failed_for_each_branch_carries_its_code(self):
+        rec, _ = _recorder()
+        rec.observe(sc.start(sc.AGENT, "a1"))
+        failure = messages.payload("TURN_RATE_LIMIT", {"provider": "xai"}, "slow down")
+        record = {"branch": 2, "label": "xAI · grok-4.3", "status": "failed", "duration_ms": 40,
+                  "error": failure["error"], "error_code": failure["code"], "error_params": failure["params"],
+                  "error_detail": failure["detail"]}
+        branch = rec.observe({"event": "on_custom_event", "name": "activity.branch", "run_id": "custom",
+                              "metadata": {"langgraph_node": sc.AGENT}, "data": record})[0]
+
+        validate(branch)
+        self.assertEqual(branch["type"], "step.branch")
+        self.assertEqual(branch["error"], "Rate limit or quota exceeded (xai): slow down")
+        self.assertEqual((branch["error_code"], branch["error_params"], branch["error_detail"]),
+                         ("TURN_RATE_LIMIT", {"provider": "xai"}, "slow down"))
 
     def test_finish_is_idempotent_and_closes_the_log(self):
         rec, _ = _recorder()

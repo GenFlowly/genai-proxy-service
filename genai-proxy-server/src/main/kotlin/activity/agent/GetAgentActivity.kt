@@ -1,6 +1,11 @@
 package com.genflowly.activity.agent
 
 import com.genflowly.Routes
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.AgentResponse
 import com.genflowly.models.api.AgentValidationResponse
 import com.genflowly.models.api.ErrorResponse
@@ -45,18 +50,18 @@ fun Route.registerGetAgentRoutes(
                 }
             }
         }) {
-            val graphId = call.parameters["graphId"] ?: return@get call.respond(
-                HttpStatusCode.BadRequest, mapOf("error" to "Missing graphId")
+            val graphId = call.parameters["graphId"] ?: return@get call.respondMessage(
+                HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "graphId"
             )
             try {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 call.respond(graphService.getAgent(customerId, graphId))
             } catch (e: IllegalStateException) {
                 logger.warn("Agent not found for graphId=$graphId: ${e.message}")
-                call.respond(HttpStatusCode.NotFound, mapOf("error" to e.message))
+                call.respondError(HttpStatusCode.NotFound, e, AgentMessage.AGENT_NOT_FOUND)
             } catch (e: Exception) {
                 logger.error("Failed to get agent graphId=$graphId", e)
-                call.respond(HttpStatusCode.InternalServerError, mapOf("error" to e.message))
+                call.respondInternalError(e)
             }
         }
 
@@ -79,17 +84,17 @@ fun Route.registerGetAgentRoutes(
                 }
             }
         }) {
-            val graphId = call.parameters["graphId"] ?: return@get call.respond(
-                HttpStatusCode.BadRequest, mapOf("error" to "Missing graphId")
+            val graphId = call.parameters["graphId"] ?: return@get call.respondMessage(
+                HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "graphId"
             )
             try {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 call.respond(graphService.validationOf(customerId, graphId))
             } catch (e: IllegalStateException) {
-                call.respond(HttpStatusCode.NotFound, mapOf("error" to e.message))
+                call.respondError(HttpStatusCode.NotFound, e, AgentMessage.AGENT_NOT_FOUND)
             } catch (e: Exception) {
                 logger.error("Failed to check agent graphId=$graphId", e)
-                call.respond(HttpStatusCode.InternalServerError, mapOf("error" to e.message))
+                call.respondInternalError(e)
             }
         }
     }

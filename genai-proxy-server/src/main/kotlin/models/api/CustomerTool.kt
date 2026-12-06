@@ -158,4 +158,8 @@ data class DryRunCustomerToolResponse(
     /** The text the model would receive, after responseTransform. */
     val model_sees: String? = null,
     val error: String? = null,
+    /** [error]'s code, params and detail, as in [ErrorResponse]: the apps translate by them. */
+    val code: String? = null,
+    val params: Map<String, String>? = null,
+    val detail: String? = null,
 )

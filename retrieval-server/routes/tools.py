@@ -27,6 +27,8 @@ import logging
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from graph import messages
+from graph.messages import CodedMessage
 from graph.tool_credentials import resolve_tool_credentials
 from graph_tools.providers import safe_client
 from graph_tools.providers.http_tool import HttpTool, ToolDefinitionError, as_dict
@@ -74,6 +76,14 @@ class DryRunResponse(BaseModel):
     # The exact string the model would receive as this tool's result.
     model_sees: str | None = None
     error: str | None = None
+    code: str | None = None
+    params: dict[str, str] | None = None
+    detail: str | None = None
+
+
+def _coded(e: CodedMessage) -> dict:
+    """The error fields of an ok=False response for a coded exception."""
+    return {"error": str(e), "code": e.code, "params": e.params or None}
 
 
 def _masked_credentials(credentials: dict) -> dict:
@@ -101,7 +111,7 @@ async def dry_run(req: DryRunRequest) -> DryRunResponse:
     except ToolDefinitionError as e:
         # A definition problem, not a run problem: report it as a normal result
         # so the UI can show it inline on the form.
-        return DryRunResponse(ok=False, error=str(e))
+        return DryRunResponse(ok=False, **_coded(e))
 
     credentials = {}
     if tool.credential_ref:
@@ -115,17 +125,11 @@ async def dry_run(req: DryRunRequest) -> DryRunResponse:
                 "Dry run: could not resolve credentials for customer=%s ref=%s",
                 req.customer_id, tool.credential_ref,
             )
-            return DryRunResponse(
-                ok=False,
-                error="Could not read the stored credentials for this tool. Try again.",
-            )
+            return DryRunResponse(ok=False, **messages.payload("DRY_RUN_CREDENTIALS_UNREADABLE"))
         if not credentials:
             return DryRunResponse(
                 ok=False,
-                error=(
-                    f"No credentials are stored for '{tool.credential_ref}'. "
-                    "Connect the tool's key first, then run this again."
-                ),
+                **messages.payload("DRY_RUN_NO_CREDENTIALS", {"credentialRef": tool.credential_ref}),
             )
 
     # Render twice: once for the wire, once for display. The masked render is
@@ -134,7 +138,7 @@ async def dry_run(req: DryRunRequest) -> DryRunResponse:
         prepared = tool.build_request(req.args or {}, credentials)
         display = tool.build_request(req.args or {}, _masked_credentials(credentials))
     except (TemplateError, ToolDefinitionError) as e:
-        return DryRunResponse(ok=False, error=str(e))
+        return DryRunResponse(ok=False, **_coded(e))
 
     echoed = DryRunPreparedRequest(
         method=display["method"],
@@ -154,11 +158,13 @@ async def dry_run(req: DryRunRequest) -> DryRunResponse:
             form_body=prepared["body"] if tool.body_type == "form" else None,
         )
     except safe_client.UnsafeRequestError as e:
-        return DryRunResponse(ok=False, request=echoed, error=str(e))
+        return DryRunResponse(ok=False, request=echoed, **_coded(e))
     except Exception as e:
         logger.warning("Dry run: request to %s failed — %s", tool.origin, e)
         return DryRunResponse(
-            ok=False, request=echoed, error=f"Could not reach {tool.origin}: {e}"
+            ok=False,
+            request=echoed,
+            **messages.payload("DRY_RUN_UNREACHABLE", {"origin": tool.origin}, detail=str(e)),
         )
 
     body = response.text[:_MAX_ECHOED_BODY_CHARS]
@@ -168,12 +174,13 @@ async def dry_run(req: DryRunRequest) -> DryRunResponse:
         truncated=response.truncated or len(response.text) > len(body),
     )
 
+    failure = {} if response.ok else messages.payload("DRY_RUN_HTTP_STATUS", {"status": response.status_code})
     return DryRunResponse(
         ok=response.ok,
         request=echoed,
         response=upstream,
         model_sees=tool.transform_response(response),
-        error=None if response.ok else f"Upstream returned HTTP {response.status_code}",
+        **failure,
     )
 
 
@@ -194,13 +201,9 @@ async def _dry_run_mcp(req: DryRunRequest) -> DryRunResponse:
     try:
         pinned = mcp_tools_from_record(record)
     except ToolDefinitionError as e:
-        return DryRunResponse(ok=False, error=str(e))
+        return DryRunResponse(ok=False, **_coded(e))
     if not pinned:
-        return DryRunResponse(
-            ok=False,
-            error="This server has no approved tool list yet. Connect it again and approve "
-                  "the tools it offers.",
-        )
+        return DryRunResponse(ok=False, **messages.payload("DRY_RUN_MCP_NOT_APPROVED"))
 
     server_request = as_dict(record.get("request"), "request")
     url = (server_request.get("url") or "").strip()
@@ -216,28 +219,24 @@ async def _dry_run_mcp(req: DryRunRequest) -> DryRunResponse:
             credentials = resolved.get(credential_ref) or {}
         except Exception:
             logger.exception("MCP dry run: credential lookup failed for %s", req.customer_id)
-            return DryRunResponse(
-                ok=False, error="Could not read the stored credentials. Try again."
-            )
+            return DryRunResponse(ok=False, **messages.payload("DRY_RUN_MCP_CREDENTIALS_UNREADABLE"))
         if not credentials:
             return DryRunResponse(
-                ok=False,
-                error=f"No credentials are stored for '{credential_ref}'. Connect the key "
-                      "first, then run this again.",
+                ok=False, **messages.payload("DRY_RUN_MCP_NO_CREDENTIALS", {"credentialRef": credential_ref})
             )
 
     try:
         headers = render_mapping(header_templates, {}, credentials)
         masked = render_mapping(header_templates, {}, _masked_credentials(credentials))
     except TemplateError as e:
-        return DryRunResponse(ok=False, error=str(e))
+        return DryRunResponse(ok=False, **_coded(e))
 
     echoed = DryRunPreparedRequest(method="CONNECT", url=url, headers=masked)
 
     try:
         safe_client.validate_url(url)
     except safe_client.UnsafeRequestError as e:
-        return DryRunResponse(ok=False, request=echoed, error=str(e))
+        return DryRunResponse(ok=False, request=echoed, **_coded(e))
 
     # Reuse discovery rather than a second client: one code path, one set of
     # rules about what the server is allowed to tell us.
@@ -250,11 +249,7 @@ async def _dry_run_mcp(req: DryRunRequest) -> DryRunResponse:
             "MCP dry run: %s unreachable — %s",
             url, safe_client.redact(e, (credentials or {}).values()),
         )
-        return DryRunResponse(
-            ok=False,
-            request=echoed,
-            error="Could not reach that MCP server, or it refused the credentials.",
-        )
+        return DryRunResponse(ok=False, request=echoed, **messages.payload("DRY_RUN_MCP_UNREACHABLE"))
 
     live_by_name = {t.name: t for t in live}
     pinned_by_remote = {t.remote_name: t for t in pinned.values()}
@@ -267,13 +262,15 @@ async def _dry_run_mcp(req: DryRunRequest) -> DryRunResponse:
         and (live_by_name[name].description or "").strip() != (tool.description or "").strip()
     )
 
-    notes = []
-    if missing:
-        notes.append(f"no longer offered: {', '.join(missing)}")
-    if added:
-        notes.append(f"newly offered (not approved): {', '.join(added)}")
-    if reworded:
-        notes.append(f"description changed: {', '.join(reworded)}")
+    changes = {
+        name: ", ".join(names)
+        for name, names in (("missing", missing), ("added", added), ("reworded", reworded))
+        if names
+    }
+    drift = {}
+    if changes:
+        code = "DRY_RUN_MCP_TOOLS_CHANGED_" + "_".join(name.upper() for name in changes)
+        drift = messages.payload(code, changes)
 
     summary = "\n".join(
         f"- {name}: {(tool.description or '').strip()[:200]}"
@@ -294,9 +291,5 @@ async def _dry_run_mcp(req: DryRunRequest) -> DryRunResponse:
             truncated=len(body) > _MAX_ECHOED_BODY_CHARS,
         ),
         model_sees=model_sees,
-        error=(
-            "The server's tools have changed since you approved them ("
-            + "; ".join(notes)
-            + "). Re-connect it to approve the current list."
-        ) if notes else None,
+        **drift,
     )
