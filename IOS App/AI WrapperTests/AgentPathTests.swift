@@ -6,7 +6,7 @@ import Foundation
 struct AgentPathTests {
     private static let nodeTypeCodes = [
         "GENERATION", "RESPONSE_GENERATOR", "TOOL_EXECUTOR", "MEMORY", "HUMAN_INPUT",
-        "QUERY_ANALYZER", "QUERY_REWRITER", "RESULT_RANKER", "FOR_EACH", "LOOP", "PARALLEL",
+        "QUERY_ANALYZER", "QUERY_REWRITER", "RESULT_RANKER", "FOR_EACH", "LOOP", "PARALLEL", "ROUTE",
     ]
 
     private func titles(_ path: AgentPath) -> [String] { path.chips.map(\.title) }
@@ -177,6 +177,10 @@ struct AgentPathTests {
             }
         }
         #expect(AgentPath(agent: unknown).chips[0].line == "Step")
+        var routed = AgentFixtures.systemDefault
+        routed.nodes[0].nodeType = "ROUTE"
+        #expect(AgentPath(agent: routed).chips[0].line == "Route")
+        #expect(AgentPath(agent: routed).chips[0].kind == .route)
     }
 
     @Test func theUsageLineMatchesTheWeb() {
