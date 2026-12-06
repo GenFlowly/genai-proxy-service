@@ -181,6 +181,14 @@ steps:
       output:
         - { key: verdict, label: Verdict, type: choice, choices: [approved, fixable, unsafe] }
         - { key: issues, label: Issues, type: text, description: "Each issue and what to change, or empty." }
+  - id: check_verdict
+    type: ROUTE
+    name: Check the verdict
+    config:
+      paths:
+        - { id: approved, key: verdict, op: is, value: approved }
+        - { id: fixable, key: verdict, op: is, value: fixable }
+        - { id: unsafe, key: verdict, op: is, value: unsafe }
   - id: revise
     type: RESPONSE_GENERATOR
     name: Revise
@@ -204,7 +212,8 @@ routes:
   - { from: align, to: per_claim }
   - { from: per_claim, to: report }
   - { from: report, to: reviewer }
-  - { from: reviewer, route: verdict, approved: END, fixable: revise, unsafe: revise }
+  - { from: reviewer, to: check_verdict }
+  - { from: check_verdict, type: rules, approved: END, fixable: revise, unsafe: revise, __default__: END }
   - { from: revise, to: END }
 helpers: []
 instructions: []

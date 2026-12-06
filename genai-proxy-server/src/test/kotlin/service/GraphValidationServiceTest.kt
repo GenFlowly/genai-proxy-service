@@ -475,6 +475,145 @@ class GraphValidationServiceTest {
         assertEquals(mapOf("nodeId" to "P", "branch" to "2", "stepId" to "X"), branch.params)
     }
 
+    // ── Route steps ──────────────────────────────────────────────────────────
+
+    private val routeNames = mapOf("J" to "Judge", "R" to "Check the verdict", "Z" to "Answer", "Y" to "Fallback")
+
+    private val approvedPath = """{"id":"approved","key":"verdict","op":"is","value":"approved"}"""
+
+    private fun rulesEdge(routes: String, extra: String = "") =
+        """{"from":"R","condition_type":"rules"$extra,"routes":$routes}"""
+
+    /** Judge writes verdict, then the Route step R leads on to Answer or Fallback. */
+    private fun checkRoute(
+        paths: String = "[$approvedPath]",
+        conditional: List<String> = listOf(rulesEdge("""{"approved":"Z","__default__":"Y"}""")),
+        plain: List<String> = emptyList(),
+    ) = GraphValidationService.check(
+        nodeIds = listOf("J", "R", "Z", "Y"),
+        nodeTypeById = mapOf("J" to "QUERY_ANALYZER", "R" to "ROUTE", "Z" to "RESPONSE_GENERATOR", "Y" to "RESPONSE_GENERATOR"),
+        entryPoint = "J",
+        edgesJson = """{"edges":[${(listOf("""{"from":"J","to":"R"}""", """{"from":"Z","to":"__end__"}""", """{"from":"Y","to":"__end__"}""") + plain).joinToString(",")}],
+            "conditional_edges":[${conditional.joinToString(",")}]}""",
+        maxIterations = 10,
+        name = null,
+        isDefault = null,
+        isOnlyGraph = false,
+        nodePatchConfigs = emptyMap(),
+        nodeConfigs = mapOf(
+            "J" to """{"output_key":"verdict","input_template":"{original_query}"}""",
+            "R" to """{"paths":$paths}""",
+            "Z" to """{"output_key":"generated_response","input_template":"{original_query}"}""",
+            "Y" to """{"output_key":"generated_response","input_template":"{original_query}"}""",
+        ),
+        nodeNames = routeNames,
+    )
+
+    @Test
+    fun `a Route step with its paths and Otherwise is accepted, with or without a blank condition_key`() {
+        val paths = """[$approvedPath,
+            {"id":"high","key":"verdict.score","op":"greater_than","value":"0.8"},
+            {"id":"low","key":"verdict.score","op":"less_than","value":2},
+            {"id":"none","key":"verdict","op":"is_empty"},
+            {"id":"some","key":"verdict","op":"is_not_empty","value":null},
+            {"id":"has","key":"verdict","op":"contains","value":"ok"},
+            {"id":"hasnt","key":"verdict","op":"not_contains","value":"bad"},
+            {"id":"other","key":"verdict","op":"is_not","value":"approved"}]"""
+        val routes = """{"approved":"Z","high":"Z","low":"Y","none":"Y","some":"Y","has":"Z","hasnt":"Y","other":"Z","__default__":"Z"}"""
+        for (extra in listOf("", ",\"condition_key\":\"\"", ",\"condition_key\":\" \"")) {
+            val result = checkRoute(paths, listOf(rulesEdge(routes, extra)))
+            assertEquals(emptyList(), result.issues, extra)
+        }
+    }
+
+    @Test
+    fun `a route type that isn't one of the five is rejected, naming the step`() {
+        val issue = checkRoute(conditional = listOf(rulesEdge("""{"approved":"Z","__default__":"Y"}"""),
+            """{"from":"J","condition_key":"verdict","condition_type":"regex","routes":{"a":"R"}}""")).issues.first()
+        assertEquals(
+            ValidationIssue("J", "edges", "Step “Judge” has an unknown route type “regex”; use one of bool, list_empty, value, tool_route, rules.",
+                null, "AGENT_CONDITIONAL_EDGE_TYPE_INVALID",
+                mapOf("name" to "Judge", "conditionType" to "regex", "allowed" to "bool, list_empty, value, tool_route, rules")),
+            issue,
+        )
+    }
+
+    @Test
+    fun `only a Route step routes by rules`() {
+        val issues = checkRoute(
+            plain = listOf("""{"from":"R","to":"Z"}"""),
+            conditional = listOf("""{"from":"J","condition_type":"rules","routes":{"approved":"R","__default__":"R"}}"""),
+        ).issues.filter { it.code == "AGENT_RULES_EDGE_NOT_FROM_ROUTE" }
+        assertEquals(listOf("J" to "Step “Judge” routes by rules, which only a Route step can do."), issues.map { it.stepId to it.message })
+    }
+
+    @Test
+    fun `a Route step leads on only through one rules edge`() {
+        val cases = listOf(
+            "a plain edge too" to checkRoute(plain = listOf("""{"from":"R","to":"Z"}""")),
+            "plain edges alone" to checkRoute(conditional = emptyList(), plain = listOf("""{"from":"R","to":"Z"}""", """{"from":"R","to":"Y"}""")),
+            "a value edge" to checkRoute(conditional = listOf(
+                """{"from":"R","condition_key":"verdict","condition_type":"value","routes":{"approved":"Z","__default__":"Y"}}""")),
+            "two rules edges" to checkRoute(conditional = listOf(
+                rulesEdge("""{"approved":"Z","__default__":"Y"}"""), rulesEdge("""{"approved":"Y","__default__":"Z"}"""))),
+        )
+        for ((case, result) in cases) {
+            assertEquals(
+                listOf(ValidationIssue("R", "edges", "Route “Check the verdict” leads on only through its paths and Otherwise.",
+                    null, "AGENT_ROUTE_EDGES_INVALID", mapOf("name" to "Check the verdict"))),
+                result.issues, case,
+            )
+        }
+    }
+
+    @Test
+    fun `a Route step's edge needs Otherwise and exactly its paths`() {
+        fun codes(routes: String, paths: String = "[$approvedPath]") =
+            checkRoute(paths, listOf(rulesEdge(routes))).issues.filter { it.stepId == "R" }.map { Triple(it.stepId, it.field, it.message) }
+
+        assertEquals(listOf(Triple("R", "edges", "Route “Check the verdict” needs an Otherwise path.")), codes("""{"approved":"Z"}"""))
+        assertEquals(listOf(Triple("R", "edges", "Route “Check the verdict” leads on from “maybe”, which isn't one of its paths.")),
+            codes("""{"approved":"Z","maybe":"Z","__default__":"Y"}"""))
+        assertEquals(listOf(Triple("R", "edges", "Route “Check the verdict”: connect path “fixable” to a step or End.")),
+            codes("""{"approved":"Z","__default__":"Y"}""",
+                """[$approvedPath,{"id":"fixable","key":"verdict","op":"is","value":"fixable"}]"""))
+        assertEquals(listOf(
+            Triple("R", "edges", "Route “Check the verdict” needs an Otherwise path."),
+            Triple("R", "edges", "Route “Check the verdict”: connect path “approved” to a step or End."),
+        ), checkRoute(conditional = emptyList()).issues.filter { it.stepId == "R" }.map { Triple(it.stepId, it.field, it.message) })
+    }
+
+    @Test
+    fun `a Route step's paths are checked one by one`() {
+        val cases = listOf(
+            "[]" to "Route “Check the verdict” needs at least one path.",
+            """[{"key":"verdict","op":"is","value":"approved"}]""" to "Route “Check the verdict”: path 1 needs an id.",
+            """[$approvedPath,"oops"]""" to "Route “Check the verdict”: path 2 needs an id.",
+            """[{"id":"__default__","key":"verdict","op":"is","value":"approved"}]""" to
+                "Route “Check the verdict”: path 1 can't be called __default__, which is Otherwise.",
+            """[$approvedPath,$approvedPath]""" to "Route “Check the verdict” has two paths called “approved”.",
+            """[{"id":"approved","key":" ","op":"is","value":"approved"}]""" to "Route “Check the verdict”: path “approved” needs a key to check.",
+            """[{"id":"approved","key":"verdict","op":"matches","value":"a"}]""" to
+                "Route “Check the verdict”: path “approved” has an unknown comparison “matches”; use one of is, is_not, contains, not_contains, is_empty, is_not_empty, greater_than, less_than.",
+            """[{"id":"approved","key":"verdict","op":"is","value":" "}]""" to "Route “Check the verdict”: path “approved” needs a value to compare with.",
+            """[{"id":"approved","key":"verdict","op":"contains"}]""" to "Route “Check the verdict”: path “approved” needs a value to compare with.",
+            """[{"id":"approved","key":"verdict","op":"greater_than","value":"high"}]""" to
+                "Route “Check the verdict”: path “approved” compares with a number, and “high” isn't one.",
+        )
+        for ((paths, message) in cases) {
+            val issues = checkRoute(paths).issues
+            assertTrue(issues.any { it.stepId == "R" && it.field == "config" && it.message == message }, "$paths: $issues")
+        }
+    }
+
+    @Test
+    fun `a Route step inside a flow step is still refused`() {
+        val e = assertFailsWith<IllegalArgumentException> {
+            validateLoop(goodLoop.replace("\"R\"]", "\"Q\"]"), extra = mapOf("Q" to ("ROUTE" to """{"paths":[$approvedPath]}""")))
+        }
+        assertTrue(e.message!!.contains("holds LLM and Memory steps only ('Q' is ROUTE)"), e.message)
+    }
+
     @Test
     fun `a raw cycle outside a Loop step is still rejected`() {
         val e = assertFailsWith<IllegalArgumentException> {

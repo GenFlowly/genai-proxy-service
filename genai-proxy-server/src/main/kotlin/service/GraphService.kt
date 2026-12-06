@@ -262,6 +262,7 @@ class GraphService(
             nodePatchConfigs = configById,
             requestVariables = readsRequestVariables(req.category?.let { AgentCategory.parse(it).name }),
             toolNames        = knownToolNames(SYSTEM_GRAPH_OWNER),
+            nodeNames        = req.nodes.associate { nodeIdByTempId.getValue(it.tempId) to it.name },
         )
         configById.forEach { (nodeId, config) ->
             validateInstructionRef(nodeId, config, nodeTypeById[nodeId])
@@ -733,6 +734,7 @@ class GraphService(
             nodeConfigs      = agent.nodes.associate { it.nodeId to it.config },
             requestVariables = readsRequestVariables(agent.category),
             toolNames        = knownToolNames(if (agent.isSystem) SYSTEM_GRAPH_OWNER else customerId),
+            nodeNames        = agent.nodes.associate { it.nodeId to it.name },
         )
         return AgentValidationResponse(result.issues.isEmpty(), result.issues, result.readableKeys, result.warnings)
     }
@@ -813,6 +815,7 @@ class GraphService(
             nodePatchConfigs = configById,
             requestVariables = readsRequestVariables(req.category?.let { AgentCategory.parse(it).name }),
             toolNames        = knownToolNames(ownerId),
+            nodeNames        = req.nodes.associate { idMap.getValue(it.tempId) to it.name },
         )
         configById.forEach { (nodeId, config) ->
             validateInstructionRef(nodeId, config, nodeTypeById[nodeId])
@@ -976,6 +979,9 @@ class GraphService(
             requestVariables = readsRequestVariables(
                 req.category?.let { AgentCategory.parse(it).name } ?: categoryOf(graphId, currentGraph, ownerId)),
             toolNames        = knownToolNames(ownerId),
+            nodeNames        = nodeById.filterKeys { it !in removeSet }.mapValues { (_, item) -> item[NODE_NAME_KEY]?.s() ?: "" } +
+                req.nodes.orEmpty().mapNotNull { patch -> patch.name?.let { patch.nodeId to it } } +
+                addNodes.associate { idMap.getValue(it.tempId) to it.name },
         )
         nodePatchConfigs.forEach { (nodeId, config) ->
             validateInstructionRef(nodeId, config, nodeTypeById[nodeId])
