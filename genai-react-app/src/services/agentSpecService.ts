@@ -32,6 +32,7 @@ export async function renderAgentSpec(
                 name: graph.name,
                 category,
                 maxIterations: graph.maxIterations,
+                inputName: graph.inputName,
                 entryPoint: graph.entryPoint,
                 edges: graph.edges,
                 nodes: graph.nodes.map(n => ({ nodeId: n.nodeId, nodeType: n.nodeType, name: n.name, config: n.config })),

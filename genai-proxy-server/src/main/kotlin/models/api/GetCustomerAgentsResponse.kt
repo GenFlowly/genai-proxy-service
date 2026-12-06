@@ -29,6 +29,8 @@ data class AgentResponse(
     val nodes: List<AgentNodeResponse>,
     /** Editor canvas layout JSON ({"positions":{...}}); null when never saved from the editor. */
     val layout: String? = null,
+    /** The agent's name for the person's message; null reads "Prompt". */
+    val inputName: String? = null,
     /**
      * True when this is an admin-published System-owned agent, visible to every
      * customer read-only. Customers edit one by forking it explicitly

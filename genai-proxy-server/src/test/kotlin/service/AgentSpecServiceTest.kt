@@ -1,6 +1,9 @@
 package com.genflowly.service
 
+import com.genflowly.models.AgentInputName
 import com.genflowly.models.api.CreateGraphAgentRequest
+import com.genflowly.models.api.EditorGraph
+import com.genflowly.models.api.EditorGraphNode
 import com.genflowly.models.api.Helper
 import com.genflowly.models.api.NewAgentNode
 import kotlinx.coroutines.test.runTest
@@ -101,6 +104,36 @@ class AgentSpecServiceTest {
         assertEquals(listOf("Fact checker"), second.helpersReused)
         assertEquals(listOf("Careful answers"), second.instructionsReused)
         assertTrue(second.helpersCreated.isEmpty() && second.instructionsCreated.isEmpty())
+    }
+
+    @Test
+    fun `the person's message keeps the agent's name through export and import, on one line of at most 40 characters`() = runTest {
+        val named = fixture.replace("maxRounds: 12\n", "maxRounds: 12\ninputName: \"  User\n question  \"\n")
+        val first = specs.import("A", named, null, null).agent
+        assertEquals("User question", first.inputName)
+        val exported = exportYaml("A", first.graphId)
+        assertTrue("maxRounds: 12\ninputName: User question\nsteps:" in exported, exported)
+        assertEquals("User question", specs.import("A", exported, "yaml", null).agent.inputName)
+
+        val long = specs.import("A", fixture.replace("maxRounds: 12\n", "maxRounds: 12\ninputName: ${"x".repeat(60)}\n"), null, null).agent
+        assertEquals("x".repeat(AgentInputName.MAX), long.inputName)
+
+        val unnamed = specs.import("A", fixture, null, null).agent
+        assertNull(unnamed.inputName)
+        assertFalse("inputName" in exportYaml("A", unnamed.graphId))
+    }
+
+    @Test
+    fun `the Code view's spec carries the editor's name for the person's message, and applying it gives it back`() = runTest {
+        val first = specs.import("A", fixture, null, null).agent
+        val graph = EditorGraph(
+            name = first.name, maxIterations = first.maxIterations, inputName = "Request", entryPoint = first.entryPoint,
+            edges = first.edges, nodes = first.nodes.map { EditorGraphNode(it.nodeId, it.nodeType, it.name, it.config) },
+        )
+        val shown = specs.specOf("A", graph)
+        val text = specs.render(shown.spec, "yaml")
+        assertTrue("inputName: Request" in text, text)
+        assertEquals("Request", specs.validate("A", text, "yaml", shown.stepIds).graph?.inputName)
     }
 
     @Test

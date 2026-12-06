@@ -8,6 +8,7 @@ import com.genflowly.DynamoDBConstants.GRAPH_ENTRY_POINT_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_ID_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_IS_DEFAULT_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_LAYOUT_KEY
+import com.genflowly.DynamoDBConstants.GRAPH_INPUT_NAME_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_MAX_ITERATIONS_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_NAME_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_NODE_IDS_KEY
@@ -24,6 +25,7 @@ import com.genflowly.LOOP_NODE_TYPE
 import com.genflowly.PARALLEL_NODE_TYPE
 import com.genflowly.TOOL_EXECUTOR_NODE_TYPE
 import com.genflowly.models.AgentCategory
+import com.genflowly.models.AgentInputName
 import com.genflowly.repository.CustomerToolsRepository
 import com.genflowly.models.api.AgentValidationResponse
 import com.genflowly.models.BuiltinTools
@@ -274,6 +276,7 @@ class GraphService(
             maxIterations = req.maxIterations,
             layout = req.layout,
             category = req.category?.let { AgentCategory.parse(it).name },
+            inputName = AgentInputName.normalize(req.inputName),
         )
         if (!created) {
             logger.info { "Seeded graph $graphId already exists — another instance won; reusing it" }
@@ -352,6 +355,7 @@ class GraphService(
             maxIterations = systemGraph[GRAPH_MAX_ITERATIONS_KEY]?.n()?.toInt() ?: 10,
             layout = systemGraph[GRAPH_LAYOUT_KEY]?.s()?.let { substituteNodeIds(it, idMap) },
             category = category ?: systemGraph[GRAPH_CATEGORY_KEY]?.s(),
+            inputName = systemGraph[GRAPH_INPUT_NAME_KEY]?.s(),
         )
         logger.info { "Forked System graph into $newGraphId for customer $customerId" }
         val forked = graphRepository.getCustomerGraph(newGraphId)
@@ -824,6 +828,7 @@ class GraphService(
             maxIterations = req.maxIterations,
             layout = layout,
             category = (req.category?.let { AgentCategory.parse(it) } ?: AgentCategory.CONVERSATION).name,
+            inputName = AgentInputName.normalize(req.inputName),
         )
         logger.info { "Created graph agent $graphId ('${req.name}', ${nodeIds.size} node(s)) for $ownerId" }
         bumpAgentsVersion(ownerId)
@@ -1004,6 +1009,8 @@ class GraphService(
             layout        = mergedLayout,
             // null keeps the stored category (repo-level merge, like layout)
             category      = patchedCategory,
+            // null keeps the stored name; a blank one clears it
+            inputName     = req.inputName?.let { AgentInputName.normalize(it) ?: "" },
         )
         logger.info { "Updated agent $graphId for $ownerId (${addNodes.size} added, ${removeSet.size} removed node(s))" }
         bumpAgentsVersion(ownerId)
@@ -1181,6 +1188,7 @@ class GraphService(
             maxIterations = graphItem[GRAPH_MAX_ITERATIONS_KEY]?.n()?.toInt() ?: 10,
             edges = graphItem[GRAPH_EDGES_KEY]?.s() ?: "{}",
             layout = graphItem[GRAPH_LAYOUT_KEY]?.s(),
+            inputName = graphItem[GRAPH_INPUT_NAME_KEY]?.s(),
             isSystem = isSystem,
             requestType = requestTypeByGraphId[graphId],
             category = category,

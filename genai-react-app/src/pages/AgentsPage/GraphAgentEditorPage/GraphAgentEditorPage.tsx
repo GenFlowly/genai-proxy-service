@@ -114,6 +114,7 @@ export function buildUpdateAgentRequest(loaded: Agent, emitted: AgentGraph): Upd
     if (emitted.entryPoint !== loaded.entryPoint) req.entryPoint = emitted.entryPoint
     if (emitted.edges !== loaded.edges) req.edges = emitted.edges
     if (emitted.layout !== undefined && emitted.layout !== loaded.layout) req.layout = emitted.layout
+    if ((emitted.inputName ?? '') !== (loaded.inputName ?? '')) req.inputName = emitted.inputName ?? ''
 
     const loadedById = new Map(loaded.nodes.map(n => [n.nodeId, n]))
     const patches: UpdateAgentNodePatch[] = []
@@ -501,6 +502,7 @@ export default function GraphAgentEditorPage() {
             isDefault: agent.isDefault,
             entryPoint: agent.entryPoint,
             maxIterations: agent.maxIterations,
+            ...(agent.inputName ? { inputName: agent.inputName } : {}),
             edges: agent.edges,
             layout: agent.layout,
             nodes: agent.nodes.map(n => ({
@@ -549,6 +551,7 @@ export default function GraphAgentEditorPage() {
                     edges: emitted.edges,
                     category: newAgentCategory,
                     ...(emitted.layout !== undefined ? { layout: emitted.layout } : {}),
+                    ...(emitted.inputName ? { inputName: emitted.inputName } : {}),
                     ...(emitted.isDefault !== undefined ? { isDefault: emitted.isDefault } : {}),
                     nodes: emitted.nodes.map(n => ({
                         tempId: n.nodeId,

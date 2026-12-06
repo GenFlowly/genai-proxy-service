@@ -48,6 +48,7 @@ class ForkAgentTest {
         latestVersion: Int = 3,
         isDefault: Boolean = false,
         category: String? = null,
+        inputName: String? = null,
     ): Map<String, AttributeValue> = mapOf(
         "customerId" to av(SYSTEM_GRAPH_OWNER),
         "graphId" to av(graphId),
@@ -58,7 +59,8 @@ class ForkAgentTest {
         "entryPoint" to av("NOD-SYS"),
         "maxIterations" to AttributeValue.builder().n("1").build(),
         "latestVersion" to AttributeValue.builder().n(latestVersion.toString()).build(),
-    ) + (category?.let { mapOf("category" to av(it)) } ?: emptyMap())
+    ) + (category?.let { mapOf("category" to av(it)) } ?: emptyMap()) +
+        (inputName?.let { mapOf("inputName" to av(it)) } ?: emptyMap())
 
     private val systemNode = mapOf(
         "nodeId" to av("NOD-SYS"),
@@ -76,6 +78,7 @@ class ForkAgentTest {
                 customerId = any(), graphId = any(), name = any(), isDefault = any(),
                 nodeIds = any(), edges = any(), entryPoint = any(),
                 maxIterations = any(), layout = anyNullable(), category = anyNullable(),
+                inputName = anyNullable(),
             )
         } answers {
             holder.written = mapOf(
@@ -88,7 +91,8 @@ class ForkAgentTest {
                 "edges" to av(arg(5)),
                 "entryPoint" to av(arg(6)),
                 "maxIterations" to AttributeValue.builder().n(arg<Int>(7).toString()).build(),
-            ) + (arg<String?>(9)?.let { mapOf("category" to av(it)) } ?: emptyMap())
+            ) + (arg<String?>(9)?.let { mapOf("category" to av(it)) } ?: emptyMap()) +
+                (arg<String?>(10)?.let { mapOf("inputName" to av(it)) } ?: emptyMap())
         }
         val sourceId = source["graphId"]!!.s()
         coEvery { graphRepo.getCustomerGraph(any()) } answers {
@@ -116,6 +120,43 @@ class ForkAgentTest {
         assertEquals(null, fork.lastUsedAt)
         assertFalse(fork.isSystem)
         assertFalse(fork.isDefault)
+    }
+
+    @Test
+    fun `a fork keeps the System agent's name for the person's message`() = runTest {
+        val source = systemGraph("GRP-NAMED", "Claim comparison", inputName = "User question")
+        captureForkWrite(source)
+        coEvery { mapRepo.listMapEntries(any()) } returns emptyList()
+
+        assertEquals("User question", service.forkAgent("CU1", "GRP-NAMED").inputName)
+    }
+
+    @Test
+    fun `an update sends the name for the person's message only when asked, as one line, or blank to clear it`() = runTest {
+        val own = systemGraph("GRP-OWN", "Mine", inputName = "User question")
+            .plus("customerId" to av("CU1"))
+        coEvery { graphRepo.getCustomerGraph("GRP-OWN") } returns own
+        coEvery { graphRepo.listCustomerGraphNodes("CU1") } returns listOf(systemNode)
+        coEvery { graphRepo.listCustomerGraphs("CU1") } returns listOf(own)
+        val passed = mutableListOf<String?>()
+        coEvery {
+            graphRepo.updateCustomerGraph(
+                graphId = any(), name = any(), isDefault = any(), nodeIds = any(),
+                edges = any(), entryPoint = any(), maxIterations = any(),
+                layout = anyNullable(), category = anyNullable(), inputName = anyNullable(),
+            )
+        } answers {
+            passed += arg<String?>(9)
+            own
+        }
+
+        service.updateAgent("CU1", "GRP-OWN", UpdateAgentRequest(name = "Still mine"))
+        service.updateAgent("CU1", "GRP-OWN", UpdateAgentRequest(inputName = "  The\n  request "))
+        service.updateAgent("CU1", "GRP-OWN", UpdateAgentRequest(inputName = "   "))
+
+        // null keeps the stored name in the repository; "" clears it
+        assertEquals(listOf(null, "The request", ""), passed)
+        assertEquals("User question", service.getAgent("CU1", "GRP-OWN").inputName)
     }
 
     @Test

@@ -39,6 +39,7 @@ class AgentSpecFixture {
             repo.createCustomerGraph(
                 customerId = any(), graphId = any(), name = any(), isDefault = any(), nodeIds = any(),
                 edges = any(), entryPoint = any(), maxIterations = any(), layout = anyNullable(), category = anyNullable(),
+                inputName = anyNullable(),
             )
         } answers {
             writes++
@@ -52,30 +53,34 @@ class AgentSpecFixture {
                 "edges" to s(arg(5)),
                 "entryPoint" to s(arg(6)),
                 "maxIterations" to AttributeValue.builder().n(arg<Int>(7).toString()).build(),
-            ) + (arg<String?>(9)?.let { mapOf("category" to s(it)) } ?: emptyMap())
+            ) + (arg<String?>(9)?.let { mapOf("category" to s(it)) } ?: emptyMap()) +
+                (arg<String?>(10)?.let { mapOf("inputName" to s(it)) } ?: emptyMap())
         }
         coEvery {
             repo.createCustomerGraphIfAbsent(
                 customerId = any(), graphId = any(), name = any(), isDefault = any(), nodeIds = any(),
                 edges = any(), entryPoint = any(), maxIterations = any(), layout = anyNullable(), category = anyNullable(),
+                inputName = anyNullable(),
             )
         } answers {
             val graphId = secondArg<String>()
             if (graphId in graphs) return@answers false
             writes++
-            graphs[graphId] = graphItem(firstArg(), graphId, thirdArg(), arg(4), arg(5), arg(6), arg(7), arg(9))
+            graphs[graphId] = graphItem(firstArg(), graphId, thirdArg(), arg(4), arg(5), arg(6), arg(7), arg(9), arg(10))
             true
         }
         coEvery {
             repo.updateCustomerGraph(
                 graphId = any(), name = any(), isDefault = any(), nodeIds = any(), edges = any(), entryPoint = any(),
-                maxIterations = any(), layout = anyNullable(), category = anyNullable(),
+                maxIterations = any(), layout = anyNullable(), category = anyNullable(), inputName = anyNullable(),
             )
         } answers {
             writes++
             val graphId = firstArg<String>()
-            val owner = graphs.getValue(graphId)["customerId"]!!.s()
-            graphItem(owner, graphId, secondArg(), arg(3), arg(4), arg(5), arg(6), arg(8)).also { graphs[graphId] = it }
+            val stored = graphs.getValue(graphId)
+            val owner = stored["customerId"]!!.s()
+            val inputName = arg<String?>(9).let { if (it == null) stored["inputName"]?.s() else it.ifEmpty { null } }
+            graphItem(owner, graphId, secondArg(), arg(3), arg(4), arg(5), arg(6), arg(8), inputName).also { graphs[graphId] = it }
         }
         coEvery { repo.getCustomerGraph(any()) } answers { graphs[firstArg()] }
         coEvery { repo.setGraphTemplate(any(), any()) } answers {
@@ -105,7 +110,7 @@ class AgentSpecFixture {
 
     private fun graphItem(
         owner: String, graphId: String, name: String, nodeIds: List<String>, edges: String, entryPoint: String,
-        maxIterations: Int, category: String?,
+        maxIterations: Int, category: String?, inputName: String? = null,
     ) = mapOf(
         "customerId" to s(owner),
         "graphId" to s(graphId),
@@ -115,7 +120,8 @@ class AgentSpecFixture {
         "edges" to s(edges),
         "entryPoint" to s(entryPoint),
         "maxIterations" to AttributeValue.builder().n(maxIterations.toString()).build(),
-    ) + (category?.let { mapOf("category" to s(it)) } ?: emptyMap())
+    ) + (category?.let { mapOf("category" to s(it)) } ?: emptyMap()) +
+        (inputName?.let { mapOf("inputName" to s(it)) } ?: emptyMap())
 
     val helperRepo = mockk<HelperRepository>().also { repo ->
         coEvery { repo.listHelpers(any()) } answers { helpers.filterKeys { it.first == firstArg<String>() }.values.toList() }

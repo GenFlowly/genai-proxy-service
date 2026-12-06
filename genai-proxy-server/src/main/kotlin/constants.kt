@@ -88,6 +88,9 @@ object DynamoDBConstants {
     // Editor canvas layout: JSON {"positions":{"<nodeId>":{"x":n,"y":n}}}. Purely
     // presentational — never read by the graph runtime.
     const val GRAPH_LAYOUT_KEY = "layout"
+    // The agent's name for the person's message ({original_query}); absent reads
+    // "Prompt". Presentational: templates and the runtime keep the key.
+    const val GRAPH_INPUT_NAME_KEY = "inputName"
     // AgentCategory name (CONVERSATION|MEMORY|TITLE_CREATOR|INSTRUCTIONS); may be
     // absent on graphs created before categories — responses then derive it from
     // the request-agent map, else default CONVERSATION.

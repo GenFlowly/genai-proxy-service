@@ -79,6 +79,7 @@ class AgentTemplateService(
         graphService.updateAgent(SYSTEM_GRAPH_OWNER, graphId, UpdateAgentRequest(
             name = graph.name,
             maxIterations = graph.maxIterations,
+            inputName = graph.inputName ?: "",
             entryPoint = graph.entryPoint,
             edges = graph.edges,
             nodes = kept.map { UpdateAgentNodePatch(it.nodeId, it.name, it.config) },

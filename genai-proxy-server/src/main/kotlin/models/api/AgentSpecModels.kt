@@ -29,6 +29,8 @@ data class EditorGraph(
     val name: String,
     val category: String? = null,
     val maxIterations: Int = 10,
+    /** The agent's name for the person's message; null reads "Prompt". */
+    val inputName: String? = null,
     val entryPoint: String,
     val edges: String,
     val nodes: List<EditorGraphNode>,

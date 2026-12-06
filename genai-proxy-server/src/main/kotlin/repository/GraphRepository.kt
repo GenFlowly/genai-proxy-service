@@ -15,6 +15,7 @@ import com.genflowly.DynamoDBConstants.GRAPH_ENTRY_POINT_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_ID_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_IS_DEFAULT_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_LAYOUT_KEY
+import com.genflowly.DynamoDBConstants.GRAPH_INPUT_NAME_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_MAX_ITERATIONS_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_NAME_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_NODE_IDS_KEY
@@ -286,10 +287,11 @@ class GraphRepository(
         maxIterations: Int = 10,
         layout: String? = null,
         category: String? = null,
+        inputName: String? = null,
     ) = withContext(Dispatchers.IO) {
         try {
             val now = Instant.now().toString()
-            val baseFields = graphBaseFields(name, isDefault, nodeIds, edges, entryPoint, maxIterations, layout, category)
+            val baseFields = graphBaseFields(name, isDefault, nodeIds, edges, entryPoint, maxIterations, layout, category, inputName)
             val historyItem = baseFields + mapOf(
                 GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
                 VERSION_KEY to AttributeValue.builder().n("1").build(),
@@ -330,9 +332,10 @@ class GraphRepository(
         maxIterations: Int = 10,
         layout: String? = null,
         category: String? = null,
+        inputName: String? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         val now = Instant.now().toString()
-        val baseFields = graphBaseFields(name, isDefault, nodeIds, edges, entryPoint, maxIterations, layout, category)
+        val baseFields = graphBaseFields(name, isDefault, nodeIds, edges, entryPoint, maxIterations, layout, category, inputName)
         val currentItem = baseFields + mapOf(
             GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
             VERSION_KEY to AttributeValue.builder().n("0").build(),
@@ -372,6 +375,7 @@ class GraphRepository(
         maxIterations: Int,
         layout: String?,
         category: String?,
+        inputName: String?,
     ): Map<String, AttributeValue> {
         val nodeIdAttrList = nodeIds.map { AttributeValue.builder().s(it).build() }
         return mapOf(
@@ -383,7 +387,8 @@ class GraphRepository(
             GRAPH_MAX_ITERATIONS_KEY to AttributeValue.builder().n(maxIterations.toString()).build(),
         ) +
             (layout?.let { mapOf(GRAPH_LAYOUT_KEY to AttributeValue.builder().s(it).build()) } ?: emptyMap()) +
-            (category?.let { mapOf(GRAPH_CATEGORY_KEY to AttributeValue.builder().s(it).build()) } ?: emptyMap())
+            (category?.let { mapOf(GRAPH_CATEGORY_KEY to AttributeValue.builder().s(it).build()) } ?: emptyMap()) +
+            (inputName?.let { mapOf(GRAPH_INPUT_NAME_KEY to AttributeValue.builder().s(it).build()) } ?: emptyMap())
     }
 
     /** One customer's use of one agent. */
@@ -456,6 +461,7 @@ class GraphRepository(
         maxIterations: Int,
         layout: String? = null,
         category: String? = null,
+        inputName: String? = null,
     ): Map<String, AttributeValue> = withContext(Dispatchers.IO) {
         val current = getCustomerGraph(graphId) ?: error("Graph $graphId not found")
         val latestVersion = current[LATEST_VERSION_KEY]?.n()?.toInt() ?: 1
@@ -464,10 +470,11 @@ class GraphRepository(
         val createdAt = current["createdAt"]?.s() ?: Instant.now().toString()
         val now = Instant.now().toString()
 
-        // layout/category=null keeps the stored value (callers pass them only when changed)
+        // layout/category/inputName=null keeps the stored value (callers pass them only when changed); inputName "" clears it
         val mergedLayout = layout ?: current[GRAPH_LAYOUT_KEY]?.s()
         val mergedCategory = category ?: current[GRAPH_CATEGORY_KEY]?.s()
-        val baseFields = graphBaseFields(name, isDefault, nodeIds, edges, entryPoint, maxIterations, mergedLayout, mergedCategory)
+        val mergedInputName = if (inputName == null) current[GRAPH_INPUT_NAME_KEY]?.s() else inputName.ifEmpty { null }
+        val baseFields = graphBaseFields(name, isDefault, nodeIds, edges, entryPoint, maxIterations, mergedLayout, mergedCategory, mergedInputName)
         val historyItem = baseFields + mapOf(
             GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
             VERSION_KEY to AttributeValue.builder().n(nextVersion.toString()).build(),
@@ -715,7 +722,7 @@ class GraphRepository(
             val restoredFields = listOf(
                 GRAPH_NAME_KEY, GRAPH_IS_DEFAULT_KEY, GRAPH_NODE_IDS_KEY,
                 GRAPH_EDGES_KEY, GRAPH_ENTRY_POINT_KEY, GRAPH_MAX_ITERATIONS_KEY,
-                GRAPH_LAYOUT_KEY
+                GRAPH_LAYOUT_KEY, GRAPH_INPUT_NAME_KEY
             ).mapNotNull { key -> target[key]?.let { key to it } }.toMap() +
                 // Category survives rollback to a pre-category snapshot: fall back
                 // to the live row's value rather than silently dropping it.

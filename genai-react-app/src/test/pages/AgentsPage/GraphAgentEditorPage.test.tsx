@@ -2,7 +2,7 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import '@testing-library/jest-dom';
-import GraphAgentEditorPage from '../../../pages/AgentsPage/GraphAgentEditorPage/GraphAgentEditorPage';
+import GraphAgentEditorPage, { buildUpdateAgentRequest } from '../../../pages/AgentsPage/GraphAgentEditorPage/GraphAgentEditorPage';
 import { useAuth } from '../../../context/AuthContext';
 import * as agentsService from '../../../services/agentsService';
 import * as instructionService from '../../../services/instructionService';
@@ -640,6 +640,27 @@ describe('GraphAgentEditorPage', () => {
         expect(agentsService.updateAgent).toHaveBeenCalledWith(mockToken, 'graph-001', {
             nodes: [{ nodeId: 'node-001', config: '{"input_template":"{query} extra"}' }],
         });
+    });
+
+    test("the agent's name for the person's message reaches the editor, and a save sends it only when it changed", async () => {
+        (agentsService.updateAgent as jest.Mock).mockResolvedValue({ ...baseAgent });
+        await renderLoadedEditor({ ...baseAgent, inputName: 'User question' });
+        expect(mockEditorProps.graph.inputName).toBe('User question');
+
+        const named = { ...emittedFrom(baseAgent), inputName: 'User question' };
+        await act(async () => mockEditorProps.onSave({ ...named, inputName: 'Request' }));
+        await waitFor(() => expect(agentsService.updateAgent).toHaveBeenCalledTimes(1));
+        expect(agentsService.updateAgent).toHaveBeenCalledWith(mockToken, 'graph-001', { inputName: 'Request' });
+    });
+
+    test('a save back to the default name clears it; an agent without one never sends it', async () => {
+        (agentsService.updateAgent as jest.Mock).mockResolvedValue({ ...baseAgent });
+        await renderLoadedEditor({ ...baseAgent, inputName: 'User question' });
+        await act(async () => mockEditorProps.onSave(emittedFrom(baseAgent)));
+        await waitFor(() => expect(agentsService.updateAgent).toHaveBeenCalledTimes(1));
+        expect(agentsService.updateAgent).toHaveBeenCalledWith(mockToken, 'graph-001', { inputName: '' });
+
+        expect(buildUpdateAgentRequest(baseAgent, emittedFrom(baseAgent))).toEqual({});
     });
 
     test('save with an added node sends addNodes with the tempId and the new edges', async () => {

@@ -91,6 +91,9 @@ data class UpdateAgentRequest(
      */
     val layout: String? = null,
 
+    /** The agent's name for the person's message; null keeps it, blank clears it (it reads "Prompt" again). */
+    val inputName: String? = null,
+
     /** [com.genflowly.models.AgentCategory] name; null keeps the current value. */
     val category: String? = null,
 )

@@ -31,6 +31,8 @@ export interface Agent {
     nodes: AgentNode[]
     /** Serialized canvas layout for the visual graph editor */
     layout?: string
+    /** The agent's name for the person's message; absent reads "Prompt". */
+    inputName?: string | null
     /**
      * True for admin-published System-owned agents, shared read-only across
      * customers. Editing one requires forking it first (POST .../fork).
@@ -86,6 +88,7 @@ export interface CreateGraphAgentRequest {
     entryPoint: string
     edges: string
     layout?: string
+    inputName?: string
     isDefault?: boolean
     /** Omitted → the server defaults to CONVERSATION. */
     category?: AgentCategory
@@ -110,6 +113,8 @@ export interface UpdateAgentRequest {
     entryPoint?: string
     edges?: string
     layout?: string
+    /** The agent's name for the person's message; omitted keeps it, '' clears it. */
+    inputName?: string
     /** Omitted → the stored category is kept. */
     category?: AgentCategory
     nodes?: UpdateAgentNodePatch[]

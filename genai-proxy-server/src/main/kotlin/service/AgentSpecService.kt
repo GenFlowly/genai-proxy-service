@@ -7,6 +7,7 @@ import com.genflowly.LOOP_NODE_TYPE
 import com.genflowly.PARALLEL_NODE_TYPE
 import com.genflowly.TOOL_EXECUTOR_NODE_TYPE
 import com.genflowly.models.AgentCategory
+import com.genflowly.models.AgentInputName
 import com.genflowly.models.GenerationNodeConfig
 import com.genflowly.models.GraphNodeTypes
 import com.genflowly.models.api.AgentNodeResponse
@@ -40,7 +41,8 @@ class AgentSpecInvalidException(val issues: List<ValidationIssue>) :
 /**
  * Agents as portable specs, YAML or JSON (specVersion 1):
  *
- * - `name`, `category`, `maxRounds`.
+ * - `name`, `category`, `maxRounds`, and `inputName`: the agent's name for
+ *   the person's message, which steps still read as `{original_query}`.
  * - `steps`: `{id, type, name, config}`. A For each or Loop step holds its
  *   steps under `steps`, a Parallel step its branches under
  *   `branches: [{steps}]`, with the rest of their config beside them.
@@ -86,6 +88,7 @@ class AgentSpecService(
                 isDefault = false,
                 entryPoint = graph.entryPoint,
                 maxIterations = graph.maxIterations,
+                inputName = graph.inputName,
                 edges = graph.edges,
                 nodes = graph.nodes.map { AgentNodeResponse(it.nodeId, it.nodeType, it.name, it.config) },
                 category = graph.category?.let { c -> AgentCategory.entries.firstOrNull { it.name == c.uppercase() }?.name }
@@ -181,16 +184,18 @@ class AgentSpecService(
         }
         nodes.forEach { n -> if (n.nodeId !in seen) outgoing[n.nodeId].orEmpty().forEach { routes += it } }
 
-        val spec = JsonObject(linkedMapOf(
+        val spec = JsonObject(linkedMapOf<String, JsonElement>(
             "specVersion" to JsonPrimitive(SPEC_VERSION),
             "name" to JsonPrimitive(agent.name),
             "category" to JsonPrimitive(agent.category.lowercase()),
             "maxRounds" to JsonPrimitive(agent.maxIterations),
-            "steps" to JsonArray(nodes.filter { it.nodeId !in inner && it.nodeId !in hidden }.map { stepJson(it.nodeId) }),
-            "routes" to JsonArray(routes),
-            "helpers" to JsonArray(helpers.withInstructionRefs(instructions.refs)),
-            "instructions" to JsonArray(instructions.specs),
-        ))
+        ).apply {
+            agent.inputName?.let { put("inputName", JsonPrimitive(it)) }
+            put("steps", JsonArray(nodes.filter { it.nodeId !in inner && it.nodeId !in hidden }.map { stepJson(it.nodeId) }))
+            put("routes", JsonArray(routes))
+            put("helpers", JsonArray(helpers.withInstructionRefs(instructions.refs)))
+            put("instructions", JsonArray(instructions.specs))
+        })
         val stepIds = specIds.entries.associate { (nodeId, specId) -> specId to nodeId } +
             folds.mapNotNull { (step, fold) -> specIds[step]?.let { "$it$LOOP_SUFFIX" to fold.toolsStep } }
         return ExportedSpec(spec, stepIds)
@@ -440,6 +445,7 @@ class AgentSpecService(
             name = plan.name,
             category = plan.category,
             maxIterations = plan.maxRounds,
+            inputName = plan.inputName,
             entryPoint = nodeIds.getValue(plan.entry),
             edges = ids(plan.edges.toString()),
             nodes = plan.steps.map { s ->
@@ -533,6 +539,7 @@ class AgentSpecService(
             entryPoint = plan.entry,
             edges = plan.edges.toString(),
             layout = null,
+            inputName = plan.inputName,
             isDefault = false,
             category = plan.category,
             nodes = nodes,
@@ -596,6 +603,7 @@ class AgentSpecService(
         val name: String,
         val category: String,
         val maxRounds: Int,
+        val inputName: String?,
         val steps: List<SpecStep>,
         val entry: String,
         val edges: JsonObject,
@@ -728,6 +736,7 @@ class AgentSpecService(
                     DEFAULT_MAX_ROUNDS
                 }
             }
+            val inputName = AgentInputName.normalize((root["inputName"] as? JsonPrimitive)?.contentOrNull)
 
             val instructions = readInstructions(root["instructions"])
             val helpers = readHelpers(root["helpers"], instructions.map { it.specId }.toSet())
@@ -746,6 +755,7 @@ class AgentSpecService(
                 name = name ?: "",
                 category = category,
                 maxRounds = maxRounds,
+                inputName = inputName,
                 steps = steps.toList(),
                 entry = entry,
                 edges = JsonObject(mapOf("edges" to JsonArray(edges.plain), "conditional_edges" to JsonArray(edges.conditional))),
@@ -1044,7 +1054,7 @@ class AgentSpecService(
         private const val LOOP_SUFFIX = "#tools"
         private val STEP_ID = Regex("^[A-Za-z][A-Za-z0-9_-]{0,63}$")
         private val NODE_TOKEN = Regex("""__[st]\d+""")
-        private val TOP_KEYS = listOf("specVersion", "name", "category", "maxRounds", "steps", "routes", "helpers", "instructions")
+        private val TOP_KEYS = listOf("specVersion", "name", "category", "maxRounds", "inputName", "steps", "routes", "helpers", "instructions")
         private val TOP_LEVEL_KEY = mapOf("routes" to "routes", "maxRounds" to "maxRounds", "name" to "name", "category" to "category")
         private val HELPER_KEYS = listOf("id", "name", "whenToUse", "vendor", "model", "tools", "maxRounds", "maxTurnTokens", "prompt", "instruction", "instructionVersion")
         private val ROUTE_KEYS = setOf("from", "to", "route", "type", "routes")
