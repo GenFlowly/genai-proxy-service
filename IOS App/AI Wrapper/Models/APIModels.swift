@@ -361,6 +361,11 @@ struct Agent: Codable, Identifiable, Equatable {
     var category: String?
     var createdAt: String?
     var updatedAt: String?
+    /// Chat turns run on the agent; test runs from the editor aren't counted.
+    var usageCount: Int?
+    var lastUsedAt: String?
+    /// A ready-made agent to start from (Use template).
+    var isTemplate: Bool?
 
     var id: String { graphId }
 

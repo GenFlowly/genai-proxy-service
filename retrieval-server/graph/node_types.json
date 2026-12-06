@@ -1,0 +1,28 @@
+{
+  "_comment": [
+    "The graph node types the agent runtime executes, mapped to what each runs",
+    "as. The proxy rejects any other type on write (graphs, nodes, presets) and",
+    "the retrieval server refuses to build a graph holding one.",
+    "",
+    "retrieval-server/graph/node_types.json is a byte-identical copy (each",
+    "service builds from its own folder); retrieval-server's",
+    "tests/test_node_types.py fails when the two differ.",
+    "",
+    "QUERY_ANALYZER, QUERY_REWRITER, RESULT_RANKER and RESPONSE_GENERATOR are",
+    "legacy names for an LLM step that stored graphs still use; new LLM steps",
+    "are GENERATION."
+  ],
+  "nodeTypes": {
+    "GENERATION": "llm",
+    "QUERY_ANALYZER": "llm",
+    "QUERY_REWRITER": "llm",
+    "RESULT_RANKER": "llm",
+    "RESPONSE_GENERATOR": "llm",
+    "MEMORY": "memory",
+    "TOOL_EXECUTOR": "tools",
+    "HUMAN_INPUT": "human_input",
+    "PARALLEL": "parallel",
+    "FOR_EACH": "for_each",
+    "LOOP": "loop"
+  }
+}

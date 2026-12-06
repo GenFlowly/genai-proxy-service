@@ -81,7 +81,9 @@ sealed class StreamChunk {
         /** Prompt-cache write (cache_creation) tokens — billed at the cache-write rate. */
         val tokensWrittenToCache: Int = 0,
         /** Reasoning/thinking tokens — a subset of [outputTokens], billed at the output rate. */
-        val reasoningTokens: Int = 0
+        val reasoningTokens: Int = 0,
+        /** The part of these tokens spent on models other than the turn's. */
+        val byModel: List<ModelUsage> = emptyList(),
     ) : StreamChunk()
 
     /**
@@ -116,6 +118,14 @@ sealed class StreamChunk {
      * durable /runs stream.
      */
     data class Position(val seq: Long) : StreamChunk()
+
+    /**
+     * The run's stream is open but quiet, mostly while the run waits on the
+     * person: retrieval sends an SSE comment every few seconds. Relayed as a
+     * bare space, which clients skip, so no idle timeout on either hop ends a
+     * reply that is only waiting. Only emitted on the durable /runs stream.
+     */
+    object KeepAlive : StreamChunk()
 }
 
 /**
@@ -176,10 +186,37 @@ fun parseRetrievalEvent(jsonObj: JsonObject): StreamChunk? = when {
             tokensReadFromCache = usageObj["cache_read_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
             tokensWrittenToCache = usageObj["cache_creation_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
             reasoningTokens = usageObj["reasoning_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
+            byModel = usageByModel(usageObj),
         )
     }
     else -> null
 }
+
+/**
+ * Tokens a turn spent on a model other than its own: a helper, a For each
+ * vendor, a step with its own model. Priced at that model's rates.
+ */
+data class ModelUsage(
+    val vendor: String,
+    val model: String,
+    val inputTokens: Int,
+    val outputTokens: Int,
+    val tokensReadFromCache: Int = 0,
+    val tokensWrittenToCache: Int = 0,
+    val reasoningTokens: Int = 0,
+)
+
+/** The usage payload's `by_model` part: "provider/model" to that model's token buckets. */
+fun usageByModel(usage: JsonObject?): List<ModelUsage> =
+    (usage?.get("by_model") as? JsonObject)?.mapNotNull { (key, value) ->
+        val buckets = value as? JsonObject ?: return@mapNotNull null
+        val vendor = key.substringBefore('/')
+        val model = key.substringAfter('/', "")
+        if (vendor.isBlank() || model.isBlank()) return@mapNotNull null
+        fun n(bucket: String) = buckets[bucket]?.jsonPrimitive?.intOrNull ?: 0
+        ModelUsage(vendor, model, n("input_tokens"), n("output_tokens"), n("cache_read_tokens"),
+            n("cache_creation_tokens"), n("reasoning_tokens"))
+    }.orEmpty()
 
 data class RetrievalResult(
     val text: String?,
@@ -191,6 +228,8 @@ data class RetrievalResult(
     val tokensWrittenToCache: Int? = null,
     /** Reasoning/thinking tokens — a subset of outputTokens, billed at the output rate. */
     val reasoningTokens: Int? = null,
+    /** The part of these tokens spent on models other than the turn's. */
+    val byModel: List<ModelUsage> = emptyList(),
     /** JSON array of tool calls the model made, null when it answered directly */
     val toolCallsJson: String? = null,
     /** JSON array of artifacts built-in tools produced (see StreamChunk.GeneratedArtifacts) */

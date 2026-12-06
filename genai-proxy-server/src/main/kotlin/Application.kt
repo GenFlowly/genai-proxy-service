@@ -413,6 +413,17 @@ fun Application.module() {
     // seed manifest itself fails fast on a broken bundle.
     kotlinx.coroutines.runBlocking { get<com.genflowly.service.RequestAgentSeeder>().seedMissing() }
 
+    // Built-in helpers (general, Reviewer) as System rows of the helper
+    // library. A failure (e.g. the table not deployed yet) only logs: chat and
+    // agents without helperIds don't need them.
+    kotlinx.coroutines.runBlocking {
+        runCatching { get<com.genflowly.service.HelperService>().seedBuiltIns() }
+            .onFailure { logger.warn("Built-in helpers not seeded: {}", it.message) }
+        // Agent templates (e.g. Claim comparison) as System agents every account can fork.
+        runCatching { get<com.genflowly.service.AgentTemplateService>().seed() }
+            .onFailure { logger.warn("Agent templates not seeded: {}", it.message) }
+    }
+
     val requestAgentMapAdminService = get<com.genflowly.service.RequestAgentMapAdminService>()
     val customerRequestAgentMapService = get<com.genflowly.service.CustomerRequestAgentMapService>()
     val memoryService = get<com.genflowly.service.MemoryService>()
@@ -437,5 +448,5 @@ fun Application.module() {
     val usageSummaryService = get<com.genflowly.service.UsageSummaryService>()
     val usageRateCardRepository = get<com.genflowly.repository.UsageRateCardRepository>()
     val accountDeletionService = get<com.genflowly.service.AccountDeletionService>()
-    configureRouting(generationOrchestrator, runsClient, customerProfileService, customerCredentialsService, instructionService, conversationService, conversationManagementService, aiModelsService, graphService, attachmentService, voiceSessionService, notesService, developerApiKeyService, systemApiKeyService, modelCatalogService, requestAgentMapAdminService, customerRequestAgentMapService, memoryService, instructionUsageService, exchangeSideEffects, unifiedSearchService, nodePresetService, vendorAllowlistService, customerToolsService, connectorsService, projectService, usageSummaryService, usageRateCardRepository, accountDeletionService, get<com.genflowly.service.ConversationIndexingService>(), get<com.genflowly.service.ContentReportService>(), get<com.genflowly.service.BlockService>(), appConfig)
+    configureRouting(generationOrchestrator, runsClient, customerProfileService, customerCredentialsService, instructionService, conversationService, conversationManagementService, aiModelsService, graphService, attachmentService, voiceSessionService, notesService, developerApiKeyService, systemApiKeyService, modelCatalogService, requestAgentMapAdminService, customerRequestAgentMapService, memoryService, instructionUsageService, exchangeSideEffects, unifiedSearchService, nodePresetService, vendorAllowlistService, customerToolsService, connectorsService, projectService, usageSummaryService, usageRateCardRepository, accountDeletionService, get<com.genflowly.service.ConversationIndexingService>(), get<com.genflowly.service.ContentReportService>(), get<com.genflowly.service.BlockService>(), get<com.genflowly.service.HelperService>(), get<com.genflowly.service.HelperMigrationService>(), get<com.genflowly.service.AgentSpecService>(), get<com.genflowly.service.ProviderStatsService>(), appConfig)
 }

@@ -1,0 +1,256 @@
+package com.genflowly.service
+
+import com.genflowly.DynamoDBConstants.GRAPH_ID_KEY
+import com.genflowly.DynamoDBConstants.GRAPH_NAME_KEY
+import com.genflowly.DynamoDBConstants.GRAPH_NODE_IDS_KEY
+import com.genflowly.DynamoDBConstants.NODE_CONFIG_KEY
+import com.genflowly.DynamoDBConstants.NODE_ID_KEY
+import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
+import com.genflowly.models.api.Helper
+import com.genflowly.models.api.HelperUsage
+import com.genflowly.models.api.UpsertHelperRequest
+import com.genflowly.repository.GraphRepository
+import com.genflowly.repository.HelperRepository
+import com.genflowly.repository.InstructionRepository
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import mu.KotlinLogging
+import java.time.Instant
+
+private val logger = KotlinLogging.logger {}
+
+/** A built-in helper can't be changed or deleted (→ 403). */
+class BuiltInHelperException(message: String) : RuntimeException(message)
+
+/** The helper is still listed by these agents (→ 409); nothing was deleted. */
+class HelperInUseException(val usedBy: List<HelperUsage>) :
+    RuntimeException("This helper is used by ${usedBy.size} agent(s); remove it from them first.")
+
+/**
+ * The account's helper library. Built-ins are System rows every account
+ * sees; an account's own helpers are only ever found under its customerId.
+ * `usedBy` is derived from the account's agents: an LLM step's config lists
+ * the helperIds it may call.
+ */
+class HelperService(
+    private val helperRepository: HelperRepository,
+    private val graphRepository: GraphRepository,
+    private val instructionRepository: InstructionRepository,
+) {
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    /** Built-in helper definitions, bundled with the proxy. */
+    val builtIns: List<Helper> by lazy {
+        val text = checkNotNull(javaClass.classLoader.getResourceAsStream(BUILT_INS_RESOURCE)) {
+            "Bundled resource '$BUILT_INS_RESOURCE' not found on the classpath"
+        }.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        json.parseToJsonElement(text).jsonObject.getValue("helpers").jsonArray
+            .map { json.decodeFromJsonElement<Helper>(it).copy(builtIn = true) }
+    }
+
+    /** Writes each built-in as a System row when it is missing or differs. */
+    suspend fun seedBuiltIns() {
+        val stored = helperRepository.listHelpers(SYSTEM_GRAPH_OWNER).associateBy { it.id }
+        builtIns.forEach { helper ->
+            val current = stored[helper.id]
+            if (current == null || current.copy(createdAt = null, updatedAt = null) != helper.copy(builtIn = false)) {
+                val now = Instant.now().toString()
+                helperRepository.putHelper(
+                    SYSTEM_GRAPH_OWNER,
+                    helper.copy(builtIn = false, createdAt = current?.createdAt ?: now, updatedAt = now),
+                )
+                logger.info { "Seeded built-in helper ${helper.id} ('${helper.name}')" }
+            }
+        }
+    }
+
+    suspend fun listHelpers(customerId: String): List<Helper> {
+        val usage = usageByHelper(customerId)
+        val own = helperRepository.listHelpers(customerId).sortedBy { it.name.lowercase() }
+        return (builtIns + own).map { it.copy(usedBy = usage[it.id].orEmpty()) }
+    }
+
+    /** @throws IllegalStateException (→ 404) when the account can't see it. */
+    suspend fun getHelper(customerId: String, helperId: String): Helper {
+        val helper = findVisible(customerId, helperId) ?: throw IllegalStateException("Helper '$helperId' not found.")
+        return helper.copy(usedBy = usageByHelper(customerId)[helperId].orEmpty())
+    }
+
+    suspend fun createHelper(customerId: String, req: UpsertHelperRequest): Helper {
+        val clean = validate(customerId, req, selfId = null)
+        val now = Instant.now().toString()
+        val helper = clean.copy(id = com.genflowly.models.generateHelperId(), createdAt = now, updatedAt = now)
+        helperRepository.putHelper(customerId, helper)
+        return helper
+    }
+
+    /**
+     * @throws BuiltInHelperException (→ 403) for a built-in.
+     * @throws IllegalStateException (→ 404) when the account has no such helper.
+     */
+    suspend fun updateHelper(customerId: String, helperId: String, req: UpsertHelperRequest): Helper {
+        val existing = ownOrThrow(customerId, helperId)
+        val clean = validate(customerId, req, selfId = helperId)
+        val helper = clean.copy(id = helperId, createdAt = existing.createdAt, updatedAt = Instant.now().toString())
+        helperRepository.putHelper(customerId, helper)
+        return helper.copy(usedBy = usageByHelper(customerId)[helperId].orEmpty())
+    }
+
+    /**
+     * @throws BuiltInHelperException (→ 403) for a built-in.
+     * @throws HelperInUseException (→ 409) while an agent still lists it.
+     * @throws IllegalStateException (→ 404) when the account has no such helper.
+     */
+    suspend fun deleteHelper(customerId: String, helperId: String) {
+        ownOrThrow(customerId, helperId)
+        // Fails closed: a read that fails must not make the helper look unused.
+        val usedBy = usageByHelper(customerId, failClosed = true)[helperId].orEmpty()
+        if (usedBy.isNotEmpty()) throw HelperInUseException(usedBy)
+        helperRepository.deleteHelper(customerId, helperId)
+    }
+
+    /** True when [ownerId]'s agents may list [helperId]: its own helper or a built-in. */
+    suspend fun isUsableBy(ownerId: String, helperId: String): Boolean =
+        builtIns.any { it.id == helperId } || helperRepository.getHelper(ownerId, helperId) != null
+
+    private suspend fun findVisible(customerId: String, helperId: String): Helper? =
+        builtIns.firstOrNull { it.id == helperId } ?: helperRepository.getHelper(customerId, helperId)
+
+    private suspend fun ownOrThrow(customerId: String, helperId: String): Helper {
+        if (builtIns.any { it.id == helperId }) {
+            throw BuiltInHelperException("Built-in helpers can't be changed or deleted.")
+        }
+        return helperRepository.getHelper(customerId, helperId)
+            ?: throw IllegalStateException("Helper '$helperId' not found.")
+    }
+
+    private suspend fun validate(customerId: String, req: UpsertHelperRequest, selfId: String?): Helper {
+        profileIssues(req).firstOrNull()?.let { throw IllegalArgumentException(it) }
+        val name = req.name.trim()
+        val taken = (builtIns + helperRepository.listHelpers(customerId))
+            .any { it.id != selfId && it.name.equals(name, ignoreCase = true) }
+        require(!taken) { "There is already a helper named '$name'." }
+        val description = req.description.trim()
+        val tools = req.tools.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val vendor = req.vendor?.trim()?.takeIf { it.isNotEmpty() }
+        val model = req.model?.trim()?.takeIf { it.isNotEmpty() }
+
+        val instructionId = req.instructionId?.trim()?.takeIf { it.isNotEmpty() }
+        if (instructionId != null) {
+            val version = req.instructionVersion
+                ?: instructionRepository.getLatestInstructionVersion(instructionId)
+                ?: throw IllegalArgumentException("Instruction $instructionId not found.")
+            requireNotNull(instructionRepository.getInstruction(instructionId, version)) {
+                "Instruction $instructionId v$version not found."
+            }
+        }
+        return Helper(
+            id = selfId ?: "",
+            name = name,
+            description = description,
+            prompt = req.prompt?.trim()?.takeIf { it.isNotEmpty() },
+            instructionId = instructionId,
+            instructionVersion = req.instructionVersion?.takeIf { instructionId != null },
+            vendor = vendor,
+            model = model,
+            tools = tools,
+            maxRounds = req.maxRounds,
+            maxTurnTokens = req.maxTurnTokens,
+        )
+    }
+
+    /** helperId → the account's agents whose LLM steps list it. */
+    private suspend fun usageByHelper(customerId: String, failClosed: Boolean = false): Map<String, List<HelperUsage>> {
+        val nodes = if (failClosed) graphRepository.listCustomerGraphNodesOrThrow(customerId)
+            else graphRepository.listCustomerGraphNodes(customerId)
+        val graphs = if (failClosed) graphRepository.listCustomerGraphsOrThrow(customerId)
+            else graphRepository.listCustomerGraphs(customerId)
+        val configs = nodes.associate { (it[NODE_ID_KEY]?.s() ?: "") to (it[NODE_CONFIG_KEY]?.s() ?: "{}") }
+        val usage = mutableMapOf<String, MutableList<HelperUsage>>()
+        graphs.forEach { graph ->
+            val graphId = graph[GRAPH_ID_KEY]?.s() ?: return@forEach
+            val name = graph[GRAPH_NAME_KEY]?.s() ?: ""
+            val ids = graph[GRAPH_NODE_IDS_KEY]?.l()?.mapNotNull { it.s() }.orEmpty()
+                .flatMap { helperIdsOf(configs[it]) }
+                .toSet()
+            ids.forEach { usage.getOrPut(it) { mutableListOf() }.add(HelperUsage(graphId, name)) }
+        }
+        return usage
+    }
+
+    companion object {
+        private const val BUILT_INS_RESOURCE = "config/builtin-helpers.json"
+        private const val MAX_NAME_LENGTH = 60
+
+        /** The built-in general helper (builtin-helpers.json), the library's "general". */
+        const val GENERAL_HELPER_ID = "HLP_GENERAL"
+        private val NAME_PATTERN = Regex("^[A-Za-z0-9 _()-]+$")
+
+        /** Built-in tools a helper may use: never spawn_agent (helpers don't nest) or memories. */
+        val HELPER_TOOLS = listOf(
+            "search_knowledge_base", "web_search", "generate_pdf", "write_todos", "fs_write", "fs_read", "fs_list",
+        )
+
+        private val configJson = Json { ignoreUnknownKeys = true }
+
+        /** What's wrong with a helper's own fields (its name's uniqueness and instruction aside). */
+        fun profileIssues(req: UpsertHelperRequest): List<String> {
+            val issues = mutableListOf<String>()
+            val name = req.name.trim()
+            when {
+                name.isEmpty() -> issues += "A helper needs a name."
+                name.length > MAX_NAME_LENGTH -> issues += "A helper's name is at most $MAX_NAME_LENGTH characters."
+                !NAME_PATTERN.matches(name) -> issues += "A helper's name uses only letters, digits, spaces, brackets, '-' and '_'."
+            }
+            if (req.description.isBlank()) issues += "Say when to use the helper: the agent reads this to decide."
+            val unknown = req.tools.map { it.trim() }.filter { it.isNotEmpty() && it !in HELPER_TOOLS }.distinct()
+            if (unknown.isNotEmpty()) {
+                issues += "A helper can't use ${unknown.joinToString(", ")}. Tools a helper can use: ${HELPER_TOOLS.joinToString(", ")}."
+            }
+            if (!req.vendor.isNullOrBlank() && req.model.isNullOrBlank()) issues += "A helper on its own vendor needs a model."
+            req.maxRounds?.let { if (it !in 1..100) issues += "maxRounds must be between 1 and 100 (got $it)." }
+            req.maxTurnTokens?.let { if (it !in 1_000..500_000) issues += "maxTurnTokens must be between 1000 and 500000 (got $it)." }
+            return issues
+        }
+
+        /** Same name (any case) and the same profile. */
+        fun sameHelper(a: Helper, b: Helper): Boolean =
+            a.name.equals(b.name, ignoreCase = true) && profileOf(a) == profileOf(b)
+
+        private fun profileOf(h: Helper) =
+            h.copy(id = "", name = "", builtIn = false, createdAt = null, updatedAt = null, usedBy = emptyList())
+
+        /**
+         * [name], or "[name] (2)", "(3)"… when a helper in [library] already has
+         * it, shortened so the result is still a valid name.
+         */
+        fun freeName(name: String, library: List<Helper>): String {
+            val taken = library.map { it.name.lowercase() }.toSet()
+            if (name.lowercase() !in taken) return name
+            return generateSequence(2) { it + 1 }
+                .map { n -> " ($n)".let { suffix -> name.take(MAX_NAME_LENGTH - suffix.length).trimEnd() + suffix } }
+                .first { it.lowercase() !in taken }
+        }
+
+        /** The helpers an LLM step's config uses: the helperIds it may call, then the helper it runs as (`helper`). */
+        fun helperIdsOf(config: String?): List<String> {
+            val obj = configOf(config) ?: return emptyList()
+            val runsAs = (obj["helper"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+            return (callableHelperIdsOf(config) + listOfNotNull(runsAs)).distinct()
+        }
+
+        /** The helperIds an LLM step may call through spawn_agent (empty for any other config). */
+        fun callableHelperIdsOf(config: String?): List<String> =
+            (configOf(config)?.get("helperIds") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+
+        private fun configOf(config: String?): JsonObject? =
+            config?.let { runCatching { configJson.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+    }
+}

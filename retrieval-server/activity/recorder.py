@@ -10,6 +10,7 @@ inside a tool call and its events surface in the same stream; they are
 ignored here, and the subagent's trace reaches the panel through the call's
 `details` instead.
 """
+import json
 import time
 from typing import Callable, Optional
 
@@ -97,6 +98,49 @@ class _Step:
         self.writing = False
 
 
+# Set on a step's run config: where its route by value can go.
+ROUTE_OUT_KEY = "route_out"
+
+
+def value_routes(graph_record: dict) -> dict:
+    """step -> {key, type, routes} for every route by value (bool,
+    list_empty or value) in the graph's edges; tool loops aren't routes."""
+    raw = (graph_record or {}).get("edges") or "{}"
+    try:
+        edges = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return {}
+    out = {}
+    for edge in (edges or {}).get("conditional_edges") or []:
+        ctype = edge.get("condition_type", "bool")
+        if ctype == "tool_route" or not edge.get("from") or not edge.get("condition_key"):
+            continue
+        out[edge["from"]] = {"key": edge["condition_key"], "type": ctype, "routes": edge.get("routes") or {}}
+    return out
+
+
+def _route_taken(route: dict, output: dict, names: dict) -> Optional[dict]:
+    """The route a finished step's output sends the run down, as the router decides it."""
+    key = route["key"]
+    if key in output:
+        value = output[key]
+    elif key in (output.get("scratch") or {}):
+        value = output["scratch"][key]
+    else:
+        return None
+    routes = route.get("routes") or {}
+    if route["type"] == "value":
+        label = "" if value is None else str(value)
+    elif route["type"] == "list_empty":
+        label = "true" if not value else "false"
+    else:
+        label = "true" if value else "false"
+    target = routes.get(label) or routes.get("__default__")
+    if not target:
+        return None
+    return {"key": key, "value": label, "to": "End" if target == "__end__" else names.get(target, target)}
+
+
 class ActivityRecorder:
     def __init__(
         self,
@@ -106,8 +150,14 @@ class ActivityRecorder:
         structured_output: bool = False,
         started_at: Optional[float] = None,
         clock: Callable[[], float] = time.monotonic,
+        branches: Optional[dict] = None,
+        routes: Optional[dict] = None,
     ):
         self._types = node_type_map or {}
+        # step id -> {key, type, routes} for a step that routes by a value
+        self._routes = routes or {}
+        # step id -> {"parallel": id, "branch": n} for steps inside a Parallel step
+        self._branches = branches or {}
         self._names = node_name_map or {}
         self._streaming = streaming_nodes or set()
         self._structured = structured_output
@@ -168,6 +218,21 @@ class ActivityRecorder:
         turn.end so clients never have to guess from interim source lists."""
         self._cited = sorted({int(i) for i in indices})
 
+    def fail(self, error: str) -> list[dict]:
+        """The turn failed: steps still open end here, carrying `error`."""
+        out = []
+        for key in list(self._open):
+            step = self._open.pop(key)
+            self._open_by_node[step.node].remove(key)
+            out.append(schema.step_end(
+                self._at(), step.id, step.kind, step.node, step.name,
+                self._duration_ms(step), error=error,
+                **({"outcome": schema.OUTCOME_EMPTY} if step.kind == schema.KIND_LLM else {}),
+                **({"calls": []} if step.kind == schema.KIND_TOOLS else {}),
+                **({"counts": {"core": 0, "recalled": 0}} if step.kind == schema.KIND_MEMORY else {}),
+            ))
+        return out
+
     def finish(self, outcome: str = schema.TURN_COMPLETED) -> list[dict]:
         if self._finished:
             return []
@@ -181,36 +246,65 @@ class ActivityRecorder:
 
     def observe(self, event: dict) -> list[dict]:
         out = self.begin()
-        if self._finished or _is_nested(event):
+        meta = event.get("metadata") or {}
+        # A For each branch or a Loop pass runs its steps as a graph inside
+        # the step; those show (a subagent's don't).
+        if self._finished or (_is_nested(event) and not (meta.get("for_each") or meta.get("loop"))):
             return out
         event_type = event.get("event", "")
-        node = (event.get("metadata") or {}).get("langgraph_node", "")
+        node = meta.get("langgraph_node", "")
         if not node:
             return out
+        parents = event.get("parent_ids") or []
         if event.get("name") == node and event_type == "on_chain_start":
-            out.append(self._start(node, event.get("run_id")))
+            started = self._start(node, event.get("run_id"), self._branch_fields(node, meta))
+            if started:
+                out.append(started)
         elif event.get("name") == node and event_type == "on_chain_end":
-            ended = self._end(node, event.get("run_id"), (event.get("data") or {}).get("output"))
+            ended = self._end(node, event.get("run_id"), (event.get("data") or {}).get("output"),
+                              self._branch_fields(node, meta))
             if ended:
                 out.append(ended)
         elif event_type == "on_chat_model_stream":
             chunk = (event.get("data") or {}).get("chunk")
-            progress = self._first_token(node, chunk)
+            progress = self._first_token(node, chunk, parents)
             if progress:
                 out.append(progress)
-            calling = self._first_call(node, chunk)
+            calling = self._first_call(node, chunk, parents)
             if calling:
                 out.append(calling)
-            writing = self._writing(node, chunk)
+            writing = self._writing(node, chunk, parents)
             if writing:
                 out.append(writing)
         elif event_type == "on_custom_event" and event.get("name") == schema.CALL_FINISHED_EVENT:
-            call = self._call_finished(node, event.get("data"))
+            call = self._call_finished(node, event.get("data"), parents)
             if call:
                 out.append(call)
+        elif event_type == "on_custom_event" and event.get("name") == schema.BRANCH_FINISHED_EVENT:
+            data = event.get("data")
+            if isinstance(data, dict):
+                out.append(schema.step_branch(self._at(), node, self._names.get(node) or node, **data))
+        elif event_type == "on_custom_event" and event.get("name") == schema.BRANCH_SOURCES_EVENT:
+            data = event.get("data")
+            if isinstance(data, dict):
+                out.append(schema.step_sources(self._at(), node, self._names.get(node) or node, **data))
         return out
 
-    def _start(self, node: str, run_id: Optional[str]) -> dict:
+    def _branch_fields(self, node: str, meta: dict) -> dict:
+        if meta.get("for_each"):
+            return {"forEach": meta["for_each"], "branch": meta.get("for_each_branch"),
+                    "label": meta.get("for_each_label")}
+        if meta.get("loop"):
+            return {"loop": meta["loop"], "pass": meta.get("loop_pass"), "passes": meta.get("loop_cap")}
+        return self._branches.get(node, {})
+
+    def _is_flow(self, node: str) -> bool:
+        """A Parallel, For each or Loop step, or a join: structure, not a step people see."""
+        return bool(self._types) and (node not in self._types or self._types[node] in ("PARALLEL", "FOR_EACH", "LOOP"))
+
+    def _start(self, node: str, run_id: Optional[str], extra: Optional[dict] = None) -> Optional[dict]:
+        if self._is_flow(node):
+            return None
         n = self._occurrences.get(node, 0) + 1
         self._occurrences[node] = n
         node_type = self._types.get(node, node)
@@ -220,7 +314,7 @@ class ActivityRecorder:
         key = run_id or step.id
         self._open[key] = step
         self._open_by_node.setdefault(node, []).append(key)
-        return schema.step_start(self._at(), step.id, kind, node, name)
+        return schema.step_start(self._at(), step.id, kind, node, name, **(extra or {}))
 
     def _pop(self, node: str, run_id: Optional[str]) -> Optional[_Step]:
         keys = self._open_by_node.get(node) or []
@@ -230,35 +324,39 @@ class ActivityRecorder:
         keys.remove(key)
         return self._open.pop(key)
 
-    def _latest_open(self, node: str) -> Optional[_Step]:
+    def _latest_open(self, node: str, parents: Optional[list] = None) -> Optional[_Step]:
+        """The open step an event belongs to: the one among its ancestors when
+        the node has several open at once (For each branches), else the latest."""
         keys = self._open_by_node.get(node) or []
-        return self._open[keys[-1]] if keys else None
+        mine = [k for k in keys if k in (parents or ())]
+        key = mine[-1] if mine else (keys[-1] if keys else None)
+        return self._open[key] if key else None
 
     def _duration_ms(self, step: _Step) -> int:
         return int(round(max(0.0, self._elapsed() - step.started) * 1000))
 
-    def _first_token(self, node: str, chunk) -> Optional[dict]:
+    def _first_token(self, node: str, chunk, parents: Optional[list] = None) -> Optional[dict]:
         if node not in self._streaming or self._structured or not chunk_text(chunk):
             return None
-        step = self._latest_open(node)
+        step = self._latest_open(node, parents)
         if step is None or step.first_token_ms is not None:
             return None
         step.first_token_ms = self._duration_ms(step)
         return schema.step_progress(self._at(), step.id, step.first_token_ms)
 
-    def _first_call(self, node: str, chunk) -> Optional[dict]:
+    def _first_call(self, node: str, chunk, parents: Optional[list] = None) -> Optional[dict]:
         if node not in self._streaming or self._structured or not chunk_calls_tool(chunk):
             return None
-        step = self._latest_open(node)
+        step = self._latest_open(node, parents)
         if step is None or step.calling:
             return None
         step.calling = True
         return schema.step_calling(self._at(), step.id)
 
-    def _writing(self, node: str, chunk) -> Optional[dict]:
+    def _writing(self, node: str, chunk, parents: Optional[list] = None) -> Optional[dict]:
         if node not in self._streaming or self._structured:
             return None
-        step = self._latest_open(node)
+        step = self._latest_open(node, parents)
         if step is None or step.calling or step.writing:
             return None
         step.text_chars += len(chunk_text(chunk))
@@ -267,8 +365,8 @@ class ActivityRecorder:
         step.writing = True
         return schema.step_writing(self._at(), step.id)
 
-    def _call_finished(self, node: str, facts) -> Optional[dict]:
-        step = self._latest_open(node)
+    def _call_finished(self, node: str, facts, parents: Optional[list] = None) -> Optional[dict]:
+        step = self._latest_open(node, parents)
         if step is None or step.kind != schema.KIND_TOOLS or not isinstance(facts, dict):
             return None
         call = {k: facts[k] for k in _LIVE_CALL_KEYS if facts.get(k) is not None}
@@ -276,7 +374,7 @@ class ActivityRecorder:
             return None
         return schema.step_call(self._at(), step.id, call)
 
-    def _end(self, node: str, run_id: Optional[str], output) -> Optional[dict]:
+    def _end(self, node: str, run_id: Optional[str], output, extra: Optional[dict] = None) -> Optional[dict]:
         step = self._pop(node, run_id)
         if step is None:
             return None
@@ -292,11 +390,16 @@ class ActivityRecorder:
             fields = _llm_payload(output, structured=self._structured)
             if step.first_token_ms is not None:
                 fields["first_token_ms"] = step.first_token_ms
+        if step.node in self._routes:
+            taken = _route_taken(self._routes[step.node], output, self._names)
+            if taken:
+                fields["route"] = taken
+        fields.update(extra or {})
         return schema.step_end(self._at(), step.id, step.kind, step.node, step.name,
                                self._duration_ms(step), **fields)
 
 
-_LIVE_CALL_KEYS = ("id", "seq", "name", "mode", "duration_ms", "result_count", "error")
+_LIVE_CALL_KEYS = ("id", "step", "seq", "name", "mode", "duration_ms", "result_count", "error")
 
 
 def _last_trace(output: dict) -> dict:
@@ -366,6 +469,13 @@ def _llm_payload(output: dict, structured: bool) -> dict:
         fields["outcome"] = schema.OUTCOME_EMPTY
 
     entry = _last_trace(output)
+    if entry.get("error"):
+        fields["error"] = entry["error"]
+    if entry.get("audit"):
+        fields["audit"] = entry["audit"]
+    if entry.get("round") is not None:
+        fields["round"] = entry["round"]
+        fields["maxRounds"] = entry.get("max_rounds")
     developer = {}
     if entry.get("prompt"):
         developer["prompt_excerpt"] = str(entry["prompt"])[:_DEVELOPER_TEXT_LIMIT]

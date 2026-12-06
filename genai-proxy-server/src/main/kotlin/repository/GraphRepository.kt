@@ -1,7 +1,10 @@
 package com.genflowly.repository
 
 import com.genflowly.DynamoDBConstants.CUSTOMER_GRAPHS_GSI_KEY
+import com.genflowly.DynamoDBConstants.CUSTOMER_AGENT_USAGE_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_GRAPHS_TABLE
+import com.genflowly.DynamoDBConstants.GRAPH_LAST_USED_AT_KEY
+import com.genflowly.DynamoDBConstants.GRAPH_USAGE_COUNT_KEY
 import com.genflowly.DynamoDBConstants.CUSTOMER_GRAPH_NODES_GSI_KEY
 import com.genflowly.DynamoDBConstants.CUSTOMER_GRAPH_NODES_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
@@ -12,9 +15,11 @@ import com.genflowly.DynamoDBConstants.GRAPH_ENTRY_POINT_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_ID_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_IS_DEFAULT_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_LAYOUT_KEY
+import com.genflowly.DynamoDBConstants.GRAPH_INPUT_NAME_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_MAX_ITERATIONS_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_NAME_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_NODE_IDS_KEY
+import com.genflowly.DynamoDBConstants.GRAPH_TEMPLATE_KEY
 import com.genflowly.DynamoDBConstants.LATEST_VERSION_KEY
 import com.genflowly.DynamoDBConstants.NODE_CONFIG_KEY
 import com.genflowly.DynamoDBConstants.NODE_ID_KEY
@@ -30,6 +35,7 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
+import software.amazon.awssdk.services.dynamodb.model.ScanRequest
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 
 /**
@@ -183,6 +189,28 @@ class GraphRepository(
             }
         }
 
+    /** Live (version 0, not deleted) nodes of one type across every account: a full-table scan for admin migrations. */
+    suspend fun scanLiveGraphNodesOfType(nodeType: String): List<Map<String, AttributeValue>> =
+        withContext(Dispatchers.IO) {
+            val items = mutableListOf<Map<String, AttributeValue>>()
+            var startKey: Map<String, AttributeValue>? = null
+            do {
+                val builder = ScanRequest.builder()
+                    .tableName(CUSTOMER_GRAPH_NODES_TABLE)
+                    .filterExpression("#v = :zero AND #t = :type AND attribute_not_exists(#da)")
+                    .expressionAttributeNames(mapOf("#v" to VERSION_KEY, "#t" to NODE_TYPE_KEY, "#da" to DELETED_AT_KEY))
+                    .expressionAttributeValues(mapOf(
+                        ":zero" to AttributeValue.builder().n("0").build(),
+                        ":type" to AttributeValue.builder().s(nodeType).build(),
+                    ))
+                if (!startKey.isNullOrEmpty()) builder.exclusiveStartKey(startKey)
+                val response = dynamoDbClient.scan(builder.build())
+                items.addAll(response.items())
+                startKey = if (response.hasLastEvaluatedKey()) response.lastEvaluatedKey() else null
+            } while (!startKey.isNullOrEmpty())
+            items
+        }
+
     suspend fun getCustomerGraphNodeVersions(nodeId: String): List<Map<String, AttributeValue>> =
         withContext(Dispatchers.IO) {
             try {
@@ -259,10 +287,11 @@ class GraphRepository(
         maxIterations: Int = 10,
         layout: String? = null,
         category: String? = null,
+        inputName: String? = null,
     ) = withContext(Dispatchers.IO) {
         try {
             val now = Instant.now().toString()
-            val baseFields = graphBaseFields(name, isDefault, nodeIds, edges, entryPoint, maxIterations, layout, category)
+            val baseFields = graphBaseFields(name, isDefault, nodeIds, edges, entryPoint, maxIterations, layout, category, inputName)
             val historyItem = baseFields + mapOf(
                 GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
                 VERSION_KEY to AttributeValue.builder().n("1").build(),
@@ -303,9 +332,10 @@ class GraphRepository(
         maxIterations: Int = 10,
         layout: String? = null,
         category: String? = null,
+        inputName: String? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         val now = Instant.now().toString()
-        val baseFields = graphBaseFields(name, isDefault, nodeIds, edges, entryPoint, maxIterations, layout, category)
+        val baseFields = graphBaseFields(name, isDefault, nodeIds, edges, entryPoint, maxIterations, layout, category, inputName)
         val currentItem = baseFields + mapOf(
             GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
             VERSION_KEY to AttributeValue.builder().n("0").build(),
@@ -345,6 +375,7 @@ class GraphRepository(
         maxIterations: Int,
         layout: String?,
         category: String?,
+        inputName: String?,
     ): Map<String, AttributeValue> {
         val nodeIdAttrList = nodeIds.map { AttributeValue.builder().s(it).build() }
         return mapOf(
@@ -356,8 +387,69 @@ class GraphRepository(
             GRAPH_MAX_ITERATIONS_KEY to AttributeValue.builder().n(maxIterations.toString()).build(),
         ) +
             (layout?.let { mapOf(GRAPH_LAYOUT_KEY to AttributeValue.builder().s(it).build()) } ?: emptyMap()) +
-            (category?.let { mapOf(GRAPH_CATEGORY_KEY to AttributeValue.builder().s(it).build()) } ?: emptyMap())
+            (category?.let { mapOf(GRAPH_CATEGORY_KEY to AttributeValue.builder().s(it).build()) } ?: emptyMap()) +
+            (inputName?.let { mapOf(GRAPH_INPUT_NAME_KEY to AttributeValue.builder().s(it).build()) } ?: emptyMap())
     }
+
+    /** One customer's use of one agent. */
+    data class AgentUsage(val count: Long, val lastUsedAt: String?)
+
+    /**
+     * One more chat turn ran this agent for this customer: an atomic ADD on the
+     * customer's own row, so concurrent turns never lose a count and a System
+     * agent's use is never shared between customers.
+     */
+    suspend fun recordAgentUse(customerId: String, graphId: String, at: Instant = Instant.now()) {
+        withContext(Dispatchers.IO) {
+            dynamoDbClient.updateItem(
+                UpdateItemRequest.builder()
+                    .tableName(CUSTOMER_AGENT_USAGE_TABLE)
+                    .key(mapOf(
+                        CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+                        GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
+                    ))
+                    .updateExpression("ADD #count :one SET #last = :at")
+                    .expressionAttributeNames(mapOf("#count" to GRAPH_USAGE_COUNT_KEY, "#last" to GRAPH_LAST_USED_AT_KEY))
+                    .expressionAttributeValues(mapOf(
+                        ":one" to AttributeValue.builder().n("1").build(),
+                        ":at" to AttributeValue.builder().s(at.toString()).build(),
+                    ))
+                    .build()
+            )
+        }
+    }
+
+    /** The customer's use of every agent they have run, by graphId. */
+    suspend fun agentUsage(customerId: String): Map<String, AgentUsage> = withContext(Dispatchers.IO) {
+        dynamoDbClient.queryPaginator(
+            QueryRequest.builder()
+                .tableName(CUSTOMER_AGENT_USAGE_TABLE)
+                .keyConditionExpression("#cid = :cid")
+                .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY))
+                .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
+                .build()
+        ).items().associate { (it[GRAPH_ID_KEY]?.s() ?: "") to usageFrom(it) }
+    }
+
+    /** The customer's use of one agent; null when they never ran it. */
+    suspend fun agentUsage(customerId: String, graphId: String): AgentUsage? = withContext(Dispatchers.IO) {
+        dynamoDbClient.getItem(
+            GetItemRequest.builder()
+                .tableName(CUSTOMER_AGENT_USAGE_TABLE)
+                .key(mapOf(
+                    CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+                    GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
+                ))
+                .build()
+        ).item()?.takeIf { it.isNotEmpty() }?.let(::usageFrom)
+    }
+
+    private fun usageFrom(item: Map<String, AttributeValue>) =
+        AgentUsage(item[GRAPH_USAGE_COUNT_KEY]?.n()?.toLongOrNull() ?: 0, item[GRAPH_LAST_USED_AT_KEY]?.s())
+
+    /** A template's mark, kept on the live record when it is rewritten (an admin edit, a rollback). */
+    private fun templateOf(current: Map<String, AttributeValue>): Map<String, AttributeValue> =
+        current[GRAPH_TEMPLATE_KEY]?.let { mapOf(GRAPH_TEMPLATE_KEY to it) }.orEmpty()
 
     suspend fun updateCustomerGraph(
         graphId: String,
@@ -369,6 +461,7 @@ class GraphRepository(
         maxIterations: Int,
         layout: String? = null,
         category: String? = null,
+        inputName: String? = null,
     ): Map<String, AttributeValue> = withContext(Dispatchers.IO) {
         val current = getCustomerGraph(graphId) ?: error("Graph $graphId not found")
         val latestVersion = current[LATEST_VERSION_KEY]?.n()?.toInt() ?: 1
@@ -377,16 +470,17 @@ class GraphRepository(
         val createdAt = current["createdAt"]?.s() ?: Instant.now().toString()
         val now = Instant.now().toString()
 
-        // layout/category=null keeps the stored value (callers pass them only when changed)
+        // layout/category/inputName=null keeps the stored value (callers pass them only when changed); inputName "" clears it
         val mergedLayout = layout ?: current[GRAPH_LAYOUT_KEY]?.s()
         val mergedCategory = category ?: current[GRAPH_CATEGORY_KEY]?.s()
-        val baseFields = graphBaseFields(name, isDefault, nodeIds, edges, entryPoint, maxIterations, mergedLayout, mergedCategory)
+        val mergedInputName = if (inputName == null) current[GRAPH_INPUT_NAME_KEY]?.s() else inputName.ifEmpty { null }
+        val baseFields = graphBaseFields(name, isDefault, nodeIds, edges, entryPoint, maxIterations, mergedLayout, mergedCategory, mergedInputName)
         val historyItem = baseFields + mapOf(
             GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
             VERSION_KEY to AttributeValue.builder().n(nextVersion.toString()).build(),
             "createdAt" to AttributeValue.builder().s(now).build(),
         )
-        val updatedCurrent = baseFields + mapOf(
+        val updatedCurrent = baseFields + templateOf(current) + mapOf(
             GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
             VERSION_KEY to AttributeValue.builder().n("0").build(),
             CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
@@ -458,6 +552,29 @@ class GraphRepository(
             }
         }
 
+    /**
+     * [listCustomerGraphs] and [listCustomerGraphNodes] for a check that must
+     * fail closed: every page is read, and a failed read throws instead of
+     * reading as "none".
+     */
+    suspend fun listCustomerGraphsOrThrow(customerId: String): List<Map<String, AttributeValue>> =
+        withContext(Dispatchers.IO) { liveItemsOf(CUSTOMER_GRAPHS_TABLE, CUSTOMER_GRAPHS_GSI_KEY, customerId) }
+
+    suspend fun listCustomerGraphNodesOrThrow(customerId: String): List<Map<String, AttributeValue>> =
+        withContext(Dispatchers.IO) { liveItemsOf(CUSTOMER_GRAPH_NODES_TABLE, CUSTOMER_GRAPH_NODES_GSI_KEY, customerId) }
+
+    private fun liveItemsOf(table: String, index: String, customerId: String): List<Map<String, AttributeValue>> =
+        dynamoDbClient.queryPaginator(
+            QueryRequest.builder()
+                .tableName(table)
+                .indexName(index)
+                .keyConditionExpression("#cid = :cid")
+                .filterExpression("attribute_not_exists(#da)")
+                .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY, "#da" to DELETED_AT_KEY))
+                .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
+                .build()
+        ).items().toList()
+
     suspend fun getDefaultCustomerGraph(customerId: String): Map<String, AttributeValue>? =
         withContext(Dispatchers.IO) {
             try {
@@ -506,6 +623,23 @@ class GraphRepository(
                 .build()
         )
         logger.info("Set graph $graphId category to $category")
+    }
+
+    /** Marks a live (v=0) System graph as imported from the bundled template [file]. */
+    suspend fun setGraphTemplate(graphId: String, file: String) = withContext(Dispatchers.IO) {
+        dynamoDbClient.updateItem(
+            UpdateItemRequest.builder()
+                .tableName(CUSTOMER_GRAPHS_TABLE)
+                .key(mapOf(
+                    GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
+                    VERSION_KEY to AttributeValue.builder().n("0").build(),
+                ))
+                .updateExpression("SET #t = :t")
+                .expressionAttributeNames(mapOf("#t" to GRAPH_TEMPLATE_KEY))
+                .expressionAttributeValues(mapOf(":t" to AttributeValue.builder().s(file).build()))
+                .build()
+        )
+        logger.info("Marked graph $graphId as the template from $file")
     }
 
     /**
@@ -588,7 +722,7 @@ class GraphRepository(
             val restoredFields = listOf(
                 GRAPH_NAME_KEY, GRAPH_IS_DEFAULT_KEY, GRAPH_NODE_IDS_KEY,
                 GRAPH_EDGES_KEY, GRAPH_ENTRY_POINT_KEY, GRAPH_MAX_ITERATIONS_KEY,
-                GRAPH_LAYOUT_KEY
+                GRAPH_LAYOUT_KEY, GRAPH_INPUT_NAME_KEY
             ).mapNotNull { key -> target[key]?.let { key to it } }.toMap() +
                 // Category survives rollback to a pre-category snapshot: fall back
                 // to the live row's value rather than silently dropping it.
@@ -602,7 +736,7 @@ class GraphRepository(
                 VERSION_KEY to AttributeValue.builder().n(latestVersion.toString()).build(),
                 "createdAt" to AttributeValue.builder().s(now).build(),
             )
-            val updatedCurrent = restoredFields + mapOf(
+            val updatedCurrent = restoredFields + templateOf(current) + mapOf(
                 GRAPH_ID_KEY to AttributeValue.builder().s(graphId).build(),
                 VERSION_KEY to AttributeValue.builder().n("0").build(),
                 CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),

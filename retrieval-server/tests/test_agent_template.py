@@ -12,7 +12,7 @@ import json
 import unittest
 from pathlib import Path
 
-from graph.dynamic_graph import _build_workflow
+from graph.dynamic_graph import _build_workflow, recursion_limit_for
 
 _TEMPLATE = Path(__file__).resolve().parent.parent / "graph" / "templates" / "agent_loop.json"
 
@@ -46,10 +46,12 @@ class RecursionLimitFloorTests(unittest.TestCase):
 class AgentTemplateTests(unittest.TestCase):
     def test_template_compiles_into_a_runnable_graph(self):
         graph_record, nodes = _load()
-        workflow, max_iterations = _build_workflow(graph_record, nodes)
+        workflow, recursion_limit = _build_workflow(graph_record, nodes)
         compiled = workflow.compile()  # raises if an edge names a missing node
 
-        self.assertEqual(max_iterations, 40)
+        # maxIterations 40 is the generator's max rounds; the recursion limit
+        # derived from it sits above the round cap.
+        self.assertEqual(recursion_limit, recursion_limit_for(40, 3))
         self.assertEqual(
             set(compiled.get_graph().nodes) - {"__start__", "__end__"},
             {"memory", "generator", "tools"},

@@ -1,19 +1,39 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { DEFAULT_NODE_TYPE_INFOS, GraphEditor, Icon } from '@genflowly/component-library'
-import type { AgentGraph, ConditionOption, InstructionOption, NodeCatalogEntry } from '@genflowly/component-library'
+import { AgentEditor, AgentTryIt, DEFAULT_NODE_TYPE_INFOS, Icon, TextContainer } from '@genflowly/component-library'
+import type {
+    AgentGraph,
+    AgentSpecApi,
+    ConditionOption,
+    HelperLibrary,
+    InstructionOption,
+    LibraryHelper,
+    NodeCatalogEntry,
+} from '@genflowly/component-library'
 import Navbar from '../../../components/navbar/Navbar'
 import MobileHeader from '../../../components/widgets/MobileHeader/MobileHeader'
 import { useAuth } from '../../../context/AuthContext'
+import { useAI } from '../../../context/AIContext'
+import { RunReplyBox } from '../../../components/widgets/CenterWidgets/ConversationListWidget/RunReplyBox'
+import { useAgentTestRuns } from './useAgentTestRuns'
 import { useLayout } from '../../../context/LayoutContext'
 import { usePageTitle } from '../../../hooks/usePageTitle'
-import { createGraphAgent, forkAgent, getAgent, getCachedAgent, updateAgent } from '../../../services/agentsService'
+import { createGraphAgent, forkAgent, getAgent, getAgentValidation, getCachedAgent, updateAgent } from '../../../services/agentsService'
 import { getCustomerInstructions } from '../../../services/instructionService'
+import { deleteHelper, listHelpers, saveHelper } from '../../../services/helpersService'
+import {
+    checkAgentSpec,
+    downloadSpec,
+    exportAgentSpec,
+    importAgentSpec,
+    renderAgentSpec,
+} from '../../../services/agentSpecService'
+import { useProviderCatalog } from '../../../hooks/queries/useProviderCatalog'
 import { getNodePresets } from '../../../services/nodePresetsService'
 import { getTextGenerationModels } from '../../../services/getTextGenerationModelsService'
 import { AGENT_EDITOR_MIN_WIDTH } from '../../../constants/breakpoints'
-import { AIVendor } from '../../../constants/vendors'
+import { AIVendor, catalogIdFor } from '../../../constants/vendors'
 import { ICONS } from '../../../constants/icons'
 import { useVendorDisplayNames } from '../../../hooks/useVendorDisplayNames'
 import { APIKeyStatus } from '../../../models/storeCustomerVendorAPIKeys.models'
@@ -21,6 +41,7 @@ import {
     AGENT_CATEGORIES,
     Agent,
     AgentCategory,
+    AgentValidationResponse,
     CreateGraphAgentRequest,
     NewAgentNode,
     UpdateAgentNodePatch,
@@ -32,6 +53,17 @@ import { NodePreset } from '../../../models/nodePresets.models'
 import styles from './GraphAgentEditorPage.module.scss'
 
 // ── Constants ─────────────────────────────────────────────────────────────────
+
+/** A picked file's text. */
+function readText(file: File): Promise<string> {
+    if (typeof file.text === 'function') return file.text()
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result ?? ''))
+        reader.onerror = () => reject(reader.error)
+        reader.readAsText(file)
+    })
+}
 
 /** Editor-created nodes carry ids with this prefix until the server assigns real ones. */
 const TEMP_NODE_ID_PREFIX = 'new-'
@@ -82,6 +114,7 @@ export function buildUpdateAgentRequest(loaded: Agent, emitted: AgentGraph): Upd
     if (emitted.entryPoint !== loaded.entryPoint) req.entryPoint = emitted.entryPoint
     if (emitted.edges !== loaded.edges) req.edges = emitted.edges
     if (emitted.layout !== undefined && emitted.layout !== loaded.layout) req.layout = emitted.layout
+    if ((emitted.inputName ?? '') !== (loaded.inputName ?? '')) req.inputName = emitted.inputName ?? ''
 
     const loadedById = new Map(loaded.nodes.map(n => [n.nodeId, n]))
     const patches: UpdateAgentNodePatch[] = []
@@ -172,15 +205,19 @@ function DesktopNeededNotice({ graphId }: { graphId?: string }) {
 // ── GraphAgentEditorPage ──────────────────────────────────────────────────────
 
 /**
- * Full-screen visual agent editor. On desktop it renders the library's
- * GraphEditor; on small screens agents can't be opened, so it shows a notice
- * with the link to open on a desktop.
+ * Full-screen agent editor. On desktop it renders the library's AgentEditor
+ * (Steps, Graph and Code views); on small screens agents can't be opened, so
+ * it shows a notice with the link to open on a desktop.
  */
 export default function GraphAgentEditorPage() {
     const { t } = useTranslation()
     const vendorDisplayName = useVendorDisplayNames()
     const { graphId } = useParams<{ graphId: string }>()
     const navigate = useNavigate()
+    // From the agents list: "Open in editor at this step" and the dock's Try it.
+    const [searchParams] = useSearchParams()
+    const initialStepId = searchParams.get('step')
+    const focusTryIt = searchParams.get('tryIt') === '1'
     const { setLeftSidebarExpanded, setRightSidebarExpanded } = useLayout()
     const { getAccessTokenSilently, customerId, aiVendorAPIKeyStatusList } = useAuth()
     const isDesktop = useIsDesktop()
@@ -188,17 +225,56 @@ export default function GraphAgentEditorPage() {
     usePageTitle()
 
     const [agent, setAgent] = useState<Agent | null>(null)
+    const [readableKeys, setReadableKeys] = useState<AgentValidationResponse['readableKeys'] | undefined>(undefined)
+    const [helpers, setHelpers] = useState<LibraryHelper[]>([])
+    const { data: providerCatalog } = useProviderCatalog()
     const [loadError, setLoadError] = useState<string | null>(null)
     const [instructions, setInstructions] = useState<InstructionOption[]>([])
     const [presets, setPresets] = useState<NodePreset[]>([])
     const [saving, setSaving] = useState(false)
     const [errorMessage, setErrorMessage] = useState<string | null>(null)
     const [dirty, setDirty] = useState(false)
+    // Leaving with unsaved steps asks first, as browser back does. Read through
+    // a ref, so callbacks built on it keep their identity while the draft changes.
+    const dirtyRef = useRef(dirty)
+    useEffect(() => { dirtyRef.current = dirty }, [dirty])
+    const leave = useCallback((path: string) => {
+        if (dirtyRef.current && !window.confirm(t('agentsPage.graphEditorPage.unsavedChangesWarning'))) return
+        navigate(path)
+    }, [navigate, t])
     const [forking, setForking] = useState(false)
     // Category for NEW agents (existing agents save category changes immediately)
     const [newAgentCategory, setNewAgentCategory] = useState<AgentCategory>('CONVERSATION')
 
     const isReadOnly = !!agent?.isSystem
+
+    // Try it runs the saved agent on the chat's first model (the vendor its
+    // "Platform default" steps use). A vendor switched off in the Models card
+    // stays in the config with no model, and the chat skips it, so Try it does too.
+    const { config: aiConfigs } = useAI()
+    const tryItConfig = aiConfigs.find(c => c.aiVendor && c.model?.trim())
+    const testRuns = useAgentTestRuns(isNew ? null : agent?.graphId ?? null, tryItConfig, getAccessTokenSilently)
+    const shownRun = testRuns.runs.find(r => r.id === testRuns.shownRunId)
+    const tryItLabels = useMemo(() => ({
+        title: t('agentsPage.graphEditorPage.tryIt.title'),
+        placeholder: t('agentsPage.graphEditorPage.tryIt.placeholder'),
+        note: t('agentsPage.graphEditorPage.tryIt.note'),
+        run: t('agentsPage.graphEditorPage.tryIt.run'),
+        stop: t('agentsPage.graphEditorPage.tryIt.stop'),
+        chip: t('agentsPage.graphEditorPage.tryIt.chip'),
+        chipRunning: t('agentsPage.graphEditorPage.tryIt.chipRunning'),
+        chipStopped: t('agentsPage.graphEditorPage.tryIt.chipStopped'),
+        chipFailed: t('agentsPage.graphEditorPage.tryIt.chipFailed'),
+        runTitle: t('agentsPage.graphEditorPage.tryIt.runTitle'),
+        justNow: t('agentsPage.graphEditorPage.tryIt.justNow'),
+        minutesAgo: t('agentsPage.graphEditorPage.tryIt.minutesAgo'),
+        testRun: t('agentsPage.graphEditorPage.tryIt.testRun'),
+    }), [t])
+    const tryItDisabled = isNew
+        ? t('agentsPage.graphEditorPage.tryIt.saveFirst')
+        : !tryItConfig
+            ? t('agentsPage.graphEditorPage.tryIt.noModel')
+            : null
 
     useEffect(() => {
         setLeftSidebarExpanded(false)
@@ -234,7 +310,113 @@ export default function GraphAgentEditorPage() {
         return () => { cancelled = true }
     }, [graphId, isNew, isDesktop, getAccessTokenSilently, t])
 
-    // Load instructions (instruction picker) and node presets (palette) once
+    // The saved agent's check names each step's variables; it follows every save.
+    useEffect(() => {
+        const checkedId = agent?.graphId
+        if (!checkedId || !isDesktop) return
+        let cancelled = false
+        const check = async () => {
+            try {
+                const token = await getAccessTokenSilently()
+                const result = await getAgentValidation(token, checkedId)
+                if (!cancelled) setReadableKeys(result.readableKeys)
+            } catch {
+                // Without the check, tags fall back to names made from their keys.
+                if (!cancelled) setReadableKeys(undefined)
+            }
+        }
+        check()
+        return () => { cancelled = true }
+    }, [agent, isDesktop, getAccessTokenSilently])
+
+    // The helper library; reloaded with every save, so "used by" counts follow the saved agents.
+    const loadHelpers = useCallback(async () => {
+        const token = await getAccessTokenSilently()
+        setHelpers(await listHelpers(token))
+    }, [getAccessTokenSilently])
+
+    useEffect(() => {
+        if (!isDesktop) return
+        loadHelpers().catch(() => setHelpers([]))
+    }, [agent, isDesktop, loadHelpers])
+
+    // Helpers run on any vendor the account has a key for; the other built-in
+    // providers, and any a helper already uses, are listed without one.
+    const helperLibrary = useMemo<HelperLibrary>(() => {
+        const keyed = new Set(
+            (aiVendorAPIKeyStatusList ?? [])
+                .filter(s => s.status === APIKeyStatus.VALID || s.isAPIKeyValid)
+                .map(s => catalogIdFor(s.aiVendor))
+        )
+        const inUse = new Set(helpers.map(h => h.vendor).filter((v): v is string => !!v))
+        const providers = providerCatalog?.providers ?? []
+        const listed = providers.filter(p => p.native || keyed.has(p.id) || inUse.has(p.id))
+        const unlisted = Array.from(inUse).filter(v => !providers.some(p => p.id === v))
+        return {
+            helpers,
+            vendors: [
+                ...listed.map(p => ({ id: p.id, label: p.displayName, hasKey: keyed.has(p.id) })),
+                ...unlisted.map(v => ({ id: v, label: vendorDisplayName(v), hasKey: keyed.has(v) })),
+            ],
+            getModelsForVendor: async (vendor: string) =>
+                providers.find(p => p.id === vendor)?.models.map(m => m.name) ?? [],
+            onSave: async (draft, helperId) => {
+                const saved = await saveHelper(await getAccessTokenSilently(), draft, helperId)
+                await loadHelpers()
+                return saved
+            },
+            onDelete: async helperId => {
+                const result = await deleteHelper(await getAccessTokenSilently(), helperId)
+                if (result.deleted) await loadHelpers()
+                return result
+            },
+        }
+    }, [helpers, aiVendorAPIKeyStatusList, providerCatalog, vendorDisplayName, getAccessTokenSilently, loadHelpers])
+
+    // The Code view, Import and Export: the spec endpoints. Export downloads the
+    // export endpoint's text as it is; an imported file opens as the new agent.
+    // The agent is read through a ref: a new api makes the Code view render its
+    // text again, so a category-only change must leave it as it is.
+    const agentRef = useRef(agent)
+    useEffect(() => { agentRef.current = agent }, [agent])
+    const hasAgent = agent != null
+    const specApi = useMemo<AgentSpecApi>(() => ({
+        render: async (g, category, format) => renderAgentSpec(await getAccessTokenSilently(), g, category, format),
+        check: async (text, format, stepIds) =>
+            checkAgentSpec(await getAccessTokenSilently(), text, format, stepIds),
+        exportFile: hasAgent
+            ? format => {
+                const run = async () => {
+                    const current = agentRef.current
+                    if (!current) return
+                    try {
+                        const text = await exportAgentSpec(await getAccessTokenSilently(), current.graphId, format)
+                        downloadSpec(text, current.name, format)
+                    } catch (err: any) {
+                        setErrorMessage(err?.message ?? t('agentsPage.graphEditorPage.exportFailed'))
+                    }
+                }
+                run()
+            }
+            : undefined,
+        importFile: async file => {
+            // The import opens as the new agent, leaving this one: ask before anything is created.
+            if (dirtyRef.current && !window.confirm(t('agentsPage.graphEditorPage.unsavedChangesWarning'))) return
+            try {
+                const text = await readText(file)
+                const format = /\.json$/i.test(file.name) ? 'json' : /\.ya?ml$/i.test(file.name) ? 'yaml' : undefined
+                const result = await importAgentSpec(await getAccessTokenSilently(), text, format)
+                if ('issues' in result) return { issues: result.issues }
+                navigate(`/agents/${result.agent.graphId}`)
+            } catch (err: any) {
+                // A refused or failed request shows where an import's issues do.
+                return { issues: [{ message: err?.message ?? String(err) }] }
+            }
+        },
+    }), [hasAgent, getAccessTokenSilently, navigate, t])
+
+    // Load instructions (instruction picker) and node presets (palette) for
+    // each agent opened here: an import can add instructions.
     useEffect(() => {
         if (!isDesktop) return
         let cancelled = false
@@ -263,7 +445,7 @@ export default function GraphAgentEditorPage() {
         }
         load().catch(err => console.error('Failed to load editor data', err))
         return () => { cancelled = true }
-    }, [isDesktop, getAccessTokenSilently])
+    }, [isDesktop, getAccessTokenSilently, graphId])
 
     // Unsaved-changes guards: full page unloads + browser back navigation
     useEffect(() => {
@@ -310,14 +492,17 @@ export default function GraphAgentEditorPage() {
         [customerId, getAccessTokenSilently]
     )
 
-    const graph: AgentGraph | null = useMemo(() => {
+    // The editor resets its draft whenever `graph` changes identity, so it only
+    // changes when a graph field does: a category save leaves unsaved edits alone.
+    const graphJson = useMemo(() => {
         if (!agent) return null
-        return {
+        const value: AgentGraph = {
             graphId: agent.graphId,
             name: agent.name,
             isDefault: agent.isDefault,
             entryPoint: agent.entryPoint,
             maxIterations: agent.maxIterations,
+            ...(agent.inputName ? { inputName: agent.inputName } : {}),
             edges: agent.edges,
             layout: agent.layout,
             nodes: agent.nodes.map(n => ({
@@ -327,7 +512,9 @@ export default function GraphAgentEditorPage() {
                 config: n.config,
             })),
         }
+        return JSON.stringify(value)
     }, [agent])
+    const graph: AgentGraph | null = useMemo(() => (graphJson ? JSON.parse(graphJson) : null), [graphJson])
 
     // Pre-made palette nodes from the API, mapped onto the library's catalog
     // shape. hasPrompt comes from the underlying primitive; an empty
@@ -364,6 +551,7 @@ export default function GraphAgentEditorPage() {
                     edges: emitted.edges,
                     category: newAgentCategory,
                     ...(emitted.layout !== undefined ? { layout: emitted.layout } : {}),
+                    ...(emitted.inputName ? { inputName: emitted.inputName } : {}),
                     ...(emitted.isDefault !== undefined ? { isDefault: emitted.isDefault } : {}),
                     nodes: emitted.nodes.map(n => ({
                         tempId: n.nodeId,
@@ -430,6 +618,24 @@ export default function GraphAgentEditorPage() {
 
     const handleDirtyChange = useCallback((value: boolean) => setDirty(value), [])
 
+    const categoryLabel = useCallback(
+        (c: AgentCategory) => t(`agentsPage.categories.${c === 'TITLE_CREATOR' ? 'titleCreator' : c.toLowerCase()}`),
+        [t],
+    )
+
+    const categoryOptions = useMemo(
+        () => AGENT_CATEGORIES.map(c => ({ value: c, label: categoryLabel(c) })),
+        [categoryLabel],
+    )
+
+    const breadcrumbs = useMemo(() => {
+        const toAgents = () => leave('/agents')
+        return [
+            { label: t('agentsPage.agentsPage.title'), onClick: toAgents },
+            { label: categoryLabel(agent ? agentCategory(agent) : newAgentCategory), onClick: toAgents },
+        ]
+    }, [agent, newAgentCategory, categoryLabel, leave, t])
+
     const handleRequestCreateInstruction = useCallback(() => {
         window.open('/instructions', '_blank')
     }, [])
@@ -463,29 +669,6 @@ export default function GraphAgentEditorPage() {
                 </div>
             )}
 
-            {/* Category lives outside the canvas: it groups the agent on the
-                Agents page and gates the conversation picker */}
-            {!loading && !loadError && !isReadOnly && (
-                <div className={styles.categoryBar}>
-                    <label className={styles.categoryLabel} htmlFor="agent-category-select">
-                        {t('agentsPage.graphEditorPage.categoryLabel')}
-                    </label>
-                    <select
-                        id="agent-category-select"
-                        className={styles.categorySelect}
-                        value={agent ? agentCategory(agent) : newAgentCategory}
-                        onChange={e => handleCategoryChange(e.target.value as AgentCategory)}
-                        data-testid="agent-category-select"
-                    >
-                        {AGENT_CATEGORIES.map(c => (
-                            <option key={c} value={c}>
-                                {t(`agentsPage.categories.${c === 'TITLE_CREATOR' ? 'titleCreator' : c.toLowerCase()}`)}
-                            </option>
-                        ))}
-                    </select>
-                </div>
-            )}
-
             {loading && (
                 <div className={styles.stateContainer}>
                     <div className={styles.spinner} />
@@ -505,8 +688,16 @@ export default function GraphAgentEditorPage() {
 
             {!loading && !loadError && (
                 <div className={styles.editorContainer}>
-                    <GraphEditor
+                    {/* One editor per agent: after an Import or a Fork lands here, nothing
+                        of the previous agent (its draft, its Code view text) carries over. */}
+                    <AgentEditor
+                        key={agent?.graphId ?? 'new'}
                         graph={graph}
+                        initialStepId={initialStepId}
+                        breadcrumbs={breadcrumbs}
+                        category={agent ? agentCategory(agent) : newAgentCategory}
+                        categoryOptions={isReadOnly ? undefined : categoryOptions}
+                        onCategoryChange={value => handleCategoryChange(value as AgentCategory)}
                         nodeCatalog={nodeCatalog}
                         instructions={instructions}
                         conditionOptions={conditionOptions}
@@ -518,6 +709,36 @@ export default function GraphAgentEditorPage() {
                         onSave={handleSave}
                         onDirtyChange={handleDirtyChange}
                         onRequestCreateInstruction={handleRequestCreateInstruction}
+                        readableKeys={readableKeys}
+                        helperLibrary={helperLibrary}
+                        specApi={specApi}
+                        tryIt={
+                            <AgentTryIt
+                                prompt={testRuns.prompt}
+                                onPromptChange={testRuns.setPrompt}
+                                onRun={testRuns.run}
+                                onStop={testRuns.stop}
+                                runs={testRuns.runs}
+                                shownRunId={testRuns.shownRunId}
+                                onShowRun={testRuns.setShownRunId}
+                                replyBox={shownRun?.awaiting ? (
+                                    <RunReplyBox
+                                        prompt={shownRun.awaiting.prompt}
+                                        onSend={testRuns.reply}
+                                    />
+                                ) : undefined}
+                                disabledReason={tryItDisabled}
+                                autoFocus={focusTryIt}
+                                labels={tryItLabels}
+                            />
+                        }
+                        run={shownRun ? {
+                            events: shownRun.events,
+                            isLive: shownRun.status === 'running',
+                            answer: shownRun.answer ? <TextContainer content={shownRun.answer} variant="turn" /> : undefined,
+                        } : null}
+                        runName={shownRun ? t('agentsPage.graphEditorPage.tryIt.runName', { n: shownRun.number }) : undefined}
+                        onHideRun={() => testRuns.setShownRunId(null)}
                     />
                 </div>
             )}

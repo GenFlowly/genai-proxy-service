@@ -1,6 +1,10 @@
 package com.genflowly.models.api
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * A customer-defined declarative HTTP tool ("bring your own tool").
@@ -55,7 +59,24 @@ data class CustomerTool(
     val discoveredTools: String = "",
     val createdAt: String? = null,
     val updatedAt: String? = null,
-)
+) {
+    /**
+     * The names a step lists to call this record: its own name for an http
+     * tool, `<record>_<tool>` for each tool an mcp record's manifest pins,
+     * as the retrieval server names them (graph_tools mcp_tool._tool_name).
+     */
+    fun modelFacingNames(): List<String> {
+        if (provider != "mcp") return listOf(name)
+        val manifest = runCatching { Json.parseToJsonElement(discoveredTools) as? JsonArray }.getOrNull()
+            ?: return emptyList()
+        return manifest.mapNotNull { entry ->
+            val remote = ((entry as? JsonObject)?.get("name") as? JsonPrimitive)?.content?.trim()
+            if (remote.isNullOrEmpty()) return@mapNotNull null
+            val cleaned = remote.map { if (it.isLetterOrDigit() || it == '_') it else '_' }.joinToString("").trim('_')
+            "${name.trim()}_$cleaned".lowercase().take(64)
+        }
+    }
+}
 
 /**
  * Create-or-replace body for `POST /api/v1/tools`. [name] is the identity, so a

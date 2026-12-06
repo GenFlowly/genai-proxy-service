@@ -9,15 +9,29 @@ def _append_list(current: list, update: list) -> list:
     return (current or []) + (update or [])
 
 
+USAGE_BUCKETS = (
+    "input_tokens", "output_tokens", "total_tokens",
+    "cache_read_tokens", "cache_creation_tokens", "reasoning_tokens",
+)
+
+
+def merge_by_model(current: dict | None, update: dict | None) -> dict:
+    """Sums two `by_model` maps ("provider/model" -> token buckets)."""
+    merged = {key: dict(buckets) for key, buckets in (current or {}).items()}
+    for key, buckets in (update or {}).items():
+        into = merged.setdefault(key, {})
+        for bucket, n in buckets.items():
+            into[bucket] = into.get(bucket, 0) + n
+    return merged
+
+
 def _merge_usage(current: dict, update: dict) -> dict:
-    return {
-        "input_tokens": current.get("input_tokens", 0) + update.get("input_tokens", 0),
-        "output_tokens": current.get("output_tokens", 0) + update.get("output_tokens", 0),
-        "total_tokens": current.get("total_tokens", 0) + update.get("total_tokens", 0),
-        "cache_read_tokens": current.get("cache_read_tokens", 0) + update.get("cache_read_tokens", 0),
-        "cache_creation_tokens": current.get("cache_creation_tokens", 0) + update.get("cache_creation_tokens", 0),
-        "reasoning_tokens": current.get("reasoning_tokens", 0) + update.get("reasoning_tokens", 0),
-    }
+    """The run's token totals. `by_model` holds the part of them spent on a
+    model other than the turn's (a helper, a For each vendor, a step's own
+    model), so the proxy prices it at that model's rates."""
+    merged = {k: current.get(k, 0) + update.get(k, 0) for k in USAGE_BUCKETS}
+    by_model = merge_by_model(current.get("by_model"), update.get("by_model"))
+    return {**merged, "by_model": by_model} if by_model else merged
 
 
 class RetrievalState(TypedDict):
@@ -87,6 +101,9 @@ class RetrievalState(TypedDict):
     # generator binds their specs alongside caller-defined tools; the
     # TOOL_EXECUTOR node executes their calls in-graph.
     builtin_tools: list
+    # What an answering step without its own `tools` list binds: the tools the
+    # graph's Tools steps enable, never another step's own list.
+    answer_tools: list
 
     # In-graph agent-loop turns for the CURRENT request, appended after the
     # current user message on each generator run:
@@ -162,6 +179,11 @@ class RetrievalState(TypedDict):
     # output into the activity log.
     trace: Annotated[list, _append_list]
 
+    # Tool rounds taken so far, per LLM step ({node id: n}): each call of a
+    # step that runs the in-graph tool loop is one round, capped by the
+    # graph's maxIterations (see llm_node.round_line).
+    rounds: Annotated[dict, _merge_scratch]
+
     # Free-form state: node outputs whose output_key is not a first-class
     # field above land here ({key: value}), readable from any later node's
     # templates ({key}) and usable as conditional-edge condition keys. The
@@ -173,6 +195,12 @@ class RetrievalState(TypedDict):
     # Tool calls the response generator's model made: [{id, name, args}, ...].
     # Returned to the caller, who executes them and continues via tool_results.
     tool_calls: Optional[list]
+    # The LLM step whose tool_calls these are (its node id); the Tools step
+    # files the exchange under it, so each step keeps its own history.
+    tool_step: Optional[str]
+    # Inside a For each branch: "<for each id>#<item index>". Keys the branch's
+    # reserved durable step ids (graph/for_each.py).
+    branch_key: Optional[str]
     error: Optional[str]
 
     # Cycle termination signal — written by RESPONSE_GENERATOR_WITH_REFLECTION.
@@ -188,3 +216,7 @@ class RetrievalState(TypedDict):
     # the parallel per-model runs of one turn and inherited by their subagents.
     # None disables cross-run lookup sharing (graph.lookup_pool).
     turn_id: Optional[str]
+    # The vendor and model the turn is priced at, when this state isn't the
+    # turn's own (a helper's run); unset, they are llm_provider / llm_model.
+    turn_provider: Optional[str]
+    turn_model: Optional[str]

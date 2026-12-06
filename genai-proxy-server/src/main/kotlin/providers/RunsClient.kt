@@ -188,7 +188,9 @@ class RunsClient(
      * seq until [reconnectWindowMillis] passes without progress. A rerun after
      * DBOS recovery arrives as [StreamChunk.RunRestarted]; if the rerun then
      * streams no text (completed LLM steps replay memoized), the terminal
-     * event's generated_response is emitted as the content. A run that can't
+     * event's generated_response is emitted as the content. So is the answer
+     * of a completed run followed from its start that streamed none (its
+     * answer step doesn't stream tokens, e.g. a pipeline's report). A run that can't
      * be reached again, or ends without its terminal event, ends on
      * [STOP_REASON_INTERRUPTED].
      */
@@ -224,6 +226,14 @@ class RunsClient(
                             eventSeq = line.removePrefix("id: ").trim().toLongOrNull()
                             continue
                         }
+                        // An SSE comment: the run is quiet (waiting on the person)
+                        // but its stream is alive, which counts as progress.
+                        if (line.startsWith(":")) {
+                            send(StreamChunk.KeepAlive)
+                            attempt = 0
+                            lastProgressAt = System.currentTimeMillis()
+                            continue
+                        }
                         if (!line.startsWith("data: ")) continue
                         val data = line.removePrefix("data: ")
                         if (data == "[DONE]") {
@@ -254,7 +264,8 @@ class RunsClient(
                             event.containsKey("status") && event.containsKey("run_id") -> {
                                 sawTerminal = true
                                 val answer = (event["generated_response"] as? JsonPrimitive)?.contentOrNull
-                                if (restarted && !streamedSinceRestart && !answer.isNullOrEmpty()) {
+                                val completed = (event["status"] as? JsonPrimitive)?.contentOrNull == "completed"
+                                if ((restarted || (fromSeq == 0L && completed)) && !streamedSinceRestart && !answer.isNullOrEmpty()) {
                                     send(StreamChunk.Content(answer))
                                 }
                                 parseRetrievalEvent(event)?.let { send(it) }

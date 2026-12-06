@@ -2,6 +2,7 @@ import { HttpMethod } from '../constants/http'
 import { endpoints } from '../config/endpoints'
 import {
     Agent,
+    AgentValidationResponse,
     CreateGraphAgentRequest,
     CreateGraphAgentResponse,
     ForkAgentResponse,
@@ -22,7 +23,7 @@ import { customerAgentsCache } from './defaultsCacheService'
 // here — no refetch round trip, and no call site can forget. The version-gated
 // list refreshes from the server at the next /onboard sync regardless (the
 // backend bumps the agents counter on every write).
-function applyAgentToCaches(agent: Agent): void {
+export function applyAgentToCaches(agent: Agent): void {
     queryClient.setQueryData([AGENT_DETAIL_QUERY_KEY, agent.graphId], agent)
     const merge = (old: GetCustomerAgentsResponse): GetCustomerAgentsResponse => {
         if (!old?.agents) return old
@@ -91,6 +92,23 @@ export async function getAgent(token: string, graphId: string): Promise<Agent> {
     return agent
 }
 
+/** The saved agent's check: its issues and the values each step can read. */
+export async function getAgentValidation(token: string, graphId: string): Promise<AgentValidationResponse> {
+    const response = await fetchWithRetry(endpoints.agentValidation(graphId), {
+        method: HttpMethod.GET,
+        headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+        },
+    })
+
+    if (!response.ok) {
+        throw new Error(`Agent check failed: ${response.status} ${response.statusText}`)
+    }
+
+    return (await response.json()) as AgentValidationResponse
+}
+
 export async function createGraphAgent(
     token: string,
     req: CreateGraphAgentRequest,
@@ -136,6 +154,31 @@ export async function updateAgent(
     const updated = (await response.json()) as UpdateAgentResponse
     applyAgentToCaches(updated)
     return updated
+}
+
+/** Deletes one of the account's own agents and its steps. The default agent can't be deleted. */
+export async function deleteAgent(token: string, graphId: string): Promise<void> {
+    const response = await fetchWithRetry(`${endpoints.getCustomerAgents}/${graphId}`, {
+        method: HttpMethod.DELETE,
+        headers: { Authorization: `Bearer ${token}` },
+    })
+
+    if (!response.ok) {
+        const body = await response.json().catch(() => ({}))
+        throw new Error(body?.error ?? `Delete agent failed: ${response.status} ${response.statusText}`)
+    }
+
+    queryClient.removeQueries({ queryKey: [AGENT_DETAIL_QUERY_KEY, graphId] })
+    const drop = (old: GetCustomerAgentsResponse): GetCustomerAgentsResponse =>
+        old?.agents ? { ...old, agents: old.agents.filter(a => a.graphId !== graphId) } : old
+    queryClient.setQueriesData<GetCustomerAgentsResponse>(
+        { queryKey: [CUSTOMER_AGENTS_QUERY_KEY] },
+        (old: GetCustomerAgentsResponse | undefined) => (old ? drop(old) : old)
+    )
+    customerAgentsCache.patchData(drop)
+    // The server also drops this account's request-agent overrides that named
+    // the agent (a forked title agent, say), so Settings › Defaults refetches.
+    void queryClient.invalidateQueries({ queryKey: [REQUEST_AGENTS_QUERY_KEY] })
 }
 
 /**

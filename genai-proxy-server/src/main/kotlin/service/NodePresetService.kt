@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.models.GraphNodeTypes
 import com.genflowly.models.api.GetNodePresetsResponse
 import com.genflowly.models.api.NodePreset
 import com.genflowly.models.api.UpsertNodePresetRequest
@@ -73,7 +74,7 @@ class NodePresetService(
 
     private suspend fun validate(req: UpsertNodePresetRequest) {
         require(req.name.isNotBlank()) { "Preset name must not be blank." }
-        require(req.nodeType.isNotBlank()) { "Preset nodeType must not be blank." }
+        GraphNodeTypes.requireAllowed(req.nodeType.trim(), "Preset '${req.name.trim()}'")
         val obj = try {
             jsonParser.parseToJsonElement(req.config).jsonObject
         } catch (e: Exception) {

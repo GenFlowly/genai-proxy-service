@@ -256,7 +256,7 @@ class RequestThinkingLevelTests(unittest.IsolatedAsyncioTestCase):
     async def _thinking_sent(self, node_type: str, state: dict):
         captured = {}
 
-        def fake_build(*args, allow_thinking=False, thinking_level=None):
+        def fake_build(*args, allow_thinking=False, thinking_level=None, **kwargs):
             captured["thinking_level"] = thinking_level
             return (_RecorderLLM(), None)
 

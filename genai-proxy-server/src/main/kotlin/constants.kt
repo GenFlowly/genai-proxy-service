@@ -88,10 +88,22 @@ object DynamoDBConstants {
     // Editor canvas layout: JSON {"positions":{"<nodeId>":{"x":n,"y":n}}}. Purely
     // presentational — never read by the graph runtime.
     const val GRAPH_LAYOUT_KEY = "layout"
+    // The agent's name for the person's message ({original_query}); absent reads
+    // "Prompt". Presentational: templates and the runtime keep the key.
+    const val GRAPH_INPUT_NAME_KEY = "inputName"
     // AgentCategory name (CONVERSATION|MEMORY|TITLE_CREATOR|INSTRUCTIONS); may be
     // absent on graphs created before categories — responses then derive it from
     // the request-agent map, else default CONVERSATION.
     const val GRAPH_CATEGORY_KEY = "category"
+    // One customer's use of one agent (theirs or a System one): PK customerId,
+    // SK graphId. Chat turns that ran it (atomic ADD) and when the last one did
+    // (UTC ISO-8601). Per customer, so a System agent's count is never shared.
+    const val CUSTOMER_AGENT_USAGE_TABLE = "CustomerAgentUsage"
+    const val GRAPH_USAGE_COUNT_KEY = "usageCount"
+    const val GRAPH_LAST_USED_AT_KEY = "lastUsedAt"
+    // The bundled template file (config/agent-templates) a System agent was
+    // imported from; absent on every other graph, forks included.
+    const val GRAPH_TEMPLATE_KEY = "template"
     const val CUSTOMER_GRAPHS_GSI_KEY = "customerIdIndex"
 
     // Owner (customerId attribute) of the admin-published default graph that
@@ -282,6 +294,18 @@ object DynamoDBConstants {
     // GSI on SharedInstructions keyed by instructionId (who is an entity shared with).
     const val SHARED_INSTRUCTIONS_GSI_KEY = "instructionIdIndex"
 
+    // How each vendor + model's claims fared in an agent's comparison runs:
+    // PK (agentKey) the customerId, so the account purge finds every row, SK
+    // (recordKey) "graphId#recordedAt#runId#vendor#model".
+    const val AGENT_PROVIDER_STATS_TABLE = "AgentProviderStats"
+    const val PROVIDER_STATS_AGENT_KEY = "agentKey"
+    const val PROVIDER_STATS_RECORD_KEY = "recordKey"
+
+    // The helper library (spawn_agent subagent profiles). PK customerId
+    // ("System" for the built-ins every account sees), SK helperId.
+    const val CUSTOMER_HELPERS_TABLE = "CustomerHelpers"
+    const val HELPER_ID_KEY = "helperId"
+
     // Admin-curated pre-made nodes for the graph editor palette. PK=presetId.
     // Attributes: name, nodeType, description, config (JSON string),
     // requiredAttributes (list<string>), sortOrder (number).
@@ -351,6 +375,10 @@ object EmbeddingConstants {
 // Node type of a locally-executed single-LLM-call graph node whose config
 // references the instruction (system prompt) to use.
 const val GENERATION_NODE_TYPE = "GENERATION"
+const val TOOL_EXECUTOR_NODE_TYPE = "TOOL_EXECUTOR"
+const val PARALLEL_NODE_TYPE = "PARALLEL"
+const val FOR_EACH_NODE_TYPE = "FOR_EACH"
+const val LOOP_NODE_TYPE = "LOOP"
 @Serializable
 data class PersonaCategory(
     val categoryName: String,

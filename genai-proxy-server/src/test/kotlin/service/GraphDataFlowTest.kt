@@ -1,0 +1,229 @@
+package com.genflowly.service
+
+import com.genflowly.models.api.ValidationIssue
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/** Rules 18–21 and readableKeys: every issue at once, on its step and field. */
+class GraphDataFlowTest {
+
+    private class Step(val id: String, val type: String, val config: String)
+
+    private fun check(
+        steps: List<Step>,
+        edges: String,
+        entry: String = steps.first().id,
+        requestVariables: Boolean = false,
+        toolNames: Set<String>? = null,
+    ) = GraphValidationService.check(
+        nodeIds = steps.map { it.id },
+        nodeTypeById = steps.associate { it.id to it.type },
+        entryPoint = entry,
+        edgesJson = edges,
+        maxIterations = 10,
+        name = null,
+        isDefault = null,
+        isOnlyGraph = false,
+        nodePatchConfigs = steps.associate { it.id to it.config },
+        requestVariables = requestVariables,
+        toolNames = toolNames,
+    )
+
+    private fun chain(vararg ids: String) =
+        """{"edges":[${(ids.toList() + "__end__").zipWithNext { a, b -> """{"from":"$a","to":"$b"}""" }.joinToString(",")}]}"""
+
+    private fun llm(id: String, out: String, template: String = "{original_query}", extra: String = "") =
+        Step(id, "QUERY_ANALYZER", """{"output_key":"$out","input_template":"$template"$extra}""")
+
+    private fun answer(id: String, template: String = "{original_query}") =
+        Step(id, "RESPONSE_GENERATOR", """{"output_key":"generated_response","input_template":"$template"}""")
+
+    private fun List<ValidationIssue>.messages() = map { it.message }
+
+    // ── Rule 18: an answer on every path to End ──────────────────────────────
+
+    @Test
+    fun `every path to End writing the answer passes`() {
+        assertEquals(emptyList(), check(listOf(llm("A", "notes"), answer("B", "{notes}")), chain("A", "B")).issues)
+    }
+
+    @Test
+    fun `a path to End with no answer is an issue on the step that ends it`() {
+        val steps = listOf(llm("A", "mood"), answer("B"), llm("C", "notes"))
+        val edges = """{"edges":[{"from":"B","to":"__end__"},{"from":"C","to":"__end__"}],
+            "conditional_edges":[{"from":"A","condition_key":"mood","condition_type":"value","routes":{"happy":"B","__default__":"C"}}]}"""
+        val issues = check(steps, edges).issues
+
+        assertEquals(listOf(ValidationIssue("C", null, "Step 'C' ends the run on a path where no step writes the answer.")), issues)
+    }
+
+    // ── Rule 19: Parallel branches write different keys ──────────────────────
+
+    @Test
+    fun `branches writing different keys pass, the same key is an issue`() {
+        fun parallel(bKey: String) = check(
+            listOf(Step("P", "PARALLEL", """{"branches":[["A"],["B"]],"join":["facts","$bKey"]}"""),
+                llm("A", "facts"), llm("B", bKey), answer("Z", "{facts}")),
+            chain("P", "Z"),
+        ).issues
+
+        assertEquals(emptyList(), parallel("tips"))
+        assertEquals(listOf("Step 'P': branches 1 and 2 both write 'facts'; each branch writes its own keys."),
+            parallel("facts").messages())
+    }
+
+    // ── Rule 20: reads ───────────────────────────────────────────────────────
+
+    @Test
+    fun `reading a key written on every path passes, on only one path is an issue`() {
+        fun graph(cWrites: String) = check(
+            listOf(llm("A", "mood"), llm("B", "notes"), llm("C", cWrites), answer("Z", "{notes}")),
+            """{"edges":[{"from":"B","to":"Z"},{"from":"C","to":"Z"},{"from":"Z","to":"__end__"}],
+               "conditional_edges":[{"from":"A","condition_key":"mood","condition_type":"value","routes":{"happy":"B","__default__":"C"}}]}""",
+        ).issues
+
+        assertEquals(emptyList(), graph("notes"))
+        assertEquals(listOf(ValidationIssue("Z", "input_template", "Step 'Z' reads 'notes' before every path to it has written it.")),
+            graph("other"))
+    }
+
+    @Test
+    fun `reading a key no step writes is an issue, unless the agent runs for a request type`() {
+        val steps = listOf(llm("A", "notes"), answer("Report", "{notes} {verdicts}"))
+
+        assertEquals(listOf(ValidationIssue("Report", "input_template", "Step 'Report' reads 'verdicts', which no step writes.")),
+            check(steps, chain("A", "Report")).issues)
+        assertEquals(emptyList(), check(steps, chain("A", "Report"), requestVariables = true).issues)
+    }
+
+    @Test
+    fun `optional sections, request variables and run values need no writer before the step`() {
+        val steps = listOf(
+            llm("Revise", "draft", "Draft: {original_query}{?issues} Issues: {issues}{/issues} {{tone}} {current_date}"),
+            llm("Critique", "issues", "{draft}"),
+            answer("Z", "{draft}"),
+        )
+        assertEquals(emptyList(), check(steps, chain("Revise", "Critique", "Z")).issues)
+    }
+
+    @Test
+    fun `item is only for steps inside a For each step`() {
+        val outside = check(listOf(llm("A", "x", "{item.vendor}", ""","model_override":"{item.model}""""), answer("Z", "{x}")),
+            chain("A", "Z")).issues
+        assertEquals(listOf(
+            ValidationIssue("A", "input_template", "Step 'A' reads {item.vendor}, but {item…} is only for steps inside a For each step."),
+            ValidationIssue("A", "model_override", "Step 'A' uses {item…} in model_override, but {item…} is only for steps inside a For each step."),
+        ), outside)
+
+        val inside = check(listOf(
+            Step("F", "FOR_EACH", """{"items":[{"vendor":"openai","model":"gpt-5.4-nano"}],"steps":["A"],"saves":"answers"}"""),
+            llm("A", "x", "{item.vendor}", ""","model_override":"{item.model}""""), answer("Z", "{answers}")),
+            chain("F", "Z")).issues
+        assertEquals(emptyList(), inside)
+    }
+
+    @Test
+    fun `a loop exit and a route read keys too`() {
+        val issues = check(listOf(
+            Step("L", "LOOP", """{"steps":["C"],"exit":{"key":"approved","type":"bool"},"maxPasses":3}"""),
+            llm("C", "verdict"), answer("Z", "{verdict}")),
+            chain("L", "Z")).issues
+        assertEquals(listOf("Step 'L' exits on 'approved', which none of its steps writes."), issues.messages())
+    }
+
+    // ── Rule 21: tools exist ─────────────────────────────────────────────────
+
+    @Test
+    fun `a tool that isn't built-in or the owner's own is a warning, not an issue`() {
+        val steps = listOf(llm("A", "notes", extra = ""","tools":["web_search","my_crm","nope"]"""), answer("Z", "{notes}"))
+        val result = check(steps, chain("A", "Z"), toolNames = setOf("web_search", "my_crm"))
+
+        assertEquals(emptyList(), result.issues)
+        assertEquals(listOf(ValidationIssue("A", "tools", "Step 'A' lists tool 'nope', which doesn't exist.")), result.warnings)
+    }
+
+    @Test
+    fun `a stored step of a removed type is a warning and reads as an LLM step`() {
+        val steps = listOf(Step("A", "WEB_SEARCH", """{"output_key":"notes"}"""), answer("Z", "{notes}"))
+        val result = check(steps, chain("A", "Z"))
+
+        assertEquals(emptyList(), result.issues)
+        assertEquals(listOf("A"), result.warnings.map { it.stepId })
+        assertTrue(result.readableKeys.getValue("Z").any { it.key == "notes" && it.sourceStepId == "A" })
+    }
+
+    // ── Every issue at once ──────────────────────────────────────────────────
+
+    @Test
+    fun `a graph with three problems returns all three issues`() {
+        val steps = listOf(
+            llm("A", "notes", extra = ""","temperature":3"""),
+            llm("B", "summary", "{verdicts}"),
+        )
+        val issues = check(steps, chain("A", "B")).issues
+
+        assertEquals(3, issues.size, issues.toString())
+        assertEquals(listOf("A" to "config", "B" to "input_template", "B" to null), issues.map { it.stepId to it.field })
+        assertTrue(issues[0].message.contains("temperature must be a number from 0 to 2"))
+        assertTrue(issues[1].message.contains("reads 'verdicts', which no step writes"))
+        assertTrue(issues[2].message.contains("no step writes the answer"))
+    }
+
+    @Test
+    fun `saving an agent with problems throws every issue`() {
+        val e = runCatching {
+            GraphValidationService.validateAgentUpdate(
+                nodeIds = listOf("A", "B"), nodeTypeById = mapOf("A" to "QUERY_ANALYZER", "B" to "QUERY_ANALYZER"),
+                entryPoint = "A", edgesJson = chain("A", "B"), maxIterations = 10, name = null, isDefault = null,
+                isOnlyGraph = false,
+                nodePatchConfigs = mapOf("A" to """{"output_key":"notes","temperature":3}""", "B" to """{"output_key":"x","input_template":"{verdicts}"}"""),
+            )
+        }.exceptionOrNull() as GraphValidationException
+        assertEquals(3, e.issues.size)
+    }
+
+    // ── The claim comparison ─────────────────────────────────────────────────
+
+    private val claimComparison = listOf(
+        Step("Vendors", "FOR_EACH", """{"items":[{"vendor":"openai","model":"gpt-5.4-nano"},{"vendor":"xai","model":"grok-4.3"}],"steps":["Answer"],"saves":"answers"}"""),
+        Step("Answer", "QUERY_ANALYZER", """{"input_template":"Question: {original_query}","vendor":"{item.vendor}","model_override":"{item.model}",
+            "output":[{"key":"answer","label":"Answer","type":"text"},{"key":"claims","label":"Claims","type":"list","fields":[{"key":"text","label":"Claim","type":"text"}]}]}"""),
+        Step("Extract", "QUERY_ANALYZER", """{"input_template":"{answers}","output":[{"key":"atomic","label":"Atomic claims","type":"list","fields":[{"key":"text","label":"Claim","type":"text"}]}]}"""),
+        Step("Align", "QUERY_ANALYZER", """{"input_template":"{atomic}","tools":["similarity"],"output":[{"key":"matrix","label":"Agreement","type":"text"},
+            {"key":"disputed","label":"Disputed claims","type":"list","fields":[{"key":"text","label":"Claim","type":"text"}]}]}"""),
+        Step("Claims", "FOR_EACH", """{"itemsFrom":"disputed","steps":["Check"],"saves":"evidence","maxParallel":3}"""),
+        Step("Check", "QUERY_ANALYZER", """{"input_template":"{item.text}","tools":["web_search"],"maxWebSearches":3,
+            "output":[{"key":"verdict","label":"Verdict","type":"choice","choices":["supported","contradicted","no evidence"]}]}"""),
+        Step("Report", "RESPONSE_GENERATOR", """{"output_key":"generated_response","input_template":"{matrix} {evidence}"}"""),
+    )
+
+    @Test
+    fun `claim comparison is valid and each step reads only what came before it`() {
+        val result = check(claimComparison, chain("Vendors", "Extract", "Align", "Claims", "Report"), toolNames = setOf("web_search", "similarity"))
+
+        assertEquals(emptyList(), result.issues)
+        val answerKeys = result.readableKeys.getValue("Answer").associateBy { it.key }
+        assertEquals("Prompt", answerKeys.getValue("original_query").label)
+        assertEquals(listOf("vendor", "model"), answerKeys.getValue("item").fields)
+        val checkItem = result.readableKeys.getValue("Check").single { it.key == "item" }
+        assertEquals(listOf("text"), checkItem.fields)
+        val reportKeys = result.readableKeys.getValue("Report").map { it.key }
+        assertTrue("matrix" in reportKeys && "evidence" in reportKeys, reportKeys.toString())
+        assertFalse("verdict" in reportKeys)
+        assertFalse("item" in reportKeys)
+        val matrix = result.readableKeys.getValue("Report").single { it.key == "matrix" }
+        assertEquals(Triple("Agreement", "Align", "QUERY_ANALYZER"), Triple(matrix.label, matrix.sourceStepId, matrix.sourceType))
+    }
+
+    @Test
+    fun `Report reading verdicts names Report and the key`() {
+        val broken = claimComparison.map {
+            if (it.id == "Report") Step("Report", "RESPONSE_GENERATOR", """{"output_key":"generated_response","input_template":"{matrix} {verdicts}"}""") else it
+        }
+        val issues = check(broken, chain("Vendors", "Extract", "Align", "Claims", "Report")).issues
+
+        assertEquals(listOf(ValidationIssue("Report", "input_template", "Step 'Report' reads 'verdicts', which no step writes.")), issues)
+    }
+}

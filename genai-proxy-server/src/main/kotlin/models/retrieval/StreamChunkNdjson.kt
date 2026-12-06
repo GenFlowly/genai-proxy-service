@@ -17,6 +17,9 @@ import kotlinx.serialization.json.JsonPrimitive
  *   run = durable run opened: v = run id, ms = turn elapsed (may be absent)
  *   done = terminal frame, see [doneNdjsonFrame]
  *
+ * A [StreamChunk.KeepAlive] is a bare space, not a frame: clients skip blank
+ * lines, and the byte keeps an idle connection open.
+ *
  * [seq] adds `"s":<seq>`, the run_events seq of the event the frame came from,
  * so a client can reattach with `fromSeq=<s>` after a dropped connection.
  * Frames of the stateless fallback stream carry none.
@@ -40,6 +43,7 @@ fun StreamChunk.toNdjsonFrame(seq: Long? = null): String? {
             val ms = elapsedMs?.let { ",\"ms\":$it" } ?: ""
             "{\"t\":\"run\",\"v\":${JsonPrimitive(runId)},\"s\":$fromSeq$ms}\n"
         }
+        is StreamChunk.KeepAlive -> " "
         is StreamChunk.Usage, is StreamChunk.Position -> null
     }
 }

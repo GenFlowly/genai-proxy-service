@@ -11,8 +11,10 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 
 from content_logging import LOG_USER_CONTENT, redact
 from encoding_library.observability import count, observe
-from graph.credentials import credentials_for, resolve_credentials
+from graph.credentials import credentials_for, provider_for_vendor, provider_label, resolve_credentials
+from graph import output_contract, parallel
 from graph.llm_factory import THINKING_LEVELS, get_llm
+from graph.model_capabilities import supports_structured_output
 from graph.image_normalize import ImageLimits, ImageNormalizationError, limits_for_request, max_images_for_request
 from graph.s3_images import image_data_url
 from graph.state import RetrievalState
@@ -28,7 +30,7 @@ logger = logging.getLogger(__name__)
 def _build_llm_and_structured(
     provider, credentials, effective_model, max_tokens, llm_betas,
     tools_bound, tool_specs, tool_choice, response_schema,
-    allow_thinking=False, thinking_level=None,
+    allow_thinking=False, thinking_level=None, temperature=None,
 ):
     """Build the chat model (with tools / structured-output binding) for one call.
     Shared verbatim by the inline /retrieve path and the durable step so both
@@ -47,6 +49,7 @@ def _build_llm_and_structured(
     llm = get_llm(
         provider, credentials, effective_model, max_tokens,
         betas=llm_betas or None, thinking=thinking, thinking_level=thinking_level,
+        temperature=temperature,
     )
     if tools_bound:
         bind_kwargs = {"tool_choice": tool_choice} if tool_choice else {}
@@ -132,31 +135,39 @@ def _is_transient_llm_error(e: BaseException) -> bool:
 # preemptible: a user Stop cancels the workflow, and DBOS then aborts the vendor
 # call mid-stream (polled ~1s, from whichever machine runs it) instead of letting
 # it bill to completion.
+# A step inside a Parallel branch runs the same body at a step id its Parallel
+# step reserved (graph/parallel.py), so concurrent branches replay in order.
+_LLM_STEP_OPTIONS = {
+    "name": "llm_invoke",
+    "retries_allowed": True,
+    "max_attempts": _LLM_STEP_MAX_ATTEMPTS,
+    "interval_seconds": _LLM_STEP_INTERVAL_SEC,
+    "backoff_rate": _LLM_STEP_BACKOFF_RATE,
+    "should_retry": _is_transient_llm_error,
+    "preemptible": True,
+}
+
+
+async def _llm_invoke_step(
+    provider, customer_id, effective_model, max_tokens, llm_betas,
+    tools_bound, tool_specs, tool_choice, response_schema, messages,
+    allow_thinking=False, thinking_level=None, temperature=None,
+):
+    credentials = resolve_credentials(customer_id, provider)
+    llm, structured_llm = _build_llm_and_structured(
+        provider, credentials, effective_model, max_tokens, llm_betas,
+        tools_bound, tool_specs, tool_choice, response_schema,
+        allow_thinking=allow_thinking, thinking_level=thinking_level,
+        temperature=temperature,
+    )
+    response, parsed, parsing_error = await _invoke_llm(llm, structured_llm, messages)
+    return {"response": response, "parsed": parsed, "parsing_error": parsing_error}
+
+
 if durable_runtime.dbos_constructed():
     from dbos import DBOS
 
-    @DBOS.step(
-        name="llm_invoke",
-        retries_allowed=True,
-        max_attempts=_LLM_STEP_MAX_ATTEMPTS,
-        interval_seconds=_LLM_STEP_INTERVAL_SEC,
-        backoff_rate=_LLM_STEP_BACKOFF_RATE,
-        should_retry=_is_transient_llm_error,
-        preemptible=True,
-    )
-    async def _durable_llm_invoke(
-        provider, customer_id, effective_model, max_tokens, llm_betas,
-        tools_bound, tool_specs, tool_choice, response_schema, messages,
-        allow_thinking=False, thinking_level=None,
-    ):
-        credentials = resolve_credentials(customer_id, provider)
-        llm, structured_llm = _build_llm_and_structured(
-            provider, credentials, effective_model, max_tokens, llm_betas,
-            tools_bound, tool_specs, tool_choice, response_schema,
-            allow_thinking=allow_thinking, thinking_level=thinking_level,
-        )
-        response, parsed, parsing_error = await _invoke_llm(llm, structured_llm, messages)
-        return {"response": response, "parsed": parsed, "parsing_error": parsing_error}
+    _durable_llm_invoke = DBOS.step(**_LLM_STEP_OPTIONS)(_llm_invoke_step)
 else:
     _durable_llm_invoke = None
 
@@ -537,6 +548,33 @@ _DIRECT_OUTPUT_KEYS = {
 # Prompt/response excerpts surfaced in the client's thinking panel.
 _TRACE_TEXT_LIMIT = 1500
 
+# Max rounds of a tool-calling step when neither its config nor its graph
+# sets one (the graph's maxIterations default).
+DEFAULT_MAX_ROUNDS = 10
+
+# Rounds before the last that carry the wrap-up line: with max 8, rounds 6
+# and 7 say to wrap up and round 8 answers without tools.
+_WRAP_UP_ROUNDS = 2
+
+
+def round_line(round_no: int, max_rounds: int) -> str:
+    """The line a tool-calling step's system prompt carries in each round."""
+    line = f"This is round {round_no} of {max_rounds}."
+    if round_no >= max_rounds:
+        return (
+            f"{line} It is the last round, so tools are off: give your best "
+            "final answer now from what you already have, and say plainly "
+            "what you could not verify."
+        )
+    if round_no >= max_rounds - _WRAP_UP_ROUNDS:
+        left = max_rounds - 1 - round_no
+        if left == 0:
+            more = "this is the last round in which you can call tools; next round you must"
+        else:
+            more = f"you can call tools in this round and {left} more; after that you must"
+        return f"{line} Start wrapping up: {more} answer with what you have."
+    return line
+
 
 def _text_of(content) -> str:
     """Plain text of an AIMessage content (string or block list)."""
@@ -557,11 +595,13 @@ def _subagent_listing(state: dict) -> str:
     from graph.subagent import GENERAL_PROFILE
 
     profiles: list = []
+    library_only = False
     for cfg in (state.get("node_configs") or {}).values():
-        if isinstance(cfg, dict) and cfg.get("subagents"):
-            profiles = [p for p in cfg["subagents"] if isinstance(p, dict) and p.get("name")]
+        if isinstance(cfg, dict) and (cfg.get("subagents") or cfg.get("library_helpers_only")):
+            profiles = [p for p in cfg.get("subagents") or [] if isinstance(p, dict) and p.get("name")]
+            library_only = bool(cfg.get("library_helpers_only"))
             break
-    if not any(p.get("name") == "general" for p in profiles):
+    if not library_only and not any(p.get("name") == "general" for p in profiles):
         profiles = [GENERAL_PROFILE, *profiles]
     lines = "\n".join(f"- {p['name']}: {p.get('description', '')}" for p in profiles)
     return (
@@ -619,6 +659,24 @@ def _serialize_rounds(prior_summary: str, messages: list[dict]) -> str:
         else:
             parts.append(f"TOOL RESULT: {(m.get('content') or '')[:6000]}")
     return "\n\n".join(parts)
+
+
+def filed_by_model(usage: dict, state: dict, provider: str, model: str | None) -> dict:
+    """A call on another model than the turn's is also filed under that model
+    in `by_model`, so the proxy prices those tokens at its rates."""
+    turn = (state.get("turn_provider") or state.get("llm_provider"), state.get("turn_model") or state.get("llm_model"))
+    if not model or (provider, model) == turn:
+        return usage
+    return {**usage, "by_model": {f"{provider}/{model}": dict(usage)}}
+
+
+def add_call_usage(usage: dict, reply) -> None:
+    """Adds one more call of the step's own model to `usage`: to the totals,
+    and to that model's part when it was filed under `by_model`."""
+    extra = _usage_of(reply)
+    for part in [usage, *(usage.get("by_model") or {}).values()]:
+        for key, n in extra.items():
+            part[key] = part.get(key, 0) + n
 
 
 def _usage_of(response) -> dict:
@@ -730,6 +788,16 @@ async def _compact_loop_messages(
     return replay, {"compaction": {"summary": new_summary.strip(), "upto": upto + last_assistant}}, usage
 
 
+def _run_id(state: RetrievalState) -> str:
+    """The durable run's id (its checkpoint thread), else the turn's."""
+    try:
+        from langgraph.config import get_config
+        thread = (get_config().get("configurable") or {}).get("thread_id")
+    except RuntimeError:
+        thread = None
+    return str(thread or state.get("turn_id") or "")
+
+
 def _trace_entry(node_label: str, prompt: str, response) -> dict:
     text = response if isinstance(response, str) else json.dumps(response, default=str)
     return {"trace": [{
@@ -813,15 +881,26 @@ def _render_template(template: str, state: dict) -> str:
     )
 
     def replace(match):
-        val = all_vars.get(match.group(1), "")
+        # {name.field} reads into an object an earlier step wrote (a For each
+        # step's {item.vendor}); a list or object an earlier step wrote
+        # renders as JSON.
+        head, *path = match.group(1).split(".")
+        val = all_vars[head] if head in all_vars else scratch.get(head)
+        for part in path:
+            val = val.get(part) if isinstance(val, dict) else None
+        if isinstance(val, (list, dict)):
+            return json.dumps(val, ensure_ascii=False)
         return str(val) if val is not None else ""
 
-    return re.sub(r"\{(\w+)\}", replace, template)
+    return re.sub(r"\{(\w+(?:\.\w+)*)\}", replace, template)
 
 
-def make_llm_node(agent_type: str, node_id: str | None = None):
+def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int | None = None):
     """
     Returns an async LangGraph node function driven entirely by DDB config.
+
+    max_rounds is the graph's cap on this step's tool rounds (its
+    maxIterations); a max_rounds key in the node config wins over it.
 
     Config keys (all optional — sane defaults apply):
       system_prompt                (str)  — SystemMessage content
@@ -833,6 +912,9 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
       json_indices_source_key      (str)  — state list to reorder for response_format=json_indices
       include_conversation_history (bool) — prepend prior turns before the user message
       model_override               (str)  — override the request-level llm_model
+      temperature                  (num)  — 0 to 2; left out for models that
+                                            take only their default (reasoning
+                                            models, Anthropic while thinking)
       thinking_level               (str)  — "none" | "low" | "medium" | "high":
                                             normalized reasoning depth, mapped to the
                                             serving vendor's native control (OpenAI
@@ -857,6 +939,44 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
         output_key = config.get("output_key")
         is_response_node = (output_key == "generated_response")
 
+        # A round is one call of a step that runs the in-graph tool loop.
+        # Every round tells the model where it stands; the last one binds no
+        # tools, so reaching the cap ends in an answer instead of a recursion
+        # error. Caller-executed tools are left out: their loop spans requests.
+        round_key = node_id or agent_type
+        # The built-in tools this step can call: its own `tools` list (any LLM
+        # step), else, for the answering step only, the tools the graph's
+        # Tools steps enable for this request (never another step's own list).
+        enabled_tools = state.get("builtin_tools") or []
+        listed_tools = config.get("tools")
+        if listed_tools is not None:
+            step_tool_names = [t for t in listed_tools if t in enabled_tools]
+        elif is_response_node:
+            answer_tools = state.get("answer_tools")
+            step_tool_names = [t for t in (enabled_tools if answer_tools is None else answer_tools)
+                               if t in enabled_tools]
+        else:
+            step_tool_names = []
+        round_no = None
+        rounds_cap = None
+        if (step_tool_names and config.get("response_format", "text") == "text"
+                and not (is_response_node and state.get("response_schema"))):
+            rounds_cap = int(config.get("max_rounds") or max_rounds or DEFAULT_MAX_ROUNDS)
+            round_no = int((state.get("rounds") or {}).get(round_key, 0)) + 1
+        last_round = round_no is not None and round_no >= rounds_cap
+
+        # Per-turn token budget (agent loops): once the run's accumulated usage
+        # crosses max_turn_tokens, this call binds NO tools and instructs the
+        # model to answer with what it has — a clean exit, not a mid-turn
+        # abort.
+        max_turn_tokens = int(config.get("max_turn_tokens") or 0) if is_response_node else 0
+        spent = (state.get("usage") or {}).get("total_tokens", 0)
+        budget_exhausted = bool(max_turn_tokens) and spent >= max_turn_tokens
+
+        # Decided before the prompt is built, so a call that binds no tools
+        # carries no instructions about calling them.
+        tools_off = budget_exhausted or last_round
+
         # Response generators always take their persona from the request's resolved
         # instruction and their model from the request's aiConfig — node-level
         # system_prompt/model_override are not honored for them.
@@ -880,9 +1000,9 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
             # search rather than answer time-sensitive questions from training data.
             today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
             system_prompt = f"{system_prompt}\n\nThe current date is {today} (UTC)."
-            if "spawn_agent" in (state.get("builtin_tools") or []):
+            if not tools_off and "spawn_agent" in step_tool_names:
                 system_prompt += _subagent_listing(state)
-            if "web_search" in (state.get("builtin_tools") or []):
+            if not tools_off and "web_search" in step_tool_names:
                 system_prompt += (
                     " When answering well depends on current, recent, or post-training "
                     "information (news, prices, releases, events, or anything framed as "
@@ -900,7 +1020,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
             # is surfaced as the activity log's `reasoning` for the round and recorded
             # in loop_messages; tool_executor clears generated_response after
             # each round so it can never stand in for the final answer.
-            if state.get("builtin_tools") or state.get("tools"):
+            if not tools_off and (step_tool_names or state.get("tools")):
                 system_prompt += (
                     "\n\nWhenever you decide to call one or more tools, first write a "
                     "single short sentence telling the user what you are about to do "
@@ -916,27 +1036,19 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
             system_prompt = config.get("system_prompt", "You are a helpful assistant.")
             model_override = config.get("model_override")
 
-        # Per-turn token budget (agent loops): once the run's accumulated usage
-        # crosses max_turn_tokens, this call binds NO tools and instructs the
-        # model to answer with what it has — a clean exit, not a mid-turn
-        # abort. The graph's maxIterations stays the loop-count backstop.
-        budget_exhausted = False
-        if is_response_node:
-            max_turn_tokens = int(config.get("max_turn_tokens") or 0)
-            if max_turn_tokens:
-                spent = (state.get("usage") or {}).get("total_tokens", 0)
-                if spent >= max_turn_tokens:
-                    budget_exhausted = True
-                    logger.warning(
-                        "Node %s: turn token budget exhausted (%d >= %d) — forcing a final answer",
-                        agent_type, spent, max_turn_tokens,
-                    )
-                    system_prompt += (
-                        "\n\nYour tool budget for this turn is exhausted. Do not "
-                        "call any more tools — give your best final answer now "
-                        "from what you already have, and say plainly what you "
-                        "could not verify."
-                    )
+        if budget_exhausted:
+            logger.warning(
+                "Node %s: turn token budget exhausted (%d >= %d) — forcing a final answer",
+                agent_type, spent, max_turn_tokens,
+            )
+            system_prompt += (
+                "\n\nYour tool budget for this turn is exhausted. Do not "
+                "call any more tools — give your best final answer now "
+                "from what you already have, and say plainly what you "
+                "could not verify."
+            )
+        if last_round:
+            logger.info("Node %s: round %d of %d — answering without tools", agent_type, round_no, rounds_cap)
         thinking_level = config.get("thinking_level")
         if is_response_node and state.get("request_thinking_level"):
             # The end user's per-request choice (AI-config widget / vendor
@@ -950,6 +1062,8 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
                 agent_type, thinking_level, ", ".join(THINKING_LEVELS),
             )
             thinking_level = None
+        # Validated 0–2 on write (proxy); None keeps the vendor default.
+        temperature = config.get("temperature")
         response_format = config.get("response_format", "text")
         json_output_mapping: dict = config.get("json_output_mapping", {})
         json_indices_source_key: str = config.get("json_indices_source_key", "retrieval_results")
@@ -964,6 +1078,13 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
 
         effective_model = model_override or state.get("llm_model")
 
+        # A step may run on its own vendor ("Vendor › Model"); it then names
+        # its model and uses that vendor's key, like a helper on another vendor.
+        provider = (provider_for_vendor(config.get("vendor") or "") if not is_response_node else "") or state["llm_provider"]
+        if provider != state["llm_provider"] and not model_override:
+            raise ValueError(f"Step '{node_id or agent_type}' runs on {provider_label(provider)} but names no model.")
+        step_state = state if provider == state["llm_provider"] else {**state, "llm_provider": provider}
+
         # Structured output: a caller-supplied JSON Schema the response must
         # conform to. Only the response generator honors it. Enforced through
         # LangChain's with_structured_output, which maps to each vendor's
@@ -972,6 +1093,22 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
         # free-form prose. Mutually exclusive with tools (validated upstream).
         response_schema = state.get("response_schema") if is_response_node and response_format == "text" else None
 
+        # Output contract ("What it gives back"): the step's reply must match
+        # the fields' schema, through the vendor's structured output, or the
+        # prompt plus validation where the model has none.
+        output_fields = config.get("output") or None
+        contract_schema = output_contract.compile_schema(output_fields) if output_fields else None
+        json_mode = False
+        contract_with_tools = False
+        if contract_schema is not None:
+            json_mode = not supports_structured_output(provider, effective_model)
+            # With tools, the rounds run without the schema (a vendor can't
+            # bind both); the fields come from one call after the last tool round.
+            contract_with_tools = bool(step_tool_names) and not tools_off
+            response_schema = None if json_mode or contract_with_tools else contract_schema
+            if json_mode:
+                system_prompt += "\n\n" + output_contract.json_mode_instruction(contract_schema)
+
         # Caller-defined tools bind only to the plain-text response generator;
         # JSON-format nodes and pipeline nodes never see them. Native Anthropic
         # tools (computer use etc.) may require beta headers, which must be set
@@ -979,11 +1116,11 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
         # Built-in tools (graph_tools registry, enabled via the graph's
         # TOOL_EXECUTOR node) bind alongside them — their calls are executed
         # in-graph by the TOOL_EXECUTOR node instead of exiting to the caller.
-        tools = state.get("tools") or []
-        builtin_names = state.get("builtin_tools") or []
-        if budget_exhausted:
+        tools = (state.get("tools") or []) if is_response_node else []
+        builtin_names = step_tool_names
+        if tools_off:
             tools, builtin_names = [], []
-        if is_response_node and builtin_names:
+        if builtin_names:
             # Resolved from the names enabled for THIS request, not from a
             # process-global view of what exists. The customer id lets the
             # customer's own declarative tools resolve alongside the built-ins.
@@ -995,11 +1132,11 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
             if shadowed:
                 logger.warning("Node %s: caller tool(s) %s shadow built-in tools — dropped", agent_type, shadowed)
             tools = [t for t in tools if t.get("name") not in reserved] + builtin_specs
-        tools_bound = bool(is_response_node and tools and response_format == "text" and not response_schema)
+        tools_bound = bool(tools and response_format == "text" and not response_schema)
         tool_specs: list = []
         llm_betas: list = []
         if tools_bound:
-            tool_specs, llm_betas = _build_tool_specs(tools, state["llm_provider"])
+            tool_specs, llm_betas = _build_tool_specs(tools, provider)
 
         tool_choice = _normalize_tool_choice(state.get("tool_choice")) if tools_bound else None
 
@@ -1030,13 +1167,12 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
         structured_llm = None
         if not use_durable:
             llm, structured_llm = _build_llm_and_structured(
-                state["llm_provider"], credentials_for(state), effective_model,
+                provider, credentials_for(step_state), effective_model,
                 state.get("llm_max_tokens", 4096), llm_betas, tools_bound, tool_specs,
                 tool_choice, response_schema, allow_thinking=allow_thinking,
-                thinking_level=thinking_level,
+                thinking_level=thinking_level, temperature=temperature,
             )
 
-        provider = state["llm_provider"]
         request_source = state.get("request_source") or "conversation"
         # Cache stable prefixes (system prompt + conversation history) on the response
         # generator. Anthropic requires explicit cache_control blocks; OpenAI caches
@@ -1126,14 +1262,18 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
         # context window.
         compaction_scratch: dict = {}
         compaction_usage: dict | None = None
-        if is_response_node:
-            loop_msgs = state.get("loop_messages") or []
-            if loop_msgs:
+        replay_msgs: list = []
+        if is_response_node or step_tool_names:
+            # This step's own tool exchanges only; untagged ones predate
+            # per-step histories and belong to the answering step.
+            own_steps = (None, round_key) if is_response_node else (round_key,)
+            loop_msgs = [m for m in state.get("loop_messages") or [] if m.get("step") in own_steps]
+            if loop_msgs and is_response_node:
                 replay_msgs, compaction_scratch, compaction_usage = (
                     await _compact_loop_messages(state, config, loop_msgs, use_durable)
                 )
             else:
-                replay_msgs = []
+                replay_msgs = loop_msgs
             for lm in replay_msgs:
                 if lm.get("role") == "assistant":
                     messages.append(
@@ -1144,6 +1284,12 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
                         ToolMessage(content=lm.get("content", ""), tool_call_id=lm.get("tool_call_id", ""))
                     )
 
+        # Where the loop stands goes last, after the replayed tool exchange: the
+        # system prompt stays the same in every round, so rounds 2..N read the
+        # prompt cache round 1 wrote.
+        if round_no is not None:
+            messages.append(HumanMessage(content=round_line(round_no, rounds_cap)))
+
         logger.info(
             "Node %s: calling LLM, format=%s model=%s caching=%s query_images=%d",
             agent_type, response_format, effective_model, cache_anthropic, len(query_image_blocks),
@@ -1152,22 +1298,33 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
             for idx, m in enumerate(messages):
                 logger.info("Node %s - Message %d [%s]:\n%s\n---", agent_type, idx, type(m).__name__, _content_summary(m.content))
 
+        async def _call(call_messages, schema=response_schema, bind=tools_bound):
+            specs, choice = (tool_specs, tool_choice) if bind else ([], None)
+            if use_durable:
+                args = (provider, state["customer_id"], effective_model,
+                        state.get("llm_max_tokens", 4096), llm_betas, bind, specs,
+                        choice, schema, call_messages)
+                kwargs = {"allow_thinking": allow_thinking, "thinking_level": thinking_level,
+                          "temperature": temperature}
+                reserved = parallel.take_reserved_step(
+                    f"{state['branch_key']}/{round_key}" if state.get("branch_key") else round_key)
+                out = await (reserved.run_async(_LLM_STEP_OPTIONS, _llm_invoke_step, *args, **kwargs)
+                             if reserved else _durable_llm_invoke(*args, **kwargs))
+                return out["response"], out["parsed"], out["parsing_error"]
+            if schema is response_schema and bind == tools_bound:
+                return await _invoke_llm(llm, structured_llm, call_messages)
+            other_llm, other_structured = _build_llm_and_structured(
+                provider, credentials_for(step_state), effective_model,
+                state.get("llm_max_tokens", 4096), llm_betas, bind, specs, choice, schema,
+                allow_thinking=allow_thinking, thinking_level=thinking_level, temperature=temperature,
+            )
+            return await _invoke_llm(other_llm, other_structured, call_messages)
+
         parsed = None
         parsing_error = None
         llm_start = time.perf_counter()
         try:
-            if use_durable:
-                out = await _durable_llm_invoke(
-                    state["llm_provider"], state["customer_id"], effective_model,
-                    state.get("llm_max_tokens", 4096), llm_betas, tools_bound, tool_specs,
-                    tool_choice, response_schema, messages,
-                    allow_thinking=allow_thinking, thinking_level=thinking_level,
-                )
-                response = out["response"]
-                parsed = out["parsed"]
-                parsing_error = out["parsing_error"]
-            else:
-                response, parsed, parsing_error = await _invoke_llm(llm, structured_llm, messages)
+            response, parsed, parsing_error = await _call(messages)
             if response_schema:
                 logger.info("Node %s - Received structured response: parsed=%s error=%s", agent_type, parsed is not None, parsing_error)
             elif LOG_USER_CONTENT:
@@ -1216,6 +1373,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
                 "Node %s: cache stats — read=%d creation=%d (provider=%s)",
                 agent_type, usage["cache_read_tokens"], usage["cache_creation_tokens"], provider,
             )
+        usage = filed_by_model(usage, state, provider, effective_model)
 
         def _get_text(content) -> str:
             if isinstance(content, str):
@@ -1223,6 +1381,60 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
             elif isinstance(content, list):
                 return "".join(b.get("text", "") if isinstance(b, dict) else str(b) for b in content)
             return str(content)
+
+        if contract_schema is not None:
+            def _value(reply, reply_parsed):
+                return output_contract.parse_json_reply(_get_text(reply.content)) if json_mode else reply_parsed
+
+            final_schema = None if json_mode else contract_schema
+            if contract_with_tools:
+                raw_calls = (getattr(response, "tool_calls", None) or []) if tools_bound else []
+                if raw_calls:
+                    result = {"usage": usage, **_trace_entry(agent_type, rendered_input, _get_text(response.content)),
+                              "tool_calls": [{"id": c.get("id", ""), "name": c.get("name", ""), "args": c.get("args") or {}}
+                                             for c in raw_calls],
+                              "tool_step": round_key}
+                    if round_no is not None:
+                        result["rounds"] = {round_key: round_no}
+                        result["trace"][0].update(round=round_no, max_rounds=rounds_cap)
+                    return result
+                # Done with its tools: one more call, tools off, gives back the fields.
+                messages = messages + [
+                    AIMessage(content=_get_text(response.content) or "(no notes)"),
+                    HumanMessage(content="Give back your result now, in the required format."),
+                ]
+                response, parsed, parsing_error = await _call(messages, schema=final_schema, bind=False)
+                add_call_usage(usage, response)
+
+            value = _value(response, parsed)
+            found = output_contract.problems(contract_schema, value)
+            if found:
+                # One retry, told exactly what was wrong; the failed reply is
+                # quoted as text so no unanswered tool call is replayed.
+                logger.warning("Node %s: output contract broken (%s) — retrying once", agent_type, found[:3])
+                given = json.dumps(value, ensure_ascii=False) if value is not None else _get_text(response.content)
+                retry = messages + [HumanMessage(
+                    content=f"Your reply was:\n{given[:4000]}\n\n{output_contract.retry_instruction(found)}"
+                )]
+                response, parsed, parsing_error = await _call(retry, schema=final_schema, bind=False)
+                add_call_usage(usage, response)
+                value = _value(response, parsed)
+                found = output_contract.problems(contract_schema, value)
+                if found:
+                    path, problem = found[0]
+                    raise output_contract.StepOutputError(node_id or agent_type, path, problem)
+            labels = output_contract.blind_labels(state.get("scratch") or {})
+            value = output_contract.stamp_ids(value, output_fields, _run_id(state), labels)
+            result = _merge_outputs([_route_output(f["key"], value.get(f["key"])) for f in output_fields])
+            result["usage"] = usage
+            result.update(_trace_entry(agent_type, rendered_input, json.dumps(value, ensure_ascii=False)))
+            audit = output_contract.audit_of(value, output_fields, labels)
+            if audit:
+                result["trace"][0]["audit"] = audit
+            if round_no is not None:
+                result["rounds"] = {round_key: round_no}
+                result["trace"][0].update(round=round_no, max_rounds=rounds_cap)
+            return result
 
         if response_format == "json":
             try:
@@ -1277,6 +1489,9 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
         # response_format == "text"
         result = {**_route_output(output_key, _get_text(response.content)), "usage": usage,
                   **_trace_entry(agent_type, rendered_input, _get_text(response.content))}
+        if round_no is not None:
+            result["rounds"] = {round_key: round_no}
+            result["trace"][0].update(round=round_no, max_rounds=rounds_cap)
         if compaction_scratch:
             # Pin the fold (summary + high-water mark) so later iterations
             # reuse it instead of re-summarizing every round.
@@ -1288,6 +1503,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None):
                     {"id": c.get("id", ""), "name": c.get("name", ""), "args": c.get("args") or {}}
                     for c in raw_tool_calls
                 ]
+                result["tool_step"] = round_key
                 logger.info(
                     "Node %s: model requested %d tool call(s): %s",
                     agent_type, len(raw_tool_calls), [c.get("name") for c in raw_tool_calls],

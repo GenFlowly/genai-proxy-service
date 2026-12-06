@@ -11,8 +11,10 @@ from activity.recorder import chunk_text, stop_reason_of as _stop_reason_of
 from activity.schema import TURN_COMPLETED, TURN_ERROR
 from encoding_library.observability import count
 from graph.image_normalize import ImageNormalizationError
+from graph import for_each, parallel
+from graph.output_contract import StepOutputError
 from graph.knowledge_references import ReferenceTail
-from graph.state import RetrievalState
+from graph.state import RetrievalState, merge_by_model
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +109,10 @@ def user_facing_llm_error(e: Exception, provider: str) -> tuple[str, str]:
         # The durable LLM step gave up after retrying a transient vendor error;
         # DBOS's own message ("Step llm_invoke has exceeded…") hides it.
         e = e.errors[-1]
+    if isinstance(e, StepOutputError):
+        # A step's reply broke its output contract twice; the message names
+        # the field.
+        return "invalid_output", str(e)
     if isinstance(e, ImageNormalizationError):
         # Our own attachment check, not a vendor failure: the message is already
         # a user-facing sentence (unsupported format, too large, unreadable).
@@ -207,12 +213,15 @@ async def stream_events_dicts(
     builtin_tool_names = builtin_tool_names or set()
     owns_recorder = recorder is None
     if owns_recorder:
+        configs = (state.get("node_configs") or {}) if isinstance(state, dict) else {}
+        hidden_types, hidden_names = for_each.hidden_steps(configs, node_type_map)
         recorder = ActivityRecorder(
-            node_type_map=node_type_map,
-            node_name_map=node_name_map,
+            node_type_map={**node_type_map, **hidden_types},
+            node_name_map={**node_name_map, **hidden_names},
             streaming_nodes=streaming_nodes,
             structured_output=structured_output,
             started_at=request_start,
+            branches=parallel.branch_map(configs, node_type_map),
         )
 
     # `state` is the initial RetrievalState dict on a fresh run, but on a durable
@@ -230,8 +239,12 @@ async def stream_events_dicts(
     # Final-answer accumulator + last emitted web_sources snapshot, for the
     # end-of-turn cited-only trimming event (see _cited_web_sources).
     answer_parts: list[str] = []
+    # The answer a step wrote without streaming tokens (a pipeline's report):
+    # the run's answer when no tokens streamed.
+    last_written_answer = ""
     last_web_sources: list = []
     reference_tail = ReferenceTail()
+    by_model: dict = {}
     usage = {
         "input_tokens": 0,
         "output_tokens": 0,
@@ -284,13 +297,27 @@ async def stream_events_dicts(
             elif event_type == "on_chain_end" and is_node_event:
                 logger.info("Stream: node END   → %s (type=%s)", node, node_type)
                 output = event.get("data", {}).get("output", {})
+                # The part of a step's tokens spent on another model than the turn's
+                # (a helper, a For each vendor, the step's own model). Only the
+                # agent's own steps count: a helper's run and a nested step's tokens
+                # are already in the step that ran them.
+                namespace = event.get("metadata", {}).get("langgraph_checkpoint_ns") or ""
+                if isinstance(output, dict) and node in node_type_map and "|" not in namespace:
+                    by_model = merge_by_model(by_model, (output.get("usage") or {}).get("by_model"))
+                if isinstance(output, dict) and "|" not in (event.get("metadata", {}).get("langgraph_checkpoint_ns") or ""):
+                    written = output.get("generated_response")
+                    if isinstance(written, str) and written.strip() and not output.get("tool_calls"):
+                        last_written_answer = written
                 if isinstance(output, dict):
                     # Web sources go to the caller so [n] citation markers in the
                     # generated text can be rendered as links. Emitted as soon as
                     # the search node completes — before generation streams.
                     # Artifacts produced by built-in tools (e.g. generated
                     # PDFs) go to the caller for persistence + download links.
-                    if node_type and node_type.upper() == "TOOL_EXECUTOR":
+                    # A flow step (For each, Loop, Parallel) brings back the
+                    # sources its inner Tools steps found, renumbered after the
+                    # run's, so it sends them like a Tools step.
+                    if node_type and node_type.upper() in ("TOOL_EXECUTOR", "FOR_EACH", "LOOP", "PARALLEL"):
                         artifacts = output.get("generated_artifacts", [])
                         if artifacts:
                             yield {"generated_artifacts": artifacts}
@@ -408,7 +435,7 @@ async def stream_events_dicts(
         if rest:
             answer_parts.append(rest)
             yield {"content": rest}
-        answer = "".join(answer_parts)
+        answer = "".join(answer_parts) or last_written_answer
         if last_web_sources:
             found = {s.get("index") for s in last_web_sources}
             recorder.cite(int(n) for n in _CITATION_MARKER.findall(answer) if int(n) in found)
@@ -431,6 +458,8 @@ async def stream_events_dicts(
         if owns_recorder:
             for activity_event in recorder.finish(TURN_COMPLETED):
                 yield {"activity": activity_event}
+        if by_model:
+            usage["by_model"] = by_model
         yield {"usage": usage}
     except Exception as e:
         # The HTTP status is already 200 by now — this counter is the only
@@ -441,6 +470,8 @@ async def stream_events_dicts(
         rest, _ = reference_tail.finish()
         if rest:
             yield {"content": rest}
+        for activity_event in recorder.fail(message):
+            yield {"activity": activity_event}
         if owns_recorder:
             for activity_event in recorder.finish(TURN_ERROR):
                 yield {"activity": activity_event}

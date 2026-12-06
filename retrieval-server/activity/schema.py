@@ -21,8 +21,11 @@ STEP_CALLING = "step.calling"
 STEP_WRITING = "step.writing"
 STEP_CALL = "step.call"
 STEP_END = "step.end"
+STEP_BRANCH = "step.branch"
+STEP_SOURCES = "step.sources"
 TURN_END = "turn.end"
-EVENT_TYPES = (TURN_START, STEP_START, STEP_PROGRESS, STEP_CALLING, STEP_WRITING, STEP_CALL, STEP_END, TURN_END)
+EVENT_TYPES = (TURN_START, STEP_START, STEP_PROGRESS, STEP_CALLING, STEP_WRITING, STEP_CALL, STEP_END, STEP_BRANCH,
+               TURN_END)
 
 # More text than a tool-call preamble ("Let me look that up…") runs to: one or
 # two sentences, 99-174 characters across the dev account's recorded rounds.
@@ -57,6 +60,10 @@ TURN_OUTCOMES = (TURN_COMPLETED, TURN_ERROR)
 # Name of the LangGraph custom event a node dispatches when one tool call
 # finishes, ahead of the step's end (see activity.report_call).
 CALL_FINISHED_EVENT = "activity.call"
+# ... and the one a For each step dispatches when one of its branches finishes.
+BRANCH_FINISHED_EVENT = "activity.branch"
+# ... and, once every branch is done, for each branch whose sources it renumbered.
+BRANCH_SOURCES_EVENT = "activity.branch_sources"
 
 
 def _event(type_: str, at: Optional[int], **fields: Any) -> dict:
@@ -69,8 +76,9 @@ def turn_start(at: Optional[int] = 0) -> dict:
     return _event(TURN_START, at)
 
 
-def step_start(at: Optional[int], step_id: str, kind: str, node: str, name: str) -> dict:
-    return _event(STEP_START, at, id=step_id, kind=kind, node=node, name=name)
+def step_start(at: Optional[int], step_id: str, kind: str, node: str, name: str, **extra: Any) -> dict:
+    """`extra`: `parallel` and `branch` for a step inside a Parallel step."""
+    return _event(STEP_START, at, id=step_id, kind=kind, node=node, name=name, **extra)
 
 
 def step_progress(at: Optional[int], step_id: str, first_token_ms: int) -> dict:
@@ -100,8 +108,30 @@ def step_call(at: Optional[int], step_id: str, call: dict) -> dict:
 
 def step_end(at: Optional[int], step_id: str, kind: str, node: str, name: str,
              duration_ms: Optional[int], **payload: Any) -> dict:
+    """A finished step. A step that routes by a value also carries
+    `route`: {key, value, to} — the value its output had and the step (or
+    "End") the run went on to."""
     return _event(STEP_END, at, id=step_id, kind=kind, node=node, name=name,
                   duration_ms=duration_ms, **payload)
+
+
+def step_branch(at: Optional[int], node: str, name: str, branch: int, label: str, status: str,
+                duration_ms: int, error: Optional[str] = None, item: Any = None) -> dict:
+    """One finished branch of a For each step: its 1-based index, the item's
+    label, "ok" or "failed", how long it ran and, when small, the item."""
+    fields: dict = {"error": error} if error else {}
+    if item is not None:
+        fields["item"] = item
+    return _event(STEP_BRANCH, at, node=node, name=name, branch=branch, label=label, status=status,
+                  duration_ms=duration_ms, **fields)
+
+
+def step_sources(at: Optional[int], node: str, name: str, branch: int, renumber: dict) -> dict:
+    """A For each step numbered one branch's sources after the earlier
+    branches' (each branch numbered its own from where the run had got to):
+    `renumber` maps the indices that branch's steps reported to the run's."""
+    return _event(STEP_SOURCES, at, node=node, name=name, branch=branch,
+                  renumber={str(old): new for old, new in renumber.items()})
 
 
 def turn_end(at: Optional[int], duration_ms: Optional[int], outcome: str,
@@ -119,6 +149,8 @@ _REQUIRED = {
     STEP_WRITING: ("id",),
     STEP_CALL: ("id", "call"),
     STEP_END: ("id", "kind", "node", "name"),
+    STEP_BRANCH: ("node", "name", "branch", "label", "status", "duration_ms"),
+    STEP_SOURCES: ("node", "name", "branch", "renumber"),
     TURN_END: ("outcome",),
 }
 

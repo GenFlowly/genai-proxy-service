@@ -158,6 +158,7 @@ class AccountDeletionService(
         purge.ownedNodeIds(customerId).forEach { purge.deleteNode(it) }
         purge.deleteRequestAgentOverrides(customerId)
         purge.deleteDeveloperApiKeys(customerId)
+        purge.deleteProviderStats(customerId)
         for ((table, sortKey) in CONTENT_PARTITIONS) purge.deleteCustomerPartition(customerId, table, sortKey)
         logger.info("Deleted the content of customer {} ({} conversation(s))", customerId, conversations.size)
     }
@@ -263,6 +264,8 @@ class AccountDeletionService(
             DynamoDBConstants.INSTRUCTION_USAGE_SEEN_TABLE to DynamoDBConstants.INSTRUCTION_USAGE_SEEN_SORT_KEY,
             DynamoDBConstants.VECTOR_SYNC_PENDING_TABLE to DynamoDBConstants.VECTOR_SYNC_ITEM_KEY,
             DynamoDBConstants.CUSTOMER_TOOLS_TABLE to DynamoDBConstants.TOOL_NAME_KEY,
+            DynamoDBConstants.CUSTOMER_AGENT_USAGE_TABLE to DynamoDBConstants.GRAPH_ID_KEY,
+            DynamoDBConstants.CUSTOMER_HELPERS_TABLE to DynamoDBConstants.HELPER_ID_KEY,
         )
 
         /** Keys and connection settings, deleted only after the vectors they reach. */
