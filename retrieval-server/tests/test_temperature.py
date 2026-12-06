@@ -21,7 +21,9 @@ _MESSAGES = [HumanMessage(content="hi")]
 
 
 def _payload(llm) -> dict:
-    return llm._get_request_payload(_MESSAGES)
+    """The request body as sent: newer SDKs pass some params in extra_body, which they merge into it."""
+    payload = dict(llm._get_request_payload(_MESSAGES))
+    return {**payload, **(payload.pop("extra_body", None) or {})}
 
 
 class CapabilityTest(unittest.TestCase):
