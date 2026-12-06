@@ -41,6 +41,7 @@ const ACCENT: Record<AgentPathKind, string> = {
     forEach: styles.accentForEach,
     loop: styles.accentFlow,
     parallel: styles.accentFlow,
+    route: styles.accentFlow,
     folded: '',
     other: '',
 }

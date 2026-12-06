@@ -10,7 +10,7 @@ import type { Agent, AgentNode } from '../../../models/agents.models'
  * same path, so both show the same text for the same agent.
  */
 
-export type AgentPathKind = 'llm' | 'memory' | 'human' | 'tools' | 'forEach' | 'loop' | 'parallel' | 'folded' | 'other'
+export type AgentPathKind = 'llm' | 'memory' | 'human' | 'tools' | 'forEach' | 'loop' | 'parallel' | 'route' | 'folded' | 'other'
 
 export interface AgentPathChip {
     id: string
@@ -195,6 +195,10 @@ function chipFor(
             case 'PARALLEL':
                 kind = 'parallel'
                 line = t('agentsPage.agentTile.parallel')
+                break
+            case 'ROUTE':
+                kind = 'route'
+                line = t('agentsPage.agentTile.route')
                 break
             default:
                 kind = 'other'
