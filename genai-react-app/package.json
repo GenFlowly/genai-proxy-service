@@ -33,8 +33,7 @@
     "test:coverage": "react-scripts test --coverage --watchAll=false --setupFilesAfterEnv '<rootDir>/src/test/setupTests.ts'",
     "test:diff": "node scripts/check-coverage.js",
     "eject": "react-scripts eject",
-    "prepare": "husky",
-    "postinstall": "patch-package"
+    "prepare": "husky"
   },
   "jest": {
     "collectCoverageFrom": [
@@ -81,8 +80,7 @@
   "devDependencies": {
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
-    "husky": "^9.1.7",
-    "patch-package": "^8.0.1"
+    "husky": "^9.1.7"
   },
   "overrides": {
     "@svgr/webpack": "^8.1.0",
