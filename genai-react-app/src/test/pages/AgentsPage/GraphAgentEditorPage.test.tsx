@@ -462,13 +462,15 @@ describe('GraphAgentEditorPage', () => {
         expect(screen.queryByTestId('agent-editor')).not.toBeInTheDocument();
     });
 
-    test('passes instructions (deduped to latest version, with preview) to the editor', async () => {
+    test('passes instructions (deduped to latest version, with preview, full text and every version’s text) to the editor', async () => {
         await renderLoadedEditor();
 
         await waitFor(() => expect(mockEditorProps.instructions).toHaveLength(2));
         const analyzer = mockEditorProps.instructions.find((i: any) => i.instructionId === 'inst-1');
         expect(analyzer.latestVersion).toBe(3);
         expect(analyzer.preview).toHaveLength(200);
+        expect(analyzer.text).toBe('A'.repeat(300));
+        expect(analyzer.versionTexts).toEqual({ 2: 'Old analyzer text', 3: 'A'.repeat(300) });
         expect(mockEditorProps.instructions[1]).toEqual(
             expect.objectContaining({ instructionId: 'inst-2', name: 'Rewriter Prompt', latestVersion: 1 })
         );
