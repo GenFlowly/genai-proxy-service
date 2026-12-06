@@ -32,7 +32,7 @@ object GraphDataFlow {
     const val ANSWER = "generated_response"
 
     /** Values every run has; these labelled ones are offered to authors. */
-    private val builtinLabels = linkedMapOf("original_query" to "Question", "current_date" to "Today's date")
+    private val builtinLabels = linkedMapOf("original_query" to "Prompt", "current_date" to "Today's date")
 
     /** Run values a template may read without a step writing them (the run state and computed values). */
     private val builtins = builtinLabels.keys + setOf(

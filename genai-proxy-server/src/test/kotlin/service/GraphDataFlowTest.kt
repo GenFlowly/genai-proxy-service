@@ -205,7 +205,7 @@ class GraphDataFlowTest {
 
         assertEquals(emptyList(), result.issues)
         val answerKeys = result.readableKeys.getValue("Answer").associateBy { it.key }
-        assertEquals("Question", answerKeys.getValue("original_query").label)
+        assertEquals("Prompt", answerKeys.getValue("original_query").label)
         assertEquals(listOf("vendor", "model"), answerKeys.getValue("item").fields)
         val checkItem = result.readableKeys.getValue("Check").single { it.key == "item" }
         assertEquals(listOf("text"), checkItem.fields)

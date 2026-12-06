@@ -5,17 +5,17 @@ maxRounds: 12
 steps:
   - id: per_vendor
     type: FOR_EACH
-    name: Each vendor answers
+    name: Each vendor responds
     items:
       - { vendor: openai, model: gpt-5.4-nano }
       - { vendor: xai, model: grok-4.3 }
-    saves: answers
-    blind: answers_blind
+    saves: responses
+    blind: responses_blind
     minKeyedVendors: 2
     steps:
       - id: answer
         type: QUERY_ANALYZER
-        name: Answer + claims
+        name: Response + claims
         config:
           vendor: "{item.vendor}"
           model_override: "{item.model}"
@@ -47,7 +47,7 @@ steps:
         Question: {original_query}
 
         Answers, each under its label:
-        {answers_blind}
+        {responses_blind}
       output:
         - key: atomic_claims
           label: Atomic claims
@@ -77,7 +77,7 @@ steps:
         Question: {original_query}
 
         Answers, shuffled and without their vendors:
-        {answers_blind}
+        {responses_blind}
 
         Claims:
         {atomic_claims}
@@ -141,10 +141,10 @@ steps:
         Write the comparison for this question: {original_query}
 
         The answers, with their vendors:
-        {answers}
+        {responses}
 
         Which label is which vendor:
-        {answers_blind_key}
+        {responses_blind_key}
 
         Agreement by fact (labels are the answer labels above):
         {matrix}

@@ -401,8 +401,8 @@ class AgentSpecServiceTest {
         assertTrue(check.valid, check.issues.toString())
         assertEquals(setOf("extract", "align"), check.warnings.map { it.stepId }.toSet(), check.warnings.toString())
         assertTrue(check.warnings.all { "judges answers from OpenAI and xAI on OpenAI" in it.message }, check.warnings.toString())
-        // Align reads the blind answers, never the answers with their vendors.
-        assertTrue(check.readableKeys.getValue("align").any { it.key == "answers_blind" })
+        // Align reads the blind responses, never the responses with their vendors.
+        assertTrue(check.readableKeys.getValue("align").any { it.key == "responses_blind" })
     }
 
     @Test
