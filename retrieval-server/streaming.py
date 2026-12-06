@@ -7,7 +7,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 from dbos._error import DBOSMaxStepRetriesExceeded
 
 from activity import ActivityRecorder
-from activity.recorder import chunk_text, stop_reason_of as _stop_reason_of
+from activity.recorder import chunk_text, routes_of, stop_reason_of as _stop_reason_of
 from activity.schema import TURN_COMPLETED, TURN_ERROR
 from encoding_library.observability import count
 from graph import messages
@@ -227,6 +227,7 @@ async def stream_events_dicts(
             structured_output=structured_output,
             started_at=request_start,
             branches=parallel.branch_map(configs, node_type_map),
+            routes=routes_of(configs),
         )
 
     # `state` is the initial RetrievalState dict on a fresh run, but on a durable

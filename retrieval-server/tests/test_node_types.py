@@ -8,6 +8,7 @@ Run with `python -m unittest tests.test_node_types`.
 import json
 import pathlib
 import unittest
+from unittest.mock import patch
 
 from graph import node_types
 from graph.dynamic_graph import _build_workflow
@@ -47,6 +48,7 @@ class SharedListTest(unittest.TestCase):
                 "PARALLEL": "parallel",
                 "FOR_EACH": "for_each",
                 "LOOP": "loop",
+                "ROUTE": "route",
             },
         )
 
@@ -60,6 +62,12 @@ class BuildTest(unittest.TestCase):
         nodes = [{"nodeId": f"N{i}", "nodeType": t} for i, t in enumerate(node_types.NODE_KINDS)]
         workflow, _ = _build_workflow(*_graph(nodes))
         self.assertEqual(set(workflow.nodes), {n["nodeId"] for n in nodes})
+
+    def test_a_route_step_is_never_an_llm_step(self):
+        nodes = [{"nodeId": "NODroute", "nodeType": "ROUTE"}]
+        with patch("graph.dynamic_graph.make_llm_node", side_effect=AssertionError("built as an LLM step")):
+            workflow, _ = _build_workflow(*_graph(nodes))
+        self.assertEqual(workflow.nodes["NODroute"].runnable.afunc.__name__, "route_nodroute")
 
     def test_a_stored_node_of_a_removed_type_still_runs_as_an_llm_step(self):
         for old in ("RETRIEVAL", "WEB_SEARCH", "RESPONSE_GENERATOR_WITH_REFLECTION", "LLM", ""):
