@@ -141,6 +141,31 @@ class ForEachTest(unittest.IsolatedAsyncioTestCase):
         prompts = sorted(last for step, _, _, last in vendors.calls if step == "ANS")
         self.assertEqual(prompts, ["Answer q as OPENAI", "Answer q as anthropic", "Answer q as xai"])
 
+    async def test_a_step_that_names_no_model_still_runs_on_each_items_vendor_and_model(self):
+        vendors = _Vendors()
+        own = {k: v for k, v in _ANS.items() if k not in ("vendor", "model_override")}
+        await _run(_fe(), vendors, inner=(("Ans", own),))
+
+        asked = sorted((p, m) for step, p, m, _ in vendors.calls if step == "ANS")
+        self.assertEqual(asked, [("anthropic", "claude-c"), ("openai", "gpt-a"), ("xai", "grok-b")])
+
+    async def test_the_items_vendor_and_model_win_over_the_steps_own(self):
+        vendors = _Vendors()
+        own = {**_ANS, "vendor": "openai", "model_override": "gpt-fixed"}
+        await _run(_fe(), vendors, inner=(("Ans", own),))
+
+        asked = sorted((p, m) for step, p, m, _ in vendors.calls if step == "ANS")
+        self.assertEqual(asked, [("anthropic", "claude-c"), ("openai", "gpt-a"), ("xai", "grok-b")])
+
+    async def test_items_without_a_vendor_and_model_leave_the_steps_own(self):
+        vendors = _Vendors()
+        own = {**_ANS, "vendor": "xai", "model_override": "grok-fixed", "input_template": "Check: {item.claim}"}
+        await _run({"items": [{"claim": "a"}, {"claim": "b", "vendor": "openai"}], "steps": ["Ans"],
+                    "saves": "evidence"}, vendors, inner=(("Ans", own),))
+
+        asked = sorted((p, m) for step, p, m, _ in vendors.calls if step == "ANS")
+        self.assertEqual(asked, [("xai", "grok-fixed"), ("xai", "grok-fixed")])
+
     async def test_results_keep_item_order_when_the_last_branch_finishes_first(self):
         vendors = _Vendors(delays={("ANS", "gpt-a"): 0.2, ("ANS", "grok-b"): 0.1})
         result = await _run(_fe(), vendors)

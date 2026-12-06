@@ -14,7 +14,9 @@ Each branch runs its steps as a small graph of their own. An LLM step there
 that lists tools gets its tool rounds wired in, and its web-search budget is
 the branch's own. A branch sees the item as {item} (and {item.field}) in its
 templates; other string config values (vendor, model_override) have
-{item.field} filled in before the branch runs. Branches write into a state of
+{item.field} filled in before the branch runs. When the item names a vendor
+and a model, every LLM step in its branch runs on them, whatever the step's
+own vendor and model say. Branches write into a state of
 their own, so they never overwrite each other; what comes back to the run is
 the results list, the usage, the trace and any new sources and files.
 
@@ -56,7 +58,7 @@ from langchain_core.runnables.config import patch_config
 from langgraph.errors import GraphBubbleUp
 
 from activity.schema import BRANCH_FINISHED_EVENT, BRANCH_SOURCES_EVENT, error_fields
-from graph import messages, parallel
+from graph import messages, node_types, parallel
 from graph.credentials import provider_for_vendor, provider_label, resolve_credentials
 from graph.state import _merge_usage
 
@@ -99,6 +101,7 @@ def config_of(node: dict) -> dict:
 
 def specs(nodes: list[dict]) -> dict[str, dict]:
     """for each node id -> its spec (steps, items or itemsFrom, saves, label, limits)."""
+    types = {n.get("nodeId"): n.get("nodeType") or "" for n in nodes}
     out = {}
     for node in nodes:
         if node.get("nodeType") != FOR_EACH:
@@ -110,6 +113,7 @@ def specs(nodes: list[dict]) -> dict[str, dict]:
         out[node["nodeId"]] = {
             "name": node.get("name") or node["nodeId"],
             "steps": steps,
+            "llmSteps": [s for s in steps if node_types.node_kind(types.get(s, ""), s) == node_types.LLM],
             "items": config.get("items"),
             "itemsFrom": config.get("itemsFrom"),
             "saves": config.get("saves") or node["nodeId"],
@@ -326,10 +330,22 @@ def _result_of(out: dict, last_config: dict):
     return _value(out, last_config.get("output_key") or "")
 
 
+def _item_model(item) -> tuple[str, str] | None:
+    """The vendor and model an item names, if it names both."""
+    if isinstance(item, dict):
+        vendor, model = item.get("vendor"), item.get("model")
+        if isinstance(vendor, str) and vendor and isinstance(model, str) and model:
+            return vendor, model
+    return None
+
+
 def _branch_state(state: dict, for_each_id: str, spec: dict, index: int, item) -> dict:
     configs = dict(state.get("node_configs") or {})
+    on_item = _item_model(item)
     for step in spec["steps"]:
         configs[step] = _fill_config(configs.get(step) or {}, item)
+        if on_item and step in spec["llmSteps"]:
+            configs[step] = {**configs[step], "vendor": on_item[0], "model_override": on_item[1]}
     return {
         **state,
         "node_configs": configs,
