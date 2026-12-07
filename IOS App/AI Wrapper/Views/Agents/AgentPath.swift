@@ -11,7 +11,7 @@ struct AgentPath: Equatable {
         let id: String
         let kind: Kind
         let title: String
-        /// The short line under the title ("LLM step", "Answers", "For each", "Loop · ≤ 3").
+        /// The short line under the title ("LLM Loop", "Answers", "For each", "Loop · ≤ 3").
         let line: String
         let callsTools: Bool
         /// Tools the step may call; nil when its tools come per request and aren't listed.

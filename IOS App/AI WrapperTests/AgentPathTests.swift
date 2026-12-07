@@ -46,7 +46,7 @@ struct AgentPathTests {
         // Align and Check evidence call tools
         #expect(path.chips[1].hiddenToolSteps == 2)
         #expect(path.chips[2].line == "Answers")
-        #expect(path.chips[3].line == "LLM step")
+        #expect(path.chips[3].line == "LLM Loop")
         #expect(path.toolChips.map(\.label) == ["Similarity", "Web search"])
         #expect(path.toolStepCount == 2)
     }
@@ -98,7 +98,7 @@ struct AgentPathTests {
             entry: "draft"
         ))
         #expect(titles(path) == ["Draft", "Review loop", "Research in parallel"])
-        #expect(path.chips.map(\.line) == ["LLM step", "Loop · ≤ 3", "Parallel"])
+        #expect(path.chips.map(\.line) == ["LLM Loop", "Loop · ≤ 3", "Parallel"])
         #expect(path.stepCount == 6)
     }
 
