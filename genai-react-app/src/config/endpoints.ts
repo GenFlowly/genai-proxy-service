@@ -77,6 +77,7 @@ export const endpoints = {
     getAgent: (graphId: string) => `${BASE}${API_PREFIX}/agents/${graphId}`,
     agentValidation: (graphId: string) => `${BASE}${API_PREFIX}/agents/${graphId}/validation`,
     agentSpec: `${BASE}${API_PREFIX}/agents/spec`,
+    agentCheck: `${BASE}${API_PREFIX}/agents/check`,
     agentSpecValidate: `${BASE}${API_PREFIX}/agents/validate`,
     agentSpecImport: `${BASE}${API_PREFIX}/agents/import`,
     agentSpecExport: (graphId: string, format: string) =>

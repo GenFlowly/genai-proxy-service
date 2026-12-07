@@ -7,6 +7,8 @@ import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.requireInput
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondMessage
+import com.genflowly.models.api.AgentValidationResponse
+import com.genflowly.models.api.AgentDraftCheckRequest
 import com.genflowly.models.api.AgentSpecRequest
 import com.genflowly.models.api.AgentValidationErrorResponse
 import com.genflowly.models.api.AgentSpecCheckResponse
@@ -80,6 +82,24 @@ fun Route.registerAgentSpecRoutes(
                 requireInput(format == "yaml" || format == "json", AgentSpecMessage.AGENT_SPEC_FORMAT_INVALID)
                 val exported = agentSpecService.specOf(customerId, req.graph)
                 call.respond(AgentSpecRenderResponse(agentSpecService.render(exported.spec, format), exported.stepIds))
+            }
+        }
+
+        post(Routes.AGENT_DRAFT_CHECK, {
+            tags("Agents")
+            summary = "Check the editor's agent, saved or not"
+            description = "The same check as GET /agents/{graphId}/validation for the agent the editor holds: every " +
+                    "issue and, for each step (by the editor's node ids, new ones included), the values it can read. " +
+                    "Writes nothing."
+            request { body<AgentDraftCheckRequest>() }
+            response {
+                code(HttpStatusCode.OK) { body<AgentValidationResponse>() }
+                code(HttpStatusCode.BadRequest) { body<ErrorResponse>() }
+            }
+        }) {
+            handle(call, customerProfileService) { customerId ->
+                val req = call.receive<AgentDraftCheckRequest>()
+                call.respond(agentSpecService.checkDraft(customerId, req.graph))
             }
         }
 

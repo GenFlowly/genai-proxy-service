@@ -15,6 +15,7 @@ import com.genflowly.models.AgentCategory
 import com.genflowly.models.AgentInputName
 import com.genflowly.models.GenerationNodeConfig
 import com.genflowly.models.GraphNodeTypes
+import com.genflowly.models.api.AgentValidationResponse
 import com.genflowly.models.api.AgentNodeResponse
 import com.genflowly.models.api.AgentResponse
 import com.genflowly.models.api.AgentSpecCheckResponse
@@ -85,6 +86,10 @@ class AgentSpecService(
         exportOf(customerId, graphService.getAgent(customerId, graphId))
 
     /** An editor's graph, saved or not, as a spec. */
+    /** Every issue with the editor's agent, saved or not, and what each of its steps can read. Writes nothing. */
+    suspend fun checkDraft(customerId: String, graph: EditorGraph): AgentValidationResponse =
+        graphService.validationOfDraft(customerId, graph)
+
     suspend fun specOf(customerId: String, graph: EditorGraph): ExportedSpec =
         exportOf(
             customerId,
