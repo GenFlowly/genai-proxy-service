@@ -65,7 +65,7 @@ enum class AgentMessage(override val english: String) : ServerMessage {
     AGENT_NOT_FOUND("Agent not found"),
     AGENT_NODE_PRESET_MISSING("Node preset not found"),
     AGENT_CATEGORY_INVALID("category must be one of {allowed}"),
-    AGENT_NODE_TYPE_RETIRED("Node '{nodeId}' has node type '{nodeType}', which is no longer offered; it runs as an LLM step."),
+    AGENT_NODE_TYPE_RETIRED("Node '{nodeId}' has node type '{nodeType}', which is no longer offered; it runs as an LLM Loop."),
     AGENT_STEP_JUDGES_OWN_VENDOR(
         "Step '{stepId}' judges answers from {vendors} on {vendor}, one of them. " +
             "A vendor none of the answers used judges more fairly."
