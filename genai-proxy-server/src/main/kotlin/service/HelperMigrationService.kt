@@ -226,11 +226,11 @@ class HelperMigrationService(
         return (obj["tools"] as? JsonArray)?.any { (it as? JsonPrimitive)?.contentOrNull == "spawn_agent" } == true
     }
 
-    /** The LLM steps that run the tool loop: those writing the answer. */
+    /** The LLM steps that run the tool loop: those writing the answer, by name or by their type's default. */
     private fun isAnsweringLlmStep(nodeType: String?, config: String?): Boolean {
         if (GraphNodeTypes.kinds[nodeType] != "llm") return false
-        val obj = config?.let { runCatching { json.parseToJsonElement(it) as? JsonObject }.getOrNull() } ?: return false
-        return (obj["output_key"] as? JsonPrimitive)?.contentOrNull == "generated_response"
+        val obj = config?.let { runCatching { json.parseToJsonElement(it) as? JsonObject }.getOrNull() } ?: JsonObject(emptyMap())
+        return GraphDataFlow.writesAnswer(nodeType, obj)
     }
 
     private fun toHelper(profile: JsonObject): Helper {

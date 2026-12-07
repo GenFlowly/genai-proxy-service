@@ -1,6 +1,8 @@
 package com.genflowly.service
 
 import com.genflowly.models.api.ValidationIssue
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -49,6 +51,18 @@ class GraphDataFlowTest {
         ValidationIssue(stepId, field, message, null, code, mapOf(*params))
 
     // ── Rule 18: an answer on every path to End ──────────────────────────────
+
+    @Test
+    fun `a step writes its output name, else its fields' keys, else its type's default from the shared file`() {
+        fun obj(text: String) = Json.parseToJsonElement(text).jsonObject
+        assertEquals(GraphDataFlow.ANSWER, GraphDataFlow.outputKeyOf("GENERATION", obj("""{"input_template":"{original_query}"}""")))
+        assertEquals(GraphDataFlow.ANSWER, GraphDataFlow.outputKeyOf("GENERATION", obj("""{"output_key":"  "}""")))
+        assertEquals("draft", GraphDataFlow.outputKeyOf("GENERATION", obj("""{"output_key":"draft"}""")))
+        assertEquals(null, GraphDataFlow.outputKeyOf("GENERATION", obj("""{"output":[{"key":"a","label":"A","type":"text"}]}""")))
+        assertEquals(null, GraphDataFlow.outputKeyOf("QUERY_ANALYZER", obj("{}")))
+        assertTrue(GraphDataFlow.writesAnswer("GENERATION", null))
+        assertFalse(GraphDataFlow.writesAnswer("RESPONSE_GENERATOR", obj("{}")))
+    }
 
     @Test
     fun `every path to End writing the answer passes`() {

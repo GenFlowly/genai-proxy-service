@@ -220,10 +220,11 @@ def _build_node_configs(nodes: list[dict]) -> tuple[dict, dict, set[str]]:
                     "Node %s: harness instruction %s v%s unresolvable — using inline harness prompt",
                     n["nodeId"], harness_ref, version,
                 )
-        if n["nodeType"] == "GENERATION" and not config.get("output"):
-            # A GENERATION step without an output name gives the run's answer,
-            # on every path (the proxy's data flow and the editor assume it).
-            config.setdefault("output_key", "generated_response")
+        # A step without an output name writes its type's default key (a
+        # GENERATION step gives the answer), from the file the proxy reads too.
+        default_key = node_types.default_output_key(n["nodeType"], config)
+        if default_key:
+            config["output_key"] = default_key
         # Keyed by node identity — the same nodeType can appear many times with
         # different configs. The first node of each type also lands under the
         # type key for legacy lookups (e.g. {web_context}'s citation config).

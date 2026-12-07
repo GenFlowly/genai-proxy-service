@@ -15,12 +15,20 @@ import kotlinx.serialization.json.jsonPrimitive
 object GraphNodeTypes {
     private const val RESOURCE = "config/graph-node-types.json"
 
-    val kinds: Map<String, String> by lazy {
+    private val shared by lazy {
         val text = checkNotNull(GraphNodeTypes::class.java.classLoader.getResourceAsStream(RESOURCE)) {
             "Bundled resource '$RESOURCE' not found on the classpath"
         }.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        Json.parseToJsonElement(text).jsonObject.getValue("nodeTypes").jsonObject
-            .mapValues { (_, kind) -> kind.jsonPrimitive.content }
+        Json.parseToJsonElement(text).jsonObject
+    }
+
+    val kinds: Map<String, String> by lazy {
+        shared.getValue("nodeTypes").jsonObject.mapValues { (_, kind) -> kind.jsonPrimitive.content }
+    }
+
+    /** The key a step of a type writes when its config has neither an output_key nor output fields. */
+    val defaultOutputKeys: Map<String, String> by lazy {
+        shared["defaultOutputKeys"]?.jsonObject?.mapValues { (_, key) -> key.jsonPrimitive.content }.orEmpty()
     }
 
     val allowed: Set<String> get() = kinds.keys

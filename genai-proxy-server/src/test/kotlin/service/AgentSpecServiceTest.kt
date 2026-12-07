@@ -359,6 +359,32 @@ class AgentSpecServiceTest {
     }
 
     @Test
+    fun `a tool loop on a GENERATION step with no output name is the answering step's, also before another step`() = runTest {
+        f.addInstruction("A", "INS-ANS", "Answers", "Answer well.", version = 1)
+        val agent = f.graphService.createGraphAgent("A", CreateGraphAgentRequest(
+            name = "Unnamed answer",
+            maxIterations = 10,
+            entryPoint = "a",
+            edges = """{"edges":[{"from":"t","to":"a"},{"from":"b","to":"__end__"}],"conditional_edges":[{"from":"a",""" +
+                """"routes":{"builtin":"t","caller":"__end__","none":"b"},"condition_type":"tool_route"}]}""",
+            nodes = listOf(
+                NewAgentNode("a", "GENERATION", "Agent", """{"instruction_id":"INS-ANS","input_template":"{original_query}"}"""),
+                NewAgentNode("t", "TOOL_EXECUTOR", "Tools", """{"tools":["web_search"]}"""),
+                NewAgentNode("b", "QUERY_ANALYZER", "Check", """{"output_key":"ready","input_template":"Answer: {generated_response}"}"""),
+            ),
+        ))
+        val spec = specs.export("A", agent.graphId)
+        val steps = spec["steps"]!!.jsonArray
+        assertEquals(listOf("Agent", "Check"), steps.map { it.jsonObject["name"]!!.jsonPrimitive.content })
+        assertEquals(JsonArray(listOf(JsonPrimitive("web_search"))), steps.first().jsonObject["config"]!!.jsonObject["tools"])
+
+        val imported = specs.import("A", specs.render(spec, "yaml"), null, null).agent
+        val agentNode = imported.nodes.single { it.name == "Agent" }
+        assertTrue(""""from":"${agentNode.nodeId}",""" in imported.edges, imported.edges)
+        assertTrue(""""caller":"__end__"""" in imported.edges, imported.edges)
+    }
+
+    @Test
     fun `a Tools step that isn't a plain loop stays a step`() = runTest {
         val agent = f.graphService.createGraphAgent("A", CreateGraphAgentRequest(
             name = "Shared tools",

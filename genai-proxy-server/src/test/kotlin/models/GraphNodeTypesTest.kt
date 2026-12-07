@@ -36,6 +36,11 @@ class GraphNodeTypesTest {
     }
 
     @Test
+    fun `the bundled file gives a GENERATION step without an output name the answer, and no other type a default`() {
+        assertEquals(mapOf("GENERATION" to "generated_response"), GraphNodeTypes.defaultOutputKeys)
+    }
+
+    @Test
     fun `the retrieval server ships the same file`() {
         val proxy = File("src/main/resources/config/graph-node-types.json")
         val retrieval = File("../retrieval-server/graph/node_types.json")
