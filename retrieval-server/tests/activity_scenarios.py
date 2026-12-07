@@ -17,17 +17,19 @@ from langchain_core.messages import AIMessageChunk
 
 from activity import ActivityRecorder
 from activity.schema import BRANCH_FINISHED_EVENT, CALL_FINISHED_EVENT, TURN_COMPLETED, TURN_ERROR
+from graph.route import result_key
 
 FIXTURE_DIR = pathlib.Path(__file__).parent / "fixtures" / "activity"
 
 MEMORY, AGENT, TOOLS, INPUT = "NODMEMORY01", "NODAGENT001", "NODTOOLS001", "NODINPUT001"
 FOR_EACH, BRANCH_STEP, REPORT, REVIEWER, REVISE = "NODFOREACH1", "NODANSWER01", "NODREPORT01", "NODREVIEW01", "NODREVISE01"
+ROUTE = "NODROUTE001"
 NODE_TYPES = {MEMORY: "MEMORY", AGENT: "RESPONSE_GENERATOR", TOOLS: "TOOL_EXECUTOR", INPUT: "HUMAN_INPUT",
               FOR_EACH: "FOR_EACH", BRANCH_STEP: "QUERY_ANALYZER", REPORT: "RESPONSE_GENERATOR",
-              REVIEWER: "QUERY_ANALYZER", REVISE: "RESPONSE_GENERATOR"}
+              REVIEWER: "QUERY_ANALYZER", REVISE: "RESPONSE_GENERATOR", ROUTE: "ROUTE"}
 NODE_NAMES = {MEMORY: "Memory", AGENT: "Agent", TOOLS: "Tools", INPUT: "Ask the user",
               FOR_EACH: "Each vendor answers", BRANCH_STEP: "Answer + claims", REPORT: "Report",
-              REVIEWER: "Reviewer", REVISE: "Revise"}
+              REVIEWER: "Reviewer", REVISE: "Revise", ROUTE: "Verdict?"}
 STREAMING = {AGENT}
 
 
@@ -571,6 +573,24 @@ def _for_each_timeline() -> list:
     ]
 
 
+RT_ROUTES = {ROUTE: {"key": "", "type": "rules",
+                     "routes": {"approved": "__end__", "fixable": REVISE, "__default__": "__end__"}}}
+RT_REVISED = "**Short answer:** 330 m including antennas (2022 measurement), built 1887–1889."
+
+
+def _route_timeline() -> list:
+    review = {"verdict": "fixable", "issues": "The height lacks its year.",
+              "trace": trace(FE_REPORT, '{"verdict": "fixable"}')}
+    return [
+        (0.00, start(REVIEWER, "v1")),
+        (1.30, end(REVIEWER, "v1", review)),
+        (1.30, start(ROUTE, "g1")),
+        (1.30, end(ROUTE, "g1", {"scratch": {result_key(ROUTE): "fixable"}})),
+        (1.30, start(REVISE, "e1")),
+        (4.10, end(REVISE, "e1", {"generated_response": RT_REVISED, "trace": trace(FE_REPORT, RT_REVISED)})),
+    ]
+
+
 def _stopped_timeline() -> list:
     return [e for e in _completed_timeline() if e[0] <= 7.9]
 
@@ -606,6 +626,8 @@ SCENARIOS = [
              _round_cap_timeline(), 7.00, TURN_COMPLETED, [_L_SRC[3], _L_SRC[4]], [4, 5]),
     Scenario("for_each_branches", "A For each over two vendors, Report, then the Reviewer routes by its verdict.",
              _for_each_timeline(), 11.70, TURN_COMPLETED, [], routes=FE_ROUTES),
+    Scenario("route_step", "The Reviewer, then a Route step sends the run down its fixable path to Revise.",
+             _route_timeline(), 4.20, TURN_COMPLETED, [], routes=RT_ROUTES),
 ]
 
 

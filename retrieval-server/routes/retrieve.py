@@ -10,6 +10,7 @@ from langgraph.graph import END, StateGraph
 
 import durable_runtime
 
+from activity.recorder import attach_routes
 from content_logging import LOG_USER_CONTENT
 from graph import node_types
 from graph.dynamic_graph import get_or_build_graph, _DEFAULT_MAX_ITERATIONS
@@ -256,6 +257,7 @@ def _resolve_graph(customer_id: str, graph_id: str | None = None) -> tuple:
     graph, max_iterations = get_or_build_graph(cache_key, graph_record, nodes)
     node_type_map, node_configs, streaming_nodes = _build_node_configs(nodes)
     attach_helpers(customer_id, node_type_map, node_configs)
+    attach_routes(graph_record, node_configs)
     node_name_map = {n["nodeId"]: n.get("name") or n["nodeType"] for n in nodes}
 
     return graph, node_type_map, node_name_map, node_configs, streaming_nodes, max_iterations

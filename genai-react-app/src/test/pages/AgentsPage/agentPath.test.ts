@@ -69,6 +69,21 @@ describe('agentPath', () => {
         expect(mainRoute({ approved: '__end__', fixable: 'revise' })).toBeNull()
     })
 
+    test('a Route step reads as Route, and the path goes on down its main route', () => {
+        const agent = chainAgent(2)
+        agent.nodes = [...agent.nodes, { ...agent.nodes[0], nodeId: 'gate', nodeType: 'ROUTE', name: 'Check the draft', config: '{"paths":[]}' }]
+        agent.edges = JSON.stringify({
+            edges: [{ from: 's1', to: 'gate' }, { from: 's2', to: '__end__' }],
+            conditional_edges: [{ from: 'gate', condition_type: 'rules', routes: { path_1: 's2', __default__: 's2' } }],
+        })
+        const path = agentPath(agent, t)
+        expect(path.chips.map(c => [c.title, c.line, c.kind])).toEqual([
+            ['Step 1', 'LLM step', 'llm'],
+            ['Check the draft', 'Route', 'route'],
+            ['Step 2', 'Answers', 'llm'],
+        ])
+    })
+
     test('a For each is named by its items', () => {
         const base = templateAgent()
         const named = (name: string, config: object) =>

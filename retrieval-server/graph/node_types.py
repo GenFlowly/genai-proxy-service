@@ -17,6 +17,7 @@ HUMAN_INPUT = "human_input"
 PARALLEL = "parallel"
 FOR_EACH = "for_each"
 LOOP = "loop"
+ROUTE = "route"
 
 NODE_KINDS: dict[str, str] = json.loads(
     (Path(__file__).with_name("node_types.json")).read_text(encoding="utf-8")

@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.ROUTE_NODE_TYPE
 import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.params
@@ -23,7 +24,8 @@ import kotlinx.serialization.json.jsonPrimitive
  * 18. Every path to End passes a step that writes the answer.
  * 19. Parallel branches write different keys.
  * 20. A step reads ({key} in its input template, an exit route or a
- *     route's key, itemsFrom) only keys written before it on every path, or
+ *     route's key, a Route step's paths, itemsFrom) only keys written
+ *     before it on every path, or
  *     the run's own values. Inside an optional section ({?key}…{/key}) a key
  *     only needs some step to write it. {item…} is for steps inside a For
  *     each step. An agent that runs for a request type (not a conversation)
@@ -68,6 +70,8 @@ object GraphDataFlow {
         edgesObj: JsonObject,
         configs: Map<String, JsonObject>,
         requestVariables: Boolean,
+        /** A step's name, for the issues that name a step by it. */
+        nameOf: (String) -> String = { it },
     ): Result {
         val issues = mutableListOf<ValidationIssue>()
         fun issue(stepId: String, field: String?, message: ServerMessage, vararg values: Pair<String, Any?>) {
@@ -257,12 +261,28 @@ object GraphDataFlow {
             val c = el.jsonObject
             val from = c["from"]?.jsonPrimitive?.content ?: return@forEach
             val key = c["condition_key"]?.jsonPrimitive?.contentOrNull ?: return@forEach
-            if (c["condition_type"]?.jsonPrimitive?.contentOrNull == "tool_route" || from !in outKeys) return@forEach
+            val type = c["condition_type"]?.jsonPrimitive?.contentOrNull
+            if (type == "tool_route" || type == "rules" || from !in outKeys) return@forEach
             if (key !in outKeys.getValue(from) && key !in builtins) {
                 issue(from, "routes",
                     if (key in writtenAnywhere) AgentMessage.AGENT_STEP_ROUTES_BEFORE_WRITTEN else AgentMessage.AGENT_STEP_ROUTES_ON_UNWRITTEN,
                     "key" to key)
             }
+        }
+        topLevel.filter { nodeTypeById[it] == ROUTE_NODE_TYPE }.forEach { rid ->
+            val canRead = inKeys.getValue(rid)
+            (cfg(rid)["paths"] as? JsonArray).orEmpty()
+                .mapNotNull { (it as? JsonObject)?.let { p -> str(p, "key") }?.trim()?.substringBefore('.')?.takeIf(String::isNotEmpty) }
+                .distinct()
+                .forEach { head ->
+                    if (head in canRead || head in builtins) return@forEach
+                    val message = when {
+                        head in writtenAnywhere -> AgentMessage.AGENT_ROUTE_READS_BEFORE_WRITTEN
+                        requestVariables -> return@forEach
+                        else -> AgentMessage.AGENT_ROUTE_READS_UNWRITTEN
+                    }
+                    issues += ValidationIssue.of(rid, "config", message, params("name" to nameOf(rid), "key" to head))
+                }
         }
 
         // ── Rule 18: an answer on every path to End ─────────────────────────

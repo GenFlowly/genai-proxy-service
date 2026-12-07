@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.ROUTE_NODE_TYPE
 import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.invalidInput
@@ -36,10 +37,12 @@ private val logger = KotlinLogging.logger {}
  *  3. Every edge `to` must be in nodeIds or "__end__".
  *  4. Every conditional edge `from` must be in nodeIds; every route target must
  *     be in nodeIds or "__end__".
- *  5. condition_key must be non-blank (any state field or custom node
+ *  5. condition_type is bool, list_empty, value, tool_route or rules.
+ *     condition_key must be non-blank (any state field or custom node
  *     output_key is legal — custom keys land in the runtime's scratch
- *     channel). condition_type bool/list_empty needs exactly true+false
- *     routes; "value" needs at least one route.
+ *     channel), except for tool_route and rules. condition_type
+ *     bool/list_empty needs exactly true+false routes; "value" needs at
+ *     least one route; "rules" starts only at a Route step (rule 22).
  *  6. Cycle safety: directed cycles (over plain and conditional edges) are
  *     rejected — the reflection node that provided a cycle-exit signal was
  *     removed with the pipeline-era nodes. Cycles closed only through
@@ -83,10 +86,20 @@ private val logger = KotlinLogging.logger {}
  *     value for "value"} and maxPasses, 1 to 10. Its passes repeat without
  *     edges, so rule 6 still rejects every cycle in the edges but the tool
  *     loop. A step sits inside one Parallel, For each or Loop step at most.
+ *
+ * 22. A Route step lists its paths, each an id, a key, an op and (but for
+ *     is_empty and is_not_empty) a value, a number for greater_than and
+ *     less_than; ids are unique. It leads on through one rules edge whose
+ *     routes are its path ids and __default__ (Otherwise), and nothing else.
  */
 object GraphValidationService {
 
     private val BOOLEAN_CONDITION_TYPES = setOf("bool", "list_empty")
+    private val CONDITION_TYPES = listOf("bool", "list_empty", "value", "tool_route", "rules")
+    private const val OTHERWISE = "__default__"
+    private val ROUTE_OPS = listOf("is", "is_not", "contains", "not_contains", "is_empty", "is_not_empty", "greater_than", "less_than")
+    private val ROUTE_OPS_WITHOUT_VALUE = setOf("is_empty", "is_not_empty")
+    private val ROUTE_NUMBER_OPS = setOf("greater_than", "less_than")
 
     private val jsonParser = Json { ignoreUnknownKeys = true }
 
@@ -121,9 +134,11 @@ object GraphValidationService {
         requestVariables: Boolean = false,
         /** Tool names that exist for the owner; null skips rule 21. */
         toolNames: Set<String>? = null,
+        /** Each node's name, for the issues that name a step by it (its id when it has none). */
+        nodeNames: Map<String, String> = emptyMap(),
     ) {
         val result = check(nodeIds, nodeTypeById, entryPoint, edgesJson, maxIterations, name, isDefault, isOnlyGraph,
-            nodePatchConfigs, nodeConfigs, requestVariables, toolNames)
+            nodePatchConfigs, nodeConfigs, requestVariables, toolNames, nodeNames)
         if (result.issues.isNotEmpty()) throw GraphValidationException(result.issues)
     }
 
@@ -141,6 +156,7 @@ object GraphValidationService {
         nodeConfigs: Map<String, String> = emptyMap(),
         requestVariables: Boolean = false,
         toolNames: Set<String>? = null,
+        nodeNames: Map<String, String> = emptyMap(),
     ): GraphDataFlow.Result {
         val issues = mutableListOf<ValidationIssue>()
         val warnings = mutableListOf<ValidationIssue>()
@@ -152,6 +168,7 @@ object GraphValidationService {
             }
         }
         val nodeIdSet = nodeIds.toSet()
+        val nameOf = { id: String -> nodeNames[id]?.trim()?.takeIf { it.isNotEmpty() } ?: id }
 
         collect(field = "name") { validateName(name) }
         collect(field = "maxIterations") { validateMaxIterations(maxIterations) }
@@ -176,10 +193,16 @@ object GraphValidationService {
 
         collect(field = "entryPoint") { validateEntryPoint(entryPoint, nodeIdSet) }
         collect(field = "edges") { validateEdges(edgesObj, nodeIdSet) }
-        collect(field = "edges") { validateConditionalEdges(edgesObj, nodeIdSet) }
+        collect(field = "edges") {
+            edgesObj["conditional_edges"]?.jsonArray?.forEach { el ->
+                val from = ((el as? JsonObject)?.get("from") as? JsonPrimitive)?.contentOrNull?.takeIf { it in nodeIdSet }
+                collect(from, "edges") { validateConditionalEdge(el.jsonObject, nodeIdSet, types, nameOf) }
+            }
+        }
         collect(field = "edges") { validateCycleSafety(edgesObj) }
         val configs = nodeConfigs + nodePatchConfigs
         val branchEdges = validateFlowSteps(nodeIds, types, entryPoint, edgesObj, configs, issues)
+        validateRouteSteps(nodeIds, types, edgesObj, configs, nameOf, issues)
         collect(field = "edges") { validateReachability(entryPoint, nodeIdSet, edgesObj, branchEdges) }
         toolNames?.let { known -> validateTools(nodeIds, types, configs, known, warnings) }
 
@@ -190,7 +213,7 @@ object GraphValidationService {
         val parsed = configs.mapNotNull { (id, raw) ->
             runCatching { jsonParser.parseToJsonElement(raw) as? JsonObject }.getOrNull()?.let { id to it }
         }.toMap()
-        val flow = GraphDataFlow.analyze(nodeIds, types, entryPoint, edgesObj, parsed, requestVariables)
+        val flow = GraphDataFlow.analyze(nodeIds, types, entryPoint, edgesObj, parsed, requestVariables, nameOf)
         return GraphDataFlow.Result(issues + flow.issues, flow.readableKeys, warnings + judgeWarnings(nodeIds, types, parsed))
     }
 
@@ -363,44 +386,123 @@ object GraphValidationService {
         }
     }
 
-    /** Rules 4–5: conditional edges — structure, targets, and condition_key validity. */
-    private fun validateConditionalEdges(edgesObj: JsonObject, nodeIdSet: Set<String>) {
-        edgesObj["conditional_edges"]?.jsonArray?.forEach { el ->
-            val cond = el.jsonObject
+    /** Rules 4–5: a conditional edge — structure, type, targets, and condition_key validity. */
+    private fun validateConditionalEdge(
+        cond: JsonObject,
+        nodeIdSet: Set<String>,
+        nodeTypeById: Map<String, String>,
+        nameOf: (String) -> String,
+    ) {
+        val from = cond["from"]?.jsonPrimitive?.content
+            ?: invalidInput(AgentMessage.AGENT_CONDITIONAL_EDGE_FROM_MISSING)
+        requireInput(from in nodeIdSet, AgentMessage.AGENT_CONDITIONAL_EDGE_SOURCE_UNKNOWN, "from" to from)
 
-            val from = cond["from"]?.jsonPrimitive?.content
-                ?: invalidInput(AgentMessage.AGENT_CONDITIONAL_EDGE_FROM_MISSING)
-            requireInput(from in nodeIdSet, AgentMessage.AGENT_CONDITIONAL_EDGE_SOURCE_UNKNOWN, "from" to from)
+        val conditionType = cond["condition_type"]?.jsonPrimitive?.contentOrNull ?: "bool"
+        requireInput(
+            conditionType in CONDITION_TYPES, AgentMessage.AGENT_CONDITIONAL_EDGE_TYPE_INVALID,
+            "name" to nameOf(from), "conditionType" to conditionType, "allowed" to CONDITION_TYPES.joinToString(", ")
+        )
+        requireInput(
+            conditionType != "rules" || nodeTypeById[from] == ROUTE_NODE_TYPE,
+            AgentMessage.AGENT_RULES_EDGE_NOT_FROM_ROUTE, "name" to nameOf(from)
+        )
+        // tool_route inspects state["tool_calls"], never a condition key —
+        // the retrieval-server's router ignores the field entirely, so
+        // demanding one here would reject an otherwise valid edge (its
+        // runtime learned the same lesson; see _make_condition_router).
+        // rules checks the keys its Route step's paths name.
+        if (conditionType != "tool_route" && conditionType != "rules") {
+            val conditionKey = cond["condition_key"]?.jsonPrimitive?.content
+                ?: invalidInput(AgentMessage.AGENT_CONDITIONAL_EDGE_KEY_MISSING)
+            requireInput(conditionKey.isNotBlank(), AgentMessage.AGENT_CONDITIONAL_EDGE_KEY_BLANK, "from" to from)
+        }
 
-            val conditionType = cond["condition_type"]?.jsonPrimitive?.content ?: "bool"
-            // tool_route inspects state["tool_calls"], never a condition key —
-            // the retrieval-server's router ignores the field entirely, so
-            // demanding one here would reject an otherwise valid edge (its
-            // runtime learned the same lesson; see _make_condition_router).
-            if (conditionType != "tool_route") {
-                val conditionKey = cond["condition_key"]?.jsonPrimitive?.content
-                    ?: invalidInput(AgentMessage.AGENT_CONDITIONAL_EDGE_KEY_MISSING)
-                requireInput(conditionKey.isNotBlank(), AgentMessage.AGENT_CONDITIONAL_EDGE_KEY_BLANK, "from" to from)
+        val routes = cond["routes"]?.jsonObject
+            ?: invalidInput(AgentMessage.AGENT_CONDITIONAL_EDGE_ROUTES_MISSING, "from" to from)
+        if (conditionType in BOOLEAN_CONDITION_TYPES) {
+            requireInput(
+                routes.keys == setOf("true", "false"),
+                AgentMessage.AGENT_CONDITIONAL_EDGE_ROUTES_NOT_BOOLEAN,
+                "from" to from, "conditionType" to conditionType
+            )
+        } else if (conditionType != "rules") {
+            requireInput(routes.isNotEmpty(), AgentMessage.AGENT_CONDITIONAL_EDGE_ROUTES_EMPTY, "from" to from)
+        }
+        routes.values.forEach { routeVal ->
+            val target = routeVal.jsonPrimitive.content
+            requireInput(
+                target in nodeIdSet || target == "__end__",
+                AgentMessage.AGENT_CONDITIONAL_EDGE_TARGET_UNKNOWN,
+                "target" to target
+            )
+        }
+    }
+
+    /** Rule 22. */
+    private fun validateRouteSteps(
+        nodeIds: List<String>,
+        nodeTypeById: Map<String, String>,
+        edgesObj: JsonObject,
+        configs: Map<String, String>,
+        nameOf: (String) -> String,
+        issues: MutableList<ValidationIssue>,
+    ) {
+        val plain = (edgesObj["edges"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        val conditional = (edgesObj["conditional_edges"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        fun text(o: JsonObject, key: String) = (o[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        fun from(edge: JsonObject) = (edge["from"] as? JsonPrimitive)?.contentOrNull
+        fun type(edge: JsonObject) = (edge["condition_type"] as? JsonPrimitive)?.contentOrNull ?: "bool"
+
+        nodeIds.filter { nodeTypeById[it] == ROUTE_NODE_TYPE }.forEach { rid ->
+            val name = nameOf(rid)
+            fun guard(field: String, rule: () -> Unit) {
+                try {
+                    rule()
+                } catch (e: IllegalArgumentException) {
+                    issues += ValidationIssue.of(rid, field, e)
+                }
             }
+            val config = configs[rid]?.let { runCatching { jsonParser.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+            val paths = config?.get("paths") as? JsonArray
+            guard("config") { requireInput(!paths.isNullOrEmpty(), AgentMessage.AGENT_ROUTE_PATHS_MISSING, "name" to name) }
+            val ids = mutableSetOf<String>()
+            paths.orEmpty().forEachIndexed { i, el -> guard("config") {
+                val path = el as? JsonObject
+                    ?: invalidInput(AgentMessage.AGENT_ROUTE_PATH_ID_MISSING, "name" to name, "index" to i + 1)
+                val id = text(path, "id")?.takeIf { it.isNotBlank() }
+                    ?: invalidInput(AgentMessage.AGENT_ROUTE_PATH_ID_MISSING, "name" to name, "index" to i + 1)
+                requireInput(id != OTHERWISE, AgentMessage.AGENT_ROUTE_PATH_ID_RESERVED, "name" to name, "index" to i + 1)
+                requireInput(ids.add(id), AgentMessage.AGENT_ROUTE_PATH_ID_DUPLICATE, "name" to name, "path" to id)
+                val at = arrayOf<Pair<String, Any?>>("name" to name, "path" to id)
+                requireInput(!text(path, "key").isNullOrBlank(), AgentMessage.AGENT_ROUTE_PATH_KEY_MISSING, *at)
+                val op = text(path, "op").orEmpty()
+                requireInput(op in ROUTE_OPS, AgentMessage.AGENT_ROUTE_PATH_OP_INVALID, *at,
+                    "op" to op, "allowed" to ROUTE_OPS.joinToString(", "))
+                if (op in ROUTE_OPS_WITHOUT_VALUE) return@guard
+                val value = (path["value"] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content?.takeIf { it.isNotBlank() }
+                    ?: invalidInput(AgentMessage.AGENT_ROUTE_PATH_VALUE_MISSING, *at)
+                requireInput(
+                    op !in ROUTE_NUMBER_OPS || value.trim().toDoubleOrNull()?.isFinite() == true,
+                    AgentMessage.AGENT_ROUTE_PATH_VALUE_NOT_NUMBER, *at, "value" to value
+                )
+            } }
 
-            val routes = cond["routes"]?.jsonObject
-                ?: invalidInput(AgentMessage.AGENT_CONDITIONAL_EDGE_ROUTES_MISSING, "from" to from)
-            if (conditionType in BOOLEAN_CONDITION_TYPES) {
-                requireInput(
-                    routes.keys == setOf("true", "false"),
-                    AgentMessage.AGENT_CONDITIONAL_EDGE_ROUTES_NOT_BOOLEAN,
-                    "from" to from, "conditionType" to conditionType
-                )
-            } else {
-                requireInput(routes.isNotEmpty(), AgentMessage.AGENT_CONDITIONAL_EDGE_ROUTES_EMPTY, "from" to from)
+            val own = conditional.filter { from(it) == rid }
+            if (plain.any { from(it) == rid } || own.size > 1 || own.any { type(it) != "rules" }) {
+                issues += ValidationIssue.of(rid, "edges", AgentMessage.AGENT_ROUTE_EDGES_INVALID, params("name" to name))
+                return@forEach
             }
-            routes.values.forEach { routeVal ->
-                val target = routeVal.jsonPrimitive.content
-                requireInput(
-                    target in nodeIdSet || target == "__end__",
-                    AgentMessage.AGENT_CONDITIONAL_EDGE_TARGET_UNKNOWN,
-                    "target" to target
-                )
+            val routes = own.singleOrNull()?.get("routes") as? JsonObject
+            if (routes?.containsKey(OTHERWISE) != true) {
+                issues += ValidationIssue.of(rid, "edges", AgentMessage.AGENT_ROUTE_OTHERWISE_MISSING, params("name" to name))
+            }
+            if (paths.isNullOrEmpty()) return@forEach
+            val labels = routes?.keys.orEmpty() - OTHERWISE
+            labels.filter { it !in ids }.forEach {
+                issues += ValidationIssue.of(rid, "edges", AgentMessage.AGENT_ROUTE_PATH_UNKNOWN, params("name" to name, "path" to it))
+            }
+            ids.filter { it !in labels }.forEach {
+                issues += ValidationIssue.of(rid, "edges", AgentMessage.AGENT_ROUTE_PATH_UNCONNECTED, params("name" to name, "path" to it))
             }
         }
     }

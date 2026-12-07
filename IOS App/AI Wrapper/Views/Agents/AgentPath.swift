@@ -5,7 +5,7 @@ import SwiftUI
 /// mark instead. A long path keeps its first step, the step that writes the answer and
 /// its last step, and folds the rest (inner and branch-only steps too) into "+N steps".
 struct AgentPath: Equatable {
-    enum Kind: Equatable { case llm, memory, human, tools, forEach, loop, parallel, folded, other }
+    enum Kind: Equatable { case llm, memory, human, tools, forEach, loop, parallel, route, folded, other }
 
     struct Chip: Identifiable, Equatable {
         let id: String
@@ -242,6 +242,9 @@ extension AgentPath {
         case "PARALLEL":
             kind = .parallel
             line = L("agentsPage.agentTile.parallel")
+        case "ROUTE":
+            kind = .route
+            line = L("agentsPage.agentTile.route")
         default:
             kind = .other
             line = L("agentsPage.agentTile.step")

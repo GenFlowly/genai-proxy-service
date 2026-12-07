@@ -17,6 +17,7 @@ class GraphDataFlowTest {
         entry: String = steps.first().id,
         requestVariables: Boolean = false,
         toolNames: Set<String>? = null,
+        names: Map<String, String> = emptyMap(),
     ) = GraphValidationService.check(
         nodeIds = steps.map { it.id },
         nodeTypeById = steps.associate { it.id to it.type },
@@ -29,6 +30,7 @@ class GraphDataFlowTest {
         nodePatchConfigs = steps.associate { it.id to it.config },
         requestVariables = requestVariables,
         toolNames = toolNames,
+        nodeNames = names,
     )
 
     private fun chain(vararg ids: String) =
@@ -141,6 +143,62 @@ class GraphDataFlowTest {
             llm("C", "verdict"), answer("Z", "{verdict}")),
             chain("L", "Z")).issues
         assertEquals(listOf("Step 'L' exits on 'approved', which none of its steps writes."), issues.messages())
+    }
+
+    // ── Route steps ──────────────────────────────────────────────────────────
+
+    private fun route(id: String, vararg keys: String) = Step(id, "ROUTE",
+        """{"paths":[${keys.mapIndexed { i, k -> """{"id":"p$i","key":"$k","op":"is_not_empty"}""" }.joinToString(",")}]}""")
+
+    private fun rules(from: String, vararg routes: Pair<String, String>) =
+        """{"from":"$from","condition_type":"rules","routes":{${routes.joinToString(",") { (l, t) -> """"$l":"$t"""" }}}}"""
+
+    private val routeNames = mapOf("R" to "Check the verdict")
+
+    @Test
+    fun `a Route step's keys written before it pass, and it reads everything written before it`() {
+        val steps = listOf(llm("A", "verdict"), route("R", "verdict", "verdict.score", "original_query"), answer("Y"), answer("Z", "{verdict}"))
+        val edges = """{"edges":[{"from":"A","to":"R"},{"from":"Y","to":"__end__"},{"from":"Z","to":"__end__"}],
+            "conditional_edges":[${rules("R", "p0" to "Z", "p1" to "Z", "p2" to "Y", "__default__" to "Y")}]}"""
+        val result = check(steps, edges, names = routeNames)
+
+        assertEquals(emptyList(), result.issues)
+        assertTrue(result.readableKeys.getValue("R").any { it.key == "verdict" && it.sourceStepId == "A" }, result.readableKeys.toString())
+        assertTrue(result.readableKeys.getValue("Z").any { it.key == "verdict" }, result.readableKeys.toString())
+    }
+
+    @Test
+    fun `a Route step checking a key no step writes is an issue naming the Route, unless the agent runs for a request type`() {
+        val steps = listOf(llm("A", "notes"), route("R", "verdict.score"), answer("Y"), answer("Z"))
+        val edges = """{"edges":[{"from":"A","to":"R"},{"from":"Y","to":"__end__"},{"from":"Z","to":"__end__"}],
+            "conditional_edges":[${rules("R", "p0" to "Z", "__default__" to "Y")}]}"""
+
+        assertEquals(listOf(issue("R", "config", "Route “Check the verdict” checks “verdict”, which no step writes.",
+            "AGENT_ROUTE_READS_UNWRITTEN", "name" to "Check the verdict", "key" to "verdict")),
+            check(steps, edges, names = routeNames).issues)
+        assertEquals(emptyList(), check(steps, edges, requestVariables = true, names = routeNames).issues)
+    }
+
+    @Test
+    fun `a Route step checking a key written on one path only is an issue`() {
+        val steps = listOf(llm("A", "mood"), llm("B", "verdict"), llm("C", "other"), route("R", "verdict"), answer("Y"), answer("Z"))
+        val edges = """{"edges":[{"from":"B","to":"R"},{"from":"C","to":"R"},{"from":"Y","to":"__end__"},{"from":"Z","to":"__end__"}],
+            "conditional_edges":[{"from":"A","condition_key":"mood","condition_type":"value","routes":{"happy":"B","__default__":"C"}},
+            ${rules("R", "p0" to "Z", "__default__" to "Y")}]}"""
+
+        assertEquals(listOf(issue("R", "config", "Route “Check the verdict” checks “verdict” before every path to it has written it.",
+            "AGENT_ROUTE_READS_BEFORE_WRITTEN", "name" to "Check the verdict", "key" to "verdict")),
+            check(steps, edges, names = routeNames).issues)
+    }
+
+    @Test
+    fun `a Route step's path to End needs the answer written before it`() {
+        val steps = listOf(llm("A", "verdict"), route("R", "verdict"), answer("Z"))
+        val edges = """{"edges":[{"from":"A","to":"R"},{"from":"Z","to":"__end__"}],
+            "conditional_edges":[${rules("R", "p0" to "Z", "__default__" to "__end__")}]}"""
+
+        assertEquals(listOf(issue("R", null, "Step 'R' ends the run on a path where no step writes the answer.",
+            "AGENT_STEP_ENDS_WITHOUT_ANSWER", "stepId" to "R")), check(steps, edges).issues)
     }
 
     // ── Rule 21: tools exist ─────────────────────────────────────────────────

@@ -23,9 +23,10 @@ STEP_CALL = "step.call"
 STEP_END = "step.end"
 STEP_BRANCH = "step.branch"
 STEP_SOURCES = "step.sources"
+STEP_ROUTE = "step.route"
 TURN_END = "turn.end"
 EVENT_TYPES = (TURN_START, STEP_START, STEP_PROGRESS, STEP_CALLING, STEP_WRITING, STEP_CALL, STEP_END, STEP_BRANCH,
-               TURN_END)
+               STEP_ROUTE, TURN_END)
 
 # More text than a tool-call preamble ("Let me look that up…") runs to: one or
 # two sentences, 99-174 characters across the dev account's recorded rounds.
@@ -154,6 +155,15 @@ def step_sources(at: Optional[int], node: str, name: str, branch: int, renumber:
                   renumber={str(old): new for old, new in renumber.items()})
 
 
+def step_route(at: Optional[int], node: str, name: str, path: str, to: Optional[str] = None, **extra: Any) -> dict:
+    """A Route step sent the run down `path`: the id of the first path whose
+    rule held, or "__default__" (Otherwise). `to` is where that path goes, the
+    next step's node id or "End"; absent when the step has no rules edge.
+    The Route step itself never shows as a step. `extra`: the branch fields
+    of a Route step inside a Parallel, For each or Loop step."""
+    return _event(STEP_ROUTE, at, node=node, name=name, path=path, to=to, **extra)
+
+
 def turn_end(at: Optional[int], duration_ms: Optional[int], outcome: str,
              cited: Optional[list] = None) -> dict:
     """`cited`: the source indices the final answer cites, present when the
@@ -171,6 +181,7 @@ _REQUIRED = {
     STEP_END: ("id", "kind", "node", "name"),
     STEP_BRANCH: ("node", "name", "branch", "label", "status", "duration_ms"),
     STEP_SOURCES: ("node", "name", "branch", "renumber"),
+    STEP_ROUTE: ("node", "name", "path"),
     TURN_END: ("outcome",),
 }
 
