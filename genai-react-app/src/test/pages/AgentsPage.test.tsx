@@ -211,7 +211,7 @@ describe('AgentsPage', () => {
         await renderWithBoardAgents();
         const template = tile('GRPTEMPLATE01');
         expect(template.getAllByTestId('agent-tile-step').map(s => s.textContent))
-            .toEqual(['3 vendorsFor each', 'ReportAnswers', 'ReviewerLLM step']);
+            .toEqual(['3 vendorsFor each', 'ReportAnswers', 'ReviewerLLM Loop']);
         expect(template.getByTestId('agent-tile-folded')).toHaveTextContent('+5 steps2');
         expect(tile('GRPOWN0000001').getByTestId('agent-tile-folded')).toHaveTextContent('+3 stepshidden');
     });

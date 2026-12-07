@@ -16,7 +16,7 @@ export interface AgentPathChip {
     id: string
     kind: AgentPathKind
     title: string
-    /** The short line under the title ("LLM step", "Answers", "For each", "Loop · ≤ 3"). */
+    /** The short line under the title ("LLM Loop", "Answers", "For each", "Loop · ≤ 3"). */
     line: string
     callsTools: boolean
     /** Tools the step may call; null when its tools come per request and aren't listed. */

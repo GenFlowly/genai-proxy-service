@@ -23,7 +23,7 @@ describe('agentPath', () => {
     test('a long path keeps its first step, the answer and its last step; the rest fold with their ↻ count', () => {
         const path = agentPath(templateAgent(), t)
         expect(path.chips.map(c => c.title)).toEqual(['3 vendors', '+5 steps', 'Report', 'Reviewer'])
-        expect(path.chips.map(c => c.line)).toEqual(['For each', '', 'Answers', 'LLM step'])
+        expect(path.chips.map(c => c.line)).toEqual(['For each', '', 'Answers', 'LLM Loop'])
         // Extract, Align, Each disputed claim, Check evidence (inside it) and Revise (a branch).
         const folded = path.chips[1]
         expect(folded.hiddenCount).toBe(5)
@@ -39,7 +39,7 @@ describe('agentPath', () => {
         // Route, Plan and the branch-only Quick answer fold; Drafting holds the answer step.
         expect(path.chips.map(c => c.title)).toEqual(['Classify', '+3 steps', 'Drafting', 'Review'])
         const [classify, folded, drafting, review] = path.chips
-        expect(classify).toMatchObject({ kind: 'llm', line: 'LLM step', callsTools: true, toolCount: 6 })
+        expect(classify).toMatchObject({ kind: 'llm', line: 'LLM Loop', callsTools: true, toolCount: 6 })
         expect(folded).toMatchObject({ hiddenCount: 3, hiddenToolSteps: 0 })
         expect(drafting).toMatchObject({ kind: 'loop', line: 'Loop · ≤ 3', callsTools: true })
         expect(review).toMatchObject({ kind: 'human', line: 'Human check', callsTools: false })
@@ -78,7 +78,7 @@ describe('agentPath', () => {
         })
         const path = agentPath(agent, t)
         expect(path.chips.map(c => [c.title, c.line, c.kind])).toEqual([
-            ['Step 1', 'LLM step', 'llm'],
+            ['Step 1', 'LLM Loop', 'llm'],
             ['Check the draft', 'Route', 'route'],
             ['Step 2', 'Answers', 'llm'],
         ])
