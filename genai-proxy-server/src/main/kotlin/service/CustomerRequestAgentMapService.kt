@@ -66,7 +66,10 @@ class CustomerRequestAgentMapService(
                     templateVariables = requestType.templateVariables,
                     entry = customerEntries[requestType.name],
                     platformAgentName = systemEntries[requestType.name]
-                        ?.let { platformAgentNames[it.graphId] }
+                        ?.let { platformAgentNames[it.graphId] },
+                    platformGraphId = systemEntries[requestType.name]
+                        ?.takeIf { platformAgentNames[it.graphId] != null }
+                        ?.graphId,
                 )
             }
         )

@@ -58,8 +58,10 @@ class CustomerRequestAgentMapServiceTest {
 
         // System mapping surfaces its agent's display name
         assertEquals("Persona Agent", byType[RequestType.INSTRUCTION_PERSONA.name]?.platformAgentName)
+        assertEquals("GRP-SYS", byType[RequestType.INSTRUCTION_PERSONA.name]?.platformGraphId)
         // Disabled system entries are ignored — no name lookup for them
         assertNull(byType[RequestType.NOTE_TITLE.name]?.platformAgentName)
+        assertNull(byType[RequestType.NOTE_TITLE.name]?.platformGraphId)
         coVerify(exactly = 0) { graphRepo.getCustomerGraph("GRP-OFF") }
         // The customer's own override rides along untouched
         assertEquals("GRP-MINE", byType[RequestType.MEMORY_EXTRACTION.name]?.entry?.graphId)

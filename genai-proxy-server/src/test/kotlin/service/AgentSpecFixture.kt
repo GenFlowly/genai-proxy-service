@@ -106,6 +106,8 @@ class AgentSpecFixture {
         }
         coEvery { repo.listCustomerGraphs(any()) } answers { graphs.values.filter { it["customerId"]?.s() == firstArg<String>() } }
         coEvery { repo.listCustomerGraphNodes(any()) } answers { nodes[firstArg()].orEmpty().toList() }
+        coEvery { repo.listCustomerGraphsOrThrow(any()) } answers { graphs.values.filter { it["customerId"]?.s() == firstArg<String>() } }
+        coEvery { repo.listCustomerGraphNodesOrThrow(any()) } answers { nodes[firstArg()].orEmpty().toList() }
     }
 
     private fun graphItem(

@@ -348,8 +348,9 @@ class ForkAgentTest {
     fun `the agents list shows each System agent with the requesting customer's own usage`() = runTest {
         coEvery { mapRepo.listMapEntries(any()) } returns emptyList()
         coEvery { graphRepo.listCustomerGraphs("CU1") } returns emptyList()
-        coEvery { graphRepo.listCustomerGraphs(SYSTEM_GRAPH_OWNER) } returns listOf(systemGraph("GRP-USED", "Used"))
-        coEvery { graphRepo.listCustomerGraphNodes(any()) } returns listOf(systemNode)
+        coEvery { graphRepo.listCustomerGraphsOrThrow(SYSTEM_GRAPH_OWNER) } returns listOf(systemGraph("GRP-USED", "Used"))
+        coEvery { graphRepo.listCustomerGraphNodes(any()) } returns emptyList()
+        coEvery { graphRepo.listCustomerGraphNodesOrThrow(SYSTEM_GRAPH_OWNER) } returns listOf(systemNode)
         coEvery { graphRepo.agentUsage("CU1") } returns mapOf("GRP-USED" to GraphRepository.AgentUsage(3, "2026-12-01T09:00:00Z"))
 
         val agent = service.getCustomerAgents("CU1").agents.single()

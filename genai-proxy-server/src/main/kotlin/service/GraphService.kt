@@ -67,9 +67,15 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import mu.KotlinLogging
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 
 private val logger = KotlinLogging.logger {}
+
+/** How long a copy of the System agents is kept at most, even while their version stands. */
+private const val SYSTEM_AGENTS_MAX_AGE_NANOS = 60_000_000_000L
 
 /** Thrown when a non-admin tries to edit a System-owned agent in place (→ HTTP 403). */
 class SystemAgentEditForbiddenException(graphId: String) :
@@ -88,6 +94,17 @@ class GraphService(
     /** The owner's own tools, which a step may list besides the built-ins; null skips the tools check. */
     private val customerToolsRepository: CustomerToolsRepository? = null,
 ) {
+
+    /** The System agents with their steps, as read at [readAt] (System.nanoTime) under the System agents [version]. */
+    private class SystemAgents(
+        val version: Long,
+        val readAt: Long,
+        val graphs: List<Map<String, AttributeValue>>,
+        val nodeById: Map<String, Map<String, AttributeValue>>,
+    )
+
+    @Volatile
+    private var systemAgentsCopy: SystemAgents? = null
 
     private val nodeConfigJson = kotlinx.serialization.json.Json {
         encodeDefaults = false
@@ -643,29 +660,39 @@ class GraphService(
     // ─── Agents (hydrated graph + nodes view) ────────────────────────────────
 
     /**
-     * Returns all of the customer's graphs, each with its nodes fully hydrated.
-     * A single [listCustomerGraphNodes] call fetches all the customer's nodes and
-     * they are then grouped per graph in memory — efficient for the typical case
-     * of customers owning a small number of graphs and nodes.
+     * Returns all of the customer's graphs, each with its nodes fully hydrated,
+     * then the System agents. The customer's graphs, their nodes and their
+     * usage are read together, alongside the System agents (see [systemAgents]).
      */
-    suspend fun getCustomerAgents(customerId: String): GetCustomerAgentsResponse {
-        val graphs = graphRepository.listCustomerGraphs(customerId)
-        // One round-trip to fetch all nodes for this customer.
-        val allNodes = graphRepository.listCustomerGraphNodes(customerId)
-        val nodeById = allNodes.associateBy { it[NODE_ID_KEY]?.s() ?: "" }
+    suspend fun getCustomerAgents(customerId: String): GetCustomerAgentsResponse = coroutineScope {
+        val graphsRead = async { graphRepository.listCustomerGraphs(customerId) }
+        val nodesRead = async { graphRepository.listCustomerGraphNodes(customerId) }
+        val usageRead = async { usageOf(customerId) }
+        val systemRead = async { systemAgents() }
+        val graphs = graphsRead.await()
+        val nodeById = nodesRead.await().associateBy { it[NODE_ID_KEY]?.s() ?: "" }
+        val usage = usageRead.await()
+        val system = systemRead.await()
 
-        // Graphs backing internal request flows (title/persona/memory
-        // generators) are tagged with their request type so pickers can
-        // exclude them; both the System scope and the customer's own
-        // fork overrides are consulted.
-        val requestTypeByGraphId = (
-            requestAgentMapRepository.listMapEntries(SYSTEM_SCOPE) +
-                requestAgentMapRepository.listMapEntries(customerId)
-            ).associate { it.graphId to it.requestType }
+        // An agent saved before categories existed takes its category from the
+        // request-agent map; every agent saved since carries its own.
+        val requestTypeByGraphId =
+            if ((graphs + system.graphs).all { it[GRAPH_CATEGORY_KEY] != null }) {
+                emptyMap()
+            } else {
+                (
+                    requestAgentMapRepository.listMapEntries(SYSTEM_SCOPE) +
+                        requestAgentMapRepository.listMapEntries(customerId)
+                    ).associate { it.graphId to it.requestType }
+            }
 
-        val usage = usageOf(customerId)
+        fun stepConfigs(graphItems: List<Map<String, AttributeValue>>, nodes: Map<String, Map<String, AttributeValue>>) =
+            graphItems.flatMap { it[GRAPH_NODE_IDS_KEY]?.l().orEmpty() }
+                .mapNotNull { nodes[it.s()]?.get(NODE_CONFIG_KEY)?.s() }
+        val names = instructionNames(stepConfigs(graphs, nodeById) + stepConfigs(system.graphs, system.nodeById))
+
         val ownAgents = graphs.map { graphItem ->
-            agentResponseFrom(graphItem, nodeById, isSystem = false, requestTypeByGraphId, usage)
+            agentResponseFrom(graphItem, nodeById, isSystem = false, requestTypeByGraphId, usage, names)
         }
 
         // System-owned agents follow the instruction ownership model: they are
@@ -673,16 +700,11 @@ class GraphService(
         // customer-owned copy. ALL accessible agents are always listed — the
         // customer picks which one to converse with; the System default is
         // shown even when the customer has a default fork of their own.
-        val systemGraphs = graphRepository.listCustomerGraphs(SYSTEM_GRAPH_OWNER)
         val agents = mutableListOf<AgentResponse>()
-        if (systemGraphs.isNotEmpty()) {
-            val systemNodeById = graphRepository.listCustomerGraphNodes(SYSTEM_GRAPH_OWNER)
-                .associateBy { it[NODE_ID_KEY]?.s() ?: "" }
-            systemGraphs.forEach { graphItem ->
-                val isDefaultGraph = graphItem[GRAPH_IS_DEFAULT_KEY]?.bool() ?: false
-                val response = agentResponseFrom(graphItem, systemNodeById, isSystem = true, requestTypeByGraphId, usage)
-                if (isDefaultGraph) agents.add(0, response) else agents.add(response)
-            }
+        system.graphs.forEach { graphItem ->
+            val isDefaultGraph = graphItem[GRAPH_IS_DEFAULT_KEY]?.bool() ?: false
+            val response = agentResponseFrom(graphItem, system.nodeById, isSystem = true, requestTypeByGraphId, usage, names)
+            if (isDefaultGraph) agents.add(0, response) else agents.add(response)
         }
         // Own agents go after the System default but before the System
         // request agents, keeping the primary chat agent on top.
@@ -690,7 +712,35 @@ class GraphService(
         agents.addAll(insertAt, ownAgents)
 
         logger.info { "Fetched ${agents.size} agent(s) for customer $customerId" }
-        return GetCustomerAgentsResponse(agents = agents)
+        GetCustomerAgentsResponse(agents = agents)
+    }
+
+    /**
+     * The System agents with their steps, the same for every customer. A copy
+     * is kept while the System agents version stands: every write to a System
+     * agent bumps it, on whichever server instance. The index they're read
+     * from catches up with a write a moment after the bump, so a copy also
+     * expires after [SYSTEM_AGENTS_MAX_AGE_NANOS]. When the version can't be
+     * read, or a read fails, nothing is kept.
+     */
+    private suspend fun systemAgents(): SystemAgents {
+        val version = cacheVersionService.systemVersion(CacheVersionRepository.Resource.AGENTS)
+        val now = System.nanoTime()
+        systemAgentsCopy?.let { copy ->
+            if (version != null && copy.version == version && now - copy.readAt < SYSTEM_AGENTS_MAX_AGE_NANOS) return copy
+        }
+        val read = try {
+            coroutineScope {
+                val graphs = async { graphRepository.listCustomerGraphsOrThrow(SYSTEM_GRAPH_OWNER) }
+                val nodes = async { graphRepository.listCustomerGraphNodesOrThrow(SYSTEM_GRAPH_OWNER) }
+                SystemAgents(version ?: -1, now, graphs.await(), nodes.await().associateBy { it[NODE_ID_KEY]?.s() ?: "" })
+            }
+        } catch (e: Exception) {
+            logger.error(e) { "Could not read the System agents; listing without them" }
+            return SystemAgents(-1, now, emptyList(), emptyMap())
+        }
+        if (version != null) systemAgentsCopy = read
+        return read
     }
 
     /**
@@ -1166,15 +1216,30 @@ class GraphService(
     }
 
     /** Display name of the instruction referenced by a node config, or null. */
-    private suspend fun instructionNameFor(configJson: String): String? = try {
+    /** The instruction a step's config names: its id, and its pinned version (null = the latest). */
+    private data class InstructionRef(val id: String, val version: Int?)
+
+    private fun instructionRefOf(configJson: String): InstructionRef? = try {
         val obj = jsonParser.parseToJsonElement(configJson).jsonObject
         (obj["instruction_id"] as? JsonPrimitive)?.contentOrNull?.let { id ->
-            val version = (obj["instruction_version"] as? JsonPrimitive)?.intOrNull
-                ?: instructionRepository.getLatestInstructionVersion(id)
-            version?.let { instructionRepository.getInstruction(id, it)?.name }
+            InstructionRef(id, (obj["instruction_version"] as? JsonPrimitive)?.intOrNull)
         }
     } catch (e: Exception) {
         null
+    }
+
+    /** The names of the instructions [configs] name: each distinct instruction is read once, all of them together. */
+    private suspend fun instructionNames(configs: List<String>): Map<InstructionRef, String?> = coroutineScope {
+        configs.mapNotNull(::instructionRefOf).distinct().map { ref ->
+            async {
+                ref to try {
+                    val version = ref.version ?: instructionRepository.getLatestInstructionVersion(ref.id)
+                    version?.let { instructionRepository.getInstruction(ref.id, it)?.name }
+                } catch (e: Exception) {
+                    null
+                }
+            }
+        }.awaitAll().toMap()
     }
 
     /** The customer's use of their agents, by graphId. Display only: a failed read shows none. */
@@ -1196,8 +1261,12 @@ class GraphService(
         requestTypeByGraphId: Map<String, String> = emptyMap(),
         /** The requesting customer's usage, by graphId. */
         usage: Map<String, GraphRepository.AgentUsage> = emptyMap(),
+        /** Instruction names already read (see [instructionNames]); null reads this agent's own. */
+        names: Map<InstructionRef, String?>? = null,
     ): AgentResponse {
         val nodeIds = graphItem[GRAPH_NODE_IDS_KEY]?.l()?.map { it.s() } ?: emptyList()
+        val instructionNamesByRef = names
+            ?: instructionNames(nodeIds.mapNotNull { nodeById[it]?.get(NODE_CONFIG_KEY)?.s() })
         val hydratedNodes = nodeIds.mapNotNull { nid ->
             nodeById[nid]?.let { nodeItem ->
                 val config = nodeItem[NODE_CONFIG_KEY]?.s() ?: "{}"
@@ -1206,7 +1275,7 @@ class GraphService(
                     nodeType = nodeItem[NODE_TYPE_KEY]?.s() ?: "",
                     name = nodeItem[NODE_NAME_KEY]?.s() ?: "",
                     config = config,
-                    instructionName = instructionNameFor(config),
+                    instructionName = instructionRefOf(config)?.let { instructionNamesByRef[it] },
                 )
             }
         }
