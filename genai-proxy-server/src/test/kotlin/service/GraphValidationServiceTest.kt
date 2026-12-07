@@ -275,6 +275,7 @@ class GraphValidationServiceTest {
             Triple("""{"branches":[["A"],["T"]],"join":["facts"]}""", mapOf("T" to ("TOOL_EXECUTOR" to "{}")), "holds LLM and Memory steps only ('T' is TOOL_EXECUTOR)"),
             Triple("""{"branches":[["A"],["Z"]],"join":["facts"]}""", emptyMap(), "'Z' has edges of its own"),
             Triple("""{"branches":[["A"],["W"]],"join":["facts"]}""", mapOf("W" to ("GENERATION" to """{"output_key":"generated_response"}""")), "'W' writes the answer"),
+            Triple("""{"branches":[["A"],["D"]],"join":["facts"]}""", mapOf("D" to ("GENERATION" to """{"input_template":"{original_query}"}""")), "'D' writes the answer"),
             Triple("""{"branches":[["A"],["U"]],"join":["facts"]}""", mapOf("U" to ("GENERATION" to """{"output_key":"x","tools":["web_search"]}""")), "'U' calls tools"),
         )
         for ((config, extra, message) in cases) {
@@ -379,6 +380,7 @@ class GraphValidationServiceTest {
             Triple("""{"items":[1],"steps":["H"],"saves":"answers"}""", mapOf("H" to ("GENERATION" to """{"output_key":"x","tools":["spawn_agent"]}""")), "'H' uses helpers"),
             Triple("""{"items":[1],"steps":["Q"],"saves":"answers"}""", mapOf("Q" to ("GENERATION" to """{"output_key":"x","tools":["ask_user"]}""")), "'Q' asks the person; only steps outside"),
             Triple("""{"items":[1],"steps":["W"],"saves":"answers"}""", mapOf("W" to ("GENERATION" to """{"output_key":"generated_response"}""")), "'W' writes the answer"),
+            Triple("""{"items":[1],"steps":["D"],"saves":"answers"}""", mapOf("D" to ("GENERATION" to """{"input_template":"{item}"}""")), "'D' writes the answer"),
         )
         for ((config, extra, message) in cases) {
             val e = assertFailsWith<IllegalArgumentException>(config) { validateForEach(config, extra) }
@@ -423,6 +425,16 @@ class GraphValidationServiceTest {
         validateLoop(goodLoop)
         validateLoop("""{"steps":["C"],"exit":{"key":"verdict","type":"list_empty"},"maxPasses":10}""",
             extra = mapOf("R" to ("MEMORY" to "{}")), edges = """{"edges":[{"from":"L","to":"R"},{"from":"R","to":"Z"},{"from":"Z","to":"__end__"}]}""")
+    }
+
+    @Test
+    fun `a step inside a Loop may write the answer, by name or as a GENERATION step's default`() {
+        val writerLoop = """{"steps":["W","C"],"exit":{"key":"verdict","type":"value","value":"approved"},"maxPasses":3}"""
+        for (writer in listOf("""{"output_key":"generated_response"}""", """{"input_template":"{original_query}"}""")) {
+            validateLoop(writerLoop, extra = mapOf("W" to ("GENERATION" to writer), "C" to ("QUERY_ANALYZER" to
+                """{"output_key":"verdict","input_template":"Answer: {generated_response}"}"""), "R" to ("MEMORY" to "{}"),
+                "Z" to ("MEMORY" to "{}")), edges = """{"edges":[{"from":"L","to":"R"},{"from":"R","to":"Z"},{"from":"Z","to":"__end__"}]}""")
+        }
     }
 
     @Test

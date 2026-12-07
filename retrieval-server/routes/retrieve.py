@@ -220,6 +220,10 @@ def _build_node_configs(nodes: list[dict]) -> tuple[dict, dict, set[str]]:
                     "Node %s: harness instruction %s v%s unresolvable — using inline harness prompt",
                     n["nodeId"], harness_ref, version,
                 )
+        if n["nodeType"] == "GENERATION" and not config.get("output"):
+            # A GENERATION step without an output name gives the run's answer,
+            # on every path (the proxy's data flow and the editor assume it).
+            config.setdefault("output_key", "generated_response")
         # Keyed by node identity — the same nodeType can appear many times with
         # different configs. The first node of each type also lands under the
         # type key for legacy lookups (e.g. {web_context}'s citation config).
@@ -400,12 +404,11 @@ def _prepare_agent_node_configs(nodes: list[dict], variables: dict) -> tuple[dic
     _, node_configs, _ = _build_node_configs(nodes)
 
     # GENERATION nodes store executor-style config keys; adapt each one to the
-    # llm_node contract. Their output is the graph's result by convention.
+    # llm_node contract (_build_node_configs already gave them the answer).
     for n in nodes:
         if n["nodeType"] != "GENERATION":
             continue
         config = node_configs[n["nodeId"]]
-        config.setdefault("output_key", "generated_response")
         config.setdefault("response_format", "text")
         config.setdefault("include_conversation_history", False)
 

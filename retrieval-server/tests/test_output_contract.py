@@ -184,6 +184,9 @@ class ClaimIdTest(unittest.TestCase):
         self.assertNotEqual(first, item_id("run-1", [_KEY["Answer B"], "The Eiffel Tower is 330 m tall."]))
         self.assertNotEqual(first, item_id("run-1", [_KEY["Answer A"], "The Eiffel Tower is 324 m tall."]))
 
+    def test_an_output_saved_without_a_name_is_skipped(self):
+        self.assertEqual(blind_labels({None: "Two sentences.", "answers_blind_key": _KEY}), _KEY)
+
     def test_a_blind_label_counts_as_its_vendor(self):
         labels = blind_labels({"answers_blind_key": _KEY, "answers": [{"item": {}}], "other_key": {"x": 1}})
         self.assertEqual(labels, _KEY)

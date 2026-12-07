@@ -82,7 +82,9 @@ private val logger = KotlinLogging.logger {}
  * Every issue is collected and reported at once, each on its step and field.
  *
  * 17. A Loop step lists the LLM or Memory steps one pass runs (the step
- *     rules of 16), an exit route {key, type: value | bool | list_empty,
+ *     rules of 16, except that a step may write the answer: passes run one
+ *     after another, so the last pass's answer is the run's), an exit route
+ *     {key, type: value | bool | list_empty,
  *     value for "value"} and maxPasses, 1 to 10. Its passes repeat without
  *     edges, so rule 6 still rejects every cycle in the edges but the tool
  *     loop. A step sits inside one Parallel, For each or Loop step at most.
@@ -675,8 +677,10 @@ object GraphValidationService {
                 else -> AgentMessage.AGENT_BRANCH_STEP_HAS_EDGES
             }, *at)
             val stepConfig = configOf(id)
+            // Branches run side by side and can't share one answer, whether a step names it or a
+            // GENERATION step writes it by default; a Loop's passes run one after another.
             requireInput(
-                (stepConfig?.get("output_key") as? JsonPrimitive)?.content != "generated_response",
+                nodeTypeById[flowId] == "LOOP" || GraphDataFlow.outputKeyOf(nodeTypeById[id], stepConfig) != GraphDataFlow.ANSWER,
                 pick(AgentMessage.AGENT_INNER_STEP_WRITES_ANSWER, AgentMessage.AGENT_BRANCH_STEP_WRITES_ANSWER), *at
             )
             val tools = strings(stepConfig?.get("tools")).orEmpty()

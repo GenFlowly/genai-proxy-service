@@ -105,9 +105,7 @@ object GraphDataFlow {
                         Written(key, str(f, "label") ?: key, id, type,
                             (f["fields"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.let { n -> str(n, "key") } }.orEmpty())
                     } else {
-                        // A GENERATION step without an output_key gives the run's answer (the runtime's default).
-                        val key = str(c, "output_key") ?: ANSWER.takeIf { type == "GENERATION" }
-                        listOfNotNull(key?.let { Written(it, writtenLabels[it] ?: humanize(it), id, type) })
+                        listOfNotNull(outputKeyOf(type, c)?.let { Written(it, writtenLabels[it] ?: humanize(it), id, type) })
                     }
                 }
                 "memory" -> listOf(Written("memories", "Memories", id, type), Written("memories_block", "Memories", id, type))
@@ -319,6 +317,17 @@ object GraphDataFlow {
             }
         }
         return Result(issues, readableKeys)
+    }
+
+    /**
+     * The key an LLM step without output fields writes: its output_key, or the
+     * answer for a GENERATION step without one (the runtime's default). Null
+     * when the step has output fields, which name their own keys.
+     */
+    fun outputKeyOf(nodeType: String?, config: JsonObject?): String? {
+        if ((config?.get("output") as? JsonArray)?.any { it is JsonObject } == true) return null
+        val key = (config?.get("output_key") as? JsonPrimitive)?.takeIf { it.isString }?.content
+        return key ?: ANSWER.takeIf { nodeType == "GENERATION" }
     }
 
     private fun humanize(key: String) =
