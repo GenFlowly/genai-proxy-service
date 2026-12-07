@@ -10,7 +10,13 @@
     "",
     "QUERY_ANALYZER, QUERY_REWRITER, RESULT_RANKER and RESPONSE_GENERATOR are",
     "legacy names for an LLM step that stored graphs still use; new LLM steps",
-    "are GENERATION."
+    "are GENERATION.",
+    "",
+    "defaultOutputKeys: the key a step of that type writes when its config has",
+    "neither an output_key nor output fields. A GENERATION step without one",
+    "gives the run's answer. The proxy's data flow and validator and the",
+    "retrieval server's run configs all read it here, so the editor and a run",
+    "can't disagree about what such a step writes."
   ],
   "nodeTypes": {
     "GENERATION": "llm",
@@ -25,5 +31,8 @@
     "FOR_EACH": "for_each",
     "LOOP": "loop",
     "ROUTE": "route"
+  },
+  "defaultOutputKeys": {
+    "GENERATION": "generated_response"
   }
 }

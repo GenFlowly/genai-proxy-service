@@ -320,15 +320,19 @@ object GraphDataFlow {
     }
 
     /**
-     * The key an LLM step without output fields writes: its output_key, or the
-     * answer for a GENERATION step without one (the runtime's default). Null
-     * when the step has output fields, which name their own keys.
+     * The key an LLM step without output fields writes: its output_key, or its
+     * type's default from the shared step-types file (a GENERATION step gives
+     * the answer), which the retrieval server reads too. Null when the step has
+     * output fields, which name their own keys.
      */
     fun outputKeyOf(nodeType: String?, config: JsonObject?): String? {
         if ((config?.get("output") as? JsonArray)?.any { it is JsonObject } == true) return null
-        val key = (config?.get("output_key") as? JsonPrimitive)?.takeIf { it.isString }?.content
-        return key ?: ANSWER.takeIf { nodeType == "GENERATION" }
+        val key = (config?.get("output_key") as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+        return key ?: GraphNodeTypes.defaultOutputKeys[nodeType]
     }
+
+    /** The step writes the run's answer, by name or by its type's default. */
+    fun writesAnswer(nodeType: String?, config: JsonObject?): Boolean = outputKeyOf(nodeType, config) == ANSWER
 
     private fun humanize(key: String) =
         key.replace('_', ' ').trim().replaceFirstChar { it.uppercase() }

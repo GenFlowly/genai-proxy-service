@@ -680,7 +680,7 @@ object GraphValidationService {
             // Branches run side by side and can't share one answer, whether a step names it or a
             // GENERATION step writes it by default; a Loop's passes run one after another.
             requireInput(
-                nodeTypeById[flowId] == "LOOP" || GraphDataFlow.outputKeyOf(nodeTypeById[id], stepConfig) != GraphDataFlow.ANSWER,
+                nodeTypeById[flowId] == "LOOP" || !GraphDataFlow.writesAnswer(nodeTypeById[id], stepConfig),
                 pick(AgentMessage.AGENT_INNER_STEP_WRITES_ANSWER, AgentMessage.AGENT_BRANCH_STEP_WRITES_ANSWER), *at
             )
             val tools = strings(stepConfig?.get("tools")).orEmpty()

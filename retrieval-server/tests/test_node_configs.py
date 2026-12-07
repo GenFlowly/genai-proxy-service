@@ -39,6 +39,13 @@ class NodeConfigsTest(unittest.TestCase):
         self.assertNotIn("output_key", configs["Judge"])
 
 
+    def test_the_default_comes_from_the_file_shared_with_the_proxy(self):
+        from graph import node_types
+        with patch.dict(node_types.DEFAULT_OUTPUT_KEYS, {"GENERATION": "draft"}, clear=True):
+            _, configs, _ = _build_node_configs([_node("W", "GENERATION", {})])
+        self.assertEqual(configs["W"]["output_key"], "draft")
+
+
 class ChatRunAnswersTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_chat_run_of_a_step_without_an_output_name_answers(self):
         nodes = [_node("W", "GENERATION", {"input_template": "{original_query}"})]

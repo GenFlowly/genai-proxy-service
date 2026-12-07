@@ -247,7 +247,7 @@ class AgentSpecService(
             val next = routes.string("none") ?: return@forEach
             val config = configs[step] ?: return@forEach
             val loopConfig = configs[loop] ?: return@forEach
-            val answering = config.string("output_key") == ANSWER_KEY
+            val answering = GraphDataFlow.writesAnswer(types[step], config)
             val canonical = routes.keys == setOf("builtin", "caller", "none") &&
                 routes.string("caller") == (if (answering) END_NODE else next) &&
                 GraphNodeTypes.kinds[types[step]] == "llm" && step !in inner &&
@@ -1072,7 +1072,7 @@ class AgentSpecService(
                 steps += loop
                 edges.plain.removeAll { it.string("from") == step.nodeId }
                 edges.plain += JsonObject(mapOf("from" to JsonPrimitive(loop.nodeId), "to" to JsonPrimitive(step.nodeId)))
-                val answering = step.config.string("output_key") == ANSWER_KEY
+                val answering = GraphDataFlow.writesAnswer(step.type, step.config)
                 edges.conditional += JsonObject(linkedMapOf(
                     "from" to JsonPrimitive(step.nodeId),
                     "condition_key" to JsonPrimitive("tool_calls"),
@@ -1115,7 +1115,6 @@ class AgentSpecService(
         private const val START = "START"
         private const val END = "END"
         private const val END_NODE = "__end__"
-        private const val ANSWER_KEY = "generated_response"
         /** How an editor's step ids name a step's tool loop. */
         private const val LOOP_SUFFIX = "#tools"
         private val STEP_ID = Regex("^[A-Za-z][A-Za-z0-9_-]{0,63}$")
