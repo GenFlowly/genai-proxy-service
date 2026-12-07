@@ -53,7 +53,7 @@ export function DetailShell({
                 <>
                     <Navbar />
                     <div className={pageHeaderStyles.header}>
-                        <Breadcrumbs variant="onHeader" items={breadcrumbs} />
+                        <Breadcrumbs items={breadcrumbs} />
                         {actions && <div className={`${pageHeaderStyles.actions} ${styles.headerActions}`}>{actions}</div>}
                     </div>
                 </>

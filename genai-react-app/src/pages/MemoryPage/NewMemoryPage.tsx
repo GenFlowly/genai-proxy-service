@@ -72,7 +72,6 @@ export default function NewMemoryPage(): React.ReactElement {
                     <Navbar />
                     <div className={pageHeaderStyles.header}>
                         <Breadcrumbs
-                            variant="onHeader"
                             items={[
                                 { label: t('memoryPage.title'), onClick: () => navigate('/memory') },
                                 { label: scopeTitle(start, names), onClick: () => navigate(listPath) },
