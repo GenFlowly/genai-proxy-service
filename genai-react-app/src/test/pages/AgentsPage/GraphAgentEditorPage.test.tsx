@@ -92,6 +92,7 @@ jest.mock('react-router', () => ({
 jest.mock('../../../services/agentsService', () => ({
     getAgent: jest.fn(),
     getAgentValidation: jest.fn(),
+    checkAgentDraft: jest.fn(),
     getCachedAgent: jest.fn(() => null),
     createGraphAgent: jest.fn(),
     updateAgent: jest.fn(),
@@ -317,6 +318,44 @@ describe('GraphAgentEditorPage', () => {
 
         await act(async () => mockEditorProps.onSave({ ...emittedFrom(baseAgent), name: 'Renamed' }));
         await waitFor(() => expect(agentsService.getAgentValidation).toHaveBeenCalledTimes(2));
+    });
+
+    test("checks the draft a moment after each edit, so a new agent's steps list earlier values before a save", async () => {
+        const readableKeys = {
+            'new-2': [{ key: 'results', label: 'Results', sourceStepId: 'new-1', sourceType: 'FOR_EACH' }],
+        };
+        (agentsService.checkAgentDraft as jest.Mock).mockResolvedValue({ valid: true, issues: [], readableKeys });
+        renderAt('/agents/new');
+        await waitFor(() => expect(screen.getByTestId('agent-editor')).toBeInTheDocument());
+
+        const draft = { ...emittedFrom(baseAgent), graphId: undefined, nodes: [] };
+        act(() => mockEditorProps.onDraftChange(draft));
+
+        await waitFor(() => expect(agentsService.checkAgentDraft).toHaveBeenCalledWith(mockToken, draft, 'CONVERSATION'));
+        await waitFor(() => expect(mockEditorProps.readableKeys).toEqual(readableKeys));
+        expect(agentsService.getAgentValidation).not.toHaveBeenCalled();
+    });
+
+    test('only the latest check counts: a slow earlier one never replaces a newer draft check', async () => {
+        let finishSaved: (value: unknown) => void = () => {};
+        (agentsService.getAgentValidation as jest.Mock).mockReturnValue(new Promise(resolve => { finishSaved = resolve }));
+        const draftKeys = { 'node-001': [{ key: 'from_draft', label: 'From draft', sourceType: 'BUILTIN' }] };
+        (agentsService.checkAgentDraft as jest.Mock).mockResolvedValue({ valid: true, issues: [], readableKeys: draftKeys });
+        await renderLoadedEditor();
+
+        act(() => mockEditorProps.onDraftChange(emittedFrom(baseAgent)));
+        await waitFor(() => expect(mockEditorProps.readableKeys).toEqual(draftKeys));
+
+        await act(async () => finishSaved({ valid: true, issues: [], readableKeys: { 'node-001': [] } }));
+        expect(mockEditorProps.readableKeys).toEqual(draftKeys);
+    });
+
+    test('a read-only System agent is checked as saved, never as a draft', async () => {
+        await renderLoadedEditor({ ...baseAgent, isSystem: true });
+        act(() => mockEditorProps.onDraftChange(emittedFrom(baseAgent)));
+        await new Promise(resolve => setTimeout(resolve, 600));
+        expect(agentsService.checkAgentDraft).not.toHaveBeenCalled();
+        expect(agentsService.getAgentValidation).toHaveBeenCalled();
     });
 
     test('passes the helper library: its helpers, every keyed vendor and the built-in ones without a key', async () => {

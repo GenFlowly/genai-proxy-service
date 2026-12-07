@@ -1,3 +1,4 @@
+import type { AgentGraph } from '@genflowly/component-library'
 import { HttpMethod } from '../constants/http'
 import { endpoints } from '../config/endpoints'
 import {
@@ -91,6 +92,40 @@ export async function getAgent(token: string, graphId: string): Promise<Agent> {
     const agent = (await response.json()) as Agent
     queryClient.setQueryData([AGENT_DETAIL_QUERY_KEY, agent.graphId], agent)
     return agent
+}
+
+/** The same check for the agent the editor holds, saved or not: its issues and the values each step
+ *  can read, by the editor's node ids (new steps included). Writes nothing. */
+export async function checkAgentDraft(
+    token: string,
+    graph: AgentGraph,
+    category: string | undefined,
+): Promise<AgentValidationResponse> {
+    const response = await fetchWithRetry(endpoints.agentCheck, {
+        method: HttpMethod.POST,
+        headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+            graph: {
+                name: graph.name,
+                category,
+                maxIterations: graph.maxIterations,
+                inputName: graph.inputName,
+                entryPoint: graph.entryPoint,
+                edges: graph.edges,
+                nodes: graph.nodes.map(n => ({ nodeId: n.nodeId, nodeType: n.nodeType, name: n.name, config: n.config })),
+            },
+        }),
+        retries: 0,
+    })
+
+    if (!response.ok) {
+        throw new Error(`Agent check failed: ${response.status} ${response.statusText}`)
+    }
+
+    return (await response.json()) as AgentValidationResponse
 }
 
 /** The saved agent's check: its issues and the values each step can read. */

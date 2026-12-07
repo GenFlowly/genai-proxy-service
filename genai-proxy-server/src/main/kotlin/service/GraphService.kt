@@ -28,6 +28,7 @@ import com.genflowly.models.AgentCategory
 import com.genflowly.models.AgentInputName
 import com.genflowly.repository.CustomerToolsRepository
 import com.genflowly.models.api.AgentValidationResponse
+import com.genflowly.models.api.EditorGraph
 import com.genflowly.models.BuiltinTools
 import com.genflowly.models.GenerationNodeConfig
 import com.genflowly.models.GraphNodeTypes
@@ -735,6 +736,28 @@ class GraphService(
             requestVariables = readsRequestVariables(agent.category),
             toolNames        = knownToolNames(if (agent.isSystem) SYSTEM_GRAPH_OWNER else customerId),
             nodeNames        = agent.nodes.associate { it.nodeId to it.name },
+        )
+        return AgentValidationResponse(result.issues.isEmpty(), result.issues, result.readableKeys, result.warnings)
+    }
+
+    /** The same check for an agent the editor holds, saved or not, so its steps can offer earlier values before a save. Writes nothing. */
+    suspend fun validationOfDraft(customerId: String, graph: EditorGraph): AgentValidationResponse {
+        val category = graph.category?.let { c -> AgentCategory.entries.firstOrNull { it.name == c.uppercase() }?.name }
+            ?: AgentCategory.CONVERSATION.name
+        val result = GraphValidationService.check(
+            nodeIds          = graph.nodes.map { it.nodeId },
+            nodeTypeById     = graph.nodes.associate { it.nodeId to it.nodeType },
+            entryPoint       = graph.entryPoint,
+            edgesJson        = graph.edges,
+            maxIterations    = graph.maxIterations,
+            name             = graph.name,
+            isDefault        = null,
+            isOnlyGraph      = false,
+            nodePatchConfigs = emptyMap(),
+            nodeConfigs      = graph.nodes.associate { it.nodeId to it.config },
+            requestVariables = readsRequestVariables(category),
+            toolNames        = knownToolNames(customerId),
+            nodeNames        = graph.nodes.associate { it.nodeId to it.name },
         )
         return AgentValidationResponse(result.issues.isEmpty(), result.issues, result.readableKeys, result.warnings)
     }

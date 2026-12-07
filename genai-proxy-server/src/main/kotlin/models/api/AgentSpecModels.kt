@@ -36,6 +36,12 @@ data class EditorGraph(
     val nodes: List<EditorGraphNode>,
 )
 
+/** POST /api/v1/agents/check: an editor's graph to check, saved or not. */
+@Serializable
+data class AgentDraftCheckRequest(
+    val graph: EditorGraph,
+)
+
 /** POST /api/v1/agents/spec: an editor's graph to show as a spec. */
 @Serializable
 data class AgentSpecRenderRequest(

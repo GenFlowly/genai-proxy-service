@@ -188,6 +188,7 @@ object Routes {
     const val AGENT_VALIDATION = "$API_V1/agents/{graphId}/validation"
     const val AGENT_SPEC_VALIDATE = "$API_V1/agents/validate"
     const val AGENT_SPEC_RENDER = "$API_V1/agents/spec"
+    const val AGENT_DRAFT_CHECK = "$API_V1/agents/check"
     const val AGENT_SPEC_IMPORT = "$API_V1/agents/import"
     const val AGENT_SPEC_EXPORT = "$API_V1/agents/{graphId}/export"
     const val UPDATE_AGENT = "$API_V1/agents/{graphId}"

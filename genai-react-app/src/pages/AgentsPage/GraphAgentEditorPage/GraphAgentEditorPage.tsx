@@ -19,7 +19,7 @@ import { RunReplyBox } from '../../../components/widgets/CenterWidgets/Conversat
 import { useAgentTestRuns } from './useAgentTestRuns'
 import { useLayout } from '../../../context/LayoutContext'
 import { usePageTitle } from '../../../hooks/usePageTitle'
-import { createGraphAgent, forkAgent, getAgent, getAgentValidation, getCachedAgent, updateAgent } from '../../../services/agentsService'
+import { checkAgentDraft, createGraphAgent, forkAgent, getAgent, getAgentValidation, getCachedAgent, updateAgent } from '../../../services/agentsService'
 import { getCustomerInstructions } from '../../../services/instructionService'
 import { deleteHelper, listHelpers, saveHelper } from '../../../services/helpersService'
 import {
@@ -73,6 +73,8 @@ const DESKTOP_MIN_WIDTH_QUERY = `(min-width: ${AGENT_EDITOR_MIN_WIDTH}px)`
 const COPIED_LABEL_DURATION_MS = 2000
 
 const INSTRUCTION_PREVIEW_LENGTH = 200
+/** How long the editor waits after an edit before checking the draft. */
+const DRAFT_CHECK_DELAY_MS = 400
 
 /** Condition keys the runtime exposes for conditional edges. */
 const CONDITION_DEFS: ReadonlyArray<{ key: string; type: ConditionOption['type']; labelKey: string }> = [
@@ -314,24 +316,46 @@ export default function GraphAgentEditorPage() {
         return () => { cancelled = true }
     }, [graphId, isNew, isDesktop, getAccessTokenSilently, t])
 
-    // The saved agent's check names each step's variables; it follows every save.
-    useEffect(() => {
-        const checkedId = agent?.graphId
-        if (!checkedId || !isDesktop) return
-        let cancelled = false
-        const check = async () => {
+    // Each step's variables come from the server's check of the agent. The latest check wins, so a
+    // slow one never replaces a newer one; a failed one leaves tags with names made from their keys.
+    const checkSeq = useRef(0)
+    const showCheck = useCallback(
+        async (check: (token: string) => Promise<AgentValidationResponse>) => {
+            const seq = ++checkSeq.current
             try {
                 const token = await getAccessTokenSilently()
-                const result = await getAgentValidation(token, checkedId)
-                if (!cancelled) setReadableKeys(result.readableKeys)
+                const result = await check(token)
+                if (seq === checkSeq.current) setReadableKeys(result.readableKeys)
             } catch {
-                // Without the check, tags fall back to names made from their keys.
-                if (!cancelled) setReadableKeys(undefined)
+                if (seq === checkSeq.current) setReadableKeys(undefined)
             }
+        },
+        [getAccessTokenSilently],
+    )
+
+    // The saved agent's check; it follows every save.
+    useEffect(() => {
+        const checkedId = agent?.graphId
+        if (!checkedId || !isDesktop) {
+            // Leaving a saved agent: its check, if still on the way, no longer counts.
+            checkSeq.current++
+            return
         }
-        check()
-        return () => { cancelled = true }
-    }, [agent, isDesktop, getAccessTokenSilently])
+        showCheck(token => getAgentValidation(token, checkedId))
+    }, [agent, isDesktop, showCheck])
+
+    // The draft's check, a moment after each edit: before a save, a new agent's steps and a new step
+    // still list what earlier steps write.
+    const [draft, setDraft] = useState<AgentGraph | null>(null)
+    const draftCategory = agent ? agentCategory(agent) : newAgentCategory
+    useEffect(() => {
+        if (!draft || isReadOnly || !isDesktop) return
+        const timer = setTimeout(
+            () => showCheck(token => checkAgentDraft(token, draft, draftCategory)),
+            DRAFT_CHECK_DELAY_MS,
+        )
+        return () => clearTimeout(timer)
+    }, [draft, draftCategory, isReadOnly, isDesktop, showCheck])
 
     // The helper library; reloaded with every save, so "used by" counts follow the saved agents.
     const loadHelpers = useCallback(async () => {
@@ -712,6 +736,7 @@ export default function GraphAgentEditorPage() {
                         errorMessage={errorMessage}
                         onSave={handleSave}
                         onDirtyChange={handleDirtyChange}
+                        onDraftChange={setDraft}
                         onRequestCreateInstruction={handleRequestCreateInstruction}
                         readableKeys={readableKeys}
                         helperLibrary={helperLibrary}

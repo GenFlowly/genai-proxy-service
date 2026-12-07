@@ -137,6 +137,29 @@ class AgentSpecServiceTest {
     }
 
     @Test
+    fun `an unsaved draft is checked like a saved agent - a judge after a For each sees its results by the editor's ids`() = runTest {
+        val draft = EditorGraph(
+            name = "Judge draft", maxIterations = 10, entryPoint = "new-1",
+            edges = """{"edges":[{"from":"new-1","to":"new-3"},{"from":"new-3","to":"new-4"},{"from":"new-4","to":"__end__"}]}""",
+            nodes = listOf(
+                EditorGraphNode("new-1", "FOR_EACH", "Each vendor",
+                    """{"items":[{"vendor":"openai","model":"gpt-5.4-nano"},{"vendor":"xai","model":"grok-4.3"}],"steps":["new-2"],"saves":"results","blind":"results_blind"}"""),
+                EditorGraphNode("new-2", "GENERATION", "Answer", """{"output_key":"answer"}"""),
+                EditorGraphNode("new-3", "QUERY_ANALYZER", "Judge", """{"output_key":"verdict"}"""),
+                EditorGraphNode("new-4", "RESPONSE_GENERATOR", "Report", """{"output_key":"generated_response","input_template":"{verdict}"}"""),
+            ),
+        )
+
+        val check = specs.checkDraft("A", draft)
+
+        assertTrue(check.valid, check.issues.toString())
+        val judge = check.readableKeys.getValue("new-3").map { it.key }
+        assertTrue(judge.containsAll(listOf("results", "results_blind", "results_blind_key")), judge.toString())
+        assertTrue("verdict" in check.readableKeys.getValue("new-4").map { it.key })
+        assertEquals(0, f.writes)
+    }
+
+    @Test
     fun `the export reads like the editor - no ids, the tool loop as the step's tools, routes from START to END`() = runTest {
         val agent = specs.import("A", fixture, null, null).agent
         val spec = specs.export("A", agent.graphId)
