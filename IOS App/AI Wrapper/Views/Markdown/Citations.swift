@@ -123,6 +123,21 @@ final class CitationChipBox: NSObject {
         raise = DSFont.scaledSize(Self.fontSize) * 0.15
     }
 
+    /// Equal by value, so text that is parsed again compares equal to what a view already shows.
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? CitationChipBox else { return false }
+        return url == other.url && markers == other.markers && indexes == other.indexes
+            && baselineFromTop == other.baselineFromTop && topAboveBaseline == other.topAboveBaseline
+            && raise == other.raise && width == other.width
+    }
+
+    override var hash: Int {
+        var hasher = Hasher()
+        hasher.combine(url)
+        hasher.combine(markers)
+        return hasher.finalize()
+    }
+
     /// The chip's characters for a `cite://` link, or nil for any other link: a word joiner
     /// carrying the gap (it keeps the chip on the line of the word before it), then the box's
     /// own word joiner and label, padded by kerning to the chip's width.

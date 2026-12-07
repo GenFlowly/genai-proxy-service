@@ -319,6 +319,216 @@ struct MarkdownSegmentTests {
     @Test func fencedCodeIsNotMistakenForAList() {
         #expect(MarkdownParser.listLooseness(in: "```\n- a\n\n- b\n```").isEmpty)
     }
+
+    // MARK: Streaming
+
+    private static let reply = MarkdownParser.Options(turnTextSize: 16, reader: true)
+
+    private static let streamedReply = CitationText.linkify("""
+        Here are the options worth a look:
+
+        | Product | Capacity | Price |
+        |---|---:|---|
+        | Barrel A | 50 gal | $99 [1] |
+        | Tank B | 265 gal | $450 [2] |
+
+        ## Sizing
+
+        - Roof area: **2,000 sq ft**
+        - Rain: 15 in a year [1]
+
+        ```python
+        gallons = 2000 * 0.623 * 15
+        ```
+
+        1. Collect
+        2. Store
+
+        Total: about *18,690* gallons.
+        """, sources: [WebSource(index: 1, title: "A", url: "https://a.test"), WebSource(index: 2, title: "B", url: "https://b.test")])
+
+    private func expectSameSegments(_ actual: [MarkdownSegment], _ expected: [MarkdownSegment], _ comment: Comment) {
+        #expect(actual.count == expected.count, comment)
+        for (a, b) in zip(actual, expected) {
+            switch (a, b) {
+            case let (.text(id, text, top, bottom), .text(id2, text2, top2, bottom2)):
+                #expect(id == id2 && top == top2 && bottom == bottom2 && text.isEqual(to: text2), comment)
+            case let (.code(id, language, code, top, bottom), .code(id2, language2, code2, top2, bottom2)):
+                #expect(id == id2 && language == language2 && code == code2 && top == top2 && bottom == bottom2, comment)
+            case let (.table(id, table, top, bottom), .table(id2, table2, top2, bottom2)):
+                #expect(id == id2 && top == top2 && bottom == bottom2 && table.alignments == table2.alignments
+                    && table.header == table2.header && table.rows == table2.rows && table.labels == table2.labels, comment)
+            case let (.math(id, latex, top, bottom), .math(id2, latex2, top2, bottom2)):
+                #expect(id == id2 && latex == latex2 && top == top2 && bottom == bottom2, comment)
+            case let (.image(id, url, alt, top, bottom), .image(id2, url2, alt2, top2, bottom2)):
+                #expect(id == id2 && url == url2 && alt == alt2 && top == top2 && bottom == bottom2, comment)
+            default:
+                Issue.record("\(a) is not \(b): \(comment)")
+            }
+        }
+    }
+
+    private static let trickyReply = """
+        # Title
+
+        > Quoted
+        > | not | a table |
+
+        | A | B |
+        |:---|---|
+        | `x|y` | ![chart](https://c.test/a.png) |
+        Glued text after the table
+
+        - outer
+          - inner
+
+          ```
+          | in a list |
+          ```
+
+        ````md
+        ```
+        | still code |
+
+        ```
+        ````
+
+        <!--
+        | in a comment |
+
+        -->
+
+        ~~~
+        tilde
+        ~~~
+
+        ![alone](https://c.test/b.png)
+
+        Last line with a ~~strike~~ and a [link](https://d.test).
+        """
+
+    private static let mathReply = #"""
+        Inputs: \(A = 2000\) sq ft and $$C = 0.85$$ runoff.
+
+        | Month | Rain \(R_m\) |
+        |---|---:|
+        | Jan | 2.80 |
+
+        $$
+        S = 0.623 \cdot A \cdot R
+        $$
+
+        Escaped citation \[6\] and a formula \[ 2 + 2 \] here.
+
+        ```
+        $$ not math $$
+        ```
+
+        - Total \(T\)
+        """#
+
+    @Test(arguments: [streamedReply, trickyReply, mathReply])
+    func everyStreamedPrefixParsesAsTheWholeDocumentWould(text: String) {
+        for options in [Self.reply, MarkdownParser.Options()] {
+            var end = text.startIndex
+            while end < text.endIndex {
+                end = text.index(after: end)
+                let prefix = String(text[..<end])
+                expectSameSegments(MarkdownParser.segments(for: prefix, options: options), MarkdownParser.build(prefix, options: options), "\(prefix.count) characters")
+            }
+        }
+    }
+
+    @Test func blocksBeforeTheLastClosedOneComeBackAsTheSameObjects() throws {
+        let start = "Intro\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nStill writ"
+        let earlier = MarkdownParser.segments(for: start, options: Self.reply)
+        let later = MarkdownParser.segments(for: start + "ing this", options: Self.reply)
+        guard case .text(_, let intro, _, _) = try #require(earlier.first),
+              case .text(_, let introLater, _, _) = try #require(later.first),
+              case .table(_, let table, _, _) = earlier[1],
+              case .table(_, let tableLater, _, _) = later[1] else {
+            Issue.record("expected text, table, text")
+            return
+        }
+        #expect(intro === introLater)
+        #expect(table.rows[0][0] === tableLater.rows[0][0])
+    }
+
+    @Test func aStreamedReplyIsCutAfterItsLastClosedBlock() throws {
+        let table = "Intro\n\n| A |\n|---|\n| 1 |\n\nNext"
+        #expect(table[try #require(MarkdownParser.stableSplit(table))...] == "Next")
+        let fences = "```\nx\n```\n\n```\nopen"
+        #expect(fences[try #require(MarkdownParser.stableSplit(fences))...] == "```\nopen")
+        #expect(MarkdownParser.stableSplit("| A |\n|---|\n| 1 |\nNext") == nil)
+        #expect(MarkdownParser.stableSplit("- item\n\n  | A |\n  |---|\n\nNext") == nil)
+        #expect(MarkdownParser.stableSplit("```\n| A |\n\nx\n```") == nil)
+    }
+
+    @Test func aBlockParsedAgainEqualsTheOneOnScreen() throws {
+        let text = CitationText.linkify("- Roof [1]\n- Tank", sources: [WebSource(index: 1, title: "A", url: "https://a.test")])
+        MarkdownParser.clearCache()
+        guard case .text(_, let first, _, _) = try #require(MarkdownParser.segments(for: text, options: Self.reply).first) else { return }
+        MarkdownParser.clearCache()
+        guard case .text(_, let second, _, _) = try #require(MarkdownParser.segments(for: text, options: Self.reply).first) else { return }
+        #expect(first !== second)
+        #expect(first.isEqual(to: second))
+    }
+
+    @Test func aStackedLabelShowsAFormulaAsItsSource() throws {
+        guard case .table(_, let table, _, _) = try #require(MarkdownParser.segments(for: #"| Rain \(R_m\) |"# + "\n|---|\n| 2 |", options: Self.reply).first) else {
+            Issue.record("expected a table")
+            return
+        }
+        #expect(table.labels[0].string == "Rain R_m")
+    }
+
+    @Test func eachListItemKeepsItsOwnMarker() throws {
+        guard case .text(_, let text, _, _) = try #require(MarkdownParser.segments(for: "- a\n- b\n- c", options: Self.reply).first) else {
+            Issue.record("expected text")
+            return
+        }
+        var markers = 0
+        text.enumerateAttribute(.mdMarker, in: NSRange(location: 0, length: text.length)) { value, _, _ in
+            if value != nil { markers += 1 }
+        }
+        #expect(markers == 3)
+    }
+}
+
+// MARK: - Streamed reply text
+
+@MainActor
+struct StreamedReplyTextTests {
+    private final class Writes { var values: [String] = [] }
+
+    @Test func theCardGetsTheTextFirstAndTheConversationOnceASecond() {
+        let writes = Writes()
+        let reply = StreamedReplyText { writes.values.append($0) }
+        reply.append("Hel")
+        #expect(reply.streaming.text == "Hel")
+        #expect(writes.values == ["Hel"])
+        reply.append("lo")
+        #expect(reply.streaming.text == "Hel")
+        reply.flush()
+        #expect(reply.streaming.text == "Hello")
+        #expect(writes.values == ["Hel"])
+        reply.flush(everywhere: true)
+        #expect(writes.values == ["Hel", "Hello"])
+    }
+
+    @Test func textJustBeforeAPauseStillShows() async throws {
+        let reply = StreamedReplyText { _ in }
+        reply.append("a")
+        reply.append("b")
+        #expect(reply.streaming.text == "a")
+        try await Task.sleep(for: .seconds(StreamedReplyText.cardInterval * 3))
+        #expect(reply.streaming.text == "ab")
+    }
+
+    @Test func aReplyThatIsNotStreamingShowsItsOwnText() {
+        let store = ConversationStore()
+        #expect(store.streamingText(for: "any") === StreamingText.idle)
+    }
 }
 
 // MARK: - Ordered JSON (agent configs round-trip untouched)

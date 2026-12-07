@@ -429,10 +429,10 @@ struct ResponseCardView: View {
             .padding(.bottom, showsActivity ? 18 : 0)
 
             if !isAwaitingText {
-                ReaderFriendlyMarkdownView(
+                ReplyMarkdown(
+                    streaming: conversation.streamingText(for: message.messageId),
                     text: message.text,
                     sources: message.webSources,
-                    options: .init(turnTextSize: 16),
                     onSelectionChange: selectionHandler
                 )
             }
@@ -488,7 +488,7 @@ struct ResponseCardView: View {
                     .clipShape(Capsule())
             }
             Spacer(minLength: 0)
-            CopyToClipboardButton(content: message.text, accessibilityLabel: L("common.textContainer.copyResponse"), style: .turn)
+            CopyReplyButton(streaming: conversation.streamingText(for: message.messageId), text: message.text)
         }
         .frame(height: 32)
     }
@@ -551,6 +551,38 @@ struct ResponseCardView: View {
     /// "$1.23" / "$0.0421" — sub-dollar amounts keep enough decimals for sub-cent turns.
     static func formatUsd(_ cost: Double) -> String {
         cost >= 1 ? String(format: "$%.2f", cost) : String(format: "$%.4f", cost)
+    }
+}
+
+/// A reply's markdown. While the reply streams, its text comes from `streaming`, which only
+/// this view watches, so the conversation around it doesn't render again on every update.
+private struct ReplyMarkdown: View {
+    @ObservedObject var streaming: StreamingText
+    let text: String
+    let sources: [WebSource]?
+    let onSelectionChange: ((String?) -> Void)?
+
+    var body: some View {
+        ReaderFriendlyMarkdownView(
+            text: streaming === StreamingText.idle ? text : streaming.text,
+            sources: sources,
+            options: .init(turnTextSize: 16),
+            onSelectionChange: onSelectionChange
+        )
+    }
+}
+
+/// Copies what the reply shows, streamed text included.
+private struct CopyReplyButton: View {
+    @ObservedObject var streaming: StreamingText
+    let text: String
+
+    var body: some View {
+        CopyToClipboardButton(
+            content: streaming === StreamingText.idle ? text : streaming.text,
+            accessibilityLabel: L("common.textContainer.copyResponse"),
+            style: .turn
+        )
     }
 }
 
