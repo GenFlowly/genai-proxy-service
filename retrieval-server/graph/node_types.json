@@ -23,6 +23,7 @@
     "HUMAN_INPUT": "human_input",
     "PARALLEL": "parallel",
     "FOR_EACH": "for_each",
-    "LOOP": "loop"
+    "LOOP": "loop",
+    "ROUTE": "route"
   }
 }

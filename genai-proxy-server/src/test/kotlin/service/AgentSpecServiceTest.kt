@@ -391,6 +391,72 @@ class AgentSpecServiceTest {
         assertEquals(text, exportYaml("A", again.graphId))
     }
 
+    private val routed = """
+        specVersion: 1
+        name: Judge
+        steps:
+          - id: judge
+            type: QUERY_ANALYZER
+            name: Judge
+            config: { output_key: verdict, input_template: "{original_query}" }
+          - id: check_verdict
+            type: ROUTE
+            name: Check the verdict
+            config:
+              paths:
+                - { id: approved, key: verdict, op: is, value: approved }
+                - { id: path_2, key: verdict, op: is_empty }
+          - id: agent
+            type: RESPONSE_GENERATOR
+            name: Agent
+            config: { output_key: generated_response, input_template: "{original_query} {verdict}" }
+          - id: fallback
+            type: RESPONSE_GENERATOR
+            name: Fallback
+            config: { output_key: generated_response, input_template: "{original_query}" }
+        routes:
+          - { from: START, to: judge }
+          - { from: judge, to: check_verdict }
+          - { from: check_verdict, type: rules, approved: agent, path_2: fallback, __default__: fallback }
+          - { from: agent, to: END }
+          - { from: fallback, to: END }
+    """.trimIndent()
+
+    @Test
+    fun `a Route step round-trips with its paths in its config and a rules line without a key`() = runTest {
+        val agent = specs.import("A", routed, null, null).agent
+        val edge = Json.parseToJsonElement(agent.edges).jsonObject["conditional_edges"]!!.jsonArray.single().jsonObject
+        assertEquals("rules", edge["condition_type"]!!.jsonPrimitive.content)
+        assertFalse("condition_key" in edge, edge.toString())
+        val route = agent.nodes.single { it.nodeType == "ROUTE" }
+        assertEquals(Json.parseToJsonElement("""{"paths":[{"id":"approved","key":"verdict","op":"is","value":"approved"},""" +
+            """{"id":"path_2","key":"verdict","op":"is_empty"}]}"""), Json.parseToJsonElement(route.config))
+
+        val text = exportYaml("A", agent.graphId)
+        assertTrue("  - { from: check_the_verdict, type: rules, approved: agent, path_2: fallback, __default__: fallback }\n" in text, text)
+        assertTrue("    config:\n      paths:\n        - { id: approved, key: verdict, op: is, value: approved }\n" in text, text)
+        assertFalse("route:" in text, text)
+        val again = specs.import("A", text, null, null).agent
+        assertEquals(text, exportYaml("A", again.graphId))
+    }
+
+    @Test
+    fun `a Route step's issues name it by its name, on its route line`() = runTest {
+        val broken = routed.replace(", __default__: fallback }", " }")
+        val issue = specs.validate("A", broken, null).issues.single()
+        assertEquals("AGENT_ROUTE_OTHERWISE_MISSING", issue.code)
+        assertEquals("Route “Check the verdict” needs an Otherwise path.", issue.message)
+        assertEquals(mapOf("name" to "Check the verdict"), issue.params)
+        assertEquals("check_verdict" to 26, issue.stepId to issue.line)
+
+        val keyed = routed.replace("type: rules,", "route: verdict, type: rules,")
+        assertTrue(specs.validate("A", keyed, null).valid)
+        val unknownType = specs.validate("A", routed.replace("type: rules,", "type: regex,"), null).issues
+        // Once, in the spec's words, on its line.
+        assertEquals(26, unknownType.single { it.code == "AGENT_SPEC_ROUTE_TYPE_INVALID" }.line, unknownType.toString())
+        assertTrue(unknownType.none { it.code == "AGENT_CONDITIONAL_EDGE_TYPE_INVALID" }, unknownType.toString())
+    }
+
     @Test
     fun `an editor's unsaved graph renders as the saved agent's spec, with its step ids`() = runTest {
         val agent = specs.import("A", fixture, null, null).agent
@@ -469,6 +535,8 @@ class AgentSpecServiceTest {
         assertTrue(check.warnings.all { "judges answers from OpenAI and xAI on OpenAI" in it.message }, check.warnings.toString())
         // Align reads the blind responses, never the responses with their vendors.
         assertTrue(check.readableKeys.getValue("align").any { it.key == "responses_blind" })
+        // The Route step after the reviewer checks the verdict the reviewer wrote.
+        assertTrue(check.readableKeys.getValue("check_verdict").any { it.key == "verdict" && it.sourceStepId == "reviewer" })
     }
 
     @Test
@@ -484,6 +552,9 @@ class AgentSpecServiceTest {
         assertEquals("reviewer", reviewer["config"]!!.jsonObject["helper"]!!.jsonPrimitive.content)
         val stored = f.nodes.getValue("System").single { it["name"]!!.s() == "Reviewer" }["config"]!!.s()
         assertTrue(""""helper":"HLP_REVIEWER"""" in stored, stored)
+        val verdict = exported["routes"]!!.jsonArray.map { it.jsonObject }.single { it["type"]?.jsonPrimitive?.content == "rules" }
+        assertEquals(mapOf("from" to "check_the_verdict", "type" to "rules", "approved" to "END", "fixable" to "revise",
+            "unsafe" to "revise", "__default__" to "END"), verdict.mapValues { it.value.jsonPrimitive.content })
         assertTrue(f.helpers.isEmpty() && f.instructions.isEmpty())
     }
 

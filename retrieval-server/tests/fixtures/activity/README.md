@@ -19,6 +19,7 @@ File shape: `{name, description, live, stop_reason, events: [activity events], w
 | `stopped_turn.json` | stopped during the first search round; no `turn.end`, an open tools step with two of three calls finished |
 | `round_cap_loop.json` | a tool loop capped at 4 rounds: llm `step.end` carries `round` and `maxRounds`; two knowledge searches, two web searches, the last round answers |
 | `for_each_branches.json` | a For each over two vendors (inner steps carry `forEach`, `branch`, `label`; one `step.branch` per finished branch), then Report, then the Reviewer's `step.end` with `route` |
+| `route_step.json` | the Reviewer, then a Route step: no `step.start` / `step.end` of its own, one `step.route` with the chosen `path` and the node id it goes `to` ("End" for the end), then Revise |
 
 ## Where each design 6 element comes from
 

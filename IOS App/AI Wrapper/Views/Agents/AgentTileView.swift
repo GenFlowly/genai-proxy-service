@@ -41,7 +41,7 @@ enum AgentTileFormat {
         case .human: return AppTheme.accentTeal
         case .tools: return AppTheme.danger
         case .forEach: return AppTheme.primary
-        case .loop, .parallel: return AppTheme.accentGreen
+        case .loop, .parallel, .route: return AppTheme.accentGreen
         case .folded, .other: return AppTheme.border
         }
     }

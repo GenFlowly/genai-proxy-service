@@ -4,7 +4,7 @@ from typing import Any
 
 from langgraph.graph import END, StateGraph
 
-from graph import for_each, loop, node_types, parallel
+from graph import for_each, loop, node_types, parallel, route
 from graph.bounded_cache import BoundedCache
 from graph.nodes.human_input import human_input
 from graph.nodes.llm_node import DEFAULT_MAX_ROUNDS, make_llm_node
@@ -39,7 +39,7 @@ def _make_condition_router(condition: dict, routes: dict[str, str]):
       condition_key   (str)  — state field to evaluate; first-class state
                                fields are checked first, then the free-form
                                scratch channel (custom node output_keys)
-      condition_type  (str)  — "bool" (default) | "list_empty" | "value" | "tool_route"
+      condition_type  (str)  — "bool" (default) | "list_empty" | "value" | "tool_route" | "rules"
         "bool"       : routes["true"] when the field is truthy, else routes["false"]
         "list_empty" : routes["true"] when the field is an empty list or None
         "value"      : the field's value (as a string) is matched against the
@@ -49,13 +49,19 @@ def _make_condition_router(condition: dict, routes: dict[str, str]):
                        (state["builtin_tools"]), routes["caller"] when only
                        caller-defined calls exist, routes["none"] when there
                        are no calls (condition_key is ignored)
+        "rules"      : the path the edge's Route step chose (graph.route),
+                       read from scratch; "__default__" is Otherwise
+                       (condition_key is ignored)
     """
     ctype = condition.get("condition_type", "bool")
-    # tool_route ignores condition_key, so don't require one — demanding it here
-    # made an otherwise valid tool_route edge raise at graph-build time.
-    key = condition["condition_key"] if ctype != "tool_route" else None
+    # tool_route and rules ignore condition_key, so don't require one — demanding
+    # it here made an otherwise valid edge raise at graph-build time.
+    key = condition["condition_key"] if ctype not in ("tool_route", route.RULES) else None
 
     def router(state: RetrievalState) -> str:
+        if ctype == route.RULES:
+            chosen = (state.get("scratch") or {}).get(route.result_key(condition.get("from") or ""))
+            return route.target(routes, chosen)
         if ctype == "tool_route":
             calls = state.get("tool_calls") or []
             # Availability is a property of the REQUEST, not the process: a
@@ -98,7 +104,8 @@ def recursion_limit_for(max_rounds: int, node_count: int) -> int:
     return (node_count + 1) * (2 * max_rounds + 1)
 
 
-def _build_node_fn(node_type: str, node_id: str, max_rounds: int, parallel_spec: dict | None = None):
+def _build_node_fn(node_type: str, node_id: str, max_rounds: int, parallel_spec: dict | None = None,
+                   config: dict | None = None):
     # Knowledge and web search are model-triggered tools bound by
     # TOOL_EXECUTOR, so RETRIEVAL / WEB_SEARCH / RESPONSE_GENERATOR_WITH_REFLECTION
     # are not node types. A stored node of such a type still runs, as an LLM
@@ -112,6 +119,8 @@ def _build_node_fn(node_type: str, node_id: str, max_rounds: int, parallel_spec:
         return human_input(node_id)
     if kind in (node_types.PARALLEL, node_types.FOR_EACH, node_types.LOOP):
         return parallel.passthrough(node_id, parallel_spec)
+    if kind == node_types.ROUTE:
+        return route.node(node_id, (config or {}).get("paths"))
     return make_llm_node(node_type, node_id, max_rounds=max_rounds)
 
 
@@ -134,6 +143,7 @@ def _build_workflow(graph_record: dict, nodes: list[dict]) -> tuple[StateGraph, 
         spec["maxPasses"] for spec in loops.values())
     in_branch = {step for spec in parallels.values() for branch in spec["branches"] for step in branch}
     in_branch |= {step for spec in [*for_eaches.values(), *loops.values()] for step in spec["steps"]}
+    configs = {n["nodeId"]: for_each.config_of(n) for n in nodes}
     branch_fns = {}
 
     workflow = StateGraph(RetrievalState)
@@ -142,7 +152,7 @@ def _build_workflow(graph_record: dict, nodes: list[dict]) -> tuple[StateGraph, 
         if node_id in for_eaches or node_id in loops:
             node_types.node_kind(node_type, node_id)
             continue  # added below, once its steps are built
-        fn = _build_node_fn(node_type, node_id, max_rounds, parallels.get(node_id))
+        fn = _build_node_fn(node_type, node_id, max_rounds, parallels.get(node_id), configs.get(node_id))
         if node_id in in_branch:
             branch_fns[node_id] = fn  # run by its branch's node (graph.parallel)
         else:
@@ -171,7 +181,6 @@ def _build_workflow(graph_record: dict, nodes: list[dict]) -> tuple[StateGraph, 
 
     for pid, spec in parallels.items():
         parallel.wire(workflow, pid, spec, branch_fns)
-    configs = {n["nodeId"]: for_each.config_of(n) for n in nodes}
     for fid, spec in for_eaches.items():
         workflow.add_node(fid, _for_each_node(fid, spec, branch_fns, node_map, configs, max_rounds))
     for lid, spec in loops.items():

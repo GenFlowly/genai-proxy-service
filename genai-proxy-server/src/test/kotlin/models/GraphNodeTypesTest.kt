@@ -29,6 +29,7 @@ class GraphNodeTypesTest {
                 "PARALLEL" to "parallel",
                 "FOR_EACH" to "for_each",
                 "LOOP" to "loop",
+                "ROUTE" to "route",
             ),
             GraphNodeTypes.kinds,
         )

@@ -15,6 +15,7 @@ import time
 from typing import Callable, Optional
 
 from activity import schema
+from graph import route as route_step
 
 # Bounds each developer excerpt; the persisted log shares a 400 KB DynamoDB item.
 _DEVELOPER_TEXT_LIMIT = 1500
@@ -104,7 +105,8 @@ ROUTE_OUT_KEY = "route_out"
 
 def value_routes(graph_record: dict) -> dict:
     """step -> {key, type, routes} for every route by value (bool,
-    list_empty or value) in the graph's edges; tool loops aren't routes."""
+    list_empty or value) and every Route step's rules edge (key "") in the
+    graph's edges; tool loops aren't routes."""
     raw = (graph_record or {}).get("edges") or "{}"
     try:
         edges = json.loads(raw) if isinstance(raw, str) else raw
@@ -113,14 +115,30 @@ def value_routes(graph_record: dict) -> dict:
     out = {}
     for edge in (edges or {}).get("conditional_edges") or []:
         ctype = edge.get("condition_type", "bool")
-        if ctype == "tool_route" or not edge.get("from") or not edge.get("condition_key"):
+        if ctype == "tool_route" or not edge.get("from"):
             continue
-        out[edge["from"]] = {"key": edge["condition_key"], "type": ctype, "routes": edge.get("routes") or {}}
+        if ctype != route_step.RULES and not edge.get("condition_key"):
+            continue
+        out[edge["from"]] = {"key": edge.get("condition_key") or "", "type": ctype, "routes": edge.get("routes") or {}}
     return out
+
+
+def attach_routes(graph_record: dict, node_configs: dict) -> None:
+    """Puts each step's route (value_routes) on its run config, where
+    routes_of finds it again from the run's node_configs."""
+    for step, route in value_routes(graph_record).items():
+        node_configs[step] = {**(node_configs.get(step) or {}), ROUTE_OUT_KEY: route}
+
+
+def routes_of(node_configs: Optional[dict]) -> dict:
+    return {step: c[ROUTE_OUT_KEY] for step, c in (node_configs or {}).items()
+            if isinstance(c, dict) and c.get(ROUTE_OUT_KEY)}
 
 
 def _route_taken(route: dict, output: dict, names: dict) -> Optional[dict]:
     """The route a finished step's output sends the run down, as the router decides it."""
+    if route.get("type") == route_step.RULES:
+        return None
     key = route["key"]
     if key in output:
         value = output[key]
@@ -154,7 +172,7 @@ class ActivityRecorder:
         routes: Optional[dict] = None,
     ):
         self._types = node_type_map or {}
-        # step id -> {key, type, routes} for a step that routes by a value
+        # step id -> {key, type, routes} for a step that routes by a value or a Route step
         self._routes = routes or {}
         # step id -> {"parallel": id, "branch": n} for steps inside a Parallel step
         self._branches = branches or {}
@@ -261,6 +279,8 @@ class ActivityRecorder:
             started = self._start(node, event.get("run_id"), self._branch_fields(node, meta))
             if started:
                 out.append(started)
+        elif event.get("name") == node and event_type == "on_chain_end" and self._types.get(node) == route_step.ROUTE:
+            out.append(self._routed(node, (event.get("data") or {}).get("output"), self._branch_fields(node, meta)))
         elif event.get("name") == node and event_type == "on_chain_end":
             ended = self._end(node, event.get("run_id"), (event.get("data") or {}).get("output"),
                               self._branch_fields(node, meta))
@@ -300,8 +320,17 @@ class ActivityRecorder:
         return self._branches.get(node, {})
 
     def _is_flow(self, node: str) -> bool:
-        """A Parallel, For each or Loop step, or a join: structure, not a step people see."""
-        return bool(self._types) and (node not in self._types or self._types[node] in ("PARALLEL", "FOR_EACH", "LOOP"))
+        """A Parallel, For each, Loop or Route step, or a join: structure, not a step people see."""
+        return bool(self._types) and (
+            node not in self._types or self._types[node] in ("PARALLEL", "FOR_EACH", "LOOP", route_step.ROUTE))
+
+    def _routed(self, node: str, output, extra: dict) -> dict:
+        """The path a finished Route step chose (graph.route) and where it goes."""
+        scratch = (output.get("scratch") if isinstance(output, dict) else None) or {}
+        path = scratch.get(route_step.result_key(node)) or route_step.DEFAULT
+        target = route_step.target((self._routes.get(node) or {}).get("routes") or {}, path)
+        to = "End" if target == "__end__" else target
+        return schema.step_route(self._at(), node, self._names.get(node) or node, path, to, **(extra or {}))
 
     def _start(self, node: str, run_id: Optional[str], extra: Optional[dict] = None) -> Optional[dict]:
         if self._is_flow(node):

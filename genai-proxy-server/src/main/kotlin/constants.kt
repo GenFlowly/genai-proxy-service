@@ -379,6 +379,7 @@ const val TOOL_EXECUTOR_NODE_TYPE = "TOOL_EXECUTOR"
 const val PARALLEL_NODE_TYPE = "PARALLEL"
 const val FOR_EACH_NODE_TYPE = "FOR_EACH"
 const val LOOP_NODE_TYPE = "LOOP"
+const val ROUTE_NODE_TYPE = "ROUTE"
 @Serializable
 data class PersonaCategory(
     val categoryName: String,

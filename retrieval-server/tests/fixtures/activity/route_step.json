@@ -1,0 +1,77 @@
+{
+  "name": "route_step",
+  "description": "The Reviewer, then a Route step sends the run down its fixable path to Revise.",
+  "live": false,
+  "stop_reason": null,
+  "events": [
+    {
+      "v": 2,
+      "at": 0,
+      "type": "turn.start"
+    },
+    {
+      "v": 2,
+      "at": 0,
+      "type": "step.start",
+      "id": "NODREVIEW01:1",
+      "kind": "llm",
+      "node": "NODREVIEW01",
+      "name": "Reviewer"
+    },
+    {
+      "v": 2,
+      "at": 1300,
+      "type": "step.end",
+      "id": "NODREVIEW01:1",
+      "kind": "llm",
+      "node": "NODREVIEW01",
+      "name": "Reviewer",
+      "duration_ms": 1300,
+      "outcome": "output",
+      "developer": {
+        "prompt_excerpt": "**Short answer:** about 330 m, built 1887–1889. xAI gives 324 m; OpenAI's 330 m is the current height.",
+        "response_excerpt": "{\"verdict\": \"fixable\"}"
+      }
+    },
+    {
+      "v": 2,
+      "at": 1300,
+      "type": "step.route",
+      "node": "NODROUTE001",
+      "name": "Verdict?",
+      "path": "fixable",
+      "to": "NODREVISE01"
+    },
+    {
+      "v": 2,
+      "at": 1300,
+      "type": "step.start",
+      "id": "NODREVISE01:1",
+      "kind": "llm",
+      "node": "NODREVISE01",
+      "name": "Revise"
+    },
+    {
+      "v": 2,
+      "at": 4100,
+      "type": "step.end",
+      "id": "NODREVISE01:1",
+      "kind": "llm",
+      "node": "NODREVISE01",
+      "name": "Revise",
+      "duration_ms": 2800,
+      "outcome": "answer",
+      "developer": {
+        "prompt_excerpt": "**Short answer:** about 330 m, built 1887–1889. xAI gives 324 m; OpenAI's 330 m is the current height."
+      }
+    },
+    {
+      "v": 2,
+      "at": 4200,
+      "type": "turn.end",
+      "duration_ms": 4200,
+      "outcome": "completed"
+    }
+  ],
+  "web_sources": []
+}

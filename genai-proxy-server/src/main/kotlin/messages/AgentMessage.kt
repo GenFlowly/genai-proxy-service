@@ -41,6 +41,8 @@ enum class AgentMessage(override val english: String) : ServerMessage {
     AGENT_CONDITIONAL_EDGE_ROUTES_NOT_BOOLEAN("Conditional edge from '{from}' ({conditionType}) must have exactly 'true' and 'false' routes."),
     AGENT_CONDITIONAL_EDGE_ROUTES_EMPTY("Conditional edge from '{from}' needs at least one route."),
     AGENT_CONDITIONAL_EDGE_TARGET_UNKNOWN("Conditional edge route target '{target}' is unknown (use a nodeId or '__end__')."),
+    AGENT_CONDITIONAL_EDGE_TYPE_INVALID("Step “{name}” has an unknown route type “{conditionType}”; use one of {allowed}."),
+    AGENT_RULES_EDGE_NOT_FROM_ROUTE("Step “{name}” routes by rules, which only a Route step can do."),
     AGENT_GRAPH_HAS_CYCLE("This graph contains a cycle. Loops are only supported through a TOOL_EXECUTOR node's tool_route edges, which terminate when the model stops calling tools."),
     AGENT_NODES_UNREACHABLE("The following nodes are unreachable from entryPoint '{entryPoint}': {nodeIds}. Connect them to the graph or remove them via the graph-node API."),
     AGENT_EDGES_INVALID_JSON("edges is not valid JSON"),
@@ -139,6 +141,18 @@ enum class AgentMessage(override val english: String) : ServerMessage {
         "Node '{nodeId}': a Parallel step needs two or more branches, each a list of step ids."
     ),
     AGENT_PARALLEL_JOIN_MISSING("Node '{nodeId}': a Parallel step names the keys its join waits for."),
+    AGENT_ROUTE_PATHS_MISSING("Route “{name}” needs at least one path."),
+    AGENT_ROUTE_PATH_ID_MISSING("Route “{name}”: path {index} needs an id."),
+    AGENT_ROUTE_PATH_ID_RESERVED("Route “{name}”: path {index} can't be called __default__, which is Otherwise."),
+    AGENT_ROUTE_PATH_ID_DUPLICATE("Route “{name}” has two paths called “{path}”."),
+    AGENT_ROUTE_PATH_KEY_MISSING("Route “{name}”: path “{path}” needs a key to check."),
+    AGENT_ROUTE_PATH_OP_INVALID("Route “{name}”: path “{path}” has an unknown comparison “{op}”; use one of {allowed}."),
+    AGENT_ROUTE_PATH_VALUE_MISSING("Route “{name}”: path “{path}” needs a value to compare with."),
+    AGENT_ROUTE_PATH_VALUE_NOT_NUMBER("Route “{name}”: path “{path}” compares with a number, and “{value}” isn't one."),
+    AGENT_ROUTE_EDGES_INVALID("Route “{name}” leads on only through its paths and Otherwise."),
+    AGENT_ROUTE_OTHERWISE_MISSING("Route “{name}” needs an Otherwise path."),
+    AGENT_ROUTE_PATH_UNKNOWN("Route “{name}” leads on from “{path}”, which isn't one of its paths."),
+    AGENT_ROUTE_PATH_UNCONNECTED("Route “{name}”: connect path “{path}” to a step or End."),
     AGENT_STEP_READS_ITEM_OUTSIDE_FOR_EACH(
         "Step '{stepId}' reads {placeholder}, but {item…} is only for steps inside a For each step."
     ),
@@ -150,6 +164,8 @@ enum class AgentMessage(override val english: String) : ServerMessage {
     AGENT_LOOP_EXIT_KEY_UNWRITTEN("Step '{stepId}' exits on '{key}', which none of its steps writes."),
     AGENT_STEP_ROUTES_BEFORE_WRITTEN("Step '{stepId}' routes on '{key}' before every path to it has written it."),
     AGENT_STEP_ROUTES_ON_UNWRITTEN("Step '{stepId}' routes on '{key}', which no step writes."),
+    AGENT_ROUTE_READS_BEFORE_WRITTEN("Route “{name}” checks “{key}” before every path to it has written it."),
+    AGENT_ROUTE_READS_UNWRITTEN("Route “{name}” checks “{key}”, which no step writes."),
     AGENT_STEP_ENDS_WITHOUT_ANSWER("Step '{stepId}' ends the run on a path where no step writes the answer."),
     AGENT_BRANCHES_WRITE_SAME_KEY(
         "Step '{stepId}': branches {first} and {second} both write '{key}'; each branch writes its own keys."

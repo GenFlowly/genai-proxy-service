@@ -7,6 +7,7 @@ import com.genflowly.LOOP_NODE_TYPE
 import com.genflowly.PARALLEL_NODE_TYPE
 import com.genflowly.TOOL_EXECUTOR_NODE_TYPE
 import com.genflowly.messages.ALL_SERVER_MESSAGES
+import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.AgentSpecMessage
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.params
@@ -51,8 +52,9 @@ class AgentSpecInvalidException(val issues: List<ValidationIssue>) :
  *   steps under `steps`, a Parallel step its branches under
  *   `branches: [{steps}]`, with the rest of their config beside them.
  * - `routes`: `{from, to}`, or `{from, route, type, <value>: <step>}` for a
- *   step that routes by a value. START and END stand for the run's start and
- *   end.
+ *   step that routes by a value, or `{from, type: rules, <path id>: <step>,
+ *   __default__: <step>}` for a Route step, whose paths are in its config.
+ *   START and END stand for the run's start and end.
  * - `helpers`: every helper of the account's library the steps list; a step
  *   names built-ins by their name (general, reviewer).
  * - `instructions`: name, version and text of every instruction used.
@@ -361,7 +363,7 @@ class AgentSpecService(
         val routes = (c["routes"] as? JsonObject).orEmpty()
         val type = c.string("condition_type") ?: "bool"
         val out = linkedMapOf<String, JsonElement>("from" to JsonPrimitive(ref(c.string("from")!!)))
-        c.string("condition_key")?.let { out["route"] = JsonPrimitive(it) }
+        if (type != "rules") c.string("condition_key")?.let { out["route"] = JsonPrimitive(it) }
         if (type != "value") out["type"] = JsonPrimitive(type)
         val targets = routes.mapValues { (_, v) -> JsonPrimitive(ref((v as? JsonPrimitive)?.contentOrNull ?: "")) }
         if (targets.keys.any { it in ROUTE_KEYS }) out["routes"] = JsonObject(targets) else out.putAll(targets)
@@ -651,9 +653,12 @@ class AgentSpecService(
             nodeConfigs = configs,
             requestVariables = graphService.readsRequestVariables(plan.category),
             toolNames = graphService.knownToolNames(customerId),
+            nodeNames = plan.steps.associate { it.nodeId to it.name },
         )
+        // The reader already reports a step's unknown type and a route's, each on its line.
         val issues = reader.issues + result.issues
             .filterNot { it.field == "nodeType" && reader.badTypes.contains(it.stepId) }
+            .filterNot { it.code == AgentMessage.AGENT_CONDITIONAL_EDGE_TYPE_INVALID.name }
             .map(reader::inSpecTerms)
         val readable = result.readableKeys
             .filterKeys { id -> plan.steps.firstOrNull { it.nodeId == id }?.loopOf == null }
@@ -1017,9 +1022,10 @@ class AgentSpecService(
                     issue(path + "type", AgentSpecMessage.AGENT_SPEC_ROUTE_TYPE_INVALID, "allowed" to CONDITION_TYPES.joinToString(", "),
                         stepId = fromStep.specId, field = "routes")
                 }
-                // A tool loop routes on the step's tool calls; it names no key of its own.
-                val key = obj.string("route")
-                if (key == null && type != "tool_route") {
+                // A tool loop routes on the step's tool calls and a Route step on its paths' keys;
+                // neither names a key of its own.
+                val key = obj.string("route").takeIf { type != "rules" }
+                if (key == null && type != "tool_route" && type != "rules") {
                     issue(path, AgentSpecMessage.AGENT_SPEC_ROUTE_KEY_MISSING, stepId = fromStep.specId, field = "routes")
                 }
                 val values = (obj["routes"] as? JsonObject) ?: JsonObject(obj.filterKeys { it !in ROUTE_KEYS })
@@ -1113,7 +1119,7 @@ class AgentSpecService(
         private val TOP_LEVEL_KEY = mapOf("routes" to "routes", "maxRounds" to "maxRounds", "name" to "name", "category" to "category")
         private val HELPER_KEYS = listOf("id", "name", "whenToUse", "vendor", "model", "tools", "maxRounds", "maxTurnTokens", "prompt", "instruction", "instructionVersion")
         private val ROUTE_KEYS = setOf("from", "to", "route", "type", "routes")
-        private val CONDITION_TYPES = listOf("value", "bool", "list_empty", "tool_route")
+        private val CONDITION_TYPES = listOf("value", "bool", "list_empty", "tool_route", "rules")
         /** Codes whose own words (placeholders aside) say nodeId or '__end__', which a spec calls a step id and END. */
         private val SPEC_REWORDED_CODES by lazy {
             val placeholder = Regex("""\{[A-Za-z][A-Za-z0-9]*\}""")
