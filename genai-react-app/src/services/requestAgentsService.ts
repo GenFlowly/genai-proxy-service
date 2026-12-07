@@ -33,6 +33,23 @@ export interface CustomerRequestAgentStatus {
     entry?: CustomerRequestAgentEntry | null
     /** Name of the agent serving this action absent an override (null = built-in prompts). */
     platformAgentName?: string | null
+    /** That agent's graphId. */
+    platformGraphId?: string | null
+}
+
+/** graphId → the actions it serves: this account's overrides and the platform agents. */
+export function requestTypesByAgent(statuses: CustomerRequestAgentStatus[]): Map<string, string[]> {
+    const byAgent = new Map<string, string[]>()
+    const add = (graphId: string | null | undefined, requestType: string) => {
+        if (!graphId) return
+        const types = byAgent.get(graphId) ?? []
+        if (!types.includes(requestType)) byAgent.set(graphId, [...types, requestType])
+    }
+    statuses.forEach(status => {
+        add(status.entry?.graphId, status.requestType)
+        add(status.platformGraphId, status.requestType)
+    })
+    return byAgent
 }
 
 export interface GetCustomerRequestAgentsResponse {

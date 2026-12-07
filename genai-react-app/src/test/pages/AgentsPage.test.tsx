@@ -2,6 +2,7 @@ import React from 'react';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import '@testing-library/jest-dom';
 import AgentsPage from '../../pages/AgentsPage/AgentsPage';
 import { useAuth } from '../../context/AuthContext';
@@ -9,6 +10,10 @@ import { useWindowSize } from '../../hooks/useWindowSize';
 import * as agentsService from '../../services/agentsService';
 import { saveAIConfigPreferences } from '../../services/saveAIConfigService';
 import * as agentSpecService from '../../services/agentSpecService';
+import * as requestAgentsService from '../../services/requestAgentsService';
+import { CUSTOMER_AGENTS_QUERY_KEY } from '../../hooks/queries/queryKeys';
+import { createTestQueryClient } from '../utils/queryWrapper';
+import { customerAgentsCache } from '../../services/defaultsCacheService';
 import { chainAgent, ownAgent, systemAgent, templateAgent } from './AgentsPage/agentFixtures';
 
 // ── Static mocks ──────────────────────────────────────────────────────────────
@@ -88,6 +93,11 @@ jest.mock('../../services/agentsService', () => ({
     deleteAgent: jest.fn(),
 }));
 
+jest.mock('../../services/requestAgentsService', () => ({
+    ...jest.requireActual('../../services/requestAgentsService'),
+    getRequestAgents: jest.fn(),
+}));
+
 jest.mock('../../services/agentSpecService', () => ({
     exportAgentSpec: jest.fn(),
     importAgentSpec: jest.fn(),
@@ -105,12 +115,28 @@ function withAgents(agents: unknown[]) {
     (agentsService.getCustomerAgents as jest.Mock).mockResolvedValueOnce({ agents });
 }
 
+let client: QueryClient;
+// The cached lists are kept per customer: each test is its own customer.
+let customerSeq = 0;
+let customerId = '';
+
 function renderPage() {
     return render(
-        <MemoryRouter>
-            <AgentsPage />
-        </MemoryRouter>
+        <QueryClientProvider client={client}>
+            <MemoryRouter>
+                <AgentsPage />
+            </MemoryRouter>
+        </QueryClientProvider>
     );
+}
+
+/** What the real deleteAgent does to the shared list. */
+function deleteDropsFromCache() {
+    (agentsService.deleteAgent as jest.Mock).mockImplementation(async (_token: string, graphId: string) => {
+        client.setQueriesData<{ agents: { graphId: string }[] }>({ queryKey: [CUSTOMER_AGENTS_QUERY_KEY] }, old =>
+            old ? { ...old, agents: old.agents.filter(a => a.graphId !== graphId) } : old
+        );
+    });
 }
 
 const tile = (graphId: string) => within(screen.getByTestId(`agent-tile-${graphId}`));
@@ -129,10 +155,18 @@ describe('AgentsPage', () => {
         jest.clearAllMocks();
         window.localStorage.clear();
         mockGetAccessTokenSilently.mockResolvedValue(mockToken);
+        client = createTestQueryClient();
+        customerSeq += 1;
+        customerId = `CU-TEST-${customerSeq}`;
+        (requestAgentsService.getRequestAgents as jest.Mock).mockResolvedValue({ entries: [] });
         (useAuth as jest.Mock).mockImplementation(() => ({
             getAccessTokenSilently: mockGetAccessTokenSilently,
             customerName: 'nkrt',
             aiConfigPreferences: mockAiPreferences,
+            isAuthenticated: true,
+            isOnboarding: false,
+            customerId,
+            cacheVersions: { agents: 1, requestAgents: 1, projects: 0 },
         }));
         (useWindowSize as jest.Mock).mockReturnValue({ width: 1440 });
     });
@@ -151,6 +185,19 @@ describe('AgentsPage', () => {
         renderPage();
         expect(screen.getByLabelText(/loading agents/i)).toBeInTheDocument();
         await waitFor(() => expect(screen.getByText(/no agents found/i)).toBeInTheDocument());
+    });
+
+    test('a cached list shows at once, and the visit still refreshes it', async () => {
+        customerAgentsCache.save(customerId, { agents: [ownAgent()] }, 1);
+        let answer: (value: unknown) => void = () => undefined;
+        (agentsService.getCustomerAgents as jest.Mock).mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+        renderPage();
+        expect(screen.getByTestId('agent-tile-GRPOWN0000001')).toBeInTheDocument();
+        expect(screen.queryByLabelText(/loading agents/i)).not.toBeInTheDocument();
+        await waitFor(() => expect(agentsService.getCustomerAgents).toHaveBeenCalledTimes(1));
+        answer({ agents: [ownAgent(), systemAgent()] });
+        expect(await screen.findByTestId(`agent-tile-${systemAgent().graphId}`)).toBeInTheDocument();
+        expect(agentsService.getCustomerAgents).toHaveBeenCalledTimes(1);
     });
 
     test('collapses the app sidebars on mount', async () => {
@@ -334,7 +381,7 @@ describe('AgentsPage', () => {
     });
 
     test('Delete agent asks first, then removes the tile', async () => {
-        (agentsService.deleteAgent as jest.Mock).mockResolvedValue(undefined);
+        deleteDropsFromCache();
         await renderWithBoardAgents();
         await userEvent.click(screen.getByTestId('agent-tile-GRPOWN0000001'));
         await userEvent.click(dock().getByTestId('agent-dock-delete'));
@@ -351,7 +398,7 @@ describe('AgentsPage', () => {
     test("deleting the account's picked agent clears it on the account when this browser picked another", async () => {
         mockAiPreferences = { preferredAgentId: 'GRPOWN0000001' };
         mockSelectedAgentId = 'GRPSYS0000001';
-        (agentsService.deleteAgent as jest.Mock).mockResolvedValue(undefined);
+        deleteDropsFromCache();
         await renderWithBoardAgents();
         await userEvent.click(screen.getByTestId('agent-tile-GRPOWN0000001'));
         await userEvent.click(dock().getByTestId('agent-dock-delete'));
@@ -367,7 +414,7 @@ describe('AgentsPage', () => {
 
     test('deleting the agent picked for chat clears the pick, here and on the account', async () => {
         mockSelectedAgentId = 'GRPOWN0000001';
-        (agentsService.deleteAgent as jest.Mock).mockResolvedValue(undefined);
+        deleteDropsFromCache();
         await renderWithBoardAgents();
         await userEvent.click(screen.getByTestId('agent-tile-GRPOWN0000001'));
         await userEvent.click(dock().getByTestId('agent-dock-delete'));
@@ -460,8 +507,14 @@ describe('AgentsPage', () => {
     });
 
     test('Used for lists the agents behind app features and picks one', async () => {
-        const titleAgent = ownAgent({ graphId: 'GRPTITLE00001', name: 'Title Creator', isSystem: true, category: 'TITLE_CREATOR', requestType: 'CONVERSATION_TITLE' });
+        const titleAgent = ownAgent({ graphId: 'GRPTITLE00001', name: 'Title Creator', isSystem: true, category: 'TITLE_CREATOR' });
         withAgents([ownAgent(), titleAgent]);
+        (requestAgentsService.getRequestAgents as jest.Mock).mockResolvedValue({
+            entries: [
+                { requestType: 'CONVERSATION_TITLE', displayName: 'Conversation title', templateVariables: [], platformGraphId: 'GRPTITLE00001' },
+                { requestType: 'MEMORY_EXTRACTION', displayName: 'Memory', templateVariables: [], platformGraphId: null },
+            ],
+        });
         renderPage();
         await waitFor(() => expect(screen.getByText('Deep research')).toBeInTheDocument());
         const usedFor = within(screen.getByTestId('agents-used-for-panel'));

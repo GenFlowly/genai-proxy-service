@@ -44,6 +44,8 @@ export function passesShow(agent: Agent, show: AgentsShowFilter): boolean {
 
 interface AgentsSidebarProps {
     agents: Agent[]
+    /** graphId → the app actions the agent serves, for "Used for". */
+    usedForByAgent: Map<string, string[]>
     loading: boolean
     expanded: boolean
     onExpandedChange: (expanded: boolean) => void
@@ -65,6 +67,7 @@ interface AgentsSidebarProps {
  */
 export default function AgentsSidebar({
     agents,
+    usedForByAgent,
     loading,
     expanded,
     onExpandedChange,
@@ -142,7 +145,7 @@ export default function AgentsSidebar({
         })),
     }
 
-    const usedFor = agents.filter(a => a.requestType)
+    const usedFor = agents.filter(a => usedForByAgent.has(a.graphId))
     const usedForGroup: SidebarListGroup = {
         id: 'used-for',
         label: t('agentsPage.agentsPage.usedForTitle'),
@@ -152,9 +155,9 @@ export default function AgentsSidebar({
         items: usedFor.map(agent => ({
             id: agent.graphId,
             label: agent.name,
-            details: t(`agentsPage.usedFor.${agent.requestType}`, {
-                defaultValue: (agent.requestType ?? '').toLowerCase().replace(/_/g, ' '),
-            }),
+            details: (usedForByAgent.get(agent.graphId) ?? [])
+                .map(type => t(`agentsPage.usedFor.${type}`, { defaultValue: type.toLowerCase().replace(/_/g, ' ') }))
+                .join(', '),
             onSelect: () => onAgentSelect(agent),
             testId: `agents-used-for-${agent.graphId}`,
         })),

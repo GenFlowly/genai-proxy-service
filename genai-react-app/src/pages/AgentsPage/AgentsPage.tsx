@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import Navbar from '../../components/navbar/Navbar'
@@ -11,7 +11,10 @@ import { usePageTitle } from '../../hooks/usePageTitle'
 import { useResponsiveBreakpoints } from '../../hooks/useResponsiveBreakpoints'
 import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
-import { deleteAgent, forkAgent, getCustomerAgents } from '../../services/agentsService'
+import { deleteAgent, forkAgent } from '../../services/agentsService'
+import { requestTypesByAgent } from '../../services/requestAgentsService'
+import { useCustomerAgents } from '../../hooks/queries/useCustomerAgents'
+import { useRequestAgents } from '../../hooks/queries/useRequestAgents'
 import { downloadSpec, exportAgentSpec, importAgentSpec } from '../../services/agentSpecService'
 import { saveAIConfigPreferences } from '../../services/saveAIConfigService'
 import { Agent, agentCategory, effectiveDefaultAgentId } from '../../models/agents.models'
@@ -73,9 +76,15 @@ export default function AgentsPage() {
     const canChangeAgents = width >= AGENT_EDITOR_MIN_WIDTH
     usePageTitle()
 
-    const [agents, setAgents] = useState<Agent[]>([])
-    const [loading, setLoading] = useState(true)
-    const [error, setError] = useState<string | null>(null)
+    // The cached list shows at once; each visit refreshes it in the background.
+    const agentsQuery = useCustomerAgents({ refreshOnVisit: true })
+    const agents = useMemo<Agent[]>(() => agentsQuery.data?.agents ?? [], [agentsQuery.data])
+    const loading = !agentsQuery.data && !agentsQuery.isError
+    const error = !agentsQuery.data && agentsQuery.isError
+        ? agentsQuery.error?.message || t('agentsPage.agentsPage.loadFailed')
+        : null
+    const { data: requestAgents } = useRequestAgents()
+    const usedForByAgent = useMemo(() => requestTypesByAgent(requestAgents?.entries ?? []), [requestAgents])
     const [category, setCategory] = useState<CategoryFilter>('CONVERSATION')
     const [show, setShow] = useState<AgentsShowFilter>('all')
     const [query, setQuery] = useState('')
@@ -111,22 +120,6 @@ export default function AgentsPage() {
         setLeftSidebarExpanded(false)
         setRightSidebarExpanded(false)
     }, [setLeftSidebarExpanded, setRightSidebarExpanded])
-
-    const fetchAgents = useCallback(async () => {
-        setLoading(true)
-        setError(null)
-        try {
-            const token = await getAccessTokenSilently()
-            const data = await getCustomerAgents(token)
-            setAgents(data.agents ?? [])
-        } catch (err: any) {
-            setError(err.message ?? t('agentsPage.agentsPage.loadFailed'))
-        } finally {
-            setLoading(false)
-        }
-    }, [getAccessTokenSilently, t])
-
-    useEffect(() => { fetchAgents() }, [fetchAgents])
 
     // A tile picked from a menu: select it and bring it into view.
     useEffect(() => {
@@ -210,7 +203,6 @@ export default function AgentsPage() {
         try {
             const token = await getAccessTokenSilently()
             await deleteAgent(token, agent.graphId)
-            setAgents(list => list.filter(a => a.graphId !== agent.graphId))
             setSelectedId(null)
             setConfirmDelete(null)
             // The agent picked for chat, here or on the account (another browser seeds
@@ -264,7 +256,7 @@ export default function AgentsPage() {
                 <div className={styles.stateContainer}>
                     <div className={styles.errorIcon}>⚠️</div>
                     <p className={styles.stateText}>{error}</p>
-                    <button className={styles.retryBtn} onClick={fetchAgents} type="button">{t('agentsPage.agentsPage.retry')}</button>
+                    <button className={styles.retryBtn} onClick={() => void agentsQuery.refetch()} type="button">{t('agentsPage.agentsPage.retry')}</button>
                 </div>
             )}
 
@@ -403,6 +395,7 @@ export default function AgentsPage() {
             <div className={styles.layout}>
                 <AgentsSidebar
                     agents={agents}
+                    usedForByAgent={usedForByAgent}
                     loading={loading}
                     expanded={sidebarExpanded}
                     onExpandedChange={setSidebar}
