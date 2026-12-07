@@ -81,6 +81,18 @@ def _state(configs, builtin=()):
             "request_system_prompt": "persona", "entitlements": {"is_web_search_enabled": True}}
 
 
+class _ToolsSeen(_Vendor):
+    """_Vendor that also records the tools each call binds."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.bound = []
+
+    def build(self, provider, creds, model, max_tokens, betas, tools_bound, tool_specs, *args, **kwargs):
+        self.bound.append(list(tool_specs or []))
+        return super().build(provider, creds, model, max_tokens, betas, tools_bound, tool_specs, *args, **kwargs)
+
+
 async def _fake_search(self, args, context):
     return ToolResult(content="results")
 
@@ -167,3 +179,35 @@ class ExitRouteTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LoopHoldsTheAnswerTest(unittest.IsolatedAsyncioTestCase):
+    """Loop{ Writer, Critique } -> End, built as a chat run builds it: the
+    Writer has no output name, so it gives the run's answer."""
+
+    async def test_a_step_inside_holds_the_answer_and_binds_only_the_tools_it_lists(self):
+        from routes.retrieve import _build_node_configs
+        loop_config = {"steps": ["W", "Critique"], "exit": _EXIT, "maxPasses": 3}
+        critique = {**_CRITIQUE, "input_template": "Critique: {generated_response}"}
+        nodes = [
+            {"nodeId": "L", "nodeType": "LOOP", "name": "Review loop", "config": json.dumps(loop_config)},
+            {"nodeId": "W", "nodeType": "GENERATION", "name": "Writer",
+             "config": json.dumps({"input_template": "Write: {draft}", "include_conversation_history": False})},
+            {"nodeId": "Critique", "nodeType": "QUERY_ANALYZER", "config": json.dumps(critique)},
+        ]
+        record = {"graphId": "GR", "entryPoint": "L", "maxIterations": 4,
+                  "edges": json.dumps({"edges": [{"from": "L", "to": "__end__"}]})}
+        workflow, limit = _build_workflow(record, nodes)
+        _, configs, _ = _build_node_configs(nodes)
+        self.assertEqual(configs["W"]["output_key"], "generated_response")
+        state = {**_state(configs, builtin=("web_search",)), "answer_tools": ["web_search"]}
+        vendor = _ToolsSeen(verdicts=("fixable", "approved"))
+        with patch.object(llm_node_module, "_build_llm_and_structured", side_effect=vendor.build), \
+                patch.object(llm_node_module, "credentials_for", return_value={}):
+            result = await workflow.compile().ainvoke(state, config={"recursion_limit": limit})
+
+        self.assertEqual([step for step, _ in vendor.calls], ["AFTER", "CRITIQUE", "AFTER", "CRITIQUE"])
+        self.assertEqual(vendor.calls[1][1], "Critique: final: Write: v0")  # the Critique read the answer
+        self.assertEqual(result["generated_response"], "final: Write: v0")
+        self.assertEqual(vendor.bound, [[], [], [], []])  # the Tools steps' fallback never reached inside
+        self.assertEqual(result["answer_tools"], ["web_search"])  # and the run's own stays for later steps

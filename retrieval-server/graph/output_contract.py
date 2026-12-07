@@ -46,7 +46,7 @@ def blind_labels(scratch: dict) -> dict:
     ("Answer A" -> {"vendor": ..., "model": ...})."""
     out: dict = {}
     for key, value in (scratch or {}).items():
-        if (key.endswith("_key") and isinstance(value, dict) and value
+        if (isinstance(key, str) and key.endswith("_key") and isinstance(value, dict) and value
                 and all(isinstance(label, str) and _BLIND_LABEL.match(label) for label in value)):
             out.update(value)
     return out

@@ -32,10 +32,12 @@ LOOP = "LOOP"
 CAPPED_KEY = "loop_capped"
 EXIT_TYPES = ("value", "bool", "list_empty")
 # What a pass state starts without, and what never comes back from a pass.
+# A step inside binds only the tools it lists: an answering step there doesn't
+# fall back to the agent's Tools steps (which may ask the person or use helpers).
 _PER_PASS = {"trace": [], "usage": {}, "loop_messages": [], "generated_artifacts": [], "rounds": {},
-             "tool_calls": None, "tool_step": None}
+             "tool_calls": None, "tool_step": None, "answer_tools": []}
 _NOT_CARRIED = {"trace", "usage", "loop_messages", "generated_artifacts", "rounds", "tool_calls", "tool_step",
-                "scratch", "tool_sources", "node_configs"}
+                "scratch", "tool_sources", "node_configs", "answer_tools"}
 
 
 def result_key(loop_id: str) -> str:
