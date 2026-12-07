@@ -627,6 +627,29 @@ describe('GraphAgentEditorPage', () => {
         openSpy.mockRestore();
     });
 
+    test('links each instruction to its edit page; Refresh reloads the instructions', async () => {
+        await renderLoadedEditor();
+        expect(mockEditorProps.instructionEditHref('inst-1')).toBe('/instructions/inst-1/edit');
+
+        (instructionService.getCustomerInstructions as jest.Mock).mockResolvedValueOnce({
+            instructions: [...mockInstructions, { id: 'inst-1', name: 'Analyzer Prompt', version: 4, instruction: 'Edited analyzer text' }],
+        });
+        await act(async () => mockEditorProps.onRefreshInstructions());
+
+        const analyzer = mockEditorProps.instructions.find((i: any) => i.instructionId === 'inst-1');
+        expect(analyzer.latestVersion).toBe(4);
+        expect(analyzer.text).toBe('Edited analyzer text');
+    });
+
+    test('a failed Refresh rejects and keeps the instructions shown', async () => {
+        await renderLoadedEditor();
+        const shown = mockEditorProps.instructions;
+        (instructionService.getCustomerInstructions as jest.Mock).mockRejectedValueOnce(new Error('Get Instructions failed: 503'));
+
+        await expect(mockEditorProps.onRefreshInstructions()).rejects.toThrow('Get Instructions failed: 503');
+        expect(mockEditorProps.instructions).toBe(shown);
+    });
+
     // ── Save diffing (existing agent) ─────────────────────────────────────────
 
     test('save with a changed config on an existing node sends only a node patch', async () => {
