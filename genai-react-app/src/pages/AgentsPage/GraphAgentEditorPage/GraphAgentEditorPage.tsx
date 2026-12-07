@@ -84,12 +84,14 @@ const CONDITION_DEFS: ReadonlyArray<{ key: string; type: ConditionOption['type']
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-/** Latest version of each instruction as an editor InstructionOption. */
+/** Latest version of each instruction as an editor InstructionOption, with every listed version's text. */
 export function toInstructionOptions(list: InstructionResponse[]): InstructionOption[] {
     const byId = new Map<string, InstructionResponse>()
+    const textsById = new Map<string, Record<number, string>>()
     list.forEach(inst => {
         const existing = byId.get(inst.id)
         if (!existing || inst.version > existing.version) byId.set(inst.id, inst)
+        textsById.set(inst.id, { ...textsById.get(inst.id), [inst.version]: inst.instruction ?? '' })
     })
     return Array.from(byId.values())
         .map(inst => ({
@@ -97,6 +99,8 @@ export function toInstructionOptions(list: InstructionResponse[]): InstructionOp
             name: inst.name,
             latestVersion: inst.version,
             preview: (inst.instruction ?? '').slice(0, INSTRUCTION_PREVIEW_LENGTH),
+            text: inst.instruction ?? '',
+            versionTexts: textsById.get(inst.id),
         }))
         .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
 }
