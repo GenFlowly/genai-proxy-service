@@ -107,6 +107,10 @@ export function toInstructionOptions(list: InstructionResponse[]): InstructionOp
         .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
 }
 
+/** The page that edits an instruction; the editor opens it in a new tab. */
+export const instructionEditHref = (instructionId: string) =>
+    `/instructions/${encodeURIComponent(instructionId)}/edit`
+
 /**
  * Diffs the graph emitted by the editor against the loaded agent into a
  * minimal UpdateAgentRequest: top-level fields only when changed, changed
@@ -668,6 +672,14 @@ export default function GraphAgentEditorPage() {
         window.open('/instructions', '_blank')
     }, [])
 
+    // After an instruction is edited in another tab, Refresh shows its new text.
+    // A failure rejects, and the editor says so.
+    const refreshInstructions = useCallback(async () => {
+        const token = await getAccessTokenSilently()
+        const data = await getCustomerInstructions(token)
+        setInstructions(toInstructionOptions(data.instructions ?? []))
+    }, [getAccessTokenSilently])
+
     // ── Small screens: notice only ────────────────────────────────────────────
 
     if (!isDesktop) return <DesktopNeededNotice graphId={isNew ? undefined : graphId} />
@@ -738,6 +750,8 @@ export default function GraphAgentEditorPage() {
                         onDirtyChange={handleDirtyChange}
                         onDraftChange={setDraft}
                         onRequestCreateInstruction={handleRequestCreateInstruction}
+                        instructionEditHref={instructionEditHref}
+                        onRefreshInstructions={refreshInstructions}
                         readableKeys={readableKeys}
                         helperLibrary={helperLibrary}
                         specApi={specApi}
