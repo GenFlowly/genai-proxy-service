@@ -39,7 +39,7 @@ import run_cleanup
 import run_events
 from encoding_library.observability import count, observe
 from graph import allocator, for_each, messages, parallel
-from graph.dynamic_graph import get_or_build_durable_graph
+from graph.dynamic_graph import build_durable_graph_for_customer, get_or_build_durable_graph
 from graph.graph_loader import get_default_graph_and_nodes, get_graph_and_nodes_by_id
 from graph.helper_loader import attach_helpers
 from activity.recorder import attach_routes, routes_of
@@ -143,9 +143,18 @@ def _durable_direct_graph(checkpointer):
     return _durable_fallback, node_type_map, node_name_map, node_configs, streaming_nodes, _DEFAULT_MAX_ITERATIONS
 
 
-def _resolve_durable_graph(customer_id: str, graph_id, checkpointer):
+def _resolve_durable_graph(customer_id: str, graph_id, checkpointer, snapshot: dict | None = None):
     """Durable counterpart of routes.retrieve._resolve_graph: same DDB loading
-    and ownership check, but compiles the checkpointer-bound variant."""
+    and ownership check, but compiles the checkpointer-bound variant. A
+    draft's [snapshot] is built as it is, uncached: it changes as it's edited."""
+    if snapshot:
+        graph_record, nodes = snapshot["graph"], snapshot["nodes"]
+        graph, max_iterations = build_durable_graph_for_customer(graph_record, nodes, checkpointer)
+        node_type_map, node_configs, streaming_nodes = _build_node_configs(nodes)
+        attach_helpers(customer_id, node_type_map, node_configs)
+        attach_routes(graph_record, node_configs)
+        node_name_map = {n["nodeId"]: n.get("name") or n["nodeType"] for n in nodes}
+        return graph, node_type_map, node_name_map, node_configs, streaming_nodes, max_iterations
     if graph_id:
         graph_data = get_graph_and_nodes_by_id(graph_id)
         owner = graph_data[0].get("customerId") if graph_data else None
@@ -221,7 +230,7 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
     req = RetrieveRequest.model_validate({**run_input, "llm_credentials": {}, "stream": True})
 
     (graph, node_type_map, node_name_map, node_configs, streaming_nodes,
-     max_iterations) = _resolve_durable_graph(req.customer_id, req.graph_id, checkpointer)
+     max_iterations) = _resolve_durable_graph(req.customer_id, req.graph_id, checkpointer, req.graph_snapshot)
     builtin_tools = _enabled_builtin_tools(node_type_map, node_configs)
     state = _build_state(req, node_configs, builtin_tools, _tools_step_tools(node_type_map, node_configs))
 

@@ -50,11 +50,11 @@ class _FakeGraph:
         return _FakeSnap()
 
 
-def _fake_resolve(customer_id, graph_id, checkpointer):
+def _fake_resolve(customer_id, graph_id, checkpointer, snapshot=None):
     return _FakeGraph(), {"n": "RESPONSE_GENERATOR"}, {"n": "Gen"}, {"n": {}}, {"n"}, 10
 
 
-def _fake_resolve_boom(customer_id, graph_id, checkpointer):
+def _fake_resolve_boom(customer_id, graph_id, checkpointer, snapshot=None):
     return _FakeGraph(boom=True), {"n": "RESPONSE_GENERATOR"}, {"n": "Gen"}, {"n": {}}, {"n"}, 10
 
 
@@ -68,11 +68,11 @@ class _CancelledGraph(_FakeGraph):
         raise DBOSWorkflowCancelledError("Workflow run_x is cancelled. Aborting preemptible step.")
 
 
-def _fake_resolve_cancelled(customer_id, graph_id, checkpointer):
+def _fake_resolve_cancelled(customer_id, graph_id, checkpointer, snapshot=None):
     return _CancelledGraph(), {"n": "RESPONSE_GENERATOR"}, {"n": "Gen"}, {"n": {}}, {"n"}, 10
 
 
-def _fake_resolve_needs_keys(customer_id, graph_id, checkpointer):
+def _fake_resolve_needs_keys(customer_id, graph_id, checkpointer, snapshot=None):
     config = {"items": [{"vendor": "openai", "model": "gpt-5.4-nano"}, {"vendor": "xai", "model": "grok-4.3"}],
               "steps": ["n"], "saves": "answers", "minKeyedVendors": 2}
     return (_FakeGraph(), {"F": "FOR_EACH", "n": "RESPONSE_GENERATOR"}, {"F": "Compare", "n": "Gen"},
@@ -277,7 +277,7 @@ class _SlowGraph(_FakeGraph):
             type(self).inside -= 1
 
 
-def _slow_resolve(customer_id, graph_id, checkpointer):
+def _slow_resolve(customer_id, graph_id, checkpointer, snapshot=None):
     return _SlowGraph(), {"n": "RESPONSE_GENERATOR"}, {"n": "Gen"}, {"n": {}}, {"n"}, 10
 
 
@@ -441,3 +441,36 @@ class StreamRouteClockTest(unittest.IsolatedAsyncioTestCase):
         lines = await self._lines(RuntimeError("pool closed"))
         self.assertEqual(lines[0], 'data: {"clock_ms": null}\n\n')
         self.assertTrue(lines[1].startswith("id: 7\n"))
+
+
+class DraftSnapshotTests(unittest.TestCase):
+    """A test run of a draft builds the agent it's given, not graph_id's published one."""
+
+    def test_a_snapshot_is_built_as_it_is_without_loading_or_caching(self):
+        snapshot = {
+            "graph": {"graphId": "GRP1", "entryPoint": "new-1",
+                      "edges": '{"edges":[{"from":"new-1","to":"__end__"}]}', "maxIterations": 3},
+            "nodes": [{"nodeId": "new-1", "nodeType": "RESPONSE_GENERATOR", "name": "Writer",
+                       "config": '{"output_key":"generated_response","is_streaming":true}'}],
+        }
+        built = object()
+        with patch.object(runs, "get_graph_and_nodes_by_id") as load, \
+             patch.object(runs, "get_or_build_durable_graph") as cached, \
+             patch.object(runs, "build_durable_graph_for_customer", return_value=(built, 3)) as build, \
+             patch.object(runs, "attach_helpers"):
+            graph, types, names, configs, streaming, max_iterations = runs._resolve_durable_graph(
+                "cust-1", "GRP1", checkpointer=object(), snapshot=snapshot)
+        load.assert_not_called()
+        cached.assert_not_called()
+        self.assertIs(build.call_args.args[0], snapshot["graph"])
+        self.assertIs(graph, built)
+        self.assertEqual((types, names, streaming, max_iterations),
+                         ({"new-1": "RESPONSE_GENERATOR"}, {"new-1": "Writer"}, {"new-1"}, 3))
+        self.assertEqual(configs["new-1"]["output_key"], "generated_response")
+
+    def test_run_request_carries_the_snapshot(self):
+        req = RunRequest.model_validate({
+            "customer_id": "c", "client": "REACT_APP", "data_type": "text", "raw_data": {"query_data": "q"},
+            "graph_snapshot": {"graph": {"graphId": "G"}, "nodes": []},
+        })
+        self.assertEqual(req.graph_snapshot, {"graph": {"graphId": "G"}, "nodes": []})

@@ -194,6 +194,10 @@ class RetrieveRequest(BaseModel):
     # The agent editor's test run: nothing is stored, so its activity log
     # carries each step's whole output instead of an excerpt.
     test_run: bool = False
+    # A test run of a draft: the agent to run, {"graph": <record>, "nodes":
+    # [<node>, ...]} in the shape of its stored rows, instead of graph_id's
+    # published agent. The proxy sends it only for the draft's author.
+    graph_snapshot: Optional[dict] = None
 
 
 class RunRequest(BaseModel):
@@ -230,6 +234,8 @@ class RunRequest(BaseModel):
     turn_id: Optional[str] = None
     # Same semantics as RetrieveRequest.test_run.
     test_run: bool = False
+    # Same semantics as RetrieveRequest.graph_snapshot.
+    graph_snapshot: Optional[dict] = None
     # Optional client-supplied run id for idempotency / rediscovery. When set it
     # becomes the DBOS workflow id (a duplicate re-attaches to the same run
     # instead of starting a new one). Server-generated when omitted.
