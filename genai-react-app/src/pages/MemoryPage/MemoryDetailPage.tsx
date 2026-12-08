@@ -18,7 +18,6 @@ import { ICONS } from '../../constants/icons'
 import { useAuth } from '../../context/AuthContext'
 import { useLayout } from '../../context/LayoutContext'
 import { useToast } from '../../context/ToastContext'
-import { usePageTitle } from '../../hooks/usePageTitle'
 import { useResponsiveBreakpoints } from '../../hooks/useResponsiveBreakpoints'
 import { useMemories, useMemoryDetail, useMemoryUsage, useProjects } from '../../hooks/queries/useMemories'
 import { MemoryScope, memoryCounts, placementIn, scopeFromParam, scopeToParam } from '../../models/memory.models'
@@ -49,7 +48,6 @@ export default function MemoryDetailPage(): React.ReactElement {
     const { setLeftSidebarExpanded, setRightSidebarExpanded } = useLayout()
     const { getAccessTokenSilently } = useAuth()
     const { showToast } = useToast()
-    usePageTitle()
 
     const detailQuery = useMemoryDetail(memoryId)
     const memoriesQuery = useMemories()

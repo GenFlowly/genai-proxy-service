@@ -104,6 +104,7 @@ describe('MemoryDetailPage', () => {
         renderAt('/memory/MEM%23m?scope=core')
 
         expect(await screen.findByTestId('memory-text-shown')).toHaveTextContent('Prefers concise answers with the conclusion first.')
+        expect(document.title).toBe('Prefers concise answers with the conclusion fir… | Core memories | Memory | Unbiase AI')
         expect(screen.getByText('preference')).toBeInTheDocument()
         expect(within(screen.getByTestId('memory-applies')).getByText('Every conversation · Core')).toBeInTheDocument()
         const usage = screen.getByTestId('memory-usage')

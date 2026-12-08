@@ -26,6 +26,7 @@ const mockResetConversation = jest.fn();
 jest.mock('../../context/ConversationContext', () => ({
     useConversation: () => ({
         conversationId: global.mockContextId, // Dynamic mock based on global var for test setup
+        conversationTitle: global.mockContextId ? 'Trip to Kyoto' : null,
         loadConversation: mockLoadConversation,
         resetConversation: mockResetConversation,
     }),
@@ -110,6 +111,7 @@ describe('LandingPage Routing Logic', () => {
         renderChat();
 
         expect(screen.getByTestId('navbar')).toBeInTheDocument();
+        expect(document.title).toBe('New Chat | Unbiase AI');
         expect(screen.getByTestId('chat-sidebar')).toBeInTheDocument();
         expect(screen.getByTestId('ai-settings-dock')).toBeInTheDocument();
 
@@ -162,6 +164,7 @@ describe('LandingPage Routing Logic', () => {
         await waitFor(() => {
             expect(mockLoadConversation).not.toHaveBeenCalled();
         });
+        expect(document.title).toBe('Trip to Kyoto | Unbiase AI');
     });
 
     test('Resets conversation when URL is base /chat but context has ID', async () => {

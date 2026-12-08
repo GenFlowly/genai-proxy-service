@@ -4,6 +4,7 @@ import { Breadcrumbs, Icon, ScrollArea, pageHeaderStyles } from '@genflowly/comp
 import Navbar from '../navbar/Navbar'
 import MobileHeader, { MobileHeaderMenuItem } from '../widgets/MobileHeader/MobileHeader'
 import { SwipeBack } from '../../context/EdgeSwipeContext'
+import { useDocumentTitle } from '../../hooks/useDocumentTitle'
 import { ICONS } from '../../constants/icons'
 import { DiffPart, wordDiff } from '../../utils/wordDiff'
 import styles from './DetailPage.module.scss'
@@ -24,6 +25,8 @@ interface DetailShellProps {
     menuContent?: React.ReactNode
     /** Desktop header band. */
     breadcrumbs: Crumb[]
+    /** The browser tab's title, most specific first; the breadcrumbs from the last when unset. */
+    titleParts?: (string | undefined)[]
     actions?: React.ReactNode
     /** Phone only: a link back to the parent page, above the content. */
     back?: { label: string; to: string }
@@ -36,8 +39,9 @@ interface DetailShellProps {
 
 /** The detail pages' frame: the phone header or the desktop navbar and breadcrumb band, then the scrolling content. */
 export function DetailShell({
-    title, subtitle, menuItems, menuTitle, menuContent, breadcrumbs, actions, back, swipeBack, narrow, children, 'data-testid': testId,
+    title, subtitle, menuItems, menuTitle, menuContent, breadcrumbs, titleParts, actions, back, swipeBack, narrow, children, 'data-testid': testId,
 }: DetailShellProps): React.ReactElement {
+    useDocumentTitle(titleParts ?? breadcrumbs.map(crumb => crumb.label).reverse())
     return (
         <div className={styles.page}>
             {narrow ? (

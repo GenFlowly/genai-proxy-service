@@ -74,7 +74,6 @@ jest.mock('../../../context/LayoutContext', () => ({
     }),
 }));
 
-jest.mock('../../../hooks/usePageTitle', () => ({ usePageTitle: jest.fn() }));
 
 // Vendor display names come from the provider catalog; mocked with
 // catalog-shaped names so labels are deterministic.
@@ -291,6 +290,14 @@ describe('GraphAgentEditorPage', () => {
 
         expect(agentsService.getAgent).toHaveBeenCalledWith(mockToken, 'graph-001');
         expect(mockEditorProps.graph).toEqual(emittedFrom(baseAgent));
+    });
+
+    test("the browser tab names the agent, and follows a rename before it's saved", async () => {
+        await renderLoadedEditor();
+        expect(document.title).toBe('Default Graph | Agents | Unbiase AI');
+
+        act(() => mockEditorProps.onDraftChange({ ...emittedFrom(baseAgent), name: 'Claim checker' }));
+        expect(document.title).toBe('Claim checker | Agents | Unbiase AI');
     });
 
     test('from the agents list: opens at the step it names, and puts the cursor in Try it', async () => {

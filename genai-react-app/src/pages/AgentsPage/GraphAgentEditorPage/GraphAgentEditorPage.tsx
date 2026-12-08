@@ -18,7 +18,7 @@ import { useAI } from '../../../context/AIContext'
 import { RunReplyBox } from '../../../components/widgets/CenterWidgets/ConversationListWidget/RunReplyBox'
 import { useAgentTestRuns } from './useAgentTestRuns'
 import { useLayout } from '../../../context/LayoutContext'
-import { usePageTitle } from '../../../hooks/usePageTitle'
+import { useDocumentTitle } from '../../../hooks/useDocumentTitle'
 import { checkAgentDraft, createGraphAgent, forkAgent, getAgent, getAgentValidation, getCachedAgent, updateAgent } from '../../../services/agentsService'
 import { getCustomerInstructions } from '../../../services/instructionService'
 import { deleteHelper, listHelpers, saveHelper } from '../../../services/helpersService'
@@ -232,7 +232,6 @@ export default function GraphAgentEditorPage() {
     const { getAccessTokenSilently, customerId, aiVendorAPIKeyStatusList } = useAuth()
     const isDesktop = useIsDesktop()
     const isNew = !graphId || graphId === 'new'
-    usePageTitle()
 
     const [agent, setAgent] = useState<Agent | null>(null)
     const [readableKeys, setReadableKeys] = useState<AgentValidationResponse['readableKeys'] | undefined>(undefined)
@@ -351,6 +350,8 @@ export default function GraphAgentEditorPage() {
     // The draft's check, a moment after each edit: before a save, a new agent's steps and a new step
     // still list what earlier steps write.
     const [draft, setDraft] = useState<AgentGraph | null>(null)
+    // The agent's name as edited so far, so a rename shows in the tab before it's saved.
+    useDocumentTitle([draft?.name ?? agent?.name, t('agentsPage.agentsPage.title')])
     const draftCategory = agent ? agentCategory(agent) : newAgentCategory
     useEffect(() => {
         if (!draft || isReadOnly || !isDesktop) return

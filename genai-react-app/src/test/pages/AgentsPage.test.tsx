@@ -33,10 +33,6 @@ jest.mock('../../context/LayoutContext', () => ({
     }),
 }));
 
-jest.mock('../../hooks/usePageTitle', () => ({
-    usePageTitle: jest.fn(),
-}));
-
 jest.mock('../../hooks/useWindowSize', () => ({
     useWindowSize: jest.fn(),
 }));
@@ -177,6 +173,7 @@ describe('AgentsPage', () => {
         withAgents([]);
         renderPage();
         expect(screen.getByTestId('navbar')).toBeInTheDocument();
+        expect(document.title).toBe('Agents | Unbiase AI');
         await waitFor(() => expect(agentsService.getCustomerAgents).toHaveBeenCalledWith(mockToken));
     });
 

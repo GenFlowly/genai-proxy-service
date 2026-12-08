@@ -2,7 +2,6 @@ import React from 'react'
 import { useNavigate } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { DetailShell, Timeline, detailStyles as styles } from '../../components/DetailPage/DetailParts'
-import { usePageTitle } from '../../hooks/usePageTitle'
 import { useResponsiveBreakpoints } from '../../hooks/useResponsiveBreakpoints'
 import { memoryHistory, memorySubPath, useMemoryPage } from './memoryDetail'
 
@@ -12,7 +11,6 @@ export default function MemoryHistoryPage(): React.ReactElement {
     const navigate = useNavigate()
     const { isNarrow } = useResponsiveBreakpoints()
     const { detailQuery, detail, memory, names, scope } = useMemoryPage()
-    usePageTitle()
     const detailPath = memory ? memorySubPath(memory.memoryId, '', scope) : '/memory'
 
     return (
@@ -20,6 +18,7 @@ export default function MemoryHistoryPage(): React.ReactElement {
             narrow={isNarrow}
             title={t('memoryPage.page.history')}
             subtitle={memory?.text}
+            titleParts={[t('memoryPage.page.history'), memory?.text, t('memoryPage.title')]}
             breadcrumbs={[
                 { label: t('memoryPage.title'), onClick: () => navigate('/memory') },
                 { label: t('memoryPage.page.title'), onClick: () => navigate(detailPath) },

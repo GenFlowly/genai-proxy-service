@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { ResizableSidebar, ScrollArea } from '@genflowly/component-library'
 import Navbar from '../../components/navbar/Navbar'
 import MobileHeader from '../../components/widgets/MobileHeader/MobileHeader'
-import { usePageTitle } from '../../hooks/usePageTitle'
+import { useDocumentTitle } from '../../hooks/useDocumentTitle'
 import { useResponsiveBreakpoints } from '../../hooks/useResponsiveBreakpoints'
 import { useLayout } from '../../context/LayoutContext'
 import { useRightEdgeSwipe } from '../../context/EdgeSwipeContext'
@@ -56,7 +56,6 @@ const REDIRECTS: Record<string, string> = {
 
 export default function SettingsPage(): React.ReactElement {
     const { t } = useTranslation()
-    usePageTitle()
     // isNarrow matches the SCSS tablet breakpoint (1024px): below it the menu
     // is the full-page L2 Menu and pages use their phone layout.
     const { isNarrow } = useResponsiveBreakpoints()
@@ -77,6 +76,7 @@ export default function SettingsPage(): React.ReactElement {
 
     const { section, page } = findSettingsLocation(location.pathname)
     const title = t(page?.labelKey ?? section?.labelKey ?? 'settingsPage.nav.title')
+    useDocumentTitle([title, page && section ? t(section.labelKey) : undefined, t('settingsPage.nav.title')])
     const subtitle = [page && section ? t(section.labelKey) : t('settingsPage.nav.title'), header?.statusText]
         .filter(Boolean)
         .join(' · ')

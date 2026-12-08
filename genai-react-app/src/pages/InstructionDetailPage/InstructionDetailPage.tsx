@@ -101,10 +101,6 @@ export default function InstructionDetailPage(): React.ReactElement {
         setShowFull(false)
     }, [instructionId])
 
-    useEffect(() => {
-        document.title = latest?.name ? `${latest.name} | Instructions` : 'Instructions'
-    }, [latest?.name])
-
     const latestPath = instructionPath(instructionId)
     const nextVersion = (latest?.version ?? 0) + 1
 

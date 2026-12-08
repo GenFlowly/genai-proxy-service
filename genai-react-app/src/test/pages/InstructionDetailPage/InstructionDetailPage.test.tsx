@@ -131,6 +131,7 @@ describe('InstructionDetailPage', () => {
 
         const card = screen.getByTestId('instruction-card')
         expect(within(card).getByRole('heading', { name: 'Early-Stage AI VC' })).toBeInTheDocument()
+        expect(document.title).toBe('Early-Stage AI VC | Instructions | Unbiase AI')
         expect(within(card).getByText('Analysis')).toBeInTheDocument()
         expect(within(card).getByText('#startups')).toBeInTheDocument()
         expect(within(card).getByTestId('markdown')).toHaveTextContent('Your expertise lies in what will fail.')

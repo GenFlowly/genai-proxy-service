@@ -7,7 +7,7 @@ import { Chip, Grid, GridCol, Icon, Modal, PillButton, ScrollArea } from '@genfl
 import type { SpecFormat, SpecIssue } from '@genflowly/component-library'
 import styles from './AgentsPage.module.scss'
 import { useLayout } from '../../context/LayoutContext'
-import { usePageTitle } from '../../hooks/usePageTitle'
+import { useDocumentTitle } from '../../hooks/useDocumentTitle'
 import { useResponsiveBreakpoints } from '../../hooks/useResponsiveBreakpoints'
 import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
@@ -74,7 +74,7 @@ export default function AgentsPage() {
     const { showToast } = useToast()
     const { isNarrow, width } = useResponsiveBreakpoints()
     const canChangeAgents = width >= AGENT_EDITOR_MIN_WIDTH
-    usePageTitle()
+    useDocumentTitle([t('agentsPage.agentsPage.title')])
 
     // The cached list shows at once; each visit refreshes it in the background.
     const agentsQuery = useCustomerAgents({ refreshOnVisit: true })

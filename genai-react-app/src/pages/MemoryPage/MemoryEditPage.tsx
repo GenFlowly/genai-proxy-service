@@ -5,7 +5,6 @@ import { PillButton } from '@genflowly/component-library'
 import { DetailShell, DiffText, detailStyles as styles, focusAtEnd } from '../../components/DetailPage/DetailParts'
 import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
-import { usePageTitle } from '../../hooks/usePageTitle'
 import { useResponsiveBreakpoints } from '../../hooks/useResponsiveBreakpoints'
 import { MemoryApiError, editMemory } from '../../services/memoriesService'
 import { scopeTitle } from './memoryLabels'
@@ -22,7 +21,6 @@ export default function MemoryEditPage(): React.ReactElement {
     const { getAccessTokenSilently } = useAuth()
     const { showToast } = useToast()
     const { params, detailQuery, detail, memory, names, scope } = useMemoryPage()
-    usePageTitle()
 
     const latest = memory?.version ?? 1
     const asked = Number(params.get('version'))
@@ -72,6 +70,7 @@ export default function MemoryEditPage(): React.ReactElement {
             narrow={isNarrow}
             title={t('memoryPage.page.editTitle')}
             subtitle={scope ? scopeTitle(scope, names) : undefined}
+            titleParts={[t('memoryPage.page.editTitle'), memory?.text, t('memoryPage.title')]}
             breadcrumbs={[
                 { label: t('memoryPage.title'), onClick: () => navigate('/memory') },
                 { label: t('memoryPage.page.title'), onClick: () => navigate(detailPath) },

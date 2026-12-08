@@ -4,6 +4,7 @@ import { useAuth } from './context/AuthContext'
 import { useDefaultsPrefetch } from './hooks/useDefaultsPrefetch'
 import { useTapOutsideEndsEditing } from './hooks/useTapOutsideEndsEditing'
 import { useResponsiveBreakpoints } from './hooks/useResponsiveBreakpoints'
+import { useDocumentTitle } from './hooks/useDocumentTitle'
 import { OPEN_L2_MENU_STATE } from './hooks/useAppMenu'
 import LandingPage from './pages/LandingPage'
 import SettingsPage from './pages/SettingsPage/SettingsPage'
@@ -42,6 +43,7 @@ import { SentryRoutes } from './observability/SentryRoutes'
 /** On phones the app's root is the L1 Menu, which AppMenuOverlay shows; desktop has the navbar instead. */
 function HomeRoute(): React.ReactElement | null {
     const { isNarrow } = useResponsiveBreakpoints()
+    useDocumentTitle([])
     return isNarrow ? null : <Navigate to="/chat" replace />
 }
 

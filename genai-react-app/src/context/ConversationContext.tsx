@@ -460,9 +460,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                     markConversationRead(token, data.conversationId).catch(e => console.warn('Mark read failed', e))
                 }
 
-                // Restore the page title from the saved conversation title
                 if (data.title) {
-                    document.title = data.title
                     setConversationTitle(data.title)
                 } else {
                     setConversationTitle(null)
@@ -1408,7 +1406,6 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                         instructionName: instruction?.name
                     }).then(res => {
                         if (res.title && onScreen()) {
-                            document.title = res.title
                             setConversationTitle(res.title)
                         }
                     }).catch(err => console.warn("Background title generation failed", err))
