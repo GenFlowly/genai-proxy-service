@@ -17,6 +17,7 @@ import MemoryInferencePage from './pages/MemoryPage/MemoryInferencePage'
 import NewMemoryPage from './pages/MemoryPage/NewMemoryPage'
 import AgentsPage from './pages/AgentsPage/AgentsPage'
 import GraphAgentEditorPage from './pages/AgentsPage/GraphAgentEditorPage/GraphAgentEditorPage'
+import AgentHistoryPage from './pages/AgentsPage/AgentHistoryPage'
 import InstructionsPage from './pages/InstructionsPage/InstructionsPage'
 import InstructionDetailPage from './pages/InstructionDetailPage/InstructionDetailPage'
 import InstructionEditPage from './pages/InstructionDetailPage/InstructionEditPage'
@@ -118,6 +119,7 @@ export default function AppContent(): React.ReactElement | null {
                                 <Route path="/agents" element={<ProtectedRoute><AgentsPage /></ProtectedRoute>} />
                                 <Route path="/agents/new" element={<ProtectedRoute><GraphAgentEditorPage /></ProtectedRoute>} />
                                 <Route path="/agents/:graphId" element={<ProtectedRoute><GraphAgentEditorPage /></ProtectedRoute>} />
+                                <Route path="/agents/:graphId/history" element={<ProtectedRoute><AgentHistoryPage /></ProtectedRoute>} />
                                 <Route path="/instructions" element={<InstructionsPage />} />
                                 <Route path="/instructions/new" element={<InstructionEditPage isNew />} />
                                 <Route path="/instructions/:instructionId" element={<InstructionDetailPage />} />

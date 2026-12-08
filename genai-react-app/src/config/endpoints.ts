@@ -72,6 +72,7 @@ export const endpoints = {
     completeOnboarding: `${BASE}${API_PREFIX}/profile/onboarding-completed`,
     aiDataConsent: `${BASE}${API_PREFIX}/profile/ai-data-consent`,
     getCustomerAgents: `${BASE}${API_PREFIX}/agents`,
+    versioning: `${BASE}${API_PREFIX}/versioning`,
     getRequestAgents: `${BASE}${API_PREFIX}/request-agents`,
     requestAgentMapping: (requestType: string) => `${BASE}${API_PREFIX}/request-agents/${requestType}`,
     getAgent: (graphId: string) => `${BASE}${API_PREFIX}/agents/${graphId}`,

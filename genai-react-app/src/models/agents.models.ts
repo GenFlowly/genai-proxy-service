@@ -47,6 +47,8 @@ export interface Agent {
     category?: AgentCategory
     createdAt?: string
     updatedAt?: string
+    /** The published version: what chats run. */
+    version?: number
     /** Chat turns that ran this agent; test runs from the editor don't count. */
     usageCount?: number
     /** When a chat turn last ran this agent (UTC ISO-8601). */

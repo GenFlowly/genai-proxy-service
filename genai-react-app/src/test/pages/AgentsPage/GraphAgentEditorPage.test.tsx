@@ -2,9 +2,10 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import '@testing-library/jest-dom';
-import GraphAgentEditorPage, { buildUpdateAgentRequest } from '../../../pages/AgentsPage/GraphAgentEditorPage/GraphAgentEditorPage';
+import GraphAgentEditorPage from '../../../pages/AgentsPage/GraphAgentEditorPage/GraphAgentEditorPage';
 import { useAuth } from '../../../context/AuthContext';
 import * as agentsService from '../../../services/agentsService';
+import * as versioningService from '../../../services/versioningService';
 import * as instructionService from '../../../services/instructionService';
 import * as nodePresetsService from '../../../services/nodePresetsService';
 import * as helpersService from '../../../services/helpersService';
@@ -93,11 +94,18 @@ jest.mock('../../../services/agentsService', () => ({
     getAgentValidation: jest.fn(),
     checkAgentDraft: jest.fn(),
     getCachedAgent: jest.fn(() => null),
+    applyAgentToCaches: jest.fn(),
     createGraphAgent: jest.fn(),
     updateAgent: jest.fn(),
     forkAgent: jest.fn(),
 }));
 
+jest.mock('../../../services/versioningService', () => ({
+    getDraft: jest.fn(() => Promise.resolve({ publishedVersion: 1, draft: null })),
+    saveDraft: jest.fn(),
+    discardDraft: jest.fn(),
+    commitDraft: jest.fn(),
+}));
 jest.mock('../../../services/instructionService', () => ({
     getCustomerInstructions: jest.fn(),
 }));
@@ -257,6 +265,19 @@ async function renderLoadedEditor(agent: Agent = baseAgent, path = `/agents/${ag
     await waitFor(() => expect(screen.getByTestId('agent-editor')).toBeInTheDocument());
 }
 
+/** Renames the agent in the editor and commits it as v2 with the message "Rename". */
+async function commitRename() {
+    (versioningService.saveDraft as jest.Mock).mockResolvedValue({
+        publishedVersion: 1, draft: { baseVersion: 1, rev: 1, updatedAt: 'now' }, snapshot: null,
+    });
+    (versioningService.commitDraft as jest.Mock).mockResolvedValue({ version: 2 });
+    (agentsService.getAgent as jest.Mock).mockResolvedValue({ ...baseAgent, name: 'Renamed', version: 2 });
+    const renamed = { ...emittedFrom(baseAgent), name: 'Renamed' };
+    act(() => mockEditorProps.onDirtyChange(true));
+    act(() => mockEditorProps.onDraftChange(renamed));
+    await act(async () => mockEditorProps.onCommit(renamed, 'Rename'));
+}
+
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 describe('GraphAgentEditorPage', () => {
@@ -281,6 +302,7 @@ describe('GraphAgentEditorPage', () => {
             readableKeys: {},
         });
         (helpersService.listHelpers as jest.Mock).mockResolvedValue([]);
+        (versioningService.getDraft as jest.Mock).mockResolvedValue({ publishedVersion: 1, draft: null });
     });
 
     // ── Desktop: loading + props ──────────────────────────────────────────────
@@ -312,18 +334,17 @@ describe('GraphAgentEditorPage', () => {
         expect(mockEditorProps.initialStepId).toBeNull();
     });
 
-    test("passes the saved agent's check (the values each step can read) to the editor, and checks again after a save", async () => {
+    test("passes the saved agent's check (the values each step can read) to the editor, and checks again after a commit", async () => {
         const readableKeys = {
             'node-001': [{ key: 'original_query', label: 'Question', sourceType: 'BUILTIN' }],
         };
         (agentsService.getAgentValidation as jest.Mock).mockResolvedValue({ valid: true, issues: [], readableKeys });
-        (agentsService.updateAgent as jest.Mock).mockResolvedValue({ ...baseAgent, name: 'Renamed' });
         await renderLoadedEditor();
 
         await waitFor(() => expect(mockEditorProps.readableKeys).toEqual(readableKeys));
         expect(agentsService.getAgentValidation).toHaveBeenCalledWith(mockToken, 'graph-001');
 
-        await act(async () => mockEditorProps.onSave({ ...emittedFrom(baseAgent), name: 'Renamed' }));
+        await commitRename();
         await waitFor(() => expect(agentsService.getAgentValidation).toHaveBeenCalledTimes(2));
     });
 
@@ -451,8 +472,9 @@ describe('GraphAgentEditorPage', () => {
         expect(mockNavigate).toHaveBeenCalledWith('/agents/graph-new');
     });
 
-    test('with unsaved steps, Import asks before the agent is created', async () => {
-        await renderLoadedEditor();
+    test('with unsaved steps, Import from a new agent asks before the agent is created', async () => {
+        renderAt('/agents/new');
+        await screen.findByTestId('agent-editor');
         act(() => mockEditorProps.onDirtyChange(true));
         const confirm = jest.spyOn(window, 'confirm').mockReturnValueOnce(false);
 
@@ -624,11 +646,12 @@ describe('GraphAgentEditorPage', () => {
         await renderLoadedEditor({ ...baseAgent, category: 'MEMORY' } as Agent);
         expect(mockEditorProps.breadcrumbs.map((c: any) => c.label)).toEqual(['Agents', 'Memory']);
         act(() => mockEditorProps.breadcrumbs[0].onClick());
-        expect(mockNavigate).toHaveBeenCalledWith('/agents');
+        await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/agents'));
     });
 
-    test('with unsaved steps, the breadcrumb asks before leaving', async () => {
-        await renderLoadedEditor();
+    test('a new agent with unsaved steps asks before the breadcrumb leaves; an own agent keeps its draft and leaves', async () => {
+        renderAt('/agents/new');
+        await screen.findByTestId('agent-editor');
         act(() => mockEditorProps.onDirtyChange(true));
         const confirm = jest.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
 
@@ -641,15 +664,39 @@ describe('GraphAgentEditorPage', () => {
         confirm.mockRestore();
     });
 
-    test('changing the category on an existing agent saves immediately', async () => {
-        (agentsService.updateAgent as jest.Mock).mockResolvedValue({ ...baseAgent, category: 'MEMORY' });
+    test('an own agent leaves without asking, its draft saved first', async () => {
+        (versioningService.saveDraft as jest.Mock).mockResolvedValue({
+            publishedVersion: 1, draft: { baseVersion: 1, rev: 1, updatedAt: 'now' },
+        });
         await renderLoadedEditor();
+        const confirm = jest.spyOn(window, 'confirm');
+        act(() => mockEditorProps.onDirtyChange(true));
+        act(() => mockEditorProps.onDraftChange({ ...emittedFrom(baseAgent), name: 'Renamed' }));
+
+        act(() => mockEditorProps.breadcrumbs[0].onClick());
+
+        await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/agents'));
+        expect(versioningService.saveDraft).toHaveBeenCalledTimes(1);
+        expect(confirm).not.toHaveBeenCalled();
+        confirm.mockRestore();
+    });
+
+    test('changing the category on an existing agent goes into its draft', async () => {
+        (versioningService.saveDraft as jest.Mock).mockResolvedValue({
+            publishedVersion: 1, draft: { baseVersion: 1, rev: 1, updatedAt: 'now' },
+        });
+        await renderLoadedEditor();
+        act(() => mockEditorProps.onDraftChange(emittedFrom(baseAgent)));
 
         await act(async () => mockEditorProps.onCategoryChange('MEMORY'));
 
-        await waitFor(() =>
-            expect(agentsService.updateAgent).toHaveBeenCalledWith(mockToken, 'graph-001', { category: 'MEMORY' })
-        );
+        expect(mockEditorProps.category).toBe('MEMORY');
+        expect(mockEditorProps.otherChanges).toBe(true);
+        await waitFor(() => expect(versioningService.saveDraft).toHaveBeenCalledWith(
+            mockToken, 'agents', 'graph-001',
+            expect.objectContaining({ baseVersion: 1, rev: null, snapshot: expect.objectContaining({ category: 'MEMORY' }) }),
+        ), { timeout: 3000 });
+        expect(agentsService.updateAgent).not.toHaveBeenCalled();
     });
 
     test('a category change leaves the graph and the spec api as they were, so unsaved edits stay', async () => {
@@ -696,106 +743,112 @@ describe('GraphAgentEditorPage', () => {
         expect(mockEditorProps.instructions).toBe(shown);
     });
 
-    // ── Save diffing (existing agent) ─────────────────────────────────────────
+    // ── Drafts and Commit (existing agent) ───────────────────────────────────
 
-    test('save with a changed config on an existing node sends only a node patch', async () => {
-        (agentsService.updateAgent as jest.Mock).mockResolvedValue({ ...baseAgent });
-        await renderLoadedEditor();
-
-        const emitted = emittedFrom(baseAgent);
-        emitted.nodes[0] = { ...emitted.nodes[0], config: '{"input_template":"{query} extra"}' };
-
-        await act(async () => mockEditorProps.onSave(emitted));
-
-        await waitFor(() => expect(agentsService.updateAgent).toHaveBeenCalledTimes(1));
-        expect(agentsService.updateAgent).toHaveBeenCalledWith(mockToken, 'graph-001', {
-            nodes: [{ nodeId: 'node-001', config: '{"input_template":"{query} extra"}' }],
-        });
+    test('an own agent opens with Commit and its version; a System agent only reads', async () => {
+        await renderLoadedEditor({ ...baseAgent, version: 4 });
+        expect(mockEditorProps.version).toBe(4);
+        expect(mockEditorProps.onCommit).toEqual(expect.any(Function));
+        expect(mockEditorProps.draft).toBeNull();
+        expect(versioningService.getDraft).toHaveBeenCalledWith(mockToken, 'agents', 'graph-001');
     });
 
-    test("the agent's name for the person's message reaches the editor, and a save sends it only when it changed", async () => {
-        (agentsService.updateAgent as jest.Mock).mockResolvedValue({ ...baseAgent });
+    test('an edit saves a draft a moment later, with its steps and category', async () => {
+        (versioningService.saveDraft as jest.Mock).mockResolvedValue({
+            publishedVersion: 1, draft: { baseVersion: 1, rev: 1, updatedAt: 'now' },
+        });
         await renderLoadedEditor({ ...baseAgent, inputName: 'User question' });
         expect(mockEditorProps.graph.inputName).toBe('User question');
+        const emitted = { ...emittedFrom(baseAgent), inputName: 'Request' };
+        emitted.nodes = [{ ...emitted.nodes[0], config: '{"input_template":"{query} extra"}' }, emitted.nodes[1]];
 
-        const named = { ...emittedFrom(baseAgent), inputName: 'User question' };
-        await act(async () => mockEditorProps.onSave({ ...named, inputName: 'Request' }));
-        await waitFor(() => expect(agentsService.updateAgent).toHaveBeenCalledTimes(1));
-        expect(agentsService.updateAgent).toHaveBeenCalledWith(mockToken, 'graph-001', { inputName: 'Request' });
+        act(() => mockEditorProps.onDirtyChange(true));
+        act(() => mockEditorProps.onDraftChange(emitted));
+        expect(versioningService.saveDraft).not.toHaveBeenCalled();
+
+        await waitFor(() => expect(versioningService.saveDraft).toHaveBeenCalledTimes(1), { timeout: 3000 });
+        expect(versioningService.saveDraft).toHaveBeenCalledWith(mockToken, 'agents', 'graph-001', {
+            baseVersion: 1,
+            rev: null,
+            snapshot: {
+                name: 'Default Graph',
+                category: 'CONVERSATION',
+                maxIterations: 10,
+                inputName: 'Request',
+                entryPoint: 'node-001',
+                edges: baseAgent.edges,
+                layout: baseAgent.layout,
+                nodes: emitted.nodes,
+            },
+        });
+        await waitFor(() => expect(mockEditorProps.draftStatus).toBe('saved'));
     });
 
-    test('a save back to the default name clears it; an agent without one never sends it', async () => {
-        (agentsService.updateAgent as jest.Mock).mockResolvedValue({ ...baseAgent });
-        await renderLoadedEditor({ ...baseAgent, inputName: 'User question' });
-        await act(async () => mockEditorProps.onSave(emittedFrom(baseAgent)));
-        await waitFor(() => expect(agentsService.updateAgent).toHaveBeenCalledTimes(1));
-        expect(agentsService.updateAgent).toHaveBeenCalledWith(mockToken, 'graph-001', { inputName: '' });
+    test('an edit back to the published agent drops the draft', async () => {
+        (versioningService.getDraft as jest.Mock).mockResolvedValue({
+            publishedVersion: 1,
+            draft: { baseVersion: 1, rev: 5, updatedAt: 'now' },
+            snapshot: { ...emittedFrom(baseAgent), name: 'Draft', category: 'CONVERSATION' },
+        });
+        (versioningService.discardDraft as jest.Mock).mockResolvedValue({ publishedVersion: 1, draft: null });
+        await renderLoadedEditor();
+        await waitFor(() => expect(mockEditorProps.draft?.name).toBe('Draft'));
 
-        expect(buildUpdateAgentRequest(baseAgent, emittedFrom(baseAgent))).toEqual({});
+        act(() => mockEditorProps.onDirtyChange(false));
+        act(() => mockEditorProps.onDraftChange(emittedFrom(baseAgent)));
+
+        await waitFor(() => expect(versioningService.discardDraft).toHaveBeenCalledWith(mockToken, 'agents', 'graph-001', 5), { timeout: 3000 });
+        expect(versioningService.saveDraft).not.toHaveBeenCalled();
     });
 
-    test('save with an added node sends addNodes with the tempId and the new edges', async () => {
-        (agentsService.updateAgent as jest.Mock).mockResolvedValue({ ...baseAgent });
+    test('a saved draft opens in the editor with its category, counted against the published agent', async () => {
+        (versioningService.getDraft as jest.Mock).mockResolvedValue({
+            publishedVersion: 3,
+            draft: { baseVersion: 3, rev: 4, updatedAt: 'now' },
+            snapshot: { ...emittedFrom(baseAgent), name: 'From my draft', category: 'MEMORY', inputName: null, layout: null },
+        });
+        await renderLoadedEditor({ ...baseAgent, version: 3 });
+
+        await waitFor(() => expect(mockEditorProps.draft?.name).toBe('From my draft'));
+        expect(mockEditorProps.graph.name).toBe('Default Graph');
+        expect(mockEditorProps.category).toBe('MEMORY');
+        expect(mockEditorProps.otherChanges).toBe(true);
+    });
+
+    test('a draft from before the latest commit says so on opening, and which version it started from', async () => {
+        (versioningService.getDraft as jest.Mock).mockResolvedValue({
+            publishedVersion: 3,
+            draft: { baseVersion: 2, rev: 4, updatedAt: 'now' },
+            snapshot: { ...emittedFrom(baseAgent), name: 'Old draft', category: 'CONVERSATION' },
+        });
+        await renderLoadedEditor({ ...baseAgent, version: 3 });
+
+        await waitFor(() => expect(mockEditorProps.draftFrom).toBe(2));
+        expect(mockEditorProps.version).toBe(3);
+        expect(mockEditorProps.errorMessage).toBe('v3 was committed after your draft started from v2. Restore v3 or discard your draft to continue.');
+    });
+
+    test('Commit saves what is waiting, commits it with the message and opens the new version', async () => {
         await renderLoadedEditor();
 
-        const newEdges =
-            '{"edges":[{"from":"node-001","to":"new-1"},{"from":"new-1","to":"node-002"},{"from":"node-002","to":"__end__"}],"conditional_edges":[]}';
-        const newLayout =
-            '{"positions":{"node-001":{"x":0,"y":0},"new-1":{"x":0,"y":160},"node-002":{"x":0,"y":320}}}';
-        const emitted = emittedFrom(baseAgent);
-        emitted.edges = newEdges;
-        emitted.layout = newLayout;
-        emitted.nodes = [
-            emitted.nodes[0],
-            { nodeId: 'new-1', nodeType: 'WEB_SEARCH', name: 'Web Search', config: '{}' },
-            emitted.nodes[1],
-        ];
+        await commitRename();
 
-        await act(async () => mockEditorProps.onSave(emitted));
-
-        await waitFor(() => expect(agentsService.updateAgent).toHaveBeenCalledTimes(1));
-        expect(agentsService.updateAgent).toHaveBeenCalledWith(mockToken, 'graph-001', {
-            edges: newEdges,
-            layout: newLayout,
-            addNodes: [{ tempId: 'new-1', nodeType: 'WEB_SEARCH', name: 'Web Search', config: '{}' }],
-        });
+        expect(versioningService.saveDraft).toHaveBeenCalledTimes(1);
+        expect(versioningService.commitDraft).toHaveBeenCalledWith(mockToken, 'agents', 'graph-001', { rev: 1, message: 'Rename' });
+        await waitFor(() => expect(mockEditorProps.graph.name).toBe('Renamed'));
+        expect(mockEditorProps.version).toBe(2);
+        expect(mockEditorProps.draft).toBeNull();
+        expect(mockEditorProps.committing).toBe(false);
+        expect(agentsService.applyAgentToCaches).toHaveBeenCalledWith(expect.objectContaining({ name: 'Renamed', version: 2 }));
+        expect(agentsService.updateAgent).not.toHaveBeenCalled();
     });
 
-    test('save with a removed node sends removeNodeIds', async () => {
-        (agentsService.updateAgent as jest.Mock).mockResolvedValue({ ...baseAgent });
+    test('History saves the draft, then opens the agent\'s history', async () => {
         await renderLoadedEditor();
 
-        const newEdges = '{"edges":[{"from":"node-001","to":"__end__"}],"conditional_edges":[]}';
-        const emitted = emittedFrom(baseAgent);
-        emitted.edges = newEdges;
-        emitted.nodes = [emitted.nodes[0]];
+        act(() => mockEditorProps.onShowHistory());
 
-        await act(async () => mockEditorProps.onSave(emitted));
-
-        await waitFor(() => expect(agentsService.updateAgent).toHaveBeenCalledTimes(1));
-        expect(agentsService.updateAgent).toHaveBeenCalledWith(mockToken, 'graph-001', {
-            edges: newEdges,
-            removeNodeIds: ['node-002'],
-        });
-    });
-
-    test('save with changed name, maxIterations and entryPoint sends only those fields', async () => {
-        (agentsService.updateAgent as jest.Mock).mockResolvedValue({ ...baseAgent });
-        await renderLoadedEditor();
-
-        const emitted = emittedFrom(baseAgent);
-        emitted.name = 'Renamed';
-        emitted.maxIterations = 20;
-        emitted.entryPoint = 'node-002';
-
-        await act(async () => mockEditorProps.onSave(emitted));
-
-        await waitFor(() => expect(agentsService.updateAgent).toHaveBeenCalledTimes(1));
-        expect(agentsService.updateAgent).toHaveBeenCalledWith(mockToken, 'graph-001', {
-            name: 'Renamed',
-            maxIterations: 20,
-            entryPoint: 'node-002',
-        });
+        await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/agents/graph-001/history'));
     });
 
     test('the Fork button forks the system agent and navigates (replace) to the fork', async () => {
@@ -817,20 +870,22 @@ describe('GraphAgentEditorPage', () => {
         expect(agentsService.updateAgent).not.toHaveBeenCalled();
     });
 
-    test('passes the server error message to the editor when updateAgent fails', async () => {
-        (agentsService.updateAgent as jest.Mock).mockRejectedValue(
-            new Error('entryPoint nodeId not in graph')
+    test('a refused commit shows the server\'s message and keeps the draft', async () => {
+        (versioningService.saveDraft as jest.Mock).mockResolvedValue({
+            publishedVersion: 1, draft: { baseVersion: 1, rev: 1, updatedAt: 'now' },
+        });
+        (versioningService.commitDraft as jest.Mock).mockRejectedValue(
+            new Error('v2 was committed after your draft started from v1. Restore v2 or discard your draft to continue.')
         );
         await renderLoadedEditor();
+        const emitted = { ...emittedFrom(baseAgent), name: 'Broken' };
+        act(() => mockEditorProps.onDirtyChange(true));
 
-        const emitted = emittedFrom(baseAgent);
-        emitted.name = 'Broken';
-        await act(async () => mockEditorProps.onSave(emitted));
+        await act(async () => mockEditorProps.onCommit(emitted, ''));
 
-        await waitFor(() =>
-            expect(mockEditorProps.errorMessage).toBe('entryPoint nodeId not in graph')
-        );
-        expect(mockEditorProps.saving).toBe(false);
+        expect(versioningService.commitDraft).toHaveBeenCalledWith(mockToken, 'agents', 'graph-001', { rev: 1 });
+        expect(mockEditorProps.errorMessage).toBe('v2 was committed after your draft started from v1. Restore v2 or discard your draft to continue.');
+        expect(mockEditorProps.committing).toBe(false);
         expect(mockNavigate).not.toHaveBeenCalled();
     });
 

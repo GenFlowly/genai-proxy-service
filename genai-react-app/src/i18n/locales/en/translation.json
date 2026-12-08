@@ -167,7 +167,7 @@
             "tryIt": {
                 "title": "Try it",
                 "placeholder": "Ask what a person would ask this agent",
-                "note": "Test run · runs the saved version on your AI keys · counts in usage, not saved to chats, not learned into memory.",
+                "note": "Test run · runs your draft (the committed version when you have none) on your AI keys · counts in usage, not saved to chats, not learned into memory.",
                 "run": "Run",
                 "stop": "Stop",
                 "chip": "Run {n} · {time}",
@@ -182,7 +182,9 @@
                 "saveFirst": "Save the agent to try it.",
                 "noModel": "Pick a model in the chat to try the agent.",
                 "replyFailed": "Your reply didn’t reach the run. Try again."
-            }
+            },
+            "nothingToCommit": "There's nothing to commit: your draft matches the published version.",
+            "commitFailed": "The draft couldn't be committed."
         },
         "usedFor": {
             "CONVERSATION_TITLE": "Conversation title",
@@ -2757,6 +2759,53 @@
         "DRY_RUN_MCP_TOOLS_CHANGED_MISSING_ADDED": "The server's tools have changed since you approved them (no longer offered: {{missing}}; newly offered (not approved): {{added}}). Re-connect it to approve the current list.",
         "DRY_RUN_MCP_TOOLS_CHANGED_MISSING_REWORDED": "The server's tools have changed since you approved them (no longer offered: {{missing}}; description changed: {{reworded}}). Re-connect it to approve the current list.",
         "DRY_RUN_MCP_TOOLS_CHANGED_ADDED_REWORDED": "The server's tools have changed since you approved them (newly offered (not approved): {{added}}; description changed: {{reworded}}). Re-connect it to approve the current list.",
-        "DRY_RUN_MCP_TOOLS_CHANGED_MISSING_ADDED_REWORDED": "The server's tools have changed since you approved them (no longer offered: {{missing}}; newly offered (not approved): {{added}}; description changed: {{reworded}}). Re-connect it to approve the current list."
+        "DRY_RUN_MCP_TOOLS_CHANGED_MISSING_ADDED_REWORDED": "The server's tools have changed since you approved them (no longer offered: {{missing}}; newly offered (not approved): {{added}}; description changed: {{reworded}}). Re-connect it to approve the current list.",
+        "VERSION_TYPE_UNKNOWN": "Unknown kind of item: '{{type}}'.",
+        "VERSION_ITEM_NOT_FOUND": "That item doesn't exist, or you can't see it.",
+        "VERSION_NOT_FOUND": "Version {{version}} doesn't exist.",
+        "VERSION_NOT_EDITABLE": "You can only read this item, so you can't change it.",
+        "VERSION_DRAFT_INVALID": "The draft can't be read: {{problem}}",
+        "VERSION_NOTHING_TO_COMMIT": "There's nothing to commit: you have no changes since v{{version}}.",
+        "VERSION_CHANGED_SINCE_DRAFT": "v{{current}} was committed after your draft started from v{{base}}. Restore v{{current}} or discard your draft to continue.",
+        "VERSION_DRAFT_CHANGED": "Your draft was saved somewhere else since you opened it. Reload to see it.",
+        "VERSION_MESSAGE_TOO_LONG": "A commit message can be at most {{max}} characters.",
+        "VERSION_TOO_LARGE": "This change touches {{count}} parts at once; at most {{max}} can change in one commit."
+    },
+    "versionHistory": {
+        "title": "History",
+        "intro": "Every committed version, newest first. Tick two to compare them, or restore one into your draft.",
+        "message": "Message",
+        "by": "By",
+        "system": "System",
+        "publishedBadge": "v{{version}} · published",
+        "compare": "Compare",
+        "restoreVersion": "Restore v{{version}} into your draft",
+        "restoreInto": "Put v{{version}} into your draft?",
+        "restoreReplaces": "This replaces your draft with v{{version}}.",
+        "restore": "Restore",
+        "cancel": "Cancel",
+        "draftNotice": "You have a draft from v{{version}} that isn't committed yet.",
+        "openDraft": "Open the editor",
+        "discardDraft": "Discard draft",
+        "discardConfirm": "Discard your draft? Its changes are lost.",
+        "discard": "Discard",
+        "compareTitle": "v{{older}} → v{{newer}}",
+        "compareNote": "Added text is highlighted; removed text is struck through.",
+        "closeCompare": "Close",
+        "same": "These versions are the same.",
+        "loading": "Loading…",
+        "older": "Show older versions",
+        "backToAgent": "Back to the agent",
+        "reason": {
+            "baseline": "Before history was kept",
+            "created": "Created",
+            "committed": "Committed",
+            "restored": "Restored v{{version}}",
+            "forked": "Forked from a System agent's v{{version}}",
+            "imported": "Imported",
+            "admin": "Changed by an admin",
+            "system": "Published by the system",
+            "learned": "Learned"
+        }
     }
 }
