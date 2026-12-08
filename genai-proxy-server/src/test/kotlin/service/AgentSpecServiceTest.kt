@@ -345,13 +345,14 @@ class AgentSpecServiceTest {
             nodes = listOf(
                 NewAgentNode("a", "RESPONSE_GENERATOR", "Agent", """{"output_key":"generated_response","input_template":"{original_query}"}"""),
                 // As older agents hold it: an empty inline helper list beside the tools.
-                NewAgentNode("t", "TOOL_EXECUTOR", "Tools", """{"tools":["web_search","generate_pdf"],"max_web_searches":3,"subagents":[]}"""),
+                NewAgentNode("t", "TOOL_EXECUTOR", "Tools", """{"tools":["web_search","generate_pdf"],"max_web_searches":3,"similarity_threshold":0.9,"subagents":[]}"""),
             ),
         ))
         val spec = specs.export("A", legacy.graphId)
         val agentConfig = spec["steps"]!!.jsonArray.single().jsonObject["config"]!!.jsonObject
         assertEquals(JsonArray(listOf(JsonPrimitive("web_search"), JsonPrimitive("generate_pdf"))), agentConfig["tools"])
         assertEquals(JsonPrimitive(3), agentConfig["maxWebSearches"])
+        assertEquals(JsonPrimitive(0.9), agentConfig["similarityThreshold"])
 
         val imported = specs.import("A", specs.render(spec, "yaml"), null, null).agent
         assertEquals("""{"tools":[]}""", imported.nodes.single { it.nodeType == "TOOL_EXECUTOR" }.config)

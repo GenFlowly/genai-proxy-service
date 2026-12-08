@@ -36,8 +36,8 @@ class _NoStore(ArtifactStore):
         raise AssertionError("similarity saves no files")
 
 
-def _context():
-    return ToolContext(customer_id="cust-1", store=_NoStore())
+def _context(threshold=None):
+    return ToolContext(customer_id="cust-1", store=_NoStore(), runtime={"similarity_threshold": threshold})
 
 
 def _fake_embeddings(texts, encoder, customer_id=None):
@@ -74,9 +74,9 @@ class _Embedding:
             p.stop()
 
 
-async def _run(args, missing_key=False):
+async def _run(args, missing_key=False, threshold=None):
     with _Embedding(missing_key) as embedding:
-        result = await SimilarityTool().run(args, _context())
+        result = await SimilarityTool().run(args, _context(threshold))
     return result, embedding.calls
 
 
@@ -94,10 +94,22 @@ class SimilarityToolTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(height["pairs"], [{"a": "c1", "b": "c2", "score": 0.97}])
         self.assertEqual((body["threshold"], body["model"]), (0.85, "voyage-4-large"))
 
-    async def test_raising_the_threshold_splits_a_borderline_cluster(self):
-        result, _ = await _run({"texts": CLAIMS, "threshold": 0.95})
+    async def test_raising_the_steps_threshold_splits_a_borderline_cluster(self):
+        result, _ = await _run({"texts": CLAIMS}, threshold=0.95)
 
         self.assertEqual(sorted(_clusters(result)), [["c1", "c2"], ["c3"], ["c4"], ["c5"]])
+        self.assertEqual(json.loads(result.content)["threshold"], 0.95)
+
+    async def test_the_model_cant_change_the_threshold(self):
+        self.assertNotIn("threshold", SimilarityTool.parameters["properties"])
+        result, _ = await _run({"texts": CLAIMS, "threshold": 0.95})
+
+        self.assertEqual(sorted(_clusters(result)), [["c1", "c2"], ["c3", "c4"], ["c5"]])
+
+    def test_a_threshold_out_of_range_or_unreadable_is_clamped_or_the_default(self):
+        self.assertEqual(
+            [similarity_tool.threshold_of(v) for v in (None, "x", 0.9, "0.7", 1.5, -1)],
+            [0.85, 0.85, 0.9, 0.7, 1.0, 0.0])
 
     async def test_501_texts_return_the_limit_error_without_embedding(self):
         texts = [{"id": str(i), "text": "x"} for i in range(501)]
@@ -190,30 +202,55 @@ class _Aligner:
         return _LLM(), None
 
 
+_ALIGN = {"output_key": "agreement", "input_template": "{original_query}", "tools": ["similarity"],
+          "include_conversation_history": False}
+
+
 class AlignStepTest(unittest.IsolatedAsyncioTestCase):
-    async def test_without_an_embedding_key_the_step_still_finishes(self):
+    async def _align(self, configs, missing_key=False):
         nodes = [{"nodeId": "Align", "nodeType": "QUERY_ANALYZER"}, {"nodeId": "T", "nodeType": "TOOL_EXECUTOR"}]
         record = {"graphId": "GR", "entryPoint": "Align", "maxIterations": 3, "edges": json.dumps({
             "edges": [{"from": "T", "to": "Align"}],
             "conditional_edges": [{"from": "Align", "condition_type": "tool_route",
                                    "routes": {"builtin": "T", "caller": "__end__", "none": "__end__"}}]})}
         workflow, limit = _build_workflow(record, nodes)
-        configs = {"Align": {"output_key": "agreement", "input_template": "{original_query}", "tools": ["similarity"],
-                             "include_conversation_history": False}, "T": {"tools": []}}
         state = {"customer_id": "cust-1", "client": "test", "data_type": "text", "request_source": "conversation",
                  "original_query": "q", "llm_credentials": {}, "llm_provider": "openai", "llm_model": "m",
                  "conversation_history": [], "query_images": [], "query_files": [], "tools": [],
                  "query_tool_results": [], "builtin_tools": ["similarity"], "loop_messages": [], "trace": [],
                  "scratch": {}, "usage": {}, "memory_enabled": False, "node_configs": configs}
         aligner = _Aligner()
-        with _Embedding(missing_key=True), \
+        with _Embedding(missing_key), \
                 patch.object(llm_node_module, "_build_llm_and_structured", side_effect=aligner.build), \
                 patch.object(llm_node_module, "credentials_for", return_value={}):
             result = await workflow.compile().ainvoke(state, config={"recursion_limit": limit})
+        return result, aligner.tool_results
+
+    async def test_without_an_embedding_key_the_step_still_finishes(self):
+        result, tool_results = await self._align({"Align": _ALIGN, "T": {"tools": []}}, missing_key=True)
 
         self.assertEqual(result["scratch"]["agreement"], "Grouped them myself.")
-        self.assertEqual(len(aligner.tool_results), 1)
-        self.assertIn("No embedding key on this account", aligner.tool_results[0])
+        self.assertEqual(len(tool_results), 1)
+        self.assertIn("No embedding key on this account", tool_results[0])
+
+    async def test_the_step_sets_the_threshold(self):
+        _, tool_results = await self._align({"Align": {**_ALIGN, "similarityThreshold": 0.95}, "T": {"tools": []}})
+
+        body = json.loads(tool_results[0])
+        self.assertEqual(body["threshold"], 0.95)
+        self.assertEqual(sorted(sorted(c["ids"]) for c in body["clusters"]), [["c1", "c2"], ["c3"], ["c4"], ["c5"]])
+
+    async def test_the_answering_step_reads_it_from_its_tools_step(self):
+        answering = {k: v for k, v in _ALIGN.items() if k != "tools"} | {"output_key": "generated_response"}
+        _, tool_results = await self._align(
+            {"Align": answering, "T": {"tools": ["similarity"], "similarity_threshold": 0.95}})
+
+        self.assertEqual(json.loads(tool_results[0])["threshold"], 0.95)
+
+    async def test_without_one_the_default(self):
+        _, tool_results = await self._align({"Align": _ALIGN, "T": {"tools": []}})
+
+        self.assertEqual(json.loads(tool_results[0])["threshold"], 0.85)
 
 
 if __name__ == "__main__":

@@ -472,6 +472,12 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
             denied, denied + searches_run, call_modes.count("exhausted"),
         )
 
+    # The similarity tool's threshold: the step's own, else its Tools step's,
+    # read like the web-search budget above.
+    similarity_threshold = config.get("similarity_threshold")
+    if own_tools_step and step_config.get("similarityThreshold") is not None:
+        similarity_threshold = step_config["similarityThreshold"]
+
     context = make_tool_context(customer_id, secrets=secrets_accessor(resolved))
 
     # Durable /runs path: spawned children run as DBOS child workflows whose
@@ -513,6 +519,7 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
         "memory_enabled": bool(state.get("memory_enabled")),
         # Scope and usage-log keys for search_memories (see MemoryContext).
         "memory_context": state.get("memory_context"),
+        "similarity_threshold": similarity_threshold,
     })
 
     # The assistant turn that made the calls, replayed to the model next

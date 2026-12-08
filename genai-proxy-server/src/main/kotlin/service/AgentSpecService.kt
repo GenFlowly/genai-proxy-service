@@ -218,7 +218,13 @@ class AgentSpecService(
     }
 
     /** A top-level step's tool loop, written as the step's `tools` list. */
-    private class Fold(val toolsStep: String, val next: String, val tools: List<String>?, val maxWebSearches: JsonElement?)
+    private class Fold(
+        val toolsStep: String,
+        val next: String,
+        val tools: List<String>?,
+        val maxWebSearches: JsonElement?,
+        val similarityThreshold: JsonElement?,
+    )
 
     /**
      * The tool loops a spec writes as `tools`: a Tools step only this step's
@@ -260,10 +266,10 @@ class AgentSpecService(
             val ownList = config.containsKey("tools")
             if (ownList) {
                 if (loopConfig.keys == setOf("tools") && arrayOf(loopConfig["tools"]).isEmpty()) {
-                    folds[step] = Fold(loop, next, null, null)
+                    folds[step] = Fold(loop, next, null, null, null)
                 }
             } else if (answering && toolsSteps == listOf(loop) && !anyOwnList && loopConfig.all { (k, v) ->
-                    k == "tools" || k == "max_web_searches" || (k == "subagents" && arrayOf(v).isEmpty())
+                    k == "tools" || k == "max_web_searches" || k == "similarity_threshold" || (k == "subagents" && arrayOf(v).isEmpty())
                 }) {
                 val listed = (loopConfig["tools"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 var tools = listed ?: UNLISTED_TOOLS_STEP_RUNS
@@ -271,7 +277,7 @@ class AgentSpecService(
                 if (listed != null && HelperService.callableHelperIdsOf(config.toString()).isNotEmpty() && "spawn_agent" !in tools) {
                     tools = tools + "spawn_agent"
                 }
-                folds[step] = Fold(loop, next, tools, loopConfig["max_web_searches"])
+                folds[step] = Fold(loop, next, tools, loopConfig["max_web_searches"], loopConfig["similarity_threshold"])
             }
         }
         return folds
@@ -296,6 +302,7 @@ class AgentSpecService(
         }
         if (fold?.tools != null && "tools" !in out) out["tools"] = JsonArray(fold.tools.map(::JsonPrimitive))
         if (fold?.maxWebSearches != null && "maxWebSearches" !in out) out["maxWebSearches"] = fold.maxWebSearches
+        if (fold?.similarityThreshold != null && "similarityThreshold" !in out) out["similarityThreshold"] = fold.similarityThreshold
         return JsonObject(out)
     }
 

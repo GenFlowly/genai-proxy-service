@@ -4,10 +4,11 @@ The Align step of a claim comparison calls it with the claims every vendor
 made; a judge model then labels agreement per group. Embeddings make the
 grouping consistent where the model alone would be uneven.
 
-Input: `texts`, a list of {id, text} (at most 500), and an optional
-`threshold` (cosine similarity, default 0.85). Output: every text in exactly
-one cluster; a cluster joins texts linked by a pair at or above the threshold,
-and lists those pairs with their scores.
+Input: `texts`, a list of {id, text} (at most 500). The step sets the
+threshold, the cosine similarity at which two texts count as the same (Tools →
+Similarity in the editor, default 0.85); the model can't change it. Output:
+every text in exactly one cluster; a cluster joins texts linked by a pair at
+or above the threshold, and lists those pairs with their scores.
 
 It embeds with the customer's own embedding model and key: the account's one
 embedding model (CustomerPreferences.embeddingModel, the model every category
@@ -69,6 +70,15 @@ def embedding_model_of(customer_id: str) -> tuple[str, str]:
     return ("openai" if name.startswith("text-embedding") else "voyage"), name
 
 
+def threshold_of(value) -> float:
+    """The step's threshold (cosine similarity, 0 to 1), or the default when it sets none."""
+    try:
+        threshold = DEFAULT_THRESHOLD if value is None else float(value)
+    except (TypeError, ValueError):
+        threshold = DEFAULT_THRESHOLD
+    return max(0.0, min(threshold, 1.0))
+
+
 def clusters(ids: list[str], vectors, threshold: float) -> tuple[list[dict], bool]:
     """Every id in exactly one cluster: texts linked by a pair at or above the
     threshold, directly or through others. Returns (clusters, pairs_truncated)."""
@@ -128,13 +138,6 @@ class SimilarityTool(GraphTool):
                     "required": ["id", "text"],
                 },
             },
-            "threshold": {
-                "type": "number",
-                "description": (
-                    f"Cosine similarity from 0 to 1 at which two texts count as the same "
-                    f"(default {DEFAULT_THRESHOLD}). Raise it to split loose groups."
-                ),
-            },
         },
         "required": ["texts"],
     }
@@ -156,11 +159,7 @@ class SimilarityTool(GraphTool):
             bodies.append(str(entry["text"]))
         if len(set(ids)) != len(ids):
             return ToolResult(content="Error: every text needs its own id.")
-        try:
-            threshold = float(args.get("threshold", DEFAULT_THRESHOLD))
-        except (TypeError, ValueError):
-            threshold = DEFAULT_THRESHOLD
-        threshold = max(0.0, min(threshold, 1.0))
+        threshold = threshold_of(context.runtime.get("similarity_threshold"))
 
         # Imported here: pulls in the embedding stack, which registry
         # construction must not pay for.
