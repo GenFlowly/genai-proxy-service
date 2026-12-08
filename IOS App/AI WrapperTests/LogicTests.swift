@@ -2638,20 +2638,6 @@ struct DetailPageTests {
         #expect(condensed.map(\.text).joined().contains("…"))
     }
 
-    @Test func instructionHistoryComparesEachVersionWithTheOneBefore() {
-        let v1 = InstructionResponse(id: "I", version: 1, name: "VC", instruction: "You are a VC.", createdAt: "2026-09-03T09:41:00Z")
-        let v2 = InstructionResponse(id: "I", version: 2, name: "AI VC", instruction: "You are a VC. Be critical.", createdAt: "2026-10-28T14:10:00Z")
-        var viewed: Int?
-        let entries = InstructionLabels.history([v2, v1]) { viewed = $0 }
-
-        #expect(entries.map(\.title) == ["Edited", "Created"])
-        #expect(entries[0].current && entries[0].view == nil)
-        #expect(entries[0].facts.map(\.label) == ["Name", "Change"])
-        #expect(entries[1].facts.map(\.label) == ["Text"])
-        entries[1].view?.action()
-        #expect(viewed == 1)
-    }
-
     @Test func onlyCoreInProfileAppliesToEveryConversation() {
         let store = MemoriesStore()
         store.projects = [Project(projectId: "PRJ1", name: "Market research")]

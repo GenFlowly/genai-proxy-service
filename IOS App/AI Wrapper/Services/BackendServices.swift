@@ -301,6 +301,52 @@ enum InstructionService {
     }
 }
 
+// MARK: - Versioning (src/services/versioningService.ts)
+
+/// One versioning system for agents, instructions and memories: your draft, Commit, history
+/// and Restore. `type` is the path the server knows the kind of item by ("instructions").
+enum VersioningService {
+    private static func itemURL(_ type: String, _ id: String) -> URL {
+        AppConfig.backendBaseURL.appendingPathComponent("api/v1/versioning/\(type)").appendingPathComponent(id)
+    }
+
+    /// An item's versions, newest first, `limit` at a time, below `before` when given.
+    static func history(token: String, type: String, id: String, before: Int? = nil, limit: Int = 50) async throws -> VersionHistoryResponse {
+        var components = URLComponents(url: itemURL(type, id).appendingPathComponent("versions"), resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "limit", value: String(limit))] + (before.map { [URLQueryItem(name: "before", value: String($0))] } ?? [])
+        return try await APIClient.requestJSON(components.url!, token: token, as: VersionHistoryResponse.self)
+    }
+
+    static func version<Snapshot: Codable>(token: String, type: String, id: String, version: Int, as: Snapshot.Type) async throws -> VersionDetail<Snapshot> {
+        try await APIClient.requestJSON(itemURL(type, id).appendingPathComponent("versions/\(version)"), token: token, as: VersionDetail<Snapshot>.self)
+    }
+
+    static func draft<Snapshot: Codable>(token: String, type: String, id: String, as: Snapshot.Type) async throws -> DraftState<Snapshot> {
+        try await APIClient.requestJSON(itemURL(type, id).appendingPathComponent("draft"), token: token, as: DraftState<Snapshot>.self)
+    }
+
+    /// Saves your draft over the one at `rev` (none when nil); 409 when it was saved elsewhere since.
+    static func saveDraft<Snapshot: Codable>(token: String, type: String, id: String, request: SaveDraftRequest<Snapshot>) async throws -> DraftState<Snapshot> {
+        try await APIClient.requestJSON(itemURL(type, id).appendingPathComponent("draft"), method: .put, token: token, body: request, as: DraftState<Snapshot>.self)
+    }
+
+    static func discardDraft(token: String, type: String, id: String, rev: Int?) async throws {
+        var components = URLComponents(url: itemURL(type, id).appendingPathComponent("draft"), resolvingAgainstBaseURL: false)!
+        if let rev { components.queryItems = [URLQueryItem(name: "rev", value: String(rev))] }
+        _ = try await APIClient.request(components.url!, method: .delete, token: token)
+    }
+
+    /// Makes your draft at `rev` the next version, what chats and the apps run.
+    static func commit(token: String, type: String, id: String, request: CommitDraftRequest) async throws -> CommitDraftResponse {
+        try await APIClient.requestJSON(itemURL(type, id).appendingPathComponent("commit"), method: .post, token: token, body: request, as: CommitDraftResponse.self)
+    }
+
+    /// Puts `version` into your draft, replacing the one at `rev`.
+    static func restore<Snapshot: Codable>(token: String, type: String, id: String, request: RestoreVersionRequest, as: Snapshot.Type) async throws -> DraftState<Snapshot> {
+        try await APIClient.requestJSON(itemURL(type, id).appendingPathComponent("restore"), method: .post, token: token, body: request, as: DraftState<Snapshot>.self)
+    }
+}
+
 // MARK: - Models list (src/services/getTextGenerationModelsService.ts)
 
 enum TextGenerationModelsService {

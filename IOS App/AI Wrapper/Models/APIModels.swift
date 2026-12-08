@@ -123,6 +123,86 @@ struct CreateInstructionRequest: Codable {
     var existingInstructionId: String?
 }
 
+// MARK: - Versioning (src/services/versioningService.ts)
+
+/// One committed version, without its contents.
+struct VersionSummary: Codable, Identifiable, Equatable {
+    var version: Int
+    var createdAt: String?
+    var authorId: String
+    var authorName: String?
+    /// BASELINE | CREATED | COMMITTED | RESTORED | FORKED | IMPORTED | ADMIN | SYSTEM | LEARNED
+    var reason: String
+    var message: String?
+    var details: [String: String]?
+    var id: Int { version }
+}
+
+/// Your draft of an item, without its contents.
+struct DraftSummary: Codable, Equatable {
+    var baseVersion: Int
+    var rev: Int
+    var updatedAt: String?
+    var restoredFrom: Int?
+}
+
+struct VersionHistoryResponse: Codable {
+    var type: String
+    var entityId: String
+    /// The version chats and the apps run.
+    var publishedVersion: Int
+    var versions: [VersionSummary]
+    var nextBefore: Int?
+    var draft: DraftSummary?
+}
+
+struct VersionDetail<Snapshot: Codable>: Codable {
+    var summary: VersionSummary
+    var snapshot: Snapshot?
+    /// The item as text, for comparing two versions.
+    var text: String
+}
+
+struct DraftState<Snapshot: Codable>: Codable {
+    var publishedVersion: Int
+    /// None when you have no changes: you edit the published version.
+    var draft: DraftSummary?
+    var snapshot: Snapshot?
+}
+
+/// A snapshot read only for what comes with it (a version's text, the draft a restore left).
+struct AnySnapshot: Codable, Equatable {
+    init() {}
+    init(from decoder: Decoder) throws {}
+    func encode(to encoder: Encoder) throws {}
+}
+
+/// An instruction as a version keeps it.
+struct InstructionSnapshot: Codable, Equatable {
+    var name: String
+    var instruction: String
+}
+
+struct SaveDraftRequest<Snapshot: Codable>: Codable {
+    var baseVersion: Int
+    var rev: Int?
+    var snapshot: Snapshot
+}
+
+struct CommitDraftRequest: Codable {
+    var rev: Int
+    var message: String?
+}
+
+struct CommitDraftResponse: Codable {
+    var version: Int
+}
+
+struct RestoreVersionRequest: Codable {
+    var version: Int
+    var rev: Int?
+}
+
 struct GetCustomerInstructionListResponse: Codable {
     var instructions: [InstructionResponse]
 }
