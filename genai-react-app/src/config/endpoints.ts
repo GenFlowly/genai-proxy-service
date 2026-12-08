@@ -77,6 +77,7 @@ export const endpoints = {
     requestAgentMapping: (requestType: string) => `${BASE}${API_PREFIX}/request-agents/${requestType}`,
     getAgent: (graphId: string) => `${BASE}${API_PREFIX}/agents/${graphId}`,
     agentValidation: (graphId: string) => `${BASE}${API_PREFIX}/agents/${graphId}/validation`,
+    agentTestRuns: (graphId: string) => `${BASE}${API_PREFIX}/agents/${encodeURIComponent(graphId)}/test-runs`,
     agentSpec: `${BASE}${API_PREFIX}/agents/spec`,
     agentCheck: `${BASE}${API_PREFIX}/agents/check`,
     agentSpecValidate: `${BASE}${API_PREFIX}/agents/validate`,

@@ -11,6 +11,7 @@ import * as nodePresetsService from '../../../services/nodePresetsService';
 import * as helpersService from '../../../services/helpersService';
 import * as agentSpecService from '../../../services/agentSpecService';
 import { generateTextStream } from '../../../services/generateTextStreamService';
+import * as testRunsService from '../../../services/agentTestRunsService';
 import { cancelGeneration } from '../../../services/cancelGenerationService';
 import { resumeRun } from '../../../services/resumeRunService';
 import type { Agent } from '../../../models/agents.models';
@@ -37,6 +38,9 @@ jest.mock('@genflowly/component-library', () => ({
     },
     TextContainer: ({ content }: { content: string }) => <div data-testid="answer">{content}</div>,
     appendActivity: (list: unknown[] | null, event: unknown) => [...(list ?? []), event],
+    formatUsd: (usd: number) => `$${usd.toFixed(4)}`,
+    formatServerDateTime: (iso: string) => iso,
+    formatDuration: (ms: number | null) => (ms == null ? '' : `${(ms / 1000).toFixed(1)}s`),
     Icon: ({ src }: { src: string }) => <span data-testid="icon" data-src={src} />,
     catalogIdFor: (id: string) => ({ OPENAI: 'openai', CLAUDE: 'anthropic', GEMINI: 'gemini' } as Record<string, string>)[id] ?? id,
     // Trimmed stand-in for the library's primitive metadata (hasPrompt derivation)
@@ -108,6 +112,12 @@ jest.mock('../../../services/versioningService', () => ({
 }));
 jest.mock('../../../services/instructionService', () => ({
     getCustomerInstructions: jest.fn(),
+}));
+jest.mock('../../../services/agentTestRunsService', () => ({
+    listTestRuns: jest.fn(),
+    getTestRun: jest.fn(),
+    deleteTestRun: jest.fn(),
+    deleteAllTestRuns: jest.fn(),
 }));
 
 jest.mock('../../../services/nodePresetsService', () => ({
@@ -286,6 +296,7 @@ describe('GraphAgentEditorPage', () => {
         mockEditorProps = null;
         mockTryItProps = null;
         mockAIConfigs = mockDefaultAIConfigs;
+        (testRunsService.listTestRuns as jest.Mock).mockResolvedValue([]);
         setViewport(true);
         (useAuth as jest.Mock).mockReturnValue({
             getAccessTokenSilently: jest.fn().mockResolvedValue(mockToken),
@@ -1034,6 +1045,101 @@ describe('GraphAgentEditorPage', () => {
 
     const turnStart = { v: 2, at: 0, type: 'turn.start' };
     const turnEnd = { v: 2, at: 9600, type: 'turn.end', outcome: 'completed', duration_ms: 9600 };
+
+    const kept = (n: number, over: Partial<testRunsService.SavedTestRun> = {}): testRunsService.SavedTestRun => ({
+        id: `2026-12-0${n}T09:00:00Z#test_CU1_${n}`, graphId: 'graph-001', question: `Question ${n}?`, version: 1, draft: false,
+        vendor: 'OPENAI', model: 'gpt-5.4-nano', startedAt: `2026-12-0${n}T09:00:00Z`, durationMs: 4900, status: 'done',
+        inputTokens: 300, outputTokens: 174, costUsd: 0.0002, ...over,
+    });
+
+    test('kept runs load with the agent, newest first, numbered from the oldest, with what ran them', async () => {
+        (testRunsService.listTestRuns as jest.Mock).mockResolvedValue([kept(2, { draft: true, version: 1 }), kept(1, { version: 0 })]);
+        await renderLoadedEditor();
+
+        await waitFor(() => expect(mockTryItProps.runs).toHaveLength(2));
+        expect(testRunsService.listTestRuns).toHaveBeenCalledWith(mockToken, 'graph-001');
+        const [newer, older] = mockTryItProps.runs;
+        expect(newer).toMatchObject({ number: 2, question: 'Question 2?', detail: 'Draft from v1 · gpt-5.4-nano · $0.0002', editedSince: false });
+        expect(older).toMatchObject({ number: 1, detail: 'v0 · gpt-5.4-nano · $0.0002', editedSince: true });
+    });
+
+    test('a kept run shows on the steps once its log loads', async () => {
+        (testRunsService.listTestRuns as jest.Mock).mockResolvedValue([kept(1)]);
+        (testRunsService.getTestRun as jest.Mock).mockResolvedValue({
+            run: kept(1), response: 'About 330 m.', activity: [turnStart, turnEnd], error: null, stopReason: null,
+        });
+        await renderLoadedEditor();
+        await waitFor(() => expect(mockTryItProps.runs).toHaveLength(1));
+
+        act(() => mockTryItProps.onShowRun(kept(1).id));
+
+        await waitFor(() => expect(mockEditorProps.run?.events).toEqual([turnStart, turnEnd]));
+        expect(testRunsService.getTestRun).toHaveBeenCalledWith(mockToken, 'graph-001', kept(1).id);
+        expect(mockEditorProps.runName).toBe('Run 1');
+        render(mockEditorProps.run.answer);
+        expect(screen.getByTestId('answer')).toHaveTextContent('About 330 m.');
+    });
+
+    test('a finished run becomes the kept one, still shown', async () => {
+        (testRunsService.listTestRuns as jest.Mock)
+            .mockResolvedValueOnce([kept(1)])
+            .mockResolvedValueOnce([kept(2, { id: '2026-12-02T09:00:00Z#test_CU1_new' }), kept(1)]);
+        (generateTextStream as jest.Mock).mockImplementation(
+            async (_token, _request, onDelta, _onMetadata, onActivity, _signal, _onSources, _u, _onAwait, _onReset, _onStop, handlers) => {
+                handlers.onRun('test_CU1_new');
+                onActivity(turnStart);
+                onDelta('About 330 m.');
+                onActivity(turnEnd);
+            }
+        );
+        await renderLoadedEditor();
+        await waitFor(() => expect(mockTryItProps.runs).toHaveLength(1));
+
+        await settle((await tryIt('How tall is the Eiffel Tower?')).finished);
+
+        const fresh = mockTryItProps.runs.find((r: any) => r.number === 2);
+        expect(fresh).toMatchObject({ id: '2026-12-02T09:00:00Z#test_CU1_new', answer: 'About 330 m.', detail: 'v1 · gpt-5.4-nano · $0.0002' });
+        expect(mockTryItProps.shownRunId).toBe('2026-12-02T09:00:00Z#test_CU1_new');
+        expect(mockEditorProps.run.events).toEqual([turnStart, turnEnd]);
+    });
+
+    test('a kept run deletes, and so do all of them', async () => {
+        (testRunsService.listTestRuns as jest.Mock).mockResolvedValue([kept(2), kept(1)]);
+        (testRunsService.deleteTestRun as jest.Mock).mockResolvedValue(undefined);
+        (testRunsService.deleteAllTestRuns as jest.Mock).mockResolvedValue(1);
+        await renderLoadedEditor();
+        await waitFor(() => expect(mockTryItProps.runs).toHaveLength(2));
+
+        await act(async () => mockTryItProps.onDeleteRun(kept(2).id));
+        expect(testRunsService.deleteTestRun).toHaveBeenCalledWith(mockToken, 'graph-001', kept(2).id);
+        expect(mockTryItProps.runs.map((r: any) => r.number)).toEqual([1]);
+
+        await act(async () => mockTryItProps.onDeleteAll());
+        expect(testRunsService.deleteAllTestRuns).toHaveBeenCalledWith(mockToken, 'graph-001');
+        expect(mockTryItProps.runs).toEqual([]);
+    });
+
+    test('Compare shows two kept runs side by side in place of the steps', async () => {
+        (testRunsService.listTestRuns as jest.Mock).mockResolvedValue([kept(2, { model: 'grok-4.3' }), kept(1)]);
+        (testRunsService.getTestRun as jest.Mock).mockImplementation(async (_t, _g, id: string) => ({
+            run: id === kept(2).id ? kept(2) : kept(1), response: `Answer of ${id}`, activity: [turnStart, turnEnd],
+        }));
+        await renderLoadedEditor();
+        await waitFor(() => expect(mockTryItProps.runs).toHaveLength(2));
+
+        act(() => mockTryItProps.onShowRun(kept(2).id));
+        act(() => mockTryItProps.onCompare([kept(2).id, kept(1).id]));
+        expect(mockTryItProps.shownRunId).toBeNull();
+
+        await waitFor(() => expect(testRunsService.getTestRun).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(mockEditorProps.compare?.runs[0].run.answer).toBeTruthy());
+        const [a, b] = mockEditorProps.compare.runs;
+        expect([a.name, b.name]).toEqual(['Run 2', 'Run 1']);
+        expect(a).toMatchObject({ statusText: 'Answered', question: 'Question 2?', facts: ['v1 of the agent', 'grok-4.3', '4.9s', '474 tokens', '$0.0002'] });
+
+        act(() => mockEditorProps.compare.onClose());
+        expect(mockEditorProps.compare).toBeNull();
+    });
 
     test('Try it runs the saved agent as a test run, with no conversation', async () => {
         (generateTextStream as jest.Mock).mockImplementation(

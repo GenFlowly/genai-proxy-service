@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { AgentEditor, AgentTryIt, DEFAULT_NODE_TYPE_INFOS, Icon, TextContainer } from '@genflowly/component-library'
+import { AgentEditor, AgentTryIt, DEFAULT_NODE_TYPE_INFOS, Icon, TextContainer, formatDuration, formatUsd } from '@genflowly/component-library'
+import type { CompareRun } from '@genflowly/component-library'
 import type {
     AgentGraph,
     AgentSpecApi,
@@ -16,7 +17,9 @@ import MobileHeader from '../../../components/widgets/MobileHeader/MobileHeader'
 import { useAuth } from '../../../context/AuthContext'
 import { useAI } from '../../../context/AIContext'
 import { RunReplyBox } from '../../../components/widgets/CenterWidgets/ConversationListWidget/RunReplyBox'
-import { useAgentTestRuns } from './useAgentTestRuns'
+import { AgentTestRun, useAgentTestRuns } from './useAgentTestRuns'
+import { formatServerDateTime } from '../../../utils/timeUtils'
+import { SavedTestRun } from '../../../services/agentTestRunsService'
 import { useLayout } from '../../../context/LayoutContext'
 import { useDocumentTitle } from '../../../hooks/useDocumentTitle'
 import { applyAgentToCaches, checkAgentDraft, createGraphAgent, forkAgent, getAgent, getAgentValidation, getCachedAgent } from '../../../services/agentsService'
@@ -296,7 +299,87 @@ export default function GraphAgentEditorPage() {
         justNow: t('agentsPage.graphEditorPage.tryIt.justNow'),
         minutesAgo: t('agentsPage.graphEditorPage.tryIt.minutesAgo'),
         testRun: t('agentsPage.graphEditorPage.tryIt.testRun'),
+        runsTitle: t('agentsPage.graphEditorPage.tryIt.runsTitle'),
+        runsCount: t('agentsPage.graphEditorPage.tryIt.runsCount'),
+        runName: t('agentsPage.graphEditorPage.tryIt.runNameRaw'),
+        rowDone: t('agentsPage.graphEditorPage.tryIt.rowDone'),
+        rowRunning: t('agentsPage.graphEditorPage.tryIt.rowRunning'),
+        rowStopped: t('agentsPage.graphEditorPage.tryIt.rowStopped'),
+        rowFailed: t('agentsPage.graphEditorPage.tryIt.rowFailed'),
+        editedSince: t('agentsPage.graphEditorPage.tryIt.editedSince'),
+        compare: t('agentsPage.graphEditorPage.tryIt.compare'),
+        compareHint: t('agentsPage.graphEditorPage.tryIt.compareHint'),
+        compareTicked: t('agentsPage.graphEditorPage.tryIt.compareTicked'),
+        compareCancel: t('agentsPage.graphEditorPage.tryIt.cancel'),
+        deleteRun: t('agentsPage.graphEditorPage.tryIt.deleteRun'),
+        moreRuns: t('agentsPage.graphEditorPage.tryIt.moreRuns'),
+        deleteAllConfirm: t('agentsPage.graphEditorPage.tryIt.deleteAllConfirm'),
+        deleteAll: t('agentsPage.graphEditorPage.tryIt.deleteAll'),
+        cancel: t('agentsPage.graphEditorPage.tryIt.cancel'),
     }), [t])
+    const compareLabels = useMemo(() => ({
+        sameQuestion: t('agentsPage.graphEditorPage.tryIt.sameQuestion'),
+        question: t('agentsPage.graphEditorPage.tryIt.question'),
+        response: t('agentsPage.graphEditorPage.tryIt.response'),
+        didNotRun: t('agentsPage.graphEditorPage.tryIt.didNotRun'),
+        noOutput: t('agentsPage.graphEditorPage.tryIt.noOutput'),
+        wroteResponse: t('agentsPage.graphEditorPage.tryIt.wroteResponse'),
+        cut: t('agentsPage.graphEditorPage.tryIt.cut'),
+    }), [t])
+    const publishedVersion = agent?.version ?? 1
+    const versionLabel = useCallback((saved: SavedTestRun) => (saved.draft
+        ? t('agentsPage.graphEditorPage.tryIt.draftFrom', { version: saved.version })
+        : t('agentsPage.graphEditorPage.tryIt.versionN', { version: saved.version })), [t])
+    // Each kept run says what ran it: the version (your draft, else a commit), the model and the cost.
+    const tryItRuns = useMemo(() => testRuns.runs.map(run => (run.saved ? {
+        ...run,
+        detail: [versionLabel(run.saved), run.saved.model, run.saved.costUsd != null ? formatUsd(run.saved.costUsd) : null]
+            .filter(Boolean).join(' · '),
+        editedSince: run.saved.version !== publishedVersion,
+    } : run)), [testRuns.runs, versionLabel, publishedVersion])
+    const [compareIds, setCompareIds] = useState<[string, string] | null>(null)
+    const startCompare = useCallback((ids: [string, string]) => {
+        testRuns.showRun(null)
+        setCompareIds(ids)
+        testRuns.loadRuns(ids).catch(e => setErrorMessage(e instanceof Error ? e.message : String(e)))
+    }, [testRuns])
+    const compareRuns = compareIds?.map(id => testRuns.runs.find(r => r.id === id))
+    const compare = compareRuns && compareRuns.every(Boolean) ? {
+        runs: (compareRuns as AgentTestRun[]).map((run): CompareRun => {
+            const saved = run.saved
+            const tokens = (saved?.inputTokens ?? 0) + (saved?.outputTokens ?? 0)
+            return {
+                id: run.id,
+                name: t('agentsPage.graphEditorPage.tryIt.runName', { n: run.number }),
+                status: run.status,
+                statusText: t(`agentsPage.graphEditorPage.tryIt.ended.${run.status}`),
+                when: formatServerDateTime(new Date(run.startedAt).toISOString()),
+                facts: [
+                    saved ? t('agentsPage.graphEditorPage.tryIt.ofTheAgent', { version: versionLabel(saved) }) : null,
+                    saved?.model ?? null,
+                    formatDuration(run.durationMs) || null,
+                    tokens ? t('agentsPage.graphEditorPage.tryIt.tokens', { count: tokens }) : null,
+                    saved?.costUsd != null ? formatUsd(saved.costUsd) : null,
+                ].filter((fact): fact is string => !!fact),
+                question: run.question ?? '',
+                run: {
+                    events: run.events,
+                    isLive: false,
+                    answer: run.answer ? <TextContainer content={run.answer} variant="turn" /> : undefined,
+                },
+            }
+        }) as [CompareRun, CompareRun],
+        onClose: () => setCompareIds(null),
+        labels: compareLabels,
+    } : null
+    const deleteRun = useCallback((id: string) => {
+        if (compareIds?.includes(id)) setCompareIds(null)
+        testRuns.deleteRun(id).catch(e => setErrorMessage(e instanceof Error ? e.message : String(e)))
+    }, [testRuns, compareIds])
+    const deleteAllRuns = useCallback(() => {
+        setCompareIds(null)
+        testRuns.deleteAll().catch(e => setErrorMessage(e instanceof Error ? e.message : String(e)))
+    }, [testRuns])
     const tryItDisabled = isNew
         ? t('agentsPage.graphEditorPage.tryIt.saveFirst')
         : !tryItConfig
@@ -839,9 +922,15 @@ export default function GraphAgentEditorPage() {
                                 onPromptChange={testRuns.setPrompt}
                                 onRun={runTryIt}
                                 onStop={testRuns.stop}
-                                runs={testRuns.runs}
+                                runs={tryItRuns}
                                 shownRunId={testRuns.shownRunId}
-                                onShowRun={testRuns.setShownRunId}
+                                onShowRun={id => {
+                                    setCompareIds(null)
+                                    testRuns.showRun(id)
+                                }}
+                                onDeleteRun={deleteRun}
+                                onDeleteAll={deleteAllRuns}
+                                onCompare={startCompare}
                                 replyBox={shownRun?.awaiting ? (
                                     <RunReplyBox
                                         prompt={shownRun.awaiting.prompt}
@@ -859,7 +948,8 @@ export default function GraphAgentEditorPage() {
                             answer: shownRun.answer ? <TextContainer content={shownRun.answer} variant="turn" /> : undefined,
                         } : null}
                         runName={shownRun ? t('agentsPage.graphEditorPage.tryIt.runName', { n: shownRun.number }) : undefined}
-                        onHideRun={() => testRuns.setShownRunId(null)}
+                        onHideRun={() => testRuns.showRun(null)}
+                        compare={compare}
                     />
                 </div>
             )}
