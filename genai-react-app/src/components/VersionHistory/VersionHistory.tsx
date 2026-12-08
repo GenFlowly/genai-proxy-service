@@ -21,8 +21,14 @@ export interface VersionHistoryProps {
     editable: boolean
     /** After Restore put [version] into your draft: open the editor on it. */
     onRestored?: (version: number) => void
-    /** Facts a kind of item adds to a version (a memory: the chat it was learned from). */
-    describe?: (summary: VersionSummary) => TimelineEntry['facts']
+    /**
+     * What a kind of item adds to a version: facts shown first, and its own
+     * title, chat, inference link or lines above the actions (a memory: what
+     * it was learned from, where it moved).
+     */
+    describe?: (summary: VersionSummary) => Partial<Pick<TimelineEntry, 'title' | 'conversation' | 'facts' | 'extra' | 'inference'>>
+    /** How a linked chat reads when it has no title, or is gone. */
+    conversationLabels?: { untitled: string; deleted: string }
     /** Opens the editor on your draft. */
     onOpenDraft?: () => void
     /** Where a version is shown on its own; adds a View link to each older one. */
@@ -38,7 +44,7 @@ const PAGE = 50
  * The same for agents, instructions and memories.
  */
 export default function VersionHistory({
-    type, entityId, editable, onRestored, describe, onOpenDraft, viewPath, 'data-testid': testId = 'version-history',
+    type, entityId, editable, onRestored, describe, conversationLabels, onOpenDraft, viewPath, 'data-testid': testId = 'version-history',
 }: VersionHistoryProps): React.ReactElement {
     const { t } = useTranslation()
     const { getAccessTokenSilently } = useAuth()
@@ -129,25 +135,30 @@ export default function VersionHistory({
             case 'BASELINE': return t('versionHistory.reason.baseline')
             case 'CREATED': return t('versionHistory.reason.created')
             case 'RESTORED': return t('versionHistory.reason.restored', { version: details.restoredFrom ?? '?' })
-            case 'FORKED': return t('versionHistory.reason.forked', { version: details.forkedFromVersion ?? '?' })
+            case 'FORKED': return t(type === 'agents' ? 'versionHistory.reason.forked' : 'versionHistory.reason.forkedCopy', { version: details.forkedFromVersion ?? '?' })
             case 'IMPORTED': return t('versionHistory.reason.imported')
             case 'ADMIN': return t('versionHistory.reason.admin')
             case 'SYSTEM': return t('versionHistory.reason.system')
             case 'LEARNED': return t('versionHistory.reason.learned')
+            case 'MOVED': return t('versionHistory.reason.moved')
+            case 'COPIED': return t('versionHistory.reason.copied')
+            case 'REMOVED_FROM_PROJECT': return t('versionHistory.reason.removedFromProject')
             default: return t('versionHistory.reason.committed')
         }
     }
 
     const entries: TimelineEntry[] = versions.map(summary => {
         const current = summary.version === published
-        const facts: TimelineEntry['facts'] = []
+        const described = describe?.(summary) ?? {}
+        const facts: TimelineEntry['facts'] = [...(described.facts ?? [])]
         if (summary.message) facts.push({ label: t('versionHistory.message'), value: summary.message })
         const author = summary.authorName ?? (summary.authorId === 'System' ? t('versionHistory.system') : null)
         if (author) facts.push({ label: t('versionHistory.by'), value: author })
-        facts.push(...(describe?.(summary) ?? []))
         return {
             key: `v${summary.version}`,
-            title: title(summary),
+            title: described.title ?? title(summary),
+            conversation: described.conversation,
+            inference: described.inference,
             badge: current ? t('versionHistory.publishedBadge', { version: summary.version }) : `v${summary.version}`,
             current,
             date: summary.createdAt ? formatServerDateTime(summary.createdAt) : '',
@@ -156,6 +167,8 @@ export default function VersionHistory({
                 ? { label: t('versionHistory.view', { version: summary.version }), to: viewPath(summary.version) }
                 : undefined,
             extra: (
+                <>
+                {described.extra}
                 <div className={styles.actions}>
                     <label className={styles.pick}>
                         <input
@@ -193,6 +206,7 @@ export default function VersionHistory({
                         </button>
                     ))}
                 </div>
+                </>
             ),
         }
     })
@@ -257,7 +271,12 @@ export default function VersionHistory({
             )}
             {loading && versions.length === 0 && <div className={detailStyles.state}>{t('versionHistory.loading')}</div>}
             {versions.length > 0 && (
-                <Timeline entries={entries} label={t('versionHistory.title')} untitled="" deleted="" />
+                <Timeline
+                    entries={entries}
+                    label={t('versionHistory.title')}
+                    untitled={conversationLabels?.untitled ?? ''}
+                    deleted={conversationLabels?.deleted ?? ''}
+                />
             )}
             {nextBefore != null && (
                 <button

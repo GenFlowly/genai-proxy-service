@@ -1,11 +1,12 @@
 import React from 'react'
 import { useNavigate } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { DetailShell, Timeline, detailStyles as styles } from '../../components/DetailPage/DetailParts'
+import { DetailShell, detailStyles as styles } from '../../components/DetailPage/DetailParts'
+import VersionHistory from '../../components/VersionHistory/VersionHistory'
 import { useResponsiveBreakpoints } from '../../hooks/useResponsiveBreakpoints'
-import { memoryHistory, memorySubPath, useMemoryPage } from './memoryDetail'
+import { describeMemoryVersions, memorySubPath, useMemoryPage } from './memoryDetail'
 
-/** A memory's history on its own page: every change, with what caused it. */
+/** A memory's history on its own page: every change with what caused it; compare any two, restore one into your draft. */
 export default function MemoryHistoryPage(): React.ReactElement {
     const { t } = useTranslation()
     const navigate = useNavigate()
@@ -30,15 +31,16 @@ export default function MemoryHistoryPage(): React.ReactElement {
             {detailQuery.isPending && <div className={styles.state}>{t('memoryPage.list.loading')}</div>}
             {detailQuery.isError && <div className={styles.state}>{t('memoryPage.detail.loadFailed')}</div>}
             {memory && detail && (
-                <>
-                    <p className={styles.intro}>{t('memoryPage.page.historyIntro')}</p>
-                    <Timeline
-                        entries={memoryHistory(detail.changes, memory, names, scope)}
-                        label={t('memoryPage.page.history')}
-                        untitled={t('memoryPage.changes.untitledConversation')}
-                        deleted={t('memoryPage.changes.deletedConversation')}
-                    />
-                </>
+                <VersionHistory
+                    type="memories"
+                    entityId={memory.memoryId}
+                    editable
+                    onRestored={() => navigate(memorySubPath(memory.memoryId, '/edit', scope))}
+                    onOpenDraft={() => navigate(memorySubPath(memory.memoryId, '/edit', scope))}
+                    describe={describeMemoryVersions(detail.changes, memory, names, scope)}
+                    conversationLabels={{ untitled: t('memoryPage.changes.untitledConversation'), deleted: t('memoryPage.changes.deletedConversation') }}
+                    viewPath={version => memorySubPath(memory.memoryId, '', scope, { version: String(version) })}
+                />
             )}
         </DetailShell>
     )

@@ -4,6 +4,7 @@ import i18n from '../../i18n'
 import { useMemoryDetail, useProjects } from '../../hooks/queries/useMemories'
 import { DiffText, TimelineEntry, ConversationItem, detailStyles } from '../../components/DetailPage/DetailParts'
 import { CustomerMemory, MemoryChange, MemoryPlacement, MemoryScope, MemoryUsage, placementIn, scopeFromParam, scopeToParam } from '../../models/memory.models'
+import { VersionSummary } from '../../services/versioningService'
 import { formatServerDateOnly, formatServerDateTime, formatServerTime } from '../../utils/timeUtils'
 import { ProjectNames, changeTitle, kindLabel, placementsLabel, projectLabel, projectNames } from './memoryLabels'
 
@@ -37,64 +38,67 @@ export function memorySubPath(memoryId: string, suffix: string, scope: MemorySco
     return `/memory/${encodeURIComponent(memoryId)}${suffix}${search ? `?${search}` : ''}`
 }
 
-/** A memory's changes as a timeline, newest first. */
-export function memoryHistory(
+/**
+ * What a memory's version shows beyond the shared history: what made the
+ * change (the chat, your words, why), how the text changed, where it moved,
+ * and how it was inferred.
+ */
+export function memoryVersionParts(
+    change: MemoryChange,
+    memory: CustomerMemory,
+    names: ProjectNames,
+    scope: MemoryScope | null,
+): Partial<Pick<TimelineEntry, 'title' | 'conversation' | 'facts' | 'extra' | 'inference'>> {
+    const facts: TimelineEntry['facts'] = []
+    if (change.type === 'LEGACY') {
+        facts.push({
+            label: i18n.t('memoryPage.changes.note'),
+            value: i18n.t('memoryPage.changes.legacyNote', { date: formatServerDateOnly(change.createdAt) }),
+        })
+    }
+    if (change.noteKey) facts.push({ label: i18n.t('memoryPage.changes.note'), value: i18n.t('memoryPage.changes.fromNote') })
+    if (change.youSaid) facts.push({ label: i18n.t('memoryPage.changes.youSaid'), value: `“${change.youSaid}”` })
+    if (change.reason) facts.push({ label: i18n.t('memoryPage.page.why'), value: change.reason })
+    if (change.previousText != null && change.text != null) {
+        facts.push({ label: i18n.t('memoryPage.page.change'), value: <DiffText before={change.previousText} after={change.text} /> })
+    } else if (change.text != null && change.type !== 'LEGACY') {
+        facts.push({ label: i18n.t('memoryPage.page.savedAs'), value: change.text })
+    }
+    const moved = !!(change.from?.length || change.to?.length)
+    return {
+        title: changeTitle(change),
+        conversation: change.conversationId
+            ? { id: change.conversationId, title: change.conversationTitle, available: change.conversationAvailable !== false }
+            : undefined,
+        facts,
+        extra: moved ? (
+            <div className={detailStyles.placementMove}>
+                <span className={`${detailStyles.chip} ${detailStyles.fromChip}`}>{placementsLabel(change.from, names)}</span>
+                <span aria-hidden="true" className={detailStyles.muted}>→</span>
+                <span className={`${detailStyles.chip} ${detailStyles.chipAccent}`}>{placementsLabel(change.to, names)}</span>
+            </div>
+        ) : undefined,
+        inference: change.runId
+            ? {
+                label: i18n.t('conversation.learnedMemory.howInferred'),
+                to: memorySubPath(memory.memoryId, `/inference/${encodeURIComponent(change.runId)}`, scope),
+            }
+            : undefined,
+    }
+}
+
+/** The memory parts of each version in the shared history, from the memory's detail. */
+export function describeMemoryVersions(
     changes: MemoryChange[],
     memory: CustomerMemory,
     names: ProjectNames,
     scope: MemoryScope | null,
-): TimelineEntry[] {
-    return changes.map(change => {
-        const facts: TimelineEntry['facts'] = []
-        if (change.type === 'LEGACY') {
-            facts.push({
-                label: i18n.t('memoryPage.changes.note'),
-                value: i18n.t('memoryPage.changes.legacyNote', { date: formatServerDateOnly(change.createdAt) }),
-            })
-        }
-        if (change.noteKey) facts.push({ label: i18n.t('memoryPage.changes.note'), value: i18n.t('memoryPage.changes.fromNote') })
-        if (change.youSaid) facts.push({ label: i18n.t('memoryPage.changes.youSaid'), value: `“${change.youSaid}”` })
-        if (change.reason) facts.push({ label: i18n.t('memoryPage.page.why'), value: change.reason })
-        if (change.previousText != null && change.text != null) {
-            facts.push({ label: i18n.t('memoryPage.page.change'), value: <DiffText before={change.previousText} after={change.text} /> })
-        } else if (change.text != null && change.type !== 'LEGACY') {
-            facts.push({ label: i18n.t('memoryPage.page.savedAs'), value: change.text })
-        }
-        const moved = change.version == null && (change.from || change.to)
-        const current = change.version != null && change.version === memory.version
-        return {
-            key: change.changeId,
-            title: changeTitle(change),
-            badge: change.version != null
-                ? `v${change.version}`
-                : change.type === 'LEGACY' ? undefined : i18n.t('memoryPage.changes.noVersion'),
-            current,
-            date: formatServerDateTime(change.createdAt),
-            conversation: change.conversationId
-                ? { id: change.conversationId, title: change.conversationTitle, available: change.conversationAvailable !== false }
-                : undefined,
-            facts,
-            extra: moved ? (
-                <div className={detailStyles.placementMove}>
-                    <span className={`${detailStyles.chip} ${detailStyles.fromChip}`}>{placementsLabel(change.from, names)}</span>
-                    <span aria-hidden="true" className={detailStyles.muted}>→</span>
-                    <span className={`${detailStyles.chip} ${detailStyles.chipAccent}`}>{placementsLabel(change.to, names)}</span>
-                </div>
-            ) : undefined,
-            inference: change.runId
-                ? {
-                    label: i18n.t('conversation.learnedMemory.howInferred'),
-                    to: memorySubPath(memory.memoryId, `/inference/${encodeURIComponent(change.runId)}`, scope),
-                }
-                : undefined,
-            view: change.version != null && !current
-                ? {
-                    label: i18n.t('memoryPage.page.viewVersion', { version: change.version }),
-                    to: memorySubPath(memory.memoryId, '', scope, { version: String(change.version) }),
-                }
-                : undefined,
-        }
-    })
+) {
+    const byVersion = new Map(changes.map(change => [change.version, change]))
+    return (summary: VersionSummary) => {
+        const change = byVersion.get(summary.version)
+        return change ? memoryVersionParts(change, memory, names, scope) : {}
+    }
 }
 
 /** The replies a memory was used in, one item per conversation, newest first. */

@@ -9,11 +9,10 @@ import {
     DetailShell,
     MoreMenu,
     SideCard,
-    Timeline,
     UsageStats,
     detailStyles as styles,
-    focusAtEnd,
 } from '../../components/DetailPage/DetailParts'
+import VersionHistory from '../../components/VersionHistory/VersionHistory'
 import { ICONS } from '../../constants/icons'
 import { useAuth } from '../../context/AuthContext'
 import { useLayout } from '../../context/LayoutContext'
@@ -21,14 +20,15 @@ import { useToast } from '../../context/ToastContext'
 import { useResponsiveBreakpoints } from '../../hooks/useResponsiveBreakpoints'
 import { useMemories, useMemoryDetail, useMemoryUsage, useProjects } from '../../hooks/queries/useMemories'
 import { MemoryScope, memoryCounts, placementIn, scopeFromParam, scopeToParam } from '../../models/memory.models'
-import { MemoryApiError, editMemory } from '../../services/memoriesService'
+import { MemoryApiError, reloadMemory } from '../../services/memoriesService'
 import { formatServerDateOnly } from '../../utils/timeUtils'
 import MemoryMenuContent from './components/MemoryMenuContent'
 import MoveMemoryDialog from './components/MoveMemoryDialog'
 import DeleteMemoryDialog from './components/DeleteMemoryDialog'
 import { projectNames, scopeTitle } from './memoryLabels'
 import { memoryPath } from './MemoryPage'
-import { MAX_TEXT_CHARS, appliesLabel, lastUsedLabel, memoryHistory, memorySubPath, scopeOf, usageByConversation, usageSummary } from './memoryDetail'
+import MemoryDraftEditor from './MemoryDraftEditor'
+import { appliesLabel, describeMemoryVersions, lastUsedLabel, memorySubPath, scopeOf, usageByConversation, usageSummary } from './memoryDetail'
 
 // Conversations shown in the desktop Usage card before "See all usage".
 const SIDE_CONVERSATIONS = 4
@@ -37,7 +37,7 @@ const SIDE_CONVERSATIONS = 4
  * One memory: its text with one Edit action, where it applies, how it was
  * used and its history. Phones show the last three as rows that open their
  * own pages; desktop shows the history under the text and the rest beside it.
- * `?version=N` shows an older version, which Restore saves as a new one.
+ * `?version=N` shows an older version, which Restore puts into your draft.
  */
 export default function MemoryDetailPage(): React.ReactElement {
     const { t } = useTranslation()
@@ -60,8 +60,9 @@ export default function MemoryDetailPage(): React.ReactElement {
     const memory = detail?.memory
 
     const [editing, setEditing] = useState(false)
-    const [draft, setDraft] = useState('')
-    const [saving, setSaving] = useState(false)
+    // A new key reloads the history once the editor closes; another reopens the editor on the draft.
+    const [historyKey, setHistoryKey] = useState(0)
+    const [editorKey, setEditorKey] = useState(0)
     const [dialog, setDialog] = useState<'move' | 'copy' | 'delete' | null>(null)
 
     useEffect(() => {
@@ -86,8 +87,6 @@ export default function MemoryDetailPage(): React.ReactElement {
     const listPath = scope ? `/memory?scope=${encodeURIComponent(scopeToParam(scope))}` : '/memory'
     const latestPath = memory ? memorySubPath(memory.memoryId, '', scope) : listPath
     const notFound = detailQuery.error instanceof MemoryApiError && detailQuery.error.status === 404
-    const trimmed = draft.trim()
-    const canSave = !!memory && trimmed.length > 0 && trimmed.length <= MAX_TEXT_CHARS && trimmed !== memory.text
 
     const startEdit = () => {
         if (!memory) return
@@ -95,26 +94,29 @@ export default function MemoryDetailPage(): React.ReactElement {
             navigate(memorySubPath(memory.memoryId, '/edit', scope, older ? { version: String(shownVersion) } : {}))
             return
         }
-        setDraft(shownText)
         setEditing(true)
     }
 
-    const save = async () => {
-        if (!memory || !canSave) return
-        setSaving(true)
-        try {
-            const updated = await editMemory(await getAccessTokenSilently(), memory.memoryId, trimmed, memory.version)
-            showToast(t('memoryPage.detail.saved', { version: updated.version }))
-            setEditing(false)
-            if (older) navigate(latestPath, { replace: true })
-        } catch (error) {
-            console.error('Failed to save memory:', error)
-            const conflict = error instanceof MemoryApiError && error.status === 409
-            showToast(t(conflict ? 'memoryPage.detail.conflict' : 'memoryPage.detail.saveFailed'))
-            if (conflict) detailQuery.refetch()
-        } finally {
-            setSaving(false)
+    const openDraft = () => {
+        if (!memory) return
+        if (isNarrow) {
+            navigate(memorySubPath(memory.memoryId, '/edit', scope))
+            return
         }
+        setEditorKey(key => key + 1)
+        setEditing(true)
+    }
+
+    const closeEditor = () => {
+        setEditing(false)
+        setHistoryKey(key => key + 1)
+    }
+
+    const committed = async (version: number) => {
+        showToast(t('versionDraft.committed', { version }))
+        closeEditor()
+        if (memory) await reloadMemory(await getAccessTokenSilently(), memory.memoryId).catch(() => detailQuery.refetch())
+        if (older) navigate(latestPath, { replace: true })
     }
 
     const menuItems = memory && from ? [
@@ -123,7 +125,6 @@ export default function MemoryDetailPage(): React.ReactElement {
         { label: t('memoryPage.list.delete'), onClick: () => setDialog('delete'), 'data-testid': 'memory-detail-delete' },
     ] : undefined
 
-    const history = memory && detail ? memoryHistory(detail.changes, memory, names, scope) : []
     const usage = usageByConversation((usageQuery.data?.pages ?? []).flatMap(page => page.items))
 
     const textCard = memory && (
@@ -132,33 +133,15 @@ export default function MemoryDetailPage(): React.ReactElement {
                 <ul className={styles.chips}><li className={styles.chip}>{memory.category}</li></ul>
             )}
             {editing ? (
-                <>
-                    <div className={styles.field}>
-                        <label className={styles.fieldLabel} htmlFor="memory-text">{t('memoryPage.detail.textLabel')}</label>
-                        <textarea
-                            id="memory-text"
-                            className={styles.textArea}
-                            value={draft}
-                            maxLength={MAX_TEXT_CHARS}
-                            onChange={event => setDraft(event.target.value)}
-                            ref={focusAtEnd}
-                            data-testid="memory-text"
-                        />
-                        <div className={styles.fieldFoot}>
-                            <span>{t('memoryPage.page.kept')}</span>
-                            <span className={styles.count}>{draft.length} / {MAX_TEXT_CHARS}</span>
-                        </div>
-                    </div>
-                    <div className={styles.desktopActions}>
-                        <PillButton variant="secondary" label={t('memoryPage.page.cancel')} onClick={() => setEditing(false)} disabled={saving} />
-                        <PillButton
-                            label={saving ? t('memoryPage.detail.saving') : t('memoryPage.detail.save', { next: latest + 1 })}
-                            onClick={save}
-                            disabled={!canSave || saving}
-                            data-testid="memory-save"
-                        />
-                    </div>
-                </>
+                <MemoryDraftEditor
+                    key={editorKey}
+                    memory={memory}
+                    restoreFrom={older ? shownVersion : undefined}
+                    narrow={false}
+                    onClose={closeEditor}
+                    onCommitted={committed}
+                    onStale={() => { detailQuery.refetch() }}
+                />
             ) : (
                 <>
                     <p className={styles.bigText} data-testid="memory-text-shown">{shownText}</p>
@@ -186,12 +169,17 @@ export default function MemoryDetailPage(): React.ReactElement {
         </div>
     )
 
-    const timeline = (
-        <Timeline
-            entries={history}
-            label={t('memoryPage.page.history')}
-            untitled={t('memoryPage.changes.untitledConversation')}
-            deleted={t('memoryPage.changes.deletedConversation')}
+    const timeline = memory && detail && (
+        <VersionHistory
+            key={`${memory.version}:${historyKey}`}
+            type="memories"
+            entityId={memory.memoryId}
+            editable
+            onRestored={openDraft}
+            onOpenDraft={openDraft}
+            describe={describeMemoryVersions(detail.changes, memory, names, scope)}
+            conversationLabels={{ untitled: t('memoryPage.changes.untitledConversation'), deleted: t('memoryPage.changes.deletedConversation') }}
+            viewPath={version => memorySubPath(memory.memoryId, '', scope, { version: String(version) })}
         />
     )
 

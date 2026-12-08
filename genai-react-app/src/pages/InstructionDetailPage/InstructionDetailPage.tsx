@@ -129,7 +129,7 @@ export default function InstructionDetailPage(): React.ReactElement {
     }
 
     const committed = (version: number) => {
-        showToast(t('instructionDraft.committed', { version }))
+        showToast(t('versionDraft.committed', { version }))
         closeEditor()
         refreshInstructions()
         if (older) navigate(latestPath, { replace: true })
@@ -183,6 +183,7 @@ export default function InstructionDetailPage(): React.ReactElement {
                     narrow={false}
                     onClose={closeEditor}
                     onCommitted={committed}
+                    onStale={refreshInstructions}
                 />
             ) : (
                 <>

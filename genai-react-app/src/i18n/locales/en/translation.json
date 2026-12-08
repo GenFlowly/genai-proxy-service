@@ -2772,7 +2772,7 @@
         "VERSION_MESSAGE_TOO_LONG": "A commit message can be at most {{max}} characters.",
         "VERSION_TOO_LARGE": "This change touches {{count}} parts at once; at most {{max}} can change in one commit."
     },
-    "instructionDraft": {
+    "versionDraft": {
         "current": "v{{version}}",
         "changesSince": "Draft · changes since v{{version}}",
         "saving": "Saving…",
@@ -2780,7 +2780,7 @@
         "failed": "Draft not saved",
         "loading": "Loading…",
         "message": "What changed? (optional)",
-        "hint": "Your changes save as a draft as you type. Commit makes them v{{version}}, the version chats and agents use.",
+        "hint": "Your changes save as a draft as you type. Commit makes them v{{version}}, the version that's used.",
         "commit": "Commit v{{version}}",
         "committing": "Committing…",
         "committed": "Committed as v{{version}}",
@@ -2827,10 +2827,14 @@
             "committed": "Committed",
             "restored": "Restored v{{version}}",
             "forked": "Forked from a System agent's v{{version}}",
+            "forkedCopy": "Your copy of a shared item's v{{version}}",
             "imported": "Imported",
             "admin": "Changed by an admin",
             "system": "Published by the system",
-            "learned": "Learned"
+            "learned": "Learned",
+            "moved": "Moved",
+            "copied": "Added to another project",
+            "removedFromProject": "Taken out of a project"
         }
     }
 }

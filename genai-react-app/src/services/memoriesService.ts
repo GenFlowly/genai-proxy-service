@@ -94,6 +94,13 @@ export async function getMemoryDetail(token: string, memoryId: string): Promise<
 }
 
 /** How run [runId] inferred the memory: the story and facts of one extraction run. */
+/** Re-reads a memory a commit changed into the list and its detail. */
+export async function reloadMemory(token: string, memoryId: string): Promise<CustomerMemory> {
+    const detail = await getMemoryDetail(token, memoryId)
+    applyMemory(detail.memory)
+    return detail.memory
+}
+
 export async function getMemoryInference(token: string, memoryId: string, runId: string): Promise<MemoryInferenceData> {
     return request<MemoryInferenceData>(token, endpoints.memoryInference(memoryId, runId), HttpMethod.GET)
 }

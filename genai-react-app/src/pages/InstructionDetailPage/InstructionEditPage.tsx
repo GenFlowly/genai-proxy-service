@@ -79,8 +79,9 @@ export default function InstructionEditPage({ isNew = false }: { isNew?: boolean
                     restoreFrom={older ? shown : undefined}
                     narrow={isNarrow}
                     onClose={() => navigate(detailPath)}
+                    onStale={refreshInstructions}
                     onCommitted={version => {
-                        showToast(t('instructionDraft.committed', { version }))
+                        showToast(t('versionDraft.committed', { version }))
                         refreshInstructions()
                         navigate(detailPath, { replace: true })
                     }}
