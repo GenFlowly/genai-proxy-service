@@ -19,6 +19,11 @@ from graph import route as route_step
 
 # Bounds each developer excerpt; the persisted log shares a 400 KB DynamoDB item.
 _DEVELOPER_TEXT_LIMIT = 1500
+# A test run's log is never stored, so the editor gets each step's whole output.
+_TEST_RUN_TEXT_LIMIT = 50_000
+# What a step writes about its run rather than as its output.
+_RUN_KEYS = frozenset({"trace", "usage", "rounds", "tool_step", "tool_calls", "error", "scratch"})
+_RUN_SCRATCH_KEYS = frozenset({"compaction"})
 
 
 def stop_reason_of(output) -> str:
@@ -170,6 +175,7 @@ class ActivityRecorder:
         clock: Callable[[], float] = time.monotonic,
         branches: Optional[dict] = None,
         routes: Optional[dict] = None,
+        test_run: bool = False,
     ):
         self._types = node_type_map or {}
         # step id -> {key, type, routes} for a step that routes by a value or a Route step
@@ -179,6 +185,7 @@ class ActivityRecorder:
         self._names = node_name_map or {}
         self._streaming = streaming_nodes or set()
         self._structured = structured_output
+        self._test_run = test_run
         self._clock = clock
         self._t0 = started_at if started_at is not None else clock()
         self._paused_total = 0.0
@@ -417,7 +424,9 @@ class ActivityRecorder:
         if payload is not None:
             fields = payload(output)
         else:
-            fields = _llm_payload(output, structured=self._structured)
+            fields = _llm_payload(output, structured=self._structured,
+                                  answer_streams=step.node in self._streaming,
+                                  test_run=self._test_run)
             if step.first_token_ms is not None:
                 fields["first_token_ms"] = step.first_token_ms
         if step.node in self._routes:
@@ -477,7 +486,23 @@ def _summary(output: dict) -> Optional[str]:
     return None
 
 
-def _llm_payload(output: dict, structured: bool) -> dict:
+def _whole_output(output: dict, outcome: str, traced: str) -> str:
+    """What a step wrote to the run, uncut, in the form its trace entry holds
+    the start of: its text, or its values as JSON."""
+    if outcome == schema.OUTCOME_ANSWER:
+        return str(output.get("generated_response") or "")
+    values = {k: v for k, v in output.items() if k not in _RUN_KEYS}
+    values.update({k: v for k, v in (output.get("scratch") or {}).items() if k not in _RUN_SCRATCH_KEYS})
+    if len(values) == 1:
+        (only,) = values.values()
+        # A text step saved under its own name traces the text, not JSON.
+        if isinstance(only, str) and not traced.startswith("{"):
+            return only
+    return json.dumps(values, ensure_ascii=False, default=str) if values else ""
+
+
+def _llm_payload(output: dict, structured: bool, answer_streams: bool = True,
+                 test_run: bool = False) -> dict:
     fields: dict = {}
     tool_calls = output.get("tool_calls") or []
     response = output.get("generated_response")
@@ -512,10 +537,17 @@ def _llm_payload(output: dict, structured: bool) -> dict:
     developer = {}
     if entry.get("prompt"):
         developer["prompt_excerpt"] = str(entry["prompt"])[:_DEVELOPER_TEXT_LIMIT]
-    # An answer is the message text and a tool round's text is its `reasoning`;
-    # only other outputs are worth their size here.
-    if entry.get("response") and fields["outcome"] in (schema.OUTCOME_OUTPUT, schema.OUTCOME_EMPTY):
-        developer["response_excerpt"] = str(entry["response"])[:_DEVELOPER_TEXT_LIMIT]
+    # A streamed answer is the message text and a tool round's text is its
+    # `reasoning`; only other outputs, and the text of a step that doesn't
+    # stream (a step before the last), are worth their size here.
+    limit = _TEST_RUN_TEXT_LIMIT if test_run else _DEVELOPER_TEXT_LIMIT
+    traced = str(entry.get("response") or "")
+    response = (test_run and _whole_output(output, fields["outcome"], traced)) or traced
+    if response and (fields["outcome"] in (schema.OUTCOME_OUTPUT, schema.OUTCOME_EMPTY)
+                     or (fields["outcome"] == schema.OUTCOME_ANSWER and not answer_streams)):
+        developer["response_excerpt"] = response[:limit]
+        if len(response) > limit:
+            developer["response_chars"] = len(response)
     if developer:
         fields["developer"] = developer
     return fields

@@ -159,6 +159,47 @@ class LlmStepTests(unittest.TestCase):
         other = _llm_payload({"query_intent": "x", "trace": sc.trace("p", "raw output")}, structured=False)
         self.assertEqual(other["developer"]["response_excerpt"], "raw output")
 
+    def test_a_step_whose_text_does_not_stream_reports_it(self):
+        draft = _llm_payload({"generated_response": "Draft", "trace": sc.trace("p", "Draft")},
+                             structured=False, answer_streams=False)
+        self.assertEqual(draft["outcome"], "answer")
+        self.assertEqual(draft["developer"], {"prompt_excerpt": "p", "response_excerpt": "Draft"})
+
+    def test_a_long_output_is_cut_and_says_how_long_it_was(self):
+        long = "x" * 1600
+        cut = _llm_payload({"query_intent": "x", "trace": sc.trace("p", long)}, structured=False)
+        self.assertEqual(len(cut["developer"]["response_excerpt"]), 1500)
+        self.assertEqual(cut["developer"]["response_chars"], 1600)
+        whole = _llm_payload({"generated_response": long, "trace": sc.trace("p", long[:1500])},
+                             structured=False, answer_streams=False, test_run=True)
+        self.assertEqual(whole["developer"]["response_excerpt"], long)
+        self.assertNotIn("response_chars", whole["developer"])
+
+    def test_a_test_run_reports_what_the_step_wrote_not_its_cut_trace(self):
+        value = {"answer": "y" * 2000, "claims": [{"claim": "c", "kind": "date"}]}
+        output = {"scratch": {**value, "compaction": {"summary": "s", "upto": 3}}, "usage": {"input_tokens": 1},
+                  "rounds": {"r": 1}, "trace": sc.trace("p", json.dumps(value)[:1500])}
+        payload = _llm_payload(output, structured=False, test_run=True)
+        self.assertEqual(json.loads(payload["developer"]["response_excerpt"]), value)
+        self.assertEqual(len(_llm_payload(output, structured=False)["developer"]["response_excerpt"]), 1500)
+
+    def test_a_test_run_reports_a_text_step_saved_under_a_name_as_text(self):
+        facts = "z" * 2000
+        output = {"scratch": {"facts": facts}, "trace": sc.trace("p", facts[:1500])}
+        self.assertEqual(_llm_payload(output, structured=False, test_run=True)["developer"]["response_excerpt"], facts)
+        one_field = {"scratch": {"verdict": "ok"}, "trace": sc.trace("p", '{"verdict": "ok"}')}
+        self.assertEqual(_llm_payload(one_field, structured=False, test_run=True)["developer"]["response_excerpt"],
+                         '{"verdict": "ok"}')
+
+    def test_a_test_run_keeps_each_step_s_whole_output(self):
+        answer = "y" * 4000
+        output = {"scratch": {"answer": answer}, "trace": sc.trace("p", json.dumps({"answer": answer})[:1500])}
+        for test_run, chars in ((False, 1500), (True, len(json.dumps({"answer": answer})))):
+            rec, _ = _recorder(test_run=test_run)
+            rec.observe(sc.start(sc.BRANCH_STEP, "a"))
+            [end] = rec.observe(sc.end(sc.BRANCH_STEP, "a", output))
+            self.assertEqual(len(end["developer"]["response_excerpt"]), chars)
+
     def test_first_token_is_reported_once_per_step(self):
         rec, clock = _recorder()
         rec.observe(sc.start(sc.AGENT, "a"))

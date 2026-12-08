@@ -243,6 +243,7 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
         started_at=request_start,
         branches=parallel.branch_map(node_configs, node_type_map),
         routes=routes_of(node_configs),
+        test_run=req.test_run,
     )
     stop = _local_runs[run_id] = asyncio.Event()
     try:

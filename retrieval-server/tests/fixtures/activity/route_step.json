@@ -62,7 +62,8 @@
       "duration_ms": 2800,
       "outcome": "answer",
       "developer": {
-        "prompt_excerpt": "**Short answer:** about 330 m, built 1887–1889. xAI gives 324 m; OpenAI's 330 m is the current height."
+        "prompt_excerpt": "**Short answer:** about 330 m, built 1887–1889. xAI gives 324 m; OpenAI's 330 m is the current height.",
+        "response_excerpt": "**Short answer:** 330 m including antennas (2022 measurement), built 1887–1889."
       }
     },
     {
