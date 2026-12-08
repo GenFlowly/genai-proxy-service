@@ -8,11 +8,12 @@ import { ModerationError } from '../../services/moderationService'
 import { useToast } from '../../context/ToastContext'
 import { useResponsiveBreakpoints } from '../../hooks/useResponsiveBreakpoints'
 import { createInstruction } from '../../services/instructionService'
+import InstructionDraftEditor from './InstructionDraftEditor'
 import { instructionPath, useInstructionPage } from './instructionDetail'
 
 /**
- * Writing an instruction: a new one (`/instructions/new`) or the next version
- * of one (`/instructions/:id/edit`, `?version=N` to start from an older one).
+ * Writing an instruction: a new one (`/instructions/new`), or your draft of
+ * one (`/instructions/:id/edit`, `?version=N` to restore an older one into it).
  */
 export default function InstructionEditPage({ isNew = false }: { isNew?: boolean }): React.ReactElement {
     const { t } = useTranslation()
@@ -20,7 +21,7 @@ export default function InstructionEditPage({ isNew = false }: { isNew?: boolean
     const { isNarrow } = useResponsiveBreakpoints()
     const { getAccessTokenSilently, isAuthenticated, isInstructionsLoaded, loginWithRedirect } = useAuth()
     const { showToast } = useToast()
-    const { instructionId, latest, shown, older, role, loading } = useInstructionPage()
+    const { instructionId, latest, shown, older, role, loading, refreshInstructions } = useInstructionPage()
 
     const [name, setName] = useState<string | null>(null)
     const [text, setText] = useState<string | null>(null)
@@ -34,19 +35,17 @@ export default function InstructionEditPage({ isNew = false }: { isNew?: boolean
         if (!isNew && latest && role === 'VIEW') navigate(instructionPath(instructionId), { replace: true })
     }, [isNew, latest, role, instructionId, navigate])
 
-    const currentName = name ?? (isNew ? '' : shown?.name ?? '')
-    const currentText = text ?? (isNew ? '' : shown?.instruction ?? '')
+    const currentName = name ?? ''
+    const currentText = text ?? ''
     const detailPath = isNew ? '/instructions' : instructionPath(instructionId)
-    const nextVersion = (latest?.version ?? 0) + 1
 
-    const save = async () => {
+    const create = async () => {
         if (!currentText.trim()) return
         setSaving(true)
         try {
             const created = await createInstruction(await getAccessTokenSilently(), {
                 instruction: currentText,
                 instructionName: currentName || undefined,
-                existingInstructionId: isNew ? undefined : instructionId,
             })
             showToast(t('instructionDetail.page.saved', { version: created.version }))
             navigate(instructionPath(created.id), { replace: true })
@@ -74,13 +73,21 @@ export default function InstructionEditPage({ isNew = false }: { isNew?: boolean
             data-testid="instruction-edit-page"
         >
             {!isNew && loading && <div className={styles.state}>{t('instructionDetail.page.loading')}</div>}
-            {(isNew || latest) && (
+            {!isNew && latest && role !== 'VIEW' && (
+                <InstructionDraftEditor
+                    instruction={latest}
+                    restoreFrom={older ? shown : undefined}
+                    narrow={isNarrow}
+                    onClose={() => navigate(detailPath)}
+                    onCommitted={version => {
+                        showToast(t('instructionDraft.committed', { version }))
+                        refreshInstructions()
+                        navigate(detailPath, { replace: true })
+                    }}
+                />
+            )}
+            {isNew && (
                 <>
-                    {older && shown && (
-                        <div className={styles.banner} role="status">
-                            {t('memoryPage.page.editingOlder', { version: shown.version, next: nextVersion })}
-                        </div>
-                    )}
                     <InputTextWithHint
                         hint={t('instructionDetail.instructionDetailPage.nameHint')}
                         placeholder={t('instructionDetail.instructionDetailPage.namePlaceholder')}
@@ -99,10 +106,8 @@ export default function InstructionEditPage({ isNew = false }: { isNew?: boolean
                     <div className={isNarrow ? styles.stickyActions : styles.desktopActions}>
                         <PillButton variant="secondary" label={t('instructionDetail.page.cancel')} onClick={() => navigate(detailPath)} disabled={saving} />
                         <PillButton
-                            label={saving
-                                ? t('instructionDetail.instructionDetailPage.savingLabel')
-                                : isNew ? t('instructionDetail.page.create') : t('instructionDetail.page.save', { next: nextVersion })}
-                            onClick={save}
+                            label={saving ? t('instructionDetail.instructionDetailPage.savingLabel') : t('instructionDetail.page.create')}
+                            onClick={create}
                             disabled={saving || !currentText.trim()}
                             data-testid="instruction-save"
                         />

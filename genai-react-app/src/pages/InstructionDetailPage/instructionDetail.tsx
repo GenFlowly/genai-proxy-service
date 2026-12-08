@@ -1,10 +1,9 @@
-import React, { useEffect, useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
 import { useParams, useSearchParams } from 'react-router'
 import i18n from '../../i18n'
-import { DiffText, TimelineEntry } from '../../components/DetailPage/DetailParts'
 import { useAuth } from '../../context/AuthContext'
-import { InstructionResponse, InstructionUsageResponse } from '../../models/instruction.models'
-import { formatServerDateOnly, formatServerDateTime } from '../../utils/timeUtils'
+import { InstructionUsageResponse } from '../../models/instruction.models'
+import { formatServerDateOnly } from '../../utils/timeUtils'
 
 export type InstructionRole = 'OWNER' | 'EDIT' | 'VIEW'
 
@@ -23,45 +22,6 @@ export function roleLabel(role: InstructionRole): string {
 export function usageSummary(usage: InstructionUsageResponse | undefined): string {
     if (!usage || usage.usageCount === 0 || !usage.lastUsedAt) return i18n.t('instructionDetail.page.usageNever')
     return i18n.t('instructionDetail.page.usageSummary', { count: usage.usageCount, date: formatServerDateOnly(usage.lastUsedAt) })
-}
-
-function excerpt(text: string, max = 240): string {
-    return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text
-}
-
-/** One entry per version, newest first, each with what changed since the one before. */
-export function instructionHistory(versions: InstructionResponse[], instructionId: string): TimelineEntry[] {
-    const latest = versions[0]?.version
-    return versions.map((version, index) => {
-        const previous = versions[index + 1]
-        const facts: TimelineEntry['facts'] = []
-        if (previous && previous.name !== version.name) {
-            facts.push({ label: i18n.t('instructionDetail.page.name'), value: <DiffText before={previous.name} after={version.name} /> })
-        }
-        if (previous) {
-            if (previous.instruction !== version.instruction) {
-                facts.push({
-                    label: i18n.t('instructionDetail.page.change'),
-                    value: <DiffText before={previous.instruction} after={version.instruction} short />,
-                })
-            }
-        } else {
-            facts.push({ label: i18n.t('instructionDetail.page.text'), value: excerpt(version.instruction) })
-        }
-        const current = version.version === latest
-        return {
-            key: `v${version.version}`,
-            title: i18n.t(previous ? 'instructionDetail.page.edited' : 'instructionDetail.page.created'),
-            badge: `v${version.version}`,
-            current,
-            date: version.createdAt ? formatServerDateTime(version.createdAt) : '',
-            facts,
-            view: current ? undefined : {
-                label: i18n.t('instructionDetail.page.viewVersion', { version: version.version }),
-                to: instructionPath(instructionId, '', { version: String(version.version) }),
-            },
-        }
-    })
 }
 
 /**

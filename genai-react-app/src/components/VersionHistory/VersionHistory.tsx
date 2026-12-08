@@ -25,6 +25,8 @@ export interface VersionHistoryProps {
     describe?: (summary: VersionSummary) => TimelineEntry['facts']
     /** Opens the editor on your draft. */
     onOpenDraft?: () => void
+    /** Where a version is shown on its own; adds a View link to each older one. */
+    viewPath?: (version: number) => string
     'data-testid'?: string
 }
 
@@ -36,7 +38,7 @@ const PAGE = 50
  * The same for agents, instructions and memories.
  */
 export default function VersionHistory({
-    type, entityId, editable, onRestored, describe, onOpenDraft, 'data-testid': testId = 'version-history',
+    type, entityId, editable, onRestored, describe, onOpenDraft, viewPath, 'data-testid': testId = 'version-history',
 }: VersionHistoryProps): React.ReactElement {
     const { t } = useTranslation()
     const { getAccessTokenSilently } = useAuth()
@@ -150,6 +152,9 @@ export default function VersionHistory({
             current,
             date: summary.createdAt ? formatServerDateTime(summary.createdAt) : '',
             facts,
+            view: viewPath && !current
+                ? { label: t('versionHistory.view', { version: summary.version }), to: viewPath(summary.version) }
+                : undefined,
             extra: (
                 <div className={styles.actions}>
                     <label className={styles.pick}>
