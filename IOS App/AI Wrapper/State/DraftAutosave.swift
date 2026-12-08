@@ -7,12 +7,15 @@ nonisolated struct DraftSaveFailed: Error, LocalizedError {
     var errorDescription: String? { message }
 }
 
+/// How a draft's autosave is going.
+nonisolated enum DraftSaveStatus: Equatable { case saving, saved, failed }
+
 /// Saves a person's draft of a versioned item a moment after they stop editing, one save at a
 /// time, the newest last. A snapshot that matches the published item drops the draft instead.
 /// Mirrors genai-react-app/src/hooks/useDraftAutosave.ts.
 @MainActor
 final class DraftAutosave<Snapshot: Equatable>: ObservableObject {
-    enum Status: Equatable { case saving, saved, failed }
+    typealias Status = DraftSaveStatus
 
     /// How long after the last edit a draft is saved.
     nonisolated static var defaultDelay: Duration { .seconds(1) }

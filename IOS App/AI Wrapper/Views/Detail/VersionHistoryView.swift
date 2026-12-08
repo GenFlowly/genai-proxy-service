@@ -31,7 +31,7 @@ enum VersionLabels {
             : L("versionDraft.current", ["version": published])
     }
 
-    static func saveState(_ status: DraftAutosave<InstructionSnapshot>.Status?) -> String? {
+    static func saveState(_ status: DraftSaveStatus?) -> String? {
         switch status {
         case .saving: return L("versionDraft.saving")
         case .saved: return L("versionDraft.saved")
@@ -87,6 +87,17 @@ struct VersionNotice<Actions: View>: View {
     }
 }
 
+/// What a kind of item adds to a version in the shared history: facts shown first, and its
+/// own title, chat, move and inference link (a memory: what it was learned from, where it
+/// moved).
+struct VersionParts {
+    var title: String?
+    var conversation: (id: String, title: String?, available: Bool)?
+    var facts: [TimelineFact] = []
+    var move: (from: String, to: String)?
+    var inference: (label: String, action: () -> Void)?
+}
+
 // MARK: - History (VersionHistory.tsx)
 
 /// Every version of an item, newest first: why it was made, who made it and its commit
@@ -104,6 +115,10 @@ struct VersionHistoryView: View {
     var onOpenDraft: (() -> Void)?
     /// Shows a version on its own; adds a View link to each older one.
     var onView: ((Int) -> Void)?
+    var describe: ((VersionSummary) -> VersionParts)?
+    /// How a linked chat reads when it has no title, or is gone.
+    var conversationLabels: (untitled: String, deleted: String) = ("", "")
+    var onOpenConversation: (String) -> Void = { _ in }
 
     private static let page = 50
 
@@ -135,7 +150,12 @@ struct VersionHistoryView: View {
                 ProgressView().frame(maxWidth: .infinity).padding(.top, 24)
             }
             if !versions.isEmpty {
-                TimelineView(entries: versions.map(entry), untitled: "", deleted: "", onOpenConversation: { _ in })
+                TimelineView(
+                    entries: versions.map(entry),
+                    untitled: conversationLabels.untitled,
+                    deleted: conversationLabels.deleted,
+                    onOpenConversation: onOpenConversation
+                )
             }
             if let nextBefore {
                 VersionTextButton(label: L("versionHistory.older"), disabled: loading, id: "version-history-more") {
@@ -197,7 +217,8 @@ struct VersionHistoryView: View {
 
     private func entry(_ summary: VersionSummary) -> TimelineEntryItem {
         let current = summary.version == published
-        var facts: [TimelineFact] = []
+        let described = describe?(summary) ?? VersionParts()
+        var facts = described.facts
         if let message = summary.message, !message.isEmpty {
             facts.append(TimelineFact(label: L("versionHistory.message"), value: .text(message)))
         }
@@ -206,12 +227,15 @@ struct VersionHistoryView: View {
         }
         var item = TimelineEntryItem(
             id: "v\(summary.version)",
-            title: VersionLabels.reason(summary, type: type),
+            title: described.title ?? VersionLabels.reason(summary, type: type),
             badge: current ? L("versionHistory.publishedBadge", ["version": summary.version]) : "v\(summary.version)",
             current: current,
             date: MemoryLabels.date(summary.createdAt),
             facts: facts
         )
+        item.conversation = described.conversation
+        item.move = described.move
+        item.inference = described.inference
         if let onView, !current {
             item.view = (label: L("versionHistory.view", ["version": summary.version]), action: { onView(summary.version) })
         }

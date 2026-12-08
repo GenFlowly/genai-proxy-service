@@ -348,24 +348,20 @@ private struct InstructionDraftEditView: View {
     let instructionId: String
     var version: Int?
 
-    private struct Replacing: Equatable {
-        let version: Int
-        let rev: Int
-    }
-
-    @StateObject private var autosave = DraftAutosave<InstructionSnapshot>()
-    @State private var snapshot: InstructionSnapshot?
-    @State private var draftBase: Int?
-    @State private var replacing: Replacing?
-    @State private var confirmingDiscard = false
-    @State private var message = ""
-    @State private var committing = false
-    @State private var error: String?
+    @StateObject private var draft: VersionedDraft<InstructionSnapshot>
     @State private var focused = false
 
+    init(instructionId: String, version: Int?) {
+        self.instructionId = instructionId
+        self.version = version
+        _draft = StateObject(wrappedValue: VersionedDraft(type: "instructions", id: instructionId))
+    }
+
     private var latest: InstructionResponse? { auth.versions(of: instructionId).first }
-    private var published: InstructionSnapshot? { latest.map { InstructionSnapshot(name: $0.name, instruction: $0.instruction) } }
-    private var changed: Bool { snapshot != nil && snapshot != published }
+
+    private static func snapshot(_ instruction: InstructionResponse) -> InstructionSnapshot {
+        InstructionSnapshot(name: instruction.name, instruction: instruction.instruction)
+    }
 
     var body: some View {
         DetailScaffold(
@@ -373,46 +369,42 @@ private struct InstructionDraftEditView: View {
             subtitle: latest?.name,
             backLabel: L("instructionDetail.page.back"),
             onLeading: back,
-            actions: latest.flatMap { latest in snapshot.map { snapshot in AnyView(
-                HStack(spacing: 12) {
-                    PillButton(label: L("versionDraft.back"), style: .secondary, disabled: committing, fullWidth: true, action: back)
-                    PillButton(
-                        label: committing ? L("versionDraft.committing") : L("versionDraft.commit", ["version": latest.version + 1]),
-                        disabled: committing || !changed || snapshot.instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                        fullWidth: true
-                    ) { Task { await commit() } }
-                    .accessibilityIdentifier("instruction-draft-commit")
-                }
-            ) } }
+            actions: draft.snapshot.map { snapshot in AnyView(
+                VersionDraftActions(
+                    draft: draft,
+                    testId: "instruction-draft",
+                    invalid: snapshot.instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    onBack: back,
+                    onCommitted: committed
+                )
+            ) }
         ) {
-            if let latest, let snapshot {
-                if let replacing {
-                    VersionNotice(text: L("versionDraft.restoreConfirm", ["version": replacing.version]), id: "instruction-draft-replace-notice") {
-                        VersionTextButton(label: L("versionDraft.restoreYes"), id: "instruction-draft-replace") { Task { await replaceDraft() } }
-                        VersionTextButton(label: L("versionDraft.keepDraft"), id: "instruction-draft-keep") { self.replacing = nil }
-                    }
+            if latest != nil, draft.snapshot != nil {
+                // The fields read the draft as it is now: a value from the last render would undo keystrokes typed since.
+                VersionDraftFields(draft: draft, testId: "instruction-draft") {
+                    InputTextWithHint(
+                        hint: L("instructionDetail.instructionDetailPage.nameHint"),
+                        placeholder: L("instructionDetail.instructionDetailPage.namePlaceholder"),
+                        text: Binding(
+                            get: { draft.snapshot?.name ?? "" },
+                            set: { name in
+                                guard let current = draft.snapshot else { return }
+                                draft.update(InstructionSnapshot(name: name, instruction: current.instruction))
+                            }
+                        )
+                    )
+                    InstructionTextEditor(
+                        text: Binding(
+                            get: { draft.snapshot?.instruction ?? "" },
+                            set: { text in
+                                guard let current = draft.snapshot else { return }
+                                draft.update(InstructionSnapshot(name: current.name, instruction: text))
+                            }
+                        ),
+                        focused: $focused
+                    )
+                    .accessibilityIdentifier("instruction-draft-text")
                 }
-                InputTextWithHint(
-                    hint: L("instructionDetail.instructionDetailPage.nameHint"),
-                    placeholder: L("instructionDetail.instructionDetailPage.namePlaceholder"),
-                    text: Binding(get: { snapshot.name }, set: { update(InstructionSnapshot(name: $0, instruction: snapshot.instruction)) })
-                )
-                InstructionTextEditor(
-                    text: Binding(get: { snapshot.instruction }, set: { update(InstructionSnapshot(name: snapshot.name, instruction: $0)) }),
-                    focused: $focused
-                )
-                .accessibilityIdentifier("instruction-draft-text")
-                status(latest)
-                if let shown = error
-                    ?? (autosave.status == .failed ? autosave.error : nil)
-                    ?? VersionLabels.staleWarning(draftBase: draftBase, published: latest.version) {
-                    Text(shown).webText(14, lineHeight: 20).foregroundStyle(AppTheme.danger).padding(.horizontal, 4)
-                        .accessibilityIdentifier("instruction-draft-error")
-                }
-                InputTextWithHint(placeholder: L("versionDraft.message"), text: $message)
-                    .accessibilityIdentifier("instruction-draft-message")
-                Text(L("versionDraft.hint", ["version": latest.version + 1]))
-                    .webText(12.5, lineHeight: 18).foregroundStyle(AppTheme.textMuted).padding(.horizontal, 4)
             } else if latest == nil && auth.isInstructionsLoaded {
                 InstructionStateView(text: L("instructionDetail.page.notFound")) { router.navigate(.instructions) }
             } else {
@@ -427,150 +419,29 @@ private struct InstructionDraftEditView: View {
         }
         // Opens once the instruction is known: a cold start signs in and lists them first.
         .task(id: latest != nil) {
-            if latest != nil && snapshot == nil { await load() }
-        }
-        .onDisappear { autosave.leave() }
-    }
-
-    private func status(_ latest: InstructionResponse) -> some View {
-        FlowLayout(spacing: 12, lineSpacing: 0) {
-            Text(VersionLabels.draftStatus(changed: changed, draftBase: draftBase, published: latest.version))
-                .webText(13.5, changed ? 600 : 400)
-                .foregroundStyle(changed ? AppTheme.textPrimary : AppTheme.textMuted)
-                .frame(minHeight: 36)
-            if let saveState = VersionLabels.saveState(autosave.status) {
-                Text(saveState).webText(13.5).foregroundStyle(autosave.status == .failed ? AppTheme.danger : AppTheme.textMuted)
-                    .frame(minHeight: 36)
-            }
-            if autosave.hasDraft {
-                if confirmingDiscard {
-                    Text(L("versionDraft.discardConfirm")).webText(13.5).foregroundStyle(AppTheme.textPrimary)
-                        .frame(minHeight: 36)
-                    VersionTextButton(label: L("versionDraft.discardYes"), id: "instruction-draft-discard-confirm") { Task { await discard() } }
-                    VersionTextButton(label: L("versionDraft.cancel")) { confirmingDiscard = false }
-                } else {
-                    VersionTextButton(label: L("versionDraft.discard"), id: "instruction-draft-discard") { confirmingDiscard = true }
-                }
+            guard let latest, draft.snapshot == nil else { return }
+            let auth = auth
+            draft.onStale = { Task { await auth.refreshInstructions() } }
+            await draft.load(published: Self.snapshot(latest), version: latest.version, restoreFrom: version) {
+                try await auth.getAccessTokenSilently()
             }
         }
-        .frame(minHeight: 36)
-        .padding(.horizontal, 4)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("instruction-draft-status")
-    }
-
-    private func update(_ next: InstructionSnapshot) {
-        snapshot = next
-        autosave.schedule(next)
-    }
-
-    private func configureAutosave() {
-        let id = instructionId
-        let auth = auth
-        autosave.save = { snapshot, baseVersion, rev in
-            let token = try await auth.getAccessTokenSilently()
-            let saved = try await VersioningService.saveDraft(
-                token: token, type: "instructions", id: id,
-                request: SaveDraftRequest(baseVersion: baseVersion, rev: rev, snapshot: snapshot)
-            )
-            return saved.draft?.rev
+        .onChange(of: latest) { _, latest in
+            if let latest { draft.setPublished(Self.snapshot(latest), version: latest.version) }
         }
-        autosave.discard = { rev in
-            let token = try await auth.getAccessTokenSilently()
-            try await VersioningService.discardDraft(token: token, type: "instructions", id: id, rev: rev)
-        }
-        let published = published
-        autosave.matchesPublished = { $0 == published }
+        .onDisappear { draft.leave() }
     }
 
-    private func open(_ state: DraftState<InstructionSnapshot>) {
-        let saved = state.draft != nil ? state.snapshot : nil
-        snapshot = saved ?? published
-        draftBase = saved != nil ? state.draft?.baseVersion : nil
-        autosave.reset(baseVersion: state.draft?.baseVersion ?? state.publishedVersion, rev: state.draft?.rev, snapshot: saved)
-    }
-
-    private func load() async {
-        guard let latest else { return }
-        configureAutosave()
-        let restoreFrom = version.flatMap { $0 != latest.version ? $0 : nil }
-        do {
-            let token = try await auth.getAccessTokenSilently()
-            let state = try await VersioningService.draft(token: token, type: "instructions", id: instructionId, as: InstructionSnapshot.self)
-            if let restoreFrom {
-                if let draft = state.draft {
-                    open(state)
-                    replacing = Replacing(version: restoreFrom, rev: draft.rev)
-                } else {
-                    open(try await VersioningService.restore(
-                        token: token, type: "instructions", id: instructionId,
-                        request: RestoreVersionRequest(version: restoreFrom, rev: nil), as: InstructionSnapshot.self
-                    ))
-                }
-            } else {
-                open(state)
-            }
-        } catch {
-            self.error = error.localizedDescription
-            open(DraftState(publishedVersion: latest.version))
-        }
-    }
-
-    private func commit() async {
-        guard let snapshot, let latest else { return }
-        committing = true
-        error = nil
-        defer { committing = false }
-        do {
-            autosave.schedule(snapshot)
-            guard let rev = try await autosave.flush() else {
-                throw DraftSaveFailed(message: L("versionDraft.nothingToCommit", ["version": latest.version]))
-            }
-            let token = try await auth.getAccessTokenSilently()
-            let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-            let committed = try await VersioningService.commit(
-                token: token, type: "instructions", id: instructionId,
-                request: CommitDraftRequest(rev: rev, message: trimmed.isEmpty ? nil : trimmed)
-            )
-            autosave.reset(baseVersion: committed.version, rev: nil)
-            toasts.showToast(L("versionDraft.committed", ["version": committed.version]))
+    private func committed(_ version: Int) {
+        toasts.showToast(L("versionDraft.committed", ["version": version]))
+        Task {
             await auth.refreshInstructions()
             router.navigate(.instructionDetail(instructionId))
-        } catch {
-            self.error = error.localizedDescription
         }
-    }
-
-    private func discard() async {
-        guard let latest else { return }
-        error = nil
-        do {
-            let rev = try await autosave.flush()
-            let token = try await auth.getAccessTokenSilently()
-            try await VersioningService.discardDraft(token: token, type: "instructions", id: instructionId, rev: rev)
-            open(DraftState(publishedVersion: latest.version))
-            confirmingDiscard = false
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
-
-    private func replaceDraft() async {
-        guard let replacing else { return }
-        do {
-            let token = try await auth.getAccessTokenSilently()
-            open(try await VersioningService.restore(
-                token: token, type: "instructions", id: instructionId,
-                request: RestoreVersionRequest(version: replacing.version, rev: replacing.rev), as: InstructionSnapshot.self
-            ))
-        } catch {
-            self.error = error.localizedDescription
-        }
-        self.replacing = nil
     }
 
     private func back() {
-        autosave.leave()
+        draft.leave()
         router.navigate(.instructionDetail(instructionId))
     }
 }

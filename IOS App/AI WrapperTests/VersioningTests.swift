@@ -163,4 +163,62 @@ struct VersioningTests {
 
         #expect(calls.saves.map(\.snapshot) == [text("last edit")])
     }
+
+    // MARK: - Shared draft and memories
+
+    @Test func itemURLsKeepAMemoryIdsHashInThePath() {
+        let url = VersioningService.itemURL("memories", "MEM#9c3f")
+        #expect(url.absoluteString.hasSuffix("/api/v1/versioning/memories/MEM%239c3f"))
+        #expect(url.appendingPathComponent("draft").absoluteString.hasSuffix("/memories/MEM%239c3f/draft"))
+    }
+
+    @Test func aMemoryIsTheSameInItsPlacesInAnyOrder() {
+        let core = MemoryPlacement(projectId: nil, kind: .core)
+        let project = MemoryPlacement(projectId: "PRJ1", kind: .episodic)
+        #expect(MemorySnapshot.same(MemorySnapshot(text: "a", placements: [core, project]), MemorySnapshot(text: "a", placements: [project, core])))
+        #expect(!MemorySnapshot.same(MemorySnapshot(text: "a", placements: [core]), MemorySnapshot(text: "a", placements: [project])))
+        #expect(!MemorySnapshot.same(MemorySnapshot(text: "a", placements: [core]), MemorySnapshot(text: "b", placements: [core])))
+        let legacy = CustomerMemory(memoryId: "MEM#1", text: "Old", kind: .episodic)
+        #expect(MemorySnapshot(legacy).placements == [MemoryPlacement(projectId: nil, kind: .episodic)])
+    }
+
+    @Test func aDraftCountsAgainstThePublishedItemAsTheItemSaysSameness() {
+        let draft = VersionedDraft<MemorySnapshot>(type: "memories", id: "MEM#1", same: MemorySnapshot.same, delay: .seconds(600))
+        let core = MemoryPlacement(projectId: nil, kind: .core)
+        let project = MemoryPlacement(projectId: "PRJ1", kind: .core)
+        draft.setPublished(MemorySnapshot(text: "Runs a studio.", placements: [core, project]), version: 4)
+        draft.update(MemorySnapshot(text: "Runs a studio.", placements: [project, core]))
+        #expect(!draft.changed && draft.error == nil)
+        draft.update(MemorySnapshot(text: "Runs a design studio.", placements: [core, project]))
+        #expect(draft.changed && draft.autosave.unsaved)
+        #expect(draft.publishedVersion == 4)
+    }
+
+    @Test func aMemorysVersionShowsWhatMadeTheChange() {
+        let store = MemoriesStore()
+        store.projects = [Project(projectId: "PRJ1", name: "Market research")]
+        let learned = MemoryChange(
+            changeId: "v3", type: "UPDATED", createdAt: "2026-12-08T08:00:00Z", version: 3,
+            text: "Runs a design studio.", previousText: "Runs a studio.", sourceType: "CHAT",
+            conversationId: "CONV1", reason: "Said so", runId: "RUN1", conversationTitle: "Pitch", youSaid: "I run a design studio"
+        )
+        var inferred: String?
+        let parts = MemoryLabels.versionParts(learned, store: store) { inferred = $0 }
+        #expect(parts.title == "Updated from a conversation")
+        #expect(parts.facts.map(\.label) == ["You said", "Why", "Change"])
+        #expect(parts.conversation?.id == "CONV1" && parts.conversation?.available == true)
+        #expect(parts.move == nil)
+        parts.inference?.action()
+        #expect(inferred == "RUN1")
+
+        let moved = MemoryChange(
+            changeId: "v4", type: "MOVED", createdAt: "2026-12-08T09:00:00Z", version: 4,
+            from: [MemoryPlacement(projectId: nil, kind: .core)], to: [MemoryPlacement(projectId: "PRJ1", kind: .episodic)]
+        )
+        let describe = MemoryLabels.describeVersions([moved, learned], store: store)
+        let move = describe(VersionSummary(version: 4, authorId: "CU1", reason: "MOVED")).move
+        #expect(move?.from == "Profile · Core" && move?.to == "Market research · Episodic")
+        #expect(describe(VersionSummary(version: 9, authorId: "CU1", reason: "COMMITTED")).title == nil)
+    }
 }
+

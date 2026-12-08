@@ -1971,6 +1971,7 @@
 "serverMessages.AGENT_NODES_EMPTY" = "A graph needs at least one node.";
 "serverMessages.AGENT_SYSTEM_DEFAULT_NOT_PUBLISHED" = "No System default graph is published yet.";
 "serverMessages.AGENT_GRAPH_NOT_FOUND" = "Agent (graph) '{{graphId}}' not found.";
+"serverMessages.AGENT_TEST_RUN_NOT_FOUND" = "That test run isn't kept anymore.";
 "serverMessages.AGENT_GRAPH_ID_NOT_FOUND" = "graph {{graphId}} not found";
 "serverMessages.AGENT_REMOVE_NODE_NOT_IN_GRAPH" = "removeNodeIds: node '{{nodeId}}' is not part of graph '{{graphId}}'.";
 "serverMessages.AGENT_ADD_NODE_TEMP_ID_TAKEN" = "addNodes: tempId '{{tempId}}' collides with an existing nodeId.";

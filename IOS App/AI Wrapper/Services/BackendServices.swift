@@ -306,8 +306,12 @@ enum InstructionService {
 /// One versioning system for agents, instructions and memories: your draft, Commit, history
 /// and Restore. `type` is the path the server knows the kind of item by ("instructions").
 enum VersioningService {
-    private static func itemURL(_ type: String, _ id: String) -> URL {
-        AppConfig.backendBaseURL.appendingPathComponent("api/v1/versioning/\(type)").appendingPathComponent(id)
+    /// Memory ids look like "MEM#<uuid>": the "#" is percent-encoded, as in `MemoriesService.url`.
+    static func itemURL(_ type: String, _ id: String) -> URL {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/#?")
+        let encoded = id.addingPercentEncoding(withAllowedCharacters: allowed) ?? id
+        return URL(string: AppConfig.backendBaseURL.absoluteString + "/api/v1/versioning/\(type)/" + encoded)!
     }
 
     /// An item's versions, newest first, `limit` at a time, below `before` when given.
