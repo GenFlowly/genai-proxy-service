@@ -157,11 +157,12 @@ class AgentVersionsTest {
     }
 
     @Test
-    fun `deleting an agent deletes its versions and drafts`() = runTest {
+    fun `deleting an agent deletes its versions, drafts and test runs`() = runTest {
         val agent = createAgent()
 
         fixture.graphService.deleteAgent("CU1", agent.graphId)
 
         io.mockk.coVerify { fixture.versionStore.repo.deleteItem(VersionedType.AGENT, agent.graphId) }
+        io.mockk.coVerify { fixture.testRuns.deleteAll("CU1", agent.graphId) }
     }
 }

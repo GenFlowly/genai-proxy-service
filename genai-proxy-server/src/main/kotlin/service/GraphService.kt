@@ -98,6 +98,8 @@ class GraphService(
     private val customerToolsRepository: CustomerToolsRepository? = null,
     /** The versioning system's store: every write to an agent commits a version through it. */
     private val versions: EntityVersionRepository? = null,
+    /** The owner's saved test runs, deleted with the agent. */
+    private val testRuns: com.genflowly.repository.AgentTestRunRepository? = null,
 ) {
 
     /** The System agents with their steps, as read at [readAt] (System.nanoTime) under the System agents [version]. */
@@ -370,6 +372,8 @@ class GraphService(
         nodeIds.forEach { graphRepository.deleteCustomerGraphNode(it) }
         graphRepository.deleteCustomerGraph(graphId)
         versions?.deleteItem(VersionedType.AGENT, graphId)
+        runCatching { testRuns?.deleteAll(customerId, graphId) }
+            .onFailure { logger.warn(it) { "Could not delete the test runs of agent $graphId" } }
 
         // Drop this customer's request-type overrides that pointed at the
         // deleted graph — resolution reverts to the System mapping.

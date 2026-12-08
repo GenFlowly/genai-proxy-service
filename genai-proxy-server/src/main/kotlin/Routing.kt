@@ -14,6 +14,7 @@ import com.genflowly.activity.helper.registerHelperAdminRoutes
 import com.genflowly.activity.helper.registerHelperRoutes
 import com.genflowly.activity.agent.registerUpdateAgentRoutes
 import com.genflowly.activity.versioning.registerVersioningRoutes
+import com.genflowly.activity.agent.registerAgentTestRunRoutes
 import com.genflowly.activity.conversation.registerCreateConversationShareRoutes
 import com.genflowly.activity.conversation.registerCreateConversationTitleRoutes
 import com.genflowly.activity.conversation.registerDeleteConversationRoutes
@@ -229,6 +230,8 @@ object Routes {
     const val HELPERS = "$API_V1/helpers"
     const val HELPER = "$API_V1/helpers/{helperId}"
     const val ADMIN_HELPERS_MIGRATE = "$API_V1/admin/helpers/migrate"
+    const val AGENT_TEST_RUNS = "$API_V1/agents/{graphId}/test-runs"
+    const val AGENT_TEST_RUN = "$API_V1/agents/{graphId}/test-runs/{runId}"
     const val ADMIN_MEMORIES_MIGRATE_HISTORY = "$API_V1/admin/memories/migrate-history"
     const val NODE_PRESETS = "$API_V1/node-presets"
     const val ADMIN_NODE_PRESETS = "$API_V1/admin/node-presets"
@@ -300,6 +303,7 @@ fun Application.configureRouting(
     providerStatsService: com.genflowly.service.ProviderStatsService,
     appConfig: AppConfig,
     versioningService: com.genflowly.service.VersioningService,
+    agentTestRuns: com.genflowly.repository.AgentTestRunRepository,
 ) {
     routing {
         get(Routes.API_ROOT) {
@@ -376,6 +380,7 @@ fun Application.configureRouting(
         registerProviderStatsRoutes(providerStatsService, customerProfileService)
         registerUpdateAgentRoutes(graphService, customerProfileService, appConfig)
         registerVersioningRoutes(versioningService, customerProfileService)
+        registerAgentTestRunRoutes(agentTestRuns, customerProfileService)
         registerForkAgentRoutes(graphService, customerProfileService)
         registerCustomerRequestAgentRoutes(customerRequestAgentMapService, customerProfileService)
         registerDeleteAgentRoutes(graphService, customerProfileService)

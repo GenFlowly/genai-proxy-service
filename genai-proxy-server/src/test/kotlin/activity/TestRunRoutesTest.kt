@@ -66,10 +66,12 @@ class TestRunRoutesTest {
     private val graphRepository = mockk<GraphRepository>()
     private val titles = mockk<ConversationManagementService>(relaxed = true)
 
+    private val savedRuns = mockk<com.genflowly.repository.AgentTestRunRepository>(relaxed = true)
     private val orchestrator = GenerationOrchestrator(
         credentials, mockk(relaxed = true), conversationService, mockk<RetrievalServerClient>(),
         mockk(relaxed = true), mockk(relaxed = true), memoryService, mockk(relaxed = true),
         graphRepository, AppScope(), runsClient, titles, entitlementServiceWith(),
+        testRunStore = savedRuns,
     )
 
     private var startedRunId: String? = null
@@ -79,6 +81,7 @@ class TestRunRoutesTest {
         coEvery { credentials.getCustomerApiKeyForVendor(any(), cust) } returns "api-key"
         coEvery { graphRepository.getCustomerGraph(agent) } returns mapOf(
             "customerId" to AttributeValue.builder().s(cust).build(),
+            "latestVersion" to AttributeValue.builder().n("7").build(),
         )
         coEvery {
             runsClient.startRun(
@@ -120,6 +123,26 @@ class TestRunRoutesTest {
          "selectedResponseId":null,"conversationId":${conversationId?.let { "\"$it\"" } ?: "null"},
          "client":"REACT_APP","testRun":$testRun${agentId?.let { ",\"agentId\":\"$it\"" } ?: ""}}
     """.trimIndent()
+
+    @Test
+    fun `a test run is kept with its agent, with the question, the version it ran, how it went and every event`() = testApplication {
+        application { module() }
+
+        client.post(Routes.GENERATE_TEXT_STREAM) {
+            bearerAuth("gfy_test")
+            contentType(ContentType.Application.Json)
+            setBody(body(testRun = true))
+        }.bodyAsText()
+
+        coVerify(timeout = 5_000) {
+            savedRuns.save(cust, match { saved ->
+                val run = saved.run
+                run.graphId == agent && run.question == "Capital of France?" && run.version == 7 && !run.draft &&
+                    run.status == "done" && run.model == "gpt-5.4-nano" && run.id.endsWith("#$startedRunId") &&
+                    saved.response == "Paris." && saved.activity.size == 1
+            })
+        }
+    }
 
     @Test
     fun `a test run streams the answer and activity and leaves no trace`() = testApplication {
@@ -167,7 +190,7 @@ class TestRunRoutesTest {
     }
 
     @Test
-    fun `a normal turn still saves, learns and indexes`() = testApplication {
+    fun `a normal turn still saves, learns and indexes, and isn't kept as a test run`() = testApplication {
         application { module() }
         coEvery { conversationService.resolveWritableConversationId(cust, any(), any(), any(), any()) } returns "CONV9"
 
@@ -181,6 +204,7 @@ class TestRunRoutesTest {
         assertEquals("run_plain", startedRunId)
         coVerify(exactly = 2) { conversationService.addMessageInConversation(any()) }
         coVerify(exactly = 1) { memoryExtraction.enqueueConversationExtraction(cust, "CONV9", any(), any(), any()) }
+        coVerify(exactly = 0) { savedRuns.save(any(), any()) }
     }
 
     @Test
@@ -214,5 +238,16 @@ class TestRunRoutesTest {
         assertEquals(HttpStatusCode.BadRequest, client.post("/api/v1/runs/run_plain/resume") { bearerAuth("gfy_test") }.status)
         coVerify(exactly = 0) { runsClient.resumeRun(any(), any()) }
         verify(exactly = 0) { runsClient.streamRun(any(), any()) }
+    }
+
+    @Test
+    fun `a kept run's time is the run's own, as its log ends it`() {
+        val log = listOf(
+            """{"v":2,"type":"turn.start"}""",
+            """{"v":2,"type":"step.end","duration_ms":900}""",
+            """{"v":2,"type":"turn.end","outcome":"completed","duration_ms":3102}""",
+        ).map { kotlinx.serialization.json.Json.parseToJsonElement(it) }
+        assertEquals(3102L, com.genflowly.service.turnDurationMs(log))
+        assertEquals(null, com.genflowly.service.turnDurationMs(log.dropLast(1)))
     }
 }

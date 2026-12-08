@@ -11,6 +11,7 @@ enum class AgentMessage(override val english: String) : ServerMessage {
     AGENT_NODES_EMPTY("A graph needs at least one node."),
     AGENT_SYSTEM_DEFAULT_NOT_PUBLISHED("No System default graph is published yet."),
     AGENT_GRAPH_NOT_FOUND("Agent (graph) '{graphId}' not found."),
+    AGENT_TEST_RUN_NOT_FOUND("That test run isn't kept anymore."),
     AGENT_GRAPH_ID_NOT_FOUND("graph {graphId} not found"),
     AGENT_REMOVE_NODE_NOT_IN_GRAPH("removeNodeIds: node '{nodeId}' is not part of graph '{graphId}'."),
     AGENT_ADD_NODE_TEMP_ID_TAKEN("addNodes: tempId '{tempId}' collides with an existing nodeId."),

@@ -300,6 +300,11 @@ object DynamoDBConstants {
     // "DRAFT#<customerId>" (one person's draft). customerId is the owner of a
     // version or the author of a draft, indexed KEYS_ONLY for the account purge.
     const val ENTITY_VERSIONS_TABLE = "EntityVersions"
+    // The agent editor's saved test runs: PK customerId, SK runKey
+    // "<graphId>#<startedAt>#<runId>"; each run's record is in the
+    // attachments bucket under customers/<id>/agent-runs/.
+    const val AGENT_TEST_RUNS_TABLE = "AgentTestRuns"
+    const val RUN_KEY = "runKey"
     const val ENTITY_KEY = "entityKey"
     const val ENTITY_VERSION_KEY = "versionKey"
     const val ENTITY_VERSIONS_GSI = "customerIdIndex"

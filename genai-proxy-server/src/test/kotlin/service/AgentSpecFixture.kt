@@ -169,7 +169,8 @@ class AgentSpecFixture {
     /** Commits apply to [graphs] and [nodes], and count as writes. */
     val versionStore = FakeVersionStore(graphs, nodes, onCommit = { writes++ })
 
-    val graphService = GraphService(graphRepo, instructionRepo, mapRepo, mockk(relaxed = true), helperService, versions = versionStore.repo)
+    val testRuns = mockk<com.genflowly.repository.AgentTestRunRepository>(relaxed = true)
+    val graphService = GraphService(graphRepo, instructionRepo, mapRepo, mockk(relaxed = true), helperService, versions = versionStore.repo, testRuns = testRuns)
     val specService = AgentSpecService(graphService, helperService, instructionRepo, instructionService)
 
     /** Puts a helper straight into an account's library. */

@@ -21,6 +21,7 @@ import com.genflowly.providers.MemoryContext
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.RunsClient
 import com.genflowly.repository.GraphRepository
+import com.genflowly.DynamoDBConstants.LATEST_VERSION_KEY
 import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
 import com.genflowly.di.AppScope
 import com.genflowly.messages.GenerationMessage
@@ -40,6 +41,7 @@ import org.slf4j.LoggerFactory
 import com.genflowly.utils.ActivityLog
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.coroutines.async
@@ -71,6 +73,7 @@ class GenerationOrchestrator(
     private val usageRollupRepository: com.genflowly.repository.UsageRollupRepository? = null,
     /** The versioning system's store: a test run runs the caller's draft of the agent. */
     private val entityVersions: com.genflowly.repository.EntityVersionRepository? = null,
+    private val testRunStore: com.genflowly.repository.AgentTestRunRepository? = null,
 ) {
     private val logger = LoggerFactory.getLogger("GenerationOrchestrator")
 
@@ -660,6 +663,9 @@ class GenerationOrchestrator(
             // this one — not the sibling vendors' still-in-flight runs.
             var pendingRunEntry: com.genflowly.repository.PendingRun? = null
             var durableRunId: String? = null
+            val startedAt = java.time.Instant.now()
+            // The agent version a test run runs, known before it starts: the person's draft, else the published one.
+            val testRunVersion = if (testRun) testRunVersionOf(customerId, agentId) else null
             try {
                 val resolvedMaxTokens = modelCatalogService.resolveMaxTokens(
                     vendor = config.aiVendor,
@@ -881,6 +887,38 @@ class GenerationOrchestrator(
                 if (testRun) {
                     runCatching { usageRollupRepository?.incrementLlmUsage(responseMessage) }
                         .onFailure { logger.warn("Failed to record usage for test run {}", responseMessageId, it) }
+                    // Kept with the agent until deleted, so runs can be reopened and compared.
+                    runCatching {
+                        val activity = capturedActivity.mapNotNull { runCatching { Json.parseToJsonElement(it) }.getOrNull() }
+                        testRunStore?.save(
+                            customerId,
+                            com.genflowly.models.api.SavedTestRunDetail(
+                                run = com.genflowly.models.api.SavedTestRun(
+                                    id = "$startedAt#${durableRunId ?: responseMessageId}",
+                                    graphId = agentId!!,
+                                    question = userRequestRawPrompt.take(MAX_SAVED_QUESTION_CHARS),
+                                    version = testRunVersion?.first ?: 1,
+                                    draft = testRunVersion?.second ?: false,
+                                    vendor = config.aiVendor.name,
+                                    model = config.model,
+                                    startedAt = startedAt.toString(),
+                                    durationMs = turnDurationMs(activity) ?: java.time.Duration.between(startedAt, java.time.Instant.now()).toMillis(),
+                                    status = when {
+                                        cancelled -> "stopped"
+                                        capturedErrorMessage != null || !success -> "failed"
+                                        else -> "done"
+                                    },
+                                    inputTokens = responseMessage.inputTokens?.toLong(),
+                                    outputTokens = responseMessage.outputTokens?.toLong(),
+                                    costUsd = responseMessage.costUsd,
+                                ),
+                                response = responseText,
+                                activity = activity,
+                                error = capturedErrorMessage,
+                                stopReason = capturedStopReason,
+                            ),
+                        )
+                    }.onFailure { logger.warn("Failed to save test run {} of agent {}", responseMessageId, agentId, it) }
                 }
                 // Durable run finished — remove just this run from the pending set
                 // (the other vendors' in-flight runs stay reattachable). No-op when
@@ -958,6 +996,15 @@ class GenerationOrchestrator(
      * ({"graph": ..., "nodes": [...]}), so Try it runs what they are editing;
      * null when they have none and the published agent runs.
      */
+    /** The agent version [customerId]'s test run of [agentId] runs, and whether it's their draft of it. */
+    private suspend fun testRunVersionOf(customerId: String, agentId: String?): Pair<Int, Boolean>? {
+        if (agentId.isNullOrBlank()) return null
+        runCatching { entityVersions?.getDraft(com.genflowly.models.VersionedType.AGENT, agentId, customerId) }
+            .getOrNull()?.let { return it.baseVersion to true }
+        val published = runCatching { graphRepository.getCustomerGraph(agentId) }.getOrNull()
+        return (published?.get(LATEST_VERSION_KEY)?.n()?.toIntOrNull() ?: 1) to false
+    }
+
     private suspend fun draftToRun(customerId: String, agentId: String?): JsonObject? {
         if (agentId.isNullOrBlank()) return null
         val draft = entityVersions?.getDraft(com.genflowly.models.VersionedType.AGENT, agentId, customerId) ?: return null
@@ -997,6 +1044,15 @@ class GenerationOrchestrator(
 
 /** Stop reason persisted on a reply the user stopped; the clients show a "you stopped" note. */
 private const val STOP_REASON_CANCELLED = "cancelled"
+
+/** How much of a test run's question its saved run keeps. */
+private const val MAX_SAVED_QUESTION_CHARS = 4000
+
+/** The run's own time, as its activity log ends it; what the live run and its log show. */
+internal fun turnDurationMs(activity: List<JsonElement>): Long? = activity
+    .filterIsInstance<JsonObject>()
+    .lastOrNull { (it["type"] as? JsonPrimitive)?.content == "turn.end" }
+    ?.let { (it["duration_ms"] as? JsonPrimitive)?.content?.toLongOrNull() }
 
 /** Concatenate two JSON arrays (either may be null); malformed input keeps the newer one. */
 private fun mergeJsonArrays(existing: String?, incoming: String): String {
