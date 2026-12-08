@@ -27,6 +27,7 @@ class FakeVersionStore(
     private val nodes: MutableMap<String, MutableList<Map<String, AttributeValue>>> = mutableMapOf(),
     private val onCommit: () -> Unit = {},
     private val onPut: (table: String, item: Map<String, AttributeValue>) -> Unit = { _, _ -> },
+    private val onUpdate: (update: software.amazon.awssdk.services.dynamodb.model.Update) -> Unit = {},
 ) {
     /** Every version committed, with its item's key ("AGENT#<graphId>"). */
     val versions = mutableListOf<Pair<String, VersionRow>>()
@@ -85,6 +86,8 @@ class FakeVersionStore(
 
     fun versionsOf(graphId: String): List<VersionRow> = versions.filter { it.first == "AGENT#$graphId" }.map { it.second }
 
+    fun versionsOf(type: VersionedType, id: String): List<VersionRow> = versions.filter { it.first == key(type, id) }.map { it.second }
+
     /** Answers [repo]'s reads of agents and steps from [graphs] and [nodes]. */
     fun backReadsOf(repo: GraphRepository) {
         coEvery { repo.getCustomerGraph(any()) } answers { graphs[firstArg()] }
@@ -109,8 +112,9 @@ class FakeVersionStore(
                 else -> onPut(put.tableName(), row)
             }
         }
-        // The only update a commit makes soft-deletes a step it no longer has.
+        // An agent's commit updates only to soft-delete a step it no longer has.
         item.update()?.let { update ->
+            if (update.tableName() != CUSTOMER_GRAPH_NODES_TABLE) return@let onUpdate(update)
             val id = update.key().getValue(NODE_ID_KEY).s()
             nodes.values.forEach { list -> list.removeAll { it[NODE_ID_KEY]?.s() == id } }
         }

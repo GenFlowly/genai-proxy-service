@@ -27,6 +27,7 @@ import com.genflowly.service.MemoryNotFoundException
 import com.genflowly.service.MemoryRequestException
 import com.genflowly.service.MemoryService
 import com.genflowly.utils.ensureAiDataConsent
+import com.genflowly.utils.requireAdminCustomerId
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.config.RequestConfig
 import io.github.smiley4.ktoropenapi.config.ResponsesConfig
@@ -432,5 +433,34 @@ private fun ResponsesConfig.conflict() {
     code(HttpStatusCode.Conflict) {
         description = "The memory changed since it was read; reload and try again"
         body<ErrorResponse>()
+    }
+}
+
+/**
+ * Admin: moves the old change log of every memory nobody has opened since
+ * versions began into its versions. Dry run (a count, nothing written)
+ * unless `apply=true`.
+ */
+fun Route.registerMemoryAdminRoutes(
+    memoryService: MemoryService,
+    customerProfileService: CustomerProfileService,
+    appConfig: com.genflowly.config.AppConfig,
+) {
+    authenticate("auth0") {
+        post(Routes.ADMIN_MEMORIES_MIGRATE_HISTORY, { hidden = true }) {
+            val adminId = try {
+                call.requireAdminCustomerId(customerProfileService, appConfig)
+            } catch (e: IllegalStateException) {
+                return@post
+            }
+            val apply = call.request.queryParameters["apply"] == "true"
+            logger.info("Admin {} moving memory change logs into versions (apply={})", adminId, apply)
+            try {
+                call.respond(memoryService.migrateHistory(apply))
+            } catch (e: Exception) {
+                logger.error("Memory history migration failed", e)
+                call.respondMessage(HttpStatusCode.InternalServerError, GeneralMessage.INTERNAL_ERROR)
+            }
+        }
     }
 }

@@ -68,6 +68,7 @@ import com.genflowly.activity.admin.registerSystemVendorApiKeysRoutes
 import com.genflowly.activity.attachment.registerAttachmentRoutes
 import com.genflowly.activity.account.registerAccountRoutes
 import com.genflowly.activity.indexing.registerIndexingRoutes
+import com.genflowly.activity.memory.registerMemoryAdminRoutes
 import com.genflowly.activity.memory.registerMemoryRoutes
 import com.genflowly.activity.notes.registerNotesRoutes
 import com.genflowly.activity.voice.registerGetVoiceModelsRoutes
@@ -228,6 +229,7 @@ object Routes {
     const val HELPERS = "$API_V1/helpers"
     const val HELPER = "$API_V1/helpers/{helperId}"
     const val ADMIN_HELPERS_MIGRATE = "$API_V1/admin/helpers/migrate"
+    const val ADMIN_MEMORIES_MIGRATE_HISTORY = "$API_V1/admin/memories/migrate-history"
     const val NODE_PRESETS = "$API_V1/node-presets"
     const val ADMIN_NODE_PRESETS = "$API_V1/admin/node-presets"
     const val ADMIN_NODE_PRESET = "$API_V1/admin/node-presets/{presetId}"
@@ -404,6 +406,7 @@ fun Application.configureRouting(
         registerNodePresetRoutes(nodePresetService, customerProfileService, appConfig)
         registerHelperRoutes(helperService, customerProfileService)
         registerHelperAdminRoutes(helperMigrationService, customerProfileService, appConfig)
+        registerMemoryAdminRoutes(memoryService, customerProfileService, appConfig)
         registerVoiceSessionRoutes(customerProfileService, voiceSessionService)
         registerGetVoiceModelsRoutes(aiModelsService, customerProfileService)
         registerVoiceClientSecretRoutes(customerProfileService, voiceSessionService)

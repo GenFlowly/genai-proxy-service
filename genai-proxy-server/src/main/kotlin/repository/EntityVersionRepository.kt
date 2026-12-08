@@ -105,6 +105,19 @@ class EntityVersionRepository(
             ).items().map(::versionRow)
         }
 
+    /** Every version of an item with its snapshot, oldest first, read consistently. */
+    suspend fun allVersions(type: VersionedType, id: String): List<VersionRow> = withContext(Dispatchers.IO) {
+        dynamoDbClient.queryPaginator(
+            QueryRequest.builder()
+                .tableName(ENTITY_VERSIONS_TABLE)
+                .keyConditionExpression("#k = :k AND begins_with(#v, :p)")
+                .expressionAttributeNames(mapOf("#k" to ENTITY_KEY, "#v" to ENTITY_VERSION_KEY))
+                .expressionAttributeValues(mapOf(":k" to s(entityKey(type, id)), ":p" to s("V#")))
+                .consistentRead(true)
+                .build()
+        ).items().map(::versionRow)
+    }
+
     suspend fun getDraft(type: VersionedType, id: String, customerId: String): DraftRow? = withContext(Dispatchers.IO) {
         dynamoDbClient.getItem(
             GetItemRequest.builder().tableName(ENTITY_VERSIONS_TABLE).key(key(type, id, draftKey(customerId))).build()

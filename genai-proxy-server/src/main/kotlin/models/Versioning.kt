@@ -28,4 +28,10 @@ enum class VersionReason {
     SYSTEM,
     /** The system learned the change from a conversation or a note. */
     LEARNED,
+    /** A person moved a memory to another project or to Profile. */
+    MOVED,
+    /** A person added a memory to another project. */
+    COPIED,
+    /** A memory was taken out of one of its projects. */
+    REMOVED_FROM_PROJECT,
 }
