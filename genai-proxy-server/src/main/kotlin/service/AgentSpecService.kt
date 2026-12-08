@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.models.VersionReason
 import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
 import com.genflowly.FOR_EACH_NODE_TYPE
 import com.genflowly.GENERATION_NODE_TYPE
@@ -482,7 +483,7 @@ class AgentSpecService(
      */
     suspend fun import(customerId: String, text: String, format: String?, bearerToken: String?): ImportAgentResponse {
         val prepared = prepare(customerId, text, format, bearerToken)
-        val agent = graphService.createGraphAgent(customerId, prepared.request)
+        val agent = graphService.createGraphAgent(customerId, prepared.request, reason = VersionReason.IMPORTED)
         logger.info { "Imported agent ${agent.graphId} ('${prepared.request.name}', ${prepared.request.nodes.size} step(s)) for $customerId" }
         return ImportAgentResponse(agent, prepared.helpersCreated, prepared.helpersReused,
             prepared.instructionsCreated, prepared.instructionsReused)

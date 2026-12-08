@@ -2,6 +2,7 @@ package com.genflowly.activity.agent
 
 import com.genflowly.Routes
 import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.ConflictException
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondInternalError
@@ -107,6 +108,9 @@ fun Route.registerUpdateAgentRoutes(
                 // Structural validation failure or node-not-in-graph error
                 logger.warn("Agent update validation failed for graphId=$graphId: ${e.message}")
                 call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
+            } catch (e: ConflictException) {
+                logger.info("Agent update refused for graphId=$graphId: ${e.message}")
+                call.respondError(HttpStatusCode.Conflict, e, GeneralMessage.INVALID_REQUEST)
             } catch (e: SystemAgentEditForbiddenException) {
                 logger.warn("Non-admin tried to edit System agent graphId=$graphId")
                 call.respondError(HttpStatusCode.Forbidden, e, GeneralMessage.FORBIDDEN)

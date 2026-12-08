@@ -133,6 +133,24 @@ class GraphRepository(
         updatedCurrent
     }
 
+    /**
+     * The live rows of [nodeIds], read by key and consistently, so a read
+     * right after a commit sees its steps (the customer index can lag).
+     */
+    suspend fun getCustomerGraphNodes(nodeIds: Collection<String>): List<Map<String, AttributeValue>> =
+        withContext(Dispatchers.IO) {
+            dynamoDbClient.batchGetWithRetry(
+                CUSTOMER_GRAPH_NODES_TABLE,
+                nodeIds.distinct().map { id ->
+                    mapOf(
+                        NODE_ID_KEY to AttributeValue.builder().s(id).build(),
+                        VERSION_KEY to AttributeValue.builder().n("0").build(),
+                    )
+                },
+                consistentRead = true,
+            ).filterNot { it.containsKey(DELETED_AT_KEY) }
+        }
+
     suspend fun getCustomerGraphNode(nodeId: String): Map<String, AttributeValue>? =
         withContext(Dispatchers.IO) {
             try {

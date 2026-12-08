@@ -23,7 +23,10 @@ data class EditorGraphNode(
     val config: String = "{}",
 )
 
-/** An agent as the editor holds it, saved or not; node ids may be the editor's "new-n". */
+/**
+ * An agent as the editor holds it, saved or not; node ids may be the
+ * editor's "new-n". It is also what an agent version keeps.
+ */
 @Serializable
 data class EditorGraph(
     val name: String,
@@ -34,6 +37,8 @@ data class EditorGraph(
     val entryPoint: String,
     val edges: String,
     val nodes: List<EditorGraphNode>,
+    /** The Graph view's canvas positions ({"positions":{...}}). */
+    val layout: String? = null,
 )
 
 /** POST /api/v1/agents/check: an editor's graph to check, saved or not. */

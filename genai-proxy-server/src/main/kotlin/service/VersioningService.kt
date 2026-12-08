@@ -1,0 +1,276 @@
+package com.genflowly.service
+
+import com.genflowly.DynamoDBConstants
+import com.genflowly.messages.VersionMessage
+import com.genflowly.messages.conflict
+import com.genflowly.messages.forbidden
+import com.genflowly.messages.invalidInput
+import com.genflowly.messages.notFound
+import com.genflowly.messages.requireInput
+import com.genflowly.models.VersionReason
+import com.genflowly.models.VersionedType
+import com.genflowly.models.api.CommitRequest
+import com.genflowly.models.api.CommitResponse
+import com.genflowly.models.api.DraftResponse
+import com.genflowly.models.api.DraftSummary
+import com.genflowly.models.api.RestoreRequest
+import com.genflowly.models.api.SaveDraftRequest
+import com.genflowly.models.api.VersionDetailResponse
+import com.genflowly.models.api.VersionHistoryResponse
+import com.genflowly.models.api.VersionSummary
+import com.genflowly.repository.CustomerProfileRepository
+import com.genflowly.repository.EntityVersionRepository
+import com.genflowly.repository.EntityVersionRepository.DraftRow
+import com.genflowly.repository.EntityVersionRepository.VersionRow
+import java.time.Instant
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import mu.KotlinLogging
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
+
+private val logger = KotlinLogging.logger {}
+
+/** An item as published: what chats and the apps run, and whether the caller may change it. */
+data class Published(
+    val ownerId: String,
+    val version: Int,
+    val snapshot: JsonElement,
+    val editable: Boolean,
+    val createdAt: String? = null,
+)
+
+/** The writes that make a snapshot the published copy, and what follows once they're done. */
+data class Publication(
+    val items: List<TransactWriteItem>,
+    /** The snapshot as it is stored (new steps get their real ids). */
+    val snapshot: JsonElement,
+    val afterCommit: suspend () -> Unit = {},
+)
+
+/** What one kind of item tells the versioning system about itself. */
+interface VersionedAdapter {
+    val type: VersionedType
+
+    /** The item as [customerId] sees it published; null when it's gone or not theirs to see. */
+    suspend fun published(customerId: String, id: String): Published?
+
+    /**
+     * [snapshot] in this item's shape, without what isn't part of it; throws
+     * [com.genflowly.messages.InvalidInputException] when it isn't one.
+     */
+    fun normalize(snapshot: JsonElement): JsonElement
+
+    /**
+     * Checks [snapshot] and returns the writes that publish it as [version],
+     * each conditioned on [published] (null: a new item) still being current.
+     */
+    suspend fun publish(authorId: String, id: String, published: Published?, snapshot: JsonElement, version: Int): Publication
+
+    /** The item as text for [customerId], for comparing versions. */
+    suspend fun render(customerId: String, snapshot: JsonElement): String
+
+    /** The versions it had before the versioning system kept them: by default, the published copy. */
+    suspend fun legacyVersions(id: String, published: Published): List<VersionRow> = listOf(
+        VersionRow(
+            version = published.version,
+            ownerId = published.ownerId,
+            authorId = published.ownerId,
+            createdAt = published.createdAt ?: Instant.now().toString(),
+            reason = VersionReason.BASELINE.name,
+            snapshot = published.snapshot.toString(),
+        )
+    )
+}
+
+/**
+ * The one versioning system for every kind of item: drafts that save as a
+ * person edits, Commit that turns a draft into the next frozen version and
+ * the published copy in one transaction, history, Compare and Restore.
+ */
+class VersioningService(
+    private val repo: EntityVersionRepository,
+    private val profiles: CustomerProfileRepository?,
+    adapters: List<VersionedAdapter>,
+) {
+    private val adapters = adapters.associateBy { it.type }
+
+    fun adapter(type: VersionedType): VersionedAdapter =
+        adapters[type] ?: invalidInput(VersionMessage.VERSION_TYPE_UNKNOWN, "type" to type.path)
+
+    suspend fun history(customerId: String, type: VersionedType, id: String, before: Int?, limit: Int): VersionHistoryResponse {
+        val adapter = adapter(type)
+        val published = visible(adapter, customerId, id)
+        adopt(adapter, id, published)
+        val page = limit.coerceIn(1, MAX_PAGE)
+        val rows = repo.listVersions(type, id, before, page + 1)
+        val shown = rows.take(page)
+        val names = usernames(shown.map { it.authorId })
+        val draft = if (published.editable) repo.getDraft(type, id, customerId) else null
+        return VersionHistoryResponse(
+            type = type.path,
+            entityId = id,
+            publishedVersion = published.version,
+            versions = shown.map { summary(it, names) },
+            nextBefore = if (rows.size > page) shown.last().version else null,
+            draft = draft?.let(::draftSummary),
+        )
+    }
+
+    suspend fun version(customerId: String, type: VersionedType, id: String, version: Int): VersionDetailResponse {
+        val adapter = adapter(type)
+        val published = visible(adapter, customerId, id)
+        adopt(adapter, id, published)
+        val row = repo.getVersion(type, id, version) ?: notFound(VersionMessage.VERSION_NOT_FOUND, "version" to version)
+        val snapshot = parse(row.snapshot ?: "null")
+        return VersionDetailResponse(summary(row, usernames(listOf(row.authorId))), snapshot, adapter.render(customerId, snapshot))
+    }
+
+    suspend fun draft(customerId: String, type: VersionedType, id: String): DraftResponse {
+        val published = visible(adapter(type), customerId, id)
+        val draft = if (published.editable) repo.getDraft(type, id, customerId) else null
+        return draftResponse(published, draft)
+    }
+
+    /** The snapshot [customerId] is editing: their draft, else the published one. */
+    suspend fun workingSnapshot(customerId: String, type: VersionedType, id: String): Pair<Published, DraftRow?> {
+        val published = editable(adapter(type), customerId, id)
+        return published to repo.getDraft(type, id, customerId)
+    }
+
+    suspend fun saveDraft(customerId: String, type: VersionedType, id: String, req: SaveDraftRequest): DraftResponse {
+        val adapter = adapter(type)
+        val published = editable(adapter, customerId, id)
+        val text = adapter.normalize(req.snapshot).toString()
+        requireInput(text.length <= MAX_SNAPSHOT_CHARS, VersionMessage.VERSION_DRAFT_INVALID, "problem" to "it is too large")
+        adopt(adapter, id, published)
+        val current = repo.getDraft(type, id, customerId)
+        val saved = repo.saveDraft(type, id, customerId, req.baseVersion, text, req.rev, current?.restoredFrom)
+            ?: conflict(VersionMessage.VERSION_DRAFT_CHANGED)
+        return draftResponse(published, saved)
+    }
+
+    suspend fun discardDraft(customerId: String, type: VersionedType, id: String, rev: Long?): DraftResponse {
+        val published = editable(adapter(type), customerId, id)
+        if (!repo.deleteDraft(type, id, customerId, rev)) conflict(VersionMessage.VERSION_DRAFT_CHANGED)
+        return draftResponse(published, null)
+    }
+
+    suspend fun restore(customerId: String, type: VersionedType, id: String, req: RestoreRequest): DraftResponse {
+        val adapter = adapter(type)
+        val published = editable(adapter, customerId, id)
+        adopt(adapter, id, published)
+        val row = repo.getVersion(type, id, req.version) ?: notFound(VersionMessage.VERSION_NOT_FOUND, "version" to req.version)
+        val saved = repo.saveDraft(type, id, customerId, published.version, row.snapshot ?: "null", req.rev, req.version)
+            ?: conflict(VersionMessage.VERSION_DRAFT_CHANGED)
+        return draftResponse(published, saved)
+    }
+
+    suspend fun commit(customerId: String, type: VersionedType, id: String, req: CommitRequest): CommitResponse {
+        val adapter = adapter(type)
+        val message = req.message?.trim()?.takeIf { it.isNotEmpty() }
+        requireInput((message?.length ?: 0) <= MAX_MESSAGE_CHARS, VersionMessage.VERSION_MESSAGE_TOO_LONG, "max" to MAX_MESSAGE_CHARS)
+        val published = editable(adapter, customerId, id)
+        val draft = repo.getDraft(type, id, customerId)
+            ?: invalidInput(VersionMessage.VERSION_NOTHING_TO_COMMIT, "version" to published.version)
+        if (draft.rev != req.rev) conflict(VersionMessage.VERSION_DRAFT_CHANGED)
+        if (draft.baseVersion != published.version) {
+            conflict(VersionMessage.VERSION_CHANGED_SINCE_DRAFT, "base" to draft.baseVersion, "current" to published.version)
+        }
+        val snapshot = parse(draft.snapshot)
+        if (canonical(snapshot) == canonical(published.snapshot)) {
+            repo.deleteDraft(type, id, customerId, draft.rev)
+            invalidInput(VersionMessage.VERSION_NOTHING_TO_COMMIT, "version" to published.version)
+        }
+        adopt(adapter, id, published)
+        val next = published.version + 1
+        val publication = adapter.publish(customerId, id, published, snapshot, next)
+        val reason = if (draft.restoredFrom != null) VersionReason.RESTORED else VersionReason.COMMITTED
+        val row = VersionRow(
+            version = next,
+            ownerId = published.ownerId,
+            authorId = customerId,
+            createdAt = Instant.now().toString(),
+            reason = reason.name,
+            message = message,
+            details = draft.restoredFrom?.let { mapOf("restoredFrom" to it.toString()) }.orEmpty(),
+            snapshot = publication.snapshot.toString(),
+        )
+        val committed = repo.commitVersion(
+            type, id, row, publication.items, extra = listOf(repo.draftDelete(type, id, customerId, draft.rev)),
+        )
+        if (!committed) {
+            val now = adapter.published(customerId, id)
+            if (now != null && now.version != published.version) {
+                conflict(VersionMessage.VERSION_CHANGED_SINCE_DRAFT, "base" to draft.baseVersion, "current" to now.version)
+            }
+            conflict(VersionMessage.VERSION_DRAFT_CHANGED)
+        }
+        logger.info { "Committed ${type.name} $id v$next by $customerId (${reason.name})" }
+        publication.afterCommit()
+        return CommitResponse(next)
+    }
+
+    /**
+     * Records the versions an item had before this system kept them, the
+     * first time it is touched: by default its published copy, numbered as
+     * it is, so numbers only go up.
+     */
+    suspend fun adopt(adapter: VersionedAdapter, id: String, published: Published) {
+        if (repo.hasVersion(adapter.type, id, published.version)) return
+        adapter.legacyVersions(id, published).forEach { repo.putVersionIfAbsent(adapter.type, id, it) }
+    }
+
+    private suspend fun visible(adapter: VersionedAdapter, customerId: String, id: String): Published =
+        adapter.published(customerId, id) ?: notFound(VersionMessage.VERSION_ITEM_NOT_FOUND)
+
+    private suspend fun editable(adapter: VersionedAdapter, customerId: String, id: String): Published =
+        visible(adapter, customerId, id).also { if (!it.editable) forbidden(VersionMessage.VERSION_NOT_EDITABLE) }
+
+    private fun draftResponse(published: Published, draft: DraftRow?) = DraftResponse(
+        publishedVersion = published.version,
+        draft = draft?.let(::draftSummary),
+        snapshot = draft?.let { parse(it.snapshot) },
+    )
+
+    private fun draftSummary(draft: DraftRow) = DraftSummary(draft.baseVersion, draft.rev, draft.updatedAt, draft.restoredFrom)
+
+    private fun summary(row: VersionRow, names: Map<String, String>) = VersionSummary(
+        version = row.version,
+        createdAt = row.createdAt,
+        authorId = row.authorId,
+        authorName = names[row.authorId],
+        reason = row.reason,
+        message = row.message,
+        details = row.details,
+    )
+
+    private suspend fun usernames(customerIds: List<String>): Map<String, String> =
+        customerIds.distinct().filter { it.isNotBlank() && it != DynamoDBConstants.SYSTEM_GRAPH_OWNER }.mapNotNull { id ->
+            runCatching { profiles?.getCustomerProfileByCustomerId(id)?.get(DynamoDBConstants.USERNAME_KEY)?.s() }
+                .getOrNull()?.let { id to it }
+        }.toMap()
+
+    private fun parse(text: String): JsonElement = try {
+        json.parseToJsonElement(text)
+    } catch (e: Exception) {
+        invalidInput(VersionMessage.VERSION_DRAFT_INVALID, "problem" to "it is not JSON")
+    }
+
+    companion object {
+        const val MAX_MESSAGE_CHARS = 500
+        const val MAX_PAGE = 100
+        /** A snapshot shares a 400 KB DynamoDB item with its version's other fields. */
+        const val MAX_SNAPSHOT_CHARS = 350_000
+        private val json = Json { ignoreUnknownKeys = true }
+
+        /** [element] with object keys sorted, so two snapshots compare by content. */
+        fun canonical(element: JsonElement): String = when (element) {
+            is JsonObject -> element.entries.sortedBy { it.key }
+                .joinToString(",", "{", "}") { (k, v) -> "\"$k\":${canonical(v)}" }
+            is JsonArray -> element.joinToString(",", "[", "]") { canonical(it) }
+            else -> element.toString()
+        }
+    }
+}

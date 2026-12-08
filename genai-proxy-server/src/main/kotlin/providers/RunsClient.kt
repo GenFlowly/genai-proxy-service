@@ -65,7 +65,9 @@ private data class RunStartPayload(
     /** Same semantics as RetrievalAgentPayload.turn_id. */
     val turn_id: String? = null,
     /** The agent editor's test run: its activity log carries each step's whole output. */
-    val test_run: Boolean = false
+    val test_run: Boolean = false,
+    /** A test run of a draft: the agent to run ({"graph": ..., "nodes": [...]}), instead of graph_id's published one. */
+    val graph_snapshot: JsonObject? = null,
 )
 
 @Serializable
@@ -132,7 +134,8 @@ class RunsClient(
         memoryContext: MemoryContext? = null,
         entitlements: com.genflowly.models.CustomerEntitlements? = null,
         turnId: String? = null,
-        testRun: Boolean = false
+        testRun: Boolean = false,
+        graphSnapshot: JsonObject? = null,
     ): String? {
         val payload = json.encodeToString(
             RunStartPayload(
@@ -158,7 +161,8 @@ class RunsClient(
                 run_id = runId,
                 entitlements = entitlements?.let(EntitlementsPayload::of),
                 turn_id = turnId,
-                test_run = testRun
+                test_run = testRun,
+                graph_snapshot = graphSnapshot,
             )
         )
         return try {

@@ -58,6 +58,18 @@ class NotFoundException(
     override val params: Map<String, String> = emptyMap(),
 ) : IllegalStateException(serverMessage.text(params)), HasServerMessage
 
+/** Something changed since the caller read it; routes answer it with 409. */
+class ConflictException(
+    override val serverMessage: ServerMessage,
+    override val params: Map<String, String> = emptyMap(),
+) : RuntimeException(serverMessage.text(params)), HasServerMessage
+
+/** The caller may read this but not change it; routes answer it with 403. */
+class ForbiddenException(
+    override val serverMessage: ServerMessage,
+    override val params: Map<String, String> = emptyMap(),
+) : RuntimeException(serverMessage.text(params)), HasServerMessage
+
 fun params(vararg pairs: Pair<String, Any?>): Map<String, String> =
     pairs.associate { (key, value) -> key to value.toString() }
 
@@ -71,6 +83,12 @@ fun invalidInput(message: ServerMessage, vararg values: Pair<String, Any?>): Not
 
 fun notFound(message: ServerMessage, vararg values: Pair<String, Any?>): Nothing =
     throw NotFoundException(message, params(*values))
+
+fun conflict(message: ServerMessage, vararg values: Pair<String, Any?>): Nothing =
+    throw ConflictException(message, params(*values))
+
+fun forbidden(message: ServerMessage, vararg values: Pair<String, Any?>): Nothing =
+    throw ForbiddenException(message, params(*values))
 
 /** The response body for [e]: its own message when it carries one, else [fallback] (filled
  *  with [fallbackParams]) with e's text as the detail. */

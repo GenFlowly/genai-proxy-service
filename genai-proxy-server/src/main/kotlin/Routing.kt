@@ -13,6 +13,7 @@ import com.genflowly.activity.agent.registerNodePresetRoutes
 import com.genflowly.activity.helper.registerHelperAdminRoutes
 import com.genflowly.activity.helper.registerHelperRoutes
 import com.genflowly.activity.agent.registerUpdateAgentRoutes
+import com.genflowly.activity.versioning.registerVersioningRoutes
 import com.genflowly.activity.conversation.registerCreateConversationShareRoutes
 import com.genflowly.activity.conversation.registerCreateConversationTitleRoutes
 import com.genflowly.activity.conversation.registerDeleteConversationRoutes
@@ -191,6 +192,11 @@ object Routes {
     const val AGENT_DRAFT_CHECK = "$API_V1/agents/check"
     const val AGENT_SPEC_IMPORT = "$API_V1/agents/import"
     const val AGENT_SPEC_EXPORT = "$API_V1/agents/{graphId}/export"
+    const val ITEM_VERSIONS = "$API_V1/versioning/{type}/{entityId}/versions"
+    const val ITEM_VERSION = "$API_V1/versioning/{type}/{entityId}/versions/{version}"
+    const val ITEM_DRAFT = "$API_V1/versioning/{type}/{entityId}/draft"
+    const val ITEM_COMMIT = "$API_V1/versioning/{type}/{entityId}/commit"
+    const val ITEM_RESTORE = "$API_V1/versioning/{type}/{entityId}/restore"
     const val UPDATE_AGENT = "$API_V1/agents/{graphId}"
     const val DELETE_AGENT = "$API_V1/agents/{graphId}"
     const val FORK_AGENT = "$API_V1/agents/{graphId}/fork"
@@ -291,6 +297,7 @@ fun Application.configureRouting(
     agentSpecService: com.genflowly.service.AgentSpecService,
     providerStatsService: com.genflowly.service.ProviderStatsService,
     appConfig: AppConfig,
+    versioningService: com.genflowly.service.VersioningService,
 ) {
     routing {
         get(Routes.API_ROOT) {
@@ -366,6 +373,7 @@ fun Application.configureRouting(
         registerAgentSpecRoutes(agentSpecService, customerProfileService)
         registerProviderStatsRoutes(providerStatsService, customerProfileService)
         registerUpdateAgentRoutes(graphService, customerProfileService, appConfig)
+        registerVersioningRoutes(versioningService, customerProfileService)
         registerForkAgentRoutes(graphService, customerProfileService)
         registerCustomerRequestAgentRoutes(customerRequestAgentMapService, customerProfileService)
         registerDeleteAgentRoutes(graphService, customerProfileService)

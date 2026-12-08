@@ -106,6 +106,10 @@ class AgentSpecFixture {
         }
         coEvery { repo.listCustomerGraphs(any()) } answers { graphs.values.filter { it["customerId"]?.s() == firstArg<String>() } }
         coEvery { repo.listCustomerGraphNodes(any()) } answers { nodes[firstArg()].orEmpty().toList() }
+        coEvery { repo.getCustomerGraphNodes(any()) } answers {
+            val ids = firstArg<Collection<String>>().toSet()
+            nodes.values.flatten().filter { it["nodeId"]?.s() in ids && !it.containsKey("deletedAt") }
+        }
         coEvery { repo.listCustomerGraphsOrThrow(any()) } answers { graphs.values.filter { it["customerId"]?.s() == firstArg<String>() } }
         coEvery { repo.listCustomerGraphNodesOrThrow(any()) } answers { nodes[firstArg()].orEmpty().toList() }
     }
@@ -162,7 +166,10 @@ class AgentSpecFixture {
     }
 
     val helperService = HelperService(helperRepo, graphRepo, instructionRepo)
-    val graphService = GraphService(graphRepo, instructionRepo, mapRepo, mockk(relaxed = true), helperService)
+    /** Commits apply to [graphs] and [nodes], and count as writes. */
+    val versionStore = FakeVersionStore(graphs, nodes) { writes++ }
+
+    val graphService = GraphService(graphRepo, instructionRepo, mapRepo, mockk(relaxed = true), helperService, versions = versionStore.repo)
     val specService = AgentSpecService(graphService, helperService, instructionRepo, instructionService)
 
     /** Puts a helper straight into an account's library. */

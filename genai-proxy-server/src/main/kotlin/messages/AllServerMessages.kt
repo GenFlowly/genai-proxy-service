@@ -23,4 +23,5 @@ val ALL_SERVER_MESSAGES: List<ServerMessage> =
     SearchMessage.entries +
     ToolMessage.entries +
     TurnMessage.entries +
+    VersionMessage.entries +
     VoiceMessage.entries

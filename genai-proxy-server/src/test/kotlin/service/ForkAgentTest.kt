@@ -38,7 +38,10 @@ class ForkAgentTest {
     private val instructionRepo = mockk<InstructionRepository>(relaxed = true)
     private val mapRepo = mockk<RequestAgentMapRepository>(relaxed = true)
     private val cacheVersions = mockk<CacheVersionService>(relaxed = true)
-    private val service = GraphService(graphRepo, instructionRepo, mapRepo, cacheVersions)
+    private val graphs = linkedMapOf<String, Map<String, AttributeValue>>()
+    private val nodes = mutableMapOf<String, MutableList<Map<String, AttributeValue>>>()
+    private val store = FakeVersionStore(graphs, nodes).also { it.backReadsOf(graphRepo) }
+    private val service = GraphService(graphRepo, instructionRepo, mapRepo, cacheVersions, versions = store.repo)
 
     private fun av(s: String): AttributeValue = AttributeValue.builder().s(s).build()
 
@@ -69,47 +72,17 @@ class ForkAgentTest {
         "config" to av("{}"),
     )
 
-    /** Captures the fork's createCustomerGraph write and serves it back on read. */
-    private fun captureForkWrite(source: Map<String, AttributeValue>): CaptureHolder {
-        val holder = CaptureHolder()
-        coEvery { graphRepo.listCustomerGraphNodes(SYSTEM_GRAPH_OWNER) } returns listOf(systemNode)
-        coEvery {
-            graphRepo.createCustomerGraph(
-                customerId = any(), graphId = any(), name = any(), isDefault = any(),
-                nodeIds = any(), edges = any(), entryPoint = any(),
-                maxIterations = any(), layout = anyNullable(), category = anyNullable(),
-                inputName = anyNullable(),
-            )
-        } answers {
-            holder.written = mapOf(
-                "customerId" to av(arg(0)),
-                "graphId" to av(arg(1)),
-                "name" to av(arg(2)),
-                "isDefault" to AttributeValue.builder().bool(arg(3)).build(),
-                "nodeIds" to AttributeValue.builder()
-                    .l(arg<List<String>>(4).map { av(it) }).build(),
-                "edges" to av(arg(5)),
-                "entryPoint" to av(arg(6)),
-                "maxIterations" to AttributeValue.builder().n(arg<Int>(7).toString()).build(),
-            ) + (arg<String?>(9)?.let { mapOf("category" to av(it)) } ?: emptyMap()) +
-                (arg<String?>(10)?.let { mapOf("inputName" to av(it)) } ?: emptyMap())
-        }
-        val sourceId = source["graphId"]!!.s()
-        coEvery { graphRepo.getCustomerGraph(any()) } answers {
-            if (firstArg<String>() == sourceId) source else holder.written
-        }
-        return holder
-    }
-
-    private class CaptureHolder {
-        var written: Map<String, AttributeValue>? = null
+    /** Puts [graph] and its step into the store, owned by [owner]. */
+    private fun seed(graph: Map<String, AttributeValue>, owner: String = SYSTEM_GRAPH_OWNER) {
+        graphs[graph.getValue("graphId").s()] = graph
+        nodes.getOrPut(owner) { mutableListOf() } += systemNode + ("customerId" to av(owner))
     }
 
     @Test
     fun `fork is named name-version-forked and inherits the stored category`() = runTest {
         val source = systemGraph("GRP-TC", "TitleCreatorDefaultAgent", latestVersion = 7, category = "TITLE_CREATOR")
         coEvery { graphRepo.agentUsage("CU1", "GRP-TC") } returns GraphRepository.AgentUsage(42, "2026-11-29T10:00:00Z")
-        captureForkWrite(source)
+        seed(source)
         coEvery { mapRepo.listMapEntries(any()) } returns emptyList()
 
         val fork = service.forkAgent("CU1", "GRP-TC")
@@ -120,49 +93,40 @@ class ForkAgentTest {
         assertEquals(null, fork.lastUsedAt)
         assertFalse(fork.isSystem)
         assertFalse(fork.isDefault)
+        val version = store.versionsOf(fork.graphId).single()
+        assertEquals(1 to "FORKED", version.version to version.reason)
+        assertEquals(mapOf("forkedFrom" to "GRP-TC", "forkedFromVersion" to "7"), version.details)
     }
 
     @Test
     fun `a fork keeps the System agent's name for the person's message`() = runTest {
         val source = systemGraph("GRP-NAMED", "Claim comparison", inputName = "User question")
-        captureForkWrite(source)
+        seed(source)
         coEvery { mapRepo.listMapEntries(any()) } returns emptyList()
 
         assertEquals("User question", service.forkAgent("CU1", "GRP-NAMED").inputName)
     }
 
     @Test
-    fun `an update sends the name for the person's message only when asked, as one line, or blank to clear it`() = runTest {
-        val own = systemGraph("GRP-OWN", "Mine", inputName = "User question")
-            .plus("customerId" to av("CU1"))
-        coEvery { graphRepo.getCustomerGraph("GRP-OWN") } returns own
-        coEvery { graphRepo.listCustomerGraphNodes("CU1") } returns listOf(systemNode)
-        coEvery { graphRepo.listCustomerGraphs("CU1") } returns listOf(own)
-        val passed = mutableListOf<String?>()
-        coEvery {
-            graphRepo.updateCustomerGraph(
-                graphId = any(), name = any(), isDefault = any(), nodeIds = any(),
-                edges = any(), entryPoint = any(), maxIterations = any(),
-                layout = anyNullable(), category = anyNullable(), inputName = anyNullable(),
-            )
-        } answers {
-            passed += arg<String?>(9)
-            own
-        }
+    fun `an update changes the name for the person's message only when asked, as one line, or blank to clear it`() = runTest {
+        seed(systemGraph("GRP-OWN", "Mine", inputName = "User question").plus("customerId" to av("CU1")), owner = "CU1")
+        fun stored() = graphs.getValue("GRP-OWN")["inputName"]?.s()
 
         service.updateAgent("CU1", "GRP-OWN", UpdateAgentRequest(name = "Still mine"))
+        val kept = stored()
         service.updateAgent("CU1", "GRP-OWN", UpdateAgentRequest(inputName = "  The\n  request "))
+        val oneLine = stored()
         service.updateAgent("CU1", "GRP-OWN", UpdateAgentRequest(inputName = "   "))
 
-        // null keeps the stored name in the repository; "" clears it
-        assertEquals(listOf(null, "The request", ""), passed)
-        assertEquals("User question", service.getAgent("CU1", "GRP-OWN").inputName)
+        assertEquals(listOf("User question", "The request", null), listOf(kept, oneLine, stored()))
+        assertNull(service.getAgent("CU1", "GRP-OWN").inputName)
+        assertEquals(listOf(3, 4, 5, 6), store.versionsOf("GRP-OWN").map { it.version })
     }
 
     @Test
     fun `fork of a pre-category mapped agent derives its category from the map`() = runTest {
         val source = systemGraph("GRP-MEM", "MemoryExtractionDefaultAgent", latestVersion = 2)
-        captureForkWrite(source)
+        seed(source)
         coEvery { mapRepo.listMapEntries(SYSTEM_SCOPE) } returns listOf(
             RequestAgentMapEntry(
                 scope = SYSTEM_SCOPE, requestType = "MEMORY_EXTRACTION",
@@ -187,7 +151,7 @@ class ForkAgentTest {
     @Test
     fun `fork of the System default graph stays default and mirrors no map rows`() = runTest {
         val source = systemGraph("GRP-DEF", "Agent", isDefault = true, category = "CONVERSATION")
-        captureForkWrite(source)
+        seed(source)
         coEvery { mapRepo.listMapEntries(any()) } returns emptyList()
 
         val fork = service.forkAgent("CU1", "GRP-DEF")
@@ -215,33 +179,14 @@ class ForkAgentTest {
         assertFailsWith<SystemAgentEditForbiddenException> {
             service.updateAgent("CU1", "GRP-SYS", UpdateAgentRequest(name = "Hijack"))
         }
-        // Nothing was written: no fork, no map mirroring.
-        coVerify(exactly = 0) {
-            graphRepo.createCustomerGraph(
-                customerId = any(), graphId = any(), name = any(), isDefault = any(),
-                nodeIds = any(), edges = any(), entryPoint = any(),
-                maxIterations = any(), layout = anyNullable(), category = anyNullable(),
-            )
-        }
+        // Nothing was written: no fork, no version, no map mirroring.
+        assertEquals(emptyList(), store.versions)
         coVerify(exactly = 0) { mapRepo.putMapEntry(any()) }
     }
 
     @Test
     fun `admin edits a System agent in place, including its category`() = runTest {
-        val source = systemGraph("GRP-SYS", "Agent", category = "CONVERSATION")
-        coEvery { graphRepo.getCustomerGraph("GRP-SYS") } returns source
-        coEvery { graphRepo.listCustomerGraphNodes(SYSTEM_GRAPH_OWNER) } returns listOf(systemNode)
-        var categoryPassed: String? = null
-        coEvery {
-            graphRepo.updateCustomerGraph(
-                graphId = any(), name = any(), isDefault = any(), nodeIds = any(),
-                edges = any(), entryPoint = any(), maxIterations = any(),
-                layout = anyNullable(), category = anyNullable(),
-            )
-        } answers {
-            categoryPassed = arg<String?>(8)
-            source + mapOf("name" to av("Renamed"), "category" to av("MEMORY"))
-        }
+        seed(systemGraph("GRP-SYS", "Agent", category = "CONVERSATION"))
 
         val updated = service.updateAgent(
             "CU-ADMIN", "GRP-SYS",
@@ -251,32 +196,19 @@ class ForkAgentTest {
 
         assertEquals("Renamed", updated.name)
         assertEquals("MEMORY", updated.category)
-        assertEquals("MEMORY", categoryPassed)
+        assertEquals("MEMORY", graphs.getValue("GRP-SYS")["category"]?.s())
+        val version = store.versionsOf("GRP-SYS").last()
+        assertEquals(Triple(4, "ADMIN", "CU-ADMIN"), Triple(version.version, version.reason, version.authorId))
     }
 
     @Test
     fun `customer update keeps the stored category when the request omits it`() = runTest {
-        val own = systemGraph("GRP-OWN", "Mine", category = "MEMORY")
-            .plus("customerId" to av("CU1"))
-        coEvery { graphRepo.getCustomerGraph("GRP-OWN") } returns own
-        coEvery { graphRepo.listCustomerGraphNodes("CU1") } returns listOf(systemNode)
-        coEvery { graphRepo.listCustomerGraphs("CU1") } returns listOf(own)
-        var categoryPassed: String? = "sentinel"
-        coEvery {
-            graphRepo.updateCustomerGraph(
-                graphId = any(), name = any(), isDefault = any(), nodeIds = any(),
-                edges = any(), entryPoint = any(), maxIterations = any(),
-                layout = anyNullable(), category = anyNullable(),
-            )
-        } answers {
-            categoryPassed = arg<String?>(8)
-            own
-        }
+        seed(systemGraph("GRP-OWN", "Mine", category = "MEMORY").plus("customerId" to av("CU1")), owner = "CU1")
 
         service.updateAgent("CU1", "GRP-OWN", UpdateAgentRequest(name = "Still mine"))
 
-        // null → the repository keeps the stored value (same contract as layout)
-        assertNull(categoryPassed)
+        assertEquals("MEMORY", graphs.getValue("GRP-OWN")["category"]?.s())
+        assertEquals("Still mine", graphs.getValue("GRP-OWN")["name"]?.s())
     }
 
     @Test
@@ -292,19 +224,12 @@ class ForkAgentTest {
             .plus("edges" to av("""{"edges":[{"from":"NOD-OLD","to":"__end__"}]}"""))
         coEvery { graphRepo.getCustomerGraph("GRP-OLD") } returns own
         coEvery { graphRepo.listCustomerGraphNodes("CU1") } returns listOf(node)
+        coEvery { graphRepo.getCustomerGraphNodes(listOf("NOD-OLD")) } returns listOf(node)
         coEvery { graphRepo.listCustomerGraphs("CU1") } returns listOf(own)
         coEvery { mapRepo.listMapEntries(SYSTEM_SCOPE) } returns emptyList()
         coEvery { mapRepo.listMapEntries("CU1") } returns listOf(
             RequestAgentMapEntry(scope = "CU1", requestType = "CONVERSATION_TITLE", mapKey = "k", graphId = "GRP-OLD")
         )
-        coEvery {
-            graphRepo.updateCustomerGraph(
-                graphId = any(), name = any(), isDefault = any(), nodeIds = any(),
-                edges = any(), entryPoint = any(), maxIterations = any(),
-                layout = anyNullable(), category = anyNullable(),
-            )
-        } returns own
-
         service.updateAgent("CU1", "GRP-OLD", UpdateAgentRequest(name = "Renamed title agent"))
     }
 
@@ -318,13 +243,7 @@ class ForkAgentTest {
         assertFailsWith<IllegalArgumentException> {
             service.updateAgent("CU1", "GRP-OWN", UpdateAgentRequest(category = "BOGUS"))
         }
-        coVerify(exactly = 0) {
-            graphRepo.updateCustomerGraph(
-                graphId = any(), name = any(), isDefault = any(), nodeIds = any(),
-                edges = any(), entryPoint = any(), maxIterations = any(),
-                layout = anyNullable(), category = anyNullable(),
-            )
-        }
+        assertEquals(emptyList(), store.versions)
     }
 
     @Test

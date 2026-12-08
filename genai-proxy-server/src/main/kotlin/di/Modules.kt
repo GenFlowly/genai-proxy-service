@@ -206,7 +206,14 @@ fun appModule(): Module = module {
         )
     }
     single { com.genflowly.service.VendorAllowlistService(get()) }
-    single { GraphService(get(), get(), get(), get(), get(), customerToolsRepository = get()) }
+    single { GraphService(get(), get(), get(), get(), get(), customerToolsRepository = get(), versions = get()) }
+    single { com.genflowly.repository.EntityVersionRepository(get(), get()) }
+    single {
+        com.genflowly.service.VersioningService(
+            get(), get(),
+            listOf(com.genflowly.service.AgentVersionAdapter(get(), get())),
+        )
+    }
     single { com.genflowly.repository.NodePresetRepository(get(), get()) }
     single { com.genflowly.repository.HelperRepository(get(), get()) }
     single { com.genflowly.service.HelperService(get(), get(), get()) }
@@ -246,7 +253,7 @@ fun appModule(): Module = module {
     single { com.genflowly.service.PurgeJobRunner(get()) }
     single {
         com.genflowly.service.AccountDeletionService(
-            get(), get(), get(), get(), get(), get(), get(), get(), get()
+            get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(),
         )
     }
     single {
@@ -266,7 +273,7 @@ fun appModule(): Module = module {
     }
     single { com.genflowly.service.ExchangeSideEffects(get(), get(), get()) }
     single { com.genflowly.service.UnifiedSearchService(get(), get(), get(), get(), get(), get()) }
-    single { GenerationOrchestrator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { GenerationOrchestrator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get()) }
     single { com.genflowly.service.AttachmentService(get()) }
     single { com.genflowly.service.VoiceSessionService(get(), get(), get(), get(), get(), get(), get()) }
     single { AIModelsService(get(), get()) }

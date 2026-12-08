@@ -8,7 +8,6 @@ import com.genflowly.repository.GraphRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
-import io.mockk.slot
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -26,7 +25,16 @@ import kotlin.test.assertFalse
 class HelperProfileConfigTest {
 
     private val graphRepo = mockk<GraphRepository>(relaxed = true)
-    private val service = GraphService(graphRepo, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true))
+    private val graphs = linkedMapOf<String, Map<String, AttributeValue>>()
+    private val nodes = mutableMapOf<String, MutableList<Map<String, AttributeValue>>>()
+    private val store = FakeVersionStore(graphs, nodes).also { it.backReadsOf(graphRepo) }
+    private val service = GraphService(
+        graphRepo, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), versions = store.repo,
+    )
+
+    /** The stored config of [owner]'s step of [nodeType]. */
+    private fun storedConfig(owner: String, nodeType: String) =
+        nodes.getValue(owner).single { it.getValue("nodeType").s() == nodeType }.getValue("config").s()
 
     private val toolsConfig = """{"tools":["spawn_agent"],"subagents":[
         {"name":"checker","description":"checks facts","vendor":"xai","model":"grok-4.3","tools":["web_search"],
@@ -40,9 +48,6 @@ class HelperProfileConfigTest {
 
     @Test
     fun `creating a graph drops nested helpers and keeps the rest`() = runTest {
-        val stored = slot<String>()
-        coEvery { graphRepo.getCustomerGraph(any()) } returns mapOf("graphId" to s("GR1"))
-
         service.createGraphAgent(
             "CU1",
             CreateGraphAgentRequest(
@@ -56,8 +61,7 @@ class HelperProfileConfigTest {
             ),
         )
 
-        coVerify { graphRepo.createCustomerGraphNode("CU1", any(), "TOOL_EXECUTOR", "Tools", capture(stored)) }
-        val helpers = helpersOf(stored.captured)
+        val helpers = helpersOf(storedConfig("CU1", "TOOL_EXECUTOR"))
         assertEquals(listOf("checker", "writer"), helpers.map { it.getValue("name").toString().trim('"') })
         assertFalse(helpers[0].containsKey("subagents"))
         assertEquals("\"xai\"", helpers[0].getValue("vendor").toString())
@@ -66,20 +70,17 @@ class HelperProfileConfigTest {
 
     @Test
     fun `updating a Tools step drops nested helpers, other steps are stored as sent`() = runTest {
-        coEvery { graphRepo.getCustomerGraph("GR1") } returns mapOf(
+        graphs["GR1"] = mapOf(
             "graphId" to s("GR1"), "customerId" to s("CU1"), "name" to s("Helpers"),
             "nodeIds" to AttributeValue.builder().l(s("NODa"), s("NODt")).build(),
             "entryPoint" to s("NODa"),
             "edges" to s("""{"edges":[{"from":"NODt","to":"NODa"}],"conditional_edges":[{"from":"NODa","condition_type":"tool_route","routes":{"builtin":"NODt","caller":"__end__","none":"__end__"}}]}"""),
         )
-        coEvery { graphRepo.listCustomerGraphNodes("CU1") } returns listOf(
-            mapOf("nodeId" to s("NODa"), "nodeType" to s("RESPONSE_GENERATOR"), "name" to s("Agent"), "config" to s("{}")),
-            mapOf("nodeId" to s("NODt"), "nodeType" to s("TOOL_EXECUTOR"), "name" to s("Tools"), "config" to s("{}")),
+        nodes["CU1"] = mutableListOf(
+            mapOf("nodeId" to s("NODa"), "customerId" to s("CU1"), "nodeType" to s("RESPONSE_GENERATOR"), "name" to s("Agent"), "config" to s("{}")),
+            mapOf("nodeId" to s("NODt"), "customerId" to s("CU1"), "nodeType" to s("TOOL_EXECUTOR"), "name" to s("Tools"), "config" to s("{}")),
         )
-        coEvery { graphRepo.listCustomerGraphs("CU1") } returns listOf(mapOf("graphId" to s("GR1")), mapOf("graphId" to s("GR2")))
         val agentConfig = """{"output_key":"generated_response","subagents":[{"name":"x","subagents":[]}]}"""
-        val toolsStored = slot<String>()
-        val agentStored = slot<String>()
 
         runCatching {
             service.updateAgent(
@@ -91,10 +92,8 @@ class HelperProfileConfigTest {
             )
         }
 
-        coVerify { graphRepo.updateCustomerGraphNode("NODt", "TOOL_EXECUTOR", any(), capture(toolsStored)) }
-        coVerify { graphRepo.updateCustomerGraphNode("NODa", "RESPONSE_GENERATOR", any(), capture(agentStored)) }
-        assertFalse(helpersOf(toolsStored.captured)[0].containsKey("subagents"))
-        assertEquals(agentConfig, agentStored.captured)
+        assertFalse(helpersOf(storedConfig("CU1", "TOOL_EXECUTOR"))[0].containsKey("subagents"))
+        assertEquals(agentConfig, storedConfig("CU1", "RESPONSE_GENERATOR"))
     }
 
     @Test
@@ -104,9 +103,8 @@ class HelperProfileConfigTest {
         coEvery { helperRepo.getHelper("CU1", "HLPTHEIRS") } returns null
         val guarded = GraphService(
             graphRepo, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
-            HelperService(helperRepo, graphRepo, mockk(relaxed = true)),
+            HelperService(helperRepo, graphRepo, mockk(relaxed = true)), versions = store.repo,
         )
-        coEvery { graphRepo.getCustomerGraph(any()) } returns mapOf("graphId" to s("GR1"))
         fun request(ids: String) = CreateGraphAgentRequest(
             name = "Helpers", maxIterations = 10, entryPoint = "a", isDefault = false,
             edges = """{"edges":[{"from":"a","to":"__end__"}]}""",

@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import kotlinx.serialization.json.JsonPrimitive
 import com.genflowly.messages.TurnMessage
 import com.genflowly.models.AIVendor
 import com.genflowly.models.api.InstructionResponse
@@ -68,6 +69,8 @@ class GenerationOrchestrator(
     private val customerEntitlementService: CustomerEntitlementService,
     private val providerStatsService: ProviderStatsService? = null,
     private val usageRollupRepository: com.genflowly.repository.UsageRollupRepository? = null,
+    /** The versioning system's store: a test run runs the caller's draft of the agent. */
+    private val entityVersions: com.genflowly.repository.EntityVersionRepository? = null,
 ) {
     private val logger = LoggerFactory.getLogger("GenerationOrchestrator")
 
@@ -721,7 +724,8 @@ class GenerationOrchestrator(
                             entitlements = entitlements,
                             turnId = turnId,
                             runId = if (testRun) TestRuns.newRunId(customerId) else null,
-                            testRun = testRun
+                            testRun = testRun,
+                            graphSnapshot = if (testRun) draftToRun(customerId, agentId) else null,
                         )
                         durableRunId = startedRunId
                         if (startedRunId != null) {
@@ -949,6 +953,46 @@ class GenerationOrchestrator(
         )
     }
 
+    /**
+     * The caller's draft of [agentId] as the retrieval server builds an agent
+     * ({"graph": ..., "nodes": [...]}), so Try it runs what they are editing;
+     * null when they have none and the published agent runs.
+     */
+    private suspend fun draftToRun(customerId: String, agentId: String?): JsonObject? {
+        if (agentId.isNullOrBlank()) return null
+        val draft = entityVersions?.getDraft(com.genflowly.models.VersionedType.AGENT, agentId, customerId) ?: return null
+        val graph = try {
+            draftJson.decodeFromString(com.genflowly.models.api.EditorGraph.serializer(), draft.snapshot)
+        } catch (e: Exception) {
+            logger.warn("Draft of agent {} by {} can't be read; running the published agent", agentId, customerId)
+            return null
+        }
+        logger.info("Test run of agent {} runs {}'s draft (from v{})", agentId, customerId, draft.baseVersion)
+        return kotlinx.serialization.json.buildJsonObject {
+            put("graph", kotlinx.serialization.json.buildJsonObject {
+                put("graphId", JsonPrimitive(agentId))
+                put("customerId", JsonPrimitive(customerId))
+                put("name", JsonPrimitive(graph.name))
+                put("entryPoint", JsonPrimitive(graph.entryPoint))
+                put("edges", JsonPrimitive(graph.edges))
+                put("maxIterations", JsonPrimitive(graph.maxIterations))
+                put("nodeIds", JsonArray(graph.nodes.map { JsonPrimitive(it.nodeId) }))
+                graph.inputName?.let { put("inputName", JsonPrimitive(it)) }
+                graph.category?.let { put("category", JsonPrimitive(it)) }
+            })
+            put("nodes", JsonArray(graph.nodes.map { node ->
+                kotlinx.serialization.json.buildJsonObject {
+                    put("nodeId", JsonPrimitive(node.nodeId))
+                    put("customerId", JsonPrimitive(customerId))
+                    put("nodeType", JsonPrimitive(node.nodeType))
+                    put("name", JsonPrimitive(node.name))
+                    put("config", JsonPrimitive(node.config))
+                }
+            }))
+        }
+    }
+
+    private val draftJson = Json { ignoreUnknownKeys = true }
 }
 
 /** Stop reason persisted on a reply the user stopped; the clients show a "you stopped" note. */

@@ -2399,6 +2399,16 @@
 "serverMessages.TURN_CONTEXT_TOO_LONG" = "Input exceeds the model's context window ({{provider}})";
 "serverMessages.TURN_MODEL_NOT_FOUND" = "Model not found or unavailable ({{provider}})";
 "serverMessages.TURN_PROVIDER_ERROR" = "The provider returned an error ({{provider}})";
+"serverMessages.VERSION_TYPE_UNKNOWN" = "Unknown kind of item: '{{type}}'.";
+"serverMessages.VERSION_ITEM_NOT_FOUND" = "That item doesn't exist, or you can't see it.";
+"serverMessages.VERSION_NOT_FOUND" = "Version {{version}} doesn't exist.";
+"serverMessages.VERSION_NOT_EDITABLE" = "You can only read this item, so you can't change it.";
+"serverMessages.VERSION_DRAFT_INVALID" = "The draft can't be read: {{problem}}";
+"serverMessages.VERSION_NOTHING_TO_COMMIT" = "There's nothing to commit: you have no changes since v{{version}}.";
+"serverMessages.VERSION_CHANGED_SINCE_DRAFT" = "v{{current}} was committed after your draft started from v{{base}}. Restore v{{current}} or discard your draft to continue.";
+"serverMessages.VERSION_DRAFT_CHANGED" = "Your draft was saved somewhere else since you opened it. Reload to see it.";
+"serverMessages.VERSION_MESSAGE_TOO_LONG" = "A commit message can be at most {{max}} characters.";
+"serverMessages.VERSION_TOO_LARGE" = "This change touches {{count}} parts at once; at most {{max}} can change in one commit.";
 "serverMessages.STEP_OUTPUT_INVALID" = "Gave back output that doesn't match its fields, twice: {{path}}";
 "serverMessages.STEP_VENDOR_NO_MODEL" = "Step '{{step}}' runs on {{vendor}} but names no model.";
 "serverMessages.FOR_EACH_ITEMS_NOT_A_LIST" = "Step '{{step}}' runs once per item of '{{key}}', which isn't a list.";

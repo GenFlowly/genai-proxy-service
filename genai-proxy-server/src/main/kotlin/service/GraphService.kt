@@ -29,6 +29,17 @@ import com.genflowly.models.AgentInputName
 import com.genflowly.repository.CustomerToolsRepository
 import com.genflowly.models.api.AgentValidationResponse
 import com.genflowly.models.api.EditorGraph
+import com.genflowly.models.api.EditorGraphNode
+import com.genflowly.models.VersionReason
+import com.genflowly.models.VersionedType
+import com.genflowly.messages.VersionMessage
+import com.genflowly.messages.conflict
+import com.genflowly.repository.AgentRows
+import com.genflowly.repository.EntityVersionRepository
+import com.genflowly.repository.EntityVersionRepository.VersionRow
+import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
+import java.time.Instant
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
 import com.genflowly.models.BuiltinTools
 import com.genflowly.models.GenerationNodeConfig
 import com.genflowly.models.GraphNodeTypes
@@ -49,17 +60,9 @@ import com.genflowly.models.api.AgentResponse
 import com.genflowly.models.api.CreateAgentRequest
 import com.genflowly.models.api.CreateGraphAgentRequest
 import com.genflowly.models.api.NewAgentNode
-import com.genflowly.models.api.CreateCustomerGraphRequest
-import com.genflowly.models.api.CreateGraphNodeRequest
-import com.genflowly.models.api.CustomerGraphResponse
-import com.genflowly.models.api.CustomerGraphVersionResponse
 import com.genflowly.models.api.GetCustomerAgentsResponse
-import com.genflowly.models.api.GraphNodeResponse
-import com.genflowly.models.api.GraphNodeVersionResponse
 import com.genflowly.models.api.UpdateAgentNodePatch
 import com.genflowly.models.api.UpdateAgentRequest
-import com.genflowly.models.api.UpdateCustomerGraphRequest
-import com.genflowly.models.api.UpdateGraphNodeRequest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -93,6 +96,8 @@ class GraphService(
     private val helperService: HelperService? = null,
     /** The owner's own tools, which a step may list besides the built-ins; null skips the tools check. */
     private val customerToolsRepository: CustomerToolsRepository? = null,
+    /** The versioning system's store: every write to an agent commits a version through it. */
+    private val versions: EntityVersionRepository? = null,
 ) {
 
     /** The System agents with their steps, as read at [readAt] (System.nanoTime) under the System agents [version]. */
@@ -105,6 +110,8 @@ class GraphService(
 
     @Volatile
     private var systemAgentsCopy: SystemAgents? = null
+
+    private val snapshotJson = kotlinx.serialization.json.Json { encodeDefaults = true }
 
     private val nodeConfigJson = kotlinx.serialization.json.Json {
         encodeDefaults = false
@@ -169,38 +176,19 @@ class GraphService(
         val configJson = nodeConfigJson.encodeToString(GenerationNodeConfig.serializer(), nodeConfig)
 
         val category = (req.category?.let { AgentCategory.parse(it) } ?: AgentCategory.CONVERSATION).name
-        val nodeId = com.genflowly.models.generateNodeId()
         val graphId = com.genflowly.models.generateGraphId()
-        val edges = """{"edges":[{"from":"$nodeId","to":"__end__"}]}"""
-        graphRepository.createCustomerGraphNode(customerId, nodeId, GENERATION_NODE_TYPE, req.name, configJson)
-        graphRepository.createCustomerGraph(
-            customerId = customerId,
-            graphId = graphId,
+        val snapshot = EditorGraph(
             name = req.name,
-            isDefault = false,
-            nodeIds = listOf(nodeId),
-            edges = edges,
-            entryPoint = nodeId,
-            maxIterations = 1,
             category = category,
+            maxIterations = 1,
+            entryPoint = "gen",
+            edges = """{"edges":[{"from":"gen","to":"__end__"}]}""",
+            nodes = listOf(EditorGraphNode("gen", GENERATION_NODE_TYPE, req.name, configJson)),
         )
+        val plan = planAgentCommit(customerId, graphId, null, snapshot, version = 1, isDefault = false, validate = false)
+        commitAgent(customerId, plan, null, VersionReason.CREATED)
         logger.info { "Created generation agent $graphId ('${req.name}') → instruction ${req.instructionId} for $customerId" }
-        bumpAgentsVersion(customerId)
-
-        return AgentResponse(
-            graphId = graphId,
-            name = req.name,
-            isDefault = false,
-            entryPoint = nodeId,
-            maxIterations = 1,
-            edges = edges,
-            category = category,
-            nodes = listOf(
-                AgentNodeResponse(nodeId = nodeId, nodeType = GENERATION_NODE_TYPE, name = req.name, config = configJson)
-            ),
-            createdAt = null,
-            updatedAt = null,
-        )
+        return committedAgent(customerId, graphId, isSystem = false)
     }
 
     // ─── System-published default graph ───────────────────────────────────────
@@ -228,7 +216,7 @@ class GraphService(
             graphRepository.getDefaultCustomerGraph(SYSTEM_GRAPH_OWNER) == null,
             AgentMessage.AGENT_SYSTEM_DEFAULT_ALREADY_PUBLISHED
         )
-        return createGraphAgent(SYSTEM_GRAPH_OWNER, req.copy(isDefault = true), isSystem = true)
+        return createGraphAgent(SYSTEM_GRAPH_OWNER, req.copy(isDefault = true), isSystem = true, reason = VersionReason.ADMIN)
     }
 
     /**
@@ -241,7 +229,7 @@ class GraphService(
      * behavior.
      */
     suspend fun publishSystemAgent(req: CreateGraphAgentRequest): AgentResponse =
-        createGraphAgent(SYSTEM_GRAPH_OWNER, req.copy(isDefault = false), isSystem = true)
+        createGraphAgent(SYSTEM_GRAPH_OWNER, req.copy(isDefault = false), isSystem = true, reason = VersionReason.ADMIN)
 
     /**
      * Seeder variant of [publishSystemAgent]: every id (graph, nodes) is
@@ -260,63 +248,18 @@ class GraphService(
         validateTempIds(req.nodes)
         req.nodes.forEach { require(it.tempId in nodeIdByTempId) { "node '${it.tempId}' is missing a seeded nodeId" } }
 
-        val edges = substituteNodeIds(req.edges, nodeIdByTempId)
-        val entryPoint = nodeIdByTempId[req.entryPoint] ?: req.entryPoint
-        val nodeIds = req.nodes.map { nodeIdByTempId.getValue(it.tempId) }
-        val nodeTypeById = req.nodes.associate { nodeIdByTempId.getValue(it.tempId) to it.nodeType }
-        val configById = req.nodes.associate {
-            nodeIdByTempId.getValue(it.tempId) to withBranchIds(it.nodeType, it.config, nodeIdByTempId)
-        }
-
-        GraphValidationService.validateAgentUpdate(
-            nodeIds          = nodeIds,
-            nodeTypeById     = nodeTypeById,
-            entryPoint       = entryPoint,
-            edgesJson        = edges,
-            maxIterations    = req.maxIterations,
-            name             = req.name,
-            isDefault        = false,
-            isOnlyGraph      = false,
-            nodePatchConfigs = configById,
-            requestVariables = readsRequestVariables(req.category?.let { AgentCategory.parse(it).name }),
-            toolNames        = knownToolNames(SYSTEM_GRAPH_OWNER),
-            nodeNames        = req.nodes.associate { nodeIdByTempId.getValue(it.tempId) to it.name },
-        )
-        configById.forEach { (nodeId, config) ->
-            validateInstructionRef(nodeId, config, nodeTypeById[nodeId])
-            validateHelperRefs(SYSTEM_GRAPH_OWNER, nodeId, config)
-        }
-
-        req.nodes.forEach { node ->
-            graphRepository.createCustomerGraphNode(
-                customerId = SYSTEM_GRAPH_OWNER,
-                nodeId = nodeIdByTempId.getValue(node.tempId),
-                nodeType = node.nodeType,
-                name = node.name,
-                config = storedConfig(node.nodeType, configById.getValue(nodeIdByTempId.getValue(node.tempId))),
+        if (graphRepository.getCustomerGraph(graphId) == null) {
+            val plan = planAgentCommit(
+                SYSTEM_GRAPH_OWNER, graphId, null, snapshotOf(req), version = 1, isDefault = false, fixedIds = nodeIdByTempId,
             )
+            // Racing instances write the same ids and content: the loser's
+            // conditional create is refused and it reuses the winner's agent.
+            if (commitAgent(SYSTEM_GRAPH_OWNER, plan, null, VersionReason.SYSTEM, refusedIsConflict = false)) {
+                logger.info { "Published seeded System agent $graphId ('${req.name}')" }
+            } else {
+                logger.info { "Seeded graph $graphId already exists — another instance won; reusing it" }
+            }
         }
-        val created = graphRepository.createCustomerGraphIfAbsent(
-            customerId = SYSTEM_GRAPH_OWNER,
-            graphId = graphId,
-            name = req.name,
-            isDefault = false,
-            nodeIds = nodeIds,
-            edges = edges,
-            entryPoint = entryPoint,
-            maxIterations = req.maxIterations,
-            layout = req.layout,
-            category = req.category?.let { AgentCategory.parse(it).name },
-            inputName = AgentInputName.normalize(req.inputName),
-        )
-        if (!created) {
-            logger.info { "Seeded graph $graphId already exists — another instance won; reusing it" }
-        } else {
-            logger.info { "Published seeded System agent $graphId ('${req.name}')" }
-        }
-        // Node rows above are rewritten even when the graph row already
-        // existed, so the bump is unconditional — over-invalidation is safe,
-        // a missed node-content change is not.
         bumpAgentsVersion(SYSTEM_GRAPH_OWNER)
 
         val item = graphRepository.getCustomerGraph(graphId)
@@ -336,62 +279,7 @@ class GraphService(
             ?: notFound(AgentMessage.AGENT_SYSTEM_DEFAULT_NOT_PUBLISHED)
         val graphId = item[GRAPH_ID_KEY]?.s()
             ?: throw IllegalStateException("System default graph is missing its graphId.")
-        return applyAgentUpdate(item, SYSTEM_GRAPH_OWNER, graphId, req.copy(isDefault = null), isSystem = true)
-    }
-
-    /**
-     * Clones a System graph (and all its nodes) into a customer-owned copy.
-     * Returns the new live graph item plus the System-nodeId → cloned-nodeId
-     * map.
-     */
-    private suspend fun forkSystemGraph(
-        customerId: String,
-        systemGraph: Map<String, AttributeValue>,
-        nameOverride: String? = null,
-        /** Resolved category for the fork; pass it in because the source row may predate categories. */
-        category: String? = null,
-    ): Pair<Map<String, AttributeValue>, Map<String, String>> {
-        val oldNodeIds = systemGraph[GRAPH_NODE_IDS_KEY]?.l()?.map { it.s() } ?: emptyList()
-        val systemNodes = graphRepository.listCustomerGraphNodes(SYSTEM_GRAPH_OWNER)
-            .associateBy { it[NODE_ID_KEY]?.s() ?: "" }
-
-        val idMap = oldNodeIds.associateWith { com.genflowly.models.generateNodeId() }
-        oldNodeIds.forEach { oldId ->
-            val node = systemNodes[oldId]
-                ?: throw IllegalStateException("System graph references missing node '$oldId'.")
-            val nodeType = node[NODE_TYPE_KEY]?.s() ?: ""
-            graphRepository.createCustomerGraphNode(
-                customerId = customerId,
-                nodeId = idMap.getValue(oldId),
-                nodeType = nodeType,
-                name = node[NODE_NAME_KEY]?.s() ?: "",
-                // A For each, Loop or Parallel step names its steps by id: the copies'.
-                config = withBranchIds(nodeType, node[NODE_CONFIG_KEY]?.s() ?: "{}", idMap),
-            )
-        }
-
-        val newGraphId = com.genflowly.models.generateGraphId()
-        graphRepository.createCustomerGraph(
-            customerId = customerId,
-            graphId = newGraphId,
-            name = nameOverride ?: systemGraph[GRAPH_NAME_KEY]?.s() ?: "Default Graph",
-            // A fork of the System default graph replaces it as the customer's
-            // default; forks of other System agents (request-type generators)
-            // stay non-default and take effect via the per-customer map entry.
-            isDefault = systemGraph[GRAPH_IS_DEFAULT_KEY]?.bool() ?: false,
-            nodeIds = oldNodeIds.map { idMap.getValue(it) },
-            edges = substituteNodeIds(systemGraph[GRAPH_EDGES_KEY]?.s() ?: "{}", idMap),
-            entryPoint = idMap[systemGraph[GRAPH_ENTRY_POINT_KEY]?.s()]
-                ?: throw IllegalStateException("System graph has an invalid entryPoint."),
-            maxIterations = systemGraph[GRAPH_MAX_ITERATIONS_KEY]?.n()?.toInt() ?: 10,
-            layout = systemGraph[GRAPH_LAYOUT_KEY]?.s()?.let { substituteNodeIds(it, idMap) },
-            category = category ?: systemGraph[GRAPH_CATEGORY_KEY]?.s(),
-            inputName = systemGraph[GRAPH_INPUT_NAME_KEY]?.s(),
-        )
-        logger.info { "Forked System graph into $newGraphId for customer $customerId" }
-        val forked = graphRepository.getCustomerGraph(newGraphId)
-            ?: throw IllegalStateException("Forked graph $newGraphId not readable after creation.")
-        return forked to idMap
+        return applyAgentUpdate(item, SYSTEM_GRAPH_OWNER, graphId, req.copy(isDefault = null), isSystem = true, authorId = SYSTEM_GRAPH_OWNER)
     }
 
     /**
@@ -424,14 +312,21 @@ class GraphService(
             ?: requestTypeByGraphId[graphId]?.let { AgentCategory.categoryForRequestType(it)?.name }
             ?: AgentCategory.CONVERSATION.name
 
-        val (forked, _) = forkSystemGraph(
-            customerId = customerId,
-            systemGraph = source,
-            nameOverride = "$sourceName-$version-forked",
-            category = category,
+        val published = publishedAgent(graphId) ?: notFound(AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to graphId)
+        val forkedId = com.genflowly.models.generateGraphId()
+        // Every step is new to the fork, so each gets its own id; a fork of the
+        // System default graph replaces it as the customer's default.
+        val plan = planAgentCommit(
+            customerId, forkedId, null,
+            published.snapshot.copy(name = "$sourceName-$version-forked", category = category),
+            version = 1,
+            isDefault = source[GRAPH_IS_DEFAULT_KEY]?.bool() ?: false,
+            validate = false,
         )
-        val forkedId = forked[GRAPH_ID_KEY]?.s()
-            ?: throw IllegalStateException("Forked graph is missing its graphId.")
+        commitAgent(customerId, plan, null, VersionReason.FORKED, details = mapOf("forkedFrom" to graphId, "forkedFromVersion" to "$version"))
+        logger.info { "Forked System graph $graphId v$version into $forkedId for customer $customerId" }
+        val forked = graphRepository.getCustomerGraph(forkedId)
+            ?: throw IllegalStateException("Forked graph $forkedId not readable after creation.")
 
         // Forking a request-type agent only takes effect through the map:
         // mirror every SYSTEM mapping of the original as a per-customer
@@ -474,6 +369,7 @@ class GraphService(
         val nodeIds = graph[GRAPH_NODE_IDS_KEY]?.l()?.map { it.s() } ?: emptyList()
         nodeIds.forEach { graphRepository.deleteCustomerGraphNode(it) }
         graphRepository.deleteCustomerGraph(graphId)
+        versions?.deleteItem(VersionedType.AGENT, graphId)
 
         // Drop this customer's request-type overrides that pointed at the
         // deleted graph — resolution reverts to the System mapping.
@@ -484,177 +380,6 @@ class GraphService(
         bumpAgentsVersion(customerId)
 
         logger.info { "Deleted agent $graphId (+${nodeIds.size} node(s)) for customer $customerId" }
-    }
-
-    // ─── Graph Nodes ──────────────────────────────────────────────────────────
-
-    suspend fun createGraphNode(customerId: String, req: CreateGraphNodeRequest): GraphNodeResponse {
-        GraphNodeTypes.requireAllowed(req.nodeType, AgentMessage.AGENT_NODE_TYPE_UNKNOWN, "node" to req.name)
-        val nodeId = com.genflowly.models.generateNodeId()
-        graphRepository.createCustomerGraphNode(customerId, nodeId, req.nodeType, req.name, storedConfig(req.nodeType, req.config))
-        logger.info { "Created graph node $nodeId for customer $customerId" }
-        bumpAgentsVersion(customerId)
-        return GraphNodeResponse(
-            nodeId = nodeId,
-            nodeType = req.nodeType,
-            name = req.name,
-            config = req.config,
-            version = 0,
-            latestVersion = 1,
-        )
-    }
-
-    suspend fun updateGraphNode(customerId: String, nodeId: String, req: UpdateGraphNodeRequest): GraphNodeResponse {
-        val current = graphRepository.getCustomerGraphNode(nodeId)
-            ?: error("Graph node $nodeId not found")
-        requireOwnership(current, customerId, "node", nodeId)
-        req.nodeType?.let { GraphNodeTypes.requireAllowed(it, AgentMessage.AGENT_NODE_TYPE_UNKNOWN, "node" to nodeId) }
-
-        val nodeType = req.nodeType ?: current[NODE_TYPE_KEY]!!.s()
-        val updated = graphRepository.updateCustomerGraphNode(
-            nodeId = nodeId,
-            nodeType = nodeType,
-            name = req.name ?: current[NODE_NAME_KEY]!!.s(),
-            config = storedConfig(nodeType, req.config ?: current[NODE_CONFIG_KEY]!!.s()),
-        )
-        bumpAgentsVersion(customerId)
-        return nodeItemToResponse(updated)
-    }
-
-    suspend fun getGraphNode(customerId: String, nodeId: String): GraphNodeResponse {
-        val item = graphRepository.getCustomerGraphNode(nodeId)
-            ?: error("Graph node $nodeId not found")
-        requireOwnership(item, customerId, "node", nodeId)
-        return nodeItemToResponse(item)
-    }
-
-    suspend fun deleteGraphNode(customerId: String, nodeId: String) {
-        val item = graphRepository.getCustomerGraphNode(nodeId)
-            ?: error("Graph node $nodeId not found")
-        requireOwnership(item, customerId, "node", nodeId)
-        graphRepository.deleteCustomerGraphNode(nodeId)
-        bumpAgentsVersion(customerId)
-    }
-
-    suspend fun listGraphNodes(customerId: String): List<GraphNodeResponse> =
-        graphRepository.listCustomerGraphNodes(customerId).map { nodeItemToResponse(it) }
-
-    suspend fun getGraphNodeVersions(customerId: String, nodeId: String): List<GraphNodeVersionResponse> {
-        val current = graphRepository.getCustomerGraphNode(nodeId)
-            ?: error("Graph node $nodeId not found")
-        requireOwnership(current, customerId, "node", nodeId)
-        return graphRepository.getCustomerGraphNodeVersions(nodeId).map { item ->
-            GraphNodeVersionResponse(
-                nodeId = item[NODE_ID_KEY]?.s() ?: nodeId,
-                version = item[VERSION_KEY]?.n()?.toInt() ?: 0,
-                nodeType = item[NODE_TYPE_KEY]?.s() ?: "",
-                name = item[NODE_NAME_KEY]?.s() ?: "",
-                config = item[NODE_CONFIG_KEY]?.s() ?: "{}",
-                createdAt = item["createdAt"]?.s() ?: "",
-            )
-        }
-    }
-
-    suspend fun rollbackGraphNode(customerId: String, nodeId: String, toVersion: Int): GraphNodeResponse {
-        val current = graphRepository.getCustomerGraphNode(nodeId)
-            ?: error("Graph node $nodeId not found")
-        requireOwnership(current, customerId, "node", nodeId)
-        val updated = graphRepository.rollbackCustomerGraphNode(nodeId, toVersion)
-        bumpAgentsVersion(customerId)
-        return nodeItemToResponse(updated)
-    }
-
-    // ─── Graphs ───────────────────────────────────────────────────────────────
-
-    suspend fun createGraph(customerId: String, req: CreateCustomerGraphRequest): CustomerGraphResponse {
-        val graphId = com.genflowly.models.generateGraphId()
-        graphRepository.createCustomerGraph(
-            customerId = customerId,
-            graphId = graphId,
-            name = req.name,
-            isDefault = req.isDefault,
-            nodeIds = req.nodeIds,
-            edges = req.edges,
-            entryPoint = req.entryPoint,
-            maxIterations = req.maxIterations ?: 10,
-        )
-        logger.info { "Created graph $graphId for customer $customerId" }
-        bumpAgentsVersion(customerId)
-        return CustomerGraphResponse(
-            graphId = graphId,
-            name = req.name,
-            isDefault = req.isDefault,
-            nodeIds = req.nodeIds,
-            edges = req.edges,
-            entryPoint = req.entryPoint,
-            maxIterations = req.maxIterations ?: 10,
-            version = 0,
-            latestVersion = 1,
-        )
-    }
-
-    suspend fun updateGraph(customerId: String, graphId: String, req: UpdateCustomerGraphRequest): CustomerGraphResponse {
-        val current = graphRepository.getCustomerGraph(graphId)
-            ?: error("Graph $graphId not found")
-        requireOwnership(current, customerId, "graph", graphId)
-
-        val updated = graphRepository.updateCustomerGraph(
-            graphId = graphId,
-            name = req.name ?: current[GRAPH_NAME_KEY]!!.s(),
-            isDefault = req.isDefault ?: current[GRAPH_IS_DEFAULT_KEY]!!.bool(),
-            nodeIds = req.nodeIds ?: current[GRAPH_NODE_IDS_KEY]!!.l().map { it.s() },
-            edges = req.edges ?: current[GRAPH_EDGES_KEY]!!.s(),
-            entryPoint = req.entryPoint ?: current[GRAPH_ENTRY_POINT_KEY]!!.s(),
-            maxIterations = req.maxIterations ?: current[GRAPH_MAX_ITERATIONS_KEY]?.n()?.toInt() ?: 10,
-        )
-        bumpAgentsVersion(customerId)
-        return graphItemToResponse(updated)
-    }
-
-    suspend fun getGraph(customerId: String, graphId: String): CustomerGraphResponse {
-        val item = graphRepository.getCustomerGraph(graphId)
-            ?: error("Graph $graphId not found")
-        requireOwnership(item, customerId, "graph", graphId)
-        return graphItemToResponse(item)
-    }
-
-    suspend fun deleteGraph(customerId: String, graphId: String) {
-        val item = graphRepository.getCustomerGraph(graphId)
-            ?: error("Graph $graphId not found")
-        requireOwnership(item, customerId, "graph", graphId)
-        graphRepository.deleteCustomerGraph(graphId)
-        bumpAgentsVersion(customerId)
-    }
-
-    suspend fun listGraphs(customerId: String): List<CustomerGraphResponse> =
-        graphRepository.listCustomerGraphs(customerId).map { graphItemToResponse(it) }
-
-    suspend fun getGraphVersions(customerId: String, graphId: String): List<CustomerGraphVersionResponse> {
-        val current = graphRepository.getCustomerGraph(graphId)
-            ?: error("Graph $graphId not found")
-        requireOwnership(current, customerId, "graph", graphId)
-        return graphRepository.getCustomerGraphVersions(graphId).map { item ->
-            CustomerGraphVersionResponse(
-                graphId = item[GRAPH_ID_KEY]?.s() ?: graphId,
-                version = item[VERSION_KEY]?.n()?.toInt() ?: 0,
-                name = item[GRAPH_NAME_KEY]?.s() ?: "",
-                isDefault = item[GRAPH_IS_DEFAULT_KEY]?.bool() ?: false,
-                nodeIds = item[GRAPH_NODE_IDS_KEY]?.l()?.map { it.s() } ?: emptyList(),
-                edges = item[GRAPH_EDGES_KEY]?.s() ?: "{}",
-                entryPoint = item[GRAPH_ENTRY_POINT_KEY]?.s() ?: "",
-                maxIterations = item[GRAPH_MAX_ITERATIONS_KEY]?.n()?.toInt() ?: 10,
-                createdAt = item["createdAt"]?.s() ?: "",
-            )
-        }
-    }
-
-    suspend fun rollbackGraph(customerId: String, graphId: String, toVersion: Int): CustomerGraphResponse {
-        val current = graphRepository.getCustomerGraph(graphId)
-            ?: error("Graph $graphId not found")
-        requireOwnership(current, customerId, "graph", graphId)
-        val updated = graphRepository.rollbackCustomerGraph(graphId, toVersion)
-        bumpAgentsVersion(customerId)
-        return graphItemToResponse(updated)
     }
 
     // ─── Agents (hydrated graph + nodes view) ────────────────────────────────
@@ -839,8 +564,7 @@ class GraphService(
         if (!isSystem && owner != customerId) {
             notFound(AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to graphId)
         }
-        val nodeById = graphRepository.listCustomerGraphNodes(if (isSystem) SYSTEM_GRAPH_OWNER else customerId)
-            .associateBy { it[NODE_ID_KEY]?.s() ?: "" }
+        val nodeById = nodesOf(item)
         // Same map getCustomerAgents builds, so requestType/category fallback
         // behave identically whether an agent is listed or fetched directly.
         val requestTypeByGraphId = (
@@ -863,69 +587,18 @@ class GraphService(
         ownerId: String,
         req: CreateGraphAgentRequest,
         isSystem: Boolean = false,
+        /** Why its first version was made: created in the editor, imported, published by an admin. */
+        reason: VersionReason = VersionReason.CREATED,
     ): AgentResponse {
         requireInput(req.name.isNotBlank(), AgentMessage.AGENT_NAME_BLANK)
         requireInput(req.nodes.isNotEmpty(), AgentMessage.AGENT_NODES_EMPTY)
         validateTempIds(req.nodes)
 
-        val idMap = req.nodes.associate { it.tempId to com.genflowly.models.generateNodeId() }
-        val edges = substituteNodeIds(req.edges, idMap)
-        val layout = req.layout?.let { substituteNodeIds(it, idMap) }
-        val entryPoint = idMap[req.entryPoint] ?: req.entryPoint
-        val nodeIds = req.nodes.map { idMap.getValue(it.tempId) }
-        val nodeTypeById = req.nodes.associate { idMap.getValue(it.tempId) to it.nodeType }
-        val configById = req.nodes.associate { idMap.getValue(it.tempId) to withBranchIds(it.nodeType, it.config, idMap) }
-
-        GraphValidationService.validateAgentUpdate(
-            nodeIds          = nodeIds,
-            nodeTypeById     = nodeTypeById,
-            entryPoint       = entryPoint,
-            edgesJson        = edges,
-            maxIterations    = req.maxIterations,
-            name             = req.name,
-            isDefault        = req.isDefault,
-            isOnlyGraph      = false,
-            nodePatchConfigs = configById,
-            requestVariables = readsRequestVariables(req.category?.let { AgentCategory.parse(it).name }),
-            toolNames        = knownToolNames(ownerId),
-            nodeNames        = req.nodes.associate { idMap.getValue(it.tempId) to it.name },
-        )
-        configById.forEach { (nodeId, config) ->
-            validateInstructionRef(nodeId, config, nodeTypeById[nodeId])
-            validateHelperRefs(ownerId, nodeId, config)
-        }
-
-        req.nodes.forEach { node ->
-            graphRepository.createCustomerGraphNode(
-                customerId = ownerId,
-                nodeId = idMap.getValue(node.tempId),
-                nodeType = node.nodeType,
-                name = node.name,
-                config = storedConfig(node.nodeType, configById.getValue(idMap.getValue(node.tempId))),
-            )
-        }
         val graphId = com.genflowly.models.generateGraphId()
-        graphRepository.createCustomerGraph(
-            customerId = ownerId,
-            graphId = graphId,
-            name = req.name,
-            isDefault = req.isDefault,
-            nodeIds = nodeIds,
-            edges = edges,
-            entryPoint = entryPoint,
-            maxIterations = req.maxIterations,
-            layout = layout,
-            category = (req.category?.let { AgentCategory.parse(it) } ?: AgentCategory.CONVERSATION).name,
-            inputName = AgentInputName.normalize(req.inputName),
-        )
-        logger.info { "Created graph agent $graphId ('${req.name}', ${nodeIds.size} node(s)) for $ownerId" }
-        bumpAgentsVersion(ownerId)
-
-        val nodeById = graphRepository.listCustomerGraphNodes(ownerId)
-            .associateBy { it[NODE_ID_KEY]?.s() ?: "" }
-        val created = graphRepository.getCustomerGraph(graphId)
-            ?: throw IllegalStateException("Graph $graphId not readable after creation.")
-        return agentResponseFrom(created, nodeById, isSystem = isSystem)
+        val plan = planAgentCommit(ownerId, graphId, null, snapshotOf(req), version = 1, isDefault = req.isDefault)
+        commitAgent(ownerId, plan, null, reason)
+        logger.info { "Created graph agent $graphId ('${req.name}', ${req.nodes.size} node(s)) for $ownerId" }
+        return committedAgent(ownerId, graphId, isSystem)
     }
 
     // ─── Update Agent (graph + nodes, with structural validation) ─────────────
@@ -962,7 +635,7 @@ class GraphService(
         if (owner == SYSTEM_GRAPH_OWNER && isAdmin) {
             // isDefault is left untouched (null): the System default graph
             // must stay default, and request-type agents must stay non-default.
-            return applyAgentUpdate(currentGraph, SYSTEM_GRAPH_OWNER, graphId, req.copy(isDefault = null), isSystem = true)
+            return applyAgentUpdate(currentGraph, SYSTEM_GRAPH_OWNER, graphId, req.copy(isDefault = null), isSystem = true, authorId = customerId)
         }
 
         // System agents are read-only for customers; deriving an editable copy
@@ -972,7 +645,7 @@ class GraphService(
         }
 
         requireInput(owner == customerId, AgentMessage.AGENT_GRAPH_ID_NOT_FOUND, "graphId" to graphId)
-        return applyAgentUpdate(currentGraph, customerId, graphId, req, isSystem = false)
+        return applyAgentUpdate(currentGraph, customerId, graphId, req, isSystem = false, authorId = customerId)
     }
 
     /**
@@ -985,135 +658,276 @@ class GraphService(
         graphId: String,
         req: UpdateAgentRequest,
         isSystem: Boolean,
+        authorId: String,
     ): AgentResponse {
-        val currentNodeIds = currentGraph[GRAPH_NODE_IDS_KEY]?.l()?.map { it.s() } ?: emptyList()
-
-        val allOwnerNodes = graphRepository.listCustomerGraphNodes(ownerId)
-        val nodeById = allOwnerNodes
-            .filter { it[NODE_ID_KEY]?.s() in currentNodeIds }
-            .associateBy { it[NODE_ID_KEY]?.s() ?: "" }
+        val published = publishedAgent(graphId) ?: notFound(AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to graphId)
+        val current = published.snapshot
+        val currentIds = current.nodes.map { it.nodeId }.toSet()
 
         // ── Structural changes: removals and additions ────────────────────────
         val removeSet = (req.removeNodeIds ?: emptyList()).toSet()
         removeSet.forEach { rid ->
-            requireInput(rid in currentNodeIds, AgentMessage.AGENT_REMOVE_NODE_NOT_IN_GRAPH, "nodeId" to rid, "graphId" to graphId)
+            requireInput(rid in currentIds, AgentMessage.AGENT_REMOVE_NODE_NOT_IN_GRAPH, "nodeId" to rid, "graphId" to graphId)
         }
         val addNodes = req.addNodes ?: emptyList()
         validateTempIds(addNodes)
         addNodes.forEach { n ->
-            requireInput(n.tempId !in currentNodeIds, AgentMessage.AGENT_ADD_NODE_TEMP_ID_TAKEN, "tempId" to n.tempId)
+            requireInput(n.tempId !in currentIds, AgentMessage.AGENT_ADD_NODE_TEMP_ID_TAKEN, "tempId" to n.tempId)
         }
-        val idMap = addNodes.associate { it.tempId to com.genflowly.models.generateNodeId() }
-
-        val finalNodeIds = currentNodeIds.filter { it !in removeSet } + addNodes.map { idMap.getValue(it.tempId) }
-
-        val nodeTypeById: Map<String, String> =
-            nodeById.filterKeys { it !in removeSet }.mapValues { (_, item) -> item[NODE_TYPE_KEY]?.s() ?: "" } +
-            addNodes.associate { idMap.getValue(it.tempId) to it.nodeType }
-
-        // ── Merge request over current values (tempIds → real ids) ────────────
-        val mergedName        = req.name ?: currentGraph[GRAPH_NAME_KEY]?.s() ?: ""
-        val mergedIsDefault   = req.isDefault ?: currentGraph[GRAPH_IS_DEFAULT_KEY]?.bool() ?: false
-        val mergedMaxIter     = req.maxIterations ?: currentGraph[GRAPH_MAX_ITERATIONS_KEY]?.n()?.toInt() ?: 10
-        val mergedEntryPoint  = req.entryPoint?.let { idMap[it] ?: it }
-            ?: currentGraph[GRAPH_ENTRY_POINT_KEY]?.s() ?: ""
-        val mergedEdges       = req.edges?.let { substituteNodeIds(it, idMap) }
-            ?: currentGraph[GRAPH_EDGES_KEY]?.s() ?: "{}"
-        val mergedLayout      = req.layout?.let { substituteNodeIds(it, idMap) }
-        // Validate (→ 400) before any write; null keeps the stored category.
-        val patchedCategory   = req.category?.let { AgentCategory.parse(it).name }
-
-        // Per-node config validation set: patches on surviving nodes + new nodes.
-        val nodePatchConfigs: Map<String, String> = buildMap {
-            req.nodes?.forEach { patch ->
-                requireInput(patch.nodeId !in removeSet, AgentMessage.AGENT_NODE_REMOVED_AND_PATCHED, "nodeId" to patch.nodeId)
-                val patchType = nodeById[patch.nodeId]?.get(NODE_TYPE_KEY)?.s() ?: ""
-                patch.config?.let { put(patch.nodeId, withBranchIds(patchType, it, idMap)) }
-            }
-            addNodes.forEach { put(idMap.getValue(it.tempId), withBranchIds(it.nodeType, it.config, idMap)) }
+        val patches = req.nodes.orEmpty().associateBy { it.nodeId }
+        patches.keys.forEach { id ->
+            requireInput(id !in removeSet, AgentMessage.AGENT_NODE_REMOVED_AND_PATCHED, "nodeId" to id)
+            requireInput(id in currentIds, AgentMessage.AGENT_NODE_NOT_IN_GRAPH, "nodeId" to id, "graphId" to graphId)
         }
 
-        // Determine whether this is the owner's only graph (for the isDefault guard).
-        val isOnlyGraph = isSystem || graphRepository.listCustomerGraphs(ownerId).size == 1
-
-        // ── Validate the merged, post-structural state ────────────────────────
-        GraphValidationService.validateAgentUpdate(
-            nodeIds          = finalNodeIds,
-            nodeTypeById     = nodeTypeById,
-            entryPoint       = mergedEntryPoint,
-            edgesJson        = mergedEdges,
-            maxIterations    = mergedMaxIter,
-            name             = req.name,
-            isDefault        = req.isDefault,
-            isOnlyGraph      = isOnlyGraph,
-            nodePatchConfigs = nodePatchConfigs,
-            nodeConfigs      = nodeById.filterKeys { it !in removeSet }
-                .mapValues { (_, item) -> item[NODE_CONFIG_KEY]?.s() ?: "{}" },
-            requestVariables = readsRequestVariables(
-                req.category?.let { AgentCategory.parse(it).name } ?: categoryOf(graphId, currentGraph, ownerId)),
-            toolNames        = knownToolNames(ownerId),
-            nodeNames        = nodeById.filterKeys { it !in removeSet }.mapValues { (_, item) -> item[NODE_NAME_KEY]?.s() ?: "" } +
-                req.nodes.orEmpty().mapNotNull { patch -> patch.name?.let { patch.nodeId to it } } +
-                addNodes.associate { idMap.getValue(it.tempId) to it.name },
+        // ── The agent as the update leaves it ─────────────────────────────────
+        val nodes = current.nodes.filter { it.nodeId !in removeSet }.map { node ->
+            patches[node.nodeId]?.let { patch -> node.copy(name = patch.name ?: node.name, config = patch.config ?: node.config) } ?: node
+        } + addNodes.map { EditorGraphNode(it.tempId, it.nodeType, it.name, it.config) }
+        val snapshot = current.copy(
+            name = req.name ?: current.name,
+            maxIterations = req.maxIterations ?: current.maxIterations,
+            entryPoint = req.entryPoint ?: current.entryPoint,
+            edges = req.edges ?: current.edges,
+            layout = req.layout ?: current.layout,
+            category = req.category ?: current.category,
+            inputName = if (req.inputName != null) AgentInputName.normalize(req.inputName) else current.inputName,
+            nodes = nodes,
         )
-        nodePatchConfigs.forEach { (nodeId, config) ->
-            validateInstructionRef(nodeId, config, nodeTypeById[nodeId])
-            validateHelperRefs(ownerId, nodeId, config)
-        }
-
-        // ── Apply: create added nodes, patch nodes, remove nodes, patch graph ─
-        addNodes.forEach { n ->
-            graphRepository.createCustomerGraphNode(
-                customerId = ownerId,
-                nodeId = idMap.getValue(n.tempId),
-                nodeType = n.nodeType,
-                name = n.name,
-                config = storedConfig(n.nodeType, nodePatchConfigs.getValue(idMap.getValue(n.tempId))),
-            )
-        }
-        req.nodes?.forEach { patch ->
-            val existingNode = nodeById[patch.nodeId]
-                ?: invalidInput(AgentMessage.AGENT_NODE_NOT_IN_GRAPH, "nodeId" to patch.nodeId, "graphId" to graphId)
-            if (patch.name != null || patch.config != null) {
-                val nodeType = existingNode[NODE_TYPE_KEY]?.s() ?: ""
-                graphRepository.updateCustomerGraphNode(
-                    nodeId   = patch.nodeId,
-                    nodeType = nodeType,
-                    name     = patch.name   ?: existingNode[NODE_NAME_KEY]?.s()   ?: "",
-                    config   = storedConfig(nodeType, nodePatchConfigs[patch.nodeId] ?: existingNode[NODE_CONFIG_KEY]?.s() ?: "{}"),
-                )
-                logger.info { "Updated node ${patch.nodeId} for agent $graphId" }
-            }
-        }
-        removeSet.forEach { graphRepository.deleteCustomerGraphNode(it) }
-
-        val updatedGraph = graphRepository.updateCustomerGraph(
-            graphId       = graphId,
-            name          = mergedName,
-            isDefault     = mergedIsDefault,
-            nodeIds       = finalNodeIds,
-            edges         = mergedEdges,
-            entryPoint    = mergedEntryPoint,
-            maxIterations = mergedMaxIter,
-            layout        = mergedLayout,
-            // null keeps the stored category (repo-level merge, like layout)
-            category      = patchedCategory,
-            // null keeps the stored name; a blank one clears it
-            inputName     = req.inputName?.let { AgentInputName.normalize(it) ?: "" },
+        val isDefault = req.isDefault ?: currentGraph[GRAPH_IS_DEFAULT_KEY]?.bool() ?: false
+        val plan = planAgentCommit(
+            ownerId, graphId, published, snapshot, published.version + 1, isDefault,
+            isDefaultChanged = req.isDefault != null, isSystem = isSystem,
         )
+        commitAgent(authorId, plan, published, if (isSystem) VersionReason.ADMIN else VersionReason.COMMITTED)
         logger.info { "Updated agent $graphId for $ownerId (${addNodes.size} added, ${removeSet.size} removed node(s))" }
+        return committedAgent(ownerId, graphId, isSystem)
+    }
+
+    // ─── Versions: every write to an agent commits one ─────────────────────────
+
+    /** An agent as published: its live row, its steps' rows and its snapshot. */
+    class PublishedAgent(
+        val row: Map<String, AttributeValue>,
+        val nodeRows: Map<String, Map<String, AttributeValue>>,
+        val snapshot: EditorGraph,
+    ) {
+        val ownerId: String get() = row[CUSTOMER_ID_KEY]?.s() ?: ""
+        val version: Int get() = row[LATEST_VERSION_KEY]?.n()?.toInt() ?: 1
+        val updatedAt: String? get() = row["updatedAt"]?.s() ?: row["createdAt"]?.s()
+    }
+
+    /** An agent version ready to commit: the writes that publish it, and it as stored. */
+    class AgentCommit(
+        val graphId: String,
+        val ownerId: String,
+        val version: Int,
+        val items: List<TransactWriteItem>,
+        val snapshot: EditorGraph,
+    )
+
+    /** [graphId] as published, any owner; null when it doesn't exist. */
+    suspend fun publishedAgent(graphId: String): PublishedAgent? {
+        val row = graphRepository.getCustomerGraph(graphId) ?: return null
+        val owner = row[CUSTOMER_ID_KEY]?.s() ?: return null
+        val ids = row[GRAPH_NODE_IDS_KEY]?.l()?.map { it.s() }.orEmpty()
+        val byId = graphRepository.getCustomerGraphNodes(ids).associateBy { it[NODE_ID_KEY]?.s() ?: "" }
+        val nodeRows = ids.mapNotNull { id -> byId[id]?.let { id to it } }.toMap()
+        val snapshot = EditorGraph(
+            name = row[GRAPH_NAME_KEY]?.s() ?: "",
+            category = row[GRAPH_CATEGORY_KEY]?.s(),
+            maxIterations = row[GRAPH_MAX_ITERATIONS_KEY]?.n()?.toInt() ?: 10,
+            inputName = row[GRAPH_INPUT_NAME_KEY]?.s(),
+            entryPoint = row[GRAPH_ENTRY_POINT_KEY]?.s() ?: "",
+            edges = row[GRAPH_EDGES_KEY]?.s() ?: "{}",
+            nodes = nodeRows.values.map { node ->
+                EditorGraphNode(
+                    nodeId = node[NODE_ID_KEY]?.s() ?: "",
+                    nodeType = node[NODE_TYPE_KEY]?.s() ?: "",
+                    name = node[NODE_NAME_KEY]?.s() ?: "",
+                    config = node[NODE_CONFIG_KEY]?.s() ?: "{}",
+                )
+            },
+            layout = row[GRAPH_LAYOUT_KEY]?.s(),
+        )
+        return PublishedAgent(row, nodeRows, snapshot)
+    }
+
+    /**
+     * Checks [snapshot] and plans committing it as [version] of [graphId]
+     * over [current] (null for a new agent). A step [current] has, of the
+     * same type, keeps its id; every other step is new and gets one
+     * ([fixedIds] names it, else a fresh one), and the edges, the layout and
+     * the steps that list steps follow. [validate] false copies an agent as
+     * it is (a fork), as before versions.
+     */
+    suspend fun planAgentCommit(
+        ownerId: String,
+        graphId: String,
+        current: PublishedAgent?,
+        snapshot: EditorGraph,
+        version: Int,
+        isDefault: Boolean,
+        isDefaultChanged: Boolean = false,
+        isSystem: Boolean = ownerId == SYSTEM_GRAPH_OWNER,
+        validate: Boolean = true,
+        fixedIds: Map<String, String> = emptyMap(),
+    ): AgentCommit {
+        requireInput(snapshot.name.isNotBlank(), AgentMessage.AGENT_NAME_BLANK)
+        requireInput(snapshot.nodes.isNotEmpty(), AgentMessage.AGENT_NODES_EMPTY)
+        val currentById = current?.snapshot?.nodes?.associateBy { it.nodeId }.orEmpty()
+        val added = snapshot.nodes.filter { node -> currentById[node.nodeId]?.nodeType != node.nodeType }
+        validateTempIds(added.map { NewAgentNode(tempId = it.nodeId, nodeType = it.nodeType, name = it.name, config = it.config) })
+        val seen = mutableSetOf<String>()
+        snapshot.nodes.forEach { node ->
+            requireInput(seen.add(node.nodeId), AgentMessage.AGENT_TEMP_ID_DUPLICATE, "tempId" to node.nodeId)
+            requireInput(node.name.isNotBlank(), AgentMessage.AGENT_NODE_NAME_MISSING, "tempId" to node.nodeId)
+        }
+        val idMap = added.associate { it.nodeId to (fixedIds[it.nodeId] ?: com.genflowly.models.generateNodeId()) }
+        fun idOf(id: String) = idMap[id] ?: id
+
+        val nodeIds = snapshot.nodes.map { idOf(it.nodeId) }
+        val edges = substituteNodeIds(snapshot.edges, idMap)
+        val layout = snapshot.layout?.let { substituteNodeIds(it, idMap) }
+        val entryPoint = idOf(snapshot.entryPoint)
+        val typeById = snapshot.nodes.associate { idOf(it.nodeId) to it.nodeType }
+        val nameById = snapshot.nodes.associate { idOf(it.nodeId) to it.name }
+        val configById = snapshot.nodes.associate { idOf(it.nodeId) to withBranchIds(it.nodeType, it.config, idMap) }
+        val category = (snapshot.category ?: current?.row?.let { categoryOf(graphId, it, ownerId) })
+            ?.let { AgentCategory.parse(it.uppercase()).name }
+            ?: AgentCategory.CONVERSATION.name
+        val changed = nodeIds.filter { id ->
+            val before = currentById[id]
+            id in idMap.values || before == null || before.config != configById[id] || before.name != nameById[id]
+        }.toSet()
+
+        if (validate) {
+            val isOnlyGraph = isDefaultChanged && (isSystem || graphRepository.listCustomerGraphs(ownerId).size == 1)
+            GraphValidationService.validateAgentUpdate(
+                nodeIds          = nodeIds,
+                nodeTypeById     = typeById,
+                entryPoint       = entryPoint,
+                edgesJson        = edges,
+                maxIterations    = snapshot.maxIterations,
+                name             = snapshot.name,
+                isDefault        = if (isDefaultChanged) isDefault else null,
+                isOnlyGraph      = isOnlyGraph,
+                nodePatchConfigs = configById.filterKeys { it in changed },
+                nodeConfigs      = configById,
+                requestVariables = readsRequestVariables(category),
+                toolNames        = knownToolNames(ownerId),
+                nodeNames        = nameById,
+            )
+            changed.forEach { id ->
+                validateInstructionRef(id, configById.getValue(id), typeById[id])
+                validateHelperRefs(ownerId, id, configById.getValue(id))
+            }
+        }
+
+        val now = Instant.now().toString()
+        val inputName = AgentInputName.normalize(snapshot.inputName)
+        val stored = snapshot.nodes.map { node ->
+            val id = idOf(node.nodeId)
+            EditorGraphNode(id, node.nodeType, node.name, storedConfig(node.nodeType, configById.getValue(id)))
+        }
+        val items = stored.filter { it.nodeId in changed }.map { node ->
+            AgentRows.nodeRowPut(
+                ownerId, node.nodeId, node.nodeType, node.name, node.config, version,
+                createdAt = current?.nodeRows?.get(node.nodeId)?.get("createdAt")?.s()
+                    ?: if (current?.nodeRows?.containsKey(node.nodeId) == true) now else null,
+                now = now,
+            )
+        } + (currentById.keys - nodeIds.toSet()).map { AgentRows.nodeRowRemove(ownerId, it, now) } +
+            AgentRows.graphRowPut(
+                current?.row, graphId, ownerId, snapshot.name, isDefault, nodeIds, edges, entryPoint,
+                snapshot.maxIterations, layout, category, inputName, version, now,
+            )
+        return AgentCommit(
+            graphId, ownerId, version, items,
+            EditorGraph(snapshot.name, category, snapshot.maxIterations, inputName, entryPoint, edges, stored, layout),
+        )
+    }
+
+    /**
+     * Commits [plan], recording [current] (the agent as it was) first if the
+     * versioning system hasn't yet. With [refusedIsConflict] false, a refused
+     * commit (the agent changed, or a new one's id is taken) returns false
+     * instead of answering 409.
+     */
+    suspend fun commitAgent(
+        authorId: String,
+        plan: AgentCommit,
+        current: PublishedAgent?,
+        reason: VersionReason,
+        message: String? = null,
+        details: Map<String, String> = emptyMap(),
+        extra: List<TransactWriteItem> = emptyList(),
+        refusedIsConflict: Boolean = true,
+    ): Boolean {
+        val store = versions ?: error("Agent versions are not configured")
+        val row = VersionRow(
+            version = plan.version,
+            ownerId = plan.ownerId,
+            authorId = authorId,
+            createdAt = Instant.now().toString(),
+            reason = reason.name,
+            message = message,
+            details = details,
+            snapshot = snapshotJson.encodeToString(EditorGraph.serializer(), plan.snapshot),
+        )
+        val committed = store.commitVersion(VersionedType.AGENT, plan.graphId, row, plan.items, extra, current?.let(::baselineOf))
+        if (!committed) {
+            if (!refusedIsConflict) return false
+            val now = graphRepository.getCustomerGraph(plan.graphId)?.get(LATEST_VERSION_KEY)?.n()?.toInt()
+            conflict(VersionMessage.VERSION_CHANGED_SINCE_DRAFT, "base" to (current?.version ?: 0), "current" to (now ?: plan.version))
+        }
+        agentCommitted(plan.ownerId)
+        return true
+    }
+
+    /** After a commit to one of [ownerId]'s agents: the client caches that list agents follow it. */
+    suspend fun agentCommitted(ownerId: String) {
         bumpAgentsVersion(ownerId)
         // A System agent's name shows up as platformAgentName in
         // /request-agents — a System-side edit must invalidate that cache too.
         if (ownerId == SYSTEM_GRAPH_OWNER) bumpRequestAgentsVersion(SYSTEM_GRAPH_OWNER)
+    }
 
-        // ── Re-fetch updated nodes and build hydrated response ────────────────
-        val refreshedById = graphRepository.listCustomerGraphNodes(ownerId)
-            .associateBy { it[NODE_ID_KEY]?.s() ?: "" }
-        return agentResponseFrom(updatedGraph, refreshedById, isSystem = isSystem, usage = usageOf(ownerId, graphId))
+    /** [published] as the version it was before the versioning system kept it. */
+    fun baselineOf(published: PublishedAgent) = VersionRow(
+        version = published.version,
+        ownerId = published.ownerId,
+        authorId = published.ownerId,
+        createdAt = published.updatedAt ?: Instant.now().toString(),
+        reason = VersionReason.BASELINE.name,
+        snapshot = snapshotJson.encodeToString(EditorGraph.serializer(), published.snapshot),
+    )
+
+    private fun snapshotOf(req: CreateGraphAgentRequest) = EditorGraph(
+        name = req.name,
+        category = (req.category?.let { AgentCategory.parse(it) } ?: AgentCategory.CONVERSATION).name,
+        maxIterations = req.maxIterations,
+        inputName = req.inputName,
+        entryPoint = req.entryPoint,
+        edges = req.edges,
+        nodes = req.nodes.map { EditorGraphNode(it.tempId, it.nodeType, it.name, it.config) },
+        layout = req.layout,
+    )
+
+    /** The agent a commit just wrote, as the API answers it. */
+    private suspend fun committedAgent(ownerId: String, graphId: String, isSystem: Boolean): AgentResponse {
+        val item = graphRepository.getCustomerGraph(graphId)
+            ?: throw IllegalStateException("Graph $graphId not readable after its commit.")
+        val nodeById = nodesOf(item)
+        return agentResponseFrom(item, nodeById, isSystem = isSystem, usage = usageOf(ownerId, graphId))
     }
 
     // ─── Helpers ──────────────────────────────────────────────────────────────
+
+    /** [graph]'s steps by id, read by key. */
+    private suspend fun nodesOf(graph: Map<String, AttributeValue>): Map<String, Map<String, AttributeValue>> =
+        graphRepository.getCustomerGraphNodes(graph[GRAPH_NODE_IDS_KEY]?.l()?.map { it.s() }.orEmpty())
+            .associateBy { it[NODE_ID_KEY]?.s() ?: "" }
 
     private val tempIdPattern = Regex("^[A-Za-z0-9_-]+$")
 
@@ -1301,6 +1115,7 @@ class GraphService(
             nodes = hydratedNodes,
             createdAt = graphItem["createdAt"]?.s(),
             updatedAt = graphItem["updatedAt"]?.s(),
+            version = graphItem[LATEST_VERSION_KEY]?.n()?.toInt() ?: 1,
             usageCount = usage[graphId]?.count ?: 0,
             lastUsedAt = usage[graphId]?.lastUsedAt,
             isTemplate = isSystem && graphItem[GRAPH_TEMPLATE_KEY] != null,
@@ -1308,34 +1123,4 @@ class GraphService(
     }
 
     private val jsonParser = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
-
-    private fun requireOwnership(item: Map<String, AttributeValue>, customerId: String, type: String, id: String) {
-        val owner = item["customerId"]?.s()
-        require(owner == customerId) { "$type $id not found" }
-    }
-
-    private fun nodeItemToResponse(item: Map<String, AttributeValue>) = GraphNodeResponse(
-        nodeId = item[NODE_ID_KEY]?.s() ?: "",
-        nodeType = item[NODE_TYPE_KEY]?.s() ?: "",
-        name = item[NODE_NAME_KEY]?.s() ?: "",
-        config = item[NODE_CONFIG_KEY]?.s() ?: "{}",
-        version = item[VERSION_KEY]?.n()?.toInt() ?: 0,
-        latestVersion = item[LATEST_VERSION_KEY]?.n()?.toInt() ?: 1,
-        createdAt = item["createdAt"]?.s(),
-        updatedAt = item["updatedAt"]?.s(),
-    )
-
-    private fun graphItemToResponse(item: Map<String, AttributeValue>) = CustomerGraphResponse(
-        graphId = item[GRAPH_ID_KEY]?.s() ?: "",
-        name = item[GRAPH_NAME_KEY]?.s() ?: "",
-        isDefault = item[GRAPH_IS_DEFAULT_KEY]?.bool() ?: false,
-        nodeIds = item[GRAPH_NODE_IDS_KEY]?.l()?.map { it.s() } ?: emptyList(),
-        edges = item[GRAPH_EDGES_KEY]?.s() ?: "{}",
-        entryPoint = item[GRAPH_ENTRY_POINT_KEY]?.s() ?: "",
-        maxIterations = item[GRAPH_MAX_ITERATIONS_KEY]?.n()?.toInt() ?: 10,
-        version = item[VERSION_KEY]?.n()?.toInt() ?: 0,
-        latestVersion = item[LATEST_VERSION_KEY]?.n()?.toInt() ?: 1,
-        createdAt = item["createdAt"]?.s(),
-        updatedAt = item["updatedAt"]?.s(),
-    )
 }

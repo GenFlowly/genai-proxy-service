@@ -52,7 +52,8 @@ class AccountDeletionServiceTest {
     private val auth0 = mockk<Auth0ManagementClient>()
     private var now: Instant = Instant.parse("2026-11-05T12:00:00Z")
     private val runner = PurgeJobRunner(jobs) { now }
-    private val service = AccountDeletionService(jobs, runner, purge, profiles, s3, documents, retrieval, auth0, AppScope()) { now }
+    private val versions = mockk<com.genflowly.repository.EntityVersionRepository>(relaxed = true)
+    private val service = AccountDeletionService(jobs, runner, purge, profiles, s3, documents, retrieval, auth0, AppScope(), versions) { now }
     private val worker = PurgeJobWorker(jobs, runner, mapOf(PurgeJobType.ACCOUNT to service), AppScope()) { now }
 
     init {
@@ -251,6 +252,8 @@ class AccountDeletionServiceTest {
         coVerify(exactly = 0) { purge.deleteInstruction("I-1") }
         coVerify(exactly = 0) { purge.deleteInstruction("I-2") }
         coVerify { jobs.addWarning(account(), "instructions_kept: 2 instruction(s) are used by System agents") }
+        // Every other version and draft goes; a kept instruction keeps its history.
+        coVerify { versions.deleteAllOf("CU1", setOf("INSTRUCTION#I-1", "INSTRUCTION#I-2")) }
     }
 
     @Test

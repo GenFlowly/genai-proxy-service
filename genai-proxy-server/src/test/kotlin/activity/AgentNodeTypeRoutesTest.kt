@@ -1,5 +1,6 @@
 package com.genflowly.activity
 
+import com.genflowly.service.FakeVersionStore
 import com.genflowly.activity.agent.registerCreateGraphAgentRoutes
 import com.genflowly.activity.agent.registerNodePresetRoutes
 import com.genflowly.activity.agent.registerUpdateAgentRoutes
@@ -52,12 +53,21 @@ class AgentNodeTypeRoutesTest {
 
     private val graphRepo = mockk<GraphRepository>(relaxed = true)
     private val presetRepo = mockk<NodePresetRepository>(relaxed = true)
+    private val graphs = linkedMapOf<String, Map<String, AttributeValue>>()
+    private val nodes = mutableMapOf<String, MutableList<Map<String, AttributeValue>>>()
+    private val store = FakeVersionStore(graphs, nodes).also { it.backReadsOf(graphRepo) }
     private val graphService = GraphService(
         graphRepo,
         mockk<InstructionRepository>(relaxed = true),
         mockk<RequestAgentMapRepository>(relaxed = true),
         mockk<CacheVersionService>(relaxed = true),
+        versions = store.repo,
     )
+
+    /** Each stored step of CU-1's, by name: its id and config. */
+    private fun storedSteps(): Map<String, Pair<String, String>> = nodes["CU-1"].orEmpty().associate {
+        it.getValue("name").s() to (it.getValue("nodeId").s() to it.getValue("config").s())
+    }
     private val presetService = NodePresetService(presetRepo, mockk(relaxed = true))
     private val profiles = mockk<CustomerProfileService>(relaxed = true)
     private val appConfig = AppConfig(
@@ -115,32 +125,30 @@ class AgentNodeTypeRoutesTest {
         val error = errorOf(response.bodyAsText())
         assertTrue(error.startsWith("Node 'h' has unknown node type 'RETRIEVAL'"), error)
         assertTrue(error.endsWith(allowedLine), error)
-        coVerify(exactly = 0) { graphRepo.createCustomerGraphNode(any(), any(), any(), any(), any()) }
-        coVerify(exactly = 0) { graphRepo.createCustomerGraph(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+        assertEquals(emptyList(), store.versions)
     }
 
     @Test
     fun `creating a graph with a Human check is accepted`() = testApplication {
         setUpRoutes()
-        coEvery { graphRepo.getCustomerGraph(any()) } returns mapOf("graphId" to s("GR1"), "name" to s("Gate"))
-
         val response = send("/api/v1/agents/graph", graphBody("HUMAN_INPUT"))
 
         assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
-        coVerify { graphRepo.createCustomerGraphNode("CU-1", any(), "HUMAN_INPUT", "Second", "{}") }
+        val second = nodes.getValue("CU-1").single { it.getValue("name").s() == "Second" }
+        assertEquals("HUMAN_INPUT" to "{}", second.getValue("nodeType").s() to second.getValue("config").s())
     }
 
     @Test
     fun `adding a node with an unknown type on update is a 400 that writes nothing`() = testApplication {
         setUpRoutes()
-        coEvery { graphRepo.getCustomerGraph("GR1") } returns mapOf(
+        graphs["GR1"] = mapOf(
             "graphId" to s("GR1"), "customerId" to s("CU-1"), "name" to s("Mine"),
             "nodeIds" to AttributeValue.builder().l(s("NODa")).build(),
             "entryPoint" to s("NODa"),
             "edges" to s("""{"edges":[{"from":"NODa","to":"__end__"}]}"""),
         )
-        coEvery { graphRepo.listCustomerGraphNodes("CU-1") } returns listOf(
-            mapOf("nodeId" to s("NODa"), "nodeType" to s("MEMORY"), "name" to s("Memory"), "config" to s("{}")),
+        nodes["CU-1"] = mutableListOf(
+            mapOf("nodeId" to s("NODa"), "customerId" to s("CU-1"), "nodeType" to s("MEMORY"), "name" to s("Memory"), "config" to s("{}")),
         )
 
         val response = send(
@@ -154,8 +162,7 @@ class AgentNodeTypeRoutesTest {
         val error = errorOf(response.bodyAsText())
         assertTrue(error.startsWith("Node 'w' has unknown node type 'WEB_SEARCH'"), error)
         assertTrue(error.endsWith(allowedLine), error)
-        coVerify(exactly = 0) { graphRepo.createCustomerGraphNode(any(), any(), any(), any(), any()) }
-        coVerify(exactly = 0) { graphRepo.updateCustomerGraphNode(any(), any(), any(), any()) }
+        assertEquals(emptyList(), store.versions)
     }
 
     @Test
@@ -167,10 +174,10 @@ class AgentNodeTypeRoutesTest {
             "entryPoint" to s("NODa"),
             "edges" to s("""{"edges":[{"from":"NODa","to":"NODr"},{"from":"NODr","to":"__end__"}]}"""),
         )
-        coEvery { graphRepo.getCustomerGraph("GR1") } returns stored
-        coEvery { graphRepo.listCustomerGraphNodes("CU-1") } returns listOf(
-            mapOf("nodeId" to s("NODa"), "nodeType" to s("MEMORY"), "name" to s("Memory"), "config" to s("{}")),
-            mapOf("nodeId" to s("NODr"), "nodeType" to s("RETRIEVAL"), "name" to s("Retrieval"), "config" to s("{}")),
+        graphs["GR1"] = stored
+        nodes["CU-1"] = mutableListOf(
+            mapOf("nodeId" to s("NODa"), "customerId" to s("CU-1"), "nodeType" to s("MEMORY"), "name" to s("Memory"), "config" to s("{}")),
+            mapOf("nodeId" to s("NODr"), "customerId" to s("CU-1"), "nodeType" to s("RETRIEVAL"), "name" to s("Retrieval"), "config" to s("{}")),
         )
 
         val response = send("/api/v1/agents/GR1", """{"name":"Renamed"}""", method = "PUT")
@@ -209,11 +216,6 @@ class AgentNodeTypeRoutesTest {
     @Test
     fun `a Parallel step is saved with its branches naming the real step ids`() = testApplication {
         setUpRoutes()
-        coEvery { graphRepo.getCustomerGraph(any()) } returns mapOf("graphId" to s("GR1"))
-        val stored = mutableMapOf<String, Pair<String, String>>()
-        coEvery { graphRepo.createCustomerGraphNode("CU-1", any(), any(), any(), any()) } answers {
-            stored[arg(3)] = arg<String>(1) to arg<String>(4)
-        }
 
         val response = send("/api/v1/agents/graph", """
             {"name":"Fan out","maxIterations":5,"entryPoint":"p","isDefault":false,
@@ -225,6 +227,7 @@ class AgentNodeTypeRoutesTest {
         """.trimIndent())
 
         assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+        val stored = storedSteps()
         val branches = Json.parseToJsonElement(stored.getValue("Both").second).jsonObject.getValue("branches")
         assertEquals("""[["${stored.getValue("Facts").first}"],["${stored.getValue("Tips").first}"]]""", branches.toString())
     }
@@ -232,11 +235,6 @@ class AgentNodeTypeRoutesTest {
     @Test
     fun `a For each step is saved with its steps naming the real step ids`() = testApplication {
         setUpRoutes()
-        coEvery { graphRepo.getCustomerGraph(any()) } returns mapOf("graphId" to s("GR1"))
-        val stored = mutableMapOf<String, Pair<String, String>>()
-        coEvery { graphRepo.createCustomerGraphNode("CU-1", any(), any(), any(), any()) } answers {
-            stored[arg(3)] = arg<String>(1) to arg<String>(4)
-        }
 
         val response = send("/api/v1/agents/graph", """
             {"name":"Per vendor","maxIterations":5,"entryPoint":"f","isDefault":false,
@@ -247,6 +245,7 @@ class AgentNodeTypeRoutesTest {
         """.trimIndent())
 
         assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+        val stored = storedSteps()
         val steps = Json.parseToJsonElement(stored.getValue("For each vendor").second).jsonObject.getValue("steps")
         assertEquals("""["${stored.getValue("Answer").first}"]""", steps.toString())
     }
@@ -254,11 +253,6 @@ class AgentNodeTypeRoutesTest {
     @Test
     fun `a Loop step is saved with its steps naming the real step ids`() = testApplication {
         setUpRoutes()
-        coEvery { graphRepo.getCustomerGraph(any()) } returns mapOf("graphId" to s("GR1"))
-        val stored = mutableMapOf<String, Pair<String, String>>()
-        coEvery { graphRepo.createCustomerGraphNode("CU-1", any(), any(), any(), any()) } answers {
-            stored[arg(3)] = arg<String>(1) to arg<String>(4)
-        }
 
         val response = send("/api/v1/agents/graph", """
             {"name":"Review","maxIterations":5,"entryPoint":"l","isDefault":false,
@@ -269,6 +263,7 @@ class AgentNodeTypeRoutesTest {
         """.trimIndent())
 
         assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+        val stored = storedSteps()
         val steps = Json.parseToJsonElement(stored.getValue("Review loop").second).jsonObject.getValue("steps")
         assertEquals("""["${stored.getValue("Critique").first}"]""", steps.toString())
     }
@@ -289,6 +284,6 @@ class AgentNodeTypeRoutesTest {
         val issues = body.getValue("issues").jsonArray.map { it.jsonObject.getValue("message").toString() }
         assertEquals(3, issues.size, issues.toString())
         assertTrue(body.getValue("error").toString().contains("temperature"))
-        coVerify(exactly = 0) { graphRepo.createCustomerGraphNode(any(), any(), any(), any(), any()) }
+        assertEquals(emptyList(), store.versions)
     }
 }

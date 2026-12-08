@@ -294,6 +294,16 @@ object DynamoDBConstants {
     // GSI on SharedInstructions keyed by instructionId (who is an entity shared with).
     const val SHARED_INSTRUCTIONS_GSI_KEY = "instructionIdIndex"
 
+    // The versioning system's history and drafts for every versioned item
+    // (agents, instructions, memories). PK entityKey "<TYPE>#<id>"; SK
+    // versionKey "V#<10-digit version>" (a frozen version) or
+    // "DRAFT#<customerId>" (one person's draft). customerId is the owner of a
+    // version or the author of a draft, indexed KEYS_ONLY for the account purge.
+    const val ENTITY_VERSIONS_TABLE = "EntityVersions"
+    const val ENTITY_KEY = "entityKey"
+    const val ENTITY_VERSION_KEY = "versionKey"
+    const val ENTITY_VERSIONS_GSI = "customerIdIndex"
+
     // How each vendor + model's claims fared in an agent's comparison runs:
     // PK (agentKey) the customerId, so the account purge finds every row, SK
     // (recordKey) "graphId#recordedAt#runId#vendor#model".

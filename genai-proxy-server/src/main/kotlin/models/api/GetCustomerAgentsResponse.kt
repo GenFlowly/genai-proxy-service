@@ -51,6 +51,8 @@ data class AgentResponse(
     val category: String = "CONVERSATION",
     val createdAt: String? = null,
     val updatedAt: String? = null,
+    /** The published version: what chats run. */
+    val version: Int = 1,
     /** Chat turns that ran this agent (test runs don't count); 0 for agents from before counting. */
     val usageCount: Long = 0,
     /** When a chat turn last ran this agent (UTC ISO-8601); null when none has. */
