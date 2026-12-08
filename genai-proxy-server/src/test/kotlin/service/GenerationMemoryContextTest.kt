@@ -77,7 +77,7 @@ class GenerationMemoryContextTest {
                 graphId = any(), thinkingLevel = any(), runId = any(),
                 memoryContext = capture(context),
                 entitlements = any(),
-                turnId = any()
+                turnId = any(), testRun = any()
             )
         } returns "run_1"
         every { runsClient.streamRun("run_1", any()) } returns flowOf()
@@ -127,7 +127,7 @@ class GenerationMemoryContextTest {
                 graphId = any(), thinkingLevel = any(), runId = any(),
                 memoryContext = any(),
                 entitlements = ALL_ENTITLEMENTS,
-                turnId = any()
+                turnId = any(), testRun = any()
             )
         }
     }

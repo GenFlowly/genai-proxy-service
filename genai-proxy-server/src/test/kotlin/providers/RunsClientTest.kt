@@ -105,6 +105,21 @@ class RunsClientTest {
     }
 
     @Test
+    fun `startRun tells the retrieval server a test run is one`() = runTest {
+        val (runs, captured) = client {
+            respond(
+                content = """{"run_id":"test_c_1"}""",
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, "application/json")
+            )
+        }
+
+        runs.startRun(customerId = "c", client = "x", query = "q", llmProvider = "openai", llmModel = "m", testRun = true)
+
+        assertTrue((captured.single().body as TextContent).text.contains("\"test_run\":true"))
+    }
+
+    @Test
     fun `startRun returns null on server error`() = runTest {
         val (runs, _) = client { respondError(HttpStatusCode.ServiceUnavailable) }
         val runId = runs.startRun(

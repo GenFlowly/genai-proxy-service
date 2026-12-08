@@ -61,6 +61,7 @@ class GenerationTestRunTest {
 
     private val runIds = mutableListOf<String?>()
     private val memoryContext = mutableListOf<MemoryContext?>()
+    private val testRunFlags = mutableListOf<Boolean>()
 
     init {
         coEvery { memoryService.getMemorySettings(cust) } returns
@@ -80,7 +81,7 @@ class GenerationTestRunTest {
                 graphId = agent, thinkingLevel = any(), runId = captureNullable(runIds),
                 memoryContext = captureNullable(memoryContext),
                 entitlements = any(),
-                turnId = any()
+                turnId = any(), testRun = capture(testRunFlags)
             )
         } answers { runIds.last() ?: "run_plain" }
         every { runsClient.streamRun(any(), any()) } answers {
@@ -132,6 +133,7 @@ class GenerationTestRunTest {
         assertTrue(id.startsWith("test_${cust}_"), id)
         assertTrue(TestRuns.belongsTo(id, cust))
         assertNull(memoryContext.single())
+        assertEquals(listOf(true), testRunFlags)
     }
 
     @Test
@@ -179,6 +181,7 @@ class GenerationTestRunTest {
 
         assertEquals("conv-1", result.conversationId)
         assertNull(runIds.single())
+        assertEquals(listOf(false), testRunFlags)
         assertEquals("conv-1", memoryContext.single()?.conversation_id)
         coVerify(exactly = 2) { conversationService.addMessageInConversation(any()) }
         coVerify(exactly = 1) { conversationService.addPendingRun(cust, "conv-1", any()) }

@@ -87,7 +87,7 @@ class TestRunRoutesTest {
                 queryImages = any(), queryFiles = any(), tools = any(), toolChoice = any(),
                 toolResults = any(), responseSchema = any(), memoryEnabled = any(), requestSource = any(),
                 graphId = any(), thinkingLevel = any(), runId = any(), memoryContext = any(),
-                entitlements = any(), turnId = any()
+                entitlements = any(), turnId = any(), testRun = any()
             )
         } answers { (arg<String?>(19) ?: "run_plain").also { startedRunId = it } }
         every { runsClient.streamRun(any(), any()) } answers {

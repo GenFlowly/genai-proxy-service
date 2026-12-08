@@ -719,7 +719,8 @@ class GenerationOrchestrator(
                             memoryContext = memoryContext,
                             entitlements = entitlements,
                             turnId = turnId,
-                            runId = if (testRun) TestRuns.newRunId(customerId) else null
+                            runId = if (testRun) TestRuns.newRunId(customerId) else null,
+                            testRun = testRun
                         )
                         durableRunId = startedRunId
                         if (startedRunId != null) {

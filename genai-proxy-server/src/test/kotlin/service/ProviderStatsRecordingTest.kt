@@ -71,7 +71,7 @@ class ProviderStatsRecordingTest {
                 queryImages = any(), queryFiles = any(), tools = any(), toolChoice = any(),
                 toolResults = any(), responseSchema = any(), memoryEnabled = any(), requestSource = any(),
                 graphId = agent, thinkingLevel = any(), runId = any(), memoryContext = any(),
-                entitlements = any(), turnId = any()
+                entitlements = any(), turnId = any(), testRun = any()
             )
         } answers { "run_compare" }
         every { runsClient.streamRun(any(), any()) } answers {
