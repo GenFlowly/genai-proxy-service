@@ -1,12 +1,22 @@
 package com.genflowly.activity.instruction
 
 import com.genflowly.Routes
+import com.genflowly.messages.ConflictException
+import com.genflowly.messages.ForbiddenException
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.ModerationMessage
+import com.genflowly.messages.VersionMessage
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondInternalError
 import com.genflowly.models.api.CreateInstructionRequest
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.InstructionResponse
+import com.genflowly.models.ShareRole
+import com.genflowly.models.VersionReason
+import com.genflowly.models.VersionedType
+import com.genflowly.service.InstructionSnapshot
+import com.genflowly.service.VersioningService
 import com.genflowly.utils.bearerToken
 import com.genflowly.utils.ensureAiDataConsent
 import com.genflowly.utils.requireAuthenticatedCustomerId
@@ -25,7 +35,8 @@ private val logger = LoggerFactory.getLogger("CreateInstructionRoute")
 
 fun Route.registerCreateInstructionRoutes(
     instructionService: InstructionService,
-    customerProfileService: CustomerProfileService
+    customerProfileService: CustomerProfileService,
+    versioningService: VersioningService,
 ) {
     authenticate("auth0", "apiKey") {
         post(Routes.CREATE_INSTRUCTION, {
@@ -57,18 +68,39 @@ fun Route.registerCreateInstructionRoutes(
                 val request = call.receive<CreateInstructionRequest>()
                 val token = call.bearerToken()
 
-                val response = instructionService.createInstructionWithGeneratedPersona(
-                    customerId = customerId,
-                    instructionName = request.instructionName,
-                    instruction = request.instruction,
-                    existingInstructionId = request.existingInstructionId,
-                    bearerToken = token
-                )
+                // An instruction the caller may edit gets its next version
+                // committed; any other existing one is copied for them.
+                val existing = request.existingInstructionId
+                val editable = existing?.let { instructionService.latestFor(customerId, it) }?.second
+                    ?.let { it != ShareRole.VIEW } == true
+                val response = if (existing != null && editable) {
+                    val version = versioningService.commitSnapshot(
+                        customerId, VersionedType.INSTRUCTION, existing,
+                        InstructionSnapshot(request.instructionName.orEmpty(), request.instruction).toJson(),
+                        VersionReason.COMMITTED, bearerToken = token,
+                    )
+                    instructionService.getInstructionVersion(customerId, existing, version)
+                        ?: throw IllegalStateException("Instruction $existing v$version not readable after its commit.")
+                } else {
+                    instructionService.createInstructionWithGeneratedPersona(
+                        customerId = customerId,
+                        instructionName = request.instructionName,
+                        instruction = request.instruction,
+                        existingInstructionId = existing,
+                        bearerToken = token
+                    )
+                }
 
                 call.respond(response)
 
             } catch (e: com.genflowly.service.ContentBlockedException) {
                 call.respondError(HttpStatusCode.UnprocessableEntity, e, ModerationMessage.CONTENT_BLOCKED)
+            } catch (e: InvalidInputException) {
+                call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
+            } catch (e: ConflictException) {
+                call.respondError(HttpStatusCode.Conflict, e, VersionMessage.VERSION_DRAFT_CHANGED)
+            } catch (e: ForbiddenException) {
+                call.respondError(HttpStatusCode.Forbidden, e, VersionMessage.VERSION_NOT_EDITABLE)
             } catch (e: Exception) {
                 logger.error(
                     "Unexpected error in Create Instruction controller: {}",

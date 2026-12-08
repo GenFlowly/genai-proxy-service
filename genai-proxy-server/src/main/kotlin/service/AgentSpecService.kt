@@ -519,7 +519,7 @@ class AgentSpecService(
                 instructionsReused += si.name
                 match
             } else {
-                val created = instructionService.createInstruction(customerId, si.name, si.text, null, bearerToken = bearerToken)
+                val created = instructionService.createInstruction(customerId, si.name, si.text, null, bearerToken = bearerToken, reason = VersionReason.IMPORTED)
                 instructionsCreated += created.name
                 ResolvedInstruction(created.id, created.version, created.version)
             }

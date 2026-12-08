@@ -5,6 +5,7 @@ import com.genflowly.messages.ConflictException
 import com.genflowly.messages.ForbiddenException
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.InvalidInputException
+import com.genflowly.messages.ModerationMessage
 import com.genflowly.messages.NotFoundException
 import com.genflowly.messages.VersionMessage
 import com.genflowly.messages.respondError
@@ -20,9 +21,11 @@ import com.genflowly.models.api.RestoreRequest
 import com.genflowly.models.api.SaveDraftRequest
 import com.genflowly.models.api.VersionDetailResponse
 import com.genflowly.models.api.VersionHistoryResponse
+import com.genflowly.service.ContentBlockedException
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.GraphValidationException
 import com.genflowly.service.VersioningService
+import com.genflowly.utils.bearerToken
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.config.RouteConfig
 import io.github.smiley4.ktoropenapi.delete
@@ -132,7 +135,7 @@ fun Route.registerVersioningRoutes(
             responses<CommitResponse>()
         }) {
             call.versioning(customerProfileService) { customerId, type, id ->
-                call.respond(versioningService.commit(customerId, type, id, call.receive<CommitRequest>()))
+                call.respond(versioningService.commit(customerId, type, id, call.receive<CommitRequest>(), call.bearerToken()))
             }
         }
 
@@ -190,6 +193,8 @@ private suspend fun ApplicationCall.versioning(
         respondError(HttpStatusCode.Forbidden, e, VersionMessage.VERSION_NOT_EDITABLE)
     } catch (e: ConflictException) {
         respondError(HttpStatusCode.Conflict, e, VersionMessage.VERSION_DRAFT_CHANGED)
+    } catch (e: ContentBlockedException) {
+        respondError(HttpStatusCode.UnprocessableEntity, e, ModerationMessage.CONTENT_BLOCKED)
     } catch (e: Exception) {
         logger.error("Versioning request on ${type.path}/$id failed", e)
         respondInternalError(e)

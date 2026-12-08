@@ -150,7 +150,7 @@ class AgentSpecFixture {
     }
 
     val instructionService = mockk<InstructionService>().also { svc ->
-        coEvery { svc.createInstruction(any(), any(), any(), any(), any(), any(), any(), any(), any()) } answers {
+        coEvery { svc.createInstruction(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } answers {
             writes++
             val owner = firstArg<String>()
             val existing = arg<String?>(3)
@@ -167,7 +167,7 @@ class AgentSpecFixture {
 
     val helperService = HelperService(helperRepo, graphRepo, instructionRepo)
     /** Commits apply to [graphs] and [nodes], and count as writes. */
-    val versionStore = FakeVersionStore(graphs, nodes) { writes++ }
+    val versionStore = FakeVersionStore(graphs, nodes, onCommit = { writes++ })
 
     val graphService = GraphService(graphRepo, instructionRepo, mapRepo, mockk(relaxed = true), helperService, versions = versionStore.repo)
     val specService = AgentSpecService(graphService, helperService, instructionRepo, instructionService)

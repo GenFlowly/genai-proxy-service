@@ -65,8 +65,16 @@ interface VersionedAdapter {
     /**
      * Checks [snapshot] and returns the writes that publish it as [version],
      * each conditioned on [published] (null: a new item) still being current.
+     * [bearerToken] is the author's, for work that follows on their behalf.
      */
-    suspend fun publish(authorId: String, id: String, published: Published?, snapshot: JsonElement, version: Int): Publication
+    suspend fun publish(
+        authorId: String,
+        id: String,
+        published: Published?,
+        snapshot: JsonElement,
+        version: Int,
+        bearerToken: String? = null,
+    ): Publication
 
     /** The item as text for [customerId], for comparing versions. */
     suspend fun render(customerId: String, snapshot: JsonElement): String
@@ -167,7 +175,7 @@ class VersioningService(
         return draftResponse(published, saved)
     }
 
-    suspend fun commit(customerId: String, type: VersionedType, id: String, req: CommitRequest): CommitResponse {
+    suspend fun commit(customerId: String, type: VersionedType, id: String, req: CommitRequest, bearerToken: String? = null): CommitResponse {
         val adapter = adapter(type)
         val message = req.message?.trim()?.takeIf { it.isNotEmpty() }
         requireInput((message?.length ?: 0) <= MAX_MESSAGE_CHARS, VersionMessage.VERSION_MESSAGE_TOO_LONG, "max" to MAX_MESSAGE_CHARS)
@@ -185,7 +193,7 @@ class VersioningService(
         }
         adopt(adapter, id, published)
         val next = published.version + 1
-        val publication = adapter.publish(customerId, id, published, snapshot, next)
+        val publication = adapter.publish(customerId, id, published, snapshot, next, bearerToken)
         val reason = if (draft.restoredFrom != null) VersionReason.RESTORED else VersionReason.COMMITTED
         val row = VersionRow(
             version = next,
@@ -210,6 +218,45 @@ class VersioningService(
         logger.info { "Committed ${type.name} $id v$next by $customerId (${reason.name})" }
         publication.afterCommit()
         return CommitResponse(next)
+    }
+
+    /**
+     * Commits [snapshot] as [authorId]'s next version without a draft: a save
+     * from an app that doesn't keep drafts, or a change the system makes. The
+     * same as the published one commits nothing; returns the version that's
+     * published afterwards.
+     */
+    suspend fun commitSnapshot(
+        authorId: String,
+        type: VersionedType,
+        id: String,
+        snapshot: JsonElement,
+        reason: VersionReason,
+        message: String? = null,
+        details: Map<String, String> = emptyMap(),
+        bearerToken: String? = null,
+    ): Int {
+        val adapter = adapter(type)
+        val published = editable(adapter, authorId, id)
+        val normalized = adapter.normalize(snapshot)
+        if (canonical(normalized) == canonical(published.snapshot)) return published.version
+        adopt(adapter, id, published)
+        val next = published.version + 1
+        val publication = adapter.publish(authorId, id, published, normalized, next, bearerToken)
+        val row = VersionRow(
+            version = next,
+            ownerId = published.ownerId,
+            authorId = authorId,
+            createdAt = Instant.now().toString(),
+            reason = reason.name,
+            message = message,
+            details = details,
+            snapshot = publication.snapshot.toString(),
+        )
+        if (!repo.commitVersion(type, id, row, publication.items)) conflict(VersionMessage.VERSION_DRAFT_CHANGED)
+        logger.info { "Committed ${type.name} $id v$next by $authorId (${reason.name}, no draft)" }
+        publication.afterCommit()
+        return next
     }
 
     /**

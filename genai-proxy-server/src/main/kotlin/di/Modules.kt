@@ -211,7 +211,10 @@ fun appModule(): Module = module {
     single {
         com.genflowly.service.VersioningService(
             get(), get(),
-            listOf(com.genflowly.service.AgentVersionAdapter(get(), get())),
+            listOf(
+                com.genflowly.service.AgentVersionAdapter(get(), get()),
+                com.genflowly.service.InstructionVersionAdapter(get()),
+            ),
         )
     }
     single { com.genflowly.repository.NodePresetRepository(get(), get()) }
@@ -230,7 +233,7 @@ fun appModule(): Module = module {
     single { RequestAgentMapAdminService(get(), get(), get(), get()) }
     single { com.genflowly.service.CustomerRequestAgentMapService(get(), get(), get(), get()) }
     single { CustomerProfileService(get(), get(), get(), get(), get()) }
-    single { InstructionService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { InstructionService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { ConversationService(get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.BlockService(get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.ContentReportService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }

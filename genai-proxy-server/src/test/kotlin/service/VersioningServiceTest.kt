@@ -56,7 +56,7 @@ class VersioningServiceTest {
             return text(value.content)
         }
 
-        override suspend fun publish(authorId: String, id: String, published: Published?, snapshot: JsonElement, version: Int) =
+        override suspend fun publish(authorId: String, id: String, published: Published?, snapshot: JsonElement, version: Int, bearerToken: String?) =
             Publication(emptyList(), snapshot, afterCommit = {
                 this@VersioningServiceTest.published += snapshot.jsonObject.getValue("text").let { (it as JsonPrimitive).content }
             })

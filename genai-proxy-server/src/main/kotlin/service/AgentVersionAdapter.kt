@@ -44,6 +44,7 @@ class AgentVersionAdapter(
         published: Published?,
         snapshot: JsonElement,
         version: Int,
+        bearerToken: String?,
     ): Publication {
         val current = graphService.publishedAgent(id) ?: notFound(AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to id)
         val plan = graphService.planAgentCommit(

@@ -17,14 +17,16 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
 
 /**
- * The versioning store for agent tests: a commit applies its writes to
- * [graphs] (by graphId) and [nodes] (by owner) and keeps its version, as
- * DynamoDB would, without checking their conditions.
+ * The versioning store for tests: a commit applies its writes to [graphs]
+ * (by graphId) and [nodes] (by owner), hands puts to other tables to
+ * [onPut], and keeps its version, as DynamoDB would, without checking their
+ * conditions.
  */
 class FakeVersionStore(
-    private val graphs: MutableMap<String, Map<String, AttributeValue>>,
-    private val nodes: MutableMap<String, MutableList<Map<String, AttributeValue>>>,
+    private val graphs: MutableMap<String, Map<String, AttributeValue>> = mutableMapOf(),
+    private val nodes: MutableMap<String, MutableList<Map<String, AttributeValue>>> = mutableMapOf(),
     private val onCommit: () -> Unit = {},
+    private val onPut: (table: String, item: Map<String, AttributeValue>) -> Unit = { _, _ -> },
 ) {
     /** Every version committed, with its item's key ("AGENT#<graphId>"). */
     val versions = mutableListOf<Pair<String, VersionRow>>()
@@ -104,6 +106,7 @@ class FakeVersionStore(
                     nodes.values.forEach { list -> list.removeAll { it[NODE_ID_KEY]?.s() == id } }
                     nodes.getOrPut(row.getValue(CUSTOMER_ID_KEY).s()) { mutableListOf() } += row
                 }
+                else -> onPut(put.tableName(), row)
             }
         }
         // The only update a commit makes soft-deletes a step it no longer has.

@@ -343,7 +343,7 @@ fun Application.configureRouting(
         registerSaveAIConfigPreferencesRoutes(customerProfileService, customerCredentialsService)
         registerGetConversationRoutes(customerProfileService, conversationService)
         registerGetConversationMetaRoutes(customerProfileService, conversationService)
-        registerCreateInstructionRoutes(instructionService, customerProfileService)
+        registerCreateInstructionRoutes(instructionService, customerProfileService, versioningService)
         registerCreateInstructionShareRoutes(instructionService, customerProfileService)
         registerCreateConversationShareRoutes(customerProfileService, conversationManagementService)
         registerGetConversationSharedUsersRoutes(customerProfileService, conversationManagementService)

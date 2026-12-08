@@ -2194,6 +2194,7 @@
 "serverMessages.INSTRUCTION_VERSION_NOT_FOUND" = "Instruction version not found";
 "serverMessages.INSTRUCTION_RECENT_FETCH_FAILED" = "Failed to fetch recent instructions";
 "serverMessages.INSTRUCTION_SEARCH_FAILED" = "Failed to search instructions";
+"serverMessages.INSTRUCTION_TEXT_BLANK" = "An instruction needs some text.";
 "serverMessages.INSTRUCTION_EDIT_FORBIDDEN" = "Customer {{customerId}} does not own or have EDIT rights to instruction {{instructionId}}";
 "serverMessages.KEY_DELETE_ALL_FAILED" = "Failed to delete keys";
 "serverMessages.KEY_VENDOR_UNKNOWN" = "Unknown AI vendor: {{vendor}}";
