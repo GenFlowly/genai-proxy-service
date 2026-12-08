@@ -67,6 +67,7 @@ class GenerationOrchestrator(
     private val conversationManagementService: ConversationManagementService,
     private val customerEntitlementService: CustomerEntitlementService,
     private val providerStatsService: ProviderStatsService? = null,
+    private val usageRollupRepository: com.genflowly.repository.UsageRollupRepository? = null,
 ) {
     private val logger = LoggerFactory.getLogger("GenerationOrchestrator")
 
@@ -822,54 +823,60 @@ class GenerationOrchestrator(
                 // NonCancellable: after a user cancel this coroutine is dead —
                 // persistence of the partial text must still run.
                 kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                val interrupted = capturedStopReason == STOP_REASON_INTERRUPTED
+                val responseMessage = Message(
+                    messageId = responseMessageId,
+                    conversationId = message.conversationId,
+                    customerId = message.customerId,
+                    client = message.client,
+                    developerKeyId = message.developerKeyId,
+                    role = "assistant",
+                    text = responseText,
+                    toolCallsJson = capturedToolCallsJson,
+                    webSourcesJson = capturedWebSourcesJson,
+                    attachments = parseGeneratedArtifacts(capturedGeneratedArtifactsJson),
+                    previousMessageId = message.messageId,
+                    aiConfig = listOf(config),
+                    systemPrompt = message.systemPrompt,
+                    inputTokens = capturedUsage?.inputTokens,
+                    outputTokens = capturedUsage?.outputTokens,
+                    totalTokens = capturedUsage?.totalTokens,
+                    tokensReadFromCache = capturedUsage?.tokensReadFromCache,
+                    tokensWrittenToCache = capturedUsage?.tokensWrittenToCache,
+                    reasoningTokens = capturedUsage?.reasoningTokens,
+                    costUsd = capturedUsage?.let {
+                        costCalculationService.computeTurnCostUsd(
+                            config.aiVendor, config.model,
+                            TokenUsageBreakdown(
+                                inputTokens = it.inputTokens,
+                                outputTokens = it.outputTokens,
+                                cacheReadTokens = it.tokensReadFromCache,
+                                tokensWrittenToCache = it.tokensWrittenToCache
+                            ),
+                            it.byModel,
+                        )
+                    },
+                    reasoningCostUsd = capturedUsage?.let {
+                        costCalculationService.computeTurnReasoningCostUsd(
+                            config.aiVendor, config.model, it.reasoningTokens, it.byModel
+                        )
+                    },
+                    activityJson = ActivityLog.toPersistedJson(capturedActivity),
+                    stopReason = capturedStopReason
+                )
                 // A stopped or interrupted reply is kept even with no text yet
                 // (stopped while thinking, or after a tool-call preamble was
                 // reset), so the vendor's card, its note and its activity log
                 // survive a reload.
-                val interrupted = capturedStopReason == STOP_REASON_INTERRUPTED
                 if (!testRun && (cancelled || (success && (responseText.isNotEmpty() || capturedToolCallsJson != null || interrupted)))) {
-                    val responseMessage = Message(
-                        messageId = responseMessageId,
-                        conversationId = message.conversationId,
-                        customerId = message.customerId,
-                        client = message.client,
-                        developerKeyId = message.developerKeyId,
-                        role = "assistant",
-                        text = responseText,
-                        toolCallsJson = capturedToolCallsJson,
-                        webSourcesJson = capturedWebSourcesJson,
-                        attachments = parseGeneratedArtifacts(capturedGeneratedArtifactsJson),
-                        previousMessageId = message.messageId,
-                        aiConfig = listOf(config),
-                        systemPrompt = message.systemPrompt,
-                        inputTokens = capturedUsage?.inputTokens,
-                        outputTokens = capturedUsage?.outputTokens,
-                        totalTokens = capturedUsage?.totalTokens,
-                        tokensReadFromCache = capturedUsage?.tokensReadFromCache,
-                        tokensWrittenToCache = capturedUsage?.tokensWrittenToCache,
-                        reasoningTokens = capturedUsage?.reasoningTokens,
-                        costUsd = capturedUsage?.let {
-                            costCalculationService.computeTurnCostUsd(
-                                config.aiVendor, config.model,
-                                TokenUsageBreakdown(
-                                    inputTokens = it.inputTokens,
-                                    outputTokens = it.outputTokens,
-                                    cacheReadTokens = it.tokensReadFromCache,
-                                    tokensWrittenToCache = it.tokensWrittenToCache
-                                ),
-                                it.byModel,
-                            )
-                        },
-                        reasoningCostUsd = capturedUsage?.let {
-                            costCalculationService.computeTurnReasoningCostUsd(
-                                config.aiVendor, config.model, it.reasoningTokens, it.byModel
-                            )
-                        },
-                        activityJson = ActivityLog.toPersistedJson(capturedActivity),
-                        stopReason = capturedStopReason
-                    )
                     conversationService.addMessageInConversation(responseMessage)
                     if (success && !cancelled) recordProviderStats(customerId, agentId, durableRunId ?: responseMessageId, capturedActivity.toList())
+                }
+                // A test run's reply isn't saved, but its calls cost what a
+                // chat's do, so they count in usage all the same.
+                if (testRun) {
+                    runCatching { usageRollupRepository?.incrementLlmUsage(responseMessage) }
+                        .onFailure { logger.warn("Failed to record usage for test run {}", responseMessageId, it) }
                 }
                 // Durable run finished — remove just this run from the pending set
                 // (the other vendors' in-flight runs stay reattachable). No-op when

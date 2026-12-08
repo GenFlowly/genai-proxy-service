@@ -5,15 +5,18 @@ import com.genflowly.messages.GenerationMessage
 import com.genflowly.messages.InvalidInputException
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
+import com.genflowly.models.Message
 import com.genflowly.providers.MemoryContext
 import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.RunsClient
 import com.genflowly.repository.GraphRepository
+import com.genflowly.repository.UsageRollupRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.slot
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
@@ -42,6 +45,7 @@ class GenerationTestRunTest {
     private val runsClient = mockk<RunsClient>()
     private val memoryService = mockk<MemoryService>()
     private val graphRepository = mockk<GraphRepository>()
+    private val usageRollup = mockk<UsageRollupRepository>(relaxed = true)
 
     private val orchestrator = GenerationOrchestrator(
         credentialsService,
@@ -56,7 +60,8 @@ class GenerationTestRunTest {
         AppScope(),
         runsClient,
         conversationManagement,
-        entitlementServiceWith()
+        entitlementServiceWith(),
+        usageRollupRepository = usageRollup,
     )
 
     private val runIds = mutableListOf<String?>()
@@ -90,6 +95,7 @@ class GenerationTestRunTest {
                 StreamChunk.Activity("""{"v":2,"type":"turn.start","at":0}"""),
                 StreamChunk.Content("Hello"),
                 StreamChunk.Content(" there"),
+                StreamChunk.Usage(inputTokens = 120, outputTokens = 30, totalTokens = 150, tokensReadFromCache = 0),
             )
         }
     }
@@ -111,7 +117,7 @@ class GenerationTestRunTest {
     }
 
     @Test
-    fun `a test run writes no conversation, message, title, usage or pending run`() = runTest {
+    fun `a test run writes no conversation, message, title, instruction or agent use, or pending run`() = runTest {
         val result = testRun()
         result.flow.toList()
 
@@ -123,6 +129,25 @@ class GenerationTestRunTest {
         coVerify(exactly = 0) { conversationManagement.launchTitleGenerationAsync(any(), any(), any(), any()) }
         coVerify(exactly = 0) { instructionService.trackInstructionUsage(any(), any(), any()) }
         coVerify(exactly = 0) { graphRepository.recordAgentUse(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a test run counts its tokens and cost in usage, a chat turn only through its saved reply`() = runTest {
+        val counted = slot<Message>()
+        coEvery { usageRollup.incrementLlmUsage(capture(counted)) } returns Unit
+
+        testRun().flow.toList()
+
+        coVerify(exactly = 1) { usageRollup.incrementLlmUsage(any()) }
+        assertEquals(cust, counted.captured.customerId)
+        assertEquals(listOf(aiConfig.single()), counted.captured.aiConfig)
+        assertEquals(120 to 30, counted.captured.inputTokens to counted.captured.outputTokens)
+
+        coEvery { conversationService.resolveWritableConversationId(cust, any(), any(), any(), any()) } returns "conv-1"
+        orchestrator.processTextGenerateStreamRequest(
+            aiConfig, "", "", "hi", null, null, "REACT_APP", cust, agentId = agent,
+        ).flow.toList()
+        coVerify(exactly = 1) { usageRollup.incrementLlmUsage(any()) }
     }
 
     @Test
