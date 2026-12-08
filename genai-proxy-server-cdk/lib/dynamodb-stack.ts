@@ -731,6 +731,56 @@ export class DynamoDBStack extends cdk.Stack {
             },
         };
 
+        // The versioning system's history and drafts, for every versioned item
+        // (agents, instructions, memories). PK entityKey "<TYPE>#<id>"; SK
+        // versionKey "V#<10-digit version>" for a frozen version, or
+        // "DRAFT#<customerId>" for one person's draft. An item's published
+        // copy stays in its own table. customerId is the owner (a version) or
+        // the author (a draft); the KEYS_ONLY index lets the account purge
+        // find every row.
+        const entityVersionsTableProps: CreateTableProps = {
+            tableName: 'EntityVersions',
+            partitionKey: {
+                name: 'entityKey',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'versionKey',
+                type: dynamodb.AttributeType.STRING,
+            },
+            globalSecondaryIndexes: [
+                {
+                    indexName: 'customerIdIndex',
+                    partitionKey: {
+                        name: 'customerId',
+                        type: dynamodb.AttributeType.STRING,
+                    },
+                    sortKey: {
+                        name: 'entityKey',
+                        type: dynamodb.AttributeType.STRING,
+                    },
+                    projectionType: dynamodb.ProjectionType.KEYS_ONLY,
+                },
+            ],
+        };
+
+        // The agent editor's saved test runs, kept until deleted. PK=customerId,
+        // SK runKey "<graphId>#<startedAt>#<runId>", so an agent's runs are one
+        // key condition, newest first, and the account purge deletes the
+        // partition. The run's response and activity log live in the
+        // attachments bucket under customers/<id>/agent-runs/.
+        const agentTestRunsTableProps: CreateTableProps = {
+            tableName: 'AgentTestRuns',
+            partitionKey: {
+                name: 'customerId',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'runKey',
+                type: dynamodb.AttributeType.STRING,
+            },
+        };
+
         // Customer-owned projects grouping conversations in the history
         // sidebar. PK=customerId, SK=projectId. No GSI: every access path
         // (list, get, rename, delete) already carries the authenticated
@@ -845,6 +895,8 @@ export class DynamoDBStack extends cdk.Stack {
         const customerHelpersTable = createDefaultDynamoDbTable(this, customerHelpersTableProps);
         const agentProviderStatsTable = createDefaultDynamoDbTable(this, agentProviderStatsTableProps);
         const customerAgentUsageTable = createDefaultDynamoDbTable(this, customerAgentUsageTableProps);
+        const entityVersionsTable = createDefaultDynamoDbTable(this, entityVersionsTableProps);
+        const agentTestRunsTable = createDefaultDynamoDbTable(this, agentTestRunsTableProps);
         const purgeJobsTable = createDefaultDynamoDbTable(this, purgeJobsTableProps);
         const usageRateCardTable = createDefaultDynamoDbTable(this, usageRateCardTableProps);
         const vectorSyncPendingTable = createDefaultDynamoDbTable(this, vectorSyncPendingTableProps);
@@ -859,7 +911,8 @@ export class DynamoDBStack extends cdk.Stack {
             usernameLookupTable, customerNotesTable, customerDeveloperApiKeyTable,
             requestAgentMapTable, customerMemoryTable, nodePresetsTable, customerProjectsTable,
             purgeJobsTable, usageRateCardTable, vectorSyncPendingTable, contentReportsTable, customerBlocksTable,
-            customerHelpersTable, agentProviderStatsTable, customerAgentUsageTable
+            customerHelpersTable, agentProviderStatsTable, customerAgentUsageTable,
+            entityVersionsTable, agentTestRunsTable
         );
     }
 }
