@@ -928,10 +928,10 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                                             budget/level). Unset keeps each vendor's
                                             default behavior.
 
-    Note: system_prompt and model_override are ignored when output_key is
-    "generated_response" — response generators always use the request's resolved
-    instruction as system prompt and the request's llm_model. thinking_level IS
-    honored on response generators.
+    The step that writes the answer (output_key "generated_response") uses its
+    own system_prompt and model when it has them, else the request's resolved
+    instruction and llm_model; either way it gets the harness, memories, date
+    and citation lines on top.
     """
     async def node(state: RetrievalState) -> dict:
         # Config keyed by node identity first — the same node type can appear
@@ -982,11 +982,12 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         # carries no instructions about calling them.
         tools_off = budget_exhausted or last_round
 
-        # Response generators always take their persona from the request's resolved
-        # instruction and their model from the request's aiConfig — node-level
-        # system_prompt/model_override are not honored for them.
+        # The step that writes the answer speaks with its own System Prompt (an
+        # instruction or inline text) when it has one, else the request's
+        # resolved instruction (the chat's persona).
         if is_response_node:
-            system_prompt = state.get("request_system_prompt") or "You are a helpful assistant."
+            own_prompt = (config.get("system_prompt") or "").strip()
+            system_prompt = own_prompt or state.get("request_system_prompt") or "You are a helpful assistant."
             # Learned user memories (MEMORY node) ride on the persona.
             memories_block = state.get("memories_block")
             if memories_block:
@@ -1036,10 +1037,11 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                 )
             if not state.get("response_schema"):
                 system_prompt += f"\n\n{_KNOWLEDGE_CITATION_INSTRUCTION}"
-            model_override = None
         else:
             system_prompt = config.get("system_prompt", "You are a helpful assistant.")
-            model_override = config.get("model_override")
+        # A step with its own model runs on it (on its own vendor, when it names
+        # one); every other step runs on the request's model.
+        model_override = config.get("model_override")
 
         if budget_exhausted:
             logger.warning(
@@ -1085,7 +1087,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
 
         # A step may run on its own vendor ("Vendor › Model"); it then names
         # its model and uses that vendor's key, like a helper on another vendor.
-        provider = (provider_for_vendor(config.get("vendor") or "") if not is_response_node else "") or state["llm_provider"]
+        provider = provider_for_vendor(config.get("vendor") or "") or state["llm_provider"]
         if provider != state["llm_provider"] and not model_override:
             raise StepConfigError("STEP_VENDOR_NO_MODEL", step=node_id or agent_type, vendor=provider_label(provider))
         step_state = state if provider == state["llm_provider"] else {**state, "llm_provider": provider}
