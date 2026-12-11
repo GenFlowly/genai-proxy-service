@@ -137,7 +137,6 @@ class RetrievalState(TypedDict):
     # appear many times with different purposes) with a nodeType-keyed entry
     # kept as fallback for the static fallback/voice graphs.
     node_configs: dict  # e.g. {"NOD123…": {"system_prompt": "...", "model_override": "gpt-4o"}}
-                        # Response generators ignore system_prompt/model_override — see llm_node.py.
 
     # Customer instruction forwarded from genai-proxy-server (fetched via instructionId/instructionVersion).
     # When set, overrides the RESPONSE_GENERATOR node's configured system_prompt.

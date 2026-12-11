@@ -225,6 +225,14 @@ def _build_node_configs(nodes: list[dict]) -> tuple[dict, dict, set[str]]:
         default_key = node_types.default_output_key(n["nodeType"], config)
         if default_key:
             config["output_key"] = default_key
+        # The editor saves a step's model as model_preference {vendor, model}
+        # (mirroring only the model into model_override); the step runs on that
+        # vendor's model with that vendor's key. A For each item's model, set
+        # per branch, still wins.
+        preference = config.get("model_preference")
+        if isinstance(preference, dict) and preference.get("vendor") and preference.get("model"):
+            config["vendor"] = preference["vendor"]
+            config["model_override"] = preference["model"]
         # Keyed by node identity — the same nodeType can appear many times with
         # different configs. The first node of each type also lands under the
         # type key for legacy lookups (e.g. {web_context}'s citation config).
@@ -397,9 +405,9 @@ def _prepare_agent_node_configs(nodes: list[dict], variables: dict) -> tuple[dic
     """
     Shared by the plain and durable request-agent paths: build node configs
     (instruction refs resolved), adapt GENERATION nodes to the llm_node
-    contract, render variables, and lift the response-producing node's prompt
-    (response generators take their persona from request_system_prompt — node
-    prompts are ignored there by design of the chat path).
+    contract, render variables, and lift the response-producing node's prompt.
+    The proxy runs a request agent on its answering step's model, falling back
+    to the account's other vendors, so that step keeps the run's model here.
     Returns (node_configs, response_prompt).
     """
     _, node_configs, _ = _build_node_configs(nodes)
@@ -412,6 +420,10 @@ def _prepare_agent_node_configs(nodes: list[dict], variables: dict) -> tuple[dic
         config = node_configs[n["nodeId"]]
         config.setdefault("response_format", "text")
         config.setdefault("include_conversation_history", False)
+    for config in node_configs.values():
+        if config.get("output_key") == "generated_response":
+            config.pop("vendor", None)
+            config.pop("model_override", None)
 
     _render_agent_variables(node_configs, variables)
 
