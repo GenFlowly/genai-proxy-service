@@ -42,7 +42,7 @@ from graph import allocator, for_each, messages, parallel
 from graph.dynamic_graph import build_durable_graph_for_customer, get_or_build_durable_graph
 from graph.graph_loader import get_default_graph_and_nodes, get_graph_and_nodes_by_id
 from graph.helper_loader import attach_helpers
-from activity.recorder import attach_routes, routes_of
+from activity.recorder import attach_routes, attach_step_order, routes_of
 from graph.ask_user_tool import ASK_USER_TOOL, NO_REPLY
 from models import ExecuteAgentGraphRequest, RetrieveRequest
 from routes.retrieve import (
@@ -153,6 +153,7 @@ def _resolve_durable_graph(customer_id: str, graph_id, checkpointer, snapshot: d
         node_type_map, node_configs, streaming_nodes = _build_node_configs(nodes)
         attach_helpers(customer_id, node_type_map, node_configs)
         attach_routes(graph_record, node_configs)
+        attach_step_order(graph_record, node_configs)
         node_name_map = {n["nodeId"]: n.get("name") or n["nodeType"] for n in nodes}
         return graph, node_type_map, node_name_map, node_configs, streaming_nodes, max_iterations
     if graph_id:
@@ -173,6 +174,7 @@ def _resolve_durable_graph(customer_id: str, graph_id, checkpointer, snapshot: d
     attach_helpers(customer_id, node_type_map, node_configs)
     # Where each route by value or Route step can go, for the activity log's "Reviewer · approved".
     attach_routes(graph_record, node_configs)
+    attach_step_order(graph_record, node_configs)
     node_name_map = {n["nodeId"]: n.get("name") or n["nodeType"] for n in nodes}
     return graph, node_type_map, node_name_map, node_configs, streaming_nodes, max_iterations
 
@@ -253,6 +255,7 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
         branches=parallel.branch_map(node_configs, node_type_map),
         routes=routes_of(node_configs),
         test_run=req.test_run,
+        node_configs=node_configs,
     )
     stop = _local_runs[run_id] = asyncio.Event()
     try:

@@ -50,6 +50,7 @@ class ContentDeletionServiceTest {
     init {
         every { s3.isConfigured } returns true
         coEvery { s3.deleteObjects(any()) } returns emptyList()
+        coEvery { s3.listKeys(any()) } returns emptyList()
         every { documents.isConfigured } returns true
         coEvery { documents.purgeNote(any(), any()) } returns 1
         coEvery { retrieval.deleteNoteVectors(any(), any()) } returns true
@@ -118,6 +119,33 @@ class ContentDeletionServiceTest {
             retrieval.deleteConversationVectors("CU1", "C1")
             jobs.recordStage(conversationJob(), STAGE_VECTORS, any())
         }
+    }
+
+    @Test
+    fun `every author's step texts of the conversation go before its messages`() = runTest {
+        val ownerTexts = "customers/CU1/activity/C1/a1.json"
+        val editorTexts = "customers/CU2/activity/C1/a2.json"
+        coEvery { purge.messageAuthorIds("C1") } returns setOf("CU1", "CU2")
+        coEvery { s3.listKeys("customers/CU1/activity/C1/") } returns listOf(ownerTexts)
+        coEvery { s3.listKeys("customers/CU2/activity/C1/") } returns listOf(editorTexts)
+
+        service.run(conversation(stage = STAGE_HIDDEN))
+
+        coVerifyOrder {
+            s3.deleteObjects(listOf(ownerTexts, editorTexts))
+            purge.deleteMessages("C1")
+        }
+    }
+
+    @Test
+    fun `step texts that can't be deleted never stop the deletion`() = runTest {
+        coEvery { s3.listKeys(any()) } throws IllegalStateException("S3 down")
+
+        val outcome = service.run(conversation(stage = STAGE_HIDDEN))
+
+        assertEquals(PurgeOutcome.WaitUntil(now.plus(FINAL_SWEEP_DELAY)), outcome)
+        coVerify { purge.deleteMessages("C1") }
+        coVerify { retrieval.deleteConversationVectors("CU1", "C1") }
     }
 
     @Test

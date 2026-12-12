@@ -228,6 +228,7 @@ async def stream_events_dicts(
             started_at=request_start,
             branches=parallel.branch_map(configs, node_type_map),
             routes=routes_of(configs),
+            node_configs=configs,
         )
 
     # `state` is the initial RetrievalState dict on a fresh run, but on a durable

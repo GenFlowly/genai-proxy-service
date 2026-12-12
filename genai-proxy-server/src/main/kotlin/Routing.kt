@@ -18,6 +18,7 @@ import com.genflowly.activity.agent.registerAgentTestRunRoutes
 import com.genflowly.activity.conversation.registerCreateConversationShareRoutes
 import com.genflowly.activity.conversation.registerCreateConversationTitleRoutes
 import com.genflowly.activity.conversation.registerDeleteConversationRoutes
+import com.genflowly.activity.conversation.registerGetActivityDetailRoutes
 import com.genflowly.activity.conversation.registerGetConversationMetaRoutes
 import com.genflowly.activity.conversation.registerGetConversationRoutes
 import com.genflowly.activity.conversation.registerGetConversationSharedUsersRoutes
@@ -145,6 +146,7 @@ object Routes {
     const val GET_AI_USAGE = "$API_V1/message/usage"
     const val GET_CUSTOMER_CONVERSATIONS_PAGINATED = "$API_V1/conversations"
     const val DELETE_CONVERSATION = "$API_V1/conversation/{conversationId}"
+    const val MESSAGE_ACTIVITY_DETAIL = "$API_V1/conversation/{conversationId}/messages/{messageId}/activity-detail"
     // Flat paths with ?conversationId= query params — path-embedded ids fragment
     // the per-route metrics (development.md "API metrics & dashboards").
     const val PIN_CONVERSATION = "$API_V1/conversation/pin"
@@ -304,6 +306,7 @@ fun Application.configureRouting(
     appConfig: AppConfig,
     versioningService: com.genflowly.service.VersioningService,
     agentTestRuns: com.genflowly.repository.AgentTestRunRepository,
+    activityDetails: com.genflowly.repository.ActivityDetailRepository,
 ) {
     routing {
         get(Routes.API_ROOT) {
@@ -349,6 +352,7 @@ fun Application.configureRouting(
         registerSaveAIConfigPreferencesRoutes(customerProfileService, customerCredentialsService)
         registerGetConversationRoutes(customerProfileService, conversationService)
         registerGetConversationMetaRoutes(customerProfileService, conversationService)
+        registerGetActivityDetailRoutes(customerProfileService, conversationService, activityDetails)
         registerCreateInstructionRoutes(instructionService, customerProfileService, versioningService)
         registerCreateInstructionShareRoutes(instructionService, customerProfileService)
         registerCreateConversationShareRoutes(customerProfileService, conversationManagementService)

@@ -6,7 +6,8 @@ import kotlinx.serialization.json.JsonPrimitive
 /**
  * Maps a [StreamChunk] to the newline-delimited JSON frame the web app consumes,
  * or null for chunks that carry no client frame (Usage — captured for
- * persistence, never relayed; Position — stamped on later frames instead).
+ * persistence, never relayed; Position — stamped on later frames instead;
+ * ActivityDetail — the author's step texts, served by their own route).
  * Shared by the live generate-text-stream path and the durable-run reattach
  * stream so both emit the identical wire protocol:
  *
@@ -46,7 +47,7 @@ fun StreamChunk.toNdjsonFrame(seq: Long? = null): String? {
             "{\"t\":\"run\",\"v\":${JsonPrimitive(runId)},\"s\":$fromSeq$ms}\n"
         }
         is StreamChunk.KeepAlive -> " "
-        is StreamChunk.Usage, is StreamChunk.Position -> null
+        is StreamChunk.Usage, is StreamChunk.Position, is StreamChunk.ActivityDetail -> null
     }
 }
 

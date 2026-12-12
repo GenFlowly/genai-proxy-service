@@ -108,6 +108,17 @@ class ConversationService(
     }
 
     /**
+     * The message [messageId] of [conversationId] if [callerCustomerId] may
+     * read it unredacted: they can access the conversation and authored that
+     * message, the rule [getConversationHistory] applies to the activity log.
+     * Null otherwise, and when there is no such message.
+     */
+    suspend fun messageIfAuthor(conversationId: String, messageId: String, callerCustomerId: String): Message? {
+        getConversationRole(conversationId, callerCustomerId) ?: return null
+        return conversationRepository.getMessage(conversationId, messageId)?.takeIf { it.customerId == callerCustomerId }
+    }
+
+    /**
      * Title-only lookup with the same access gating as [getConversationHistory]
      * (owner, direct share, or PUBLIC — anonymous callers pass "PUBLIC").
      * Serves the edge worker's link-preview <title>/og:title injection, which

@@ -2,6 +2,7 @@ package com.genflowly.models.api
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 
 /** A test run kept with its agent: what was asked, what ran it and how it went. */
 @Serializable
@@ -37,6 +38,8 @@ data class SavedTestRunDetail(
     val activity: List<JsonElement> = emptyList(),
     val error: String? = null,
     val stopReason: String? = null,
+    /** Each llm step's full system message, prompt and response, by step id; null when none sent any. */
+    val details: JsonObject? = null,
 )
 
 @Serializable

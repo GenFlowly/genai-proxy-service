@@ -169,6 +169,20 @@ class ParseRetrievalEventTest {
     }
 
     @Test
+    fun `a step detail is kept apart from the activity log`() {
+        val event = """{"v":2,"at":900,"type":"step.detail","id":"N:1","system":"You are...","prompt":"Q","response":"A"}"""
+        assertEquals(StreamChunk.ActivityDetail(event), parse("""{"activity":$event}"""))
+    }
+
+    @Test
+    fun `a step's running text is live only, every other event is kept`() {
+        val text = """{"v":2,"at":500,"type":"step.text","id":"N:1","text":"Draft so far","chars":12}"""
+        val prompt = """{"v":2,"at":450,"type":"step.prompt","id":"N:1","prompt":"Q","chars":1,"inputs":[],"history":0}"""
+        assertEquals(StreamChunk.Activity(text, liveOnly = true), parse("""{"activity":$text}"""))
+        assertEquals(StreamChunk.Activity(prompt), parse("""{"activity":$prompt}"""))
+    }
+
+    @Test
     fun `unknown event key returns null`() {
         assertNull(parse("""{"heartbeat":true}"""))
         assertNull(parse("""{}"""))

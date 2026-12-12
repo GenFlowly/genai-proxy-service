@@ -157,7 +157,7 @@ class ParallelTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sorted(first), ["A1", "A2", "B"])
         self.assertEqual(resumed, ["B", "After"])
         self.assertEqual(result["generated_response"], "After result")
-        self.assertEqual([(e["type"], e["node"]) for e in events if e["type"].startswith("step.")],
+        self.assertEqual([(e["type"], e["node"]) for e in events if e["type"] in ("step.start", "step.end")],
                          [("step.start", "B"), ("step.end", "B"), ("step.start", "After"), ("step.end", "After")])
 
     async def test_activity_names_the_branch_of_every_step_inside_it(self):

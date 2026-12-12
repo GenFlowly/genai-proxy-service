@@ -53,6 +53,19 @@ class ActivityLogTest {
     }
 
     @Test
+    fun `step prompt texts go with the developer excerpts, their sources stay`() {
+        val stepPrompt = """{"v":2,"at":2,"type":"step.prompt","id":"g:1","prompt":"${"p".repeat(1500)}","chars":1500,"inputs":[{"key":"original_query","from":"question"}],"history":0}"""
+        val events = listOf(memoryEnd, stepPrompt, toolsEnd(3))
+        val full = events.joinToString(",", "[", "]").length
+        val out = parsed(ActivityLog.toPersistedJson(events, maxChars = full - 100))
+        val prompt = out.first { it["type"]?.jsonPrimitive?.content == "step.prompt" }
+        assertFalse("prompt" in prompt)
+        assertEquals("1500", prompt["chars"]?.jsonPrimitive?.content)
+        assertEquals(1, prompt["inputs"]!!.jsonArray.size)
+        assertTrue("result_excerpt" in call(out))
+    }
+
+    @Test
     fun `then result excerpts, then sources beyond ten, then long arguments`() {
         val events = listOf(llmEnd, toolsEnd(40, argChars = 2000))
         val withoutDeveloper = JsonArray(parsed(events.joinToString(",", "[", "]")).map { JsonObject(it - "developer") }).toString().length

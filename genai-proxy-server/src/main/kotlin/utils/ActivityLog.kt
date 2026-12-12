@@ -15,10 +15,10 @@ import kotlinx.serialization.json.jsonArray
  *
  * The log shares a 400 KB DynamoDB item with the message, so an oversized log
  * is shrunk in a fixed order, stopping at the first step that fits: developer
- * excerpts, then each call's result excerpt, then each call's sources beyond
- * the first [MAX_SOURCES_PER_CALL], then long argument strings, then memory
- * texts (their counts stay). The story and the evidence stay readable at
- * every step.
+ * excerpts and `step.prompt` texts, then each call's result excerpt, then
+ * each call's sources beyond the first [MAX_SOURCES_PER_CALL], then long
+ * argument strings, then memory texts (their counts stay). The story and the
+ * evidence stay readable at every step.
  */
 object ActivityLog {
 
@@ -29,7 +29,7 @@ object ActivityLog {
     private val json = Json { ignoreUnknownKeys = true }
 
     private val shrinkSteps: List<(JsonObject) -> JsonObject> = listOf(
-        { e -> JsonObject(e - "developer") },
+        { e -> JsonObject(e - "developer").let { if (it.string("type") == "step.prompt") JsonObject(it - "prompt") else it } },
         { e -> mapCalls(e) { c -> JsonObject(c - "result_excerpt") } },
         { e -> mapCalls(e) { c -> capSources(c) } },
         { e -> mapCalls(e) { c -> truncateArgs(c) } },

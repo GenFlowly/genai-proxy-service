@@ -313,7 +313,7 @@ class RouteActivityTest(unittest.IsolatedAsyncioTestCase):
 
         routed = [{k: v for k, v in e.items() if k != "at"} for e in events if e["type"] == "step.route"]
         self.assertEqual(routed, [{"v": 2, "type": "step.route", "node": "R", "name": "Verdict?", "path": "approved",
-                                   "to": "Publish"}])
+                                   "to": "Publish", "to_name": "Publish"}])
         steps = [(e["type"], e["node"]) for e in events if e["type"] in ("step.start", "step.end")]
         self.assertEqual(steps, [("step.start", "Check"), ("step.end", "Check"),
                                  ("step.start", "Publish"), ("step.end", "Publish")])

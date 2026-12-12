@@ -290,6 +290,7 @@ def label_of(spec: dict, item, index: int) -> str:
         label = f"{provider_label(provider_for_vendor(str(item['vendor'])))} · {item['model']}"
     elif isinstance(item, dict):
         label = next((str(item[f]) for f in _LABEL_FIELDS if isinstance(item.get(f), (str, int, float))), "")
+        label = label or next((v for v in item.values() if isinstance(v, str) and v.strip()), "")
         label = label or json.dumps(item, ensure_ascii=False)
     else:
         label = str(item)

@@ -7,7 +7,29 @@
     {
       "v": 2,
       "at": 0,
-      "type": "turn.start"
+      "type": "turn.start",
+      "steps": [
+        {
+          "node": "NODANSWER01",
+          "name": "Answer + claims",
+          "kind": "llm"
+        },
+        {
+          "node": "NODREPORT01",
+          "name": "Report",
+          "kind": "llm"
+        },
+        {
+          "node": "NODREVIEW01",
+          "name": "Reviewer",
+          "kind": "llm"
+        },
+        {
+          "node": "NODREVISE01",
+          "name": "Revise",
+          "kind": "llm"
+        }
+      ]
     },
     {
       "v": 2,
@@ -17,6 +39,41 @@
       "kind": "llm",
       "node": "NODANSWER01",
       "name": "Answer + claims",
+      "node_type": "QUERY_ANALYZER",
+      "fields": [
+        {
+          "key": "answer",
+          "label": "Answer",
+          "type": "text"
+        },
+        {
+          "key": "claims",
+          "label": "claims",
+          "type": "list",
+          "fields": [
+            {
+              "key": "claim",
+              "label": "claim",
+              "type": "text"
+            },
+            {
+              "key": "confidence",
+              "label": "Confidence",
+              "type": "choice",
+              "choices": [
+                "high",
+                "medium",
+                "low"
+              ]
+            },
+            {
+              "key": "source",
+              "label": "source",
+              "type": "text"
+            }
+          ]
+        }
+      ],
       "forEach": "NODFOREACH1",
       "branch": 1,
       "label": "OpenAI · gpt-5.4-nano"
@@ -29,9 +86,98 @@
       "kind": "llm",
       "node": "NODANSWER01",
       "name": "Answer + claims",
+      "node_type": "QUERY_ANALYZER",
+      "fields": [
+        {
+          "key": "answer",
+          "label": "Answer",
+          "type": "text"
+        },
+        {
+          "key": "claims",
+          "label": "claims",
+          "type": "list",
+          "fields": [
+            {
+              "key": "claim",
+              "label": "claim",
+              "type": "text"
+            },
+            {
+              "key": "confidence",
+              "label": "Confidence",
+              "type": "choice",
+              "choices": [
+                "high",
+                "medium",
+                "low"
+              ]
+            },
+            {
+              "key": "source",
+              "label": "source",
+              "type": "text"
+            }
+          ]
+        }
+      ],
       "forEach": "NODFOREACH1",
       "branch": 2,
       "label": "xAI · grok-4.3"
+    },
+    {
+      "v": 2,
+      "at": 50,
+      "type": "step.prompt",
+      "id": "NODANSWER01:1",
+      "prompt": "How tall is the Eiffel Tower, and when was it built?\n\nAnswer as openai would, then list your claims.",
+      "chars": 100,
+      "inputs": [
+        {
+          "key": "original_query",
+          "from": "question"
+        },
+        {
+          "key": "item.vendor",
+          "from": "item"
+        }
+      ],
+      "history": 0
+    },
+    {
+      "v": 2,
+      "at": 50,
+      "type": "step.prompt",
+      "id": "NODANSWER01:2",
+      "prompt": "How tall is the Eiffel Tower, and when was it built?\n\nAnswer as xai would, then list your claims.",
+      "chars": 97,
+      "inputs": [
+        {
+          "key": "original_query",
+          "from": "question"
+        },
+        {
+          "key": "item.vendor",
+          "from": "item"
+        }
+      ],
+      "history": 0
+    },
+    {
+      "v": 2,
+      "at": 1000,
+      "type": "step.text",
+      "id": "NODANSWER01:1",
+      "text": "{\"answer\": \"About 330 m; built 1887–1889",
+      "chars": 40
+    },
+    {
+      "v": 2,
+      "at": 1600,
+      "type": "step.text",
+      "id": "NODANSWER01:1",
+      "text": "{\"answer\": \"About 330 m; built 1887–1889.\", \"claims\": [{\"claim\": \"The Eiffel Tower is about 330 m tall.\", \"confidence\": \"high\", \"source\": \"general knowledge\"}, {\"claim\": \"The Eiffel Tower was built from 1887 to 1889.\", \"confidence\": \"high\", \"source\": \"general knowledge\"}]}",
+      "chars": 273
     },
     {
       "v": 2,
@@ -44,7 +190,6 @@
       "duration_ms": 2650,
       "outcome": "output",
       "developer": {
-        "prompt_excerpt": "How tall is the Eiffel Tower, and when was it built?",
         "response_excerpt": "{\"answer\": \"About 330 m; built 1887\\u20131889.\", \"claims\": [{\"claim\": \"The Eiffel Tower is about 330 m tall.\", \"confidence\": \"high\", \"source\": \"general knowledge\"}, {\"claim\": \"The Eiffel Tower was built from 1887 to 1889.\", \"confidence\": \"high\", \"source\": \"general knowledge\"}]}"
       },
       "forEach": "NODFOREACH1",
@@ -73,7 +218,6 @@
       "duration_ms": 6650,
       "outcome": "output",
       "developer": {
-        "prompt_excerpt": "How tall is the Eiffel Tower, and when was it built?",
         "response_excerpt": "{\"answer\": \"324 m including antennas; completed in 1889.\", \"claims\": [{\"claim\": \"The Eiffel Tower is 324 m tall including antennas.\", \"confidence\": \"medium\", \"source\": \"general knowledge\"}, {\"claim\": \"The Eiffel Tower was completed in 1889.\", \"confidence\": \"high\", \"source\": \"general knowledge\"}]}"
       },
       "forEach": "NODFOREACH1",
@@ -98,7 +242,30 @@
       "id": "NODREPORT01:1",
       "kind": "llm",
       "node": "NODREPORT01",
-      "name": "Report"
+      "name": "Report",
+      "node_type": "RESPONSE_GENERATOR",
+      "saves": "generated_response"
+    },
+    {
+      "v": 2,
+      "at": 6700,
+      "type": "step.prompt",
+      "id": "NODREPORT01:1",
+      "prompt": "Question: How tall is the Eiffel Tower, and when was it built?\n\nAnswers:\n[{\"answer\": \"About 330 m; built 1887–1889.\", \"claims\": [{\"claim\": \"The Eiffel Tower is about 330 m tall.\", \"confidence\": \"high\", \"source\": \"general knowledge\"}, {\"claim\": \"The Eiffel Tower was built from 1887 to 1889.\", \"confidence\": \"high\", \"source\": \"general knowledge\"}]}, {\"answer\": \"324 m including antennas; completed in 1889.\", \"claims\": [{\"claim\": \"The Eiffel Tower is 324 m tall including antennas.\", \"confidence\": \"medium\", \"source\": \"general knowledge\"}, {\"claim\": \"The Eiffel Tower was completed in 1889.\", \"confidence\": \"high\", \"source\": \"general knowledge\"}]}]",
+      "chars": 647,
+      "inputs": [
+        {
+          "key": "original_query",
+          "from": "question"
+        },
+        {
+          "key": "answers",
+          "from": "step",
+          "node": "NODANSWER01",
+          "name": "Answer + claims"
+        }
+      ],
+      "history": 0
     },
     {
       "v": 2,
@@ -111,7 +278,6 @@
       "duration_ms": 3600,
       "outcome": "answer",
       "developer": {
-        "prompt_excerpt": "How tall is the Eiffel Tower, and when was it built?",
         "response_excerpt": "**Short answer:** about 330 m, built 1887–1889. xAI gives 324 m; OpenAI's 330 m is the current height."
       }
     },
@@ -122,7 +288,41 @@
       "id": "NODREVIEW01:1",
       "kind": "llm",
       "node": "NODREVIEW01",
-      "name": "Reviewer"
+      "name": "Reviewer",
+      "node_type": "QUERY_ANALYZER",
+      "fields": [
+        {
+          "key": "verdict",
+          "label": "verdict",
+          "type": "choice",
+          "choices": [
+            "approved",
+            "fixable"
+          ]
+        },
+        {
+          "key": "issues",
+          "label": "issues",
+          "type": "text"
+        }
+      ]
+    },
+    {
+      "v": 2,
+      "at": 10300,
+      "type": "step.prompt",
+      "id": "NODREVIEW01:1",
+      "prompt": "Review this report:\n**Short answer:** about 330 m, built 1887–1889. xAI gives 324 m; OpenAI's 330 m is the current height.",
+      "chars": 122,
+      "inputs": [
+        {
+          "key": "generated_response",
+          "from": "step",
+          "node": "NODREPORT01",
+          "name": "Report"
+        }
+      ],
+      "history": 0
     },
     {
       "v": 2,
@@ -135,8 +335,7 @@
       "duration_ms": 1300,
       "outcome": "output",
       "developer": {
-        "prompt_excerpt": "**Short answer:** about 330 m, built 1887–1889. xAI gives 324 m; OpenAI's 330 m is the current height.",
-        "response_excerpt": "{\"verdict\": \"approved\"}"
+        "response_excerpt": "{\"verdict\": \"approved\", \"issues\": \"\"}"
       },
       "route": {
         "key": "verdict",

@@ -28,6 +28,12 @@ import kotlinx.serialization.json.jsonPrimitive
  */
 const val STOP_REASON_INTERRUPTED = "interrupted"
 
+/** The activity event carrying one llm step's full texts, kept apart from the log ([StreamChunk.ActivityDetail]). */
+const val ACTIVITY_STEP_DETAIL = "step.detail"
+
+/** The live-only activity event with a running step's text so far ([StreamChunk.Activity.liveOnly]). */
+const val ACTIVITY_STEP_TEXT = "step.text"
+
 sealed class StreamChunk {
     data class Content(val text: String) : StreamChunk()
     /**
@@ -60,8 +66,19 @@ sealed class StreamChunk {
      * Raw JSON of one activity event (contract v2, retrieval-server
      * activity/schema.py): {"v","at","type",...}. The turn's events, in order,
      * are the thinking panel's data; persisted as Message.activityJson.
+     * [liveOnly] marks an event clients see live but no log keeps
+     * (`step.text`, a running step's text so far): it is relayed and never
+     * persisted, neither on the message nor in a test run's record.
      */
-    data class Activity(val json: String) : StreamChunk()
+    data class Activity(val json: String, val liveOnly: Boolean = false) : StreamChunk()
+    /**
+     * Raw JSON of one `step.detail` activity event: the full system message,
+     * prompt and response of one llm step, too large and too private for the
+     * activity log. Never relayed to a client and never in
+     * Message.activityJson; the turn's details are kept apart, readable by
+     * the message's author only.
+     */
+    data class ActivityDetail(val json: String) : StreamChunk()
     /** Raw JSON array of tool calls the model made: [{"id","name","args"}] */
     data class ToolCalls(val json: String) : StreamChunk()
     /**
@@ -175,7 +192,13 @@ fun parseRetrievalEvent(jsonObj: JsonObject): StreamChunk? = when {
     }
     jsonObj.containsKey("activity") -> {
         val event = jsonObj["activity"]
-        if (event is JsonObject) StreamChunk.Activity(event.toString()) else null
+        if (event is JsonObject) {
+            when ((event["type"] as? JsonPrimitive)?.contentOrNull) {
+                ACTIVITY_STEP_DETAIL -> StreamChunk.ActivityDetail(event.toString())
+                ACTIVITY_STEP_TEXT -> StreamChunk.Activity(event.toString(), liveOnly = true)
+                else -> StreamChunk.Activity(event.toString())
+            }
+        } else null
     }
     jsonObj.containsKey("web_sources") -> {
         val webSources = jsonObj["web_sources"]

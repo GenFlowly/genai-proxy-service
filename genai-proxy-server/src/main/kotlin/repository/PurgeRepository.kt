@@ -86,6 +86,13 @@ class PurgeRepository(
             attached + named
         }
 
+    /** The customers who wrote the conversation's messages: its owner and any share recipient who took part. */
+    suspend fun messageAuthorIds(conversationId: String): Set<String> =
+        query(
+            DynamoDBConstants.MESSAGE_TABLE, DynamoDBConstants.CONVERSATION_ID_KEY, conversationId,
+            listOf(CUSTOMER_ID_KEY), indexName = null
+        ).mapNotNullTo(mutableSetOf()) { it[CUSTOMER_ID_KEY]?.s() }
+
     /** Each of the customer's conversations, with the conversation it was forked from (null if none). */
     suspend fun conversationParents(customerId: String): Map<String, String?> =
         query(

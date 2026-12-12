@@ -581,6 +581,15 @@ def round_line(round_no: int, max_rounds: int) -> str:
     return line
 
 
+_ROUND_LINE_RE = re.compile(r"This is round \d+ of \d+\.")
+
+
+def is_round_line(text: str) -> bool:
+    """True for a round_line message: it follows the step's prompt in every
+    round, so the activity log looks past it for the prompt itself."""
+    return bool(_ROUND_LINE_RE.match(text or ""))
+
+
 def _text_of(content) -> str:
     """Plain text of an AIMessage content (string or block list)."""
     if isinstance(content, str):
@@ -632,7 +641,7 @@ _COMPACTION_MAX_TOKENS = 1500
 # Rough chars→tokens for threshold checks; precision is not load-bearing.
 _CHARS_PER_TOKEN = 4
 
-_COMPACTION_SYSTEM = (
+COMPACTION_SYSTEM = (
     "You compress an AI agent's tool-use history so the agent can keep "
     "working with less context. Write a dense, factual summary (under 800 "
     "words) that preserves: every finding and fact, with its inline [n] "
@@ -706,7 +715,7 @@ async def _summarize_for_compaction(
     provider = state["llm_provider"]
     model = config.get("compaction_model") or state.get("llm_model")
     messages = [
-        SystemMessage(content=_COMPACTION_SYSTEM),
+        SystemMessage(content=COMPACTION_SYSTEM),
         HumanMessage(content=serialized),
     ]
     llm_start = time.perf_counter()

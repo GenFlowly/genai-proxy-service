@@ -109,7 +109,7 @@ fun Route.registerRunRoutes(
                     flush()
                     runsClient.streamRun(runId, fromSeq).collect { chunk ->
                         val safeChunk = if (redactForViewer && chunk is StreamChunk.Activity) {
-                            MemoryRedaction.redactActivityEventJson(chunk.json)?.let { StreamChunk.Activity(it) }
+                            MemoryRedaction.redactActivityEventJson(chunk.json)?.let { chunk.copy(json = it) }
                         } else chunk
                         safeChunk?.let(framer::frame)?.let { write(it); flush() }
                     }

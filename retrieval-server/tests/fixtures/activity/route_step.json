@@ -7,7 +7,19 @@
     {
       "v": 2,
       "at": 0,
-      "type": "turn.start"
+      "type": "turn.start",
+      "steps": [
+        {
+          "node": "NODREVIEW01",
+          "name": "Reviewer",
+          "kind": "llm"
+        },
+        {
+          "node": "NODREVISE01",
+          "name": "Revise",
+          "kind": "llm"
+        }
+      ]
     },
     {
       "v": 2,
@@ -16,7 +28,34 @@
       "id": "NODREVIEW01:1",
       "kind": "llm",
       "node": "NODREVIEW01",
-      "name": "Reviewer"
+      "name": "Reviewer",
+      "node_type": "QUERY_ANALYZER",
+      "fields": [
+        {
+          "key": "verdict",
+          "label": "verdict",
+          "type": "choice",
+          "choices": [
+            "approved",
+            "fixable"
+          ]
+        },
+        {
+          "key": "issues",
+          "label": "issues",
+          "type": "text"
+        }
+      ]
+    },
+    {
+      "v": 2,
+      "at": 0,
+      "type": "step.prompt",
+      "id": "NODREVIEW01:1",
+      "prompt": "Review this report:\n**Short answer:** about 330 m, built 1887–1889. xAI gives 324 m; OpenAI's 330 m is the current height.",
+      "chars": 122,
+      "inputs": [],
+      "history": 0
     },
     {
       "v": 2,
@@ -29,7 +68,6 @@
       "duration_ms": 1300,
       "outcome": "output",
       "developer": {
-        "prompt_excerpt": "**Short answer:** about 330 m, built 1887–1889. xAI gives 324 m; OpenAI's 330 m is the current height.",
         "response_excerpt": "{\"verdict\": \"fixable\"}"
       }
     },
@@ -40,7 +78,8 @@
       "node": "NODROUTE001",
       "name": "Verdict?",
       "path": "fixable",
-      "to": "NODREVISE01"
+      "to": "NODREVISE01",
+      "to_name": "Revise"
     },
     {
       "v": 2,
@@ -49,7 +88,26 @@
       "id": "NODREVISE01:1",
       "kind": "llm",
       "node": "NODREVISE01",
-      "name": "Revise"
+      "name": "Revise",
+      "node_type": "RESPONSE_GENERATOR",
+      "saves": "generated_response"
+    },
+    {
+      "v": 2,
+      "at": 1300,
+      "type": "step.prompt",
+      "id": "NODREVISE01:1",
+      "prompt": "**Short answer:** about 330 m, built 1887–1889. xAI gives 324 m; OpenAI's 330 m is the current height.\n\nFix: The height lacks its year.",
+      "chars": 135,
+      "inputs": [
+        {
+          "key": "issues",
+          "from": "step",
+          "node": "NODREVIEW01",
+          "name": "Reviewer"
+        }
+      ],
+      "history": 0
     },
     {
       "v": 2,
@@ -62,7 +120,6 @@
       "duration_ms": 2800,
       "outcome": "answer",
       "developer": {
-        "prompt_excerpt": "**Short answer:** about 330 m, built 1887–1889. xAI gives 324 m; OpenAI's 330 m is the current height.",
         "response_excerpt": "**Short answer:** 330 m including antennas (2022 measurement), built 1887–1889."
       }
     },

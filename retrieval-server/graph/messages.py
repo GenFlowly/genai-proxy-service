@@ -16,7 +16,7 @@ _HOST: dict[str, str] = {
     "TURN_PROVIDER_ERROR": "The provider returned an error ({provider})",
     # An LLM step's reply broke its output contract on the retry too; the
     # validator's own words follow as the detail.
-    "STEP_OUTPUT_INVALID": "Gave back output that doesn't match its fields, twice: {path}",
+    "STEP_OUTPUT_INVALID": "Its response doesn't match its fields, twice: {path}",
     # A step on a vendor of its own (or running as a helper on one) names no model.
     "STEP_VENDOR_NO_MODEL": "Step '{step}' runs on {vendor} but names no model.",
     # A For each step can't run as configured; it stops before any call.

@@ -207,6 +207,7 @@ fun appModule(): Module = module {
     }
     single { com.genflowly.service.VendorAllowlistService(get()) }
     single { com.genflowly.repository.AgentTestRunRepository(get(), get(), get()) }
+    single { com.genflowly.repository.ActivityDetailRepository(get(), get()) }
     single { GraphService(get(), get(), get(), get(), get(), customerToolsRepository = get(), versions = get(), testRuns = get()) }
     single { com.genflowly.repository.EntityVersionRepository(get(), get()) }
     single {
@@ -278,7 +279,7 @@ fun appModule(): Module = module {
     }
     single { com.genflowly.service.ExchangeSideEffects(get(), get(), get()) }
     single { com.genflowly.service.UnifiedSearchService(get(), get(), get(), get(), get(), get()) }
-    single { GenerationOrchestrator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), testRunStore = get()) }
+    single { GenerationOrchestrator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), testRunStore = get(), activityDetails = get()) }
     single { com.genflowly.service.AttachmentService(get()) }
     single { com.genflowly.service.VoiceSessionService(get(), get(), get(), get(), get(), get(), get()) }
     single { AIModelsService(get(), get()) }

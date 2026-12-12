@@ -327,6 +327,15 @@ class ForEachTest(unittest.IsolatedAsyncioTestCase):
                             for e in events if e["type"] == "step.sources"))
 
 
+class LabelTest(unittest.TestCase):
+    def test_an_item_without_a_name_field_is_labelled_by_its_first_text_not_its_json(self):
+        item = {"id": "c1", "reference": "Booth acted as part of a Confederate conspiracy.", "instead": "A lone act."}
+        self.assertEqual(for_each.label_of({}, {"n": 3, **item}, 1), "c1")
+        self.assertEqual(for_each.label_of({}, {"reference": item["reference"], "instead": "x"}, 1),
+                         "Booth acted as part of a Confederate conspiracy.")
+        self.assertEqual(for_each.label_of({}, {"score": 3}, 2), '{"score": 3}')
+
+
 class EnabledToolsTest(unittest.TestCase):
     def test_a_step_inside_a_for_each_step_gets_its_own_tools_without_a_tools_step(self):
         from routes.retrieve import _enabled_builtin_tools

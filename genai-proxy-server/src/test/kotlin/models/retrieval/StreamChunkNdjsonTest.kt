@@ -111,6 +111,22 @@ class StreamChunkNdjsonTest {
     }
 
     @Test
+    fun `a step detail never reaches a client, live or on reattach`() {
+        val detail = StreamChunk.ActivityDetail("{\"v\":2,\"at\":0,\"type\":\"step.detail\",\"id\":\"N:1\",\"prompt\":\"Q\"}")
+        val framer = NdjsonFramer()
+        framer.frame(StreamChunk.Position(7))
+
+        assertNull(detail.toNdjsonFrame())
+        assertNull(framer.frame(detail))
+    }
+
+    @Test
+    fun `a step's running text is relayed like any activity event`() {
+        val event = "{\"v\":2,\"at\":0,\"type\":\"step.text\",\"id\":\"N:1\",\"text\":\"so far\",\"chars\":6}"
+        assertEquals("{\"t\":\"ac\",\"v\":$event}\n", StreamChunk.Activity(event, liveOnly = true).toNdjsonFrame())
+    }
+
+    @Test
     fun `stateless frames carry no seq`() {
         val framer = NdjsonFramer()
         assertEquals("{\"t\":\"c\",\"v\":\"a\"}\n", framer.frame(StreamChunk.Content("a")))

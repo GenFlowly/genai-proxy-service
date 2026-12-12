@@ -39,6 +39,7 @@ import com.genflowly.observability.Metrics
 import com.genflowly.observability.metricVendor
 import org.slf4j.LoggerFactory
 import com.genflowly.utils.ActivityLog
+import com.genflowly.utils.ActivityDetails
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -74,6 +75,8 @@ class GenerationOrchestrator(
     /** The versioning system's store: a test run runs the caller's draft of the agent. */
     private val entityVersions: com.genflowly.repository.EntityVersionRepository? = null,
     private val testRunStore: com.genflowly.repository.AgentTestRunRepository? = null,
+    /** Where a saved reply's llm step texts (`step.detail`) are kept for its author. */
+    private val activityDetails: com.genflowly.repository.ActivityDetailRepository? = null,
 ) {
     private val logger = LoggerFactory.getLogger("GenerationOrchestrator")
 
@@ -223,6 +226,18 @@ class GenerationOrchestrator(
                 stats.recordRun(customerId, graphId, runId, activity, java.time.Instant.now().toString())
             }.onFailure { logger.warn("Could not record provider stats of run {}: {}", runId, it.message) }
         }
+    }
+
+    /**
+     * Keeps the saved reply's llm step texts for its author, when any step sent
+     * them. Best effort: the reply is already saved, and without the record
+     * the panel still shows the excerpts in its activity log.
+     */
+    private suspend fun saveActivityDetails(reply: Message, details: ActivityDetails) {
+        val store = activityDetails ?: return
+        val record = details.record() ?: return
+        runCatching { store.save(reply.customerId, reply.conversationId, reply.messageId, record) }
+            .onFailure { logger.warn("Could not save the step texts of reply {}: {}", reply.messageId, it.message) }
     }
 
     private suspend fun defaultGraphId(owner: String): String? =
@@ -656,6 +671,7 @@ class GenerationOrchestrator(
             var capturedGeneratedArtifactsJson: String? = null
             var capturedStopReason: String? = null
             val capturedActivity = mutableListOf<String>()
+            val capturedDetails = ActivityDetails()
             var success = false
             var cancelled = false
             // The durable run this generation added to the conversation's pending
@@ -772,6 +788,7 @@ class GenerationOrchestrator(
                         is StreamChunk.RunRestarted -> {
                             sb.setLength(0)
                             capturedActivity.clear()
+                            capturedDetails.clear()
                             capturedStopReason = null
                             capturedToolCallsJson = null
                             capturedWebSourcesJson = null
@@ -785,7 +802,8 @@ class GenerationOrchestrator(
                         // and after a content_reset any earlier round's reason is
                         // moot — so the final value is the turn's real stop reason.
                         is StreamChunk.StopReason -> capturedStopReason = chunk.reason
-                        is StreamChunk.Activity -> capturedActivity.add(chunk.json)
+                        is StreamChunk.Activity -> if (!chunk.liveOnly) capturedActivity.add(chunk.json)
+                        is StreamChunk.ActivityDetail -> capturedDetails.add(chunk.json)
                         is StreamChunk.ToolCalls -> capturedToolCallsJson = chunk.json
                         is StreamChunk.WebSources -> capturedWebSourcesJson = chunk.json
                         is StreamChunk.GeneratedArtifacts ->
@@ -880,6 +898,7 @@ class GenerationOrchestrator(
                 // survive a reload.
                 if (!testRun && (cancelled || (success && (responseText.isNotEmpty() || capturedToolCallsJson != null || interrupted)))) {
                     conversationService.addMessageInConversation(responseMessage)
+                    saveActivityDetails(responseMessage, capturedDetails)
                     if (success && !cancelled) recordProviderStats(customerId, agentId, durableRunId ?: responseMessageId, capturedActivity.toList())
                 }
                 // A test run's reply isn't saved, but its calls cost what a
@@ -916,6 +935,7 @@ class GenerationOrchestrator(
                                 activity = activity,
                                 error = capturedErrorMessage,
                                 stopReason = capturedStopReason,
+                                details = capturedDetails.steps(),
                             ),
                         )
                     }.onFailure { logger.warn("Failed to save test run {} of agent {}", responseMessageId, agentId, it) }
