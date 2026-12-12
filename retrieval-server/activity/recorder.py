@@ -591,6 +591,9 @@ class ActivityRecorder:
                 about["fields"] = fields
         if config.get("output_key"):
             about["saves"] = config["output_key"]
+        if kind == schema.KIND_CODING:
+            about.update({key: config[key] for key in ("agent", "workspace", "model")
+                          if isinstance(config.get(key), str) and config[key]})
         return schema.step_start(self._at(), step.id, kind, node, name, **about, **extra)
 
     def _wrote(self, node: str, output) -> None:

@@ -104,7 +104,8 @@ def step_start(at: Optional[int], step_id: str, kind: str, node: str, name: str,
     """`extra`: `node_type`, the node's type as stored (the agent maker's
     colour for it); for an llm step with an output contract, `fields`, the
     contract as [{key, label, type, choices?, fields?}]; `saves`, the node's
-    output_key when set; and the branch fields of a step inside a Parallel,
+    output_key when set; for a coding step, its `agent`, `workspace` and
+    `model` when set; and the branch fields of a step inside a Parallel,
     For each or Loop step."""
     return _event(STEP_START, at, id=step_id, kind=kind, node=node, name=name, **extra)
 

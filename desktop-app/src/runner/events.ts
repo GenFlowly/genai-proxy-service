@@ -1,3 +1,4 @@
+import path from 'path';
 import { AgentEvent } from '../adapters/types';
 import { ApiReply, Unreachable } from './api';
 
@@ -12,6 +13,13 @@ export interface ServerEvent {
   path?: string;
   tool?: string;
   status?: string;
+}
+
+/** A file the agent read or edited, relative to the workspace folder when it's inside it. */
+export function inFolder(event: AgentEvent, folder: string): AgentEvent {
+  if (event.type !== 'file_read' && event.type !== 'file_edit') return event;
+  const relative = path.relative(folder, event.path);
+  return relative && !relative.startsWith('..') && !path.isAbsolute(relative) ? { ...event, path: relative } : event;
 }
 
 /** Our adapter event in the server's shape. */

@@ -75,7 +75,9 @@
       "node": "NODCODER001",
       "name": "Fix it on the Mac",
       "node_type": "CODING_AGENT",
-      "saves": "coding_result"
+      "saves": "coding_result",
+      "agent": "claude-code",
+      "workspace": "website"
     },
     {
       "v": 2,

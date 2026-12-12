@@ -594,7 +594,8 @@
                 "tools": "Tools",
                 "reason": "Reason",
                 "answer": "Answer",
-                "barLabel": "Time by phase: {{parts}}"
+                "barLabel": "Time by phase: {{parts}}",
+                "coding": "Coding"
             },
             "view": {
                 "label": "Activity view",
@@ -820,7 +821,8 @@
                 "human": "Asked you",
                 "other": "Other tool",
                 "failed": "Failed",
-                "barLabel": "Time by step: {{parts}}"
+                "barLabel": "Time by step: {{parts}}",
+                "coding": "Coding"
             },
             "reader": {
                 "stepOf": "Step {{n}} of {{count}}",
@@ -834,6 +836,35 @@
                 "next": "Next",
                 "close": "Close",
                 "loading": "Loading the whole text…"
+            },
+            "coding": {
+                "title": "{{agent}} in {{workspace}}",
+                "working": "working",
+                "running": "running {{command}}",
+                "reading": "reading {{file}}",
+                "editing": "editing {{file}}",
+                "changed_one": "changed {{count}} file · +{{added}} −{{removed}}",
+                "changed_other": "changed {{count}} files · +{{added}} −{{removed}}",
+                "changedNothing": "changed no files",
+                "disconnected": "the Mac app disconnected",
+                "timeLimit": "time limit reached",
+                "stoppedNote": "Stopped before it finished.",
+                "did": "What it did",
+                "answer": "Answer",
+                "files": "Files changed",
+                "moreFiles_one": "and {{count}} more file",
+                "moreFiles_other": "and {{count}} more files",
+                "usage": "Usage",
+                "tokens": "{{input}} tokens in · {{output}} out",
+                "billedClaude": "Billed to your own Claude login, not to Unbiase AI.",
+                "billedChatGpt": "Billed to your own ChatGPT login, not to Unbiase AI.",
+                "billedOwn": "Billed to your own account, not to Unbiase AI.",
+                "read": "Read",
+                "edited": "Edited",
+                "exit": "exit {{code}}",
+                "commandRunning": "running",
+                "notAllowed": "not allowed",
+                "mcp": "{{tool}} on {{server}}"
             }
         },
         "learnedMemory": {

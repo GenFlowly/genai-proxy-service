@@ -1,6 +1,6 @@
 import { Adapter, AgentRun, CheckResult, PERMISSION_LEVELS, PermissionLevel, RunResult } from '../adapters/types';
 import { RunnerApi, Unreachable } from './api';
-import { EventSender, JobEnded } from './events';
+import { EventSender, inFolder, JobEnded } from './events';
 import { GitSnapshot, outcome, snapshot } from './git';
 import { isJob, Job } from './job';
 import { JsonFile } from './jsonFile';
@@ -219,7 +219,7 @@ export class JobLoop {
     current.run = run;
     if (current.ending) await run.stop();
     for await (const event of run.events) {
-      sender.push(event);
+      sender.push(inFolder(event, folder));
       sender.flush().catch(ended);
     }
     const result = await run.result;

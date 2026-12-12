@@ -1,5 +1,5 @@
 import { ApiReply, Unreachable } from './api';
-import { EventSender, EventsRejected, JobEnded, ServerEvent, toServerEvent } from './events';
+import { EventSender, EventsRejected, inFolder, JobEnded, ServerEvent, toServerEvent } from './events';
 
 /** A server that keeps each sequence number once, as the real one does (retrieval coding_jobs). */
 function server() {
@@ -104,6 +104,15 @@ describe('EventSender', () => {
     for (let i = 0; i < 7; i++) s.faults.push(new Unreachable('down'));
     await sender.flush();
     expect(waits).toEqual([500, 1000, 2000, 4000, 8000, 10000, 10000]);
+  });
+});
+
+describe('inFolder', () => {
+  it('names a file inside the workspace folder relative to it, and leaves anything else as it is', () => {
+    expect(inFolder({ type: 'file_edit', path: '/Users/a/site/src/app.ts' }, '/Users/a/site')).toEqual({ type: 'file_edit', path: 'src/app.ts' });
+    expect(inFolder({ type: 'file_read', path: '/Users/a/other/x.ts' }, '/Users/a/site')).toEqual({ type: 'file_read', path: '/Users/a/other/x.ts' });
+    expect(inFolder({ type: 'file_read', path: '/Users/a/site' }, '/Users/a/site')).toEqual({ type: 'file_read', path: '/Users/a/site' });
+    expect(inFolder({ type: 'message', text: 'hi' }, '/Users/a/site')).toEqual({ type: 'message', text: 'hi' });
   });
 });
 

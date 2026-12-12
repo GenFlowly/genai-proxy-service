@@ -165,6 +165,8 @@ describe('JobLoop', () => {
     t.loop.start();
     await until(() => t.finished.length === 1);
     expect(t.events.job_1.map((e) => [e.seq, e.type])).toEqual([[1, 'message'], [2, 'file_read'], [3, 'file_edit'], [4, 'usage'], [5, 'final']]);
+    // Files are named relative to the workspace folder.
+    expect(t.events.job_1.filter((e) => e.path).map((e) => e.path)).toEqual(['README.md', 'README.md']);
     const result = t.finished[0].result;
     expect(result).toMatchObject({
       finalAnswer: 'Added the line.', exitStatus: 0, diffTruncated: false,

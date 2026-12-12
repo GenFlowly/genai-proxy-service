@@ -218,5 +218,33 @@ class WaitTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.graph.inputs[1].resume["code"], "CODING_AGENT_CLI_MISSING")
 
 
+
+class PublishTest(unittest.IsolatedAsyncioTestCase):
+    async def test_a_batch_of_runner_events_carries_the_runs_clock(self):
+        import durable_runtime
+        published = []
+
+        async def fake_publish(run_id, event, terminal=False):
+            published.append((run_id, event))
+            return 1
+
+        job = {"runId": "run_1", "nodeId": NODE, "settings": {"activityStepId": f"{NODE}:1"}}
+        with patch.object(run_events, "publish", fake_publish), \
+                patch.object(run_events, "elapsed_ms", AsyncMock(return_value=4321)):
+            await durable_runtime._publish_coding_events(job, [{"seq": 1, "type": "message", "text": "Hi"}])
+        run_id, event = published[0]
+        self.assertEqual(run_id, "run_1")
+        self.assertEqual(event["activity"]["type"], "step.coding")
+        self.assertEqual(event["activity"]["at"], 4321)
+        self.assertEqual(event["activity"]["id"], f"{NODE}:1")
+
+    async def test_a_job_without_its_step_publishes_nothing(self):
+        import durable_runtime
+        publish = AsyncMock()
+        with patch.object(run_events, "publish", publish):
+            await durable_runtime._publish_coding_events({"runId": "run_1", "nodeId": NODE, "settings": {}}, [{"seq": 1}])
+        publish.assert_not_awaited()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -905,3 +905,20 @@ struct ThinkingResumedStepTests {
         #expect(rows.map(\.rounds.count) == [2, 1])
     }
 }
+
+/// A run with a Coding agent step (the Mac app's runner did the work). iOS has no coding row
+/// in v0: the step reads as a plain step, its runner events are skipped, and the chat opens
+/// with its answer.
+struct ActivityCodingStepTests {
+    @Test func aPastCodingRunOpensAsAPlainStep() throws {
+        let fixture = try Fixture("coding_step")
+        #expect(fixture.events.allSatisfy { $0.type != .stepEnd || $0.kind != nil })
+        let view = fixture.reduce()
+        #expect(view.status == .done)
+        #expect(view.totalMs == 13000)
+        let coding = try #require(view.beats.first { $0.id == "NODCODER001:1" })
+        #expect(coding.status == .done)
+        #expect(coding.durationMs == 9800)
+        #expect(view.beats.last?.typeName == "answer")
+    }
+}

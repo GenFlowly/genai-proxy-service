@@ -206,7 +206,9 @@ async def _publish_coding_events(job: dict, events: list[dict]) -> None:
 
     step_id = (job.get("settings") or {}).get("activityStepId")
     if step_id:
-        await run_events.publish(job["runId"], {"activity": schema.step_coding(None, step_id, job["nodeId"], events)})
+        # Stamped with the run's own clock, so a step that never ends (Stop) still shows how long it ran.
+        at = await run_events.elapsed_ms(job["runId"])
+        await run_events.publish(job["runId"], {"activity": schema.step_coding(at, step_id, job["nodeId"], events)})
 
 
 async def startup() -> None:
