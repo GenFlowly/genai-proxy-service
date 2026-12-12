@@ -31,6 +31,9 @@ final class ConversationStore: ObservableObject {
     @Published var putAwayDraftRequest = 0
 
     var streamTasks: [String: Task<Void, Error>] = [:]
+    /// The text of each reply still streaming, by message id: its placeholder's, then the
+    /// server's once the headers name it.
+    private var streamingTexts: [String: StreamingText] = [:]
     /// Client-minted generation ids per stream key, so Stop can cancel server-side work
     /// even before the response headers arrive.
     var generationIds: [String: String] = [:]
@@ -58,6 +61,10 @@ final class ConversationStore: ObservableObject {
         self.ai = ai
         self.toasts = toasts
         self.history = history
+    }
+
+    func streamingText(for messageId: String) -> StreamingText {
+        streamingTexts[messageId] ?? .idle
     }
 
     static func defaultBlock() -> ConversationBlock {
@@ -313,18 +320,19 @@ final class ConversationStore: ObservableObject {
         let session = streamSession
         let cursor = ReplyCursor(runId: runId)
         updateMessage(blockId: blockId, matching: ids) { $0.isLoading = true; $0.text = "" }
-        var accumulated = ""
+        let replyText = StreamedReplyText { [weak self] text in
+            self?.updateMessage(blockId: blockId, matching: ids) { $0.text = text }
+        }
+        streamingTexts[messageId] = replyText.streaming
         var gotContent = false
         let callbacks = StreamCallbacks(
-            onDelta: { [weak self] chunk in
-                accumulated += chunk
+            onDelta: { chunk in
+                replyText.append(chunk)
                 gotContent = true
-                let text = accumulated
-                self?.updateMessage(blockId: blockId, matching: ids) { $0.text = text }
             },
-            onContentReset: { [weak self] in
-                accumulated = ""
-                self?.updateMessage(blockId: blockId, matching: ids) { $0.text = "" }
+            onContentReset: {
+                replyText.text = ""
+                replyText.flush(everywhere: true)
             },
             onStopReason: { [weak self] reason in self?.updateMessage(blockId: blockId, matching: ids) { $0.stopReason = reason } },
             onActivity: { [weak self] event in
@@ -367,7 +375,10 @@ final class ConversationStore: ObservableObject {
             }
             // A chat no longer on screen isn't written into. Stop froze the card already;
             // it only has to stop loading.
-            guard self.streamSession == session else { return }
+            let onScreen = self.streamSession == session
+            if onScreen { replyText.flush(everywhere: true) }
+            self.streamingTexts.removeValue(forKey: messageId)
+            guard onScreen else { return }
             if let runFailure {
                 self.updateMessage(blockId: blockId, matching: ids) { $0.error = runFailure }
             }
@@ -807,9 +818,7 @@ final class ConversationStore: ObservableObject {
         let cursor = ReplyCursor()
         let background = BackgroundTime("reply")
         defer { background.end() }
-        var accumulatedText = ""
         var currentMessageId = placeholderMessageId
-        var lastFlush = Date.distantPast
         let idToUse = explicitConversationId ?? conversationId
 
         let request = GenerateTextStreamRequest(
@@ -830,10 +839,11 @@ final class ConversationStore: ObservableObject {
             updateMessage(blockId: blockId, matching: [currentMessageId, placeholderMessageId], transform)
         }
 
-        func flushText() {
-            let text = accumulatedText
-            update { $0.text = text }
-            lastFlush = Date()
+        let replyText = StreamedReplyText { text in update { $0.text = text } }
+        streamingTexts[placeholderMessageId] = replyText.streaming
+        defer {
+            streamingTexts.removeValue(forKey: placeholderMessageId)
+            streamingTexts.removeValue(forKey: currentMessageId)
         }
 
         /// Finish THIS vendor's message only — on failure the streamed text is kept and
@@ -841,7 +851,7 @@ final class ConversationStore: ObservableObject {
         func finish(error reason: String?, stopReason: String? = nil) {
             awaitingInputs.removeValue(forKey: currentMessageId)
             awaitingInputs.removeValue(forKey: placeholderMessageId)
-            flushText()
+            replyText.flush(everywhere: true)
             update {
                 $0.isLoading = false
                 if let reason { $0.error = reason }
@@ -850,16 +860,12 @@ final class ConversationStore: ObservableObject {
         }
 
         let callbacks = StreamCallbacks(
-            onDelta: { chunk in
-                accumulatedText += chunk
-                // Coalesce token bursts: the markdown re-parse is per flush, not per token.
-                if Date().timeIntervalSince(lastFlush) >= 0.04 { flushText() }
-            },
+            onDelta: { chunk in replyText.append(chunk) },
             onContentReset: {
                 // Streamed text was a tool-call preamble — it stays visible in the activity
                 // log as the llm step's `reasoning`; clear and restart.
-                accumulatedText = ""
-                flushText()
+                replyText.text = ""
+                replyText.flush(everywhere: true)
             },
             onStopReason: { reason in update { $0.stopReason = reason } },
             onActivity: { event in update { $0.activity.append(event) } },
@@ -909,7 +915,10 @@ final class ConversationStore: ObservableObject {
                         if let previous = metadata.messageId { message.previousMessageId = previous }
                         if let response = metadata.responseMessageId { message.messageId = response }
                     }
-                    if let response = metadata.responseMessageId { currentMessageId = response }
+                    if let response = metadata.responseMessageId {
+                        currentMessageId = response
+                        self.streamingTexts[response] = replyText.streaming
+                    }
                     if let sanitizedId, !sanitizedId.isEmpty { onIdResolved?(sanitizedId) }
 
                     self.headersReceived.insert(key)
@@ -939,7 +948,7 @@ final class ConversationStore: ObservableObject {
         } catch where cursor.runId != nil && !(error is StreamGenerationError) {
             // The run keeps generating without this client (the app was suspended, the
             // network dropped): pick its stream up after the last event applied.
-            flushText()
+            replyText.flush(everywhere: true)
             let targetConversation = explicitConversationId ?? conversationId
             let resume = Task<Void, Error> { [weak self] in
                 try await self?.follow(cursor, conversationId: targetConversation, callbacks: callbacks)
@@ -958,7 +967,7 @@ final class ConversationStore: ObservableObject {
             }
             guard streamSession == session else { return }
             if !cursor.active, let saved = await fetchPersistedResponse(token: token, conversationId: targetConversation, messageId: currentMessageId) {
-                accumulatedText = saved.text
+                replyText.text = saved.text
                 update { message in
                     message.activity = Self.savedActivity(saved, over: message.activity)
                     message.webSources = saved.webSources ?? message.webSources
@@ -967,14 +976,14 @@ final class ConversationStore: ObservableObject {
                 }
             }
         } catch {
-            flushText()
+            replyText.flush(everywhere: true)
             // No durable run to reattach to (the server fell back to a direct stream): it
             // still saves the reply, so poll for it once its response id is known.
             if currentMessageId != placeholderMessageId {
                 let targetConversation = explicitConversationId ?? conversationId
-                let attempts = Self.recoveryAttempts(after: error, streamedText: !accumulatedText.isEmpty)
+                let attempts = Self.recoveryAttempts(after: error, streamedText: !replyText.text.isEmpty)
                 if let recovered = await recoverPersistedResponse(token: token, conversationId: targetConversation, messageId: currentMessageId, maxAttempts: attempts) {
-                    accumulatedText = recovered.text
+                    replyText.text = recovered.text
                     update { message in
                         message.activity = Self.savedActivity(recovered, over: message.activity)
                         message.stopReason = recovered.stopReason ?? message.stopReason
@@ -997,7 +1006,7 @@ final class ConversationStore: ObservableObject {
             return
         }
 
-        flushText()
+        replyText.flush(everywhere: true)
 
         // Post-stream: fetch final token usage + cost (not embedded in the stream).
         let finalConversationId = explicitConversationId ?? conversationId

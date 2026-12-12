@@ -1,5 +1,7 @@
 package com.genflowly.models
 
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.invalidInput
 import kotlinx.serialization.Serializable
 
 /**
@@ -23,9 +25,7 @@ enum class AgentCategory {
         /** Parses a client-supplied category. @throws IllegalArgumentException with a 400-friendly message. */
         fun parse(value: String): AgentCategory =
             entries.find { it.name == value }
-                ?: throw IllegalArgumentException(
-                    "category must be one of ${entries.joinToString("|") { it.name }}"
-                )
+                ?: invalidInput(AgentMessage.AGENT_CATEGORY_INVALID, "allowed" to entries.joinToString("|") { it.name })
 
         /**
          * The category implied by the request type a graph is mapped to, used

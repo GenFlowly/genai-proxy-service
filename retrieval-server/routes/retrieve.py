@@ -10,9 +10,12 @@ from langgraph.graph import END, StateGraph
 
 import durable_runtime
 
+from activity.recorder import attach_routes, attach_step_order
 from content_logging import LOG_USER_CONTENT
+from graph import node_types
 from graph.dynamic_graph import get_or_build_graph, _DEFAULT_MAX_ITERATIONS
 from graph.graph_loader import get_default_graph_and_nodes, get_graph_and_nodes_by_id
+from graph.helper_loader import attach_helpers
 from graph.image_normalize import ImageNormalizationError
 from graph.instruction_loader import get_instruction_text
 from graph.entitlements import entitled_tools
@@ -28,10 +31,11 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-def _enabled_builtin_tools(node_type_map: dict, node_configs: dict) -> list[str]:
+def _tools_step_tools(node_type_map: dict, node_configs: dict) -> list[str]:
     """Tool names enabled by the graph's TOOL_EXECUTOR node(s): the node
     config's "tools" list, or every BUILT-IN tool when unspecified.
-    No TOOL_EXECUTOR node → no tools bound.
+    No TOOL_EXECUTOR node → no tools. These are what an answering step
+    without its own `tools` list binds.
 
     The unspecified case deliberately falls back to built-ins only. Built-ins
     are first-party code we ship, so enabling them implicitly is safe and
@@ -50,7 +54,25 @@ def _enabled_builtin_tools(node_type_map: dict, node_configs: dict) -> list[str]
     return enabled
 
 
-def _build_state(req: RetrieveRequest, node_configs: dict, builtin_tools: list[str]) -> RetrievalState:
+def _enabled_builtin_tools(node_type_map: dict, node_configs: dict) -> list[str]:
+    """Every tool this run may execute: the Tools steps' tools
+    (_tools_step_tools) plus the tools any LLM step lists for itself."""
+    enabled = _tools_step_tools(node_type_map, node_configs)
+    # An LLM step's own `tools` list: run by the graph's Tools steps, or, for
+    # a step inside a For each or Loop step, by the Tools steps it adds.
+    has_tools_step = any(t == "TOOL_EXECUTOR" for t in node_type_map.values())
+    in_for_each = {step for node_id, node_type in node_type_map.items() if node_type in ("FOR_EACH", "LOOP")
+                   for step in node_configs.get(node_id, {}).get("steps") or []}
+    for node_id, node_type in node_type_map.items():
+        if node_types.NODE_KINDS.get(node_type) == node_types.LLM and (has_tools_step or node_id in in_for_each):
+            listed = node_configs.get(node_id, {}).get("tools") or []
+            enabled.extend(n for n in listed if n not in enabled)
+    return enabled
+
+
+def _build_state(
+    req: RetrieveRequest, node_configs: dict, builtin_tools: list[str], answer_tools: list[str] | None = None,
+) -> RetrievalState:
     if not req.memory_enabled:
         # Memory consent gates the memory tools at BIND time — without it the
         # model never sees them (same governance the MEMORY node honors). This
@@ -61,6 +83,8 @@ def _build_state(req: RetrieveRequest, node_configs: dict, builtin_tools: list[s
     # customer lacks (vector DB, embedding key, web search key) is never bound.
     entitlements = req.entitlements.model_dump() if req.entitlements else None
     builtin_tools = entitled_tools(builtin_tools, entitlements)
+    # The answering step's fallback, filtered the same way: nothing the run can't execute.
+    answer_tools = [t for t in (builtin_tools if answer_tools is None else answer_tools) if t in builtin_tools]
     return RetrievalState(
         customer_id=req.customer_id,
         client=req.client,
@@ -75,6 +99,7 @@ def _build_state(req: RetrieveRequest, node_configs: dict, builtin_tools: list[s
         tool_choice=req.tool_choice,
         query_tool_results=[r.model_dump() for r in req.tool_results],
         builtin_tools=builtin_tools,
+        answer_tools=answer_tools,
         loop_messages=[],
         generated_artifacts=[],
         response_schema=req.response_schema,
@@ -195,6 +220,19 @@ def _build_node_configs(nodes: list[dict]) -> tuple[dict, dict, set[str]]:
                     "Node %s: harness instruction %s v%s unresolvable — using inline harness prompt",
                     n["nodeId"], harness_ref, version,
                 )
+        # A step without an output name writes its type's default key (a
+        # GENERATION step gives the answer), from the file the proxy reads too.
+        default_key = node_types.default_output_key(n["nodeType"], config)
+        if default_key:
+            config["output_key"] = default_key
+        # The editor saves a step's model as model_preference {vendor, model}
+        # (mirroring only the model into model_override); the step runs on that
+        # vendor's model with that vendor's key. A For each item's model, set
+        # per branch, still wins.
+        preference = config.get("model_preference")
+        if isinstance(preference, dict) and preference.get("vendor") and preference.get("model"):
+            config["vendor"] = preference["vendor"]
+            config["model_override"] = preference["model"]
         # Keyed by node identity — the same nodeType can appear many times with
         # different configs. The first node of each type also lands under the
         # type key for legacy lookups (e.g. {web_context}'s citation config).
@@ -231,6 +269,9 @@ def _resolve_graph(customer_id: str, graph_id: str | None = None) -> tuple:
     cache_key = f"graph#{graph_id}" if graph_id else customer_id
     graph, max_iterations = get_or_build_graph(cache_key, graph_record, nodes)
     node_type_map, node_configs, streaming_nodes = _build_node_configs(nodes)
+    attach_helpers(customer_id, node_type_map, node_configs)
+    attach_routes(graph_record, node_configs)
+    attach_step_order(graph_record, node_configs)
     node_name_map = {n["nodeId"]: n.get("name") or n["nodeType"] for n in nodes}
 
     return graph, node_type_map, node_name_map, node_configs, streaming_nodes, max_iterations
@@ -272,7 +313,7 @@ async def retrieve(req: RetrieveRequest, request: Request):
     else:
         graph, node_type_map, node_name_map, node_configs, streaming_nodes, max_iterations = _direct_graph()
     builtin_tools = _enabled_builtin_tools(node_type_map, node_configs)
-    state = _build_state(req, node_configs, builtin_tools)
+    state = _build_state(req, node_configs, builtin_tools, _tools_step_tools(node_type_map, node_configs))
     run_config = {"recursion_limit": max_iterations}
 
     if req.stream:
@@ -315,10 +356,18 @@ async def retrieve(req: RetrieveRequest, request: Request):
         # A user-input problem (unsupported / unreadable / too large attachment),
         # not a server failure: the message is a user-facing sentence.
         logger.warning("Attachment could not be prepared (non-streaming): %s", e)
-        raise HTTPException(status_code=422, detail={"error_type": "attachment_error", "message": str(e)})
+        raise HTTPException(
+            status_code=422,
+            detail={"error_type": "attachment_error", "message": str(e), **_coded(e)},
+        )
     except Exception as e:
         logger.error("Graph invocation failed: %s", e, exc_info=True)
         raise HTTPException(status_code=500, detail=f"Graph error: {e}")
+
+
+def _coded(e: ImageNormalizationError) -> dict:
+    """The code and params the apps translate an attachment error by."""
+    return {"code": e.code, **({"params": e.params} if e.params else {})}
 
 
 def _render_agent_variables(node_configs: dict, variables: dict) -> None:
@@ -357,22 +406,25 @@ def _prepare_agent_node_configs(nodes: list[dict], variables: dict) -> tuple[dic
     """
     Shared by the plain and durable request-agent paths: build node configs
     (instruction refs resolved), adapt GENERATION nodes to the llm_node
-    contract, render variables, and lift the response-producing node's prompt
-    (response generators take their persona from request_system_prompt — node
-    prompts are ignored there by design of the chat path).
+    contract, render variables, and lift the response-producing node's prompt.
+    The proxy runs a request agent on its answering step's model, falling back
+    to the account's other vendors, so that step keeps the run's model here.
     Returns (node_configs, response_prompt).
     """
     _, node_configs, _ = _build_node_configs(nodes)
 
     # GENERATION nodes store executor-style config keys; adapt each one to the
-    # llm_node contract. Their output is the graph's result by convention.
+    # llm_node contract (_build_node_configs already gave them the answer).
     for n in nodes:
         if n["nodeType"] != "GENERATION":
             continue
         config = node_configs[n["nodeId"]]
-        config.setdefault("output_key", "generated_response")
         config.setdefault("response_format", "text")
         config.setdefault("include_conversation_history", False)
+    for config in node_configs.values():
+        if config.get("output_key") == "generated_response":
+            config.pop("vendor", None)
+            config.pop("model_override", None)
 
     _render_agent_variables(node_configs, variables)
 

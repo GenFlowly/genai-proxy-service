@@ -94,6 +94,15 @@ class DocumentValidationTests(unittest.TestCase):
             operations_from_spec(spec)
         self.assertIn("server", str(ctx.exception).lower())
 
+    def test_a_spec_error_carries_a_code_and_keeps_its_text(self):
+        with self.assertRaises(SpecError) as ctx:
+            operations_from_spec({"paths": {}})
+        self.assertEqual(ctx.exception.code, "SPEC_NOT_OPENAPI")
+        self.assertEqual(
+            str(ctx.exception),
+            "This does not look like an OpenAPI or Swagger document (no openapi or swagger version field).",
+        )
+
     def test_swagger_2_host_and_basepath_are_understood(self):
         spec = {
             "swagger": "2.0",
@@ -203,7 +212,10 @@ class RefTests(unittest.TestCase):
         }}})
         _, operations, skipped = operations_from_spec(spec)
         self.assertEqual(operations, [])
-        self.assertTrue(any("$ref" in s["reason"] for s in skipped))
+        self.assertEqual(
+            skipped[0]["reason"],
+            "Only local $ref is supported, got 'https://evil.example.com/params.json#/p'",
+        )
 
 
 class SkippingTests(unittest.TestCase):

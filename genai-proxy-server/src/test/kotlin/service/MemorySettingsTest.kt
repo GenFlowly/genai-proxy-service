@@ -70,9 +70,10 @@ class MemorySettingsTest {
     }
 
     @Test
-    fun `deleting all memories removes each one and its vectors`() = runTest {
+    fun `deleting all memories removes each one, its vectors and its versions`() = runTest {
         coEvery { memoryRepo.getMemories("CU1") } returns listOf(memory("MEM#1"), memory("MEM#2"))
         coEvery { memoryRepo.deleteMemory("CU1", any()) } returns true
+        coEvery { memoryRepo.deleteVersions(any()) } returns 3
         coEvery { retrieval.deleteMemoryVectors("CU1", any()) } returns true
 
         assertEquals(2, service.deleteAllMemories("CU1"))
@@ -82,6 +83,8 @@ class MemorySettingsTest {
         coVerify(timeout = 5_000) { retrieval.deleteMemoryVectors("CU1", "MEM#1") }
         coVerify(timeout = 5_000) { retrieval.deleteMemoryVectors("CU1", "MEM#2") }
         coVerify(timeout = 5_000) { purge.deleteAllMemoryHistory("CU1") }
+        coVerify(timeout = 5_000) { memoryRepo.deleteVersions("MEM#1") }
+        coVerify(timeout = 5_000) { memoryRepo.deleteVersions("MEM#2") }
     }
 
     @Test

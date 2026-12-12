@@ -1,16 +1,17 @@
 import React from 'react'
 import { useNavigate } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { DetailShell, Timeline, detailStyles as styles } from '../../components/DetailPage/DetailParts'
+import { DetailShell, detailStyles as styles } from '../../components/DetailPage/DetailParts'
+import VersionHistory from '../../components/VersionHistory/VersionHistory'
 import { useResponsiveBreakpoints } from '../../hooks/useResponsiveBreakpoints'
-import { instructionHistory, instructionPath, useInstructionPage } from './instructionDetail'
+import { instructionPath, useInstructionPage } from './instructionDetail'
 
-/** An instruction's versions on their own page, each with what changed. */
+/** An instruction's versions on their own page: compare any two, restore one into your draft. */
 export default function InstructionHistoryPage(): React.ReactElement {
     const { t } = useTranslation()
     const navigate = useNavigate()
     const { isNarrow } = useResponsiveBreakpoints()
-    const { instructionId, versions, latest, loading } = useInstructionPage()
+    const { instructionId, latest, role, loading } = useInstructionPage()
     const detailPath = instructionPath(instructionId)
 
     return (
@@ -28,10 +29,14 @@ export default function InstructionHistoryPage(): React.ReactElement {
         >
             {loading && <div className={styles.state}>{t('instructionDetail.page.loading')}</div>}
             {latest && (
-                <>
-                    <p className={styles.intro}>{t('instructionDetail.page.historyIntro')}</p>
-                    <Timeline entries={instructionHistory(versions, instructionId)} label={t('instructionDetail.page.versions')} untitled="" deleted="" />
-                </>
+                <VersionHistory
+                    type="instructions"
+                    entityId={instructionId}
+                    editable={role !== 'VIEW'}
+                    onRestored={() => navigate(instructionPath(instructionId, '/edit'))}
+                    onOpenDraft={() => navigate(instructionPath(instructionId, '/edit'))}
+                    viewPath={version => instructionPath(instructionId, '', { version: String(version) })}
+                />
             )}
         </DetailShell>
     )

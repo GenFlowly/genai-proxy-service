@@ -115,6 +115,21 @@ class ParseRetrievalEventTest {
     }
 
     @Test
+    fun `error keeps the code, params and detail the apps translate by`() {
+        val chunk = parse(
+            """{"error":"Rate limit or quota exceeded (openai): slow down","error_type":"rate_limit",""" +
+                """"code":"TURN_RATE_LIMIT","params":{"provider":"openai"},"detail":"slow down"}"""
+        )
+        assertEquals(
+            StreamChunk.Error(
+                "Rate limit or quota exceeded (openai): slow down", "rate_limit",
+                "TURN_RATE_LIMIT", mapOf("provider" to "openai"), "slow down",
+            ),
+            chunk,
+        )
+    }
+
+    @Test
     fun `error without type maps to Error with null type`() {
         assertEquals(StreamChunk.Error("boom", null), parse("""{"error":"boom"}"""))
     }
@@ -133,8 +148,38 @@ class ParseRetrievalEventTest {
     }
 
     @Test
+    fun `usage carries the part spent on other models, split at the first slash`() {
+        val usage = parse(
+            """{"usage":{"input_tokens":30,"output_tokens":9,"total_tokens":39,""" +
+                """"by_model":{"xai/grok-4.3":{"input_tokens":10,"output_tokens":4,"total_tokens":14},""" +
+                """"groq/meta-llama/llama-4":{"input_tokens":5,"output_tokens":1,"reasoning_tokens":1}}}}"""
+        ) as StreamChunk.Usage
+        assertEquals(
+            listOf(
+                ModelUsage("xai", "grok-4.3", 10, 4),
+                ModelUsage("groq", "meta-llama/llama-4", 5, 1, reasoningTokens = 1),
+            ),
+            usage.byModel,
+        )
+    }
+
+    @Test
     fun `usage defaults missing buckets to zero`() {
         assertEquals(StreamChunk.Usage(0, 0, 0, 0, 0, 0), parse("""{"usage":{}}"""))
+    }
+
+    @Test
+    fun `a step detail is kept apart from the activity log`() {
+        val event = """{"v":2,"at":900,"type":"step.detail","id":"N:1","system":"You are...","prompt":"Q","response":"A"}"""
+        assertEquals(StreamChunk.ActivityDetail(event), parse("""{"activity":$event}"""))
+    }
+
+    @Test
+    fun `a step's running text is live only, every other event is kept`() {
+        val text = """{"v":2,"at":500,"type":"step.text","id":"N:1","text":"Draft so far","chars":12}"""
+        val prompt = """{"v":2,"at":450,"type":"step.prompt","id":"N:1","prompt":"Q","chars":1,"inputs":[],"history":0}"""
+        assertEquals(StreamChunk.Activity(text, liveOnly = true), parse("""{"activity":$text}"""))
+        assertEquals(StreamChunk.Activity(prompt), parse("""{"activity":$prompt}"""))
     }
 
     @Test

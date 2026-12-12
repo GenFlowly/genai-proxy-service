@@ -1,4 +1,6 @@
-import { createGraphAgent, forkAgent, getAgent, getCustomerAgents, updateAgent } from '../../services/agentsService';
+import { createGraphAgent, deleteAgent, forkAgent, getAgent, getCustomerAgents, updateAgent } from '../../services/agentsService';
+import { queryClient } from '../../queryClient';
+import { REQUEST_AGENTS_QUERY_KEY } from '../../hooks/queries/queryKeys';
 import { CreateGraphAgentRequest, UpdateAgentRequest } from '../../models/agents.models';
 import { endpoints } from '../../config/endpoints';
 import * as apiUtils from '../../utils/apiUtils';
@@ -174,6 +176,27 @@ describe('agentsService', () => {
             });
 
             await expect(updateAgent(mockToken, 'g1', updateReq)).rejects.toThrow('Update agent failed: 502 Bad Gateway');
+        });
+    });
+
+    describe('deleteAgent', () => {
+        test("refetches the request agents, since the server drops overrides that named the agent", async () => {
+            (apiUtils.fetchWithRetry as jest.Mock).mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+            const invalidate = jest.spyOn(queryClient, 'invalidateQueries');
+
+            await deleteAgent(mockToken, 'g-fork');
+
+            expect(invalidate).toHaveBeenCalledWith({ queryKey: [REQUEST_AGENTS_QUERY_KEY] });
+            invalidate.mockRestore();
+        });
+
+        test("a refused delete shows the server's message by its code, the English when the code is new", async () => {
+            (apiUtils.fetchWithRetry as jest.Mock)
+                .mockResolvedValueOnce({ ok: false, status: 403, statusText: 'Forbidden', json: async () => ({ error: 'x', code: 'AGENT_SYSTEM_READ_ONLY', params: { graphId: 'g1' } }) })
+                .mockResolvedValueOnce({ ok: false, status: 400, statusText: 'Bad Request', json: async () => ({ error: 'Something new', code: 'NOT_A_CODE_YET' }) });
+
+            await expect(deleteAgent(mockToken, 'g1')).rejects.toThrow("Agent 'g1' is a shared System agent and is read-only — fork it to edit.");
+            await expect(deleteAgent(mockToken, 'g1')).rejects.toThrow(/^Something new$/);
         });
     });
 

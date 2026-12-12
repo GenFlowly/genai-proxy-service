@@ -1,6 +1,8 @@
 package com.genflowly.activity.instruction
 
 import com.genflowly.Routes
+import com.genflowly.messages.InstructionMessage
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.GetCustomerInstructionListResponse
 import com.genflowly.utils.getAuthenticatedCustomerId
 import com.genflowly.service.CustomerProfileService
@@ -54,7 +56,7 @@ fun Route.registerGetRecentInstructionsRoutes(
                 call.respond(response)
             } catch (e: Exception) {
                 logger.error("Error fetching recent instructions", e)
-                call.respond(HttpStatusCode.InternalServerError, "Failed to fetch recent instructions")
+                call.respondMessage(HttpStatusCode.InternalServerError, InstructionMessage.INSTRUCTION_RECENT_FETCH_FAILED)
             }
         }
     }

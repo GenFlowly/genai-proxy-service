@@ -1,6 +1,7 @@
 import { HttpMethod } from '../constants/http'
 import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
+import { serverMessageText } from '../utils/serverMessage'
 
 // Mirrors genai-proxy-server models/api/CustomerTool.kt and the CustomerTools
 // table contract. The four structured fields (parameters, request,
@@ -149,6 +150,10 @@ export interface DryRunResult {
     /** The exact text the model would receive, after the response transform */
     model_sees?: string | null
     error?: string | null
+    /** `error`'s code, params and detail: the app translates by them (utils/serverMessage). */
+    code?: string | null
+    params?: Record<string, string> | null
+    detail?: string | null
 }
 
 export interface DryRunCustomerToolRequest {
@@ -281,7 +286,7 @@ export async function errorFrom(response: Response, fallback: string): Promise<E
     try {
         detail = (await response.text()).trim()
         const parsed = JSON.parse(detail)
-        if (parsed && typeof parsed.error === 'string') detail = parsed.error
+        if (parsed && typeof parsed === 'object') detail = serverMessageText(parsed, detail)
     } catch { /* not JSON, or the body could not be read */ }
     return new Error(detail || `${fallback}: ${response.status} ${response.statusText}`)
 }

@@ -151,6 +151,7 @@ enum Endpoints {
     static var updateDiscoverability: URL { URL(string: "\(base)/profile/discoverability")! }
     static var attachments: URL { URL(string: "\(base)/attachments")! }
     static func attachmentUrl(_ attachmentId: String) -> URL { URL(string: "\(base)/attachments/url?attachmentId=\(enc(attachmentId))")! }
+    static func activityDetail(conversationId: String, messageId: String) -> URL { URL(string: "\(base)/conversation/\(enc(conversationId))/messages/\(enc(messageId))/activity-detail")! }
     static func learnedFacts(conversationId: String, messageId: String) -> URL { URL(string: "\(base)/conversation/learned-facts?conversationId=\(enc(conversationId))&messageId=\(enc(messageId))")! }
     static var getCustomerAgents: URL { URL(string: "\(base)/agents")! }
     static func forkAgent(_ graphId: String) -> URL { URL(string: "\(base)/agents/\(graphId)/fork")! }

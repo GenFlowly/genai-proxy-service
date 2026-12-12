@@ -3,6 +3,7 @@ import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
 import { queryClient } from '../queryClient'
 import { CUSTOMER_AGENTS_QUERY_KEY, REQUEST_AGENTS_QUERY_KEY } from '../hooks/queries/queryKeys'
+import { serverMessageText } from '../utils/serverMessage'
 
 // Mapping writes also retag agents server-side (requestType / category), so
 // BOTH version-gated caches must refresh now rather than at the next /onboard
@@ -32,6 +33,23 @@ export interface CustomerRequestAgentStatus {
     entry?: CustomerRequestAgentEntry | null
     /** Name of the agent serving this action absent an override (null = built-in prompts). */
     platformAgentName?: string | null
+    /** That agent's graphId. */
+    platformGraphId?: string | null
+}
+
+/** graphId → the actions it serves: this account's overrides and the platform agents. */
+export function requestTypesByAgent(statuses: CustomerRequestAgentStatus[]): Map<string, string[]> {
+    const byAgent = new Map<string, string[]>()
+    const add = (graphId: string | null | undefined, requestType: string) => {
+        if (!graphId) return
+        const types = byAgent.get(graphId) ?? []
+        if (!types.includes(requestType)) byAgent.set(graphId, [...types, requestType])
+    }
+    statuses.forEach(status => {
+        add(status.entry?.graphId, status.requestType)
+        add(status.platformGraphId, status.requestType)
+    })
+    return byAgent
 }
 
 export interface GetCustomerRequestAgentsResponse {
@@ -72,7 +90,7 @@ export async function putRequestAgentMapping(
 
     if (!response.ok) {
         const detail = await response.json().catch(() => null)
-        throw new Error(detail?.error || `Save mapping failed: ${response.status} ${response.statusText}`)
+        throw new Error(serverMessageText(detail, `Save mapping failed: ${response.status} ${response.statusText}`))
     }
 
     invalidateMappingQueries()

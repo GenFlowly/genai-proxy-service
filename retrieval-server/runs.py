@@ -38,9 +38,12 @@ import durable_runtime
 import run_cleanup
 import run_events
 from encoding_library.observability import count, observe
-from graph import allocator
-from graph.dynamic_graph import get_or_build_durable_graph
+from graph import allocator, for_each, messages, parallel
+from graph.dynamic_graph import build_durable_graph_for_customer, get_or_build_durable_graph
 from graph.graph_loader import get_default_graph_and_nodes, get_graph_and_nodes_by_id
+from graph.helper_loader import attach_helpers
+from activity.recorder import attach_routes, attach_step_order, routes_of
+from graph.ask_user_tool import ASK_USER_TOOL, NO_REPLY
 from models import ExecuteAgentGraphRequest, RetrieveRequest
 from routes.retrieve import (
     _FALLBACK_CONFIG,
@@ -51,6 +54,7 @@ from routes.retrieve import (
     _build_node_configs,
     _build_state,
     _enabled_builtin_tools,
+    _tools_step_tools,
     _prepare_agent_node_configs,
 )
 from activity import ActivityRecorder
@@ -76,6 +80,23 @@ _RECOVERY_HEARTBEAT_SEC = 30.0
 _RECOVERY_POLL_SEC = 0.5
 _recovery_lock = threading.Lock()
 _recovering = 0
+
+
+async def _drain_replies() -> int:
+    """Takes every reply already waiting on the run's resume topic; returns how many."""
+    from dbos import DBOS
+
+    drained = 0
+    while await DBOS.recv_async(topic=_RESUME_TOPIC, timeout_seconds=0) is not None:
+        drained += 1
+    return drained
+
+
+def _unanswered(request):
+    """What a run waiting on `request` resumes with when no reply came in
+    time: a question the model asked (ask_user) goes on with "no reply" as
+    its tool result; anything else (a Human check) ends the run."""
+    return NO_REPLY if isinstance(request, dict) and request.get("type") == ASK_USER_TOOL else None
 
 
 async def _pending_interrupts(graph, cfg) -> list:
@@ -122,9 +143,19 @@ def _durable_direct_graph(checkpointer):
     return _durable_fallback, node_type_map, node_name_map, node_configs, streaming_nodes, _DEFAULT_MAX_ITERATIONS
 
 
-def _resolve_durable_graph(customer_id: str, graph_id, checkpointer):
+def _resolve_durable_graph(customer_id: str, graph_id, checkpointer, snapshot: dict | None = None):
     """Durable counterpart of routes.retrieve._resolve_graph: same DDB loading
-    and ownership check, but compiles the checkpointer-bound variant."""
+    and ownership check, but compiles the checkpointer-bound variant. A
+    draft's [snapshot] is built as it is, uncached: it changes as it's edited."""
+    if snapshot:
+        graph_record, nodes = snapshot["graph"], snapshot["nodes"]
+        graph, max_iterations = build_durable_graph_for_customer(graph_record, nodes, checkpointer)
+        node_type_map, node_configs, streaming_nodes = _build_node_configs(nodes)
+        attach_helpers(customer_id, node_type_map, node_configs)
+        attach_routes(graph_record, node_configs)
+        attach_step_order(graph_record, node_configs)
+        node_name_map = {n["nodeId"]: n.get("name") or n["nodeType"] for n in nodes}
+        return graph, node_type_map, node_name_map, node_configs, streaming_nodes, max_iterations
     if graph_id:
         graph_data = get_graph_and_nodes_by_id(graph_id)
         owner = graph_data[0].get("customerId") if graph_data else None
@@ -140,6 +171,10 @@ def _resolve_durable_graph(customer_id: str, graph_id, checkpointer):
     cache_key = f"graph#{graph_id}" if graph_id else customer_id
     graph, max_iterations = get_or_build_durable_graph(cache_key, graph_record, nodes, checkpointer)
     node_type_map, node_configs, streaming_nodes = _build_node_configs(nodes)
+    attach_helpers(customer_id, node_type_map, node_configs)
+    # Where each route by value or Route step can go, for the activity log's "Reviewer · approved".
+    attach_routes(graph_record, node_configs)
+    attach_step_order(graph_record, node_configs)
     node_name_map = {n["nodeId"]: n.get("name") or n["nodeType"] for n in nodes}
     return graph, node_type_map, node_name_map, node_configs, streaming_nodes, max_iterations
 
@@ -197,9 +232,9 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
     req = RetrieveRequest.model_validate({**run_input, "llm_credentials": {}, "stream": True})
 
     (graph, node_type_map, node_name_map, node_configs, streaming_nodes,
-     max_iterations) = _resolve_durable_graph(req.customer_id, req.graph_id, checkpointer)
+     max_iterations) = _resolve_durable_graph(req.customer_id, req.graph_id, checkpointer, req.graph_snapshot)
     builtin_tools = _enabled_builtin_tools(node_type_map, node_configs)
-    state = _build_state(req, node_configs, builtin_tools)
+    state = _build_state(req, node_configs, builtin_tools, _tools_step_tools(node_type_map, node_configs))
 
     logger.info("agent_run START run_id=%s customer=%s graph_id=%s", run_id, req.customer_id, req.graph_id)
     count("agent_run_started_total", source=req.request_source or "conversation")
@@ -210,12 +245,17 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
     cfg = {"configurable": {"thread_id": run_id}}
     graph_input = state  # dict on a fresh run; Command(resume=...) after an interrupt
     # One activity log for the whole run, across every human-input resume.
+    hidden_types, hidden_names = for_each.hidden_steps(node_configs, node_type_map)
     recorder = ActivityRecorder(
-        node_type_map=node_type_map,
-        node_name_map=node_name_map,
+        node_type_map={**node_type_map, **hidden_types},
+        node_name_map={**node_name_map, **hidden_names},
         streaming_nodes=streaming_nodes,
         structured_output=bool(req.response_schema),
         started_at=request_start,
+        branches=parallel.branch_map(node_configs, node_type_map),
+        routes=routes_of(node_configs),
+        test_run=req.test_run,
+        node_configs=node_configs,
     )
     stop = _local_runs[run_id] = asyncio.Event()
     try:
@@ -228,8 +268,19 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
         if restarted:
             await run_events.publish(run_id, {"run_restarted": True})
             count("agent_run_restarted_total", source=req.request_source or "conversation")
+        # A For each step that needs more vendors with keys than the account
+        # has stops the run here, before any call.
+        problem = await asyncio.to_thread(
+            for_each.preflight,
+            [{"nodeId": i, "nodeType": t, "name": node_name_map.get(i), "config": node_configs.get(i) or {}}
+             for i, t in node_type_map.items()],
+            req.customer_id,
+        )
+        if problem:
+            error = {**problem, "error_type": "agent_needs_keys"}
+            await run_events.publish(run_id, error)
         resume_cycles = 0
-        while True:
+        while not error:
             slot = _recovery_slot(run_id, stop) if restarted else contextlib.nullcontext()
             async with slot, contextlib.aclosing(stream_events_dicts(
                 graph_input,
@@ -265,21 +316,30 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
                 break
             resume_cycles += 1
             if resume_cycles > _MAX_RESUME_CYCLES:
-                error = {"error": "run exceeded the resume-cycle limit", "error_type": "runaway"}
+                error = {**messages.payload("RUN_RESUME_LIMIT"), "error_type": "runaway"}
                 break
             _ai = pending[0]
             _ai_payload = {**_ai, "run_id": run_id} if isinstance(_ai, dict) else {"value": _ai, "run_id": run_id}
+            from dbos import DBOS
+            from langgraph.types import Command
+
+            # A reply sent while nothing waited (a late answer to a question that
+            # went unanswered) is dropped before the person is asked again, so it
+            # never answers this question.
+            stale = await _drain_replies()
+            if stale:
+                logger.info("agent_run run_id=%s: dropped %d late repl(ies) before asking again", run_id, stale)
             # Time spent waiting on the human is not counted as the agent's time.
             for activity_event in recorder.pause():
                 await run_events.publish(run_id, {"activity": activity_event})
             await run_events.publish(run_id, {"awaiting_input": _ai_payload})
             count("agent_run_awaiting_input_total")
-            from dbos import DBOS
-            from langgraph.types import Command
 
             value = await DBOS.recv_async(topic=_RESUME_TOPIC, timeout_seconds=_RESUME_TIMEOUT_SEC)
             if value is None:
-                error = {"error": "timed out waiting for input", "error_type": "resume_timeout"}
+                value = _unanswered(_ai)
+            if value is None:
+                error = {**messages.payload("RUN_INPUT_TIMEOUT"), "error_type": "resume_timeout"}
                 break
             graph_input = Command(resume=value)
             recorder.resume()
@@ -304,6 +364,7 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
             "usage": usage or final.get("usage", {}),
             "error": error.get("error") or final.get("error"),
             "error_type": error.get("error_type"),
+            **{key: error[key] for key in ("code", "params", "detail") if key in error},
         }
         status = "error" if summary["error"] else "completed"
         await run_events.publish(run_id, {"status": status, **summary}, terminal=True)
@@ -321,6 +382,7 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
         raise
     finally:
         _local_runs.pop(run_id, None)
+        parallel.release(run_id)
         allocator.release_soon()
 
 

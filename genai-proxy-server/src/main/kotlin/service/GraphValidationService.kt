@@ -1,7 +1,22 @@
 package com.genflowly.service
 
+import com.genflowly.ROUTE_NODE_TYPE
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.InvalidInputException
+import com.genflowly.messages.invalidInput
+import com.genflowly.messages.params
+import com.genflowly.messages.requireInput
+import com.genflowly.models.GraphNodeTypes
+import com.genflowly.models.api.ValidationIssue
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -22,10 +37,12 @@ private val logger = KotlinLogging.logger {}
  *  3. Every edge `to` must be in nodeIds or "__end__".
  *  4. Every conditional edge `from` must be in nodeIds; every route target must
  *     be in nodeIds or "__end__".
- *  5. condition_key must be non-blank (any state field or custom node
+ *  5. condition_type is bool, list_empty, value, tool_route or rules.
+ *     condition_key must be non-blank (any state field or custom node
  *     output_key is legal — custom keys land in the runtime's scratch
- *     channel). condition_type bool/list_empty needs exactly true+false
- *     routes; "value" needs at least one route.
+ *     channel), except for tool_route and rules. condition_type
+ *     bool/list_empty needs exactly true+false routes; "value" needs at
+ *     least one route; "rules" starts only at a Route step (rule 22).
  *  6. Cycle safety: directed cycles (over plain and conditional edges) are
  *     rejected — the reflection node that provided a cycle-exit signal was
  *     removed with the pipeline-era nodes. Cycles closed only through
@@ -37,10 +54,54 @@ private val logger = KotlinLogging.logger {}
  *  9. Node config must be valid JSON when provided.
  * 10. name must be non-blank when provided.
  * 11. isDefault=false guard when there is only one graph.
+ * 12. A new node's type is in the shared allowed list ([GraphNodeTypes]). Only
+ *     new nodes are checked (GraphService.validateTempIds and the node
+ *     endpoints): a stored node of a removed type still runs as an LLM step, so
+ *     an agent holding one can still be edited.
+ * 13. A node config's temperature, when set, is a number from 0 to 2.
+ * 14. A node config's output contract, when set, is a list of fields with a
+ *     key, a label and a type (text, number, list, choice); a choice lists its
+ *     choices; a list may hold fields of its own; keys are unique per level.
+ * 15. A Parallel step has two or more branches of existing LLM or Memory
+ *     steps and names the keys its join waits for. A step sits in one branch
+ *     at most, isn't the entry point, has no edges of its own (the Parallel
+ *     step orders it), doesn't write the answer and calls no tools. Its
+ *     implied edges count for reachability (rule 7).
+ * 16. A For each step lists the LLM or Memory steps each branch runs (the
+ *     same step rules as 15, except its LLM steps may call tools other than
+ *     helpers), takes either a fixed list of items or itemsFrom a key, and
+ *     names the key it saves its results to. maxParallel is 1 to 10
+ *     (default 5), maxItems 1 to 100 (default 20), and a fixed list fits it.
+ *     A step sits inside one Parallel or For each step at most.
+ * 18–20. Every path to End writes the answer, Parallel branches write
+ *     different keys, and a step reads only keys written before it on every
+ *     path: see GraphDataFlow.
+ * 21. The tools a step lists exist (built-in, or the owner's own), when the
+ *     caller passes the names it knows.
+ *
+ * Every issue is collected and reported at once, each on its step and field.
+ *
+ * 17. A Loop step lists the LLM or Memory steps one pass runs (the step
+ *     rules of 16, except that a step may write the answer: passes run one
+ *     after another, so the last pass's answer is the run's), an exit route
+ *     {key, type: value | bool | list_empty,
+ *     value for "value"} and maxPasses, 1 to 10. Its passes repeat without
+ *     edges, so rule 6 still rejects every cycle in the edges but the tool
+ *     loop. A step sits inside one Parallel, For each or Loop step at most.
+ *
+ * 22. A Route step lists its paths, each an id, a key, an op and (but for
+ *     is_empty and is_not_empty) a value, a number for greater_than and
+ *     less_than; ids are unique. It leads on through one rules edge whose
+ *     routes are its path ids and __default__ (Otherwise), and nothing else.
  */
 object GraphValidationService {
 
     private val BOOLEAN_CONDITION_TYPES = setOf("bool", "list_empty")
+    private val CONDITION_TYPES = listOf("bool", "list_empty", "value", "tool_route", "rules")
+    private const val OTHERWISE = "__default__"
+    private val ROUTE_OPS = listOf("is", "is_not", "contains", "not_contains", "is_empty", "is_not_empty", "greater_than", "less_than")
+    private val ROUTE_OPS_WITHOUT_VALUE = setOf("is_empty", "is_not_empty")
+    private val ROUTE_NUMBER_OPS = setOf("greater_than", "less_than")
 
     private val jsonParser = Json { ignoreUnknownKeys = true }
 
@@ -69,22 +130,169 @@ object GraphValidationService {
         isDefault: Boolean?,
         isOnlyGraph: Boolean,
         nodePatchConfigs: Map<String, String>,
+        /** Every node's config (patches applied), for rules that read other nodes. */
+        nodeConfigs: Map<String, String> = emptyMap(),
+        /** True for an agent that runs for a request type: it also reads that request's variables. */
+        requestVariables: Boolean = false,
+        /** Tool names that exist for the owner; null skips rule 21. */
+        toolNames: Set<String>? = null,
+        /** Each node's name, for the issues that name a step by it (its id when it has none). */
+        nodeNames: Map<String, String> = emptyMap(),
     ) {
-        val nodeIdSet = nodeIds.toSet()
+        val result = check(nodeIds, nodeTypeById, entryPoint, edgesJson, maxIterations, name, isDefault, isOnlyGraph,
+            nodePatchConfigs, nodeConfigs, requestVariables, toolNames, nodeNames)
+        if (result.issues.isNotEmpty()) throw GraphValidationException(result.issues)
+    }
 
-        validateName(name)
-        validateMaxIterations(maxIterations)
-        validateIsDefault(isDefault, isOnlyGraph)
-        validateNodeConfigs(nodePatchConfigs)
+    /** Every issue with the agent (none when it is valid), and what each step can read. */
+    fun check(
+        nodeIds: List<String>,
+        nodeTypeById: Map<String, String>,
+        entryPoint: String,
+        edgesJson: String,
+        maxIterations: Int,
+        name: String?,
+        isDefault: Boolean?,
+        isOnlyGraph: Boolean,
+        nodePatchConfigs: Map<String, String>,
+        nodeConfigs: Map<String, String> = emptyMap(),
+        requestVariables: Boolean = false,
+        toolNames: Set<String>? = null,
+        nodeNames: Map<String, String> = emptyMap(),
+    ): GraphDataFlow.Result {
+        val issues = mutableListOf<ValidationIssue>()
+        val warnings = mutableListOf<ValidationIssue>()
+        fun collect(stepId: String? = null, field: String? = null, rule: () -> Unit) {
+            try {
+                rule()
+            } catch (e: IllegalArgumentException) {
+                issues += ValidationIssue.of(stepId ?: stepIdIn(e.message.orEmpty()), field, e)
+            }
+        }
+        val nodeIdSet = nodeIds.toSet()
+        val nameOf = { id: String -> nodeNames[id]?.trim()?.takeIf { it.isNotEmpty() } ?: id }
+
+        collect(field = "name") { validateName(name) }
+        collect(field = "maxIterations") { validateMaxIterations(maxIterations) }
+        collect(field = "isDefault") { validateIsDefault(isDefault, isOnlyGraph) }
+        // Rule 12 rejects a new node's type before this runs. A stored node of a
+        // removed type runs as an LLM step, so it is a warning and the other rules read it as one.
+        val types = nodeTypeById.mapValues { (id, type) ->
+            if (GraphNodeTypes.kinds[type] != null) return@mapValues type
+            warnings += ValidationIssue.of(id, "nodeType", AgentMessage.AGENT_NODE_TYPE_RETIRED,
+                params("nodeId" to id, "nodeType" to type))
+            "GENERATION"
+        }
+        nodePatchConfigs.forEach { (id, config) -> collect(id, "config") { validateNodeConfigs(mapOf(id to config)) } }
 
         // Parse the edges blob once — all structural checks use it.
-        val edgesObj = parseEdgesJson(edgesJson)
+        val edgesObj = try {
+            parseEdgesJson(edgesJson)
+        } catch (e: IllegalArgumentException) {
+            issues += ValidationIssue.of(null, "edges", e)
+            return GraphDataFlow.Result(issues, emptyMap(), warnings)
+        }
 
-        validateEntryPoint(entryPoint, nodeIdSet)
-        validateEdges(edgesObj, nodeIdSet)
-        validateConditionalEdges(edgesObj, nodeIdSet)
-        validateCycleSafety(edgesObj)
-        validateReachability(entryPoint, nodeIdSet, edgesObj)
+        collect(field = "entryPoint") { validateEntryPoint(entryPoint, nodeIdSet) }
+        collect(field = "edges") { validateEdges(edgesObj, nodeIdSet) }
+        collect(field = "edges") {
+            edgesObj["conditional_edges"]?.jsonArray?.forEach { el ->
+                val from = ((el as? JsonObject)?.get("from") as? JsonPrimitive)?.contentOrNull?.takeIf { it in nodeIdSet }
+                collect(from, "edges") { validateConditionalEdge(el.jsonObject, nodeIdSet, types, nameOf) }
+            }
+        }
+        collect(field = "edges") { validateCycleSafety(edgesObj) }
+        val configs = nodeConfigs + nodePatchConfigs
+        val branchEdges = validateFlowSteps(nodeIds, types, entryPoint, edgesObj, configs, issues)
+        validateRouteSteps(nodeIds, types, edgesObj, configs, nameOf, issues)
+        collect(field = "edges") { validateReachability(entryPoint, nodeIdSet, edgesObj, branchEdges) }
+        toolNames?.let { known -> validateTools(nodeIds, types, configs, known, warnings) }
+
+        // What each step reads needs a sound structure and every step's config to follow.
+        if (issues.any { it.field in setOf("edges", "entryPoint", "nodeType") } || !configs.keys.containsAll(nodeIds)) {
+            return GraphDataFlow.Result(issues, emptyMap(), warnings)
+        }
+        val parsed = configs.mapNotNull { (id, raw) ->
+            runCatching { jsonParser.parseToJsonElement(raw) as? JsonObject }.getOrNull()?.let { id to it }
+        }.toMap()
+        val flow = GraphDataFlow.analyze(nodeIds, types, entryPoint, edgesObj, parsed, requestVariables, nameOf)
+        return GraphDataFlow.Result(issues + flow.issues, flow.readableKeys, warnings + judgeWarnings(nodeIds, types, parsed))
+    }
+
+    private val VENDOR_LABELS = mapOf(
+        "openai" to "OpenAI", "anthropic" to "Anthropic", "gemini" to "Google Gemini", "xai" to "xAI",
+        "mistral" to "Mistral", "moonshot" to "Moonshot", "deepseek" to "DeepSeek",
+    )
+    private val LEGACY_VENDORS = mapOf("OPENAI" to "openai", "CLAUDE" to "anthropic", "GEMINI" to "gemini")
+
+    private fun vendorOf(raw: String?): String? =
+        raw?.trim()?.takeIf { it.isNotEmpty() && !it.contains('{') }?.let { LEGACY_VENDORS[it.uppercase()] ?: it.lowercase() }
+
+    private fun vendorLabel(vendor: String): String = VENDOR_LABELS[vendor] ?: vendor.replaceFirstChar { it.uppercase() }
+
+    /**
+     * A step that reads the results of a For each over vendors, on one of
+     * those vendors: it judges answers its own vendor wrote.
+     */
+    private fun judgeWarnings(
+        nodeIds: List<String>,
+        nodeTypeById: Map<String, String>,
+        configs: Map<String, JsonObject>,
+    ): List<ValidationIssue> {
+        val warnings = mutableListOf<ValidationIssue>()
+        nodeIds.filter { nodeTypeById[it] == "FOR_EACH" }.forEach { fid ->
+            val config = configs[fid] ?: return@forEach
+            val vendors = (config["items"] as? JsonArray).orEmpty()
+                .mapNotNull { vendorOf(((it as? JsonObject)?.get("vendor") as? JsonPrimitive)?.contentOrNull) }
+                .distinct()
+            if (vendors.size < 2) return@forEach
+            val inner = (config["steps"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.toSet()
+            val keys = listOfNotNull(
+                (config["saves"] as? JsonPrimitive)?.contentOrNull,
+                (config["blind"] as? JsonPrimitive)?.contentOrNull,
+            )
+            nodeIds.filter { it != fid && it !in inner && GraphNodeTypes.kinds[nodeTypeById[it]] == "llm" }.forEach { id ->
+                val step = configs[id] ?: return@forEach
+                val template = (step["input_template"] as? JsonPrimitive)?.contentOrNull ?: ""
+                val reads = keys.any { k -> Regex("\\{" + Regex.escape(k) + "[.}]").containsMatchIn(template) }
+                val vendor = vendorOf((step["vendor"] as? JsonPrimitive)?.contentOrNull)
+                if (reads && vendor != null && vendor in vendors) {
+                    warnings += ValidationIssue.of(id, "vendor", AgentMessage.AGENT_STEP_JUDGES_OWN_VENDOR, params(
+                        "stepId" to id,
+                        "vendors" to vendors.joinToString(" and ") { vendorLabel(it) },
+                        "vendor" to vendorLabel(vendor),
+                    ))
+                }
+            }
+        }
+        return warnings
+    }
+
+    private val stepIdPattern = Regex("""^(?:Node|Step) '([^']+)'""")
+
+    private fun stepIdIn(message: String): String? = stepIdPattern.find(message)?.groupValues?.get(1)
+
+    /** Rule 21. */
+    private fun validateTools(
+        nodeIds: List<String>,
+        nodeTypeById: Map<String, String>,
+        configs: Map<String, String>,
+        known: Set<String>,
+        warnings: MutableList<ValidationIssue>,
+    ) {
+        nodeIds.forEach { id ->
+            val kind = GraphNodeTypes.kinds[nodeTypeById[id]]
+            if (kind != "llm" && kind != "tools") return@forEach
+            val config = configs[id]?.let { runCatching { jsonParser.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+            (config?.get("tools") as? JsonArray)?.forEach { el ->
+                val tool = (el as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return@forEach
+                // A warning, not an issue: the runtime skips a tool the owner has since deleted,
+                // and an agent listing one must stay editable.
+                if (tool !in known) {
+                    warnings += ValidationIssue.of(id, "tools", AgentMessage.AGENT_STEP_TOOL_UNKNOWN, params("stepId" to id, "tool" to tool))
+                }
+            }
+        }
     }
 
     // ── Individual rule implementations ──────────────────────────────────────
@@ -92,45 +300,78 @@ object GraphValidationService {
     /** Rule 10: name must be non-blank when provided. */
     private fun validateName(name: String?) {
         if (name != null) {
-            require(name.isNotBlank()) { "Agent name must not be blank." }
+            requireInput(name.isNotBlank(), AgentMessage.AGENT_RENAME_BLANK)
         }
     }
 
     /** Rule 8: maxIterations must be in [1, 100]. */
     private fun validateMaxIterations(maxIterations: Int) {
-        require(maxIterations in 1..100) {
-            "maxIterations must be between 1 and 100 (got $maxIterations)."
-        }
+        requireInput(maxIterations in 1..100, AgentMessage.AGENT_MAX_ITERATIONS_OUT_OF_RANGE, "maxIterations" to maxIterations)
     }
 
     /** Rule 11: cannot unset isDefault when this is the customer's only graph. */
     private fun validateIsDefault(isDefault: Boolean?, isOnlyGraph: Boolean) {
         if (isDefault == false && isOnlyGraph) {
-            throw IllegalArgumentException(
-                "Cannot set isDefault to false — this is the customer's only graph. " +
-                "At least one graph must remain the default."
-            )
+            invalidInput(AgentMessage.AGENT_ONLY_GRAPH_MUST_STAY_DEFAULT)
         }
     }
 
-    /** Rule 9: every patched node config must be valid JSON. */
+    /** Rule 9: every patched node config must be valid JSON; rule 13: its temperature, when set, is 0–2. */
     private fun validateNodeConfigs(nodePatchConfigs: Map<String, String>) {
         nodePatchConfigs.forEach { (nodeId, config) ->
-            try {
+            val parsed = try {
                 jsonParser.parseToJsonElement(config)
             } catch (e: Exception) {
-                throw IllegalArgumentException(
-                    "Node '$nodeId' has an invalid config (not valid JSON): ${e.message}"
+                throw InvalidInputException(AgentMessage.AGENT_NODE_CONFIG_INVALID_JSON, mapOf("nodeId" to nodeId), e)
+            }
+            (parsed as? JsonObject)?.get("temperature")?.let { validateTemperature(nodeId, it) }
+            (parsed as? JsonObject)?.get("output")?.let { if (it !is JsonNull) validateOutputFields(nodeId, it, "output") }
+        }
+    }
+
+    private val outputKeyPattern = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
+    private val outputTypes = setOf("text", "number", "list", "choice")
+
+    private fun validateOutputFields(nodeId: String, value: JsonElement, at: String) {
+        val fields = (value as? JsonArray)?.takeIf { it.isNotEmpty() }
+            ?: invalidInput(AgentMessage.AGENT_OUTPUT_FIELDS_EMPTY, "nodeId" to nodeId, "path" to at)
+        val keys = mutableSetOf<String>()
+        fields.forEachIndexed { i, element ->
+            val where = "$at[$i]"
+            val field = element as? JsonObject
+                ?: invalidInput(AgentMessage.AGENT_OUTPUT_FIELD_NOT_OBJECT, "nodeId" to nodeId, "path" to where)
+            fun text(name: String): String? = (field[name] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+            val key = text("key")?.takeIf { outputKeyPattern.matches(it) }
+                ?: invalidInput(AgentMessage.AGENT_OUTPUT_FIELD_KEY_INVALID, "nodeId" to nodeId, "path" to where)
+            requireInput(keys.add(key), AgentMessage.AGENT_OUTPUT_FIELD_KEY_DUPLICATE, "nodeId" to nodeId, "path" to at, "key" to key)
+            requireInput(!text("label").isNullOrEmpty(), AgentMessage.AGENT_OUTPUT_FIELD_LABEL_MISSING, "nodeId" to nodeId, "path" to "$at.$key")
+            val type = text("type")
+            requireInput(
+                type in outputTypes, AgentMessage.AGENT_OUTPUT_FIELD_TYPE_INVALID,
+                "nodeId" to nodeId, "path" to "$at.$key", "type" to type, "allowed" to outputTypes.joinToString(", ")
+            )
+            if (type == "choice") {
+                val choices = field["choices"] as? JsonArray
+                requireInput(
+                    choices != null && choices.isNotEmpty() && choices.all { (it as? JsonPrimitive)?.isString == true },
+                    AgentMessage.AGENT_OUTPUT_FIELD_CHOICES_MISSING, "nodeId" to nodeId, "path" to "$at.$key"
                 )
+            }
+            if (type == "list") {
+                field["fields"]?.takeIf { it !is JsonNull }?.let { validateOutputFields(nodeId, it, "$at.$key.fields") }
             }
         }
     }
 
+    private fun validateTemperature(nodeId: String, value: JsonElement) {
+        if (value is JsonNull) return
+        val number = (value as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull
+        requireInput(number != null && number in 0.0..2.0, AgentMessage.AGENT_NODE_TEMPERATURE_INVALID, "nodeId" to nodeId, "value" to value)
+    }
+
     /** Rule 1: entryPoint must be a known nodeId. */
     private fun validateEntryPoint(entryPoint: String, nodeIdSet: Set<String>) {
-        require(entryPoint in nodeIdSet) {
-            "entryPoint '$entryPoint' is not in the graph's nodeIds."
-        }
+        requireInput(entryPoint in nodeIdSet, AgentMessage.AGENT_ENTRY_POINT_UNKNOWN, "entryPoint" to entryPoint)
     }
 
     /** Rules 2–3: standard (non-conditional) edges. */
@@ -138,60 +379,132 @@ object GraphValidationService {
         edgesObj["edges"]?.jsonArray?.forEach { el ->
             val edge = el.jsonObject
             val from = edge["from"]?.jsonPrimitive?.content
-                ?: throw IllegalArgumentException("Edge is missing 'from' field.")
+                ?: invalidInput(AgentMessage.AGENT_EDGE_FROM_MISSING)
             val to = edge["to"]?.jsonPrimitive?.content
-                ?: throw IllegalArgumentException("Edge is missing 'to' field.")
+                ?: invalidInput(AgentMessage.AGENT_EDGE_TO_MISSING)
 
-            require(from in nodeIdSet) { "Edge 'from' references unknown nodeId '$from'." }
-            require(to in nodeIdSet || to == "__end__") {
-                "Edge 'to' references unknown nodeId '$to' (use '__end__' to terminate)."
-            }
+            requireInput(from in nodeIdSet, AgentMessage.AGENT_EDGE_SOURCE_UNKNOWN, "from" to from)
+            requireInput(to in nodeIdSet || to == "__end__", AgentMessage.AGENT_EDGE_TARGET_UNKNOWN, "to" to to)
         }
     }
 
-    /** Rules 4–5: conditional edges — structure, targets, and condition_key validity. */
-    private fun validateConditionalEdges(edgesObj: JsonObject, nodeIdSet: Set<String>) {
-        edgesObj["conditional_edges"]?.jsonArray?.forEach { el ->
-            val cond = el.jsonObject
+    /** Rules 4–5: a conditional edge — structure, type, targets, and condition_key validity. */
+    private fun validateConditionalEdge(
+        cond: JsonObject,
+        nodeIdSet: Set<String>,
+        nodeTypeById: Map<String, String>,
+        nameOf: (String) -> String,
+    ) {
+        val from = cond["from"]?.jsonPrimitive?.content
+            ?: invalidInput(AgentMessage.AGENT_CONDITIONAL_EDGE_FROM_MISSING)
+        requireInput(from in nodeIdSet, AgentMessage.AGENT_CONDITIONAL_EDGE_SOURCE_UNKNOWN, "from" to from)
 
-            val from = cond["from"]?.jsonPrimitive?.content
-                ?: throw IllegalArgumentException("Conditional edge is missing 'from' field.")
-            require(from in nodeIdSet) {
-                "Conditional edge 'from' references unknown nodeId '$from'."
-            }
+        val conditionType = cond["condition_type"]?.jsonPrimitive?.contentOrNull ?: "bool"
+        requireInput(
+            conditionType in CONDITION_TYPES, AgentMessage.AGENT_CONDITIONAL_EDGE_TYPE_INVALID,
+            "name" to nameOf(from), "conditionType" to conditionType, "allowed" to CONDITION_TYPES.joinToString(", ")
+        )
+        requireInput(
+            conditionType != "rules" || nodeTypeById[from] == ROUTE_NODE_TYPE,
+            AgentMessage.AGENT_RULES_EDGE_NOT_FROM_ROUTE, "name" to nameOf(from)
+        )
+        // tool_route inspects state["tool_calls"], never a condition key —
+        // the retrieval-server's router ignores the field entirely, so
+        // demanding one here would reject an otherwise valid edge (its
+        // runtime learned the same lesson; see _make_condition_router).
+        // rules checks the keys its Route step's paths name.
+        if (conditionType != "tool_route" && conditionType != "rules") {
+            val conditionKey = cond["condition_key"]?.jsonPrimitive?.content
+                ?: invalidInput(AgentMessage.AGENT_CONDITIONAL_EDGE_KEY_MISSING)
+            requireInput(conditionKey.isNotBlank(), AgentMessage.AGENT_CONDITIONAL_EDGE_KEY_BLANK, "from" to from)
+        }
 
-            val conditionType = cond["condition_type"]?.jsonPrimitive?.content ?: "bool"
-            // tool_route inspects state["tool_calls"], never a condition key —
-            // the retrieval-server's router ignores the field entirely, so
-            // demanding one here would reject an otherwise valid edge (its
-            // runtime learned the same lesson; see _make_condition_router).
-            if (conditionType != "tool_route") {
-                val conditionKey = cond["condition_key"]?.jsonPrimitive?.content
-                    ?: throw IllegalArgumentException("Conditional edge is missing 'condition_key'.")
-                require(conditionKey.isNotBlank()) {
-                    "Conditional edge from '$from' has a blank condition_key."
+        val routes = cond["routes"]?.jsonObject
+            ?: invalidInput(AgentMessage.AGENT_CONDITIONAL_EDGE_ROUTES_MISSING, "from" to from)
+        if (conditionType in BOOLEAN_CONDITION_TYPES) {
+            requireInput(
+                routes.keys == setOf("true", "false"),
+                AgentMessage.AGENT_CONDITIONAL_EDGE_ROUTES_NOT_BOOLEAN,
+                "from" to from, "conditionType" to conditionType
+            )
+        } else if (conditionType != "rules") {
+            requireInput(routes.isNotEmpty(), AgentMessage.AGENT_CONDITIONAL_EDGE_ROUTES_EMPTY, "from" to from)
+        }
+        routes.values.forEach { routeVal ->
+            val target = routeVal.jsonPrimitive.content
+            requireInput(
+                target in nodeIdSet || target == "__end__",
+                AgentMessage.AGENT_CONDITIONAL_EDGE_TARGET_UNKNOWN,
+                "target" to target
+            )
+        }
+    }
+
+    /** Rule 22. */
+    private fun validateRouteSteps(
+        nodeIds: List<String>,
+        nodeTypeById: Map<String, String>,
+        edgesObj: JsonObject,
+        configs: Map<String, String>,
+        nameOf: (String) -> String,
+        issues: MutableList<ValidationIssue>,
+    ) {
+        val plain = (edgesObj["edges"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        val conditional = (edgesObj["conditional_edges"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        fun text(o: JsonObject, key: String) = (o[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        fun from(edge: JsonObject) = (edge["from"] as? JsonPrimitive)?.contentOrNull
+        fun type(edge: JsonObject) = (edge["condition_type"] as? JsonPrimitive)?.contentOrNull ?: "bool"
+
+        nodeIds.filter { nodeTypeById[it] == ROUTE_NODE_TYPE }.forEach { rid ->
+            val name = nameOf(rid)
+            fun guard(field: String, rule: () -> Unit) {
+                try {
+                    rule()
+                } catch (e: IllegalArgumentException) {
+                    issues += ValidationIssue.of(rid, field, e)
                 }
             }
-
-            val routes = cond["routes"]?.jsonObject
-                ?: throw IllegalArgumentException(
-                    "Conditional edge from '$from' is missing 'routes' map."
+            val config = configs[rid]?.let { runCatching { jsonParser.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+            val paths = config?.get("paths") as? JsonArray
+            guard("config") { requireInput(!paths.isNullOrEmpty(), AgentMessage.AGENT_ROUTE_PATHS_MISSING, "name" to name) }
+            val ids = mutableSetOf<String>()
+            paths.orEmpty().forEachIndexed { i, el -> guard("config") {
+                val path = el as? JsonObject
+                    ?: invalidInput(AgentMessage.AGENT_ROUTE_PATH_ID_MISSING, "name" to name, "index" to i + 1)
+                val id = text(path, "id")?.takeIf { it.isNotBlank() }
+                    ?: invalidInput(AgentMessage.AGENT_ROUTE_PATH_ID_MISSING, "name" to name, "index" to i + 1)
+                requireInput(id != OTHERWISE, AgentMessage.AGENT_ROUTE_PATH_ID_RESERVED, "name" to name, "index" to i + 1)
+                requireInput(ids.add(id), AgentMessage.AGENT_ROUTE_PATH_ID_DUPLICATE, "name" to name, "path" to id)
+                val at = arrayOf<Pair<String, Any?>>("name" to name, "path" to id)
+                requireInput(!text(path, "key").isNullOrBlank(), AgentMessage.AGENT_ROUTE_PATH_KEY_MISSING, *at)
+                val op = text(path, "op").orEmpty()
+                requireInput(op in ROUTE_OPS, AgentMessage.AGENT_ROUTE_PATH_OP_INVALID, *at,
+                    "op" to op, "allowed" to ROUTE_OPS.joinToString(", "))
+                if (op in ROUTE_OPS_WITHOUT_VALUE) return@guard
+                val value = (path["value"] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content?.takeIf { it.isNotBlank() }
+                    ?: invalidInput(AgentMessage.AGENT_ROUTE_PATH_VALUE_MISSING, *at)
+                requireInput(
+                    op !in ROUTE_NUMBER_OPS || value.trim().toDoubleOrNull()?.isFinite() == true,
+                    AgentMessage.AGENT_ROUTE_PATH_VALUE_NOT_NUMBER, *at, "value" to value
                 )
-            if (conditionType in BOOLEAN_CONDITION_TYPES) {
-                require(routes.keys == setOf("true", "false")) {
-                    "Conditional edge from '$from' ($conditionType) must have exactly " +
-                    "'true' and 'false' routes."
-                }
-            } else {
-                require(routes.isNotEmpty()) {
-                    "Conditional edge from '$from' needs at least one route."
-                }
+            } }
+
+            val own = conditional.filter { from(it) == rid }
+            if (plain.any { from(it) == rid } || own.size > 1 || own.any { type(it) != "rules" }) {
+                issues += ValidationIssue.of(rid, "edges", AgentMessage.AGENT_ROUTE_EDGES_INVALID, params("name" to name))
+                return@forEach
             }
-            routes.values.forEach { routeVal ->
-                val target = routeVal.jsonPrimitive.content
-                require(target in nodeIdSet || target == "__end__") {
-                    "Conditional edge route target '$target' is unknown (use a nodeId or '__end__')."
-                }
+            val routes = own.singleOrNull()?.get("routes") as? JsonObject
+            if (routes?.containsKey(OTHERWISE) != true) {
+                issues += ValidationIssue.of(rid, "edges", AgentMessage.AGENT_ROUTE_OTHERWISE_MISSING, params("name" to name))
+            }
+            if (paths.isNullOrEmpty()) return@forEach
+            val labels = routes?.keys.orEmpty() - OTHERWISE
+            labels.filter { it !in ids }.forEach {
+                issues += ValidationIssue.of(rid, "edges", AgentMessage.AGENT_ROUTE_PATH_UNKNOWN, params("name" to name, "path" to it))
+            }
+            ids.filter { it !in labels }.forEach {
+                issues += ValidationIssue.of(rid, "edges", AgentMessage.AGENT_ROUTE_PATH_UNCONNECTED, params("name" to name, "path" to it))
             }
         }
     }
@@ -210,11 +523,10 @@ object GraphValidationService {
      * runtime's recursion limit (maxIterations) bounds it regardless.
      */
     private fun validateCycleSafety(edgesObj: JsonObject) {
-        require(!hasDirectedCycle(buildAdjacency(edgesObj, includeToolRoutes = false))) {
-            "This graph contains a cycle. Loops are only supported through a " +
-            "TOOL_EXECUTOR node's tool_route edges, which terminate when the " +
-            "model stops calling tools."
-        }
+        requireInput(
+            !hasDirectedCycle(buildAdjacency(edgesObj, includeToolRoutes = false)),
+            AgentMessage.AGENT_GRAPH_HAS_CYCLE
+        )
     }
 
     /**
@@ -285,8 +597,10 @@ object GraphValidationService {
         entryPoint: String,
         nodeIdSet: Set<String>,
         edgesObj: JsonObject,
+        impliedEdges: Map<String, List<String>> = emptyMap(),
     ) {
-        val adjacency = buildAdjacency(edgesObj)
+        val adjacency = buildAdjacency(edgesObj).mapValues { it.value.toMutableSet() }.toMutableMap()
+        impliedEdges.forEach { (from, to) -> adjacency.getOrPut(from) { mutableSetOf() }.addAll(to) }
 
         // BFS from entryPoint
         val visited = mutableSetOf<String>()
@@ -303,12 +617,182 @@ object GraphValidationService {
 
         val unreachable = nodeIdSet - visited
         if (unreachable.isNotEmpty()) {
-            throw IllegalArgumentException(
-                "The following nodes are unreachable from entryPoint '$entryPoint': " +
-                unreachable.joinToString() + ". " +
-                "Connect them to the graph or remove them via the graph-node API."
+            invalidInput(
+                AgentMessage.AGENT_NODES_UNREACHABLE,
+                "entryPoint" to entryPoint, "nodeIds" to unreachable.joinToString()
             )
         }
+    }
+
+    /** Rules 15 and 16; returns each flow step's implied edges (to each branch's first step, then along it). */
+    private fun validateFlowSteps(
+        nodeIds: List<String>,
+        nodeTypeById: Map<String, String>,
+        entryPoint: String,
+        edgesObj: JsonObject,
+        configs: Map<String, String>,
+        issues: MutableList<ValidationIssue>,
+    ): Map<String, List<String>> {
+        fun guard(flowId: String, block: () -> Unit) {
+            try {
+                block()
+            } catch (e: IllegalArgumentException) {
+                issues += ValidationIssue.of(stepIdIn(e.message.orEmpty()) ?: flowId, "config", e)
+            }
+        }
+        fun configOf(id: String): JsonObject? = configs[id]?.let { runCatching { jsonParser.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+        fun strings(el: JsonElement?): List<String?>? = (el as? JsonArray)?.map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+        val withEdges = buildSet {
+            edgesObj["edges"]?.jsonArray?.forEach { el -> el.jsonObject["from"]?.jsonPrimitive?.content?.let(::add) }
+            edgesObj["conditional_edges"]?.jsonArray?.forEach { el -> el.jsonObject["from"]?.jsonPrimitive?.content?.let(::add) }
+        }
+        val targeted = buildAdjacency(edgesObj).values.flatten().toSet()
+        val implied = mutableMapOf<String, MutableList<String>>()
+        val owner = mutableMapOf<String, String>()
+
+        /** [branch] is the Parallel branch (from 1) the step is in; null inside a For each or Loop step. */
+        fun checkStep(id: String, flowId: String, branch: Int?) {
+            val at = listOfNotNull<Pair<String, Any?>>("nodeId" to flowId, "stepId" to id, branch?.let { "branch" to it }).toTypedArray()
+            fun pick(inside: AgentMessage, inBranch: AgentMessage) = if (branch == null) inside else inBranch
+            requireInput(id in nodeIds, pick(AgentMessage.AGENT_INNER_STEP_UNKNOWN, AgentMessage.AGENT_BRANCH_STEP_UNKNOWN), *at)
+            requireInput(
+                id != flowId && id != entryPoint,
+                pick(AgentMessage.AGENT_INNER_STEP_NOT_ALLOWED, AgentMessage.AGENT_BRANCH_STEP_NOT_ALLOWED), *at
+            )
+            val previous = owner.put(id, flowId)
+            if (previous != null) {
+                if (previous == flowId || nodeTypeById[previous] == nodeTypeById[flowId] && nodeTypeById[flowId] == "PARALLEL")
+                    invalidInput(AgentMessage.AGENT_STEP_IN_TWO_BRANCHES, "stepId" to id)
+                else invalidInput(AgentMessage.AGENT_STEP_IN_TWO_FLOWS, "stepId" to id, "first" to previous, "second" to flowId)
+            }
+            val kind = GraphNodeTypes.kinds[nodeTypeById[id]]
+            requireInput(
+                kind == "llm" || kind == "memory",
+                pick(AgentMessage.AGENT_INNER_STEP_TYPE_INVALID, AgentMessage.AGENT_BRANCH_STEP_TYPE_INVALID),
+                *at, "nodeType" to nodeTypeById[id]
+            )
+            requireInput(id !in withEdges && id !in targeted, when (nodeTypeById[flowId]) {
+                "FOR_EACH" -> AgentMessage.AGENT_FOR_EACH_STEP_HAS_EDGES
+                "LOOP" -> AgentMessage.AGENT_LOOP_STEP_HAS_EDGES
+                else -> AgentMessage.AGENT_BRANCH_STEP_HAS_EDGES
+            }, *at)
+            val stepConfig = configOf(id)
+            // Branches run side by side and can't share one answer, whether a step names it or a
+            // GENERATION step writes it by default; a Loop's passes run one after another.
+            requireInput(
+                nodeTypeById[flowId] == "LOOP" || !GraphDataFlow.writesAnswer(nodeTypeById[id], stepConfig),
+                pick(AgentMessage.AGENT_INNER_STEP_WRITES_ANSWER, AgentMessage.AGENT_BRANCH_STEP_WRITES_ANSWER), *at
+            )
+            val tools = strings(stepConfig?.get("tools")).orEmpty()
+            requireInput(branch == null || tools.isEmpty(), AgentMessage.AGENT_BRANCH_STEP_CALLS_TOOLS, *at)
+            requireInput("spawn_agent" !in tools, AgentMessage.AGENT_INNER_STEP_USES_HELPERS, *at)
+            // Its pause would run every branch again when the person replies.
+            requireInput("ask_user" !in tools, AgentMessage.AGENT_INNER_STEP_ASKS_PERSON, *at)
+        }
+
+        fun chain(flowId: String, steps: List<String>) {
+            implied.getOrPut(flowId) { mutableListOf() }.add(steps.first())
+            steps.zipWithNext { a, b -> implied.getOrPut(a) { mutableListOf() }.add(b) }
+        }
+
+        fun intIn(el: JsonElement?, range: IntRange, default: Int, nodeId: String, setting: String): Int {
+            if (el == null || el is JsonNull) return default
+            val value = (el as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+            if (value == null || value !in range) {
+                invalidInput(AgentMessage.AGENT_FLOW_SETTING_OUT_OF_RANGE,
+                    "nodeId" to nodeId, "setting" to setting, "min" to range.first, "max" to range.last)
+            }
+            return value
+        }
+
+        nodeIds.filter { nodeTypeById[it] == "FOR_EACH" }.forEach { fid -> guard(fid) {
+            val config = configOf(fid)
+            val steps = strings(config?.get("steps"))
+            if (config == null || steps.isNullOrEmpty() || steps.any { it.isNullOrBlank() }) {
+                invalidInput(AgentMessage.AGENT_FOR_EACH_STEPS_MISSING, "nodeId" to fid)
+            }
+            val items = config["items"]?.takeIf { it !is JsonNull }
+            val itemsFrom = config["itemsFrom"]?.takeIf { it !is JsonNull }
+            requireInput((items == null) != (itemsFrom == null), AgentMessage.AGENT_FOR_EACH_ITEMS_SOURCE, "nodeId" to fid)
+            requireInput(items == null || items is JsonArray, AgentMessage.AGENT_FOR_EACH_ITEMS_NOT_LIST, "nodeId" to fid)
+            requireInput(
+                itemsFrom == null || (itemsFrom as? JsonPrimitive)?.takeIf { it.isString }?.content?.isNotBlank() == true,
+                AgentMessage.AGENT_FOR_EACH_ITEMS_FROM_INVALID, "nodeId" to fid
+            )
+            val saves = (config["saves"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            requireInput(
+                saves != null && outputKeyPattern.matches(saves) && saves != "generated_response",
+                AgentMessage.AGENT_FOR_EACH_SAVES_INVALID, "nodeId" to fid
+            )
+            intIn(config["maxParallel"], 1..10, 5, fid, "maxParallel")
+            val maxItems = intIn(config["maxItems"], 1..100, 20, fid, "maxItems")
+            val itemCount = (items as? JsonArray)?.size ?: 0
+            requireInput(itemCount <= maxItems, AgentMessage.AGENT_FOR_EACH_TOO_MANY_ITEMS, "nodeId" to fid, "count" to itemCount, "max" to maxItems)
+            config["blind"]?.takeIf { it !is JsonNull }?.let { blind ->
+                val key = (blind as? JsonPrimitive)?.takeIf { it.isString }?.content
+                requireInput(
+                    key != null && outputKeyPattern.matches(key) && key != "generated_response" && key != saves,
+                    AgentMessage.AGENT_FOR_EACH_BLIND_INVALID, "nodeId" to fid
+                )
+            }
+            config["minKeyedVendors"]?.takeIf { it !is JsonNull }?.let {
+                val vendors = (items as? JsonArray)?.count { item -> (item as? JsonObject)?.get("vendor") != null } ?: 0
+                requireInput(vendors > 0, AgentMessage.AGENT_FOR_EACH_KEYED_VENDORS_NEED_ITEMS, "nodeId" to fid)
+                intIn(it, 1..10, 1, fid, "minKeyedVendors")
+            }
+            val ids = steps.map { it!! }
+            ids.forEach { checkStep(it, fid, branch = null) }
+            chain(fid, ids)
+        } }
+
+        nodeIds.filter { nodeTypeById[it] == "LOOP" }.forEach { lid -> guard(lid) {
+            val config = configOf(lid)
+            val steps = strings(config?.get("steps"))
+            if (config == null || steps.isNullOrEmpty() || steps.any { it.isNullOrBlank() }) {
+                invalidInput(AgentMessage.AGENT_LOOP_STEPS_MISSING, "nodeId" to lid)
+            }
+            val exit = config["exit"] as? JsonObject ?: invalidInput(AgentMessage.AGENT_LOOP_EXIT_MISSING, "nodeId" to lid)
+            val key = (exit["key"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            requireInput(!key.isNullOrBlank(), AgentMessage.AGENT_LOOP_EXIT_KEY_MISSING, "nodeId" to lid)
+            val type = (exit["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: "value"
+            requireInput(
+                type in setOf("value", "bool", "list_empty"),
+                AgentMessage.AGENT_LOOP_EXIT_TYPE_INVALID, "nodeId" to lid, "type" to type
+            )
+            val value = exit["value"]
+            requireInput(
+                type != "value" || value is JsonPrimitive && value.isString ||
+                    value is JsonArray && value.isNotEmpty() && value.all { it is JsonPrimitive && it.isString },
+                AgentMessage.AGENT_LOOP_EXIT_VALUE_MISSING, "nodeId" to lid
+            )
+            requireInput(
+                config["maxPasses"] != null && config["maxPasses"] !is JsonNull,
+                AgentMessage.AGENT_LOOP_MAX_PASSES_MISSING, "nodeId" to lid
+            )
+            intIn(config["maxPasses"], 1..10, 1, lid, "maxPasses")
+            val ids = steps.map { it!! }
+            ids.forEach { checkStep(it, lid, branch = null) }
+            chain(lid, ids)
+        } }
+
+        nodeIds.filter { nodeTypeById[it] == "PARALLEL" }.forEach { pid -> guard(pid) {
+            val config = configOf(pid)
+            val branches = (config?.get("branches") as? JsonArray)?.map { strings(it) }
+            if (config == null || branches == null || branches.size < 2 ||
+                branches.any { b -> b.isNullOrEmpty() || b.any { it == null } }) {
+                invalidInput(AgentMessage.AGENT_PARALLEL_BRANCHES_INVALID, "nodeId" to pid)
+            }
+            val join = strings(config["join"])
+            if (join.isNullOrEmpty() || join.any { it.isNullOrBlank() }) {
+                invalidInput(AgentMessage.AGENT_PARALLEL_JOIN_MISSING, "nodeId" to pid)
+            }
+            branches.forEachIndexed { i, branch ->
+                val steps = branch!!.map { it!! }
+                steps.forEach { checkStep(it, pid, branch = i + 1) }
+                chain(pid, steps)
+            }
+        } }
+        return implied
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
@@ -317,9 +801,7 @@ object GraphValidationService {
         return try {
             jsonParser.parseToJsonElement(edgesJson).jsonObject
         } catch (e: Exception) {
-            throw IllegalArgumentException(
-                "edges is not valid JSON: ${e.message}"
-            )
+            throw InvalidInputException(AgentMessage.AGENT_EDGES_INVALID_JSON, cause = e)
         }
     }
 }

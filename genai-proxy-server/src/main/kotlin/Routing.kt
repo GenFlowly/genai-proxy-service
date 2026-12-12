@@ -6,12 +6,19 @@ import com.genflowly.activity.agent.registerCreateGraphAgentRoutes
 import com.genflowly.activity.agent.registerDeleteAgentRoutes
 import com.genflowly.activity.agent.registerForkAgentRoutes
 import com.genflowly.activity.agent.registerGetAgentRoutes
+import com.genflowly.activity.agent.registerAgentSpecRoutes
+import com.genflowly.activity.agent.registerProviderStatsRoutes
 import com.genflowly.activity.agent.registerGetCustomerAgentsRoutes
 import com.genflowly.activity.agent.registerNodePresetRoutes
+import com.genflowly.activity.helper.registerHelperAdminRoutes
+import com.genflowly.activity.helper.registerHelperRoutes
 import com.genflowly.activity.agent.registerUpdateAgentRoutes
+import com.genflowly.activity.versioning.registerVersioningRoutes
+import com.genflowly.activity.agent.registerAgentTestRunRoutes
 import com.genflowly.activity.conversation.registerCreateConversationShareRoutes
 import com.genflowly.activity.conversation.registerCreateConversationTitleRoutes
 import com.genflowly.activity.conversation.registerDeleteConversationRoutes
+import com.genflowly.activity.conversation.registerGetActivityDetailRoutes
 import com.genflowly.activity.conversation.registerGetConversationMetaRoutes
 import com.genflowly.activity.conversation.registerGetConversationRoutes
 import com.genflowly.activity.conversation.registerGetConversationSharedUsersRoutes
@@ -63,6 +70,7 @@ import com.genflowly.activity.admin.registerSystemVendorApiKeysRoutes
 import com.genflowly.activity.attachment.registerAttachmentRoutes
 import com.genflowly.activity.account.registerAccountRoutes
 import com.genflowly.activity.indexing.registerIndexingRoutes
+import com.genflowly.activity.memory.registerMemoryAdminRoutes
 import com.genflowly.activity.memory.registerMemoryRoutes
 import com.genflowly.activity.notes.registerNotesRoutes
 import com.genflowly.activity.voice.registerGetVoiceModelsRoutes
@@ -138,6 +146,7 @@ object Routes {
     const val GET_AI_USAGE = "$API_V1/message/usage"
     const val GET_CUSTOMER_CONVERSATIONS_PAGINATED = "$API_V1/conversations"
     const val DELETE_CONVERSATION = "$API_V1/conversation/{conversationId}"
+    const val MESSAGE_ACTIVITY_DETAIL = "$API_V1/conversation/{conversationId}/messages/{messageId}/activity-detail"
     // Flat paths with ?conversationId= query params — path-embedded ids fragment
     // the per-route metrics (development.md "API metrics & dashboards").
     const val PIN_CONVERSATION = "$API_V1/conversation/pin"
@@ -181,9 +190,21 @@ object Routes {
     const val CREATE_AGENT = "$API_V1/agents"
     const val CREATE_GRAPH_AGENT = "$API_V1/agents/graph"
     const val GET_AGENT = "$API_V1/agents/{graphId}"
+    const val AGENT_VALIDATION = "$API_V1/agents/{graphId}/validation"
+    const val AGENT_SPEC_VALIDATE = "$API_V1/agents/validate"
+    const val AGENT_SPEC_RENDER = "$API_V1/agents/spec"
+    const val AGENT_DRAFT_CHECK = "$API_V1/agents/check"
+    const val AGENT_SPEC_IMPORT = "$API_V1/agents/import"
+    const val AGENT_SPEC_EXPORT = "$API_V1/agents/{graphId}/export"
+    const val ITEM_VERSIONS = "$API_V1/versioning/{type}/{entityId}/versions"
+    const val ITEM_VERSION = "$API_V1/versioning/{type}/{entityId}/versions/{version}"
+    const val ITEM_DRAFT = "$API_V1/versioning/{type}/{entityId}/draft"
+    const val ITEM_COMMIT = "$API_V1/versioning/{type}/{entityId}/commit"
+    const val ITEM_RESTORE = "$API_V1/versioning/{type}/{entityId}/restore"
     const val UPDATE_AGENT = "$API_V1/agents/{graphId}"
     const val DELETE_AGENT = "$API_V1/agents/{graphId}"
     const val FORK_AGENT = "$API_V1/agents/{graphId}/fork"
+    const val AGENT_PROVIDER_STATS = "$API_V1/agents/{graphId}/provider-stats"
 
     const val DEVELOPER_API_KEYS = "$API_V1/developer/api-keys"
     const val DEVELOPER_API_KEY = "$API_V1/developer/api-keys/{keyId}"
@@ -208,6 +229,12 @@ object Routes {
     const val ADMIN_DEFAULT_GRAPH = "$API_V1/admin/default-graph"
     const val ADMIN_SYSTEM_AGENTS = "$API_V1/admin/system-agents"
 
+    const val HELPERS = "$API_V1/helpers"
+    const val HELPER = "$API_V1/helpers/{helperId}"
+    const val ADMIN_HELPERS_MIGRATE = "$API_V1/admin/helpers/migrate"
+    const val AGENT_TEST_RUNS = "$API_V1/agents/{graphId}/test-runs"
+    const val AGENT_TEST_RUN = "$API_V1/agents/{graphId}/test-runs/{runId}"
+    const val ADMIN_MEMORIES_MIGRATE_HISTORY = "$API_V1/admin/memories/migrate-history"
     const val NODE_PRESETS = "$API_V1/node-presets"
     const val ADMIN_NODE_PRESETS = "$API_V1/admin/node-presets"
     const val ADMIN_NODE_PRESET = "$API_V1/admin/node-presets/{presetId}"
@@ -272,7 +299,14 @@ fun Application.configureRouting(
     conversationIndexingService: com.genflowly.service.ConversationIndexingService,
     contentReportService: com.genflowly.service.ContentReportService,
     blockService: com.genflowly.service.BlockService,
+    helperService: com.genflowly.service.HelperService,
+    helperMigrationService: com.genflowly.service.HelperMigrationService,
+    agentSpecService: com.genflowly.service.AgentSpecService,
+    providerStatsService: com.genflowly.service.ProviderStatsService,
     appConfig: AppConfig,
+    versioningService: com.genflowly.service.VersioningService,
+    agentTestRuns: com.genflowly.repository.AgentTestRunRepository,
+    activityDetails: com.genflowly.repository.ActivityDetailRepository,
 ) {
     routing {
         get(Routes.API_ROOT) {
@@ -318,7 +352,8 @@ fun Application.configureRouting(
         registerSaveAIConfigPreferencesRoutes(customerProfileService, customerCredentialsService)
         registerGetConversationRoutes(customerProfileService, conversationService)
         registerGetConversationMetaRoutes(customerProfileService, conversationService)
-        registerCreateInstructionRoutes(instructionService, customerProfileService)
+        registerGetActivityDetailRoutes(customerProfileService, conversationService, activityDetails)
+        registerCreateInstructionRoutes(instructionService, customerProfileService, versioningService)
         registerCreateInstructionShareRoutes(instructionService, customerProfileService)
         registerCreateConversationShareRoutes(customerProfileService, conversationManagementService)
         registerGetConversationSharedUsersRoutes(customerProfileService, conversationManagementService)
@@ -345,7 +380,11 @@ fun Application.configureRouting(
         registerCreateAgentRoutes(graphService, customerProfileService)
         registerCreateGraphAgentRoutes(graphService, customerProfileService)
         registerGetAgentRoutes(graphService, customerProfileService)
+        registerAgentSpecRoutes(agentSpecService, customerProfileService)
+        registerProviderStatsRoutes(providerStatsService, customerProfileService)
         registerUpdateAgentRoutes(graphService, customerProfileService, appConfig)
+        registerVersioningRoutes(versioningService, customerProfileService)
+        registerAgentTestRunRoutes(agentTestRuns, customerProfileService)
         registerForkAgentRoutes(graphService, customerProfileService)
         registerCustomerRequestAgentRoutes(customerRequestAgentMapService, customerProfileService)
         registerDeleteAgentRoutes(graphService, customerProfileService)
@@ -374,6 +413,9 @@ fun Application.configureRouting(
         registerDefaultGraphRoutes(graphService, customerProfileService, appConfig)
         registerSystemAgentsRoutes(graphService, customerProfileService, appConfig)
         registerNodePresetRoutes(nodePresetService, customerProfileService, appConfig)
+        registerHelperRoutes(helperService, customerProfileService)
+        registerHelperAdminRoutes(helperMigrationService, customerProfileService, appConfig)
+        registerMemoryAdminRoutes(memoryService, customerProfileService, appConfig)
         registerVoiceSessionRoutes(customerProfileService, voiceSessionService)
         registerGetVoiceModelsRoutes(aiModelsService, customerProfileService)
         registerVoiceClientSecretRoutes(customerProfileService, voiceSessionService)

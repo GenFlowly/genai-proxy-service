@@ -72,9 +72,20 @@ export const endpoints = {
     completeOnboarding: `${BASE}${API_PREFIX}/profile/onboarding-completed`,
     aiDataConsent: `${BASE}${API_PREFIX}/profile/ai-data-consent`,
     getCustomerAgents: `${BASE}${API_PREFIX}/agents`,
+    versioning: `${BASE}${API_PREFIX}/versioning`,
     getRequestAgents: `${BASE}${API_PREFIX}/request-agents`,
     requestAgentMapping: (requestType: string) => `${BASE}${API_PREFIX}/request-agents/${requestType}`,
     getAgent: (graphId: string) => `${BASE}${API_PREFIX}/agents/${graphId}`,
+    agentValidation: (graphId: string) => `${BASE}${API_PREFIX}/agents/${graphId}/validation`,
+    agentTestRuns: (graphId: string) => `${BASE}${API_PREFIX}/agents/${encodeURIComponent(graphId)}/test-runs`,
+    agentSpec: `${BASE}${API_PREFIX}/agents/spec`,
+    agentCheck: `${BASE}${API_PREFIX}/agents/check`,
+    agentSpecValidate: `${BASE}${API_PREFIX}/agents/validate`,
+    agentSpecImport: `${BASE}${API_PREFIX}/agents/import`,
+    agentSpecExport: (graphId: string, format: string) =>
+        `${BASE}${API_PREFIX}/agents/${graphId}/export?format=${encodeURIComponent(format)}`,
+    helpers: `${BASE}${API_PREFIX}/helpers`,
+    helper: (helperId: string) => `${BASE}${API_PREFIX}/helpers/${helperId}`,
     forkAgent: (graphId: string) => `${BASE}${API_PREFIX}/agents/${graphId}/fork`,
     createAgentGraph: `${BASE}${API_PREFIX}/agents/graph`,
     getNodePresets: `${BASE}${API_PREFIX}/node-presets`,
@@ -93,6 +104,7 @@ export const endpoints = {
     developerApiKey: (keyId: string) => `${BASE}${API_PREFIX}/developer/api-keys/${keyId}`,
     attachments: `${BASE}${API_PREFIX}/attachments`,
     attachmentUrl: (attachmentId: string) => `${BASE}${API_PREFIX}/attachments/url?attachmentId=${encodeURIComponent(attachmentId)}`,
+    activityDetail: (conversationId: string, messageId: string) => `${BASE}${API_PREFIX}/conversation/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/activity-detail`,
     getLearnedFacts: (conversationId: string, messageId: string) => `${BASE}${API_PREFIX}/conversation/learned-facts?conversationId=${encodeURIComponent(conversationId)}&messageId=${encodeURIComponent(messageId)}`,
     // Memory ids look like "MEM#<uuid>": the "#" must be encoded, or the
     // browser drops the rest of the id as a URL fragment.

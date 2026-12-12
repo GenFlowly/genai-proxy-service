@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import UIKit
 @testable import AI_Wrapper
 
 /// The activity reducer against the shared golden logs (ActivityFixtures are copies of
@@ -310,5 +311,597 @@ struct ActivityKnowledgeSourceTests {
         let fixture = try Fixture("live_mid_turn")
         let view = reduceActivity(fixture.events, isLive: true, knowledgeSources: knowledge)
         #expect(view.knowledge.isEmpty)
+    }
+}
+
+struct ActivityAskUserTests {
+    private func events(_ lines: [String]) throws -> [ActivityEvent] {
+        try lines.map { line in
+            let json = try #require(JSONValue.parse(Data(line.utf8)))
+            return try #require(ActivityEvent(json: json))
+        }
+    }
+
+    @Test func aRoundThatAsksThePersonWaitsLikeAHumanCheck() throws {
+        let log = try events([
+            #"{"v":2,"at":0,"type":"turn.start"}"#,
+            #"{"v":2,"at":0,"type":"step.start","id":"A:1","kind":"llm","node":"A","name":"Agent"}"#,
+            #"{"v":2,"at":2300,"type":"step.end","id":"A:1","kind":"llm","node":"A","name":"Agent","duration_ms":2300,"outcome":"tool_calls","tool_calls":[{"id":"q1","name":"ask_user","args":{"question":"Which city?"}}]}"#,
+            #"{"v":2,"at":2300,"type":"step.start","id":"T:1","kind":"tools","node":"T","name":"Tools"}"#,
+            #"{"v":2,"at":2500,"type":"step.end","id":"T:1","kind":"tools","node":"T","name":"Tools","duration_ms":200,"interrupted":true,"calls":[]}"#,
+        ])
+        let view = reduceActivity(log, isLive: true, nowMs: 3000)
+        #expect(view.beats.map(\.typeName) == ["plan", "input"])
+        #expect(ActivityFormat.beatTitle(view.beats[0]) == "Decided to use the ask-the-person tool")
+        #expect(ActivityFormat.toolLabel("ask_user") == "the ask-the-person tool")
+    }
+}
+
+/// thinking.test.tsx: the thinking panel's step rows and status bar from real runs
+/// (ActivityFixtures' claim_comparison, ask_delegate, ask_research, ask_cited, loop_agent are
+/// copies of the component library's fixtures/thinking).
+private func thinking(_ name: String, live: Bool = false) throws -> (run: ThinkingRun, view: ActivityView) {
+    let fixture = try Fixture(name)
+    let view = reduceActivity(fixture.events, isLive: live)
+    return (thinkingRun(fixture.events, view: view, isLive: live), view)
+}
+
+private func row(_ run: ThinkingRun, _ name: String) throws -> ThinkingRow {
+    try #require(run.rows.first { $0.name == name })
+}
+
+private func collapsed(_ row: ThinkingRow) -> String {
+    "\(ActivityFormat.rowTitle(row)) · \(ActivityFormat.rowSummary(row, nil))"
+}
+
+struct ThinkingRunTests {
+    @Test func oneRowPerStepTheAgentRanPerItemNeverAFlowStep() throws {
+        let rows = try thinking("claim_comparison").run.rows
+        #expect(rows.map(\.name) == ["Response + claims", "Response + claims", "Extract claims", "Align", "Report", "Reviewer", "Revise"])
+        #expect(rows.map(\.itemLabel) == ["OpenAI · gpt-5.4-nano", "xAI · grok-4.3", nil, nil, nil, nil, nil])
+    }
+
+    @Test func aToolLoopIsOneRowItsCallsInTheRoundThatAskedForThem() throws {
+        let align = try row(try thinking("claim_comparison").run, "Align")
+        #expect(align.rounds.map(\.outcome) == ["tool_calls", "output"])
+        #expect(align.rounds[0].calls.map(\.view.name) == ["similarity"])
+        #expect(align.rounds[0].calls.map(\.lane) == [.similarity])
+        #expect(align.rounds[1].calls.isEmpty)
+    }
+
+    @Test func aRouteStepFoldsIntoTheStepBeforeIt() throws {
+        let reviewer = try row(try thinking("claim_comparison").run, "Reviewer")
+        #expect(reviewer.route == ActivityRoute(key: nil, value: "unsafe", to: "Revise"))
+    }
+
+    @Test func eachStepKnowsWhoReadWhatItWroteFromTheirPromptsSources() throws {
+        let run = try thinking("claim_comparison").run
+        #expect(try row(run, "Extract claims").readers.map(\.name) == ["Align"])
+        #expect(try row(run, "Report").readers.map(\.name) == ["Reviewer", "Revise"])
+        #expect(try row(run, "Revise").readers.isEmpty)
+        #expect(try row(run, "Extract claims").rounds[0].prompt?.inputs == [
+            ActivityPromptInput(key: "original_query", from: "question"),
+            ActivityPromptInput(key: "responses_blind", from: "step", node: "NODE23237AB5904", name: "Response + claims"),
+        ])
+    }
+
+    @Test func stepsThatRanAtOnceAreOneSegmentAndTheLegendReadsInOrder() throws {
+        let timeline = try #require(try thinking("claim_comparison").run.timeline)
+        #expect(timeline.segments.map(\.lane) == [.reasoning, .reasoning, .reasoning, .similarity,
+                                                  .reasoning, .reasoning, .reasoning, .reasoning])
+        #expect([timeline.segments[0].startMs, timeline.segments[0].endMs] == [2304, 15640])
+        #expect(timeline.legend.map(\.lane) == [.reasoning, .similarity])
+        #expect(timeline.legend.reduce(0) { $0 + $1.ms } <= timeline.totalMs)
+    }
+
+    @Test func theDelegateRunReadsMemoryThenReasoningBetweenEachTool() throws {
+        let timeline = try #require(try thinking("ask_delegate").run.timeline)
+        #expect(timeline.segments.map(\.lane) == [.memory, .reasoning, .todos, .reasoning, .subagent, .reasoning,
+                                                  .files, .reasoning, .documents, .reasoning, .todos, .reasoning])
+        #expect(timeline.legend.map(\.lane) == [.memory, .reasoning, .todos, .subagent, .files, .documents])
+        #expect(timeline.legend.map { ActivityFormat.laneLabel($0.lane) } == ["Memory", "Reasoning", "To-dos", "Subagent", "Files", "Documents"])
+    }
+
+    @Test func aToolWithoutALaneIsOtherEveryKnownToolHasOne() {
+        #expect(laneOfTool("my_crm_lookup") == .other)
+        #expect(laneOfTool("web_search") == .search)
+        #expect(laneOfTool("spawn_agent") == .subagent)
+        #expect(laneOfTool("generate_pdf") == .documents)
+    }
+
+    @Test func aLiveRunListsThePlannedStepsStillToCome() throws {
+        let events = [
+            #"{"v":2,"at":0,"type":"turn.start","steps":[{"node":"A","name":"Research","kind":"llm"},{"node":"B","name":"Outline","kind":"llm"}]}"#,
+            #"{"v":2,"at":10,"type":"step.start","id":"A:1","kind":"llm","node":"A","name":"Research"}"#,
+        ].compactMap { JSONValue.parse($0).flatMap(ActivityEvent.init(json:)) }
+        #expect(events.count == 2)
+        let view = reduceActivity(events, isLive: true)
+        #expect(thinkingRun(events, view: view, isLive: true).pending.map(\.name) == ["Outline"])
+        #expect(thinkingRun(events, view: view, isLive: false).pending.isEmpty)
+    }
+
+    @Test func aFinishedReplyIsAFinishedRunEvenWithoutATurnEnd() throws {
+        let events = try Fixture("claim_comparison").events.filter { $0.type != .turnEnd }
+        let view = reduceActivity(events, isLive: false)
+        let rows = thinkingRun(events, view: view, isLive: false).rows
+        #expect(rows.allSatisfy { $0.status == .done })
+        #expect(thinkingRun(events, view: view, isLive: true).rows.last?.status == .done)
+    }
+}
+
+/// The thinking panel on real runs (thinking.test.tsx "the thinking panel on real runs"): the
+/// wording each row, card and section shows.
+struct ThinkingPanelWordingTests {
+    @Test func collapsedEachStepWithItsSummaryTheRouteInTheSummary() throws {
+        let rows = try thinking("claim_comparison").run.rows
+        let lines = rows.map(collapsed)
+        #expect(lines[0].hasPrefix("Response + claims · OpenAI · gpt-5.4-nano"))
+        #expect(lines[1].hasPrefix("Response + claims · xAI · grok-4.3"))
+        #expect(lines[2] == "Extract claims · 7 atomic claims")
+        #expect(lines[3] == "Align · 2 of 12 rounds · similarity")
+        #expect(lines[4] == "Report · wrote the response")
+        #expect(lines[5] == "Reviewer · verdict = unsafe → Revise")
+        #expect(lines[6] == "Revise · wrote the response")
+    }
+
+    @Test func theHeaderCountsStepsAndToolCalls() throws {
+        let (run, view) = try thinking("claim_comparison")
+        let header = ActivityFormat.header(view)
+        #expect(header.title == "Thought for 46s")
+        #expect(ActivityFormat.stepsSummary(view, run: run, parts: header.summary) == ["7 steps", "1 tool call"])
+    }
+
+    @Test func thePromptNamesItsSourcesAndTheResponseWhereItWent() throws {
+        let run = try thinking("claim_comparison").run
+        let extract = try row(run, "Extract claims")
+        #expect(extract.rounds[0].prompt?.inputs.map(ActivityFormat.inputChip) == ["your question", "from Response + claims"])
+        #expect(extract.readers.map { L("conversation.activity.steps.chipTo", ["name": $0.name]) } == ["→ to Align"])
+        let value = try #require(responseFields(ActivityFormat.responseText(extract, nil)))
+        let keys = StepFieldsView.keys(value, extract.fields ?? [])
+        #expect(keys == ["atomic_claims"])
+        #expect(extract.fields?.first?.label == "Atomic claims")
+        #expect(value.first?.1.array?.count == 7)
+        #expect(L("conversation.activity.steps.showMore", ["count": 7 - 3]) == "Show 4 more")
+    }
+
+    @Test func aChoiceFieldKnowsItsChoices() throws {
+        let reviewer = try row(try thinking("claim_comparison").run, "Reviewer")
+        let verdict = try #require(reviewer.fields?.first { $0.key == "verdict" })
+        #expect(verdict.type == "choice")
+        #expect(verdict.choices == ["approved", "fixable", "unsafe"])
+        let value = try #require(responseFields(ActivityFormat.responseText(reviewer, nil)))
+        #expect(value.first { $0.0 == "verdict" }.map { ActivityFormat.plain($0.1) } == "unsafe")
+    }
+
+    @Test func aLoopStepShowsItsRoundsTheCallInsideThenTheResponse() throws {
+        let align = try row(try thinking("claim_comparison").run, "Align")
+        #expect(align.rounds.map { L("conversation.activity.round.label", ["round": $0.round ?? 0, "max": $0.maxRounds ?? 0]) }
+                == ["Round 1 of 12", "Round 2 of 12"])
+        #expect(ActivityFormat.roundWhat(align.rounds[0]) == "asked for similarity")
+        let card = align.rounds[0].calls[0]
+        let texts = card.raw?.args?["texts"]?.array ?? []
+        #expect(L("conversation.activity.card.texts", ["count": texts.count]) == "7 texts")
+        #expect(align.fields?.first?.label == "Agreement matrix")
+    }
+
+    @Test func toDosASubagentWithItsOwnPromptAndResponseFilesAndADocument() throws {
+        let agent = try row(try thinking("ask_delegate").run, "Agent")
+        let calls = agent.rounds.flatMap(\.calls)
+        #expect(calls.map(\.view.name) == ["write_todos", "spawn_agent", "fs_write", "generate_pdf", "write_todos"])
+        #expect(ToolCardFormat.resultLine(calls[0]) == "0 of 4 done")
+        #expect(ToolCardFormat.resultLine(calls[4]) == "3 of 4 done")
+        let subagent = calls[1]
+        let prompt = ToolCardFormat.str(subagent.raw?.args?["prompt"])
+        #expect(prompt?.contains("Write EXACTLY two sentences") == true)
+        let report = ToolCardFormat.report(subagent.view.excerpt ?? subagent.raw?.resultExcerpt)
+        #expect(report?.contains("Sunlight looks white") == true)
+        #expect(report?.contains("Report from the 'general' subagent") == false)
+        #expect(ToolCardFormat.str(calls[2].raw?.args?["path"])?.contains("summary.md") == true)
+        let pdf = calls[3].raw?.artifacts.compactMap { ToolCardFormat.str($0["filename"]) } ?? []
+        #expect(pdf == ["why-the-sky-is-blue.pdf"])
+        #expect(L("conversation.activity.card.attached") == "Attached to this reply")
+    }
+
+    @Test func searchesTheQueryItsSourcesASkippedOneSaysWhy() throws {
+        let agent = try row(try thinking("ask_research").run, "Agent")
+        let calls = agent.rounds.flatMap(\.calls)
+        let searches = calls.filter { $0.view.name == "web_search" }
+        #expect(searches.count == 4)
+        #expect(searches[0].view.query?.contains("JWST TRAPPIST-1e detection") == true)
+        #expect(searches[3].view.status == .skipped)
+        #expect(ToolCardFormat.resultLine(searches[3]).hasPrefix("Skipped"))
+        let files = calls.filter { $0.view.name == "fs_write" }
+        #expect(ToolCardFormat.str(files.first?.raw?.args?["path"])?.contains("notes.md") == true)
+    }
+
+    @Test func aCitedAnswerTheChipTheCitedSourceInItsSearchTheEvidenceCounts() throws {
+        let (run, view) = try thinking("ask_cited")
+        #expect(L("conversation.activity.steps.cites", ["cited": view.sourcesCited ?? 0, "count": view.sourcesFound])
+                == "cites 1 of 5 sources")
+        let sources = run.rows[1].rounds.flatMap(\.calls).flatMap(\.view.sources)
+        #expect(sources.filter { $0.cited == true }.map(\.source.index) == [3])
+        #expect(L("conversation.activity.evidence.citedBadge", ["index": 3]) == "cited [3]")
+        let all = view.evidence.flatMap(\.sources) + view.knowledge
+        #expect(L("conversation.activity.evidence.all", ["count": all.count]) == "All · 5")
+        #expect(all.filter { $0.cited == true }.count == 1)
+        #expect(all.filter { $0.cited == false }.count == 4)
+    }
+
+    @Test func aLoopAgentFiveStepsItsVerdictChoiceMarked() throws {
+        let rows = try thinking("loop_agent").run.rows
+        let lines = rows.map(collapsed)
+        #expect(lines.count == 5)
+        #expect(lines[0].hasPrefix("Research"))
+        #expect(lines[1].hasPrefix("Outline"))
+        #expect(lines[2].hasPrefix("Writer · pass 1 of 3"))
+        #expect(lines[3].hasPrefix("Critique · pass 1 of 3 · verdict = approved"))
+        #expect(lines[4].hasPrefix("Final check"))
+    }
+
+    @Test func theMemoryRowSaysWhatItKnowsAndARedactedOneHasNoTexts() throws {
+        let memory = try #require(try thinking("ask_delegate").run.rows.first)
+        #expect(memory.kind == "memory")
+        #expect(ActivityFormat.rowSummary(memory, nil).hasSuffix("none recalled for this"))
+        let events = try Fixture("completed_six_searches").events
+        let full = thinkingRun(events, view: reduceActivity(events, isLive: false), isLive: false).rows[0]
+        #expect(ActivityFormat.rowSummary(full, nil) == "14 things it knows about you · 2 recalled for this")
+        #expect(full.memoryTexts?.core.count == 14)
+    }
+
+    @Test func theWholeTextsWinOverTheExcerpts() throws {
+        let extract = try row(try thinking("claim_comparison").run, "Extract claims")
+        let whole = String(repeating: "The full prompt. ", count: 600) + "needle needle"
+        let texts: StepTextsById = [extract.rounds[0].stepId: StepTexts(system: "You split answers into claims.", prompt: whole)]
+        #expect(ActivityFormat.promptText(extract, texts) == whole)
+        let hits = whole.components(separatedBy: "\n").reduce(0) { $0 + StepReaderSheet.matches(of: "NEEDLE", in: $1).count }
+        #expect(hits == 2)
+    }
+}
+
+/// Running, failed and stopped steps.
+struct ThinkingStateTests {
+    private func events(_ lines: [String]) -> [ActivityEvent] {
+        lines.compactMap { JSONValue.parse($0).flatMap(ActivityEvent.init(json:)) }
+    }
+
+    private let writing = [
+        #"{"v":2,"at":0,"type":"turn.start"}"#,
+        #"{"v":2,"at":100,"type":"step.start","id":"A:1","kind":"llm","node":"A","name":"Draft","node_type":"GENERATION"}"#,
+        #"{"v":2,"at":100,"type":"step.prompt","id":"A:1","prompt":"Write a haiku","chars":13,"inputs":[{"key":"original_query","from":"question"}],"history":2}"#,
+        #"{"v":2,"at":900,"type":"step.text","id":"A:1","text":"Old pond, a frog","chars":15}"#,
+    ]
+
+    @Test func aRunningStepShowsItsPromptAtOnceAndItsResponseAsItIsWritten() {
+        let log = events(writing)
+        let view = reduceActivity(log, isLive: true, nowMs: 1200)
+        let row = thinkingRun(log, view: view, isLive: true, nowMs: 1200).rows[0]
+        #expect(row.status == .running)
+        #expect(row.durationMs == 1100)
+        #expect(row.rounds[0].prompt?.text == "Write a haiku")
+        #expect(row.rounds[0].prompt?.history == 2)
+        #expect(ActivityFormat.responseText(row, nil) == "Old pond, a frog")
+        #expect(ActivityFormat.rowSummary(row, nil) == "writing…")
+        #expect(AppTheme.nodeColor(kind: row.kind, nodeType: row.nodeType) == AppTheme.accentViolet)
+    }
+
+    @Test func aStoppedStepKeepsWhatItWroteBeforeStop() {
+        let log = events(writing)
+        let view = reduceActivity(log, isLive: false, stopReason: "cancelled")
+        let row = thinkingRun(log, view: view, isLive: false, stopReason: "cancelled").rows[0]
+        #expect(row.status == .stopped)
+        #expect(ActivityFormat.rowSummary(row, nil) == "stopped while writing")
+        #expect(ActivityFormat.responseText(row, nil) == "Old pond, a frog")
+    }
+
+    @Test func aFailedStepShowsItsErrorAndKeepsItsPrompt() {
+        let log = events(writing + [
+            #"{"v":2,"at":1500,"type":"step.end","id":"A:1","kind":"llm","node":"A","name":"Draft","duration_ms":1400,"error":"The model timed out"}"#,
+            #"{"v":2,"at":1600,"type":"turn.end","outcome":"error","duration_ms":1600}"#,
+        ])
+        let view = reduceActivity(log, isLive: false)
+        let run = thinkingRun(log, view: view, isLive: false)
+        let row = run.rows[0]
+        #expect(row.status == .failed)
+        #expect(row.last.error == "The model timed out")
+        #expect(row.rounds[0].prompt?.text == "Write a haiku")
+        #expect(ActivityFormat.rowSummary(row, nil) == "failed")
+        #expect(run.timeline?.segments.map(\.lane) == [.failed])
+    }
+
+    @Test func aFailedCallIsRedOnTheStatusBarAndSaysWhy() throws {
+        let events = try Fixture("error_turn").events
+        let view = reduceActivity(events, isLive: false)
+        let run = thinkingRun(events, view: view, isLive: false)
+        let failed = run.rows.flatMap { $0.rounds.flatMap(\.calls) }.filter { $0.view.status == .failed }
+        #expect(failed.count == 1)
+        #expect(failed[0].lane == .failed)
+        #expect(failed[0].view.error == "TimeoutError: search provider did not answer within 30s")
+        #expect(run.timeline?.segments.contains { $0.lane == .failed } == true)
+    }
+
+    @Test func aStoppedTurnStopsTheStepWhoseCallsWereRunning() throws {
+        let fixture = try Fixture("stopped_turn")
+        let view = fixture.reduce()
+        let run = thinkingRun(fixture.events, view: view, isLive: false, stopReason: fixture.stopReason)
+        let last = try #require(run.rows.last)
+        #expect(last.status == .stopped)
+        #expect(last.rounds.flatMap(\.calls).map(\.view.status) == [.stopped, .done, .done])
+    }
+
+    @Test func theDeveloperListFallsBackToTheStepsPrompt() throws {
+        let view = try Fixture("claim_comparison").reduce()
+        let extract = try #require(view.developer.first { $0.name == "Extract claims" })
+        #expect(extract.prompt?.hasPrefix("Question: Why did John Wilkes Booth") == true)
+    }
+
+    @Test func theFiveNewLaneColorsHaveLightAndDarkValues() {
+        let light = UITraitCollection(userInterfaceStyle: .light)
+        let dark = UITraitCollection(userInterfaceStyle: .dark)
+        func hex(_ color: UIColor, _ traits: UITraitCollection) -> String {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            color.resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a)
+            return String(format: "#%02x%02x%02x", Int((r * 255).rounded()), Int((g * 255).rounded()), Int((b * 255).rounded()))
+        }
+        let tokens: [(UIColor, String, String)] = [
+            (AppTheme.UI.accentRose, "#c2185b", "#ff6b9d"),
+            (AppTheme.UI.accentIndigo, "#3f51b5", "#7b8cff"),
+            (AppTheme.UI.accentOrange, "#d9480f", "#ff8a3d"),
+            (AppTheme.UI.accentLime, "#5c8d1b", "#a3d65c"),
+            (AppTheme.UI.accentCyan, "#0e7c86", "#3ec9d6"),
+        ]
+        for (color, lightHex, darkHex) in tokens {
+            #expect(hex(color, light) == lightHex)
+            #expect(hex(color, dark) == darkHex)
+        }
+    }
+}
+
+/// Every thinking-panel string the library's en.json has, Localizable.strings has too.
+struct ThinkingStringsTests {
+    @Test func everyStepsCardLaneAndReaderKeyIsLocalized() throws {
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let strings = try String(contentsOf: repo.appendingPathComponent("IOS App/AI Wrapper/en.lproj/Localizable.strings"), encoding: .utf8)
+        for key in ["steps.count_one", "steps.toolCalls_other", "steps.chipTo", "steps.samePrompt", "steps.cites",
+                    "card.todosDone", "card.itsPrompt", "card.score", "lane.reasoning", "lane.barLabel",
+                    "reader.stepOf", "reader.hits", "reader.copyAll", "round.betterQuery", "tile.steps"] {
+            #expect(strings.contains("\"conversation.activity.\(key)\" = "), "missing conversation.activity.\(key)")
+        }
+        #expect(L("conversation.activity.lane.reasoning") == "Reasoning")
+        #expect(L("conversation.activity.steps.count", ["count": 7]) == "7 steps")
+        #expect(L("conversation.activity.steps.chipTo", ["name": "Align"]) == "→ to Align")
+    }
+}
+
+/// thinking.test.tsx: a response still streaming, or kept only as the log's excerpt.
+struct ThinkingPartialResponseTests {
+    private func json(_ text: String) -> String? { closePartialJson(text)?.jsonString }
+
+    @Test func jsonCutAnywhereClosesIntoWhatWasWrittenSoFar() {
+        #expect(json(#"{"verdict":"fixable","issues":"1) The q"#) == #"{"verdict":"fixable","issues":"1) The q"}"#)
+        #expect(json(#"{"verdict":"fix"#) == #"{"verdict":"fix"}"#)
+        #expect(json(#"{"verdict":"fixable","iss"#) == #"{"verdict":"fixable"}"#)
+        #expect(json(#"{"verdict":"fixable","issues":"#) == #"{"verdict":"fixable"}"#)
+        #expect(json(#"{"claims":[{"text":"Booth shot"#) == #"{"claims":[{"text":"Booth shot"}]}"#)
+        #expect(json(#"{"n": 1."#) == "{}")
+        #expect(json(#"{"a":"x\"#) == #"{"a":"x"}"#)
+        #expect(json("{") == "{}")
+    }
+
+    @Test func onlyAResponseAskedForAsPartialParsesACut() throws {
+        let fields = [try #require(ActivityOutputField(json: JSONValue.parse(#"{"key":"verdict","type":"choice"}"#)!))]
+        #expect(responseFields(#"{"verdict":"unsa"#, fields) == nil)
+        #expect(responseFields(#"{"verdict":"unsa"#, fields, partial: true)?.map { "\($0.0)=\(ActivityFormat.plain($0.1))" } == ["verdict=unsa"])
+        #expect(responseFields(#"{"other":1"#, fields, partial: true) == nil)
+        #expect(responseFields("Plain prose", fields, partial: true) == nil)
+    }
+
+    private static let reviewerFields = #"[{"key":"verdict","label":"Verdict","type":"choice","choices":["approved","fixable","unsafe"]},{"key":"issues","label":"Issues","type":"text"}]"#
+
+    private func log(_ lines: [String]) -> [ActivityEvent] {
+        lines.compactMap { JSONValue.parse($0).flatMap(ActivityEvent.init(json:)) }
+    }
+
+    @Test func aRunningStepWithFieldsStreamsThemUnderTheirNamesNeverAsJSON() throws {
+        let events = log([
+            #"{"v":2,"at":0,"type":"turn.start"}"#,
+            #"{"v":2,"at":10,"type":"step.start","id":"R:1","kind":"llm","node":"R","name":"Reviewer","fields":\#(Self.reviewerFields)}"#,
+            #"{"v":2,"at":900,"type":"step.text","id":"R:1","text":"{\"verdict\":\"fixable\",\"issues\":\"1) The question asks","chars":52}"#,
+        ])
+        #expect(events.count == 3)
+        let row = try #require(thinkingRun(events, view: reduceActivity(events, isLive: true), isLive: true).rows.first)
+        #expect(row.last.status == .running)
+        let value = try #require(responseFields(row.last.liveText?.text, row.fields, partial: true))
+        #expect(value.map(\.0) == ["verdict", "issues"])
+        #expect(value.map { ActivityFormat.plain($0.1) } == ["fixable", "1) The question asks"])
+    }
+
+    @Test func anItemsJSONLabelFromAnOlderRunReadsAsTheItemsFirstText() throws {
+        let events = log([
+            #"{"v":2,"at":0,"type":"turn.start"}"#,
+            #"{"v":2,"at":10,"type":"step.start","id":"C:1","kind":"llm","node":"C","name":"Check evidence","forEach":"F","branch":1,"label":"{\"reference\": \"Booth acted as part of a Confederate conspiracy.\", \"instead\": \"A…"}"#,
+        ])
+        let rows = thinkingRun(events, view: reduceActivity(events, isLive: true), isLive: true).rows
+        #expect(rows.first?.itemLabel == "Booth acted as part of a Confederate conspiracy.")
+        #expect(readableLabel("OpenAI · gpt-5.4-nano") == "OpenAI · gpt-5.4-nano")
+    }
+
+    private func reviewer(_ excerpt: String) -> ThinkingRow? {
+        let quoted = JSONValue.string(excerpt).jsonString
+        let events = log([
+            #"{"v":2,"at":0,"type":"turn.start"}"#,
+            #"{"v":2,"at":10,"type":"step.start","id":"R:1","kind":"llm","node":"R","name":"Reviewer","fields":\#(Self.reviewerFields)}"#,
+            #"{"v":2,"at":900,"type":"step.end","id":"R:1","kind":"llm","node":"R","name":"Reviewer","outcome":"output","duration_ms":890,"developer":{"response_excerpt":\#(quoted)}}"#,
+            #"{"v":2,"at":950,"type":"turn.end","outcome":"completed"}"#,
+        ])
+        return thinkingRun(events, view: reduceActivity(events, isLive: false), isLive: false).rows.first
+    }
+
+    @Test func anExcerptStillShowsItsVerdictAndFieldsWithShowAllForTheRest() throws {
+        let row = try #require(reviewer(#"{"verdict": "fixable", "issues": "1) The question asks"#))
+        #expect(ActivityFormat.rowSummary(row, nil) == "verdict = fixable")
+        let text = ActivityFormat.responseText(row, nil)
+        let value = try #require(responseFields(text, row.fields, partial: true))
+        #expect(value.first { $0.0 == "issues" }.map { ActivityFormat.plain($0.1) } == "1) The question asks")
+        // Cut: the whole excerpt doesn't parse, so Show all follows the fields.
+        #expect(responseFields(text, row.fields) == nil)
+    }
+
+    @Test func aVerdictCutMidWordIsNotAVerdict() throws {
+        let row = try #require(reviewer(#"{"verdict": "fixa"#))
+        #expect(!ActivityFormat.rowSummary(row, nil).contains("verdict ="))
+    }
+}
+
+/// thinking.test.tsx: a prompt that carries earlier steps' data, list items and the run's ids.
+struct ThinkingPromptAndItemTests {
+    private let inputs = [
+        ActivityPromptInput(key: "original_query", from: "question"),
+        ActivityPromptInput(key: "answers", from: "step", node: "A", name: "Response + claims"),
+        ActivityPromptInput(key: "claims", from: "step", node: "B", name: "Extract claims"),
+    ]
+
+    @Test func foldsEachJSONBlockIntoTheStepItCameFromInOrder() {
+        let text = [
+            "Question: Who killed Lincoln?",
+            "",
+            "Answers, shuffled:",
+            #"[{"label": "Answer A", "result": {"answer": "Booth did."}}]"#,
+            "",
+            "Claims:",
+            #"[{"id": "c1", "text": "Booth shot Lincoln."}, {"id": "c2", "text": "In 1865."}]"#,
+            "",
+            "Align every claim with each answer.",
+        ].joined(separator: "\n")
+        #expect(promptParts(text, inputs: inputs) == [
+            .text("Question: Who killed Lincoln?"),
+            .data(name: "Response + claims"),
+            .data(name: "Extract claims"),
+            .text("Align every claim with each answer."),
+        ])
+    }
+
+    @Test func aBlockCutAtTheEndOfAnExcerptStillFoldsUnmatchedBlocksNameNoStep() {
+        #expect(promptParts(#"Answers:\#n[{"label": "Answer A", "result": {"answer": "Boo"#, inputs: inputs) == [.data(name: nil)])
+        #expect(promptParts("Plain question only.", inputs: inputs) == [.text("Plain question only.")])
+    }
+
+    @Test func theOpenStepShowsTheProseAndALineNamingTheStepNeverTheJSON() throws {
+        let preview = ActivityFormat.promptPreview(
+            #"Question: Who killed Lincoln?\#n\#nAnswers:\#n[{"label": "Answer A", "result": {"answer": "Booth did it for the South."}}]"#,
+            inputs: Array(inputs.prefix(2)))
+        #expect(preview.prose == "Question: Who killed Lincoln?")
+        #expect(preview.plus == "Plus what Response + claims wrote")
+        #expect(preview.folded)
+        let events = try Fixture("claim_comparison").events
+        let prompt = try #require(events.first { $0.type == .stepPrompt && $0.id == "NODAE48C22970A6:1" })
+        let claim = ActivityFormat.promptPreview(try #require(prompt.prompt), inputs: prompt.inputs ?? [])
+        #expect(claim.prose == "Question: Why did John Wilkes Booth assassinate Abraham Lincoln?")
+        #expect(claim.plus == "Plus what Response + claims wrote")
+    }
+
+    private func fields(_ json: String) -> [ActivityOutputField] {
+        JSONValue.parse(json)?.array?.compactMap(ActivityOutputField.init(json:)) ?? []
+    }
+
+    @Test func aListItemReadsAsItsFirstRealTextAShortLabelAndTheRestAsFacts() throws {
+        let itemFields = fields(#"[{"key":"answer","type":"text"},{"key":"claim","type":"text"},{"key":"confidence","type":"choice","choices":["high","low"]},{"key":"source","label":"Source","type":"text"}]"#)
+        let first = StepFieldsView.listItem(JSONValue.parse(#"{"claim":"Booth killed Lincoln.","confidence":"high","source":"general knowledge (widely documented record)"}"#)!, fields: itemFields)
+        #expect(first.main == "Booth killed Lincoln.")
+        #expect(first.facts.contains("Source: general knowledge (widely documented record)"))
+        let second = StepFieldsView.listItem(JSONValue.parse(#"{"answer":"Answer A","claim":"Booth acted for the Confederacy."}"#)!, fields: itemFields)
+        #expect(second.main == "Booth acted for the Confederacy.")
+        #expect(second.facts == ["Answer: Answer A"])
+    }
+
+    @Test func idsNeverShowIdListsDropAsidesGoARepeatOfTheItemTextGoes() throws {
+        let matrixFields = fields(#"[{"key":"fact","type":"text"},{"key":"reference","type":"text"},{"key":"labels","type":"text"},{"key":"agree","label":"Agreeing claims","type":"list"}]"#)
+        let item = StepFieldsView.listItem(JSONValue.parse(#"{"fact":"Lincoln was assassinated by John Wilkes Booth.","reference":"Lincoln was assassinated by John Wilkes Booth.","labels":"Answer A: agree (c7934a77b6f); Answer B: agree (c6f39e43e77)","agree":["c7934a77b6f","c91d49f12bd"]}"#)!, fields: matrixFields)
+        #expect(item.main == "Lincoln was assassinated by John Wilkes Booth.")
+        #expect(item.facts == ["Labels: Answer A: agree; Answer B: agree"])
+        #expect(withoutIds("Agreeing claims: cb106830910") == "Agreeing claims:")
+    }
+
+    @Test func theAlignResponseShowsNoIdsOnTheRealRun() throws {
+        let events = try Fixture("claim_comparison").events
+        let run = thinkingRun(events, view: reduceActivity(events, isLive: false), isLive: false)
+        let align = try #require(run.rows.first { $0.name == "Align" })
+        let value = try #require(responseFields(ActivityFormat.responseText(align, nil), align.fields, partial: true))
+        let matrix = try #require(value.first { $0.0 == "matrix" }?.1.array)
+        let listFields = align.fields?.first { $0.key == "matrix" }?.fields ?? []
+        for item in matrix {
+            let parts = StepFieldsView.listItem(item, fields: listFields)
+            let line = ([parts.main ?? ""] + parts.facts).joined(separator: " ")
+            #expect(line.range(of: "c[0-9a-f]{10}", options: .regularExpression) == nil)
+        }
+    }
+
+    @Test func evidenceGroupsTakeTheStorysNumberAndTitle() throws {
+        let events = try Fixture("ask_cited").events
+        let view = reduceActivity(events, isLive: false)
+        let run = thinkingRun(events, view: view, isLive: false)
+        let group = try #require(view.evidence.first)
+        let step = try #require(ActivityFormat.stepOf(run, stepId: group.stepId))
+        #expect(step.n == 1)
+        #expect(step.title == "Agent")
+    }
+
+    @Test func theSubagentsResponseIsTheTracesWholeResponse() throws {
+        let events = try Fixture("ask_delegate").events
+        let run = thinkingRun(events, view: reduceActivity(events, isLive: false), isLive: false)
+        let call = try #require(run.rows.flatMap { $0.rounds.flatMap(\.calls) }.first { $0.view.name == "spawn_agent" })
+        let last = call.raw?.details?["subagent_trace"]?.array?.last
+        #expect(ToolCardFormat.str(last?["response"])?.hasSuffix("the sky mostly appears blue.") == true)
+    }
+}
+
+/// thinking.test.tsx: the summary's fallback, the Answered row's attachments, a running round's cap.
+struct ThinkingSummaryFallbackTests {
+    @Test func aShortLineIsTheSummaryElseWhereTheStepSavedIt() throws {
+        let events = try Fixture("loop_agent").events
+        let rows = thinkingRun(events, view: reduceActivity(events, isLive: false), isLive: false).rows
+        let lines = rows.map(collapsed)
+        #expect(lines[0].hasPrefix("Research · saved as facts"))
+        #expect(lines[1].hasPrefix("Outline · saved as outline"))
+        #expect(lines[3].hasPrefix("Critique · pass 1 of 3 · verdict = approved"))
+        #expect(lines[4] == "Final check · Ready")
+    }
+
+    @Test func answeredCountsTheRunsAttachments() throws {
+        let events = try Fixture("ask_delegate").events
+        let run = thinkingRun(events, view: reduceActivity(events, isLive: false), isLive: false)
+        #expect(ActivityFormat.attachmentCount(run) == 1)
+        #expect(L("conversation.activity.steps.attachments", ["count": 1]) == "1 attachment")
+        #expect(L("conversation.activity.steps.attachments", ["count": 2]) == "2 attachments")
+    }
+
+    @Test func aRunningRoundBorrowsTheCapOfAnEarlierRound() throws {
+        let events = try Fixture("ask_delegate").events.filter { !($0.id == "NODF271C9B20016:6" && $0.type == .stepEnd) && $0.type != .turnEnd }
+        let run = thinkingRun(events, view: reduceActivity(events, isLive: true, nowMs: 14000), isLive: true, nowMs: 14000)
+        let agent = try #require(run.rows.first { $0.name == "Agent" })
+        #expect(agent.last.status == .running)
+        #expect(agent.last.maxRounds == nil)
+        #expect(agent.rounds.first { $0.maxRounds != nil }?.maxRounds == 40)
+        #expect(ActivityFormat.roundLabel(agent, agent.last, index: agent.rounds.count - 1) == "Round 6 of 40")
+    }
+}
+
+/// thinking.test.tsx "a step that waited for the person".
+struct ThinkingResumedStepTests {
+    @Test func isOneRowOnceTheRunResumesAfterTheReply() {
+        let events = [
+            #"{"v":2,"at":0,"type":"turn.start"}"#,
+            #"{"v":2,"at":258,"type":"step.start","id":"H:1","kind":"input","node":"H","name":"Confirm with a person"}"#,
+            #"{"v":2,"at":1568,"type":"step.end","id":"H:1","kind":"input","node":"H","name":"Confirm with a person","duration_ms":1310,"interrupted":true}"#,
+            #"{"v":2,"at":1602,"type":"step.start","id":"H:2","kind":"input","node":"H","name":"Confirm with a person"}"#,
+            #"{"v":2,"at":1624,"type":"step.end","id":"H:2","kind":"input","node":"H","name":"Confirm with a person","duration_ms":21}"#,
+            #"{"v":2,"at":1700,"type":"step.start","id":"A:1","kind":"llm","node":"A","name":"Agent"}"#,
+            #"{"v":2,"at":5400,"type":"step.end","id":"A:1","kind":"llm","node":"A","name":"Agent","outcome":"answer","duration_ms":3700}"#,
+            #"{"v":2,"at":5557,"type":"turn.end","outcome":"completed","duration_ms":5557}"#,
+        ].compactMap { JSONValue.parse($0).flatMap(ActivityEvent.init(json:)) }
+        #expect(events.count == 8)
+        let rows = thinkingRun(events, view: reduceActivity(events, isLive: false), isLive: false).rows
+        #expect(rows.map(\.name) == ["Confirm with a person", "Agent"])
+        #expect(rows.map(\.status) == [.done, .done])
+        #expect(rows.map(\.rounds.count) == [2, 1])
     }
 }

@@ -5,7 +5,7 @@
   "proxy": "http://127.0.0.1:8080",
   "dependencies": {
     "@auth0/auth0-react": "^2.11.0",
-    "@genflowly/component-library": "^0.1.168",
+    "@genflowly/component-library": "^0.1.221",
     "@sentry/react": "^11.17.0",
     "@tanstack/react-query": "^5.105.0",
     "@testing-library/dom": "^10.4.1",
@@ -33,7 +33,8 @@
     "test:coverage": "react-scripts test --coverage --watchAll=false --setupFilesAfterEnv '<rootDir>/src/test/setupTests.ts'",
     "test:diff": "node scripts/check-coverage.js",
     "eject": "react-scripts eject",
-    "prepare": "husky"
+    "prepare": "husky",
+    "postinstall": "patch-package"
   },
   "jest": {
     "collectCoverageFrom": [
@@ -80,7 +81,8 @@
   "devDependencies": {
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
-    "husky": "^9.1.7"
+    "husky": "^9.1.7",
+    "patch-package": "8.0.1"
   },
   "overrides": {
     "@svgr/webpack": "^8.1.0",

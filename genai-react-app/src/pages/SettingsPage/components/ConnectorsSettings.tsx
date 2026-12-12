@@ -24,6 +24,7 @@ import {
     suggestedCredentialRef,
 } from '../../../services/connectorsService'
 import styles from './ConnectorsSettings.module.scss'
+import { serverMessageText } from '../../../utils/serverMessage'
 
 /** Credentials stored from this page are plain secret values, not OAuth. */
 const AUTH_TYPE = 'api_key'
@@ -172,7 +173,7 @@ export function ConnectorsSettings(): React.ReactElement {
                 credentialRef: effectiveCredentialRef(),
             })
             if (!result.ok) {
-                setPreviewError(result.error || t('settingsPage.connectorsSettings.previewErrorToast'))
+                setPreviewError(serverMessageText(result, t('settingsPage.connectorsSettings.previewErrorToast')))
                 return
             }
             setPreview(result)
@@ -252,7 +253,7 @@ export function ConnectorsSettings(): React.ReactElement {
                 headers: MCP_AUTH_HEADERS,
             })
             if (!result.ok) {
-                setDiscoverError(result.error || t('settingsPage.connectorsSettings.discoverErrorToast'))
+                setDiscoverError(serverMessageText(result, t('settingsPage.connectorsSettings.discoverErrorToast')))
                 return
             }
             setDiscovery(result)

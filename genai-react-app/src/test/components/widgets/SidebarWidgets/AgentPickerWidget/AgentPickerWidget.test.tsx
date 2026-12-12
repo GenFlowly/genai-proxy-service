@@ -77,12 +77,12 @@ describe('AgentPickerWidget', () => {
         setup();
     });
 
-    it('lists agents, hiding internal request agents', async () => {
+    it('lists agents, hiding the agents behind app features', async () => {
         mockGetCustomerAgents.mockResolvedValue({
             agents: [
                 agent({ graphId: 'GRP-SYS', name: 'Default Smart Agent', isSystem: true, isDefault: true }),
                 agent({ graphId: 'GRP-OWN', name: 'My Agent' }),
-                agent({ graphId: 'GRP-TITLE', name: 'ConversationTitleAgent', isSystem: true, requestType: 'CONVERSATION_TITLE' }),
+                agent({ graphId: 'GRP-TITLE', name: 'ConversationTitleAgent', isSystem: true, category: 'TITLE_CREATOR' }),
             ],
         });
 
@@ -99,7 +99,7 @@ describe('AgentPickerWidget', () => {
                 // No category attribute (pre-category response) → treated as CONVERSATION
                 agent({ graphId: 'GRP-LEGACY', name: 'Legacy Agent', isDefault: true }),
                 agent({ graphId: 'GRP-CONV', name: 'Chat Agent', category: 'CONVERSATION' }),
-                // Unmapped memory agent (no requestType) must STILL be hidden via category
+                // A memory agent, mapped to a feature or not, is hidden by its category
                 agent({ graphId: 'GRP-MEM', name: 'My Memory Agent', category: 'MEMORY' }),
                 agent({ graphId: 'GRP-TITLE', name: 'My Title Agent', category: 'TITLE_CREATOR' }),
             ],

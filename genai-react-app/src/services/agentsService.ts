@@ -1,7 +1,9 @@
+import type { AgentGraph } from '@genflowly/component-library'
 import { HttpMethod } from '../constants/http'
 import { endpoints } from '../config/endpoints'
 import {
     Agent,
+    AgentValidationResponse,
     CreateGraphAgentRequest,
     CreateGraphAgentResponse,
     ForkAgentResponse,
@@ -17,12 +19,13 @@ import {
     REQUEST_AGENTS_QUERY_KEY,
 } from '../hooks/queries/queryKeys'
 import { customerAgentsCache } from './defaultsCacheService'
+import { serverMessageText } from '../utils/serverMessage'
 
 // Mutations return the full hydrated agent, so the caches are updated locally
 // here — no refetch round trip, and no call site can forget. The version-gated
 // list refreshes from the server at the next /onboard sync regardless (the
 // backend bumps the agents counter on every write).
-function applyAgentToCaches(agent: Agent): void {
+export function applyAgentToCaches(agent: Agent): void {
     queryClient.setQueryData([AGENT_DETAIL_QUERY_KEY, agent.graphId], agent)
     const merge = (old: GetCustomerAgentsResponse): GetCustomerAgentsResponse => {
         if (!old?.agents) return old
@@ -91,6 +94,57 @@ export async function getAgent(token: string, graphId: string): Promise<Agent> {
     return agent
 }
 
+/** The same check for the agent the editor holds, saved or not: its issues and the values each step
+ *  can read, by the editor's node ids (new steps included). Writes nothing. */
+export async function checkAgentDraft(
+    token: string,
+    graph: AgentGraph,
+    category: string | undefined,
+): Promise<AgentValidationResponse> {
+    const response = await fetchWithRetry(endpoints.agentCheck, {
+        method: HttpMethod.POST,
+        headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+            graph: {
+                name: graph.name,
+                category,
+                maxIterations: graph.maxIterations,
+                inputName: graph.inputName,
+                entryPoint: graph.entryPoint,
+                edges: graph.edges,
+                nodes: graph.nodes.map(n => ({ nodeId: n.nodeId, nodeType: n.nodeType, name: n.name, config: n.config })),
+            },
+        }),
+        retries: 0,
+    })
+
+    if (!response.ok) {
+        throw new Error(`Agent check failed: ${response.status} ${response.statusText}`)
+    }
+
+    return (await response.json()) as AgentValidationResponse
+}
+
+/** The saved agent's check: its issues and the values each step can read. */
+export async function getAgentValidation(token: string, graphId: string): Promise<AgentValidationResponse> {
+    const response = await fetchWithRetry(endpoints.agentValidation(graphId), {
+        method: HttpMethod.GET,
+        headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+        },
+    })
+
+    if (!response.ok) {
+        throw new Error(`Agent check failed: ${response.status} ${response.statusText}`)
+    }
+
+    return (await response.json()) as AgentValidationResponse
+}
+
 export async function createGraphAgent(
     token: string,
     req: CreateGraphAgentRequest,
@@ -106,7 +160,7 @@ export async function createGraphAgent(
 
     if (!response.ok) {
         const body = await response.json().catch(() => ({}))
-        throw new Error(body?.error ?? `Create graph agent failed: ${response.status} ${response.statusText}`)
+        throw new Error(serverMessageText(body, `Create graph agent failed: ${response.status} ${response.statusText}`))
     }
 
     const created = (await response.json()) as CreateGraphAgentResponse
@@ -130,12 +184,37 @@ export async function updateAgent(
 
     if (!response.ok) {
         const body = await response.json().catch(() => ({}))
-        throw new Error(body?.error ?? `Update agent failed: ${response.status} ${response.statusText}`)
+        throw new Error(serverMessageText(body, `Update agent failed: ${response.status} ${response.statusText}`))
     }
 
     const updated = (await response.json()) as UpdateAgentResponse
     applyAgentToCaches(updated)
     return updated
+}
+
+/** Deletes one of the account's own agents and its steps. The default agent can't be deleted. */
+export async function deleteAgent(token: string, graphId: string): Promise<void> {
+    const response = await fetchWithRetry(`${endpoints.getCustomerAgents}/${graphId}`, {
+        method: HttpMethod.DELETE,
+        headers: { Authorization: `Bearer ${token}` },
+    })
+
+    if (!response.ok) {
+        const body = await response.json().catch(() => ({}))
+        throw new Error(serverMessageText(body, `Delete agent failed: ${response.status} ${response.statusText}`))
+    }
+
+    queryClient.removeQueries({ queryKey: [AGENT_DETAIL_QUERY_KEY, graphId] })
+    const drop = (old: GetCustomerAgentsResponse): GetCustomerAgentsResponse =>
+        old?.agents ? { ...old, agents: old.agents.filter(a => a.graphId !== graphId) } : old
+    queryClient.setQueriesData<GetCustomerAgentsResponse>(
+        { queryKey: [CUSTOMER_AGENTS_QUERY_KEY] },
+        (old: GetCustomerAgentsResponse | undefined) => (old ? drop(old) : old)
+    )
+    customerAgentsCache.patchData(drop)
+    // The server also drops this account's request-agent overrides that named
+    // the agent (a forked title agent, say), so Settings › Defaults refetches.
+    void queryClient.invalidateQueries({ queryKey: [REQUEST_AGENTS_QUERY_KEY] })
 }
 
 /**
@@ -154,7 +233,7 @@ export async function forkAgent(token: string, graphId: string): Promise<ForkAge
 
     if (!response.ok) {
         const body = await response.json().catch(() => ({}))
-        throw new Error(body?.error ?? `Fork agent failed: ${response.status} ${response.statusText}`)
+        throw new Error(serverMessageText(body, `Fork agent failed: ${response.status} ${response.statusText}`))
     }
 
     const fork = (await response.json()) as ForkAgentResponse

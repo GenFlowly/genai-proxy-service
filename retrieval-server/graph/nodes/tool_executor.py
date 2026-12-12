@@ -32,11 +32,14 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from functools import partial
 
+from langgraph.types import interrupt
+
 from activity.facts import report_call
 from encoding_library.observability import count, observe
+from graph.ask_user_tool import ASK_USER_TOOL, UNAVAILABLE_TEXT, reply_text
 from graph.fs_tools import SCRATCH_TAGS
 from graph.lookup_pool import OUTCOME_DEDUPLICATED, OUTCOME_SHARED, lookup_pool
-from graph.state import RetrievalState
+from graph.state import RetrievalState, merge_by_model
 from graph.tool_credentials import resolve_tool_credentials_and_settings, secrets_accessor
 from graph.tools_runtime import credential_refs_for, make_tool_context, tools_for
 from graph_tools.base import UNAVAILABLE_TOOLS_KEY, ToolResult
@@ -133,7 +136,9 @@ _USAGE_KEYS = (
 
 
 def _add_usage(total: dict | None, inc: dict | None) -> dict:
-    return {k: (total or {}).get(k, 0) + (inc or {}).get(k, 0) for k in _USAGE_KEYS}
+    summed = {k: (total or {}).get(k, 0) + (inc or {}).get(k, 0) for k in _USAGE_KEYS}
+    by_model = merge_by_model((total or {}).get("by_model"), (inc or {}).get("by_model"))
+    return {**summed, "by_model": by_model} if by_model else summed
 
 
 _SPAWN_TOOL = "spawn_agent"
@@ -301,6 +306,14 @@ def _elapsed_ms(start: float) -> int:
     return int(round((time.perf_counter() - start) * 1000))
 
 
+def _result_count(name: str, result) -> int | None:
+    """How many sources a call found, for its "N results" line. A question
+    to the person finds none: its result is the reply, so it has no count."""
+    if result is None or name == ASK_USER_TOOL:
+        return None
+    return len(result.sources)
+
+
 def _source_entry(index: int, source) -> dict:
     """The client-facing form of one numbered source: {index, title, url} plus
     the site icon and publish date when the tool has them."""
@@ -310,6 +323,25 @@ def _source_entry(index: int, source) -> dict:
     if source.published_date:
         entry["published_date"] = source.published_date
     return entry
+
+
+def _step_text(state: RetrievalState, step_config: dict) -> str:
+    """What a non-answering step wrote with its calls (its tool-round preamble)."""
+    key = step_config.get("output_key")
+    if not key:
+        return ""
+    value = state.get(key) if key in state else (state.get("scratch") or {}).get(key)
+    return value if isinstance(value, str) else ""
+
+
+def _resumable() -> bool:
+    """The run can pause and be resumed: it has a checkpoint thread (a durable
+    /runs run, Try it's included)."""
+    try:
+        from langgraph.config import get_config
+        return bool((get_config().get("configurable") or {}).get("thread_id"))
+    except RuntimeError:
+        return False
 
 
 def tool_executor(node_id: str | None = None):
@@ -349,6 +381,15 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
     configs = state.get("node_configs", {})
     config = (configs.get(node_id) if node_id else None) or configs.get("TOOL_EXECUTOR") or {}
     max_result_chars = int(config.get("max_tool_result_chars") or _DEFAULT_MAX_TOOL_RESULT_CHARS)
+
+    # The LLM step whose calls these are. A step that lists its own tools has
+    # its own history and its own web-search budget; the answering step
+    # without a list keeps the turn-wide ones it always had.
+    tool_step = state.get("tool_step")
+    step_config = (configs.get(tool_step) if tool_step else None) or {}
+    own_tools_step = tool_step is not None and step_config.get("tools") is not None
+    answering_step = tool_step is None or step_config.get("output_key") == "generated_response"
+    search_counter_key = f"web_search_calls:{tool_step}" if own_tools_step else "web_search_calls"
 
     # One scratch-FS namespace per request, minted on the first executor round
     # and pinned in scratch so every later round — and every spawned subagent —
@@ -398,9 +439,12 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
     # "skip" never reaches the search API and returns refine guidance, and
     # "exhausted" — past the HARD cap — returns a terminal message with no
     # grace at all, the vendor-style ceiling for pathological loops.
-    search_budget = int(config.get("max_web_searches") or _DEFAULT_MAX_WEB_SEARCHES)
-    hard_search_cap = _hard_search_cap(config, tool_settings.get(_WEB_SEARCH_CREDENTIAL_REF))
-    prior_searches = int(scratch_state.get("web_search_calls") or 0)
+    budget_config = config
+    if own_tools_step and step_config.get("maxWebSearches") is not None:
+        budget_config = {**config, "max_web_searches": step_config["maxWebSearches"]}
+    search_budget = int(budget_config.get("max_web_searches") or _DEFAULT_MAX_WEB_SEARCHES)
+    hard_search_cap = _hard_search_cap(budget_config, tool_settings.get(_WEB_SEARCH_CREDENTIAL_REF))
+    prior_searches = int(scratch_state.get(search_counter_key) or 0)
     grace_available = prior_searches >= search_budget
     searches_run = 0
     call_modes: list[str] = []
@@ -427,6 +471,12 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
             search_budget, hard_search_cap, customer_id,
             denied, denied + searches_run, call_modes.count("exhausted"),
         )
+
+    # The similarity tool's threshold: the step's own, else its Tools step's,
+    # read like the web-search budget above.
+    similarity_threshold = config.get("similarity_threshold")
+    if own_tools_step and step_config.get("similarityThreshold") is not None:
+        similarity_threshold = step_config["similarityThreshold"]
 
     context = make_tool_context(customer_id, secrets=secrets_accessor(resolved))
 
@@ -460,6 +510,7 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
         "fs_prefix": fs_prefix,
         "depth": agent_depth,
         "subagents": config.get("subagents") or [],
+        "library_only": bool(config.get("library_helpers_only")),
         "spawn": _spawn,
         # Consent flag for memory tools (search_memories): mirrors the
         # request's governance decision so the tool can refuse on paths where
@@ -468,13 +519,15 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
         "memory_enabled": bool(state.get("memory_enabled")),
         # Scope and usage-log keys for search_memories (see MemoryContext).
         "memory_context": state.get("memory_context"),
+        "similarity_threshold": similarity_threshold,
     })
 
     # The assistant turn that made the calls, replayed to the model next
     # iteration together with the results below.
+    preamble = state.get("generated_response") if answering_step else _step_text(state, step_config)
     loop_messages: list[dict] = [{
         "role": "assistant",
-        "content": state.get("generated_response") or "",
+        "content": preamble or "",
         "tool_calls": builtin_calls,
     }]
     artifacts: list[dict] = []
@@ -488,6 +541,23 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
     # One entry per call, in the model's call order: the facts the activity
     # panel shows for it (what ran, how the budget treated it, what came back).
     calls_trace: list[dict] = []
+
+    # The person's answers, before any other tool runs: the pause is the
+    # Human check's interrupt, and a resumed round re-runs this node from the
+    # top, so nothing may have run yet. Each question asked in turn.
+    answers: dict[int, str] = {}
+    can_ask = _resumable()
+    for seq, call in enumerate(builtin_calls, start=1):
+        if call.get("name") != ASK_USER_TOOL:
+            continue
+        question = " ".join(str((call.get("args") or {}).get("question") or "").split())
+        if not can_ask or not question:
+            answers[seq] = UNAVAILABLE_TEXT if not can_ask else "Ask a question to get a reply."
+            continue
+        logger.info("Node tool_executor: asking the person (call %s)", call.get("id"))
+        value = interrupt({"type": ASK_USER_TOOL, "node": node_id or "TOOL_EXECUTOR",
+                           "prompt": question, "call_id": call.get("id", "")})
+        answers[seq] = reply_text(value)
 
     async def _run_one(seq: int, call: dict, mode: str = "run"):
         """Execute one call with per-call error isolation. Returns
@@ -504,11 +574,12 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
                 child_order.release(seq)
         await report_call({
             "id": call.get("id", ""),
+            "step": tool_step,
             "seq": seq,
             "name": call.get("name", ""),
             "mode": mode,
             "duration_ms": duration_ms,
-            "result_count": len(result.sources) if result is not None else None,
+            "result_count": _result_count(call.get("name", ""), result),
             "error": error,
         })
         return result, error, duration_ms
@@ -528,6 +599,9 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
         if mode == "skip":
             count("tool_execution_total", status="budget_skipped", tool=name)
             return ToolResult(content=_search_budget_skip_message(searches_after_round)), None, 0
+        if seq in answers:
+            count("tool_execution_total", status="ok", tool=name)
+            return ToolResult(content=answers[seq]), None, 0
         start = time.perf_counter()
         tool = by_name[name]
         args = call.get("args") or {}
@@ -618,12 +692,13 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
         })
         call_entry = {
             "id": call.get("id", ""),
+            "step": tool_step,
             "seq": seq,
             "name": name,
             "args": args,
             "mode": mode,
             "duration_ms": duration_ms,
-            "result_count": len(result.sources) if result is not None else None,
+            "result_count": _result_count(name, result),
             "result_excerpt": (result.content or "")[:_RESULT_EXCERPT_CHARS] if result is not None else None,
             # This call's own slice of new_sources — reuses the already-numbered
             # entries above rather than re-deriving titles/urls from result.sources.
@@ -654,7 +729,7 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
     if searches_run:
         # Running per-turn search total, read back by the next round's budget
         # planning. Written AFTER tool state_patches so no tool can reset it.
-        round_scratch["web_search_calls"] = searches_after_round
+        round_scratch[search_counter_key] = searches_after_round
     scratch_update = {"fs_namespace": fs_namespace, **round_scratch}
     trace_entry = {
         "node": "TOOL_EXECUTOR",
@@ -667,17 +742,23 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
         # step so the activity log carries it (and the proxy persists it)
         # with the rest of the turn's activity.
         trace_entry["todos"] = round_scratch["todos"]
+    if tool_step is not None:
+        for entry in loop_messages:
+            entry["step"] = tool_step
     update: dict = {
         "loop_messages": loop_messages,
         "generated_artifacts": artifacts,
         # Consumed: the next generator run decides whether more calls are needed.
         "tool_calls": None,
-        # Cleared so a failing follow-up generation can't surface the pre-tool
-        # preamble as if it were the final answer.
-        "generated_response": None,
+        "tool_step": None,
         "scratch": scratch_update,
         "trace": [trace_entry],
     }
+    if answering_step:
+        # Cleared so a failing follow-up generation can't surface the pre-tool
+        # preamble as if it were the final answer. Another step's tool round
+        # leaves the answer alone.
+        update["generated_response"] = None
     if round_usage:
         # LLM spend incurred INSIDE tools (spawned subagents) joins the run's
         # usage channel — the reducer accumulates it with the nodes' own.

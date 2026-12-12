@@ -77,6 +77,24 @@ class RenderTests(unittest.TestCase):
         with self.assertRaises(TemplateError):
             render("{{args.}}", {"": "x"}, {})
 
+    def test_the_unresolved_placeholder_error_keeps_its_literal_braces(self):
+        with self.assertRaises(TemplateError) as ctx:
+            render("{{args.}}", {}, {})
+        self.assertEqual(
+            str(ctx.exception),
+            "Template still contains an unresolved placeholder after rendering — "
+            "check for a malformed {{...}} or a value containing '{{'",
+        )
+        self.assertEqual(ctx.exception.code, "TEMPLATE_UNRESOLVED_PLACEHOLDER")
+        self.assertEqual(ctx.exception.params, {"example": "{{...}}", "opener": "{{"})
+
+    def test_a_missing_credential_error_carries_a_code_and_keeps_its_text(self):
+        with self.assertRaises(TemplateError) as ctx:
+            render("{{credential.api_key}}", {}, {})
+        self.assertEqual(str(ctx.exception), "'credential.api_key' is not present in the stored credentials")
+        self.assertEqual(ctx.exception.code, "TEMPLATE_CREDENTIAL_MISSING")
+        self.assertEqual(ctx.exception.params, {"name": "credential.api_key"})
+
 
 class SubstitutionIsNotEvaluationTests(unittest.TestCase):
     """A substituted value is data. It is never scanned again."""

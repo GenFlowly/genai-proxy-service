@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import com.genflowly.di.AppScope
+import com.genflowly.messages.ConversationMessage
 import com.genflowly.models.Message
 import com.genflowly.models.api.CopyMemoryRequest
 import com.genflowly.models.api.CreateMemoryRequest
@@ -15,6 +16,7 @@ import com.genflowly.models.api.MemoryUsage
 import com.genflowly.models.api.MoveMemoryRequest
 import com.genflowly.models.api.Project
 import com.genflowly.repository.MemoryChangeCause
+import com.genflowly.repository.MemoryHistory
 import com.genflowly.repository.MemoryRepository
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.PurgeRepository
@@ -38,7 +40,15 @@ import kotlin.test.assertTrue
  */
 class MemoryServiceTest {
 
-    private val memoryRepo = mockk<MemoryRepository>()
+    private val memoryRepo = mockk<MemoryRepository>().also { repo ->
+        coEvery { repo.ensureVersioned(any(), any()) } answers { secondArg<CustomerMemory>().copy(versioned = true) }
+        // A test's change log, kept as versions the way the repository moves it.
+        coEvery { repo.versionsOf(any()) } coAnswers {
+            val memory = repo.getMemory("CU1", firstArg()) ?: return@coAnswers emptyList()
+            MemoryHistory.replay("CU1", memory, repo.getChanges("CU1", firstArg()))
+        }
+        coEvery { repo.deleteVersions(any()) } returns 0
+    }
     private val vectors = mockk<MemoryVectorService>(relaxed = true)
     private val purge = mockk<PurgeRepository>(relaxed = true)
     private val projects = mockk<ProjectRepository>()
@@ -108,7 +118,7 @@ class MemoryServiceTest {
 
         service.editMemory("CU1", "MEM#1", EditMemoryRequest("Prefers concise answers.", baseVersion = 2))
 
-        coVerify { memoryRepo.updateMemoryText("CU1", current, "Prefers concise answers.", MemoryChangeCause(MemoryChangeType.EDITED_BY_YOU)) }
+        coVerify { memoryRepo.updateMemoryText("CU1", current.copy(versioned = true), "Prefers concise answers.", MemoryChangeCause(MemoryChangeType.EDITED_BY_YOU)) }
         coVerify(timeout = 5_000) { vectors.encode("CU1", any()) }
     }
 
@@ -280,6 +290,23 @@ class MemoryServiceTest {
         coVerify(exactly = 0) { memoryRepo.getMemory("CU1", "MEM#3") }
     }
 
+    // ── Moving old change logs into versions ───────────────────────────────
+
+    @Test
+    fun `the history move counts what's left on a dry run, and moves each memory when applied`() = runTest {
+        val left = listOf("CU1" to memory(profileCore, tracked = true), "CU2" to memory(inA, tracked = false))
+        coEvery { memoryRepo.scanUnversioned() } returns left
+
+        val dry = service.migrateHistory(apply = false)
+        coVerify(exactly = 0) { memoryRepo.ensureVersioned(any(), any()) }
+        val applied = service.migrateHistory(apply = true)
+
+        assertEquals(MemoryHistoryMigrationReport(pending = 2, customers = 2, moved = 0, applied = false), dry)
+        assertEquals(2, applied.moved)
+        coVerify { memoryRepo.ensureVersioned("CU1", left[0].second) }
+        coVerify { memoryRepo.ensureVersioned("CU2", left[1].second) }
+    }
+
     // ── Detail and usage ───────────────────────────────────────────────────
 
     private fun userMessage(customerId: String, text: String, role: String = "user") = Message(
@@ -288,7 +315,7 @@ class MemoryServiceTest {
     )
 
     @Test
-    fun `the detail quotes the user's own words and lists versions newest first`() = runTest {
+    fun `the detail quotes the user's own words and lists every change as a version, newest first`() = runTest {
         stored(memory(profileCore, version = 2))
         coEvery { memoryRepo.getChanges("CU1", "MEM#1") } returns listOf(
             MemoryChange("c1", MemoryChangeType.LEARNED, "t1", version = 1, text = "Short.", conversationId = "CONV1", messageId = "M2"),
@@ -300,8 +327,11 @@ class MemoryServiceTest {
 
         val detail = service.getMemoryDetail("CU1", "MEM#1")
 
-        assertEquals(listOf("c3", "c2", "c1"), detail.changes.map { it.changeId })
-        assertEquals(listOf(2, 1), detail.versions.map { it.version })
+        assertEquals(listOf("v3", "v2", "v1"), detail.changes.map { it.changeId })
+        assertEquals(listOf(MemoryChangeType.EDITED_BY_YOU, MemoryChangeType.MOVED, MemoryChangeType.LEARNED), detail.changes.map { it.type })
+        assertEquals(listOf(3, 2, 1), detail.versions.map { it.version })
+        assertEquals(listOf("Prefers short answers.", "Short.", "Short."), detail.versions.map { it.text })
+        assertNull(detail.changes[1].text, "a move doesn't change the text")
         val learned = detail.changes.last()
         assertEquals("Weekly Report Format", learned.conversationTitle)
         assertEquals(true, learned.conversationAvailable)
@@ -316,7 +346,7 @@ class MemoryServiceTest {
             MemoryChange("c2", MemoryChangeType.UPDATED, "t2", version = 2, conversationId = "GONE", messageId = "M9"),
         )
         coEvery { conversations.getConversationTitle("CONV1", "CU1") } returns "Shared plan"
-        coEvery { conversations.getConversationTitle("GONE", "CU1") } throws ConversationAccessDeniedException("not found")
+        coEvery { conversations.getConversationTitle("GONE", "CU1") } throws ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
         coEvery { conversations.getMessage("CONV1", "M2") } returns userMessage("CU-other", "My secret.")
 
         val detail = service.getMemoryDetail("CU1", "MEM#1")
@@ -354,7 +384,7 @@ class MemoryServiceTest {
             ) to "next"
         )
         coEvery { conversations.getConversationTitle("CONV1", "CU1") } returns "Weekly Report Format"
-        coEvery { conversations.getConversationTitle("GONE", "CU1") } throws ConversationAccessDeniedException("not found")
+        coEvery { conversations.getConversationTitle("GONE", "CU1") } throws ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
 
         val page = service.getUsagePage("CU1", "MEM#1", 25, null)
 
@@ -421,7 +451,7 @@ class MemoryServiceTest {
         stored(memory(profileCore))
         coEvery { memoryRepo.getRun("CU1", "RUN1") } returns inferenceRun()
         coEvery { memoryRepo.getChanges("CU1", "MEM#1") } returns emptyList()
-        coEvery { conversations.getConversationTitle("CONV1", "CU1") } throws ConversationAccessDeniedException("not found")
+        coEvery { conversations.getConversationTitle("CONV1", "CU1") } throws ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
         coEvery { memoryRepo.getMemories("CU1") } returns listOf(memory(profileCore))
 
         val inference = service.getInference("CU1", "MEM#1", "RUN1")
@@ -508,7 +538,7 @@ class MemoryServiceTest {
         )
         coEvery { memoryRepo.getChanges("CU1", "MEM#1") } returns emptyList()
         coEvery { memoryRepo.getMemories("CU1") } returns listOf(memory(profileCore))
-        coEvery { conversations.getConversationTitle("CONV1", "CU1") } throws ConversationAccessDeniedException("not found")
+        coEvery { conversations.getConversationTitle("CONV1", "CU1") } throws ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
 
         val ops = service.getInference("CU1", "MEM#1", "RUN1").run.operations
 

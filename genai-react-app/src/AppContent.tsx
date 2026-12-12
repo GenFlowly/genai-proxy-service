@@ -4,6 +4,7 @@ import { useAuth } from './context/AuthContext'
 import { useDefaultsPrefetch } from './hooks/useDefaultsPrefetch'
 import { useTapOutsideEndsEditing } from './hooks/useTapOutsideEndsEditing'
 import { useResponsiveBreakpoints } from './hooks/useResponsiveBreakpoints'
+import { useDocumentTitle } from './hooks/useDocumentTitle'
 import { OPEN_L2_MENU_STATE } from './hooks/useAppMenu'
 import LandingPage from './pages/LandingPage'
 import SettingsPage from './pages/SettingsPage/SettingsPage'
@@ -16,6 +17,7 @@ import MemoryInferencePage from './pages/MemoryPage/MemoryInferencePage'
 import NewMemoryPage from './pages/MemoryPage/NewMemoryPage'
 import AgentsPage from './pages/AgentsPage/AgentsPage'
 import GraphAgentEditorPage from './pages/AgentsPage/GraphAgentEditorPage/GraphAgentEditorPage'
+import AgentHistoryPage from './pages/AgentsPage/AgentHistoryPage'
 import InstructionsPage from './pages/InstructionsPage/InstructionsPage'
 import InstructionDetailPage from './pages/InstructionDetailPage/InstructionDetailPage'
 import InstructionEditPage from './pages/InstructionDetailPage/InstructionEditPage'
@@ -42,6 +44,7 @@ import { SentryRoutes } from './observability/SentryRoutes'
 /** On phones the app's root is the L1 Menu, which AppMenuOverlay shows; desktop has the navbar instead. */
 function HomeRoute(): React.ReactElement | null {
     const { isNarrow } = useResponsiveBreakpoints()
+    useDocumentTitle([])
     return isNarrow ? null : <Navigate to="/chat" replace />
 }
 
@@ -116,6 +119,7 @@ export default function AppContent(): React.ReactElement | null {
                                 <Route path="/agents" element={<ProtectedRoute><AgentsPage /></ProtectedRoute>} />
                                 <Route path="/agents/new" element={<ProtectedRoute><GraphAgentEditorPage /></ProtectedRoute>} />
                                 <Route path="/agents/:graphId" element={<ProtectedRoute><GraphAgentEditorPage /></ProtectedRoute>} />
+                                <Route path="/agents/:graphId/history" element={<ProtectedRoute><AgentHistoryPage /></ProtectedRoute>} />
                                 <Route path="/instructions" element={<InstructionsPage />} />
                                 <Route path="/instructions/new" element={<InstructionEditPage isNew />} />
                                 <Route path="/instructions/:instructionId" element={<InstructionDetailPage />} />

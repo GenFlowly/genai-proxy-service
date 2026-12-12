@@ -1,6 +1,10 @@
 package com.genflowly.activity.customer
 
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.ToolMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.CustomerTool
 import com.genflowly.models.api.DryRunCustomerToolRequest
 import com.genflowly.models.api.DryRunCustomerToolResponse
@@ -74,7 +78,7 @@ fun Route.registerCustomerToolsRoutes(
                 call.respond(customerToolsService.saveTool(customerId, request))
             } catch (e: IllegalArgumentException) {
                 logger.info("Rejected tool '{}' for customerId={}: {}", request.name, customerId, e.message)
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "${e.message}"))
+                call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             }
         }
 
@@ -103,11 +107,9 @@ fun Route.registerCustomerToolsRoutes(
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
             val name = call.parameters["name"]
-                ?: return@get call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Missing name"))
+                ?: return@get call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "name")
             val tool = customerToolsService.getTool(customerId, name)
-                ?: return@get call.respond(
-                    HttpStatusCode.NotFound, ErrorResponse(error = "Tool '$name' not found.")
-                )
+                ?: return@get call.respondMessage(HttpStatusCode.NotFound, ToolMessage.TOOL_NOT_FOUND, "name" to name)
             call.respond(tool)
         }
 
@@ -133,7 +135,7 @@ fun Route.registerCustomerToolsRoutes(
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
             val name = call.parameters["name"]
-                ?: return@delete call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Missing name"))
+                ?: return@delete call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "name")
             logger.info("Deleting tool for customerId={} name={}", customerId, name)
             customerToolsService.deleteTool(customerId, name)
             call.respond(HttpStatusCode.NoContent)
@@ -172,16 +174,16 @@ fun Route.registerCustomerToolsRoutes(
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
             val name = call.parameters["name"]
-                ?: return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Missing name"))
+                ?: return@post call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "name")
             val request = call.receive<DryRunCustomerToolRequest>()
             logger.info("Dry running tool for customerId={} name={}", customerId, name)
             try {
                 call.respond(customerToolsService.dryRunTool(customerId, name, request))
             } catch (e: IllegalArgumentException) {
                 logger.info("Rejected dry run of '{}' for customerId={}: {}", name, customerId, e.message)
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "${e.message}"))
+                call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             } catch (e: IllegalStateException) {
-                call.respond(HttpStatusCode.NotFound, ErrorResponse(error = "${e.message}"))
+                call.respondError(HttpStatusCode.NotFound, e, ToolMessage.TOOL_DRY_RUN_NOT_FOUND, "name" to name)
             }
         }
     }

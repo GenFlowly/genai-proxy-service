@@ -1,6 +1,11 @@
 package com.genflowly.activity.attachment
 
 import com.genflowly.Routes
+import com.genflowly.messages.AttachmentMessage
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.CreateAttachmentUploadRequest
 import com.genflowly.models.api.CreateAttachmentUploadResponse
 import com.genflowly.models.api.ErrorResponse
@@ -62,7 +67,7 @@ fun Route.registerAttachmentRoutes(
                 val upload = try {
                     attachmentService.createUploadUrl(customerId, request.mediaType, request.sizeBytes)
                 } catch (e: IllegalArgumentException) {
-                    call.respond(HttpStatusCode.BadRequest, mapOf("error" to (e.message ?: "Invalid attachment")))
+                    call.respondError(HttpStatusCode.BadRequest, e, AttachmentMessage.ATTACHMENT_INVALID)
                     return@post
                 }
 
@@ -77,14 +82,14 @@ fun Route.registerAttachmentRoutes(
                 )
             } catch (e: SerializationException) {
                 logger.error("Malformed CreateAttachment request: {}", e.message, e)
-                call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Invalid request format: ${e.message}"))
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT, detail = e.message)
             } catch (e: BadRequestException) {
                 // Ktor 3 wraps body conversion failures (bad JSON, missing sizeBytes)
                 logger.warn("Malformed CreateAttachment request: {}", e.message)
-                call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Invalid request format: ${e.message}"))
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT, detail = e.message)
             } catch (e: Exception) {
                 logger.error("Unexpected error creating attachment upload URL: {}", e.message, e)
-                call.respond(HttpStatusCode.InternalServerError, mapOf("error" to "Internal server error: ${e.message}"))
+                call.respondInternalError(e)
             }
         }
 
@@ -114,21 +119,21 @@ fun Route.registerAttachmentRoutes(
             try {
                 val attachmentId = call.request.queryParameters["attachmentId"]
                 if (attachmentId.isNullOrBlank()) {
-                    call.respond(HttpStatusCode.BadRequest, mapOf("error" to "attachmentId is required"))
+                    call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "attachmentId")
                     return@get
                 }
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
 
                 val url = attachmentService.getViewUrl(customerId, attachmentId)
                 if (url == null) {
-                    call.respond(HttpStatusCode.NotFound, mapOf("error" to "Attachment not found"))
+                    call.respondMessage(HttpStatusCode.NotFound, AttachmentMessage.ATTACHMENT_NOT_FOUND)
                     return@get
                 }
 
                 call.respond(GetAttachmentUrlResponse(attachmentId = attachmentId, url = url))
             } catch (e: Exception) {
                 logger.error("Unexpected error creating attachment view URL: {}", e.message, e)
-                call.respond(HttpStatusCode.InternalServerError, mapOf("error" to "Internal server error: ${e.message}"))
+                call.respondInternalError(e)
             }
         }
     }

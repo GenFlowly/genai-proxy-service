@@ -15,9 +15,11 @@ import { useNavigate } from 'react-router';
 import Navbar from '../../components/navbar/Navbar';
 import MobileHeader from '../../components/widgets/MobileHeader/MobileHeader';
 import { useResponsiveBreakpoints } from '../../hooks/useResponsiveBreakpoints';
+import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 
 export default function InstructionsPage() {
     const { t } = useTranslation();
+    useDocumentTitle([t('instructionDetail.instructionDetailPage.breadcrumbInstructions')]);
     const { customerInstructions, refreshInstructions, user } = useAuth();
     const navigate = useNavigate();
     const { isMobile } = useResponsiveBreakpoints();

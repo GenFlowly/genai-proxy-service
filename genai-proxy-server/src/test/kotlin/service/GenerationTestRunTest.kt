@@ -1,0 +1,240 @@
+package com.genflowly.service
+
+import com.genflowly.di.AppScope
+import com.genflowly.messages.GenerationMessage
+import com.genflowly.messages.InvalidInputException
+import com.genflowly.models.AIConfig
+import com.genflowly.models.AIVendor
+import com.genflowly.models.Message
+import com.genflowly.providers.MemoryContext
+import com.genflowly.models.retrieval.StreamChunk
+import com.genflowly.providers.RetrievalServerClient
+import com.genflowly.providers.RunsClient
+import com.genflowly.repository.GraphRepository
+import com.genflowly.repository.UsageRollupRepository
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.slot
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.runTest
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * A test run (testRun=true, the agent editor's Try it) streams like a chat
+ * turn and leaves no trace: no conversation, no user or assistant message,
+ * no title job, no instruction usage, no pending run, no memory-usage log.
+ */
+class GenerationTestRunTest {
+
+    private val cust = "CU1"
+    private val agent = "GR1"
+    private val aiConfig = listOf(AIConfig(aiVendor = AIVendor.OPENAI, model = "gpt-5.4-nano"))
+
+    private val conversationService = mockk<ConversationService>(relaxed = true)
+    private val instructionService = mockk<InstructionService>(relaxed = true)
+    private val conversationManagement = mockk<ConversationManagementService>(relaxed = true)
+    private val credentialsService = mockk<CustomerCredentialsService>()
+    private val runsClient = mockk<RunsClient>()
+    private val memoryService = mockk<MemoryService>()
+    private val graphRepository = mockk<GraphRepository>()
+    private val usageRollup = mockk<UsageRollupRepository>(relaxed = true)
+
+    private val orchestrator = GenerationOrchestrator(
+        credentialsService,
+        instructionService,
+        conversationService,
+        mockk<RetrievalServerClient>(),
+        mockk(relaxed = true),          // requestValidator
+        mockk(relaxed = true),          // modelCatalogService
+        memoryService,
+        mockk(relaxed = true),          // costCalculationService
+        graphRepository,
+        AppScope(),
+        runsClient,
+        conversationManagement,
+        entitlementServiceWith(),
+        usageRollupRepository = usageRollup,
+    )
+
+    private val runIds = mutableListOf<String?>()
+    private val memoryContext = mutableListOf<MemoryContext?>()
+    private val testRunFlags = mutableListOf<Boolean>()
+
+    init {
+        coEvery { memoryService.getMemorySettings(cust) } returns
+            MemorySettings(learnFromChats = true, learnFromNotes = true, useInReplies = true)
+        coEvery { credentialsService.getCustomerApiKeyForVendor(any(), cust) } returns "api-key"
+        coEvery { graphRepository.recordAgentUse(any(), any(), any()) } returns Unit
+        coEvery { graphRepository.getCustomerGraph(agent) } returns mapOf(
+            "graphId" to AttributeValue.builder().s(agent).build(),
+            "customerId" to AttributeValue.builder().s(cust).build(),
+        )
+        coEvery {
+            runsClient.startRun(
+                customerId = any(), client = any(), query = any(), llmProvider = any(), llmModel = any(),
+                llmMaxTokens = any(), conversationHistory = any(), systemPrompt = any(), agentic = any(),
+                queryImages = any(), queryFiles = any(), tools = any(), toolChoice = any(),
+                toolResults = any(), responseSchema = any(), memoryEnabled = any(), requestSource = any(),
+                graphId = agent, thinkingLevel = any(), runId = captureNullable(runIds),
+                memoryContext = captureNullable(memoryContext),
+                entitlements = any(),
+                turnId = any(), testRun = capture(testRunFlags)
+            )
+        } answers { runIds.last() ?: "run_plain" }
+        every { runsClient.streamRun(any(), any()) } answers {
+            flowOf(
+                StreamChunk.RunStarted(firstArg(), 0, null),
+                StreamChunk.Activity("""{"v":2,"type":"turn.start","at":0}"""),
+                StreamChunk.Content("Hello"),
+                StreamChunk.Content(" there"),
+                StreamChunk.Usage(inputTokens = 120, outputTokens = 30, totalTokens = 150, tokensReadFromCache = 0),
+            )
+        }
+    }
+
+    private suspend fun testRun(prompt: String = "hi") =
+        orchestrator.processTextGenerateStreamRequest(
+            aiConfig, "", "", prompt, null, null, "REACT_APP", cust,
+            agentId = agent, testRun = true,
+        )
+
+    @Test
+    fun `a test run streams text and activity like a turn`() = runTest {
+        val frames = testRun().flow.toList().joinToString("")
+
+        assertTrue(frames.contains("{\"t\":\"ac\",\"v\":{\"v\":2,\"type\":\"turn.start\",\"at\":0}"), frames)
+        assertTrue(frames.contains("{\"t\":\"c\",\"v\":\"Hello\""), frames)
+        assertTrue(frames.contains("{\"t\":\"c\",\"v\":\" there\""), frames)
+        assertTrue(frames.contains("{\"t\":\"done\",\"status\":\"ok\""), frames)
+    }
+
+    @Test
+    fun `a test run writes no conversation, message, title, instruction or agent use, or pending run`() = runTest {
+        val result = testRun()
+        result.flow.toList()
+
+        assertEquals("", result.conversationId)
+        coVerify(exactly = 0) { conversationService.resolveWritableConversationId(any(), any(), any(), any(), any()) }
+        coVerify(exactly = 0) { conversationService.addMessageInConversation(any()) }
+        coVerify(exactly = 0) { conversationService.addPendingRun(any(), any(), any()) }
+        coVerify(exactly = 0) { conversationService.removePendingRun(any(), any(), any()) }
+        coVerify(exactly = 0) { conversationManagement.launchTitleGenerationAsync(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { instructionService.trackInstructionUsage(any(), any(), any()) }
+        coVerify(exactly = 0) { graphRepository.recordAgentUse(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a test run counts its tokens and cost in usage, a chat turn only through its saved reply`() = runTest {
+        val counted = slot<Message>()
+        coEvery { usageRollup.incrementLlmUsage(capture(counted)) } returns Unit
+
+        testRun().flow.toList()
+
+        coVerify(exactly = 1) { usageRollup.incrementLlmUsage(any()) }
+        assertEquals(cust, counted.captured.customerId)
+        assertEquals(listOf(aiConfig.single()), counted.captured.aiConfig)
+        assertEquals(120 to 30, counted.captured.inputTokens to counted.captured.outputTokens)
+
+        coEvery { conversationService.resolveWritableConversationId(cust, any(), any(), any(), any()) } returns "conv-1"
+        orchestrator.processTextGenerateStreamRequest(
+            aiConfig, "", "", "hi", null, null, "REACT_APP", cust, agentId = agent,
+        ).flow.toList()
+        coVerify(exactly = 1) { usageRollup.incrementLlmUsage(any()) }
+    }
+
+    @Test
+    fun `the durable run is named after the customer and carries no memory-usage context`() = runTest {
+        testRun().flow.toList()
+
+        val id = runIds.single()!!
+        assertTrue(id.startsWith("test_${cust}_"), id)
+        assertTrue(TestRuns.belongsTo(id, cust))
+        assertNull(memoryContext.single())
+        assertEquals(listOf(true), testRunFlags)
+    }
+
+    @Test
+    fun `two test runs get different run and reply ids`() = runTest {
+        val a = testRun()
+        a.flow.toList()
+        val b = testRun()
+        b.flow.toList()
+
+        assertEquals(2, runIds.toSet().size)
+        assertTrue(a.responseMessageId != b.responseMessageId)
+    }
+
+    @Test
+    fun `a test run needs an agent and can't continue a conversation`() = runTest {
+        val noAgent = assertFailsWith<InvalidInputException> {
+            orchestrator.processTextGenerateStreamRequest(aiConfig, "", "", "hi", null, null, "REACT_APP", cust, testRun = true)
+        }
+        assertEquals("testRun needs an agentId.", noAgent.message)
+        assertEquals(GenerationMessage.GENERATION_TEST_RUN_NEEDS_AGENT, noAgent.serverMessage)
+
+        for ((conversation, selected, regenerate) in listOf(
+            Triple("CONV1", null, null), Triple(null, "MSG1", null), Triple(null, null, "MSG1"),
+        )) {
+            val e = assertFailsWith<InvalidInputException> {
+                orchestrator.processTextGenerateStreamRequest(
+                    aiConfig, "", "", "hi", conversation, selected, "REACT_APP", cust,
+                    agentId = agent, regenerateMessageId = regenerate, testRun = true,
+                )
+            }
+            assertEquals("A test run can't continue a conversation.", e.message)
+            assertEquals(GenerationMessage.GENERATION_TEST_RUN_IN_CONVERSATION, e.serverMessage)
+        }
+        coVerify(exactly = 0) { conversationService.addMessageInConversation(any()) }
+    }
+
+    @Test
+    fun `a normal turn still writes its conversation and messages`() = runTest {
+        coEvery { conversationService.resolveWritableConversationId(cust, any(), any(), any(), any()) } returns "conv-1"
+
+        val result = orchestrator.processTextGenerateStreamRequest(
+            aiConfig, "", "", "hi", null, null, "REACT_APP", cust, agentId = agent,
+        )
+        result.flow.toList()
+
+        assertEquals("conv-1", result.conversationId)
+        assertNull(runIds.single())
+        assertEquals(listOf(false), testRunFlags)
+        assertEquals("conv-1", memoryContext.single()?.conversation_id)
+        coVerify(exactly = 2) { conversationService.addMessageInConversation(any()) }
+        coVerify(exactly = 1) { conversationService.addPendingRun(cust, "conv-1", any()) }
+        coVerify(exactly = 1) { conversationManagement.launchTitleGenerationAsync("conv-1", cust, "hi", any()) }
+    }
+
+    @Test
+    fun `a chat turn counts once on its agent for its customer, a test run never`() = runTest {
+        coEvery { conversationService.resolveWritableConversationId(cust, any(), any(), any(), any()) } returns "conv-1"
+
+        orchestrator.processTextGenerateStreamRequest(aiConfig, "", "", "hi", null, null, "REACT_APP", cust, agentId = agent)
+            .flow.toList()
+        testRun().flow.toList()
+
+        coVerify(timeout = 5_000, exactly = 1) { graphRepository.recordAgentUse(cust, agent, any()) }
+        val before = java.time.Instant.now().minusSeconds(60)
+        coVerify { graphRepository.recordAgentUse(cust, agent, match { it.isAfter(before) }) }
+    }
+
+    @Test
+    fun `a turn that runs no agent counts on none`() = runTest {
+        coEvery { conversationService.resolveWritableConversationId(cust, any(), any(), any(), any()) } returns "conv-1"
+
+        orchestrator.processTextGenerateStreamRequest(
+            aiConfig, "", "", "hi", null, null, "REACT_APP", cust, agentId = agent, agentic = false,
+        ).flow.toList()
+
+        kotlinx.coroutines.delay(200)
+        coVerify(exactly = 0) { graphRepository.recordAgentUse(any(), any(), any()) }
+    }
+}

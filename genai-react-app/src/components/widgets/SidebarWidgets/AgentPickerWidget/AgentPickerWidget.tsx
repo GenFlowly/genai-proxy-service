@@ -13,7 +13,7 @@ import { useSidebarWidget } from '../../../../hooks/useSidebarWidget'
  * The Agent card: the agent (graph) a conversation runs through.
  * Lists only CONVERSATION-category agents the customer can access (own +
  * System-published) — memory/title/instruction agents never belong in a
- * conversation, whether mapped (requestType set) or not. No explicit pick
+ * conversation. No explicit pick
  * (selectedAgentId=null) follows the server-side default: the customer's
  * default agent, else the System one.
  */
@@ -28,11 +28,10 @@ export default function AgentPickerWidget({ 'data-testid': testId }: { 'data-tes
     // paints instantly; other consumers reuse the same data.
     const { data: agentsData, isError } = useCustomerAgents()
 
-    // Only conversation agents belong here: the category filter keeps
-    // memory/title/instruction agents out, and the requestType filter
-    // additionally drops mapped internal agents (belt and braces).
+    // Only conversation agents belong here: memory, title and instruction
+    // agents each carry their own category.
     const agents = useMemo(
-        () => (agentsData?.agents || []).filter(a => !a.requestType && agentCategory(a) === 'CONVERSATION'),
+        () => (agentsData?.agents || []).filter(a => agentCategory(a) === 'CONVERSATION'),
         [agentsData]
     )
     const loadFailed = isError && !agentsData

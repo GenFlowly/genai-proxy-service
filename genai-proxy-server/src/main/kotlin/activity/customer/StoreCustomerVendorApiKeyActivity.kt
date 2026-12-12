@@ -1,6 +1,8 @@
 package com.genflowly.activity.customer
 
 import com.genflowly.Routes
+import com.genflowly.messages.KeyMessage
+import com.genflowly.messages.respondMessage
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.post
 import io.ktor.http.HttpStatusCode
@@ -85,23 +87,21 @@ fun Route.registerStoreApiKeyRoutes(
             val aiVendor = try {
                 com.genflowly.models.AIVendor.valueOf(request.aiVendor)
             } catch (e: IllegalArgumentException) {
-                return@post call.respond(
+                return@post call.respondMessage(
                     HttpStatusCode.BadRequest,
-                    mapOf("error" to "Unknown AI vendor: ${request.aiVendor}")
+                    KeyMessage.KEY_VENDOR_UNKNOWN,
+                    "vendor" to request.aiVendor
                 )
             }
             if (request.model.isBlank()) {
-                return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Model must not be blank"))
+                return@post call.respondMessage(HttpStatusCode.BadRequest, KeyMessage.KEY_MODEL_BLANK)
             }
             if (request.priority < 1) {
-                return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Priority must be >= 1"))
+                return@post call.respondMessage(HttpStatusCode.BadRequest, KeyMessage.KEY_PRIORITY_INVALID)
             }
             val thinkingLevel = request.thinkingLevel?.takeIf { it.isNotBlank() }
             if (thinkingLevel != null && thinkingLevel !in setOf("none", "low", "medium", "high")) {
-                return@post call.respond(
-                    HttpStatusCode.BadRequest,
-                    mapOf("error" to "thinkingLevel must be one of none|low|medium|high")
-                )
+                return@post call.respondMessage(HttpStatusCode.BadRequest, KeyMessage.KEY_THINKING_LEVEL_INVALID)
             }
 
             logger.info(
@@ -111,9 +111,10 @@ fun Route.registerStoreApiKeyRoutes(
             try {
                 customerCredentialsService.updateVendorConfig(customerId, aiVendor, request.model, request.priority, thinkingLevel)
             } catch (e: software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException) {
-                return@post call.respond(
+                return@post call.respondMessage(
                     HttpStatusCode.Conflict,
-                    mapOf("error" to "No API key stored for vendor ${aiVendor.name}")
+                    KeyMessage.KEY_VENDOR_KEY_MISSING,
+                    "vendor" to aiVendor.name
                 )
             }
             call.respond(HttpStatusCode.OK, mapOf("status" to "success"))

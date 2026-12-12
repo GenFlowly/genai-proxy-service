@@ -7,12 +7,15 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 from dbos._error import DBOSMaxStepRetriesExceeded
 
 from activity import ActivityRecorder
-from activity.recorder import chunk_text, stop_reason_of as _stop_reason_of
+from activity.recorder import chunk_text, routes_of, stop_reason_of as _stop_reason_of
 from activity.schema import TURN_COMPLETED, TURN_ERROR
 from encoding_library.observability import count
+from graph import messages
 from graph.image_normalize import ImageNormalizationError
+from graph import for_each, parallel
+from graph.output_contract import StepOutputError
 from graph.knowledge_references import ReferenceTail
-from graph.state import RetrievalState
+from graph.state import RetrievalState, merge_by_model
 
 logger = logging.getLogger(__name__)
 
@@ -60,15 +63,15 @@ def _cited_web_sources(sources: list, answer: str) -> Optional[list]:
 _LLM_ERROR_KINDS = [
     (("ratelimit", "rate limit", "resource_exhausted", "too many requests", "429",
       "quota", "insufficient balance", "exceeded_current_quota"),
-     "rate_limit", "Rate limit or quota exceeded"),
+     "rate_limit", "TURN_RATE_LIMIT"),
     (("authentication", "unauthorized", "invalid api key", "api key not valid",
       "invalid_api_key", "401", "permission denied", "403"),
-     "auth", "API key rejected by the provider"),
+     "auth", "TURN_KEY_REJECTED"),
     (("context length", "context_length", "contextwindow", "maximum context",
       "prompt is too long", "input is too long"),
-     "context_length", "Input exceeds the model's context window"),
+     "context_length", "TURN_CONTEXT_TOO_LONG"),
     (("not found", "does not exist", "model_not_found", "404"),
-     "model_not_found", "Model not found or unavailable"),
+     "model_not_found", "TURN_MODEL_NOT_FOUND"),
 ]
 
 
@@ -97,8 +100,9 @@ def _extract_provider_detail(raw: str) -> str:
     return " ".join(detail.split())[:300]
 
 
-def user_facing_llm_error(e: Exception, provider: str) -> tuple[str, str]:
-    """Classify an LLM-call failure into (error_type, concise user message).
+def user_facing_llm_error(e: Exception, provider: str) -> tuple[str, dict]:
+    """Classify an LLM-call failure into (error_type, the error event's
+    message fields — see graph.messages.payload).
 
     Vendor-agnostic by design: works off exception type/message markers, not
     per-vendor exception classes, so new BYOK providers are covered for free.
@@ -107,20 +111,27 @@ def user_facing_llm_error(e: Exception, provider: str) -> tuple[str, str]:
         # The durable LLM step gave up after retrying a transient vendor error;
         # DBOS's own message ("Step llm_invoke has exceeded…") hides it.
         e = e.errors[-1]
+    if isinstance(e, StepOutputError):
+        # A step's reply broke its output contract twice; the message names
+        # the field, and the validator's own words follow as the detail.
+        return "invalid_output", messages.payload(e.code, {"path": e.path}, e.problem)
     if isinstance(e, ImageNormalizationError):
         # Our own attachment check, not a vendor failure: the message is already
         # a user-facing sentence (unsupported format, too large, unreadable).
-        return "attachment_error", str(e)
+        return "attachment_error", messages.payload(e.code, e.params)
+    if isinstance(e, messages.CodedMessage):
+        # The agent can't go on as configured (a For each step over too many
+        # items, a step on a vendor without a model): our own sentence.
+        return "agent_error", messages.payload(e.code, e.params)
     raw = f"{type(e).__name__}: {e}"
     low = raw.lower()
-    kind, label = "provider_error", "The provider returned an error"
-    for needles, k, l in _LLM_ERROR_KINDS:
+    kind, code = "provider_error", "TURN_PROVIDER_ERROR"
+    for needles, k, c in _LLM_ERROR_KINDS:
         if any(n in low for n in needles):
-            kind, label = k, l
+            kind, code = k, c
             break
     detail = _extract_provider_detail(str(e))
-    message = f"{label} ({provider}): {detail}" if detail else f"{label} ({provider})"
-    return kind, message
+    return kind, messages.payload(code, {"provider": provider}, detail or None)
 
 
 async def stream_events_dicts(
@@ -207,12 +218,17 @@ async def stream_events_dicts(
     builtin_tool_names = builtin_tool_names or set()
     owns_recorder = recorder is None
     if owns_recorder:
+        configs = (state.get("node_configs") or {}) if isinstance(state, dict) else {}
+        hidden_types, hidden_names = for_each.hidden_steps(configs, node_type_map)
         recorder = ActivityRecorder(
-            node_type_map=node_type_map,
-            node_name_map=node_name_map,
+            node_type_map={**node_type_map, **hidden_types},
+            node_name_map={**node_name_map, **hidden_names},
             streaming_nodes=streaming_nodes,
             structured_output=structured_output,
             started_at=request_start,
+            branches=parallel.branch_map(configs, node_type_map),
+            routes=routes_of(configs),
+            node_configs=configs,
         )
 
     # `state` is the initial RetrievalState dict on a fresh run, but on a durable
@@ -230,8 +246,12 @@ async def stream_events_dicts(
     # Final-answer accumulator + last emitted web_sources snapshot, for the
     # end-of-turn cited-only trimming event (see _cited_web_sources).
     answer_parts: list[str] = []
+    # The answer a step wrote without streaming tokens (a pipeline's report):
+    # the run's answer when no tokens streamed.
+    last_written_answer = ""
     last_web_sources: list = []
     reference_tail = ReferenceTail()
+    by_model: dict = {}
     usage = {
         "input_tokens": 0,
         "output_tokens": 0,
@@ -284,13 +304,27 @@ async def stream_events_dicts(
             elif event_type == "on_chain_end" and is_node_event:
                 logger.info("Stream: node END   → %s (type=%s)", node, node_type)
                 output = event.get("data", {}).get("output", {})
+                # The part of a step's tokens spent on another model than the turn's
+                # (a helper, a For each vendor, the step's own model). Only the
+                # agent's own steps count: a helper's run and a nested step's tokens
+                # are already in the step that ran them.
+                namespace = event.get("metadata", {}).get("langgraph_checkpoint_ns") or ""
+                if isinstance(output, dict) and node in node_type_map and "|" not in namespace:
+                    by_model = merge_by_model(by_model, (output.get("usage") or {}).get("by_model"))
+                if isinstance(output, dict) and "|" not in (event.get("metadata", {}).get("langgraph_checkpoint_ns") or ""):
+                    written = output.get("generated_response")
+                    if isinstance(written, str) and written.strip() and not output.get("tool_calls"):
+                        last_written_answer = written
                 if isinstance(output, dict):
                     # Web sources go to the caller so [n] citation markers in the
                     # generated text can be rendered as links. Emitted as soon as
                     # the search node completes — before generation streams.
                     # Artifacts produced by built-in tools (e.g. generated
                     # PDFs) go to the caller for persistence + download links.
-                    if node_type and node_type.upper() == "TOOL_EXECUTOR":
+                    # A flow step (For each, Loop, Parallel) brings back the
+                    # sources its inner Tools steps found, renumbered after the
+                    # run's, so it sends them like a Tools step.
+                    if node_type and node_type.upper() in ("TOOL_EXECUTOR", "FOR_EACH", "LOOP", "PARALLEL"):
                         artifacts = output.get("generated_artifacts", [])
                         if artifacts:
                             yield {"generated_artifacts": artifacts}
@@ -408,7 +442,7 @@ async def stream_events_dicts(
         if rest:
             answer_parts.append(rest)
             yield {"content": rest}
-        answer = "".join(answer_parts)
+        answer = "".join(answer_parts) or last_written_answer
         if last_web_sources:
             found = {s.get("index") for s in last_web_sources}
             recorder.cite(int(n) for n in _CITATION_MARKER.findall(answer) if int(n) in found)
@@ -431,20 +465,24 @@ async def stream_events_dicts(
         if owns_recorder:
             for activity_event in recorder.finish(TURN_COMPLETED):
                 yield {"activity": activity_event}
+        if by_model:
+            usage["by_model"] = by_model
         yield {"usage": usage}
     except Exception as e:
         # The HTTP status is already 200 by now — this counter is the only
         # failure signal for errors surfaced mid-stream.
         count("stream_error_total", vendor=_provider)
         logger.error("Stream: unhandled exception — %s", e, exc_info=True)
-        kind, message = user_facing_llm_error(e, _provider)
+        kind, error = user_facing_llm_error(e, _provider)
         rest, _ = reference_tail.finish()
         if rest:
             yield {"content": rest}
+        for activity_event in recorder.fail(error):
+            yield {"activity": activity_event}
         if owns_recorder:
             for activity_event in recorder.finish(TURN_ERROR):
                 yield {"activity": activity_event}
-        yield {"error": message, "error_type": kind}
+        yield {**error, "error_type": kind}
 
 
 async def stream_response(

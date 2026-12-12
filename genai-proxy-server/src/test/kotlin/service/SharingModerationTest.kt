@@ -146,14 +146,14 @@ class SharingModerationTest {
     }
 
     @Test
-    fun `saving a listed word is refused only once the instruction has shares`() = runTest {
-        stubInstruction()
+    fun `committing a listed word is refused only once the instruction has shares`() = runTest {
+        val current = Instruction(id = ins, creator = owner, name = "Helper", instructions = "be helpful", version = 1)
         coEvery { shareRepo.getSharesForEntity(ins) } returns listOf(target to ShareRole.VIEW)
         assertFailsWith<ContentBlockedException> {
-            instructionService.createInstruction(owner, "Helper", "now a badword", ins)
+            instructionService.nextVersion(owner, current, "Helper", "now a badword", 2)
         }
         coEvery { shareRepo.getSharesForEntity(ins) } returns emptyList()
-        assertTrue(instructionService.createInstruction(owner, "Helper", "now a badword", ins).version == 2)
+        assertTrue(instructionService.nextVersion(owner, current, "Helper", "now a badword", 2).version == 2)
     }
 
     @Test

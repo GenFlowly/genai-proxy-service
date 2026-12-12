@@ -4,9 +4,10 @@ from typing import Any
 
 from langgraph.graph import END, StateGraph
 
+from graph import for_each, loop, node_types, parallel, route
 from graph.bounded_cache import BoundedCache
 from graph.nodes.human_input import human_input
-from graph.nodes.llm_node import make_llm_node
+from graph.nodes.llm_node import DEFAULT_MAX_ROUNDS, make_llm_node
 from graph.nodes.memory import memory
 from graph.nodes.tool_executor import tool_executor
 from graph.state import RetrievalState
@@ -26,8 +27,8 @@ _graph_cache = BoundedCache(_CACHE_MAX_SIZE)
 # graphs for the same customer coexist instead of evicting each other.
 _durable_graph_cache = BoundedCache(_CACHE_MAX_SIZE)
 
-# safety cap on how many times the graph can loop through a cycle before LangGraph forcibly aborts the run
-_DEFAULT_MAX_ITERATIONS = 10
+# Max rounds of each tool-calling step when the graph record sets no maxIterations.
+_DEFAULT_MAX_ITERATIONS = DEFAULT_MAX_ROUNDS
 
 
 def _make_condition_router(condition: dict, routes: dict[str, str]):
@@ -38,7 +39,7 @@ def _make_condition_router(condition: dict, routes: dict[str, str]):
       condition_key   (str)  — state field to evaluate; first-class state
                                fields are checked first, then the free-form
                                scratch channel (custom node output_keys)
-      condition_type  (str)  — "bool" (default) | "list_empty" | "value" | "tool_route"
+      condition_type  (str)  — "bool" (default) | "list_empty" | "value" | "tool_route" | "rules"
         "bool"       : routes["true"] when the field is truthy, else routes["false"]
         "list_empty" : routes["true"] when the field is an empty list or None
         "value"      : the field's value (as a string) is matched against the
@@ -48,13 +49,19 @@ def _make_condition_router(condition: dict, routes: dict[str, str]):
                        (state["builtin_tools"]), routes["caller"] when only
                        caller-defined calls exist, routes["none"] when there
                        are no calls (condition_key is ignored)
+        "rules"      : the path the edge's Route step chose (graph.route),
+                       read from scratch; "__default__" is Otherwise
+                       (condition_key is ignored)
     """
     ctype = condition.get("condition_type", "bool")
-    # tool_route ignores condition_key, so don't require one — demanding it here
-    # made an otherwise valid tool_route edge raise at graph-build time.
-    key = condition["condition_key"] if ctype != "tool_route" else None
+    # tool_route and rules ignore condition_key, so don't require one — demanding
+    # it here made an otherwise valid edge raise at graph-build time.
+    key = condition["condition_key"] if ctype not in ("tool_route", route.RULES) else None
 
     def router(state: RetrievalState) -> str:
+        if ctype == route.RULES:
+            chosen = (state.get("scratch") or {}).get(route.result_key(condition.get("from") or ""))
+            return route.target(routes, chosen)
         if ctype == "tool_route":
             calls = state.get("tool_calls") or []
             # Availability is a property of the REQUEST, not the process: a
@@ -89,44 +96,67 @@ def _make_condition_router(condition: dict, routes: dict[str, str]):
     return router
 
 
-def _build_node_fn(node_type: str, node_id: str):
-    # RETRIEVAL / WEB_SEARCH / RESPONSE_GENERATOR_WITH_REFLECTION are gone:
-    # knowledge and web search are model-triggered tools bound by TOOL_EXECUTOR
-    # (search_knowledge_base / web_search), and reflection loops belong to the
-    # generator's own tool loop. Their graph records were soft-deleted; any
-    # unknown type that resurfaces falls through to a generic LLM node.
-    if node_type == "MEMORY":
+def recursion_limit_for(max_rounds: int, node_count: int) -> int:
+    """LangGraph's recursion_limit for a graph whose tool-calling steps take
+    at most max_rounds rounds each. It counts every superstep, and a round is
+    two (the step, then its tools), so this bound sits above anything the
+    round caps allow: the caps end a run, never the recursion error."""
+    return (node_count + 1) * (2 * max_rounds + 1)
+
+
+def _build_node_fn(node_type: str, node_id: str, max_rounds: int, parallel_spec: dict | None = None,
+                   config: dict | None = None):
+    # Knowledge and web search are model-triggered tools bound by
+    # TOOL_EXECUTOR, so RETRIEVAL / WEB_SEARCH / RESPONSE_GENERATOR_WITH_REFLECTION
+    # are not node types. A stored node of such a type still runs, as an LLM
+    # step (node_kind logs it); only new nodes of these types are refused.
+    kind = node_types.node_kind(node_type, node_id)
+    if kind == node_types.MEMORY:
         return memory(node_id)
-    if node_type == "TOOL_EXECUTOR":
+    if kind == node_types.TOOLS:
         return tool_executor(node_id)
-    if node_type == "HUMAN_INPUT":
+    if kind == node_types.HUMAN_INPUT:
         return human_input(node_id)
-    return make_llm_node(node_type, node_id)
+    if kind in (node_types.PARALLEL, node_types.FOR_EACH, node_types.LOOP):
+        return parallel.passthrough(node_id, parallel_spec)
+    if kind == node_types.ROUTE:
+        return route.node(node_id, (config or {}).get("paths"))
+    return make_llm_node(node_type, node_id, max_rounds=max_rounds)
 
 
 def _build_workflow(graph_record: dict, nodes: list[dict]) -> tuple[StateGraph, int]:
     """
     Assemble the (uncompiled) LangGraph StateGraph from graph_record + nodes
-    loaded from DDB, returning (workflow, max_iterations). Shared by the
+    loaded from DDB, returning (workflow, recursion_limit). Shared by the
     stateless and durable compile variants so the graph topology is defined once.
 
-    Supports cycles via conditional edges with condition_type "list_empty" or "bool".
-    The recursion limit (max iterations through any cycle) is read from the
-    graph record's maxIterations field, defaulting to 10.
+    The graph record's maxIterations (default 10) is the max rounds of each
+    tool-calling step; the returned recursion limit is derived from it.
     """
     node_map: dict[str, str] = {n["nodeId"]: n["nodeType"] for n in nodes}
-    max_iterations = int(graph_record.get("maxIterations") or _DEFAULT_MAX_ITERATIONS)
-    # maxIterations bounds trips around cycles, but it is passed to LangGraph
-    # as recursion_limit, which counts EVERY superstep — a value below the
-    # node count can never finish even one straight-line pass (maxIterations=1
-    # on single-node graphs killed all title generation on 2026-10-14 with
-    # GRAPH_RECURSION_LIMIT). Floor it so one full pass always fits.
-    max_iterations = max(max_iterations, len(nodes) + 1)
+    max_rounds = int(graph_record.get("maxIterations") or _DEFAULT_MAX_ITERATIONS)
+    parallels = parallel.specs(nodes)
+    for_eaches = for_each.specs(nodes)
+    loops = loop.specs(nodes)
+    # A Loop step's passes count once each toward the run's recursion limit.
+    max_iterations = recursion_limit_for(max_rounds, len(nodes) + len(parallels)) + sum(
+        spec["maxPasses"] for spec in loops.values())
+    in_branch = {step for spec in parallels.values() for branch in spec["branches"] for step in branch}
+    in_branch |= {step for spec in [*for_eaches.values(), *loops.values()] for step in spec["steps"]}
+    configs = {n["nodeId"]: for_each.config_of(n) for n in nodes}
+    branch_fns = {}
 
     workflow = StateGraph(RetrievalState)
 
     for node_id, node_type in node_map.items():
-        workflow.add_node(node_id, _build_node_fn(node_type, node_id))
+        if node_id in for_eaches or node_id in loops:
+            node_types.node_kind(node_type, node_id)
+            continue  # added below, once its steps are built
+        fn = _build_node_fn(node_type, node_id, max_rounds, parallels.get(node_id), configs.get(node_id))
+        if node_id in in_branch:
+            branch_fns[node_id] = fn  # run by its branch's node (graph.parallel)
+        else:
+            workflow.add_node(node_id, fn)
 
     workflow.set_entry_point(graph_record["entryPoint"])
 
@@ -134,18 +164,64 @@ def _build_workflow(graph_record: dict, nodes: list[dict]) -> tuple[StateGraph, 
     if isinstance(edges_data, str):
         edges_data = json.loads(edges_data)
 
+    # A Parallel step's own edges leave from its join, once every branch is done.
+    def source(node_id: str) -> str:
+        return parallel.join_id(node_id) if node_id in parallels else node_id
+
     for edge in edges_data.get("edges", []):
         to_node = END if edge["to"] == "__end__" else edge["to"]
-        workflow.add_edge(edge["from"], to_node)
+        workflow.add_edge(source(edge["from"]), to_node)
 
     for cond in edges_data.get("conditional_edges", []):
         routes = cond["routes"]
         resolved_routes = {k: (END if v == "__end__" else v) for k, v in routes.items()}
         router_fn = _make_condition_router(cond, resolved_routes)
         # No path_map — router already returns the resolved destination (node ID or END)
-        workflow.add_conditional_edges(cond["from"], router_fn)
+        workflow.add_conditional_edges(source(cond["from"]), router_fn)
+
+    for pid, spec in parallels.items():
+        parallel.wire(workflow, pid, spec, branch_fns)
+    for fid, spec in for_eaches.items():
+        workflow.add_node(fid, _for_each_node(fid, spec, branch_fns, node_map, configs, max_rounds))
+    for lid, spec in loops.items():
+        workflow.add_node(lid, _loop_node(lid, spec, branch_fns, node_map, configs, max_rounds))
 
     return workflow, max_iterations
+
+
+def _steps_graph(owner: str, steps: list[str], step_fns: dict, node_map: dict):
+    """The steps a For each or Loop step runs, as a graph of their own: each
+    in order, an LLM step looping through a hidden Tools step while it calls
+    tools. No checkpointer: it runs inside its owner's node (For each
+    branches side by side), and a durable run replays its LLM calls instead."""
+    graph = StateGraph(RetrievalState)
+    for i, step in enumerate(steps):
+        graph.add_node(step, step_fns[step])
+        after = steps[i + 1] if i + 1 < len(steps) else END
+        if node_types.node_kind(node_map[step], step) == node_types.LLM:
+            tools = for_each.tools_id(owner, step)
+            graph.add_node(tools, tool_executor(tools))
+            graph.add_conditional_edges(step, _make_condition_router(
+                {"condition_type": "tool_route"}, {"builtin": tools, "caller": after, "none": after}))
+            graph.add_edge(tools, step)
+        else:
+            graph.add_edge(step, after)
+    graph.set_entry_point(steps[0])
+    return graph.compile(checkpointer=False)
+
+
+def _for_each_node(fid: str, spec: dict, step_fns: dict, node_map: dict, configs: dict, max_rounds: int):
+    steps = spec["steps"]
+    rounds = max(int(configs.get(step, {}).get("max_rounds") or max_rounds) for step in steps)
+    return for_each.node(fid, spec, _steps_graph(fid, steps, step_fns, node_map), calls_per_step=rounds + 2,
+                         recursion_limit=recursion_limit_for(rounds, len(steps)))
+
+
+def _loop_node(lid: str, spec: dict, step_fns: dict, node_map: dict, configs: dict, max_rounds: int):
+    steps = spec["steps"]
+    rounds = max(int(configs.get(step, {}).get("max_rounds") or max_rounds) for step in steps)
+    return loop.node(lid, spec, _steps_graph(lid, steps, step_fns, node_map),
+                     recursion_limit=recursion_limit_for(rounds, len(steps)))
 
 
 def build_graph_for_customer(graph_record: dict, nodes: list[dict]):

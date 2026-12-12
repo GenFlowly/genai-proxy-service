@@ -1,5 +1,11 @@
 package com.genflowly.service
 
+import com.genflowly.messages.ConnectorMessage
+import com.genflowly.messages.errorResponse
+import com.genflowly.messages.invalidInput
+import com.genflowly.messages.notFound
+import com.genflowly.messages.params
+import com.genflowly.messages.requireInput
 import com.genflowly.models.api.ConnectMcpConnectorRequest
 import com.genflowly.models.api.ConnectMcpConnectorResponse
 import com.genflowly.models.api.Connector
@@ -8,6 +14,7 @@ import com.genflowly.models.api.CustomerTool
 import com.genflowly.models.api.DeleteConnectorResponse
 import com.genflowly.models.api.DiscoverMcpConnectorRequest
 import com.genflowly.models.api.DiscoverMcpConnectorResponse
+import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.ImportConnectorResponse
 import com.genflowly.models.api.ImportOpenApiConnectorRequest
 import com.genflowly.models.api.ListConnectorsResponse
@@ -82,7 +89,7 @@ class ConnectorsService(
         request: PreviewOpenApiConnectorRequest,
     ): PreviewOpenApiConnectorResponse {
         val specUrl = request.specUrl.trim()
-        require(specUrl.isNotBlank()) { "Paste the API's OpenAPI document url to see what it offers." }
+        requireInput(specUrl.isNotBlank(), ConnectorMessage.CONNECTOR_SPEC_URL_MISSING)
 
         val payload = wireJson.encodeToString(
             OpenApiPreviewPayload(
@@ -94,7 +101,11 @@ class ConnectorsService(
         return forward(
             path = "/connectors/openapi/preview",
             payload = payload,
-            onFailure = { message -> PreviewOpenApiConnectorResponse(ok = false, error = message) },
+            onFailure = { failure ->
+                PreviewOpenApiConnectorResponse(
+                    ok = false, error = failure.error, code = failure.code, params = failure.params, detail = failure.detail,
+                )
+            },
         )
     }
 
@@ -118,15 +129,14 @@ class ConnectorsService(
         request: ImportOpenApiConnectorRequest,
     ): ImportConnectorResponse {
         val specUrl = request.specUrl.trim()
-        require(specUrl.isNotBlank()) { "The import is missing the spec url the operations came from." }
-        require(request.operations.isNotEmpty()) {
-            "No operations were selected, so there is nothing to import."
-        }
-        require(request.operations.size <= MAX_IMPORTED_OPERATIONS) {
-            "You selected ${request.operations.size} operations; at most $MAX_IMPORTED_OPERATIONS can be " +
-                "imported at once. Every tool's description is placed in the model's context, so a long " +
-                "list costs the agent more than it gives it."
-        }
+        requireInput(specUrl.isNotBlank(), ConnectorMessage.CONNECTOR_IMPORT_SPEC_URL_MISSING)
+        requireInput(request.operations.isNotEmpty(), ConnectorMessage.CONNECTOR_IMPORT_NOTHING_SELECTED)
+        requireInput(
+            request.operations.size <= MAX_IMPORTED_OPERATIONS,
+            ConnectorMessage.CONNECTOR_IMPORT_TOO_MANY_OPERATIONS,
+            "count" to request.operations.size,
+            "max" to MAX_IMPORTED_OPERATIONS
+        )
 
         // The name is the sort key, so two operations sharing one would
         // silently overwrite each other instead of importing.
@@ -134,10 +144,11 @@ class ConnectorsService(
             .groupBy { it.name.trim() }
             .filterValues { it.size > 1 }
             .keys
-        require(duplicates.isEmpty()) {
-            "Nothing was imported: these tool names appear more than once in the selection — " +
-                "${duplicates.sorted().joinToString(", ")}. Each tool needs its own name."
-        }
+        requireInput(
+            duplicates.isEmpty(),
+            ConnectorMessage.CONNECTOR_IMPORT_DUPLICATE_NAMES,
+            "names" to duplicates.sorted().joinToString(", ")
+        )
 
         val credentialRef = request.credentialRef.trim()
         val drafts = request.operations.map { operation -> operation to operation.toDraft(specUrl, credentialRef) }
@@ -150,10 +161,14 @@ class ConnectorsService(
                 operation.label() to (e.message ?: "The generated tool definition is not valid.")
             }
         }
-        require(failures.isEmpty()) {
-            "Nothing was imported: ${failures.size} of ${drafts.size} selected operation" +
-                (if (drafts.size == 1) "" else "s") + " could not be turned into a tool. " +
-                failures.joinToString(" ") { (name, reason) -> "$name — $reason" }
+        if (failures.isNotEmpty()) {
+            invalidInput(
+                if (drafts.size == 1) ConnectorMessage.CONNECTOR_IMPORT_OPERATION_INVALID
+                else ConnectorMessage.CONNECTOR_IMPORT_OPERATIONS_INVALID,
+                "failed" to failures.size,
+                "total" to drafts.size,
+                "failures" to failures.joinToString(" ") { (name, reason) -> "$name — $reason" }
+            )
         }
 
         val saved = drafts.map { (_, draft) -> persist(customerId, draft) }
@@ -176,7 +191,7 @@ class ConnectorsService(
         request: DiscoverMcpConnectorRequest,
     ): DiscoverMcpConnectorResponse {
         val serverUrl = request.serverUrl.trim()
-        require(serverUrl.isNotBlank()) { "Paste the MCP server's url to see the tools it offers." }
+        requireInput(serverUrl.isNotBlank(), ConnectorMessage.CONNECTOR_MCP_URL_MISSING)
         requireNoCredentialValues(request.headers)
 
         val payload = wireJson.encodeToString(
@@ -190,7 +205,11 @@ class ConnectorsService(
         return forward(
             path = "/connectors/mcp/discover",
             payload = payload,
-            onFailure = { message -> DiscoverMcpConnectorResponse(ok = false, error = message) },
+            onFailure = { failure ->
+                DiscoverMcpConnectorResponse(
+                    ok = false, error = failure.error, code = failure.code, params = failure.params, detail = failure.detail,
+                )
+            },
         )
     }
 
@@ -211,12 +230,9 @@ class ConnectorsService(
         request: ConnectMcpConnectorRequest,
     ): ConnectMcpConnectorResponse {
         val serverUrl = request.serverUrl.trim()
-        require(serverUrl.isNotBlank()) { "Paste the MCP server's url before connecting it." }
+        requireInput(serverUrl.isNotBlank(), ConnectorMessage.CONNECTOR_MCP_CONNECT_URL_MISSING)
         requireNoCredentialValues(request.headers)
-        require(request.tools.isNotEmpty()) {
-            "Approve at least one of the server's tools before connecting it — a server with an empty " +
-                "list would give the agent nothing."
-        }
+        requireInput(request.tools.isNotEmpty(), ConnectorMessage.CONNECTOR_MCP_NO_TOOLS_APPROVED)
 
         val label = request.label.trim().ifBlank { labelFor(serverUrl) }
         // An explicit name is the caller's choice and keeps upsert semantics. A
@@ -286,10 +302,7 @@ class ConnectorsService(
                 return candidate
             }
         }
-        throw IllegalArgumentException(
-            "Too many connectors are already named like '$derived'. Give this one a " +
-                "different name."
-        )
+        invalidInput(ConnectorMessage.CONNECTOR_NAME_TAKEN, "name" to derived)
     }
 
     /**
@@ -328,9 +341,7 @@ class ConnectorsService(
     suspend fun deleteConnector(customerId: String, id: String): DeleteConnectorResponse {
         val rows = customerToolsRepository.listCustomerTools(customerId)
         val connector = deriveConnectors(rows).firstOrNull { it.id == id }
-            ?: throw IllegalStateException(
-                "Connector '$id' not found. It may already have been disconnected."
-            )
+            ?: notFound(ConnectorMessage.CONNECTOR_NOT_FOUND, "id" to id)
 
         val doomed = rowsOf(rows, connector)
         doomed.forEach { customerToolsRepository.deleteCustomerTool(customerId, it.name) }
@@ -435,16 +446,18 @@ class ConnectorsService(
     /**
      * The shared [Json] omits fields that equal their default, which would drop
      * an empty `credential_ref` or `headers` from the wire record. The retrieval
-     * server reads the whole payload, so encode every field.
+     * server reads the whole payload, so encode every field. It sends null for
+     * the fields a failed preview or discovery leaves out, so read null as the
+     * default.
      */
-    private val wireJson = Json(json) { encodeDefaults = true }
+    private val wireJson = Json(json) { encodeDefaults = true; coerceInputValues = true }
 
     private val parser = Json { ignoreUnknownKeys = true; isLenient = true }
 
     private suspend inline fun <reified T> forward(
         path: String,
         payload: String,
-        onFailure: (String) -> T,
+        onFailure: (ErrorResponse) -> T,
     ): T = try {
         val response: HttpResponse = httpClient.post("$retrievalServerUrl$path") {
             contentType(ContentType.Application.Json)
@@ -453,13 +466,13 @@ class ConnectorsService(
         val body = response.bodyAsText()
         if (!response.status.isSuccess()) {
             logger.warn { "Retrieval server $path returned ${response.status}: $body" }
-            onFailure("The connector service could not read that url (${response.status}).")
+            onFailure(errorResponse(ConnectorMessage.CONNECTOR_SERVICE_FAILED, params("status" to response.status)))
         } else {
             wireJson.decodeFromString<T>(body)
         }
     } catch (e: Exception) {
         logger.warn { "Connector call to $path failed: ${e.message}" }
-        onFailure("The connector service is unreachable right now. Please try again.")
+        onFailure(errorResponse(ConnectorMessage.CONNECTOR_SERVICE_UNREACHABLE))
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
@@ -472,11 +485,11 @@ class ConnectorsService(
     private fun requireNoCredentialValues(headers: Map<String, String>) {
         headers.forEach { (name, value) ->
             if (name.trim().lowercase() in CREDENTIAL_HEADERS) {
-                require(value.contains(CREDENTIAL_PLACEHOLDER_PREFIX)) {
-                    "Header '$name' would send a key in plain text. Save the key once under a " +
-                        "credential name, then write the header as " +
-                        "\"Bearer {{credential.some_key}}\" so the value never travels with this request."
-                }
+                requireInput(
+                    value.contains(CREDENTIAL_PLACEHOLDER_PREFIX),
+                    ConnectorMessage.CONNECTOR_HEADER_PLAIN_TEXT_KEY,
+                    "header" to name
+                )
             }
         }
     }

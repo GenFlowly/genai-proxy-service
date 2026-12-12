@@ -8,15 +8,20 @@ REGENERATE_ACTIVITY_FIXTURES=1 .venv/bin/python -m unittest tests.test_activity_
 
 File shape: `{name, description, live, stop_reason, events: [activity events], web_sources: [final cited sources]}`. `live` true means the turn is still streaming; `stop_reason` "cancelled" means the user stopped it.
 
+`events` is the log as the proxy relays it live: the recorder's events without `step.detail`, which the proxy keeps for the message's author and never sends to clients. `step.text` is live only: a persisted log never has it.
+
 | file | what it covers |
 |---|---|
-| `completed_six_searches.json` | design 6 done boards: memory, two search rounds of three, the answer; 22 s, 31 sources, 6 cited |
+| `completed_six_searches.json` | design 6 done boards: memory, two search rounds of three, the answer; 22 s, 31 sources, 6 cited. `turn.start.steps`; the first round's `step.prompt` (question and memories, 2 earlier messages) and no prompt excerpt on its end; later rounds send no `step.prompt` and keep the excerpt |
 | `live_mid_turn.json` | design 6 live board: the same turn at 14.3 s, second round running with one call finished |
 | `denied_searches.json` | soft budget 3 and hard cap 5: `run`, `note`, `skip` and `exhausted` calls across three rounds |
 | `error_turn.json` | one failing call, then the next model round fails; `turn.end` outcome `error` with an open llm step |
 | `subagent_call.json` | a `spawn_agent` call with `details`; the child graph's own events never become steps |
 | `memory_only.json` | no tools: memory, then the answer |
 | `stopped_turn.json` | stopped during the first search round; no `turn.end`, an open tools step with two of three calls finished |
+| `round_cap_loop.json` | a tool loop capped at 4 rounds: llm `step.end` carries `round` and `maxRounds`; two knowledge searches, two web searches, the last round answers; one `step.prompt` (the round line after the prompt is not the prompt) |
+| `for_each_branches.json` | a For each over two vendors (inner steps carry `forEach`, `branch`, `label`; one `step.branch` per finished branch), then Report, then the Reviewer's `step.end` with `route`. `step.start` `node_type`, `fields` (output contract) and `saves`; a `step.prompt` per branch with `item` inputs; Report's `answers` input names the For each's first inner step; throttled `step.text` of a branch that doesn't stream |
+| `route_step.json` | the Reviewer, then a Route step: no `step.start` / `step.end` of its own, one `step.route` with the chosen `path`, the node id it goes `to` ("End" for the end) and its `to_name`, then Revise, whose `issues` input names the Reviewer |
 
 ## Where each design 6 element comes from
 

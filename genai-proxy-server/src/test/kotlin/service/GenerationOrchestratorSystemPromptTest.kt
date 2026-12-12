@@ -87,7 +87,7 @@ class GenerationOrchestratorSystemPromptTest {
                 graphId = any(), thinkingLevel = any(), runId = any(),
                 memoryContext = any(),
                 entitlements = any(),
-                turnId = any()
+                turnId = any(), testRun = any()
             )
         } returns "run_1"
         every { runsClient.streamRun("run_1", any()) } returns flowOf()
@@ -134,7 +134,7 @@ class GenerationOrchestratorSystemPromptTest {
                 graphId = any(), thinkingLevel = any(), runId = any(),
                 memoryContext = any(),
                 entitlements = any(),
-                turnId = any()
+                turnId = any(), testRun = any()
             )
         }
         verify(exactly = 0) {
@@ -159,7 +159,7 @@ class GenerationOrchestratorSystemPromptTest {
                 graphId = any(), thinkingLevel = any(), runId = any(),
                 memoryContext = any(),
                 entitlements = any(),
-                turnId = any()
+                turnId = any(), testRun = any()
             )
         } returns null
 

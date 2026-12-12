@@ -61,6 +61,7 @@ describe('MemoryPage', () => {
 
         expect(await screen.findByText('Prefers concise answers.')).toBeInTheDocument()
         expect(screen.getByRole('heading', { name: 'Core memories' })).toBeInTheDocument()
+        expect(document.title).toBe('Core memories | Memory | Unbiase AI')
         expect(screen.getByText('Profile · included in every conversation')).toBeInTheDocument()
         const cards = screen.getAllByTestId(/^memory-card-MEM#/)
         expect(cards.map(card => card.dataset.testid)).toEqual(['memory-card-MEM#core', 'memory-card-MEM#older'])

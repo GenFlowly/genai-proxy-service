@@ -113,6 +113,18 @@ async def elapsed_ms(run_id: str) -> int | None:
         return int(row["at"]) + (0 if paused else max(0, int(row["age_ms"])))
 
 
+async def awaiting_input(run_id: str) -> bool:
+    """True while the run is parked on the person: its newest event asks for
+    input (a resumed run publishes again before anything else)."""
+    async with _pool.connection() as conn:
+        cur = await conn.execute(
+            f"SELECT event ? 'awaiting_input' AS waiting FROM {TABLE} WHERE run_id = %s ORDER BY seq DESC LIMIT 1",
+            (run_id,),
+        )
+        row = await cur.fetchone()
+        return bool(row and row["waiting"])
+
+
 async def latest_seq(run_id: str) -> int:
     """Highest seq published for a run (0 if none) — for status/rediscovery."""
     async with _pool.connection() as conn:

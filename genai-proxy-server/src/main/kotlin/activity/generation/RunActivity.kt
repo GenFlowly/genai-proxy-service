@@ -1,13 +1,18 @@
 package com.genflowly.activity.generation
 
+import com.genflowly.messages.TurnMessage
 import com.genflowly.ResponseHeaders
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.GenerationMessage
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.models.retrieval.NdjsonFramer
 import com.genflowly.providers.RunsClient
 import com.genflowly.utils.MemoryRedaction
 import com.genflowly.service.ConversationAccessDeniedException
 import com.genflowly.service.ConversationService
+import com.genflowly.service.TestRuns
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.get
@@ -31,7 +36,8 @@ private val logger = LoggerFactory.getLogger("RunActivity")
  *
  * Authorization: the caller must be able to access the conversation whose
  * pending run this is — you may only touch a run that is the current pending run
- * of a conversation you can read/edit. The run frames are the SAME NDJSON wire
+ * of a conversation you can read/edit. A test run (agent editor Try it) has no
+ * conversation; only the customer its id names may touch it ([TestRuns]). The run frames are the SAME NDJSON wire
  * protocol as generate-text-stream (via StreamChunk.toNdjsonFrame), so the web
  * app reuses its existing stream reader.
  */
@@ -48,7 +54,7 @@ fun Route.registerRunRoutes(
                     "generate-text-stream, replaying from ?fromSeq. Used after a page reload to " +
                     "resume watching a response whose durable run is still generating."
             request {
-                queryParameter<String>("conversationId") { description = "Conversation the run belongs to"; required = true }
+                queryParameter<String>("conversationId") { description = "Conversation the run belongs to; omitted for a test run"; required = false }
                 queryParameter<Long>("fromSeq") { description = "Resume after this event seq (default 0)"; required = false }
             }
         }) {
@@ -56,19 +62,31 @@ fun Route.registerRunRoutes(
             val runId = call.parameters["runId"]
             val conversationId = call.request.queryParameters["conversationId"]
             val fromSeq = call.request.queryParameters["fromSeq"]?.toLongOrNull() ?: 0L
-            if (runId.isNullOrBlank() || conversationId.isNullOrBlank()) {
-                call.respond(HttpStatusCode.BadRequest, mapOf("error" to "runId and conversationId are required"))
+            if (runId.isNullOrBlank()) {
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "runId")
                 return@get
             }
-            val pending = try {
-                conversationService.pendingRunIdsIfAccessible(conversationId, customerId)
-            } catch (e: ConversationAccessDeniedException) {
-                call.respond(HttpStatusCode.Forbidden, mapOf("error" to "Access denied"))
-                return@get
-            }
-            if (runId !in pending) {
-                call.respond(HttpStatusCode.NotFound, mapOf("error" to "run is not active for this conversation"))
-                return@get
+            val isTestRun = TestRuns.isTestRun(runId)
+            if (isTestRun) {
+                if (!TestRuns.belongsTo(runId, customerId)) {
+                    call.respondMessage(HttpStatusCode.NotFound, GenerationMessage.GENERATION_RUN_NOT_FOUND)
+                    return@get
+                }
+            } else {
+                if (conversationId.isNullOrBlank()) {
+                    call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "conversationId")
+                    return@get
+                }
+                val pending = try {
+                    conversationService.pendingRunIdsIfAccessible(conversationId, customerId)
+                } catch (e: ConversationAccessDeniedException) {
+                    call.respondMessage(HttpStatusCode.Forbidden, GeneralMessage.ACCESS_DENIED)
+                    return@get
+                }
+                if (runId !in pending) {
+                    call.respondMessage(HttpStatusCode.NotFound, GenerationMessage.GENERATION_RUN_NOT_ACTIVE)
+                    return@get
+                }
             }
             // Memory privacy: the activity log's memory step and developer
             // excerpts carry the turn author's memory texts. The in-flight turn's author is the
@@ -77,8 +95,9 @@ fun Route.registerRunRoutes(
             // already-persisted sibling response inherits the same author).
             // Anyone else watching a shared conversation live gets counts only;
             // an unresolvable author redacts rather than leaks.
-            val turnAuthor = conversationService.getLatestMessageId(conversationId)
-                ?.let { conversationService.getMessage(conversationId, it)?.customerId }
+            val turnAuthor = if (isTestRun) customerId else conversationId?.let { cid ->
+                conversationService.getLatestMessageId(cid)?.let { conversationService.getMessage(cid, it)?.customerId }
+            }
             val redactForViewer = turnAuthor != customerId
             call.response.header(HttpHeaders.CacheControl, "no-cache, no-transform")
             call.response.header(HttpHeaders.Connection, "keep-alive")
@@ -90,7 +109,7 @@ fun Route.registerRunRoutes(
                     flush()
                     runsClient.streamRun(runId, fromSeq).collect { chunk ->
                         val safeChunk = if (redactForViewer && chunk is StreamChunk.Activity) {
-                            MemoryRedaction.redactActivityEventJson(chunk.json)?.let { StreamChunk.Activity(it) }
+                            MemoryRedaction.redactActivityEventJson(chunk.json)?.let { chunk.copy(json = it) }
                         } else chunk
                         safeChunk?.let(framer::frame)?.let { write(it); flush() }
                     }
@@ -103,7 +122,7 @@ fun Route.registerRunRoutes(
                     logger.warn("Reattach stream closed by client: {}", e.message)
                 } catch (e: Exception) {
                     logger.error("Error during reattach stream for run {}", runId, e)
-                    runCatching { write(framer.done("error", e.message)); flush() }
+                    runCatching { write(framer.done("error", StreamChunk.Error.of(TurnMessage.TURN_FAILED, "exception", detail = e.message))); flush() }
                 }
             }
         }
@@ -114,26 +133,37 @@ fun Route.registerRunRoutes(
             description = "Delivers the reply (raw JSON body) to a run paused on an in-graph " +
                     "interrupt(); the run resumes from its checkpoint."
             request {
-                queryParameter<String>("conversationId") { description = "Conversation the run belongs to"; required = true }
+                queryParameter<String>("conversationId") { description = "Conversation the run belongs to; omitted for a test run"; required = false }
             }
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
             val runId = call.parameters["runId"]
             val conversationId = call.request.queryParameters["conversationId"]
-            if (runId.isNullOrBlank() || conversationId.isNullOrBlank()) {
-                call.respond(HttpStatusCode.BadRequest, mapOf("error" to "runId and conversationId are required"))
+            if (runId.isNullOrBlank()) {
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "runId")
                 return@post
             }
             val body = call.receiveText()
-            val pending = try {
-                conversationService.pendingRunIdsIfAccessible(conversationId, customerId)
-            } catch (e: ConversationAccessDeniedException) {
-                call.respond(HttpStatusCode.Forbidden, mapOf("error" to "Access denied"))
-                return@post
-            }
-            if (runId !in pending) {
-                call.respond(HttpStatusCode.NotFound, mapOf("error" to "run is not active for this conversation"))
-                return@post
+            if (TestRuns.isTestRun(runId)) {
+                if (!TestRuns.belongsTo(runId, customerId)) {
+                    call.respondMessage(HttpStatusCode.NotFound, GenerationMessage.GENERATION_RUN_NOT_FOUND)
+                    return@post
+                }
+            } else {
+                if (conversationId.isNullOrBlank()) {
+                    call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "conversationId")
+                    return@post
+                }
+                val pending = try {
+                    conversationService.pendingRunIdsIfAccessible(conversationId, customerId)
+                } catch (e: ConversationAccessDeniedException) {
+                    call.respondMessage(HttpStatusCode.Forbidden, GeneralMessage.ACCESS_DENIED)
+                    return@post
+                }
+                if (runId !in pending) {
+                    call.respondMessage(HttpStatusCode.NotFound, GenerationMessage.GENERATION_RUN_NOT_ACTIVE)
+                    return@post
+                }
             }
             val ok = runsClient.resumeRun(runId, body.ifBlank { "{}" })
             logger.info("Resume run {} by {} -> {}", runId, customerId, ok)

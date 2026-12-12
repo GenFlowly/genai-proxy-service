@@ -12,6 +12,7 @@ import { useLayout } from '../../../../context/LayoutContext'
 import { useToast } from '../../../../context/ToastContext'
 import { uploadAttachment, getAttachmentViewUrl } from '../../../../services/attachmentService'
 import { getLearnedFacts, deleteMemoryFact } from '../../../../services/learnedFactsService'
+import { getActivityDetail } from '../../../../services/activityDetailService'
 import { useVendorDisplayNames } from '../../../../hooks/useVendorDisplayNames'
 import InstructionPickerModal from '../../../common/InstructionPickerModal/InstructionPickerModal'
 import { RunHitlBanner } from './RunHitlBanner'
@@ -74,6 +75,7 @@ export default function ConversationListWidget() {
             getAttachmentViewUrl,
             getLearnedFacts,
             deleteMemoryFact,
+            getActivityDetail,
             getVendorDisplayName,
             ...memoryNavigation,
         },

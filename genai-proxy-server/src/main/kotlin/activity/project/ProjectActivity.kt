@@ -1,6 +1,11 @@
 package com.genflowly.activity.project
 
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.ProjectMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.CreateProjectRequest
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.GetProjectsResponse
@@ -64,13 +69,10 @@ fun Route.registerProjectRoutes(
                 val project = projectService.createProject(customerId, request.name)
                 call.respond(HttpStatusCode.OK, project)
             } catch (e: IllegalArgumentException) {
-                call.respond(HttpStatusCode.BadRequest, mapOf("error" to (e.message ?: "Invalid project name")))
+                call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             } catch (e: Exception) {
                 logger.error("Unexpected error creating project: {}", e.message, e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    mapOf("error" to "Internal server error: ${e.message}")
-                )
+                call.respondInternalError(e)
             }
         }
 
@@ -114,7 +116,7 @@ fun Route.registerProjectRoutes(
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 val projectId = call.request.queryParameters["projectId"]?.takeIf { it.isNotBlank() }
                 if (projectId == null) {
-                    call.respond(HttpStatusCode.BadRequest, mapOf("error" to "projectId is required"))
+                    call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "projectId")
                     return@get
                 }
                 val pageSize = (call.request.queryParameters["pageSize"]?.toIntOrNull() ?: 50).coerceIn(1, 50)
@@ -131,10 +133,7 @@ fun Route.registerProjectRoutes(
                 )
             } catch (e: Exception) {
                 logger.error("Unexpected error listing project conversations: {}", e.message, e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    mapOf("error" to "Internal server error: ${e.message}")
-                )
+                call.respondInternalError(e)
             }
         }
 
@@ -171,10 +170,7 @@ fun Route.registerProjectRoutes(
                 call.respond(HttpStatusCode.OK, projectService.getProjects(customerId, pageSize, exclusiveStartKey))
             } catch (e: Exception) {
                 logger.error("Unexpected error listing projects: {}", e.message, e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    mapOf("error" to "Internal server error: ${e.message}")
-                )
+                call.respondInternalError(e)
             }
         }
 
@@ -216,24 +212,18 @@ fun Route.registerProjectRoutes(
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 val projectId = call.request.queryParameters["projectId"]
                 if (projectId.isNullOrBlank()) {
-                    return@post call.respond(
-                        HttpStatusCode.BadRequest,
-                        mapOf("error" to "Missing projectId")
-                    )
+                    return@post call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "projectId")
                 }
                 val request = call.receive<RenameProjectRequest>()
                 projectService.renameProject(customerId, projectId, request.name)
                 call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
             } catch (e: IllegalArgumentException) {
-                call.respond(HttpStatusCode.BadRequest, mapOf("error" to (e.message ?: "Invalid project name")))
+                call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             } catch (e: ProjectNotFoundException) {
-                call.respond(HttpStatusCode.NotFound, mapOf("error" to "Project not found"))
+                call.respondError(HttpStatusCode.NotFound, e, ProjectMessage.PROJECT_NOT_FOUND)
             } catch (e: Exception) {
                 logger.error("Unexpected error renaming project: {}", e.message, e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    mapOf("error" to "Internal server error: ${e.message}")
-                )
+                call.respondInternalError(e)
             }
         }
 
@@ -272,21 +262,15 @@ fun Route.registerProjectRoutes(
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 val projectId = call.request.queryParameters["projectId"]
                 if (projectId.isNullOrBlank()) {
-                    return@delete call.respond(
-                        HttpStatusCode.BadRequest,
-                        mapOf("error" to "Missing projectId")
-                    )
+                    return@delete call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "projectId")
                 }
                 projectService.deleteProject(customerId, projectId)
                 call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
             } catch (e: ProjectNotFoundException) {
-                call.respond(HttpStatusCode.NotFound, mapOf("error" to "Project not found"))
+                call.respondError(HttpStatusCode.NotFound, e, ProjectMessage.PROJECT_NOT_FOUND)
             } catch (e: Exception) {
                 logger.error("Unexpected error deleting project: {}", e.message, e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    mapOf("error" to "Internal server error: ${e.message}")
-                )
+                call.respondInternalError(e)
             }
         }
     }

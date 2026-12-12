@@ -2,11 +2,18 @@
 @import '../../styles/mixins.scss';
 
 .navbar {
-  background-color: $color-canvas;
-  color: $color-text-on-primary;
+  background-color: $color-surface-inverse;
+  color: $color-text-inverse;
   box-shadow: $shadow-md;
   z-index: 1000; // Ensure navbar is always on top of sidebars and other content
   position: relative;
+}
+
+// The inverse surface turns light grey in dark mode; the navbar stays a dark
+// strip there, so its white links and hover tints keep working.
+:global([data-theme='dark']) .navbar {
+  background-color: $color-canvas;
+  color: $color-text-on-primary;
 }
 
 .container {

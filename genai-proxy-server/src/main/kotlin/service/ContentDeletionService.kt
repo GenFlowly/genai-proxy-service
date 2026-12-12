@@ -5,6 +5,7 @@ import com.genflowly.observability.Metrics
 import com.genflowly.providers.CustomerDocumentsPurger
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.S3Provider
+import com.genflowly.repository.ActivityDetailRepository
 import com.genflowly.repository.PurgeJob
 import com.genflowly.repository.PurgeJobRepository
 import com.genflowly.repository.PurgeJobType
@@ -24,9 +25,9 @@ import org.slf4j.LoggerFactory
  * PurgeJobs ([PurgeJobWorker] resumes it after a restart or failure) then
  * deletes the rest in stages:
  *
- * - Conversation: the files its messages reference, then the messages and
- *   the rows about it (vector-DB queue, memory-extraction bookkeeping,
- *   instruction usage), then its vectors.
+ * - Conversation: the files its messages reference and its replies' step
+ *   texts, then the messages and the rows about it (vector-DB queue,
+ *   memory-extraction bookkeeping, instruction usage), then its vectors.
  * - Note: its batch-mode document, every version, then its vectors.
  *
  * A reply still generating, or an encoding run still in flight, can write
@@ -122,6 +123,7 @@ class ContentDeletionService(
         when (job.type) {
             PurgeJobType.CONVERSATION -> {
                 deleteConversationFiles(job, itemId)
+                deleteActivityDetails(job, itemId)
                 val messages = purge.deleteMessages(itemId)
                 purge.deletePendingVectorRows(job.customerId, itemId)
                 purge.deleteMemoryBookkeeping(job.customerId, itemId)
@@ -149,6 +151,29 @@ class ContentDeletionService(
         val kept = candidates.intersect(used)
         deleteFiles(candidates - kept)
         purgeJobs.recordKeptFiles(job, kept)
+    }
+
+    /**
+     * Deletes the step texts of the conversation's replies, kept under each
+     * author's prefix: the owner's and every other author's still named by a
+     * message. Best effort: the texts are only reachable through their
+     * messages, which this stage deletes next, and account deletion removes
+     * whatever is left under an author's prefix.
+     */
+    private suspend fun deleteActivityDetails(job: PurgeJob, conversationId: String) {
+        if (!s3Provider.isConfigured) return
+        try {
+            val authors = purge.messageAuthorIds(conversationId) + job.customerId
+            val keys = authors.mapNotNull { ActivityDetailRepository.conversationPrefix(it, conversationId) }
+                .flatMap { s3Provider.listKeys(it) }
+            if (keys.isEmpty()) return
+            val failed = s3Provider.deleteObjects(keys)
+            if (failed.isNotEmpty()) logger.warn("{} step text record(s) of conversation {} could not be deleted", failed.size, conversationId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn("Step texts of conversation {} could not be deleted: {}", conversationId, e.message)
+        }
     }
 
     private suspend fun deleteKeptFilesNoLongerUsed(job: PurgeJob) {

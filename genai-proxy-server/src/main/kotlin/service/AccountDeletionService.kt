@@ -1,8 +1,12 @@
 package com.genflowly.service
 
+import com.genflowly.models.VersionedType
 import com.genflowly.DynamoDBConstants
 import com.genflowly.config.AppConfig
 import com.genflowly.di.AppScope
+import com.genflowly.messages.AccountMessage
+import com.genflowly.messages.HasServerMessage
+import com.genflowly.messages.ServerMessage
 import com.genflowly.observability.Metrics
 import com.genflowly.providers.Auth0ManagementClient
 import com.genflowly.providers.CustomerDocumentsPurger
@@ -27,7 +31,10 @@ import kotlinx.serialization.json.contentOrNull
 import org.slf4j.LoggerFactory
 
 /** The account can't be deleted this way (e.g. an admin-panel account). */
-class AccountDeletionRefusedException(message: String) : Exception(message)
+class AccountDeletionRefusedException(
+    override val serverMessage: ServerMessage,
+    override val params: Map<String, String> = emptyMap(),
+) : Exception(serverMessage.text(params)), HasServerMessage
 
 /**
  * Self-service account deletion.
@@ -61,7 +68,9 @@ class AccountDeletionService(
     private val retrievalServerClient: RetrievalServerClient,
     private val auth0: Auth0ManagementClient,
     private val appScope: AppScope,
-    private val clock: () -> Instant = Instant::now
+    /** The versioning system's history and drafts, deleted with the content. */
+    private val entityVersions: com.genflowly.repository.EntityVersionRepository? = null,
+    private val clock: () -> Instant = Instant::now,
 ) : PurgeJobHandler {
     private val logger = LoggerFactory.getLogger(AccountDeletionService::class.java)
     private val json = Json { ignoreUnknownKeys = true }
@@ -77,7 +86,7 @@ class AccountDeletionService(
         val profile = customerProfileRepository.getCustomerProfileByCustomerId(customerId)
         val client = profile?.get(DynamoDBConstants.CLIENT_SORT_KEY)?.s()
         if (client == AppConfig.CLIENT_ADMIN_PANEL) {
-            throw AccountDeletionRefusedException("Admin-panel accounts can't be deleted here")
+            throw AccountDeletionRefusedException(AccountMessage.ACCOUNT_DELETE_ADMIN_PANEL_REFUSED)
         }
 
         val now = clock()
@@ -158,6 +167,9 @@ class AccountDeletionService(
         purge.ownedNodeIds(customerId).forEach { purge.deleteNode(it) }
         purge.deleteRequestAgentOverrides(customerId)
         purge.deleteDeveloperApiKeys(customerId)
+        purge.deleteProviderStats(customerId)
+        // A kept instruction keeps its history; every other version and draft goes.
+        entityVersions?.deleteAllOf(customerId, keep = kept.map { "${VersionedType.INSTRUCTION.name}#$it" }.toSet())
         for ((table, sortKey) in CONTENT_PARTITIONS) purge.deleteCustomerPartition(customerId, table, sortKey)
         logger.info("Deleted the content of customer {} ({} conversation(s))", customerId, conversations.size)
     }
@@ -263,6 +275,9 @@ class AccountDeletionService(
             DynamoDBConstants.INSTRUCTION_USAGE_SEEN_TABLE to DynamoDBConstants.INSTRUCTION_USAGE_SEEN_SORT_KEY,
             DynamoDBConstants.VECTOR_SYNC_PENDING_TABLE to DynamoDBConstants.VECTOR_SYNC_ITEM_KEY,
             DynamoDBConstants.CUSTOMER_TOOLS_TABLE to DynamoDBConstants.TOOL_NAME_KEY,
+            DynamoDBConstants.CUSTOMER_AGENT_USAGE_TABLE to DynamoDBConstants.GRAPH_ID_KEY,
+            DynamoDBConstants.CUSTOMER_HELPERS_TABLE to DynamoDBConstants.HELPER_ID_KEY,
+            DynamoDBConstants.AGENT_TEST_RUNS_TABLE to DynamoDBConstants.RUN_KEY,
         )
 
         /** Keys and connection settings, deleted only after the vectors they reach. */

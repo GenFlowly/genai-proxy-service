@@ -1,224 +1,67 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import Navbar from '../../components/navbar/Navbar'
 import MobileHeader from '../../components/widgets/MobileHeader/MobileHeader'
-import i18n from '../../i18n'
-import {
-    Chip,
-    Grid,
-    GridCol,
-    Icon,
-    PageHeader,
-    PillButton,
-    ResizableSidebar,
-    ScrollArea,
-    SidebarWidget,
-} from '@genflowly/component-library'
-import type { SidebarListGroup } from '@genflowly/component-library'
+import { Chip, Grid, GridCol, Icon, Modal, PillButton, ScrollArea } from '@genflowly/component-library'
+import type { SpecFormat, SpecIssue } from '@genflowly/component-library'
 import styles from './AgentsPage.module.scss'
 import { useLayout } from '../../context/LayoutContext'
-import { usePageTitle } from '../../hooks/usePageTitle'
+import { useDocumentTitle } from '../../hooks/useDocumentTitle'
 import { useResponsiveBreakpoints } from '../../hooks/useResponsiveBreakpoints'
 import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
-import { forkAgent, getCustomerAgents } from '../../services/agentsService'
-import { AGENT_CATEGORIES, Agent, agentCategory, effectiveDefaultAgentId } from '../../models/agents.models'
+import { deleteAgent, forkAgent } from '../../services/agentsService'
+import { requestTypesByAgent } from '../../services/requestAgentsService'
+import { useCustomerAgents } from '../../hooks/queries/useCustomerAgents'
+import { useRequestAgents } from '../../hooks/queries/useRequestAgents'
+import { downloadSpec, exportAgentSpec, importAgentSpec } from '../../services/agentSpecService'
+import { saveAIConfigPreferences } from '../../services/saveAIConfigService'
+import { Agent, agentCategory, effectiveDefaultAgentId } from '../../models/agents.models'
 import { useAI } from '../../context/AIContext'
-import { formatServerDateTime } from '../../utils/timeUtils'
 import { AGENT_EDITOR_MIN_WIDTH } from '../../constants/breakpoints'
 import { ICONS } from '../../constants/icons'
-import {
-    CATEGORY_ICONS,
-    CATEGORY_LABEL_KEYS,
-    CategoryFilter,
-    categoryCount,
-} from './components/AgentsCategoryNav'
+import { CATEGORY_LABEL_KEYS, CategoryFilter } from './components/AgentsCategoryNav'
 import AgentsMenuContent from './components/AgentsMenuContent'
+import AgentTile, { AgentTileAction } from './components/AgentTile'
+import AgentDetailsDock from './components/AgentDetailsDock'
+import AgentsSidebar, { AgentsShowFilter, passesShow } from './components/AgentsSidebar'
+import { AgentPath, agentPath } from './components/agentPath'
 
-// ── Node type display helpers ─────────────────────────────────────────────────
+const SIDEBAR_EXPANDED_KEY = 'agentsSidebarExpanded'
+const DOCK_EXPANDED_KEY = 'agentsDockExpanded'
 
-const NODE_TYPE_META: Record<string, { icon: string; labelKey: string; color: string }> = {
-    QUERY_ANALYZER:       { icon: '🔍', labelKey: 'agentsPage.nodeTypes.queryAnalyzer',      color: '#4f86f7' },
-    QUERY_REWRITER:       { icon: '✏️',  labelKey: 'agentsPage.nodeTypes.queryRewriter',      color: '#7c5cfc' },
-    RETRIEVAL:            { icon: '📦', labelKey: 'agentsPage.nodeTypes.retrieval',          color: '#2ecc71' },
-    RESULT_RANKER:        { icon: '📊', labelKey: 'agentsPage.nodeTypes.resultRanker',       color: '#f39c12' },
-    RESPONSE_GENERATOR:   { icon: '💬', labelKey: 'agentsPage.nodeTypes.responseGenerator',  color: '#e74c3c' },
-    RESPONSE_GENERATOR_WITH_REFLECTION: { icon: '🪞', labelKey: 'agentsPage.nodeTypes.reflectiveGenerator', color: '#e67e22' },
+function readFlag(key: string): boolean {
+    try {
+        return window.localStorage.getItem(key) !== 'false'
+    } catch {
+        return true
+    }
 }
 
-function getNodeMeta(nodeType: string) {
-    const meta = NODE_TYPE_META[nodeType]
-    if (meta) return { icon: meta.icon, label: i18n.t(meta.labelKey), color: meta.color }
-    return { icon: '⚙️', label: nodeType, color: '#6b7280' }
+function writeFlag(key: string, value: boolean): void {
+    try {
+        window.localStorage.setItem(key, String(value))
+    } catch {
+        // Private windows: the panel just opens again next time.
+    }
 }
 
-// ── AgentCard ─────────────────────────────────────────────────────────────────
+/** A picked file's text. */
+function readText(file: File): Promise<string> {
+    if (typeof file.text === 'function') return file.text()
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result ?? ''))
+        reader.onerror = () => reject(reader.error)
+        reader.readAsText(file)
+    })
+}
 
-interface AgentCardProps {
+interface DeleteState {
     agent: Agent
-    /** True only for the ONE effective default agent (pick → own default → System). */
-    isEffectiveDefault: boolean
-    /** Opens the agent: read-only viewer for System agents, editor for own ones. */
-    onOpen: (agent: Agent) => void
-    /** System agents are read-only; Fork creates an editable copy. */
-    onFork: (agent: Agent) => void
-    forking: boolean
-    /** False on small screens, where a fork couldn't be opened. */
-    canFork: boolean
-    /** Picked in the mobile menu: expand and scroll into view. */
-    reveal: boolean
-    onRevealed: () => void
-}
-
-function AgentCard({ agent, isEffectiveDefault, onOpen, onFork, forking, canFork, reveal, onRevealed }: AgentCardProps) {
-    const { t } = useTranslation()
-    const [expanded, setExpanded] = useState(false)
-    const [pendingScroll, setPendingScroll] = useState(false)
-    const cardRef = useRef<HTMLDivElement>(null)
-
-    useEffect(() => {
-        if (!reveal) return
-        setExpanded(true)
-        setPendingScroll(true)
-        onRevealed()
-    }, [reveal, onRevealed])
-
-    // Runs after the expanded card has rendered: scrolling sooner clamps to the
-    // shorter page
-    useEffect(() => {
-        if (!pendingScroll) return
-        setPendingScroll(false)
-        cardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    }, [pendingScroll])
-
-    return (
-        // The whole tile opens the agent; inner controls stop propagation.
-        <div
-            ref={cardRef}
-            className={`${styles.card} ${isEffectiveDefault ? styles.cardDefault : ''}`}
-            role="button"
-            tabIndex={0}
-            onClick={() => onOpen(agent)}
-            onKeyDown={e => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault()
-                    onOpen(agent)
-                }
-            }}
-            aria-label={t(
-                agent.isSystem ? 'agentsPage.agentCard.viewAriaLabel' : 'agentsPage.agentCard.editAriaLabel',
-                { name: agent.name }
-            )}
-            data-testid={`agent-card-${agent.graphId}`}
-        >
-            {/* Card header */}
-            <div className={styles.cardHeader}>
-                <div className={styles.cardTitleRow}>
-                    <span className={styles.cardIcon}>🤖</span>
-                    <div>
-                        <h2 className={styles.cardName}>{agent.name}</h2>
-                        <span className={styles.cardMeta}>
-                            {t('agentsPage.agentCard.meta', { count: agent.nodes.length, maxIterations: agent.maxIterations })}
-                        </span>
-                    </div>
-                </div>
-                <div className={styles.cardActions}>
-                    {isEffectiveDefault && (
-                        <span className={styles.defaultBadge}>{t('agentsPage.agentCard.defaultBadge')}</span>
-                    )}
-                    {agent.isSystem && (
-                        <span className={styles.systemBadge}>{t('agentsPage.agentCard.systemBadge')}</span>
-                    )}
-                    {agent.isSystem && canFork && (
-                        <button
-                            type="button"
-                            className={styles.editBtn}
-                            onClick={e => {
-                                e.stopPropagation()
-                                onFork(agent)
-                            }}
-                            disabled={forking}
-                            aria-label={t('agentsPage.agentCard.forkAriaLabel', { name: agent.name })}
-                        >
-                            <Icon src={ICONS.GIT_FORK} size={16} /> {t('agentsPage.agentCard.fork')}
-                        </button>
-                    )}
-                </div>
-            </div>
-
-            {/* System agents are shared and read-only — forking creates an editable copy */}
-            {agent.isSystem && canFork && (
-                <p className={styles.systemHint}>{t('agentsPage.agentCard.systemHint')}</p>
-            )}
-
-            {/* Node pipeline */}
-            <div className={styles.pipeline}>
-                {agent.nodes.map((node, idx) => {
-                    const meta = getNodeMeta(node.nodeType)
-                    return (
-                        <React.Fragment key={node.nodeId}>
-                            <div className={styles.pipelineNode}>
-                                <span
-                                    className={styles.nodeIcon}
-                                    style={{ background: `${meta.color}22`, borderColor: `${meta.color}55` }}
-                                >
-                                    {meta.icon}
-                                </span>
-                                <span className={styles.nodeName}>{node.name}</span>
-                                <span className={styles.nodeType}>{meta.label}</span>
-                            </div>
-                            {idx < agent.nodes.length - 1 && (
-                                <div className={styles.pipelineArrow}>→</div>
-                            )}
-                        </React.Fragment>
-                    )
-                })}
-            </div>
-
-            {/* Collapsible details */}
-            <button
-                className={styles.detailsToggle}
-                onClick={e => {
-                    e.stopPropagation()
-                    setExpanded(v => !v)
-                }}
-                type="button"
-                aria-expanded={expanded}
-            >
-                {expanded ? t('agentsPage.agentCard.hideDetails') : t('agentsPage.agentCard.showDetails')}
-            </button>
-            {expanded && (
-                // Clicks here select/copy ids — they must not open the agent
-                <div className={styles.details} onClick={e => e.stopPropagation()}>
-                    <div className={styles.detailRow}>
-                        <span className={styles.detailLabel}>{t('agentsPage.agentCard.graphId')}</span>
-                        <code className={styles.detailValue}>{agent.graphId}</code>
-                    </div>
-                    <div className={styles.detailRow}>
-                        <span className={styles.detailLabel}>{t('agentsPage.agentCard.entryPoint')}</span>
-                        <code className={styles.detailValue}>{agent.entryPoint}</code>
-                    </div>
-                    {agent.createdAt && (
-                        <div className={styles.detailRow}>
-                            <span className={styles.detailLabel}>{t('agentsPage.agentCard.created')}</span>
-                            <span className={styles.detailValue}>
-                                {formatServerDateTime(agent.createdAt)}
-                            </span>
-                        </div>
-                    )}
-                    {agent.updatedAt && (
-                        <div className={styles.detailRow}>
-                            <span className={styles.detailLabel}>{t('agentsPage.agentCard.lastUpdated')}</span>
-                            <span className={styles.detailValue}>
-                                {formatServerDateTime(agent.updatedAt)}
-                            </span>
-                        </div>
-                    )}
-                </div>
-            )}
-        </div>
-    )
+    deleting: boolean
+    error: string | null
 }
 
 // ── AgentsPage ────────────────────────────────────────────────────────────────
@@ -227,58 +70,89 @@ export default function AgentsPage() {
     const { t } = useTranslation()
     const navigate = useNavigate()
     const { setLeftSidebarExpanded, setRightSidebarExpanded } = useLayout()
-    const { getAccessTokenSilently } = useAuth()
+    const { getAccessTokenSilently, customerName, aiConfigPreferences } = useAuth()
     const { showToast } = useToast()
     const { isNarrow, width } = useResponsiveBreakpoints()
     const canChangeAgents = width >= AGENT_EDITOR_MIN_WIDTH
-    usePageTitle()
+    useDocumentTitle([t('agentsPage.agentsPage.title')])
 
-    const [agents, setAgents] = useState<Agent[]>([])
-    const [loading, setLoading] = useState(true)
-    const [error, setError] = useState<string | null>(null)
+    // The cached list shows at once; each visit refreshes it in the background.
+    const agentsQuery = useCustomerAgents({ refreshOnVisit: true })
+    const agents = useMemo<Agent[]>(() => agentsQuery.data?.agents ?? [], [agentsQuery.data])
+    const loading = !agentsQuery.data && !agentsQuery.isError
+    const error = !agentsQuery.data && agentsQuery.isError
+        ? agentsQuery.error?.message || t('agentsPage.agentsPage.loadFailed')
+        : null
+    const { data: requestAgents } = useRequestAgents()
+    const usedForByAgent = useMemo(() => requestTypesByAgent(requestAgents?.entries ?? []), [requestAgents])
     const [category, setCategory] = useState<CategoryFilter>('CONVERSATION')
-    const [ownership, setOwnership] = useState<'all' | 'mine'>('all')
-    const [forking, setForking] = useState(false)
+    const [show, setShow] = useState<AgentsShowFilter>('all')
+    const [query, setQuery] = useState('')
+    const [selectedId, setSelectedId] = useState<string | null>(null)
+    const [busy, setBusy] = useState(false)
     const [revealAgentId, setRevealAgentId] = useState<string | null>(null)
-    const clearReveal = useCallback(() => setRevealAgentId(null), [])
-    const { selectedAgentId } = useAI()
+    const [sidebarExpanded, setSidebarExpanded] = useState(() => readFlag(SIDEBAR_EXPANDED_KEY))
+    const [dockExpanded, setDockExpanded] = useState(() => readFlag(DOCK_EXPANDED_KEY))
+    const [importIssues, setImportIssues] = useState<{ file: string; issues: SpecIssue[] } | null>(null)
+    const [confirmDelete, setConfirmDelete] = useState<DeleteState | null>(null)
+    const fileInput = useRef<HTMLInputElement>(null)
+    const { selectedAgentId, setSelectedAgentId } = useAI()
     const defaultId = effectiveDefaultAgentId(agents, selectedAgentId)
 
-    const visibleAgents = useMemo(
-        () =>
-            agents.filter(
-                a => agentCategory(a) === category && (ownership === 'all' || !a.isSystem)
-            ),
-        [agents, category, ownership]
+    const paths = useMemo(() => {
+        const byId = new Map<string, AgentPath>()
+        agents.forEach(agent => byId.set(agent.graphId, agentPath(agent, t)))
+        return byId
+    }, [agents, t])
+
+    const inCategory = useMemo(
+        () => agents.filter(a => agentCategory(a) === category),
+        [agents, category]
     )
+    const visibleAgents = useMemo(() => {
+        const needle = query.trim().toLowerCase()
+        return inCategory.filter(a => passesShow(a, show) && (!needle || a.name.toLowerCase().includes(needle)))
+    }, [inCategory, show, query])
+
+    const selected = agents.find(a => a.graphId === selectedId) ?? null
 
     useEffect(() => {
         setLeftSidebarExpanded(false)
         setRightSidebarExpanded(false)
     }, [setLeftSidebarExpanded, setRightSidebarExpanded])
 
-    const fetchAgents = useCallback(async () => {
-        setLoading(true)
-        setError(null)
-        try {
-            const token = await getAccessTokenSilently()
-            const data = await getCustomerAgents(token)
-            setAgents(data.agents ?? [])
-        } catch (err: any) {
-            setError(err.message ?? t('agentsPage.agentsPage.loadFailed'))
-        } finally {
-            setLoading(false)
-        }
-    }, [getAccessTokenSilently, t])
+    // A tile picked from a menu: select it and bring it into view.
+    useEffect(() => {
+        if (!revealAgentId) return
+        setRevealAgentId(null)
+        document.querySelector(`[data-testid="agent-tile-${revealAgentId}"]`)
+            ?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+    }, [revealAgentId])
 
-    useEffect(() => { fetchAgents() }, [fetchAgents])
+    const revealAgent = (agent: Agent) => {
+        setCategory(agentCategory(agent) as CategoryFilter)
+        setShow('all')
+        setQuery('')
+        setSelectedId(agent.graphId)
+        setRevealAgentId(agent.graphId)
+    }
 
-    // Navigate to the full-screen edit page (read-only for System agents)
-    const handleOpen = (agent: Agent) => navigate(`/agents/${agent.graphId}`)
+    const setSidebar = (value: boolean) => {
+        setSidebarExpanded(value)
+        writeFlag(SIDEBAR_EXPANDED_KEY, value)
+    }
 
-    // Fork a System agent into an editable customer-owned copy and open it
-    const handleFork = async (agent: Agent) => {
-        setForking(true)
+    const setDock = (value: boolean) => {
+        setDockExpanded(value)
+        writeFlag(DOCK_EXPANDED_KEY, value)
+    }
+
+    const openAgent = (agent: Agent, params?: string) =>
+        navigate(`/agents/${agent.graphId}${params ? `?${params}` : ''}`)
+
+    // A System agent or template becomes an editable copy, opened at once.
+    const forkAndOpen = async (agent: Agent) => {
+        setBusy(true)
         try {
             const token = await getAccessTokenSilently()
             const fork = await forkAgent(token, agent.graphId)
@@ -287,38 +161,198 @@ export default function AgentsPage() {
             console.error('Failed to fork agent:', err)
             showToast(t('agentsPage.agentCard.forkFailed'))
         } finally {
-            setForking(false)
+            setBusy(false)
         }
     }
 
-    // Desktop categories as a standard sidebar list (same panel the conversation
-    // and memory pages use), with the live count per category.
-    const categoryGroup: SidebarListGroup = {
-        id: 'categories',
-        label: t('agentsPage.categories.sectionLabel'),
-        items: (AGENT_CATEGORIES as CategoryFilter[]).map(filter => ({
-            id: filter,
-            label: (
-                <span className={styles.categoryItem}>
-                    <span aria-hidden="true">{CATEGORY_ICONS[filter]}</span>
-                    <span className={styles.categoryItemLabel}>{t(CATEGORY_LABEL_KEYS[filter])}</span>
-                    <span className={styles.categoryCount}>{categoryCount(agents, filter)}</span>
-                </span>
-            ),
-            isActive: category === filter,
-            ariaCurrent: 'true' as const,
-            onSelect: () => setCategory(filter),
-            testId: `agents-category-${filter.toLowerCase()}`,
-        })),
+    const runTileAction = (agent: Agent, action: AgentTileAction) => {
+        if (action === 'edit') openAgent(agent)
+        else forkAndOpen(agent)
     }
 
-    return (
-        <div className={styles.page}>
-            {/* Standard page skeleton: header band on top, then a canvas row of
-                [resizable left sidebar | transparent main] */}
-            {isNarrow ? (
-                // Below isNarrow: a transparent overlay header floats over the
-                // full-screen content; Create agent lives in its menu
+    const exportSpec = async (agent: Agent, format: SpecFormat) => {
+        try {
+            const text = await exportAgentSpec(await getAccessTokenSilently(), agent.graphId, format)
+            downloadSpec(text, agent.name, format)
+        } catch (err) {
+            console.error('Failed to export agent:', err)
+            showToast(t('agentsPage.detailsDock.exportFailed'))
+        }
+    }
+
+    const importFile = async (file: File) => {
+        try {
+            const text = await readText(file)
+            const format = /\.json$/i.test(file.name) ? 'json' : /\.ya?ml$/i.test(file.name) ? 'yaml' : undefined
+            const result = await importAgentSpec(await getAccessTokenSilently(), text, format)
+            if ('issues' in result) {
+                setImportIssues({ file: file.name, issues: result.issues })
+                return
+            }
+            navigate(`/agents/${result.agent.graphId}`)
+        } catch (err) {
+            console.error('Failed to import agent:', err)
+            showToast(t('agentsPage.agentsPage.importFailed'))
+        }
+    }
+
+    const removeAgent = async () => {
+        if (!confirmDelete) return
+        const { agent } = confirmDelete
+        setConfirmDelete({ ...confirmDelete, deleting: true, error: null })
+        try {
+            const token = await getAccessTokenSilently()
+            await deleteAgent(token, agent.graphId)
+            setSelectedId(null)
+            setConfirmDelete(null)
+            // The agent picked for chat, here or on the account (another browser seeds
+            // from it): every turn would name a deleted agent, so the pick goes and chat
+            // falls back to the defaults.
+            if (agent.graphId === selectedAgentId) setSelectedAgentId(null)
+            if (agent.graphId === selectedAgentId || agent.graphId === aiConfigPreferences?.preferredAgentId) {
+                saveAIConfigPreferences(token, { aiConfigPreferences: { preferredAgentId: '' } })
+                    .catch(err => console.error('Failed to clear the agent preference:', err))
+            }
+        } catch (err: any) {
+            setConfirmDelete({ agent, deleting: false, error: err?.message ?? t('agentsPage.detailsDock.deleteFailed') })
+        }
+    }
+
+    const createdBy = (agent: Agent) =>
+        agent.isSystem
+            ? t('agentsPage.agentTile.createdBySystem')
+            : customerName || t('agentsPage.agentTile.createdByYou')
+
+    const tiles = (
+        <Grid gap="md" data-testid="agents-grid">
+            {visibleAgents.map(agent => (
+                <GridCol key={agent.graphId} span={12} md={6} lg={4}>
+                    <AgentTile
+                        agent={agent}
+                        path={paths.get(agent.graphId)!}
+                        isDefault={agent.graphId === defaultId}
+                        createdBy={createdBy(agent)}
+                        selected={!isNarrow && agent.graphId === selectedId}
+                        onSelect={() => (isNarrow ? openAgent(agent) : setSelectedId(agent.graphId))}
+                        onOpenStep={canChangeAgents ? stepId => openAgent(agent, `step=${encodeURIComponent(stepId)}`) : undefined}
+                        onAction={canChangeAgents ? action => runTileAction(agent, action) : undefined}
+                        actionBusy={busy}
+                    />
+                </GridCol>
+            ))}
+        </Grid>
+    )
+
+    const body = (
+        <>
+            {loading && (
+                <div className={styles.stateContainer}>
+                    <div className={styles.spinner} aria-label={t('agentsPage.agentsPage.loadingAriaLabel')} />
+                    <p className={styles.stateText}>{t('agentsPage.agentsPage.loading')}</p>
+                </div>
+            )}
+
+            {!loading && error && (
+                <div className={styles.stateContainer}>
+                    <div className={styles.errorIcon}>⚠️</div>
+                    <p className={styles.stateText}>{error}</p>
+                    <button className={styles.retryBtn} onClick={() => void agentsQuery.refetch()} type="button">{t('agentsPage.agentsPage.retry')}</button>
+                </div>
+            )}
+
+            {!loading && !error && agents.length === 0 && (
+                <div className={styles.stateContainer}>
+                    <div className={styles.emptyIcon}>🤖</div>
+                    <p className={styles.stateText}>{t('agentsPage.agentsPage.emptyTitle')}</p>
+                    <p className={styles.stateSubText}>{t('agentsPage.agentsPage.emptySubtitle')}</p>
+                </div>
+            )}
+
+            {!loading && !error && agents.length > 0 && (
+                visibleAgents.length === 0 ? (
+                    <div className={styles.stateContainer}>
+                        <div className={styles.emptyIcon}>🤖</div>
+                        <p className={styles.stateText}>
+                            {query.trim()
+                                ? t('agentsPage.agentsPage.noSearchMatchesTitle', { query: query.trim() })
+                                : t('agentsPage.agentsPage.noMatchesTitle')}
+                        </p>
+                        <p className={styles.stateSubText}>{t('agentsPage.agentsPage.noMatchesSubtitle')}</p>
+                    </div>
+                ) : tiles
+            )}
+        </>
+    )
+
+    const importDialog = (
+        <Modal
+            isOpen={importIssues != null}
+            onClose={() => setImportIssues(null)}
+            title={importIssues ? t('agentsPage.agentsPage.importIssuesTitle', { file: importIssues.file }) : ''}
+            maxWidth="32rem"
+        >
+            <div className={styles.dialogBody} data-testid="agents-import-issues">
+                <p className={styles.dialogText}>{t('agentsPage.agentsPage.importIssuesBody')}</p>
+                <ul className={styles.issueList}>
+                    {importIssues?.issues.map((issue, i) => (
+                        <li key={i} className={styles.issue}>
+                            {(issue.line != null || issue.stepId) && (
+                                <span className={styles.issueWhere}>
+                                    {[issue.line != null ? t('agentsPage.agentsPage.importIssueLine', { line: issue.line }) : null, issue.stepId]
+                                        .filter(Boolean)
+                                        .join(' · ')}
+                                </span>
+                            )}
+                            <span>{issue.message}</span>
+                        </li>
+                    ))}
+                </ul>
+                <div className={styles.dialogActions}>
+                    <PillButton
+                        variant="secondary"
+                        label={t('agentsPage.agentsPage.importIssuesClose')}
+                        onClick={() => setImportIssues(null)}
+                        data-testid="agents-import-issues-close"
+                    />
+                </div>
+            </div>
+        </Modal>
+    )
+
+    const deleteDialog = (
+        <Modal
+            isOpen={confirmDelete != null}
+            onClose={() => { if (!confirmDelete?.deleting) setConfirmDelete(null) }}
+            title={confirmDelete ? t('agentsPage.detailsDock.deleteTitle', { name: confirmDelete.agent.name }) : ''}
+            maxWidth="26rem"
+        >
+            <div className={styles.dialogBody} data-testid="agents-delete-confirm">
+                <p className={styles.dialogText}>{t('agentsPage.detailsDock.deleteMessage')}</p>
+                {confirmDelete?.error && <p className={styles.dialogError} role="alert">{confirmDelete.error}</p>}
+                <div className={styles.dialogActions}>
+                    <PillButton
+                        variant="secondary"
+                        label={t('agentsPage.detailsDock.cancel')}
+                        onClick={() => setConfirmDelete(null)}
+                        disabled={confirmDelete?.deleting}
+                    />
+                    <PillButton
+                        variant="danger"
+                        label={confirmDelete?.deleting ? t('agentsPage.detailsDock.deleting') : t('agentsPage.detailsDock.deleteConfirm')}
+                        onClick={removeAgent}
+                        disabled={confirmDelete?.deleting}
+                        data-testid="agents-delete-confirm-button"
+                    />
+                </div>
+            </div>
+        </Modal>
+    )
+
+    if (isNarrow) {
+        return (
+            <div className={styles.page}>
+                {/* A transparent overlay header floats over the full-screen tiles;
+                    categories and Create agent live in its menu */}
                 <MobileHeader
                     title={t('agentsPage.agentsPage.title')}
                     menuItems={canChangeAgents ? [
@@ -340,132 +374,117 @@ export default function AgentsPage() {
                             agents={agents}
                             loading={loading}
                             category={category}
-                            ownership={ownership}
+                            ownership={show === 'mine' ? 'mine' : 'all'}
                             onCategoryChange={setCategory}
-                            onOwnershipChange={setOwnership}
+                            onOwnershipChange={value => setShow(value)}
                             onAgentSelect={agent => {
-                                setCategory(agentCategory(agent) as CategoryFilter)
-                                setRevealAgentId(agent.graphId)
+                                revealAgent(agent)
                                 setLeftSidebarExpanded(false)
                             }}
                         />
                     )}
                 />
-            ) : (
-                <>
-                    <Navbar />
-                    <PageHeader
-                        title={t('agentsPage.agentsPage.title')}
-                        actions={
-                            <PillButton
-                                label={t('agentsPage.agentsPage.createAgent')}
-                                variant="primary"
-                                onClick={() => navigate('/agents/new')}
-                                data-testid="create-agent-button"
-                            />
-                        }
-                        data-testid="agents-page-header"
-                    />
-                </>
-            )}
-
-            <div className={styles.layout}>
-                {!isNarrow && (
-                    <ResizableSidebar
-                        storageKey="agentsCategorySidebarWidth"
-                        minWidth={180}
-                        defaultWidth={216}
-                        maxWidth={320}
-                        data-testid="agents-category-sidebar"
-                    >
-                        <SidebarWidget
-                            variant="directory"
-                            fill
-                            list={{
-                                groups: [categoryGroup],
-                                isLoading: loading,
-                                hasError: false,
-                                errorText: '',
-                                emptyText: '',
-                                listAriaLabel: t('agentsPage.categories.navAriaLabel'),
-                                'data-testid': 'agents-category-panel',
-                            }}
-                        />
-                    </ResizableSidebar>
-                )}
-
-                <ScrollArea className={styles.main}>
-                    {loading && (
-                        <div className={styles.stateContainer}>
-                            <div className={styles.spinner} aria-label={t('agentsPage.agentsPage.loadingAriaLabel')} />
-                            <p className={styles.stateText}>{t('agentsPage.agentsPage.loading')}</p>
-                        </div>
-                    )}
-
-                    {!loading && error && (
-                        <div className={styles.stateContainer}>
-                            <div className={styles.errorIcon}>⚠️</div>
-                            <p className={styles.stateText}>{error}</p>
-                            <button className={styles.retryBtn} onClick={fetchAgents} type="button">{t('agentsPage.agentsPage.retry')}</button>
-                        </div>
-                    )}
-
-                    {!loading && !error && agents.length === 0 && (
-                        <div className={styles.stateContainer}>
-                            <div className={styles.emptyIcon}>🤖</div>
-                            <p className={styles.stateText}>{t('agentsPage.agentsPage.emptyTitle')}</p>
-                            <p className={styles.stateSubText}>
-                                {t('agentsPage.agentsPage.emptySubtitle')}
-                            </p>
-                        </div>
-                    )}
-
-                    {!loading && !error && agents.length > 0 && (
-                        <>
-                            {/* Ownership filter chips */}
-                            <div className={styles.filterChips}>
-                                <Chip
-                                    label={t('agentsPage.filters.allAgents')}
-                                    selected={ownership === 'all'}
-                                    onClick={() => setOwnership('all')}
-                                    data-testid="agents-filter-all"
-                                />
-                                <Chip
-                                    label={t('agentsPage.filters.createdByMe')}
-                                    selected={ownership === 'mine'}
-                                    onClick={() => setOwnership('mine')}
-                                    data-testid="agents-filter-mine"
-                                />
-                            </div>
-
-                            {visibleAgents.length === 0 ? (
-                                <div className={styles.stateContainer}>
-                                    <div className={styles.emptyIcon}>🤖</div>
-                                    <p className={styles.stateText}>{t('agentsPage.agentsPage.noMatchesTitle')}</p>
-                                    <p className={styles.stateSubText}>{t('agentsPage.agentsPage.noMatchesSubtitle')}</p>
-                                </div>
-                            ) : (
-                                <Grid data-testid="agents-grid">
-                                    {visibleAgents.map(agent => (
-                                        <GridCol key={agent.graphId} span={12} md={6} lg={4}>
-                                            <AgentCard
-                                                agent={agent}
-                                                isEffectiveDefault={agent.graphId === defaultId}
-                                                onOpen={handleOpen}
-                                                onFork={handleFork}
-                                                forking={forking}
-                                                canFork={canChangeAgents}
-                                                reveal={agent.graphId === revealAgentId}
-                                                onRevealed={clearReveal}
-                                            />
-                                        </GridCol>
-                                    ))}
-                                </Grid>
-                            )}
-                        </>
-                    )}
-                </ScrollArea>
+                <ScrollArea className={styles.narrowMain}>{body}</ScrollArea>
             </div>
+        )
+    }
+
+    return (
+        <div className={styles.page}>
+            <Navbar />
+            <div className={styles.layout}>
+                <AgentsSidebar
+                    agents={agents}
+                    usedForByAgent={usedForByAgent}
+                    loading={loading}
+                    expanded={sidebarExpanded}
+                    onExpandedChange={setSidebar}
+                    category={category}
+                    onCategoryChange={value => {
+                        setCategory(value)
+                        setSelectedId(null)
+                    }}
+                    show={show}
+                    onShowChange={setShow}
+                    query={query}
+                    onQueryChange={setQuery}
+                    onAgentSelect={revealAgent}
+                    onCreate={canChangeAgents ? () => navigate('/agents/new') : undefined}
+                />
+
+                <main className={styles.main} data-testid="agents-main">
+                    <nav className={styles.subBar} aria-label={t('agentsPage.agentsPage.breadcrumbLabel')} data-testid="agents-sub-bar">
+                        <span className={styles.subBarTitle}>{t('agentsPage.agentsPage.title')}</span>
+                        <Icon src={ICONS.ALT_ARROW_RIGHT} size={12} className={styles.subBarSeparator} />
+                        <span className={styles.subBarCrumb}>{t(CATEGORY_LABEL_KEYS[category])}</span>
+                        <Icon src={ICONS.ALT_ARROW_RIGHT} size={12} className={styles.subBarSeparator} />
+                        <span className={styles.subBarCount} data-testid="agents-count">
+                            {t('agentsPage.agentsPage.count', { n: visibleAgents.length, total: agents.length })}
+                        </span>
+                        <span className={styles.subBarSpacer} />
+                        <Chip
+                            label={t('agentsPage.filters.allAgents')}
+                            selected={show === 'all'}
+                            onClick={() => setShow('all')}
+                            data-testid="agents-filter-all"
+                        />
+                        <Chip
+                            label={t('agentsPage.filters.createdByMe')}
+                            selected={show === 'mine'}
+                            onClick={() => setShow('mine')}
+                            data-testid="agents-filter-mine"
+                        />
+                        {canChangeAgents && (
+                            <>
+                                <span className={styles.subBarDivider} aria-hidden="true" />
+                                <PillButton
+                                    size="sm"
+                                    variant="secondary"
+                                    label={t('agentsPage.agentsPage.import')}
+                                    aria-label={t('agentsPage.agentsPage.importAriaLabel')}
+                                    className={styles.compactButton}
+                                    onClick={() => fileInput.current?.click()}
+                                    data-testid="agents-import"
+                                />
+                                <input
+                                    ref={fileInput}
+                                    type="file"
+                                    accept=".yaml,.yml,.json,application/json,application/yaml,text/yaml"
+                                    hidden
+                                    onChange={e => {
+                                        const file = e.target.files?.[0]
+                                        e.target.value = ''
+                                        if (file) importFile(file)
+                                    }}
+                                    data-testid="agents-import-input"
+                                />
+                            </>
+                        )}
+                    </nav>
+                    <ScrollArea className={styles.scroll}>
+                        <div className={styles.content}>{body}</div>
+                    </ScrollArea>
+                </main>
+
+                <AgentDetailsDock
+                    agent={selected}
+                    path={selected ? paths.get(selected.graphId) ?? null : null}
+                    busy={busy}
+                    expanded={dockExpanded}
+                    onExpandedChange={setDock}
+                    actions={selected && canChangeAgents ? {
+                        openInEditor: () => openAgent(selected),
+                        tryIt: () => openAgent(selected, 'tryIt=1'),
+                        fork: () => forkAndOpen(selected),
+                        exportSpec: format => exportSpec(selected, format),
+                        remove: selected.isSystem || selected.isDefault
+                            ? undefined
+                            : () => setConfirmDelete({ agent: selected, deleting: false, error: null }),
+                    } : null}
+                />
+            </div>
+            {importDialog}
+            {deleteDialog}
         </div>
     )
 }

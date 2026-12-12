@@ -15,6 +15,30 @@ struct MemoryPlacement: Codable, Hashable {
     var kind: MemoryKind
 }
 
+/// A memory as a version keeps it: its text and where it applies.
+struct MemorySnapshot: Codable, Equatable {
+    var text: String
+    var placements: [MemoryPlacement]
+
+    init(text: String, placements: [MemoryPlacement]) {
+        self.text = text
+        self.placements = placements
+    }
+
+    /// Memories stored before placements apply to Profile with their kind, as on the server.
+    init(_ memory: CustomerMemory) {
+        self.init(text: memory.text, placements: memory.placements.isEmpty ? [MemoryPlacement(projectId: nil, kind: memory.kind)] : memory.placements)
+    }
+
+    /// The same memory: the same text in the same places, in any order.
+    nonisolated static func same(_ a: MemorySnapshot, _ b: MemorySnapshot) -> Bool {
+        func places(_ placements: [MemoryPlacement]) -> [String] {
+            placements.map { "\($0.projectId ?? ""):\($0.kind.rawValue)" }.sorted()
+        }
+        return a.text == b.text && places(a.placements) == places(b.placements)
+    }
+}
+
 struct CustomerMemory: Codable, Identifiable, Equatable {
     var memoryId: String
     var text: String

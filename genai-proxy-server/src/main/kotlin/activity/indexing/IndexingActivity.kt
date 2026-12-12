@@ -1,6 +1,8 @@
 package com.genflowly.activity.indexing
 
 import com.genflowly.Routes
+import com.genflowly.messages.SearchMessage
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.DeleteIndexedChatsResponse
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.service.ConversationIndexingService
@@ -45,7 +47,7 @@ fun Route.registerIndexingRoutes(
                 call.respond(HttpStatusCode.OK, DeleteIndexedChatsResponse(status = "success", deleted = deleted))
             } catch (e: Exception) {
                 logger.error("Error deleting indexed chats", e)
-                call.respond(HttpStatusCode.InternalServerError, mapOf("error" to "Failed to delete indexed chats"))
+                call.respondMessage(HttpStatusCode.InternalServerError, SearchMessage.SEARCH_INDEXED_CHATS_DELETE_FAILED)
             }
         }
     }

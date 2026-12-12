@@ -45,6 +45,10 @@ class CacheVersionService(private val cacheVersionRepository: CacheVersionReposi
         )
     }
 
+    /** The System-owned counter of [resource] alone; null when its read fails. */
+    suspend fun systemVersion(resource: Resource): Long? =
+        safeGetVersions(CacheVersionRepository.SYSTEM_VERSIONS_ITEM_ID)?.let { it[resource] ?: 0 }
+
     private suspend fun safeBump(ownerId: String, resource: Resource) {
         try {
             cacheVersionRepository.bump(ownerId, resource)

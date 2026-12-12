@@ -21,8 +21,25 @@ STEP_CALLING = "step.calling"
 STEP_WRITING = "step.writing"
 STEP_CALL = "step.call"
 STEP_END = "step.end"
+STEP_BRANCH = "step.branch"
+STEP_SOURCES = "step.sources"
+STEP_ROUTE = "step.route"
+STEP_PROMPT = "step.prompt"
+STEP_TEXT = "step.text"
+STEP_DETAIL = "step.detail"
 TURN_END = "turn.end"
-EVENT_TYPES = (TURN_START, STEP_START, STEP_PROGRESS, STEP_CALLING, STEP_WRITING, STEP_CALL, STEP_END, TURN_END)
+EVENT_TYPES = (TURN_START, STEP_START, STEP_PROGRESS, STEP_CALLING, STEP_WRITING, STEP_CALL, STEP_END, STEP_BRANCH,
+               STEP_ROUTE, STEP_PROMPT, STEP_TEXT, STEP_DETAIL, TURN_END)
+
+# Where a step.prompt input's value came from: the person's question, the
+# For each item, an earlier step (with its `node` and `name`), or the turn's
+# memories.
+INPUT_SOURCES = ("question", "item", "step", "memory")
+
+# Bounds a step.prompt's and a step.text's text; the persisted log shares a
+# 400 KB DynamoDB item.
+PROMPT_EXCERPT_CHARS = 1500
+TEXT_EXCERPT_CHARS = 1500
 
 # More text than a tool-call preamble ("Let me look that up…") runs to: one or
 # two sentences, 99-174 characters across the dev account's recorded rounds.
@@ -57,6 +74,10 @@ TURN_OUTCOMES = (TURN_COMPLETED, TURN_ERROR)
 # Name of the LangGraph custom event a node dispatches when one tool call
 # finishes, ahead of the step's end (see activity.report_call).
 CALL_FINISHED_EVENT = "activity.call"
+# ... and the one a For each step dispatches when one of its branches finishes.
+BRANCH_FINISHED_EVENT = "activity.branch"
+# ... and, once every branch is done, for each branch whose sources it renumbered.
+BRANCH_SOURCES_EVENT = "activity.branch_sources"
 
 
 def _event(type_: str, at: Optional[int], **fields: Any) -> dict:
@@ -65,12 +86,49 @@ def _event(type_: str, at: Optional[int], **fields: Any) -> dict:
     return event
 
 
-def turn_start(at: Optional[int] = 0) -> dict:
-    return _event(TURN_START, at)
+def turn_start(at: Optional[int] = 0, steps: Optional[list] = None) -> dict:
+    """`steps`: the steps the agent can run, [{node, name, kind}] in the order
+    its graph reaches them, so a live panel shows those still to come; absent
+    when the graph isn't known."""
+    return _event(TURN_START, at, steps=steps)
 
 
-def step_start(at: Optional[int], step_id: str, kind: str, node: str, name: str) -> dict:
-    return _event(STEP_START, at, id=step_id, kind=kind, node=node, name=name)
+def step_start(at: Optional[int], step_id: str, kind: str, node: str, name: str, **extra: Any) -> dict:
+    """`extra`: `node_type`, the node's type as stored (the agent maker's
+    colour for it); for an llm step with an output contract, `fields`, the
+    contract as [{key, label, type, choices?, fields?}]; `saves`, the node's
+    output_key when set; and the branch fields of a step inside a Parallel,
+    For each or Loop step."""
+    return _event(STEP_START, at, id=step_id, kind=kind, node=node, name=name, **extra)
+
+
+def step_prompt(at: Optional[int], step_id: str, prompt: str, chars: int, inputs: list, history: int) -> dict:
+    """An llm step's model call started with this prompt: the start of its
+    last human message (the rendered input template), `chars` its full
+    length, `inputs` where each of its template's values came from
+    ([{key, from: INPUT_SOURCES, node?, name?}], one per source) and
+    `history` the number of conversation messages sent before it. Sent once
+    per step, and not again while a node's prompt stays the same (a tool
+    loop's later rounds); the step's end then carries no prompt excerpt.
+    The proxy drops `prompt` and `chars` for viewers who aren't the author."""
+    return _event(STEP_PROMPT, at, id=step_id, prompt=prompt, chars=chars, inputs=inputs, history=history)
+
+
+def step_text(at: Optional[int], step_id: str, text: str, chars: int) -> dict:
+    """What a running llm step whose text doesn't stream to the message has
+    written so far: its first TEXT_EXCERPT_CHARS and `chars`, the length so
+    far. Throttled snapshots, live only: never persisted."""
+    return _event(STEP_TEXT, at, id=step_id, text=text, chars=chars)
+
+
+def step_detail(at: Optional[int], step_id: str, **texts: Any) -> dict:
+    """An ended llm step's whole texts, for its author's later inspection:
+    `system` (the system message), `prompt` (the last human message) and
+    `response` (its output), each cut to a cap with `<name>_chars` giving the
+    full length when cut. `system` and `prompt` only when they changed since
+    the node's previous step. Internal: the proxy stores it apart from the
+    activity log and never relays it to clients."""
+    return _event(STEP_DETAIL, at, id=step_id, **texts)
 
 
 def step_progress(at: Optional[int], step_id: str, first_token_ms: int) -> dict:
@@ -100,8 +158,61 @@ def step_call(at: Optional[int], step_id: str, call: dict) -> dict:
 
 def step_end(at: Optional[int], step_id: str, kind: str, node: str, name: str,
              duration_ms: Optional[int], **payload: Any) -> dict:
+    """A finished step. A step that routes by a value also carries
+    `route`: {key, value, to} — the value its output had and the step (or
+    "End") the run went on to. A failed step carries error_fields."""
     return _event(STEP_END, at, id=step_id, kind=kind, node=node, name=name,
                   duration_ms=duration_ms, **payload)
+
+
+def error_fields(message: dict) -> dict:
+    """A failure on a step.end or step.branch, from its message fields
+    (graph.messages.payload): `error`, the English the apps fall back to;
+    `error_code`, the message the apps translate; and, when it has them,
+    `error_params` and `error_detail` (text the server didn't write)."""
+    fields = {"error": message["error"]}
+    if message.get("code"):
+        fields["error_code"] = message["code"]
+    if message.get("params"):
+        fields["error_params"] = message["params"]
+    if message.get("detail"):
+        fields["error_detail"] = message["detail"]
+    return fields
+
+
+def step_branch(at: Optional[int], node: str, name: str, branch: int, label: str, status: str,
+                duration_ms: int, error: Optional[str] = None, item: Any = None,
+                error_code: Optional[str] = None, error_params: Optional[dict] = None,
+                error_detail: Optional[str] = None) -> dict:
+    """One finished branch of a For each step: its 1-based index, the item's
+    label, "ok" or "failed", how long it ran and, when small, the item. A
+    failed branch carries error_fields."""
+    fields: dict = error_fields(
+        {"error": error, "code": error_code, "params": error_params, "detail": error_detail}
+    ) if error else {}
+    if item is not None:
+        fields["item"] = item
+    return _event(STEP_BRANCH, at, node=node, name=name, branch=branch, label=label, status=status,
+                  duration_ms=duration_ms, **fields)
+
+
+def step_sources(at: Optional[int], node: str, name: str, branch: int, renumber: dict) -> dict:
+    """A For each step numbered one branch's sources after the earlier
+    branches' (each branch numbered its own from where the run had got to):
+    `renumber` maps the indices that branch's steps reported to the run's."""
+    return _event(STEP_SOURCES, at, node=node, name=name, branch=branch,
+                  renumber={str(old): new for old, new in renumber.items()})
+
+
+def step_route(at: Optional[int], node: str, name: str, path: str, to: Optional[str] = None,
+               to_name: Optional[str] = None, **extra: Any) -> dict:
+    """A Route step sent the run down `path`: the id of the first path whose
+    rule held, or "__default__" (Otherwise). `to` is where that path goes, the
+    next step's node id or "End", and `to_name` that step's display name (or
+    "End"); both absent when the step has no rules edge. The Route step itself
+    never shows as a step. `extra`: the branch fields of a Route step inside a
+    Parallel, For each or Loop step."""
+    return _event(STEP_ROUTE, at, node=node, name=name, path=path, to=to, to_name=to_name, **extra)
 
 
 def turn_end(at: Optional[int], duration_ms: Optional[int], outcome: str,
@@ -119,6 +230,12 @@ _REQUIRED = {
     STEP_WRITING: ("id",),
     STEP_CALL: ("id", "call"),
     STEP_END: ("id", "kind", "node", "name"),
+    STEP_BRANCH: ("node", "name", "branch", "label", "status", "duration_ms"),
+    STEP_SOURCES: ("node", "name", "branch", "renumber"),
+    STEP_ROUTE: ("node", "name", "path"),
+    STEP_PROMPT: ("id", "inputs", "history"),
+    STEP_TEXT: ("id", "text", "chars"),
+    STEP_DETAIL: ("id",),
     TURN_END: ("outcome",),
 }
 
@@ -156,6 +273,9 @@ def validate(event: Any) -> None:
                     _validate_call(call, require_sources=True)
     if type_ == STEP_CALL:
         _validate_call(event.get("call"), require_sources=False)
+    if type_ == STEP_PROMPT:
+        for entry in event.get("inputs") or []:
+            _validate_input(entry)
     if type_ == TURN_END and event.get("outcome") not in TURN_OUTCOMES:
         raise ValueError(f"turn.end: unknown outcome {event.get('outcome')!r}")
     if type_ == TURN_END and "cited" in event and not (
@@ -175,3 +295,12 @@ def _validate_call(call: Any, require_sources: bool) -> None:
         raise ValueError(f"tool call: unknown mode {call['mode']!r}")
     if require_sources and not isinstance(call.get("sources"), list):
         raise ValueError("tool call: sources must be a list")
+
+
+def _validate_input(entry: Any) -> None:
+    if not isinstance(entry, dict) or "key" not in entry:
+        raise ValueError("step.prompt: an input is a JSON object with a key")
+    if entry.get("from") not in INPUT_SOURCES:
+        raise ValueError(f"step.prompt: unknown input source {entry.get('from')!r}")
+    if entry["from"] == "step" and not entry.get("node"):
+        raise ValueError("step.prompt: a step input names its node")

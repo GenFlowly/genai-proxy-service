@@ -10,7 +10,7 @@ import com.genflowly.repository.InstructionRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
-import io.mockk.slot
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -23,7 +23,10 @@ class CreateGenerationAgentTest {
     private val instructionRepo = mockk<InstructionRepository>()
     private val requestAgentMapRepo = mockk<com.genflowly.repository.RequestAgentMapRepository>(relaxed = true)
     private val cacheVersions = mockk<CacheVersionService>(relaxed = true)
-    private val service = GraphService(graphRepo, instructionRepo, requestAgentMapRepo, cacheVersions)
+    private val graphs = mutableMapOf<String, Map<String, AttributeValue>>()
+    private val nodes = mutableMapOf<String, MutableList<Map<String, AttributeValue>>>()
+    private val store = FakeVersionStore(graphs, nodes).also { it.backReadsOf(graphRepo) }
+    private val service = GraphService(graphRepo, instructionRepo, requestAgentMapRepo, cacheVersions, versions = store.repo)
 
     private val instruction = Instruction(
         id = "INS1", creator = "CU1", name = "Prompt", instructions = "Do {{x}}", version = 2
@@ -33,11 +36,6 @@ class CreateGenerationAgentTest {
     fun `creates a 1-node GENERATION graph owned by the caller`() = runTest {
         coEvery { instructionRepo.getLatestInstructionVersion("INS1") } returns 2
         coEvery { instructionRepo.getInstruction("INS1", 2) } returns instruction
-
-        val configSlot = slot<String>()
-        coEvery {
-            graphRepo.createCustomerGraphNode("CU1", any(), GENERATION_NODE_TYPE, "My Agent", capture(configSlot))
-        } returns Unit
 
         val response = service.createGenerationAgent(
             "CU1",
@@ -50,25 +48,22 @@ class CreateGenerationAgentTest {
             )
         )
 
-        assertTrue(configSlot.captured.contains("\"instruction_id\":\"INS1\""))
-        assertTrue(configSlot.captured.contains("\"output_format\":\"json\""))
-        assertTrue(configSlot.captured.contains("\"vendor\":\"OPENAI\""))
+        val config = response.nodes.single().config
+        assertTrue(config.contains("\"instruction_id\":\"INS1\""))
+        assertTrue(config.contains("\"output_format\":\"json\""))
+        assertTrue(config.contains("\"vendor\":\"OPENAI\""))
         assertEquals(1, response.maxIterations)
         assertEquals(response.entryPoint, response.nodes.single().nodeId)
         assertEquals(GENERATION_NODE_TYPE, response.nodes.single().nodeType)
-        coVerify {
-            graphRepo.createCustomerGraph(
-                customerId = "CU1",
-                graphId = response.graphId,
-                name = "My Agent",
-                isDefault = false,
-                nodeIds = listOf(response.entryPoint),
-                edges = response.edges,
-                entryPoint = response.entryPoint,
-                maxIterations = 1,
-                category = "CONVERSATION",
-            )
-        }
+        assertEquals("My Agent", response.nodes.single().name)
+        val graph = graphs.getValue(response.graphId)
+        assertEquals("CU1", graph["customerId"]?.s())
+        assertEquals("My Agent", graph["name"]?.s())
+        assertEquals(false, graph["isDefault"]?.bool())
+        assertEquals(listOf(response.entryPoint), graph["nodeIds"]?.l()?.map { it.s() })
+        assertEquals("CONVERSATION", graph["category"]?.s())
+        assertEquals(1, response.version)
+        assertEquals(listOf(1 to "CREATED"), store.versionsOf(response.graphId).map { it.version to it.reason })
     }
 
     @Test

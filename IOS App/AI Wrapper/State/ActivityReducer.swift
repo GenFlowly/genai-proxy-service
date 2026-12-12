@@ -104,6 +104,25 @@ struct ActivityDeveloperEntry: Equatable, Identifiable {
     var id: String { stepId }
 }
 
+enum ActivityRoundTag: String, CaseIterable { case betterQuery, wrapUp, lastRound }
+
+/// What a round's divider says: "Round 6 of 8 · told to wrap up".
+struct ActivityRoundMark: Equatable {
+    var round: Int
+    var tags: [ActivityRoundTag]
+    /// The round wrote the answer.
+    var answer: Bool
+}
+
+/// The turn's tool loop, round by round, when one step ran every model call in two or more rounds.
+struct ActivityRounds: Equatable {
+    var used: Int
+    var max: Int?
+    /// The loop reached its cap, so its last round ran without tools.
+    var hitCap: Bool
+    var marks: [ActivityRoundMark]
+}
+
 enum ActivityCurrent: Equatable {
     case memory, thinking, writing, input
     case search(query: String?)
@@ -136,9 +155,15 @@ struct ActivityView: Equatable {
     var current: ActivityCurrent?
     /// The answer is streaming, so the agent is done thinking (live only).
     var answering = false
+    var rounds: ActivityRounds?
 }
 
+/// Rounds before the last that tell the model to wrap up, as the retrieval server's llm node
+/// does (_WRAP_UP_ROUNDS): with a cap of 8, from round 6.
+private let wrapUpRounds = 2
+
 private let searchTools: Set<String> = ["web_search"]
+private let askUserTool = "ask_user"
 private let knowledgeTools: Set<String> = ["search_knowledge_base"]
 /// The step id knowledge sources carry: no step of the log found them.
 private let knowledgeStep = "knowledge"
@@ -176,6 +201,18 @@ private final class StepRecord {
     var writing = false
     var end: ActivityEvent?
     var liveCalls: [String: ActivityToolCall] = [:]
+    /// The For each or Parallel step that ran this one, and in which branch.
+    var forEach: String?
+    var parallel: String?
+    var branch: Int?
+    var label: String?
+
+    func place(_ event: ActivityEvent) {
+        forEach = forEach ?? event.forEach
+        parallel = parallel ?? event.parallel
+        branch = branch ?? event.branch
+        label = label ?? event.label
+    }
 
     init(id: String, kind: String, node: String, name: String, startAt: Int?) {
         self.id = id
@@ -203,6 +240,8 @@ func reduceActivity(
     var steps: [StepRecord] = []
     var byId: [String: StepRecord] = [:]
     var turnEnd: ActivityEvent?
+    /// "<For each>#<branch>" → the run's index for each index the branch reported.
+    var renumbers: [String: [String: Int]] = [:]
     var lastAt = 0
 
     func stepFor(_ id: String, _ kind: String, _ node: String, _ name: String, _ at: Int?) -> StepRecord {
@@ -218,7 +257,7 @@ func reduceActivity(
         switch event.type {
         case .stepStart:
             guard let id = event.id else { continue }
-            _ = stepFor(id, event.kind ?? "llm", event.node ?? id, event.name ?? id, event.at)
+            stepFor(id, event.kind ?? "llm", event.node ?? id, event.name ?? id, event.at).place(event)
         case .stepProgress:
             if let id = event.id, let step = byId[id] { step.firstTokenMs = event.firstTokenMs }
         case .stepCalling:
@@ -235,10 +274,13 @@ func reduceActivity(
             let startAt = (event.at != nil && event.durationMs != nil) ? event.at! - event.durationMs! : nil
             let step = stepFor(id, event.kind ?? "llm", event.node ?? id, event.name ?? id, startAt)
             step.end = event
+            step.place(event)
             if let first = event.firstTokenMs { step.firstTokenMs = first }
+        case .stepSources:
+            if let node = event.node, let branch = event.branch { renumbers["\(node)#\(branch)"] = event.renumber ?? [:] }
         case .turnEnd:
             turnEnd = event
-        case .turnStart:
+        case .turnStart, .stepPrompt, .stepText, .stepBranch, .stepRoute:
             break
         }
     }
@@ -272,15 +314,17 @@ func reduceActivity(
     }()
     func isCited(_ index: Int) -> Bool? { citedIndices.map { $0.contains(index) } }
 
-    // Pair each tools step with the requests of the llm step that asked for it.
+    // Pair each tools step with the requests of the llm step that asked for it. Branches run
+    // side by side, so each pairs within its own branch.
     var requestsFor: [String: [ActivityToolRequest]] = [:]
-    var pending: [ActivityToolRequest] = []
+    var pending: [String: [ActivityToolRequest]] = [:]
+    func branchKey(_ step: StepRecord) -> String { "\(step.forEach ?? step.parallel ?? "")#\(step.branch.map(String.init) ?? "")" }
     for step in steps {
         if step.kind == "llm", step.end?.outcome == "tool_calls" {
-            pending = step.end?.toolCalls ?? []
+            pending[branchKey(step)] = step.end?.toolCalls ?? []
         } else if step.kind == "tools" {
-            requestsFor[step.id] = pending
-            pending = []
+            requestsFor[step.id] = pending[branchKey(step)] ?? []
+            pending[branchKey(step)] = nil
         }
     }
 
@@ -298,6 +342,8 @@ func reduceActivity(
     func callsOf(_ step: StepRecord) -> [ActivityCallView] {
         let st = stepStatus(step)
         let requests = requestsFor[step.id] ?? []
+        let renumber = step.forEach.flatMap { renumbers["\($0)#\(step.branch.map(String.init) ?? "")"] }
+        func indexOf(_ index: Int) -> Int { renumber?[String(index)] ?? index }
         if let end = step.end {
             return (end.calls ?? []).enumerated().map { offset, call in
                 let seq = call.seq ?? offset + 1
@@ -318,9 +364,11 @@ func reduceActivity(
                     excerpt: call.resultExcerpt.flatMap { $0.isEmpty ? nil : $0 },
                     error: (trimmedError?.isEmpty == false) ? trimmedError : nil,
                     sources: call.sources.map { source in
-                        ActivitySourceView(source: source, domain: activityDomain(source.url),
-                                           cited: isCited(source.index), stepId: step.id,
-                                           callSeq: seq, query: query)
+                        var source = source
+                        source.index = indexOf(source.index)
+                        return ActivitySourceView(source: source, domain: activityDomain(source.url),
+                                                  cited: isCited(source.index), stepId: step.id,
+                                                  callSeq: seq, query: query)
                     },
                     hasDetails: call.hasDetails
                 )
@@ -352,7 +400,35 @@ func reduceActivity(
     }
 
     let finalAnswer = steps.last { step in
-        step.kind == "llm" && (step.end?.outcome == "answer" || step.end?.outcome == "structured")
+        step.kind == "llm" && step.forEach == nil && (step.end?.outcome == "answer" || step.end?.outcome == "structured")
+    }
+
+    // The tool loop shown round by round: one step made every model call.
+    let topLlm = steps.filter { $0.kind == "llm" && $0.forEach == nil && $0.parallel == nil }
+    let loopNode: String? = {
+        guard let first = topLlm.first, topLlm.allSatisfy({ $0.node == first.node }),
+              topLlm.contains(where: { step in
+                  guard let round = step.end?.round else { return false }
+                  return round >= 2 || step.end?.outcome == "tool_calls"
+              }) else { return nil }
+        return first.node
+    }()
+    var roundOfStep: [String: Int] = [:]
+    var maxRounds: Int?
+    if let loopNode {
+        var last = 0
+        var pendingRound: Int?
+        for step in steps where step.forEach == nil && step.parallel == nil {
+            if step.kind == "llm", step.node == loopNode {
+                last = step.end?.round ?? last + 1
+                if let cap = step.end?.maxRounds { maxRounds = cap }
+                roundOfStep[step.id] = last
+                pendingRound = step.end?.outcome == "tool_calls" ? last : nil
+            } else if step.kind == "tools", let round = pendingRound {
+                roundOfStep[step.id] = round
+                pendingRound = nil
+            }
+        }
     }
 
     var beats: [ActivityBeat] = []
@@ -369,14 +445,23 @@ func reduceActivity(
     var toolRounds = 0
     var sawTools = false
 
+    // A step that sent its prompt as step.prompt leaves it out of step.end.
+    var promptsById: [String: String] = [:]
+    for event in events where event.type == .stepPrompt {
+        if let id = event.id, let prompt = event.prompt, !prompt.isEmpty { promptsById[id] = prompt }
+    }
+
     for step in steps {
         let st = stepStatus(step)
         let duration = stepDuration(step)
         let end = step.end
-        if let end, end.developerPrompt != nil || end.developerResponse != nil {
+        let prompt = end?.developerPrompt ?? promptsById[step.id]
+        if let end, !(prompt ?? "").isEmpty || !(end.developerResponse ?? "").isEmpty {
             developer.append(ActivityDeveloperEntry(stepId: step.id, name: step.name,
-                                                    prompt: end.developerPrompt, response: end.developerResponse))
+                                                    prompt: prompt, response: end.developerResponse))
         }
+
+        if step.forEach != nil, step.kind != "tools" { continue }
 
         switch step.kind {
         case "memory":
@@ -397,6 +482,14 @@ func reduceActivity(
         case "tools":
             sawTools = true
             let calls = callsOf(step)
+            // A round that paused to ask the person (ask_user) ran nothing yet:
+            // it reads like a Human check, and the resumed round runs the calls.
+            if end?.interrupted == true, calls.isEmpty,
+               (requestsFor[step.id] ?? []).contains(where: { $0.name == askUserTool }) {
+                beats.append(ActivityBeat(id: step.id, status: st, durationMs: duration,
+                                          kind: .input(interrupted: true)))
+                continue
+            }
             for call in calls {
                 // The backend's budget counts every search it dispatched; skipped and
                 // denied calls never reached the provider.
@@ -412,14 +505,15 @@ func reduceActivity(
             let sources = calls.flatMap(\.sources)
             let citedCount = citedIndices == nil ? nil : sources.filter { $0.cited == true }.count
             let family = activityToolFamily(calls.map(\.name))
-            beats.append(ActivityBeat(id: step.id, status: st, durationMs: duration,
-                                      kind: .tools(family: family, calls: calls, found: sources.count, cited: citedCount,
-                                                   budgetUsed: end?.budgetUsed, budgetMax: end?.budgetMax, todos: end?.todos)))
             evidence.append(ActivityEvidenceGroup(
-                stepId: step.id, beatId: step.id, family: family, status: st, durationMs: duration,
+                stepId: step.id, beatId: step.forEach ?? step.id, family: family, status: st, durationMs: duration,
                 calls: calls, sources: sources,
                 failedCalls: calls.filter { $0.status == .failed || $0.status == .skipped || $0.status == .denied },
                 found: sources.count, cited: citedCount))
+            if step.forEach != nil { continue }
+            beats.append(ActivityBeat(id: step.id, status: st, durationMs: duration,
+                                      kind: .tools(family: family, calls: calls, found: sources.count, cited: citedCount,
+                                                   budgetUsed: end?.budgetUsed, budgetMax: end?.budgetMax, todos: end?.todos)))
         default:
             guard let end else {
                 beats.append(ActivityBeat(id: step.id, status: st, durationMs: duration,
@@ -477,6 +571,46 @@ func reduceActivity(
         }
     }
 
+    var rounds: ActivityRounds?
+    if loopNode != nil {
+        func roundOf(_ beat: ActivityBeat) -> Int? {
+            roundOfStep[beat.id.hasSuffix("#read") ? String(beat.id.dropLast(5)) : beat.id]
+        }
+        var numbers: [Int] = []
+        for beat in beats { if let round = roundOf(beat), !numbers.contains(round) { numbers.append(round) } }
+        let used = max(0, numbers.max() ?? 0)
+        func queriesOf(_ round: Int) -> [(name: String, query: String)] {
+            beats.flatMap { beat -> [(name: String, query: String)] in
+                guard roundOf(beat) == round, case .tools(let family, let calls, _, _, _, _, _) = beat.kind,
+                      family == .search || family == .knowledge else { return [] }
+                return calls.compactMap { call in call.query.map { (call.name, $0) } }
+            }
+        }
+        let firstWrapUp = numbers.first { round in
+            guard let maxRounds else { return false }
+            return round >= maxRounds - wrapUpRounds && round < maxRounds
+        }
+        let answerRound = finalAnswer.flatMap { roundOfStep[$0.id] }
+        rounds = ActivityRounds(
+            used: used,
+            max: maxRounds,
+            hitCap: maxRounds.map { used >= $0 } ?? false,
+            marks: numbers.map { round in
+                var tags: [ActivityRoundTag] = []
+                let earlier = numbers.filter { $0 < round }.flatMap(queriesOf)
+                let before = queriesOf(round - 1)
+                if queriesOf(round).contains(where: { q in
+                    before.contains { $0.name == q.name } && !earlier.contains { $0.name == q.name && $0.query == q.query }
+                }) {
+                    tags.append(.betterQuery)
+                }
+                if round == firstWrapUp { tags.append(.wrapUp) }
+                if let maxRounds, round >= maxRounds { tags.append(.lastRound) }
+                return ActivityRoundMark(round: round, tags: tags, answer: round == answerRound)
+            }
+        )
+    }
+
     return ActivityView(
         status: status,
         isEmpty: steps.isEmpty,
@@ -496,7 +630,8 @@ func reduceActivity(
         knowledge: knowledge,
         developer: developer,
         current: status == .live ? currentOf(steps, stepStatus: stepStatus, callsOf: callsOf) : nil,
-        answering: status == .live && isAnswering(steps, finalAnswer: finalAnswer)
+        answering: status == .live && isAnswering(steps, finalAnswer: finalAnswer),
+        rounds: rounds
     )
 }
 

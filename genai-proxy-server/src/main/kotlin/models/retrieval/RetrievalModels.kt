@@ -1,11 +1,15 @@
 package com.genflowly.models.retrieval
 
+import com.genflowly.messages.ServerMessage
+import com.genflowly.messages.errorResponse
 import com.genflowly.models.AIVendor
 import com.genflowly.models.ModelCatalogEntry
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -23,6 +27,12 @@ import kotlinx.serialization.json.jsonPrimitive
  * on the reply so the clients show an "interrupted" note with Regenerate.
  */
 const val STOP_REASON_INTERRUPTED = "interrupted"
+
+/** The activity event carrying one llm step's full texts, kept apart from the log ([StreamChunk.ActivityDetail]). */
+const val ACTIVITY_STEP_DETAIL = "step.detail"
+
+/** The live-only activity event with a running step's text so far ([StreamChunk.Activity.liveOnly]). */
+const val ACTIVITY_STEP_TEXT = "step.text"
 
 sealed class StreamChunk {
     data class Content(val text: String) : StreamChunk()
@@ -56,8 +66,19 @@ sealed class StreamChunk {
      * Raw JSON of one activity event (contract v2, retrieval-server
      * activity/schema.py): {"v","at","type",...}. The turn's events, in order,
      * are the thinking panel's data; persisted as Message.activityJson.
+     * [liveOnly] marks an event clients see live but no log keeps
+     * (`step.text`, a running step's text so far): it is relayed and never
+     * persisted, neither on the message nor in a test run's record.
      */
-    data class Activity(val json: String) : StreamChunk()
+    data class Activity(val json: String, val liveOnly: Boolean = false) : StreamChunk()
+    /**
+     * Raw JSON of one `step.detail` activity event: the full system message,
+     * prompt and response of one llm step, too large and too private for the
+     * activity log. Never relayed to a client and never in
+     * Message.activityJson; the turn's details are kept apart, readable by
+     * the message's author only.
+     */
+    data class ActivityDetail(val json: String) : StreamChunk()
     /** Raw JSON array of tool calls the model made: [{"id","name","args"}] */
     data class ToolCalls(val json: String) : StreamChunk()
     /**
@@ -81,16 +102,37 @@ sealed class StreamChunk {
         /** Prompt-cache write (cache_creation) tokens — billed at the cache-write rate. */
         val tokensWrittenToCache: Int = 0,
         /** Reasoning/thinking tokens — a subset of [outputTokens], billed at the output rate. */
-        val reasoningTokens: Int = 0
+        val reasoningTokens: Int = 0,
+        /** The part of these tokens spent on models other than the turn's. */
+        val byModel: List<ModelUsage> = emptyList(),
     ) : StreamChunk()
 
     /**
      * Generation failed mid-stream: the retrieval server's concise,
      * user-facing description of the vendor error (quota exceeded, key
      * rejected, ...). errorType is its machine class (rate_limit, auth,
-     * context_length, model_not_found, provider_error).
+     * context_length, model_not_found, provider_error). [code] and [params]
+     * name the message the apps translate; [detail] is the vendor's own words.
      */
-    data class Error(val message: String, val errorType: String? = null) : StreamChunk()
+    data class Error(
+        val message: String,
+        val errorType: String? = null,
+        val code: String? = null,
+        val params: Map<String, String> = emptyMap(),
+        val detail: String? = null,
+    ) : StreamChunk() {
+        companion object {
+            fun of(
+                message: ServerMessage,
+                errorType: String,
+                params: Map<String, String> = emptyMap(),
+                detail: String? = null,
+            ): Error {
+                val body = errorResponse(message, params, detail)
+                return Error(body.error, errorType, body.code, body.params.orEmpty(), body.detail)
+            }
+        }
+    }
 
     /**
      * A durable run paused on an in-graph interrupt() and is awaiting human /
@@ -116,6 +158,14 @@ sealed class StreamChunk {
      * durable /runs stream.
      */
     data class Position(val seq: Long) : StreamChunk()
+
+    /**
+     * The run's stream is open but quiet, mostly while the run waits on the
+     * person: retrieval sends an SSE comment every few seconds. Relayed as a
+     * bare space, which clients skip, so no idle timeout on either hop ends a
+     * reply that is only waiting. Only emitted on the durable /runs stream.
+     */
+    object KeepAlive : StreamChunk()
 }
 
 /**
@@ -142,7 +192,13 @@ fun parseRetrievalEvent(jsonObj: JsonObject): StreamChunk? = when {
     }
     jsonObj.containsKey("activity") -> {
         val event = jsonObj["activity"]
-        if (event is JsonObject) StreamChunk.Activity(event.toString()) else null
+        if (event is JsonObject) {
+            when ((event["type"] as? JsonPrimitive)?.contentOrNull) {
+                ACTIVITY_STEP_DETAIL -> StreamChunk.ActivityDetail(event.toString())
+                ACTIVITY_STEP_TEXT -> StreamChunk.Activity(event.toString(), liveOnly = true)
+                else -> StreamChunk.Activity(event.toString())
+            }
+        } else null
     }
     jsonObj.containsKey("web_sources") -> {
         val webSources = jsonObj["web_sources"]
@@ -164,7 +220,13 @@ fun parseRetrievalEvent(jsonObj: JsonObject): StreamChunk? = when {
         val message = jsonObj["error"]?.jsonPrimitive?.content
         if (!message.isNullOrBlank()) StreamChunk.Error(
             message = message,
-            errorType = jsonObj["error_type"]?.jsonPrimitive?.content
+            errorType = jsonObj["error_type"]?.jsonPrimitive?.content,
+            code = (jsonObj["code"] as? JsonPrimitive)?.contentOrNull,
+            params = (jsonObj["params"] as? JsonObject)
+                ?.mapNotNull { (key, value) -> (value as? JsonPrimitive)?.contentOrNull?.let { key to it } }
+                ?.toMap()
+                .orEmpty(),
+            detail = (jsonObj["detail"] as? JsonPrimitive)?.contentOrNull,
         ) else null
     }
     jsonObj.containsKey("usage") -> {
@@ -176,10 +238,37 @@ fun parseRetrievalEvent(jsonObj: JsonObject): StreamChunk? = when {
             tokensReadFromCache = usageObj["cache_read_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
             tokensWrittenToCache = usageObj["cache_creation_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
             reasoningTokens = usageObj["reasoning_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
+            byModel = usageByModel(usageObj),
         )
     }
     else -> null
 }
+
+/**
+ * Tokens a turn spent on a model other than its own: a helper, a For each
+ * vendor, a step with its own model. Priced at that model's rates.
+ */
+data class ModelUsage(
+    val vendor: String,
+    val model: String,
+    val inputTokens: Int,
+    val outputTokens: Int,
+    val tokensReadFromCache: Int = 0,
+    val tokensWrittenToCache: Int = 0,
+    val reasoningTokens: Int = 0,
+)
+
+/** The usage payload's `by_model` part: "provider/model" to that model's token buckets. */
+fun usageByModel(usage: JsonObject?): List<ModelUsage> =
+    (usage?.get("by_model") as? JsonObject)?.mapNotNull { (key, value) ->
+        val buckets = value as? JsonObject ?: return@mapNotNull null
+        val vendor = key.substringBefore('/')
+        val model = key.substringAfter('/', "")
+        if (vendor.isBlank() || model.isBlank()) return@mapNotNull null
+        fun n(bucket: String) = buckets[bucket]?.jsonPrimitive?.intOrNull ?: 0
+        ModelUsage(vendor, model, n("input_tokens"), n("output_tokens"), n("cache_read_tokens"),
+            n("cache_creation_tokens"), n("reasoning_tokens"))
+    }.orEmpty()
 
 data class RetrievalResult(
     val text: String?,
@@ -191,6 +280,8 @@ data class RetrievalResult(
     val tokensWrittenToCache: Int? = null,
     /** Reasoning/thinking tokens — a subset of outputTokens, billed at the output rate. */
     val reasoningTokens: Int? = null,
+    /** The part of these tokens spent on models other than the turn's. */
+    val byModel: List<ModelUsage> = emptyList(),
     /** JSON array of tool calls the model made, null when it answered directly */
     val toolCallsJson: String? = null,
     /** JSON array of artifacts built-in tools produced (see StreamChunk.GeneratedArtifacts) */

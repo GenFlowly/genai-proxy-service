@@ -69,7 +69,7 @@ class GenerationDeveloperKeyTest {
                 graphId = any(), thinkingLevel = any(), runId = any(),
                 memoryContext = any(),
                 entitlements = any(),
-                turnId = any()
+                turnId = any(), testRun = any()
             )
         } returns "run_1"
         every { runsClient.streamRun("run_1", any()) } returns flowOf()

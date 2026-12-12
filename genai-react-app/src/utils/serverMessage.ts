@@ -1,0 +1,70 @@
+import type { ActivityEvent } from '@genflowly/component-library'
+import i18n from '../i18n'
+
+/**
+ * A message the server wrote for a person: its English text (`error`), the
+ * code the app translates it by, the code's params, and `detail` — text the
+ * server didn't write (a vendor's or an exception's), shown after it as is.
+ */
+export interface ServerMessage {
+    error?: string | null
+    code?: string | null
+    params?: Record<string, string> | null
+    detail?: string | null
+}
+
+/**
+ * The text to show for a server message: the app's own wording of its code
+ * (`serverMessages.<CODE>` in translation.json) with the params filled in and
+ * the detail after it, or the server's English when this app doesn't know the
+ * code. `fallback` covers a response with neither.
+ */
+export function serverMessageText(message: ServerMessage | null | undefined, fallback = ''): string {
+    const key = message?.code ? `serverMessages.${message.code}` : undefined
+    if (key && i18n.exists(key)) {
+        const text = i18n.t(key, message?.params ?? {})
+        return message?.detail ? `${text}: ${message.detail}` : text
+    }
+    return message?.error || fallback
+}
+
+/** An issue the server found in an agent or a spec: `message` is its English, `code` and `params` name it. */
+export interface ServerIssue {
+    message: string
+    code?: string | null
+    params?: Record<string, string> | null
+}
+
+/** The issue with its message in the app's wording. */
+export function translatedIssue<T extends ServerIssue>(issue: T): T {
+    return {
+        ...issue,
+        message: serverMessageText({ error: issue.message, code: issue.code, params: issue.params }, issue.message),
+    }
+}
+
+/** The code, params and detail a failed step or branch of the activity log carries next to its `error`. */
+interface ActivityErrorCode {
+    error_code?: string | null
+    error_params?: Record<string, string> | null
+    error_detail?: string | null
+}
+
+/** The activity event with a failed step's or branch's `error` in the app's wording. */
+export function translatedActivity(event: ActivityEvent): ActivityEvent {
+    if (event.type !== 'step.end' && event.type !== 'step.branch') return event
+    const { error_code: code, error_params: params, error_detail: detail } = event as ActivityErrorCode
+    if (!code) return event
+    return { ...event, error: serverMessageText({ error: event.error, code, params, detail }) }
+}
+
+/** The server message in a failed response's JSON body, if it has one. */
+export async function serverMessageOf(response: Response): Promise<ServerMessage | null> {
+    try {
+        const body = await response.clone().json()
+        return body && typeof body === 'object' ? (body as ServerMessage) : null
+    } catch {
+        // Not every failure carries a JSON body (gateways, older servers).
+        return null
+    }
+}

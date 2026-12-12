@@ -301,6 +301,56 @@ enum InstructionService {
     }
 }
 
+// MARK: - Versioning (src/services/versioningService.ts)
+
+/// One versioning system for agents, instructions and memories: your draft, Commit, history
+/// and Restore. `type` is the path the server knows the kind of item by ("instructions").
+enum VersioningService {
+    /// Memory ids look like "MEM#<uuid>": the "#" is percent-encoded, as in `MemoriesService.url`.
+    static func itemURL(_ type: String, _ id: String) -> URL {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/#?")
+        let encoded = id.addingPercentEncoding(withAllowedCharacters: allowed) ?? id
+        return URL(string: AppConfig.backendBaseURL.absoluteString + "/api/v1/versioning/\(type)/" + encoded)!
+    }
+
+    /// An item's versions, newest first, `limit` at a time, below `before` when given.
+    static func history(token: String, type: String, id: String, before: Int? = nil, limit: Int = 50) async throws -> VersionHistoryResponse {
+        var components = URLComponents(url: itemURL(type, id).appendingPathComponent("versions"), resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "limit", value: String(limit))] + (before.map { [URLQueryItem(name: "before", value: String($0))] } ?? [])
+        return try await APIClient.requestJSON(components.url!, token: token, as: VersionHistoryResponse.self)
+    }
+
+    static func version<Snapshot: Codable>(token: String, type: String, id: String, version: Int, as: Snapshot.Type) async throws -> VersionDetail<Snapshot> {
+        try await APIClient.requestJSON(itemURL(type, id).appendingPathComponent("versions/\(version)"), token: token, as: VersionDetail<Snapshot>.self)
+    }
+
+    static func draft<Snapshot: Codable>(token: String, type: String, id: String, as: Snapshot.Type) async throws -> DraftState<Snapshot> {
+        try await APIClient.requestJSON(itemURL(type, id).appendingPathComponent("draft"), token: token, as: DraftState<Snapshot>.self)
+    }
+
+    /// Saves your draft over the one at `rev` (none when nil); 409 when it was saved elsewhere since.
+    static func saveDraft<Snapshot: Codable>(token: String, type: String, id: String, request: SaveDraftRequest<Snapshot>) async throws -> DraftState<Snapshot> {
+        try await APIClient.requestJSON(itemURL(type, id).appendingPathComponent("draft"), method: .put, token: token, body: request, as: DraftState<Snapshot>.self)
+    }
+
+    static func discardDraft(token: String, type: String, id: String, rev: Int?) async throws {
+        var components = URLComponents(url: itemURL(type, id).appendingPathComponent("draft"), resolvingAgainstBaseURL: false)!
+        if let rev { components.queryItems = [URLQueryItem(name: "rev", value: String(rev))] }
+        _ = try await APIClient.request(components.url!, method: .delete, token: token)
+    }
+
+    /// Makes your draft at `rev` the next version, what chats and the apps run.
+    static func commit(token: String, type: String, id: String, request: CommitDraftRequest) async throws -> CommitDraftResponse {
+        try await APIClient.requestJSON(itemURL(type, id).appendingPathComponent("commit"), method: .post, token: token, body: request, as: CommitDraftResponse.self)
+    }
+
+    /// Puts `version` into your draft, replacing the one at `rev`.
+    static func restore<Snapshot: Codable>(token: String, type: String, id: String, request: RestoreVersionRequest, as: Snapshot.Type) async throws -> DraftState<Snapshot> {
+        try await APIClient.requestJSON(itemURL(type, id).appendingPathComponent("restore"), method: .post, token: token, body: request, as: DraftState<Snapshot>.self)
+    }
+}
+
 // MARK: - Models list (src/services/getTextGenerationModelsService.ts)
 
 enum TextGenerationModelsService {
@@ -358,6 +408,21 @@ enum AttachmentService {
         let response = try await APIClient.requestJSON(Endpoints.attachmentUrl(attachmentId), token: token, as: GetAttachmentUrlResponse.self)
         guard let url = URL(string: response.url) else { throw APIError(status: -1, message: "Invalid attachment URL") }
         return url
+    }
+}
+
+// MARK: - Activity detail (getActivityDetail)
+
+/// The whole texts of a reply's steps, kept with the message for its author.
+enum ActivityDetailService {
+    /// The steps' texts by step id; nil when the reply has none or isn't the caller's (404).
+    static func get(token: String, conversationId: String, messageId: String) async -> StepTextsById? {
+        guard let (data, _) = try? await APIClient.request(Endpoints.activityDetail(conversationId: conversationId, messageId: messageId),
+                                                           token: token, retries: 0),
+              let steps = JSONValue.parse(data)?["steps"]?.pairs else { return nil }
+        return Dictionary(steps.map { id, texts in
+            (id, StepTexts(system: texts["system"]?.string, prompt: texts["prompt"]?.string, response: texts["response"]?.string))
+        }, uniquingKeysWith: { first, _ in first })
     }
 }
 
@@ -431,7 +496,8 @@ enum SaveAIConfigService {
             // The server's validation message (e.g. an unsupported embedding model), else the
             // status line, as the web shows it.
             let json = error.body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            let serverError = json?["error"] as? String
+            let shown = serverMessageText(error.body.flatMap(ServerMessage.init(body:)))
+            let serverError: String? = shown.isEmpty ? nil : shown
             if error.status == 409, let locked = json?["embeddingModel"] as? String, !locked.isEmpty {
                 throw EmbeddingModelLockedError(message: serverError ?? "The embedding model is locked.", lockedModel: locked)
             }

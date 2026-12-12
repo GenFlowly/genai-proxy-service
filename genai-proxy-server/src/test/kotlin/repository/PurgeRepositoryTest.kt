@@ -151,6 +151,20 @@ class PurgeRepositoryTest {
     }
 
     @Test
+    fun `provider stats are deleted by the account in their partition key`() = runTest {
+        pages["${DynamoDBConstants.AGENT_PROVIDER_STATS_TABLE}/"] = listOf(listOf(
+            mapOf("agentKey" to s("CU1"), "recordKey" to s("GR1#2026-12-01T10:00:00Z#run_1#xai#grok-4.3"), "claims" to s("3")),
+        ))
+
+        repo.deleteProviderStats("CU1")
+
+        assertEquals(
+            listOf(mapOf("agentKey" to s("CU1"), "recordKey" to s("GR1#2026-12-01T10:00:00Z#run_1#xai#grok-4.3"))),
+            deletedKeys(DynamoDBConstants.AGENT_PROVIDER_STATS_TABLE)
+        )
+    }
+
+    @Test
     fun `items DynamoDB leaves unprocessed are retried`() = runTest {
         pages["${DynamoDBConstants.CUSTOMER_MEMORY_TABLE}/"] = listOf(listOf(
             mapOf("customerId" to s("CU1"), "memoryId" to s("MEM#1")),

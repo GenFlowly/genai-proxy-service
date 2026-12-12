@@ -69,6 +69,7 @@ enum ActivityFormat {
         "fs_write": "conversation.activity.tool.fileWrite",
         "fs_list": "conversation.activity.tool.fileList",
         "generate_pdf": "conversation.activity.tool.pdf",
+        "ask_user": "conversation.activity.tool.askUser",
     ]
 
     static func toolLabel(_ name: String) -> String {
@@ -201,4 +202,287 @@ extension AppTheme {
         case .answer: return accentTeal
         }
     }
+}
+
+/// A step's whole texts, kept with the message and fetched on demand (its author only).
+struct StepTexts: Equatable {
+    var system: String?
+    var prompt: String?
+    var response: String?
+}
+
+typealias StepTextsById = [String: StepTexts]
+
+/// Which text the reader opens: a step's prompt or its response.
+enum ReaderPart: String { case prompt, response }
+
+/// Wording for the thinking panel's steps (ThinkingStory.tsx, ToolCard.tsx, StepFields.tsx).
+extension ActivityFormat {
+    static func rowTitle(_ row: ThinkingRow) -> String {
+        var parts = [row.name]
+        if let label = row.itemLabel { parts.append(label) }
+        if let pass = row.pass {
+            parts.append(pass.of.map { L("conversation.activity.steps.pass", ["n": pass.n, "of": $0]) }
+                ?? L("conversation.activity.steps.passNoMax", ["n": pass.n]))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// The step's response text: the whole of it when fetched, else what the log holds.
+    static func responseText(_ row: ThinkingRow, _ texts: StepTextsById?) -> String? {
+        let last = row.last
+        return texts?[last.stepId]?.response
+            ?? last.response?.text
+            ?? (last.status != .done ? last.liveText?.text : nil)
+    }
+
+    /// The step's prompt text: the whole of it when fetched, else what the log holds.
+    static func promptText(_ row: ThinkingRow, _ texts: StepTextsById?) -> String? {
+        let first = row.rounds[0]
+        return texts?[first.stepId]?.prompt ?? first.prompt?.text
+    }
+
+    private static func toolNames(_ row: ThinkingRow) -> [String] {
+        var names: [String] = []
+        for round in row.rounds {
+            for call in round.calls where !names.contains(call.view.name) { names.append(call.view.name) }
+            if round.calls.isEmpty {
+                for request in round.requests where !names.contains(request.name) { names.append(request.name) }
+            }
+        }
+        return names
+    }
+
+    private static func roundOf(_ round: ThinkingRound) -> String {
+        L("conversation.activity.steps.roundOf", ["round": round.round ?? 0, "max": round.maxRounds.map(String.init) ?? "?"])
+    }
+
+    /// One line under the step's title, in the Steps view's words.
+    static func rowSummary(_ row: ThinkingRow, _ texts: StepTextsById?) -> String {
+        let last = row.last
+        var parts: [String] = []
+        if row.kind == "memory" {
+            let recalled = row.memoryRecalled ?? 0
+            parts.append(L("conversation.activity.steps.memoryKnows", ["count": row.memoryCore ?? 0]))
+            parts.append(recalled > 0 ? L("conversation.activity.steps.memoryRecalled", ["count": recalled])
+                         : L("conversation.activity.steps.memoryNone"))
+            return parts.joined(separator: " · ")
+        }
+        if row.kind == "input" {
+            return L(row.status == .running ? "conversation.activity.steps.waiting" : "conversation.activity.steps.asked")
+        }
+        if row.status == .running, last.status != .running {
+            let running = last.calls.filter { $0.view.status == .running }
+            if row.rounds.count > 1, last.round != nil { parts.append(roundOf(last)) }
+            var tools: [String] = []
+            for call in running.isEmpty ? last.calls : running where !tools.contains(call.view.name) { tools.append(call.view.name) }
+            parts.append(L("conversation.activity.steps.runningTools", ["tools": tools.joined(separator: ", ")]))
+            return parts.joined(separator: " · ")
+        }
+        if last.status == .running {
+            if row.rounds.count > 1, last.round != nil { parts.append(roundOf(last)) }
+            parts.append(L(last.writing || last.liveText != nil ? "conversation.activity.steps.writing" : "conversation.activity.steps.thinking"))
+            return parts.joined(separator: " · ")
+        }
+        if last.status == .failed { return L("conversation.activity.steps.failed") }
+        if last.status == .stopped {
+            return L(last.writing || last.liveText != nil ? "conversation.activity.steps.stoppedWriting" : "conversation.activity.steps.stopped")
+        }
+        let tools = toolNames(row)
+        if row.rounds.count > 1 || !tools.isEmpty {
+            let used = last.round ?? row.rounds.count
+            parts.append(last.maxRounds.map { L("conversation.activity.steps.roundsOf", ["count": used, "max": $0]) }
+                ?? L("conversation.activity.steps.rounds", ["count": used]))
+            if !tools.isEmpty { parts.append(tools.joined(separator: ", ")) }
+        }
+        let value = responseFields(responseText(row, texts), row.fields, partial: true)
+            .map { Dictionary($0, uniquingKeysWith: { first, _ in first }) }
+        let choice = row.fields?.first { field in
+            guard field.type == "choice", let picked = value?[field.key] else { return false }
+            return (field.choices ?? []).isEmpty || field.choices!.contains(plain(picked))
+        }
+        let list = row.fields?.first { $0.type == "list" && value?[$0.key]?.array != nil }
+        if let choice, let picked = value?[choice.key] {
+            parts.append("\(choice.key) = \(plain(picked))")
+        } else if let list, let items = value?[list.key]?.array, parts.isEmpty {
+            parts.append("\(items.count) \((list.label.flatMap { $0.isEmpty ? nil : $0 } ?? list.key).lowercased())")
+        } else if parts.isEmpty {
+            let said = responseText(row, texts)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let said, !said.isEmpty, value == nil, said.utf16.count <= 60, !said.contains("\n") {
+                parts.append(said)
+            } else if let saves = row.saves, saves != "generated_response" {
+                parts.append(L("conversation.activity.steps.savedAs", ["key": saves]))
+            } else {
+                switch last.outcome {
+                case "answer", "structured": parts.append(L("conversation.activity.steps.wroteResponse"))
+                case "empty": parts.append(L("conversation.activity.steps.noResponse"))
+                default: parts.append(L("conversation.activity.steps.wroteOutput"))
+                }
+            }
+        }
+        var line = parts.joined(separator: " · ")
+        if let to = row.route?.to, !to.isEmpty { line += " → \(to)" }
+        return line
+    }
+
+    /// A JSON value as `String(value)` writes it on the web.
+    static func plain(_ value: JSONValue) -> String {
+        switch value {
+        case .string(let text): return text
+        case .number(let number): return number
+        case .bool(let flag): return flag ? "true" : "false"
+        case .null: return "null"
+        default: return value.jsonString
+        }
+    }
+
+    /// What a prompt's preview shows: its prose without the JSON it carries or the run's ids, blank
+    /// lines collapsed, and the steps whose data it folded away ("Plus what Align wrote").
+    static func promptPreview(_ text: String, inputs: [ActivityPromptInput]) -> (prose: String, plus: String?, folded: Bool) {
+        let parts = promptParts(text, inputs: inputs)
+        let prose = parts.compactMap { part -> String? in
+            if case .text(let text) = part { return text }
+            return nil
+        }
+        .joined(separator: "\n")
+        .components(separatedBy: "\n")
+        .map(withoutIds)
+        .filter { !$0.isEmpty }
+        .joined(separator: "\n")
+        var data: [String?] = []
+        for part in parts {
+            if case .data(let name) = part, !data.contains(name) { data.append(name) }
+        }
+        let plus = data.isEmpty ? nil : L("conversation.activity.steps.plus", ["what": data.map { name in
+            name.map { L("conversation.activity.steps.dataFrom", ["name": $0]) } ?? L("conversation.activity.steps.data")
+        }.joined(separator: ", ")])
+        return (prose, plus, !data.isEmpty)
+    }
+
+    static func inputChip(_ input: ActivityPromptInput) -> String {
+        switch input.from {
+        case "question": return L("conversation.activity.steps.chipQuestion")
+        case "item": return L("conversation.activity.steps.chipItem")
+        case "memory": return L("conversation.activity.steps.chipMemory")
+        case "history": return L("conversation.activity.steps.chipHistory")
+        default: return L("conversation.activity.steps.chipFrom", ["name": input.name ?? input.node ?? input.key])
+        }
+    }
+
+    /// "Round 2 of 12"; a running round with no cap yet borrows an earlier round's.
+    static func roundLabel(_ row: ThinkingRow, _ round: ThinkingRound, index: Int) -> String {
+        let n = round.round ?? index + 1
+        return (round.maxRounds ?? row.rounds.first { $0.maxRounds != nil }?.maxRounds)
+            .map { L("conversation.activity.round.label", ["round": n, "max": $0]) }
+            ?? L("conversation.activity.round.labelNoMax", ["round": n])
+    }
+
+    /// What a round did, beside its "Round 2 of 12" label.
+    static func roundWhat(_ round: ThinkingRound) -> String {
+        if round.status == .running {
+            return L(round.writing ? "conversation.activity.steps.writing" : "conversation.activity.steps.thinking")
+        }
+        switch round.outcome {
+        case "tool_calls":
+            var tools: [String] = []
+            for request in round.requests where !tools.contains(request.name) { tools.append(request.name) }
+            return L("conversation.activity.steps.roundAsked", ["tools": tools.joined(separator: ", ")])
+        case "answer": return L("conversation.activity.steps.wroteResponse")
+        default: return L("conversation.activity.steps.wroteOutput")
+        }
+    }
+
+    static func laneLabel(_ lane: ThinkingLane) -> String {
+        L("conversation.activity.lane.\(lane.rawValue)")
+    }
+
+    /// "atomic_claims" → "Atomic claims", for a field the node didn't label.
+    static func labelFromKey(_ key: String) -> String {
+        let words = key.replacingOccurrences(of: "[_-]+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        return words.prefix(1).uppercased() + words.dropFirst()
+    }
+
+    /// The header's summary: the steps and tool calls a finished run made, the steps so far live.
+    static func stepsSummary(_ view: ActivityView, run: ThinkingRun, parts: [String]) -> [String] {
+        let steps = run.rows.count
+        let calls = toolCallCount(run)
+        if view.status == .live {
+            return Array(parts.prefix(1))
+                + (steps > 0 ? [L("conversation.activity.steps.soFar", ["count": steps])] : [])
+                + Array(parts.dropFirst())
+        }
+        return (steps > 0 ? [L("conversation.activity.steps.count", ["count": steps])] : [])
+            + parts
+            + (calls > 0 ? [L("conversation.activity.steps.toolCalls", ["count": calls])] : [])
+    }
+
+    /// The Story's number and title of the step a step id belongs to (its own or its tool
+    /// calls'), counted without the memory row.
+    static func stepOf(_ run: ThinkingRun, stepId: String) -> (n: Int, title: String)? {
+        let steps = run.rows.filter { $0.kind != "memory" }
+        guard let index = steps.firstIndex(where: { row in
+            row.rounds.contains { $0.stepId == stepId || $0.calls.contains { $0.stepId == stepId } }
+        }) else { return nil }
+        return (index + 1, rowTitle(steps[index]))
+    }
+
+    /// Files the run made and attached to the reply: each finished document call's artifacts.
+    static func attachmentCount(_ run: ThinkingRun) -> Int {
+        let calls: [ThinkingCall] = run.rows.flatMap { $0.rounds.flatMap(\.calls) }
+        var count = 0
+        for call in calls where call.lane == .documents && call.view.status == .done {
+            count += max(1, call.raw?.artifacts.count ?? 0)
+        }
+        return count
+    }
+
+    /// Tool calls other than searches (the searches have their own count).
+    static func toolCallCount(_ run: ThinkingRun) -> Int {
+        run.rows.reduce(0) { n, row in
+            n + row.rounds.reduce(0) { m, round in m + round.calls.filter { $0.view.name != "web_search" }.count }
+        }
+    }
+}
+
+extension AppTheme {
+    /// The agent maker's color for a step's node type (DEFAULT_NODE_TYPE_INFOS), else its kind's.
+    static func nodeColor(kind: String, nodeType: String?) -> Color {
+        switch nodeType {
+        case "GENERATION", "QUERY_ANALYZER", "QUERY_REWRITER", "RESULT_RANKER", "RESPONSE_GENERATOR": return accentViolet
+        case "MEMORY": return accentAmber
+        case "TOOL_EXECUTOR": return danger
+        case "HUMAN_INPUT": return accentTeal
+        case "FOR_EACH": return primary
+        case "PARALLEL", "LOOP", "ROUTE": return accentGreen
+        default:
+            switch kind {
+            case "memory": return accentAmber
+            case "input": return accentTeal
+            default: return accentViolet
+            }
+        }
+    }
+
+    /// The status bar's lane colors: the agent maker's node colors for Memory, Reasoning and
+    /// Asked you, one accent per tool family otherwise.
+    static func lane(_ lane: ThinkingLane) -> Color {
+        switch lane {
+        case .memory: return accentAmber
+        case .reasoning: return accentViolet
+        case .search: return primary
+        case .knowledge: return accentGreen
+        case .subagent: return accentRose
+        case .files: return accentIndigo
+        case .documents: return accentOrange
+        case .todos: return accentLime
+        case .similarity: return accentCyan
+        case .human: return accentTeal
+        case .other: return textMuted
+        case .failed: return danger
+        }
+    }
+
+    /// Facts under an item and meta lines: a step quieter than body text.
+    static let textSecondary = Color(uiColor: UIColor { AppTheme.UI.textPrimary.resolvedColor(with: $0).withAlphaComponent(0.78) })
 }

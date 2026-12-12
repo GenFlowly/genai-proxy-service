@@ -1,8 +1,18 @@
 package com.genflowly.service
 
+import com.genflowly.messages.HasServerMessage
+import com.genflowly.messages.InstructionMessage
+import com.genflowly.messages.ModerationMessage
+import com.genflowly.messages.ServerMessage
+import com.genflowly.messages.params
 import com.genflowly.di.AppScope
 import com.genflowly.models.api.GetCustomerInstructionListResponse
 import com.genflowly.models.ShareRole
+import com.genflowly.models.VersionReason
+import com.genflowly.models.VersionedType
+import com.genflowly.repository.EntityVersionRepository
+import com.genflowly.repository.EntityVersionRepository.VersionRow
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
 import com.genflowly.models.api.InstructionResponse
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.InstructionRepository
@@ -26,6 +36,11 @@ import com.genflowly.providers.EncodingServerClient
 import com.genflowly.providers.RetrievalServerClient
 import mu.KotlinLogging
 
+class InstructionForbiddenException(
+    override val serverMessage: ServerMessage,
+    override val params: Map<String, String> = emptyMap(),
+) : SecurityException(serverMessage.text(params)), HasServerMessage
+
 private val logger = KotlinLogging.logger {}
 
 private const val PUBLIC_CUSTOMER_ID = "PUBLIC"
@@ -47,7 +62,8 @@ class InstructionService(
     private val appScope: AppScope,
     private val customerEntitlementService: CustomerEntitlementService,
     private val blockService: BlockService,
-    private val contentFilter: ContentFilter
+    private val contentFilter: ContentFilter,
+    private val versions: EntityVersionRepository? = null,
 ) {
 
     /**
@@ -65,20 +81,7 @@ class InstructionService(
 
         if (instruction == null) return null
 
-        var role = ShareRole.OWNER
-        if (instruction.creator != customerId) {
-            val sharedUsers = sharedUsersResolver.getUsersWithSharedEntity(instructionId)
-            val specificShare = sharedUsers.find { it.customerId == customerId }
-            val publicShare = sharedUsers.find { it.customerId == "PUBLIC" }
-
-            val share = specificShare ?: publicShare
-            if (share == null) return null // Not shared with this customer
-            if (customerId != PUBLIC_CUSTOMER_ID && blockService.isBlockedEitherWay(customerId, instruction.creator)) return null
-
-            val specificRole = specificShare?.role
-            val publicRole = publicShare?.role
-            role = if (specificRole == ShareRole.EDIT || publicRole == ShareRole.EDIT) ShareRole.EDIT else ShareRole.VIEW
-        }
+        val role = roleOf(customerId, instruction) ?: return null
 
         return InstructionResponse(
             id = instruction.id,
@@ -94,6 +97,11 @@ class InstructionService(
         )
     }
 
+    /**
+     * Creates an instruction. [existingInstructionId] is one the caller may
+     * only read: they get a private copy of it. (Changing one they may edit
+     * commits its next version through the versioning system.)
+     */
     suspend fun createInstruction(
         customerId: String,
         instructionName: String,
@@ -103,47 +111,17 @@ class InstructionService(
         color: String? = null,
         tags: List<String>? = null,
         category: String? = null,
-        bearerToken: String? = null
+        bearerToken: String? = null,
+        reason: VersionReason = VersionReason.CREATED,
     ): InstructionResponse {
-        var instructionId = existingInstructionId
-        var version = 1
-
-        var creator = customerId
-        var role = ShareRole.OWNER
-
-        if (instructionId != null) {
-            val latestVersion = instructionRepository.getLatestInstructionVersion(instructionId) ?: 0
-            if (latestVersion > 0) {
-                val existingInstruction = instructionRepository.getInstruction(instructionId, latestVersion)
-                if (existingInstruction != null && existingInstruction.creator != customerId) {
-                    // Check if they have EDIT role
-                    val hasEdit = hasEditAccess(customerId, instructionId, existingInstruction.creator)
-                    if (hasEdit) {
-                        version = latestVersion + 1
-                        creator = existingInstruction.creator
-                        role = ShareRole.EDIT
-                    } else {
-                        // Branch off into a private copy if they only have VIEW or no access
-                        instructionId = "INS-${UUID.randomUUID()}"
-                        version = 1
-                    }
-                } else {
-                    version = latestVersion + 1
-                }
-            } else {
-                version = 1
-            }
-        } else {
-            instructionId = "INS-${UUID.randomUUID()}"
-            version = 1
-        }
-
-        if (version > 1 && shareRepository.getSharesForEntity(instructionId!!).isNotEmpty()) {
-            ensureInstructionIsShareable(instructionId, instructionName, instruction)
-        }
+        val latestOfExisting = existingInstructionId?.let { instructionRepository.getLatestInstructionVersion(it) }
+        val instructionId = if (existingInstructionId != null && latestOfExisting == null) existingInstructionId else "INS-${UUID.randomUUID()}"
+        val creator = customerId
+        val role = ShareRole.OWNER
+        val version = 1
 
         val newInstruction = com.genflowly.models.Instruction(
-            id = instructionId!!,
+            id = instructionId,
             creator = creator,
             name = instructionName,
             instructions = instruction,
@@ -155,6 +133,19 @@ class InstructionService(
         )
 
         instructionRepository.saveInstruction(newInstruction)
+        val copied = existingInstructionId != null && latestOfExisting != null
+        versions?.putVersionIfAbsent(
+            VersionedType.INSTRUCTION, instructionId,
+            VersionRow(
+                version = version,
+                ownerId = creator,
+                authorId = customerId,
+                createdAt = java.time.Instant.now().toString(),
+                reason = (if (copied) VersionReason.FORKED else reason).name,
+                details = if (copied) mapOf("forkedFrom" to existingInstructionId!!, "forkedFromVersion" to latestOfExisting.toString()) else emptyMap(),
+                snapshot = InstructionSnapshot.of(newInstruction).toJson().toString(),
+            ),
+        )
 
         // Push the new version into the embedding pipeline (semantic search
         // index). Only when the caller is the creator: index rows are stamped
@@ -229,17 +220,7 @@ class InstructionService(
         existingInstructionId: String?,
         bearerToken: String? = null
     ): InstructionResponse {
-        // A failed generation (retired model, no key, bad output) never blocks
-        // the save: the version keeps the previous one's metadata, and the list
-        // endpoint's backfill fills in whatever is still missing later.
-        val generatedPersona = try {
-            generateInstructionPersona(instruction, customerId)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            logger.warn(e) { "Persona generation failed for $customerId; saving the instruction without it" }
-            null
-        }
+        val generatedPersona = personaOrNull(instruction, customerId)
         val previous = existingInstructionId?.let { id ->
             instructionRepository.getLatestInstructionVersion(id)?.let { instructionRepository.getInstruction(id, it) }
         }
@@ -259,6 +240,79 @@ class InstructionService(
             category = generatedPersona?.category ?: previous?.category,
             bearerToken = bearerToken
         )
+    }
+
+    /**
+     * The persona for [instruction] on [customerId]'s keys. A failed generation
+     * (retired model, no key, bad output) never blocks the save: the version
+     * keeps the previous one's metadata, and the list endpoint's backfill
+     * fills in whatever is still missing later.
+     */
+    private suspend fun personaOrNull(instruction: String, customerId: String): GeneratedPersona? = try {
+        generateInstructionPersona(instruction, customerId)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        logger.warn(e) { "Persona generation failed for $customerId; saving the instruction without it" }
+        null
+    }
+
+    // ─── Versions ─────────────────────────────────────────────────────────────
+
+    /** [instructionId]'s latest version and [customerId]'s role on it, read consistently; null when they can't see it. */
+    suspend fun latestFor(customerId: String, instructionId: String): Pair<com.genflowly.models.Instruction, ShareRole>? {
+        val latest = instructionRepository.getLatestInstructionVersion(instructionId, consistent = true) ?: return null
+        val instruction = instructionRepository.getInstruction(instructionId, latest, consistent = true) ?: return null
+        return roleOf(customerId, instruction)?.let { instruction to it }
+    }
+
+    suspend fun versionOf(instructionId: String, version: Int): com.genflowly.models.Instruction? =
+        instructionRepository.getInstruction(instructionId, version, consistent = true)
+
+    /** Every version of [instructionId], oldest first. */
+    suspend fun allVersions(instructionId: String): List<com.genflowly.models.Instruction> =
+        instructionRepository.listInstructionVersions(instructionId)
+
+    /**
+     * [current]'s next version as [authorId] commits it: the persona is
+     * generated (the name too when none is given), and a shared instruction
+     * must pass the content rules.
+     */
+    suspend fun nextVersion(authorId: String, current: com.genflowly.models.Instruction, name: String, text: String, version: Int): com.genflowly.models.Instruction {
+        val shared = shareRepository.getSharesForEntity(current.id).isNotEmpty()
+        if (shared) ensureInstructionIsShareable(current.id, name.ifBlank { current.name }, text)
+        val persona = personaOrNull(text, authorId)
+        val next = com.genflowly.models.Instruction(
+            id = current.id,
+            creator = current.creator,
+            name = name.trim().ifBlank { null } ?: persona?.name ?: current.name.ifBlank { fallbackName(text) },
+            instructions = text,
+            version = version,
+            icon = persona?.icon ?: current.icon,
+            color = persona?.color ?: current.color,
+            tags = persona?.tags ?: current.tags,
+            category = persona?.category ?: current.category,
+        )
+        if (shared && next.name != name) ensureInstructionIsShareable(current.id, next.name, text)
+        return next
+    }
+
+    fun versionPut(instruction: com.genflowly.models.Instruction): TransactWriteItem = instructionRepository.instructionPut(instruction)
+
+    /** Indexes [instruction] for search when [authorId] created it (see [createInstruction] for why). */
+    fun indexVersion(authorId: String, instruction: com.genflowly.models.Instruction, bearerToken: String?) {
+        if (bearerToken != null && instruction.creator == authorId) encodeInstructionAsync(authorId, instruction, bearerToken)
+    }
+
+    /** [customerId]'s role on [instruction]; null when it isn't shared with them, or a block stands between them. */
+    private suspend fun roleOf(customerId: String, instruction: com.genflowly.models.Instruction): ShareRole? {
+        if (instruction.creator == customerId) return ShareRole.OWNER
+        val sharedUsers = sharedUsersResolver.getUsersWithSharedEntity(instruction.id)
+        val specificShare = sharedUsers.find { it.customerId == customerId }
+        val publicShare = sharedUsers.find { it.customerId == PUBLIC_CUSTOMER_ID }
+        if ((specificShare ?: publicShare) == null) return null
+        if (customerId != PUBLIC_CUSTOMER_ID && blockService.isBlockedEitherWay(customerId, instruction.creator)) return null
+        return if (specificShare?.role == ShareRole.EDIT || publicShare?.role == ShareRole.EDIT) ShareRole.EDIT else ShareRole.VIEW
     }
 
     /** The instruction's first line, without markdown markers, when nothing else names it. */
@@ -281,7 +335,7 @@ class InstructionService(
     private fun ensureInstructionIsShareable(instructionId: String, name: String, text: String) {
         if (!contentFilter.isAllowed(name) || !contentFilter.isAllowed(text)) {
             logger.warn { "Refused shared instruction content on $instructionId: it breaks the content rules" }
-            throw ContentBlockedException("This can't be shared because it contains language that breaks our content rules.")
+            throw ContentBlockedException(ModerationMessage.CONTENT_BLOCKED)
         }
     }
 
@@ -444,10 +498,15 @@ class InstructionService(
         val instruction = if (latestVersion != null) instructionRepository.getInstruction(instructionId, latestVersion) else null
 
         if (instruction?.creator != customerId && !hasEditAccess(customerId, instructionId, instruction?.creator.orEmpty())) {
-            throw SecurityException("Customer $customerId does not own or have EDIT rights to instruction $instructionId")
+            throw editForbidden(customerId, instructionId)
         }
         return instruction
     }
+
+    private fun editForbidden(customerId: String, instructionId: String) = InstructionForbiddenException(
+        InstructionMessage.INSTRUCTION_EDIT_FORBIDDEN,
+        params("customerId" to customerId, "instructionId" to instructionId)
+    )
 
     suspend fun getSharedUsersForInstruction(customerId: String, instructionId: String): List<com.genflowly.models.CustomerProfile> {
         val latestVersion = instructionRepository.getLatestInstructionVersion(instructionId)
@@ -461,7 +520,7 @@ class InstructionService(
                 val publicShare = sharedUsers.find { it.customerId == "PUBLIC" }
                 val hasEdit = specificShare?.role == ShareRole.EDIT || publicShare?.role == ShareRole.EDIT
                 if (!hasEdit) {
-                    throw SecurityException("Customer $customerId does not own or have EDIT rights to instruction $instructionId")
+                    throw editForbidden(customerId, instructionId)
                 }
                 return sharedUsers
             }
@@ -479,6 +538,7 @@ class InstructionService(
             val instruction = instructionRepository.getInstruction(instructionId, latestVersion)
             if (instruction != null && instruction.creator == customerId) {
                 instructionRepository.deleteInstruction(instructionId)
+                versions?.deleteItem(VersionedType.INSTRUCTION, instructionId)
                 // Hard-delete its embeddings asynchronously (same fire-and-forget
                 // convention as notes); a failure leaves orphaned vectors but
                 // never blocks or fails the delete itself.

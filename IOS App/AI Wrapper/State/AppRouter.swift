@@ -2,7 +2,17 @@ import Foundation
 import SwiftUI
 import Combine
 
-enum AgentOwnership { case all, mine }
+enum AgentOwnership {
+    case all, mine, templates
+
+    func includes(_ agent: Agent) -> Bool {
+        switch self {
+        case .all: return true
+        case .mine: return agent.isSystem != true
+        case .templates: return agent.isTemplate == true
+        }
+    }
+}
 
 /// The two full-screen menus on phones: L1 is the app's menu, L2 the page's.
 enum MenuLayer { case l1, l2 }

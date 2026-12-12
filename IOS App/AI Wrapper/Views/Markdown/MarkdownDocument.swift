@@ -13,7 +13,7 @@ extension NSAttributedString.Key {
 /// A list marker drawn in the hanging gutter left of the text (CSS
 /// `list-style-position: outside`), so it is never part of a text selection.
 final class MarkdownMarker: NSObject {
-    enum Kind { case disc, circle, square, ordinal(String) }
+    enum Kind: Hashable { case disc, circle, square, ordinal(String) }
     let kind: Kind
     let font: UIFont
     let color: UIColor
@@ -24,6 +24,19 @@ final class MarkdownMarker: NSObject {
         self.font = font
         self.color = color
         self.baselineFromTop = baselineFromTop
+    }
+
+    /// Equal by value, so text that is parsed again compares equal to what a view already shows.
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? MarkdownMarker else { return false }
+        return kind == other.kind && font.isEqual(other.font) && color.isEqual(other.color) && baselineFromTop == other.baselineFromTop
+    }
+
+    override var hash: Int {
+        var hasher = Hasher()
+        hasher.combine(kind)
+        hasher.combine(baselineFromTop)
+        return hasher.finalize()
     }
 }
 
@@ -41,6 +54,16 @@ enum MarkdownSegment: Identifiable {
         case .text(let id, _, _, _), .code(let id, _, _, _, _), .table(let id, _, _, _),
              .math(let id, _, _, _), .image(let id, _, _, _, _):
             return id
+        }
+    }
+
+    func offsettingId(by offset: Int) -> MarkdownSegment {
+        switch self {
+        case .text(let id, let text, let top, let bottom): return .text(id: id + offset, text, marginTop: top, marginBottom: bottom)
+        case .code(let id, let language, let code, let top, let bottom): return .code(id: id + offset, language: language, code: code, marginTop: top, marginBottom: bottom)
+        case .table(let id, let table, let top, let bottom): return .table(id: id + offset, table, marginTop: top, marginBottom: bottom)
+        case .math(let id, let latex, let top, let bottom): return .math(id: id + offset, latex: latex, marginTop: top, marginBottom: bottom)
+        case .image(let id, let url, let alt, let top, let bottom): return .image(id: id + offset, url: url, alt: alt, marginTop: top, marginBottom: bottom)
         }
     }
 }
@@ -355,11 +378,111 @@ enum MarkdownParser {
     }
 
     static func segments(for markdown: String, options: Options = Options()) -> [MarkdownSegment] {
-        let key = "\(options.capitalizeFirstLetter ? 1 : 0)\(options.tightFirstHeading ? 1 : 0)\(options.reader ? 1 : 0)\(options.listIndent)|\(options.turnTextSize ?? 0)|\(markdown)" as NSString
+        segments(for: markdown, options: options, mathLayout: nil)
+    }
+
+    /// `mathLayout`: whether the document this one starts holds math, which lets every line in
+    /// it grow; nil when it is the whole document.
+    private static func segments(for markdown: String, options: Options, mathLayout: Bool?) -> [MarkdownSegment] {
+        let math = mathLayout.map { $0 ? "M" : "m" } ?? ""
+        let key = "\(options.capitalizeFirstLetter ? 1 : 0)\(options.tightFirstHeading ? 1 : 0)\(options.reader ? 1 : 0)\(options.listIndent)|\(options.turnTextSize ?? 0)\(math)|\(markdown)" as NSString
         if let hit = cache.object(forKey: key) { return hit.segments }
-        let result = build(markdown, options: options)
+        let result = splitBuild(markdown, options: options, mathLayout: mathLayout) ?? build(markdown, options: options, mathLayout: mathLayout)
         cache.setObject(Box(result), forKey: key)
         return result
+    }
+
+    /// A streamed reply is parsed again on every update. Everything before its last finished
+    /// table, code block or display math is parsed once and cached on its own, so those
+    /// segments come back as the same objects and only the text after them is parsed again.
+    private static func splitBuild(_ markdown: String, options: Options, mathLayout: Bool?) -> [MarkdownSegment]? {
+        guard !options.capitalizeFirstLetter, !markdown.contains("]:"),
+              let split = stableSplit(markdown) else { return nil }
+        let hasMath = mathLayout ?? !extractMath(markdown).1.isEmpty
+        var head = segments(for: String(markdown[..<split]), options: options, mathLayout: hasMath)
+        let gap: CGFloat
+        switch head.last {
+        case .table, .code: gap = 24
+        case .math: gap = Typography(options).blockGap
+        default: return nil
+        }
+        let tail = build(String(markdown[split...]), options: options, afterBlockGap: gap, mathLayout: hasMath)
+        guard !tail.isEmpty, let last = head.last else { return nil }
+        head[head.count - 1] = withBottomMargin(last, 0)
+        return head + tail.map { $0.offsettingId(by: head.count) }
+    }
+
+    /// The start of the first line after the document's last top-level table, fenced code block
+    /// or `$$` block that has a blank line before and after it, if any line follows. Cutting
+    /// there leaves no block open across the cut: the parser closes the block at the blank line,
+    /// and a block at the left margin can't be inside a list or a quote.
+    static func stableSplit(_ markdown: String) -> String.Index? {
+        var split: String.Index?
+        var fence: Character?
+        var fenceLength = 0
+        var inMath = false
+        var blockCounts = false
+        var inTable = false
+        var closed = false
+        var blankSinceClose = false
+        var blankBefore = true
+        var lineStart = markdown.startIndex
+        while lineStart < markdown.endIndex {
+            let lineEnd = markdown[lineStart...].firstIndex(of: "\n") ?? markdown.endIndex
+            let line = markdown[lineStart..<lineEnd]
+            let thisLine = lineStart
+            lineStart = lineEnd < markdown.endIndex ? markdown.index(after: lineEnd) : markdown.endIndex
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let atMargin = line.first.map { !$0.isWhitespace && $0 != ">" } ?? false
+
+            if let marker = fence {
+                let run = trimmed.prefix { $0 == marker }
+                if run.count >= fenceLength, trimmed.dropFirst(run.count).allSatisfy(\.isWhitespace) {
+                    fence = nil
+                    closed = blockCounts && atMargin
+                    blankSinceClose = false
+                }
+                continue
+            }
+            if inMath {
+                if trimmed == "$$" {
+                    inMath = false
+                    closed = blockCounts && atMargin
+                    blankSinceClose = false
+                }
+                continue
+            }
+            if trimmed.isEmpty {
+                if inTable {
+                    inTable = false
+                    closed = blockCounts
+                }
+                if closed { blankSinceClose = true }
+                blankBefore = true
+                continue
+            }
+
+            if closed, blankSinceClose { split = thisLine }
+            closed = false
+            blankSinceClose = false
+            if let first = trimmed.first, first == "`" || first == "~", trimmed.hasPrefix(String(repeating: first, count: 3)) {
+                fence = first
+                fenceLength = trimmed.prefix { $0 == first }.count
+                blockCounts = atMargin && blankBefore
+            } else if trimmed == "$$" {
+                inMath = true
+                blockCounts = atMargin && blankBefore
+            } else if trimmed.hasPrefix("|") {
+                if !inTable {
+                    inTable = true
+                    blockCounts = atMargin && blankBefore
+                }
+            } else {
+                inTable = false
+            }
+            blankBefore = false
+        }
+        return split
     }
 
     // MARK: - Math
@@ -495,9 +618,12 @@ enum MarkdownParser {
         var runs: AttributedString
     }
 
-    private static func build(_ raw: String, options: Options) -> [MarkdownSegment] {
+    /// `afterBlockGap`: the document continues one that ended with a block view, whose margin
+    /// this one's first block collapses with. `mathLayout`: as in `segments(for:options:mathLayout:)`.
+    static func build(_ raw: String, options: Options, afterBlockGap: CGFloat? = nil, mathLayout: Bool? = nil) -> [MarkdownSegment] {
         guard !raw.isEmpty else { return [] }
         let (source, maths) = extractMath(raw)
+        let linesGrow = mathLayout ?? !maths.isEmpty
         let parseOptions = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: true,
             interpretedSyntax: .full,
@@ -505,7 +631,7 @@ enum MarkdownParser {
         )
         let typography = Typography(options)
         guard let document = try? AttributedString(markdown: source, options: parseOptions) else {
-            return [.text(id: 0, paragraphFallback(raw, typography), marginTop: 0, marginBottom: typography.trimsEdges ? 0 : typography.blockGap)]
+            return [.text(id: 0, paragraphFallback(raw, typography), marginTop: afterBlockGap ?? 0, marginBottom: typography.trimsEdges ? 0 : typography.blockGap)]
         }
 
         let leaves = collectLeaves(document)
@@ -518,11 +644,11 @@ enum MarkdownParser {
         /// first paragraph of a text view, so the segment carries it).
         var currentTopMargin: CGFloat = 0
         /// Bottom margin of the last emitted block, still uncollapsed.
-        var pendingMargin: CGFloat = 0
+        var pendingMargin: CGFloat = afterBlockGap ?? 0
         var lastWasText = false
         var listOrder: [Int: Int] = [:]
         var didCapitalize = false
-        var seenFirstBlock = false
+        var seenFirstBlock = afterBlockGap != nil
 
         func flushText(marginBottom: CGFloat) {
             if let text = current {
@@ -597,11 +723,11 @@ enum MarkdownParser {
                         style: style,
                         typography: typography,
                         alignment: numericColumns.contains(col) ? .right : (col < alignments.count ? alignments[col] : .left),
-                        fixedLineHeight: maths.isEmpty
+                        fixedLineHeight: !linesGrow
                     )
                     if row == 0 {
                         header[col] = cell
-                        headerText[col] = MarkdownUITextView.withoutLayoutCharacters(String(leaves[j].runs.characters))
+                        headerText[col] = MarkdownUITextView.withoutLayoutCharacters(withMathSource(String(leaves[j].runs.characters), maths: maths))
                     } else {
                         rows[row, default: [:]][col] = cell
                     }
@@ -736,7 +862,7 @@ enum MarkdownParser {
                 paragraph.maximumLineHeight = 2
             } else {
                 paragraph.minimumLineHeight = metrics.lineHeight
-                paragraph.maximumLineHeight = maths.isEmpty ? metrics.lineHeight : 0
+                paragraph.maximumLineHeight = linesGrow ? 0 : metrics.lineHeight
             }
 
             let mutable = NSMutableAttributedString(attributedString: content)
@@ -767,7 +893,11 @@ enum MarkdownParser {
                     let range = (existing.string as NSString).paragraphRange(for: NSRange(location: last, length: 0))
                     existing.addAttribute(.paragraphStyle, value: updated, range: range)
                 }
-                existing.append(NSAttributedString(string: "\n", attributes: existing.attributes(at: last, effectiveRange: nil)))
+                // A marker stays on its item's first character: on the newline it would merge
+                // with the next item's equal marker into one run, and only one would draw.
+                var separator = existing.attributes(at: last, effectiveRange: nil)
+                separator[.mdMarker] = nil
+                existing.append(NSAttributedString(string: "\n", attributes: separator))
             }
             current?.append(mutable)
             pendingMargin = marginBottom
@@ -1131,9 +1261,25 @@ enum MarkdownParser {
         return out
     }
 
+    private static let mathPlaceholder = try! NSRegularExpression(pattern: "\(mathOpen)[DI](\\d+)\(mathClose)")
+
+    /// Plain text with each formula as its LaTeX source, for a label that can't hold one.
+    private static func withMathSource(_ text: String, maths: [String]) -> String {
+        guard text.contains(mathOpen) else { return text }
+        let ns = text as NSString
+        var out = ""
+        var cursor = 0
+        for match in mathPlaceholder.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            out += ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+            if let index = Int(ns.substring(with: match.range(at: 1))), index < maths.count { out += maths[index] }
+            cursor = match.range.location + match.range.length
+        }
+        return out + ns.substring(from: cursor)
+    }
+
     private static func appendMath(_ text: String, to out: NSMutableAttributedString, style: InlineStyle, maths: [String], typography: Typography) {
         let ns = text as NSString
-        let regex = try! NSRegularExpression(pattern: "\(mathOpen)[DI](\\d+)\(mathClose)")
+        let regex = mathPlaceholder
         var cursor = 0
         let attributes: [NSAttributedString.Key: Any] = [.font: style.font(typography), .foregroundColor: style.color(typography)]
         for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {

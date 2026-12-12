@@ -34,24 +34,22 @@ class InstructionPersonaFallbackTest {
     }
 
     @Test
-    fun `a new version is saved with the previous version's metadata`() = runTest {
+    fun `a new version keeps the previous version's metadata`() = runTest {
         generationFails()
         val previous = Instruction(
             id = "INS-1", creator = "CU-1", name = "VC", instructions = "old", version = 2,
             icon = "📊", color = "#6d3be5", tags = listOf("startups"), category = "Analysis"
         )
-        coEvery { repository.getLatestInstructionVersion("INS-1") } returns 2
-        coEvery { repository.getInstruction("INS-1", 2) } returns previous
 
-        val response = service.createInstructionWithGeneratedPersona("CU-1", null, "new text", "INS-1")
+        val next = service.nextVersion("CU-1", previous, "", "new text", 3)
 
-        assertEquals(3, response.version)
-        assertEquals("VC", saved.captured.name)
-        assertEquals("📊", saved.captured.icon)
-        assertEquals("#6d3be5", saved.captured.color)
-        assertEquals(listOf("startups"), saved.captured.tags)
-        assertEquals("Analysis", saved.captured.category)
-        assertEquals("new text", saved.captured.instructions)
+        assertEquals(3, next.version)
+        assertEquals("VC", next.name)
+        assertEquals("📊", next.icon)
+        assertEquals("#6d3be5", next.color)
+        assertEquals(listOf("startups"), next.tags)
+        assertEquals("Analysis", next.category)
+        assertEquals("new text", next.instructions)
     }
 
     @Test

@@ -12,6 +12,10 @@ enum ActivityContract {
 enum ActivityEventType: String {
     case turnStart = "turn.start"
     case stepStart = "step.start"
+    /// An llm step's model call started: the prompt it sent and where each part came from.
+    case stepPrompt = "step.prompt"
+    /// What a running llm step has written so far (live only).
+    case stepText = "step.text"
     case stepProgress = "step.progress"
     /// A streaming llm step began writing a tool call: its text so far was a preamble.
     case stepCalling = "step.calling"
@@ -20,6 +24,12 @@ enum ActivityEventType: String {
     case stepWriting = "step.writing"
     case stepCall = "step.call"
     case stepEnd = "step.end"
+    /// One finished branch of a For each step.
+    case stepBranch = "step.branch"
+    /// A For each step's renumbering of one branch's source indices.
+    case stepSources = "step.sources"
+    /// A Route step chose its path.
+    case stepRoute = "step.route"
     case turnEnd = "turn.end"
 }
 
@@ -47,6 +57,64 @@ struct ActivitySource: Equatable {
     var isTraining: Bool { origin == "training" }
 }
 
+/// One field of a step's declared output (the node's output contract in the agent maker).
+struct ActivityOutputField: Equatable {
+    var key: String
+    var label: String?
+    /// text | number | list | choice
+    var type: String?
+    var choices: [String]?
+    var fields: [ActivityOutputField]?
+
+    init?(json: JSONValue) {
+        guard let key = json["key"]?.string else { return nil }
+        self.key = key
+        label = json["label"]?.string
+        type = json["type"]?.string
+        choices = json["choices"]?.array?.compactMap(\.string)
+        fields = json["fields"]?.array?.compactMap(ActivityOutputField.init(json:))
+    }
+}
+
+/// Where one part of a step's prompt came from.
+struct ActivityPromptInput: Equatable {
+    var key: String
+    /// question | item | step | memory | history
+    var from: String
+    /// The step that wrote it, when `from` is "step".
+    var node: String?
+    var name: String?
+
+    init?(json: JSONValue) {
+        guard let key = json["key"]?.string, let from = json["from"]?.string else { return nil }
+        self.key = key
+        self.from = from
+        node = json["node"]?.string
+        name = json["name"]?.string
+    }
+
+    init(key: String, from: String, node: String? = nil, name: String? = nil) {
+        self.key = key
+        self.from = from
+        self.node = node
+        self.name = name
+    }
+}
+
+/// A step the agent can run, as turn.start lists them in the order the graph reaches them.
+struct ActivityPlannedStep: Equatable {
+    var node: String
+    var name: String
+    var kind: String
+}
+
+/// The value a step routed by, and the step (or "End") the run went on to.
+struct ActivityRoute: Equatable {
+    var key: String?
+    var value: String
+    var to: String
+}
+
 /// What a tool call is about and why the agent made it, from its arguments.
 struct ActivityCallArguments: Equatable {
     var mainArgument: String?
@@ -67,12 +135,14 @@ struct ActivityToolRequest: Equatable {
     var id: String
     var name: String
     var arguments: ActivityCallArguments
+    var args: JSONValue?
 
     init?(json: JSONValue) {
         guard let name = json["name"]?.string else { return nil }
         id = json["id"]?.string ?? ""
         self.name = name
         arguments = ActivityCallArguments(json: json["args"])
+        args = json["args"]
     }
 }
 
@@ -90,6 +160,12 @@ struct ActivityToolCall: Equatable {
     var sources: [ActivitySource]
     var error: String?
     var hasDetails: Bool
+    /// The call's arguments as the model wrote them.
+    var args: JSONValue?
+    /// Author-only extras, e.g. a subagent's own trace.
+    var details: JSONValue?
+    /// Files the call made (a document's filename).
+    var artifacts: [JSONValue]
 
     init?(json: JSONValue) {
         guard let name = json["name"]?.string, let mode = json["mode"]?.string else { return nil }
@@ -97,6 +173,9 @@ struct ActivityToolCall: Equatable {
         seq = json["seq"]?.int
         self.name = name
         arguments = ActivityCallArguments(json: json["args"])
+        args = json["args"]
+        details = json["details"]
+        artifacts = json["artifacts"]?.array ?? []
         self.mode = mode
         durationMs = json["duration_ms"]?.int
         resultCount = json["result_count"]?.int
@@ -117,6 +196,35 @@ struct ActivityEvent: Equatable {
     var name: String?
     var durationMs: Int?
     var interrupted = false
+    /// Where a flow step ran this step: a For each or Parallel branch, or a Loop pass.
+    var forEach: String?
+    var parallel: String?
+    var branch: Int?
+    var label: String?
+    var loop: String?
+    var pass: Int?
+    var passes: Int?
+    /// step.start: the node's type as the agent maker stores it, its declared output
+    /// fields, and the state key it writes its response to.
+    var nodeType: String?
+    var fields: [ActivityOutputField]?
+    var saves: String?
+    /// step.prompt: the prompt's first characters (author only), its whole length, its sources
+    /// and the earlier conversation messages sent before it.
+    var prompt: String?
+    var chars: Int?
+    var inputs: [ActivityPromptInput]?
+    var history: Int?
+    /// step.text: what a running step has written so far.
+    var text: String?
+    /// turn.start: the steps the run may reach.
+    var plannedSteps: [ActivityPlannedStep]?
+    /// step.route: the path's id and the step it goes to.
+    var path: String?
+    var to: String?
+    var toName: String?
+    /// step.sources: the run's index for each index a For each branch reported.
+    var renumber: [String: Int]?
     /// memory
     var countsCore: Int?
     var countsRecalled: Int?
@@ -132,6 +240,13 @@ struct ActivityEvent: Equatable {
     /// llm; present only for the turn's author
     var developerPrompt: String?
     var developerResponse: String?
+    /// The output's whole length when `developerResponse` is cut.
+    var developerResponseChars: Int?
+    /// llm, a step that calls tools: its 1-based round and the round cap.
+    var round: Int?
+    var maxRounds: Int?
+    /// llm, a step that routes by a value.
+    var route: ActivityRoute?
     /// tools
     var calls: [ActivityToolCall]?
     var budgetUsed: Int?
@@ -142,6 +257,8 @@ struct ActivityEvent: Equatable {
     /// turn.end: completed | error, and the source indices the answer cites.
     var turnOutcome: String?
     var cited: [Int]?
+    /// step.end: why the step failed, in the app's wording.
+    var error: String?
 
     /// nil for anything that is not a v2 activity event.
     init?(json: JSONValue) {
@@ -170,6 +287,37 @@ struct ActivityEvent: Equatable {
         summary = json["summary"]?.string
         developerPrompt = json["developer"]?["prompt_excerpt"]?.string
         developerResponse = json["developer"]?["response_excerpt"]?.string
+        developerResponseChars = json["developer"]?["response_chars"]?.int
+        round = json["round"]?.int
+        maxRounds = json["maxRounds"]?.int
+        if let route = json["route"], let value = route["value"]?.string, let to = route["to"]?.string {
+            self.route = ActivityRoute(key: route["key"]?.string, value: value, to: to)
+        }
+        forEach = json["forEach"]?.string
+        parallel = json["parallel"]?.string
+        branch = json["branch"]?.int
+        label = json["label"]?.string
+        loop = json["loop"]?.string
+        pass = json["pass"]?.int
+        passes = json["passes"]?.int
+        nodeType = json["node_type"]?.string
+        fields = json["fields"]?.array?.compactMap(ActivityOutputField.init(json:))
+        saves = json["saves"]?.string
+        prompt = json["prompt"]?.string
+        chars = json["chars"]?.int
+        inputs = json["inputs"]?.array?.compactMap(ActivityPromptInput.init(json:))
+        history = json["history"]?.int
+        text = json["text"]?.string
+        plannedSteps = json["steps"]?.array?.compactMap { step in
+            guard let node = step["node"]?.string else { return nil }
+            return ActivityPlannedStep(node: node, name: step["name"]?.string ?? node, kind: step["kind"]?.string ?? "llm")
+        }
+        path = json["path"]?.string
+        to = json["to"]?.string
+        toName = json["to_name"]?.string
+        renumber = json["renumber"]?.pairs.map { pairs in
+            Dictionary(pairs.compactMap { key, value in value.int.map { (key, $0) } }, uniquingKeysWith: { first, _ in first })
+        }
         calls = json["calls"]?.array?.compactMap(ActivityToolCall.init(json:))
         budgetUsed = json["budget"]?["used"]?.int
         budgetMax = json["budget"]?["max"]?.int
@@ -184,5 +332,6 @@ struct ActivityEvent: Equatable {
             outcome = json["outcome"]?.string
         }
         cited = json["cited"]?.array?.compactMap(\.int)
+        error = json["error"]?.string.map { _ in serverMessageText(ServerMessage(activity: json)) }
     }
 }

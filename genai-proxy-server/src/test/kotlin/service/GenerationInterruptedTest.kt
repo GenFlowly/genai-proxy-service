@@ -63,7 +63,7 @@ class GenerationInterruptedTest {
                 graphId = any(), thinkingLevel = any(), runId = any(),
                 memoryContext = any(),
                 entitlements = any(),
-                turnId = any()
+                turnId = any(), testRun = any()
             )
         } returns "run_1"
     }

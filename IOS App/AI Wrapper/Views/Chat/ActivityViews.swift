@@ -4,6 +4,8 @@ import SwiftUI
 /// and why, what came back, how long each step took, and which sources the answer rests
 /// on. Open while the agent thinks, folded to one summary line once the answer streams (the
 /// log says so, never the answer text, so a tool-call preamble can't fold it) or the turn ends.
+/// Two views of the same turn: Story, the agent's steps, and Evidence, every source grouped by
+/// the step that found it.
 struct ActivityPanel: View {
     let events: [ActivityEvent]
     let isLive: Bool
@@ -12,6 +14,9 @@ struct ActivityPanel: View {
     /// The server's clock for the turn when this client joined its run: after a reconnect
     /// the newest event can be long past, and the clock must not restart from it.
     var clock: RunClock?
+    /// Fetches the steps' whole prompts and responses, kept with the message for its author.
+    /// Called once, the first time someone opens a step or its text.
+    var loadStepTexts: (() async -> StepTextsById?)?
     /// Told when the agent starts or stops thinking, and on appearing while it thinks.
     var onThinkingChange: ((Bool) -> Void)?
 
@@ -20,29 +25,46 @@ struct ActivityPanel: View {
     @State private var filter: EvidenceFilter?
     @State private var focusedBeat: String?
     @State private var focusedStep: String?
+    @State private var texts: StepTextsById?
+    @State private var textsLoading = false
+    @State private var textsAsked = false
+    @State private var reader: ReaderTarget?
     /// The newest event's `at` and when it arrived, so the live clock runs on the
     /// server's timeline and never behind the events it shows.
     @State private var anchor: (at: Int, date: Date) = (0, Date())
 
     enum Mode { case story, evidence }
 
+    private struct ReaderTarget: Identifiable {
+        var rowIndex: Int
+        var part: ReaderPart
+        var id: String { "\(rowIndex)-\(part.rawValue)" }
+    }
+
     init(events: [ActivityEvent], isLive: Bool, citedSources: [WebSource]? = nil, stopReason: String? = nil,
-         clock: RunClock? = nil, onThinkingChange: ((Bool) -> Void)? = nil) {
+         clock: RunClock? = nil, loadStepTexts: (() async -> StepTextsById?)? = nil,
+         onThinkingChange: ((Bool) -> Void)? = nil) {
         self.events = events
         self.isLive = isLive
         self.citedSources = citedSources
         self.stopReason = stopReason
         self.clock = clock
+        self.loadStepTexts = loadStepTexts
         self.onThinkingChange = onThinkingChange
         _open = State(initialValue: isLive)
         #if DEBUG
-        // Headless capture: open every panel on a view via `-activityPanel story|evidence`.
+        // Headless capture: open every panel on a view via `-activityPanel story|evidence`, and
+        // the reader on a step with `-activityReader <row>:prompt|response`.
         switch UserDefaults.standard.string(forKey: "activityPanel") {
         case "story": _open = State(initialValue: true)
         case "evidence":
             _open = State(initialValue: true)
             _mode = State(initialValue: .evidence)
         default: break
+        }
+        if let target = UserDefaults.standard.string(forKey: "activityReader")?.split(separator: ":"),
+           target.count == 2, let row = Int(target[0]), let part = ReaderPart(rawValue: String(target[1])) {
+            _reader = State(initialValue: ReaderTarget(rowIndex: row, part: part))
         }
         #endif
     }
@@ -52,6 +74,12 @@ struct ActivityPanel: View {
     /// Whichever is later now: the newest event, or the server's clock for the turn.
     private func freshAnchor(_ date: Date = Date()) -> (at: Int, date: Date) {
         (max(lastAt, clock?.now(date) ?? 0), date)
+    }
+
+    private func reduce(now: Int?) -> ActivityView {
+        reduceActivity(events, isLive: isLive, nowMs: now, stopReason: stopReason,
+                       citedFallback: citedSources?.map(\.index),
+                       knowledgeSources: citedSources?.filter(\.isTraining))
     }
 
     var body: some View {
@@ -64,7 +92,12 @@ struct ActivityPanel: View {
                 content(now: nil)
             }
         }
-        .onAppear { anchor = freshAnchor() }
+        .onAppear {
+            anchor = freshAnchor()
+            #if DEBUG
+            if reader != nil { needTexts() }
+            #endif
+        }
         .onChange(of: lastAt) { _, _ in anchor = freshAnchor() }
         .onChange(of: clock) { _, _ in anchor = freshAnchor() }
         .onChange(of: isLive) { wasLive, live in
@@ -73,31 +106,64 @@ struct ActivityPanel: View {
                 onThinkingChange?(false)
             }
         }
+        .sheet(item: $reader) { target in
+            let view = reduce(now: nil)
+            let rows = thinkingRun(events, view: view, isLive: isLive, stopReason: stopReason).rows
+            if !rows.isEmpty {
+                StepReaderSheet(rows: rows, texts: texts, loading: textsLoading,
+                                rowIndex: min(target.rowIndex, rows.count - 1), part: target.part) { reader = nil }
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+                    .presentationBackground(AppTheme.background)
+            }
+        }
+    }
+
+    /// The whole texts, asked for once: when a step first opens, only after the reply finished.
+    private func needTexts() {
+        guard let loadStepTexts, !textsAsked, !isLive else { return }
+        textsAsked = true
+        textsLoading = true
+        Task {
+            let found = await loadStepTexts()
+            texts = found ?? [:]
+            textsLoading = false
+        }
     }
 
     @ViewBuilder private func content(now: Int?) -> some View {
-        let view = reduceActivity(events, isLive: isLive, nowMs: now, stopReason: stopReason,
-                                  citedFallback: citedSources?.map(\.index),
-                                  knowledgeSources: citedSources?.filter(\.isTraining))
+        let view = reduce(now: now)
+        let run = thinkingRun(events, view: view, isLive: isLive, nowMs: now, stopReason: stopReason)
         let thinking = view.status == .live && !view.answering
         if !(view.isEmpty && !isLive) {
             VStack(alignment: .leading, spacing: 12) {
-                ActivityHeader(view: view, open: open) { open.toggle() }
+                ActivityHeader(view: view, run: run, open: open) { open.toggle() }
                 if open {
-                    if view.hasReceipt { ActivityReceipt(view: view) }
+                    if view.hasReceipt { ActivityReceipt(view: view, run: run) }
                     if !view.isEmpty {
-                        tabs(view)
+                        tabs(view, steps: run.rows.count)
                         switch mode {
                         case .story:
-                            ActivityStory(view: view, focusedBeat: focusedBeat) { stepId in
-                                filter = .all
-                                jump(to: .evidence, beat: nil, step: stepId)
-                            }
+                            ThinkingStory(
+                                run: run, view: view, texts: texts,
+                                onNeedTexts: loadStepTexts == nil ? nil : { needTexts() },
+                                onOpenReader: { index, part in reader = ReaderTarget(rowIndex: index, part: part) },
+                                onShowEvidence: { stepId in
+                                    filter = .all
+                                    jump(to: .evidence, beat: nil, step: stepId)
+                                },
+                                focusedStepId: focusedBeat
+                            )
                         case .evidence:
-                            ActivityEvidence(view: view, filter: filter ?? defaultFilter(view),
+                            ActivityEvidence(view: view, run: run, filter: filter ?? defaultFilter(view),
                                              focusedStep: focusedStep,
                                              onFilter: { filter = $0 },
-                                             onShowInStory: { jump(to: .story, beat: $0, step: nil) })
+                                             onShowInStory: { beatId in
+                                                 let row = run.rows.first { row in
+                                                     row.rounds.contains { $0.stepId == beatId || $0.calls.contains { $0.stepId == beatId } }
+                                                 }
+                                                 jump(to: .story, beat: row?.rounds[0].stepId ?? beatId, step: nil)
+                                             })
                         }
                     }
                 }
@@ -128,9 +194,9 @@ struct ActivityPanel: View {
         }
     }
 
-    private func tabs(_ view: ActivityView) -> some View {
+    private func tabs(_ view: ActivityView, steps: Int) -> some View {
         HStack(spacing: 3) {
-            tab(L("conversation.activity.view.story"), count: view.beats.count, selected: mode == .story) { mode = .story }
+            tab(L("conversation.activity.view.story"), count: steps, selected: mode == .story) { mode = .story }
                 .accessibilityIdentifier("activity-tab-story")
             tab(L("conversation.activity.view.evidence"), count: view.sourcesFound, selected: mode == .evidence) { mode = .evidence }
                 .accessibilityIdentifier("activity-tab-evidence")
@@ -175,11 +241,13 @@ private struct CountBadge: View {
 
 private struct ActivityHeader: View {
     let view: ActivityView
+    let run: ThinkingRun
     let open: Bool
     let toggle: () -> Void
 
     var body: some View {
-        let parts = ActivityFormat.header(view)
+        let header = ActivityFormat.header(view)
+        let parts = (title: header.title, summary: ActivityFormat.stepsSummary(view, run: run, parts: header.summary))
         Button(action: toggle) {
             HStack(alignment: .top, spacing: 8) {
                 switch view.status {
@@ -228,6 +296,7 @@ struct CheckMark: View {
 
 private struct ActivityReceipt: View {
     let view: ActivityView
+    let run: ThinkingRun
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -236,27 +305,29 @@ private struct ActivityReceipt: View {
             let sourcesSub: String? = view.sourcesFound == 0 ? nil
                 : view.sourcesCited.map { L("conversation.activity.tile.sourcesCited", ["count": $0]) }
                 ?? (view.status == .live ? L("conversation.activity.tile.sourcesPending") : nil)
-            let memoriesSub: String? = view.memoriesRecalled > 0
-                ? L("conversation.activity.tile.memoriesSplit", ["recalled": view.memoriesRecalled, "core": view.memoriesCore]) : nil
+            let toolCalls = ActivityFormat.toolCallCount(run)
             VStack(spacing: 8) {
                 HStack(spacing: 8) {
                     ActivityTile(label: L("conversation.activity.tile.time"),
                                  value: ActivityFormat.duration(view.totalMs).isEmpty ? "–" : ActivityFormat.duration(view.totalMs),
                                  sub: nil, identifier: "activity-tile-time")
-                    ActivityTile(label: L("conversation.activity.tile.searches"), value: searches, sub: nil,
-                                 identifier: "activity-tile-searches")
+                    ActivityTile(label: L("conversation.activity.tile.steps"), value: "\(run.rows.count)",
+                                 sub: toolCalls > 0 ? L("conversation.activity.steps.toolCalls", ["count": toolCalls]) : nil,
+                                 identifier: "activity-tile-steps")
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
                     ActivityTile(label: L("conversation.activity.tile.sources"), value: "\(view.sourcesFound)", sub: sourcesSub,
                                  identifier: "activity-tile-sources")
-                    ActivityTile(label: L("conversation.activity.tile.memories"), value: "\(view.memoriesCore + view.memoriesRecalled)",
-                                 sub: memoriesSub, identifier: "activity-tile-memories")
+                    ActivityTile(label: L("conversation.activity.tile.searches"), value: searches, sub: nil,
+                                 identifier: "activity-tile-searches")
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
             let total = view.phases.reduce(0) { $0 + $1.ms }
-            if total > 0 {
+            if let timeline = run.timeline {
+                ActivityTimelineView(timeline: timeline)
+            } else if total > 0 {
                 PhaseBar(phases: view.phases, total: total)
                     .accessibilityElement()
                     .accessibilityLabel(L("conversation.activity.phase.barLabel", ["parts": view.phases.map {
@@ -357,265 +428,6 @@ private struct PhaseLegend: View {
     }
 }
 
-// MARK: - Story
-
-private struct ActivityStory: View {
-    let view: ActivityView
-    let focusedBeat: String?
-    let onShowEvidence: (String) -> Void
-
-    var body: some View {
-        let isLive = view.status == .live
-        let longest = max(1, view.beats.compactMap(\.durationMs).max() ?? 1)
-        let showPendingAnswer = isLive && !view.beats.contains { if case .answer = $0.kind { return true }; return false }
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(view.beats.enumerated()), id: \.element.id) { index, beat in
-                BeatRow(beat: beat, index: index, view: view,
-                        isLast: index == view.beats.count - 1 && !showPendingAnswer,
-                        compact: !isLive,
-                        barWidth: CGFloat(beat.durationMs ?? 0) / CGFloat(longest) * 60,
-                        focused: focusedBeat == beat.id,
-                        onShowEvidence: onShowEvidence)
-            }
-            if showPendingAnswer {
-                HStack(alignment: .top, spacing: 10) {
-                    Circle().strokeBorder(AppTheme.border, lineWidth: 2).frame(width: 18, height: 18)
-                        .frame(width: 20)
-                    Text(L("conversation.activity.beat.answer")).webText(14, 500, lineHeight: 20.3)
-                        .foregroundStyle(AppTheme.textPrimary)
-                }
-                .opacity(0.55)
-            }
-        }
-        .accessibilityIdentifier("activity-story")
-    }
-}
-
-private func beatIcon(_ beat: ActivityBeat) -> String? {
-    switch beat.kind {
-    case .memory: return "lucide-book-open"
-    case .tools(let family, _, _, _, _, _, _):
-        switch family {
-        case .search: return "lucide-globe"
-        case .knowledge: return "lucide-file-search"
-        case .subagent: return "lucide-sparkles"
-        default: return "lucide-wrench"
-        }
-    case .answer: return nil
-    default: return "lucide-brain"
-    }
-}
-
-private func beatPhase(_ beat: ActivityBeat, index: Int, beats: [ActivityBeat]) -> ActivityPhaseID {
-    switch beat.kind {
-    case .memory: return .memory
-    case .tools: return .search
-    case .answer: return .answer
-    case .plan:
-        return beats.prefix(index).contains { if case .tools = $0.kind { return true }; return false } ? .reason : .plan
-    case .input: return .setup
-    default: return .reason
-    }
-}
-
-private struct BeatRow: View {
-    let beat: ActivityBeat
-    let index: Int
-    let view: ActivityView
-    let isLast: Bool
-    let compact: Bool
-    let barWidth: CGFloat
-    let focused: Bool
-    let onShowEvidence: (String) -> Void
-
-    @State private var open: Bool
-
-    init(beat: ActivityBeat, index: Int, view: ActivityView, isLast: Bool, compact: Bool, barWidth: CGFloat,
-         focused: Bool, onShowEvidence: @escaping (String) -> Void) {
-        self.beat = beat
-        self.index = index
-        self.view = view
-        self.isLast = isLast
-        self.compact = compact
-        self.barWidth = barWidth
-        self.focused = focused
-        self.onShowEvidence = onShowEvidence
-        // Done turns fold to one line per beat, except the answer, whose cited sources
-        // tie the research to the reply.
-        if case .answer = beat.kind { _open = State(initialValue: true) } else { _open = State(initialValue: false) }
-    }
-
-    /// Memory texts are personal: they open on request even while live, so they never
-    /// sit on screen during a turn (a shared screen, a demo).
-    private var onDemand: Bool {
-        if case .memory = beat.kind { return true }
-        return compact
-    }
-
-    private var hasDetail: Bool {
-        switch beat.kind {
-        case .memory(_, _, let core, let recalled): return (core?.count ?? 0) + (recalled?.count ?? 0) > 0
-        case .plan(_, let reasoning, _, _): return reasoning != nil
-        case .tools(_, let calls, _, _, _, _, let todos): return !calls.isEmpty || !(todos ?? []).isEmpty
-        case .answer(_, let cited): return !cited.isEmpty
-        default: return false
-        }
-    }
-
-    private var showDetail: Bool { !onDemand || open || focused }
-
-    private var statusWord: String? {
-        if case .thinking = beat.kind { return nil }
-        switch beat.status {
-        case .stopped: return L("conversation.activity.status.stopped")
-        case .failed: return L("conversation.activity.status.failed")
-        default: return nil
-        }
-    }
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            VStack(spacing: 0) {
-                RailDot(status: beat.status)
-                if !isLast {
-                    Rectangle().fill(AppTheme.border).frame(width: 2).padding(.vertical, 3)
-                }
-            }
-            .frame(width: 20)
-
-            VStack(alignment: .leading, spacing: 6) {
-                if onDemand && hasDetail {
-                    Button { open.toggle() } label: { head }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("activity-beat-toggle")
-                } else {
-                    head
-                }
-                if showDetail { BeatDetail(beat: beat, onShowEvidence: onShowEvidence) }
-            }
-            .padding(.bottom, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .background(focused ? AppTheme.primarySubtle : Color.clear)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .animation(.easeInOut(duration: 0.6), value: focused)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("activity-beat-\(beat.typeName)")
-    }
-
-    private var head: some View {
-        HStack(spacing: 8) {
-            if let icon = beatIcon(beat) {
-                WebIcon(name: icon, size: 14, color: AppTheme.textMuted)
-            } else {
-                CheckMark(size: 14, lineWidth: 2).foregroundStyle(AppTheme.textMuted)
-            }
-            Text(ActivityFormat.beatTitle(beat))
-                .webText(14, compact ? 400 : 500, lineHeight: 20.3)
-                .foregroundStyle(AppTheme.textPrimary)
-                .lineLimit(compact ? 1 : nil)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if let statusWord {
-                Text(statusWord).webText(12).foregroundStyle(AppTheme.textMuted)
-            }
-            if compact, beat.durationMs != nil {
-                HStack(spacing: 0) {
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(AppTheme.activityPhase(beatPhase(beat, index: index, beats: view.beats)))
-                        .frame(width: max(3, barWidth.rounded()), height: 6)
-                    Spacer(minLength: 0)
-                }
-                .frame(width: 60)
-            }
-            let time = ActivityFormat.duration(beat.durationMs)
-            if !time.isEmpty {
-                Text(time).webText(12).monospacedDigit()
-                    .foregroundStyle(beat.status == .running ? AppTheme.textPrimary : AppTheme.textMuted)
-            }
-            if onDemand && hasDetail {
-                Chevron(expanded: showDetail)
-            } else if onDemand {
-                // Keeps the time bars aligned with the rows that can open.
-                Color.clear.frame(width: 12, height: 12)
-            }
-        }
-        .contentShape(Rectangle())
-    }
-}
-
-private struct RailDot: View {
-    let status: ActivityStepStatus
-
-    var body: some View {
-        switch status {
-        case .running:
-            Circle().fill(AppTheme.primarySubtle).frame(width: 18, height: 18)
-                .overlay(PulseDot(size: 8, color: AppTheme.primary))
-        case .done:
-            Circle().fill(AppTheme.primarySubtle).frame(width: 18, height: 18)
-                .overlay(CheckMark(size: 11, lineWidth: 3).foregroundStyle(AppTheme.success))
-        default:
-            Circle().strokeBorder(AppTheme.border, lineWidth: 2).frame(width: 18, height: 18)
-        }
-    }
-}
-
-private struct BeatDetail: View {
-    let beat: ActivityBeat
-    let onShowEvidence: (String) -> Void
-
-    var body: some View {
-        switch beat.kind {
-        case .memory(_, _, let core, let recalled):
-            MemoryTexts(core: core ?? [], recalled: recalled ?? [])
-        case .plan(_, let reasoning, _, _):
-            if let reasoning {
-                Text("“\(reasoning)”")
-                    .webText(13, lineHeight: 18.85, italic: true)
-                    .foregroundStyle(AppTheme.textPrimary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        case .tools(let family, let calls, _, let cited, let used, let max, let todos):
-            ToolsDetail(stepId: beat.id, family: family, calls: calls, cited: cited, budgetUsed: used,
-                        budgetMax: max, todos: todos, onShowEvidence: onShowEvidence)
-        case .answer(_, let citedSources):
-            if !citedSources.isEmpty {
-                FlowLayout(spacing: 6, lineSpacing: 6) {
-                    ForEach(citedSources) { source in
-                        if source.source.isTraining {
-                            answerChip(source)
-                        } else {
-                            Link(destination: URL(string: source.source.url) ?? AppConfig.webAppURL) {
-                                answerChip(source)
-                            }
-                        }
-                    }
-                }
-                .padding(.leading, 22)
-                .accessibilityIdentifier("activity-answer-sources")
-            }
-        default:
-            EmptyView()
-        }
-    }
-
-    private func answerChip(_ source: ActivitySourceView) -> some View {
-        HStack(spacing: 5) {
-            SiteIcon(url: source.source.url, favicon: source.source.favicon, size: 14, training: source.source.isTraining)
-            Text(verbatim: source.answerChipLabel)
-                .webText(11, lineHeight: 15.95)
-                .foregroundStyle(AppTheme.textPrimary)
-        }
-        .padding(.leading, 4)
-        .padding(.trailing, 8)
-        .padding(.vertical, 2)
-        .background(AppTheme.surfaceInset)
-        // `border-radius: 10px`: a pill on one line, a rounded card when a reference wraps.
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-    }
-}
-
 extension ActivitySourceView {
     /// A page shows its site; a citation from training knowledge has no site, so it shows its reference.
     var answerChipLabel: String {
@@ -652,142 +464,6 @@ struct MemoryTexts: View {
                 }
             }
         }
-    }
-}
-
-private struct ToolsDetail: View {
-    let stepId: String
-    let family: ActivityToolFamily
-    let calls: [ActivityCallView]
-    let cited: Int?
-    let budgetUsed: Int?
-    let budgetMax: Int?
-    let todos: [TodoItem]?
-    let onShowEvidence: (String) -> Void
-
-    private static let previewSources = 3
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let todos, !todos.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(todos.enumerated()), id: \.offset) { _, todo in
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(todo.status == "completed" ? "☑" : (todo.status == "in_progress" ? "◐" : "☐")).webText(13)
-                            Text(todo.content)
-                                .webText(13, todo.status == "in_progress" ? 600 : 400)
-                                .strikethrough(todo.status == "completed")
-                                .opacity(todo.status == "completed" ? 0.6 : 1)
-                        }
-                        .foregroundStyle(AppTheme.textPrimary)
-                    }
-                }
-            }
-            if !calls.isEmpty {
-                let total = calls.reduce(0) { $0 + $1.sources.count }
-                let hidden = calls.reduce(0) { $0 + max(0, $1.sources.count - Self.previewSources) }
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(calls.enumerated()), id: \.element.id) { index, call in
-                        if index > 0 { Rectangle().fill(AppTheme.border).frame(height: 1) }
-                        CallRow(call: call, previewCount: Self.previewSources)
-                    }
-                    if total > 0 {
-                        HStack(spacing: 8) {
-                            if let cited {
-                                Text(L("conversation.activity.evidence.stepSummary", ["found": total, "cited": cited]))
-                            } else if hidden > 0 {
-                                Text(L("conversation.activity.beat.moreResults", ["count": hidden]))
-                            }
-                            Spacer(minLength: 0)
-                            Button { onShowEvidence(stepId) } label: {
-                                Text(L("conversation.activity.beat.moreInEvidence", ["count": total]))
-                                    .foregroundStyle(AppTheme.primary)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("activity-show-evidence")
-                        }
-                        .webText(12)
-                        .foregroundStyle(AppTheme.textMuted)
-                        .padding(.leading, 21)
-                    }
-                    if family == .search, let budgetUsed, let budgetMax {
-                        Text(L("conversation.activity.beat.budget", ["used": budgetUsed, "max": budgetMax]))
-                            .webText(12)
-                            .foregroundStyle(AppTheme.textMuted)
-                            .padding(.leading, 21)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AppTheme.surfaceInset)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .accessibilityIdentifier("activity-calls")
-            }
-        }
-    }
-}
-
-private struct CallRow: View {
-    let call: ActivityCallView
-    let previewCount: Int
-
-    private var meta: String? {
-        switch call.status {
-        case .running: return L("conversation.activity.call.running")
-        case .stopped: return L("conversation.activity.call.stopped")
-        case .done:
-            let parts = [
-                call.resultCount.map { $0 > 0 ? L("conversation.activity.call.results", ["count": $0]) : L("conversation.activity.call.noResults") },
-                call.durationMs.map { ActivityFormat.duration($0) },
-            ].compactMap { $0 }
-            return parts.isEmpty ? nil : parts.joined(separator: " · ")
-        default: return nil
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 8) {
-                switch call.status {
-                case .running:
-                    PulseDot(size: 8, color: AppTheme.primary).padding(.top, 4).padding(.horizontal, 2)
-                case .done:
-                    CheckMark(size: 13, lineWidth: 2).foregroundStyle(AppTheme.success).padding(.top, 2)
-                default:
-                    WebIcon(name: "search", size: 13, color: AppTheme.textMuted).padding(.top, 2)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(call.query ?? call.name).webText(13, lineHeight: 18.85).foregroundStyle(AppTheme.textPrimary)
-                    if let purpose = call.purpose {
-                        Text(purpose).webText(12, lineHeight: 17.4).foregroundStyle(AppTheme.textMuted)
-                    }
-                    switch call.status {
-                    case .skipped:
-                        Text(L("conversation.activity.call.skipped")).webText(12).foregroundStyle(AppTheme.textMuted)
-                    case .denied:
-                        Text(L("conversation.activity.call.denied")).webText(12).foregroundStyle(AppTheme.textMuted)
-                    case .failed:
-                        Text(L("conversation.activity.call.failed", ["error": call.error ?? ""])).webText(12).foregroundStyle(AppTheme.danger)
-                    default:
-                        EmptyView()
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if let meta {
-                    Text(meta).webText(11).monospacedDigit().foregroundStyle(AppTheme.textMuted).lineLimit(1)
-                }
-            }
-            let preview = Array(call.sources.prefix(previewCount))
-            if !preview.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(preview) { source in SourceRow(source: source, variant: .compact) }
-                }
-                .padding(.leading, 21)
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("activity-call")
     }
 }
 
@@ -919,6 +595,7 @@ enum EvidenceFilter: String { case all, cited, notCited, failed }
 
 private struct ActivityEvidence: View {
     let view: ActivityView
+    let run: ThinkingRun
     let filter: EvidenceFilter
     let focusedStep: String?
     let onFilter: (EvidenceFilter) -> Void
@@ -945,9 +622,11 @@ private struct ActivityEvidence: View {
                 Text(L("conversation.activity.evidence.noSources")).webText(13).foregroundStyle(AppTheme.textMuted)
             }
             ForEach(groups) { group in
+                let step = ActivityFormat.stepOf(run, stepId: group.stepId)
                 EvidenceGroupView(group: group, filter: active,
-                                  stepNumber: (view.beats.firstIndex { $0.id == group.beatId } ?? -1) + 1,
+                                  stepNumber: step?.n ?? (view.beats.firstIndex { $0.id == group.beatId } ?? -1) + 1,
                                   beat: view.beats.first { $0.id == group.beatId },
+                                  stepTitle: step?.title,
                                   focused: focusedStep == group.stepId,
                                   onShowInStory: onShowInStory)
             }
@@ -993,6 +672,8 @@ private struct EvidenceGroupView: View {
     let filter: EvidenceFilter
     let stepNumber: Int
     let beat: ActivityBeat?
+    /// The Story's title of the step whose round ran these calls.
+    let stepTitle: String?
     let focused: Bool
     let onShowInStory: (String) -> Void
 
@@ -1032,7 +713,7 @@ private struct EvidenceGroupView: View {
                         if stepNumber > 0 {
                             Text(L("conversation.activity.evidence.step", ["n": stepNumber])).webText(11).foregroundStyle(AppTheme.textMuted)
                         }
-                        Text(beat.map(ActivityFormat.beatTitle) ?? group.stepId)
+                        Text(stepTitle ?? beat.map(ActivityFormat.beatTitle) ?? group.stepId)
                             .webText(13, 500).foregroundStyle(AppTheme.textPrimary).lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Text(metaLine).webText(11).foregroundStyle(AppTheme.textMuted).lineLimit(1).fixedSize()

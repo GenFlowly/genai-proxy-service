@@ -12,7 +12,7 @@ import {
 import Navbar from '../../components/navbar/Navbar'
 import MobileHeader from '../../components/widgets/MobileHeader/MobileHeader'
 import { useLayout } from '../../context/LayoutContext'
-import { usePageTitle } from '../../hooks/usePageTitle'
+import { useDocumentTitle } from '../../hooks/useDocumentTitle'
 import { useResponsiveBreakpoints } from '../../hooks/useResponsiveBreakpoints'
 import { useMemories, useProjects } from '../../hooks/queries/useMemories'
 import { ICONS } from '../../constants/icons'
@@ -58,7 +58,6 @@ export default function MemoryPage(): React.ReactElement {
     const scopeParam = scopeToParam(scope)
     const { isNarrow } = useResponsiveBreakpoints()
     const { setLeftSidebarExpanded, setRightSidebarExpanded } = useLayout()
-    usePageTitle()
 
     const memoriesQuery = useMemories()
     const projectsQuery = useProjects()
@@ -76,6 +75,7 @@ export default function MemoryPage(): React.ReactElement {
 
     const title = scopeTitle(scope, names)
     const subtitle = scopeSubtitle(scope)
+    useDocumentTitle([title, t('memoryPage.title')])
     const addMemory = () => navigate(`/memory/new?scope=${encodeURIComponent(scopeParam)}`)
     const openScope = (next: MemoryScope) => navigate(`/memory?scope=${encodeURIComponent(scopeToParam(next))}`)
     const loading = memoriesQuery.isPending && memories.length === 0

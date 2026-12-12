@@ -14,6 +14,7 @@ import {
     MemoryResponse,
     MemoryUsagePage,
 } from '../models/memory.models'
+import { serverMessageText } from '../utils/serverMessage'
 
 /** Last known memory list per customer, painted while the list refetches. */
 export const memoriesCache = createCustomerCache<CustomerMemory[]>(
@@ -42,7 +43,7 @@ async function request<T>(token: string, url: string, method: HttpMethod, body?:
         let message = `${response.status} ${response.statusText}`
         try {
             const data = await response.json()
-            if (typeof data?.error === 'string') message = data.error
+            message = serverMessageText(data, message)
         } catch {
             // No JSON body: keep the status line
         }
@@ -93,6 +94,13 @@ export async function getMemoryDetail(token: string, memoryId: string): Promise<
 }
 
 /** How run [runId] inferred the memory: the story and facts of one extraction run. */
+/** Re-reads a memory a commit changed into the list and its detail. */
+export async function reloadMemory(token: string, memoryId: string): Promise<CustomerMemory> {
+    const detail = await getMemoryDetail(token, memoryId)
+    applyMemory(detail.memory)
+    return detail.memory
+}
+
 export async function getMemoryInference(token: string, memoryId: string, runId: string): Promise<MemoryInferenceData> {
     return request<MemoryInferenceData>(token, endpoints.memoryInference(memoryId, runId), HttpMethod.GET)
 }

@@ -6,6 +6,8 @@ import com.genflowly.DynamoDBConstants.CREATED_AT_KEY
 import com.genflowly.DynamoDBConstants.ENTITY_ID_KEY
 import com.genflowly.DynamoDBConstants.REPORTER_CUSTOMER_ID_KEY
 import com.genflowly.DynamoDBConstants.REPORT_STATUS_KEY
+import com.genflowly.messages.ReportMessage
+import com.genflowly.messages.invalidInput
 import com.genflowly.models.api.ContentReportResponse
 import com.genflowly.models.api.ReportReason
 import com.genflowly.models.api.ReportResolution
@@ -187,7 +189,7 @@ class ContentReportRepository(private val dynamoDbClient: DynamoDbClient) {
             Json.decodeFromString(CURSOR_SERIALIZER, String(Base64.getUrlDecoder().decode(cursor)))
                 .mapValues { s(it.value) }
         } catch (e: Exception) {
-            throw IllegalArgumentException("Invalid cursor")
+            invalidInput(ReportMessage.REPORT_INVALID_CURSOR)
         }
 
     private fun s(value: String): AttributeValue = AttributeValue.builder().s(value).build()

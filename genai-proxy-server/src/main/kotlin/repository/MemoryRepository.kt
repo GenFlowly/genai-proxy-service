@@ -16,6 +16,8 @@ import com.genflowly.models.api.MemoryPlacement
 import com.genflowly.models.api.MemoryRun
 import com.genflowly.models.api.MemorySourceType
 import com.genflowly.models.api.MemoryUsage
+import com.genflowly.models.api.effectivePlacements
+import com.genflowly.models.VersionedType
 import java.time.Instant
 import java.util.Base64
 import java.util.UUID
@@ -53,14 +55,15 @@ data class MemoryChangeCause(
  * "META#CONV#" and is invisible to listings (key-condition prefix, not a
  * filter, so listing cost stays proportional to real memories).
  *
- * Every change to a memory is one transaction: the memory row and an
- * immutable change-log row written together. Writes are conditioned on the
- * row's write counter (or, for text edits, its version), so a change based
- * on a stale read is refused instead of overwriting a newer one.
+ * Every change to a memory is one transaction: the memory row and its next
+ * version in the versioning system (see [MemoryHistory]) written together,
+ * conditioned on the version it was read at, so a change based on a stale
+ * read is refused instead of overwriting a newer one.
  */
 class MemoryRepository(
     private val dynamoDbClient: DynamoDbClient,
-    private val logger: KLogger
+    private val logger: KLogger,
+    private val versions: EntityVersionRepository,
 ) {
 
     /** Creates a memory as version 1, with the change-log entry that says why. */
@@ -88,6 +91,7 @@ class MemoryRepository(
             placements = ordered,
             version = 1,
             tracked = true,
+            versioned = true,
             rev = 1,
         )
         val item = mutableMapOf(
@@ -101,6 +105,7 @@ class MemoryRepository(
             PLACEMENTS to placementsValue(ordered),
             VERSION to n(1),
             REV to n(1),
+            HISTORY to s(HISTORY_IN_VERSIONS),
         )
         memory.category?.let { item["category"] = s(it) }
         memory.sourceId?.let { item["sourceId"] = s(it) }
@@ -114,7 +119,10 @@ class MemoryRepository(
                         .conditionExpression("attribute_not_exists($MEMORY_ID_KEY)")
                         .build()
                 ).build(),
-                changePut(customerId, memory.memoryId, now, cause, version = 1, text = text),
+                versions.versionPut(
+                    VersionedType.MEMORY, memory.memoryId,
+                    MemoryHistory.row(customerId, 1, MemorySnapshot(text, ordered), cause, now),
+                ),
             ).build()
         )
         logger.info { "Created memory ${memory.memoryId} for customer $customerId" }
@@ -130,45 +138,16 @@ class MemoryRepository(
         memory: CustomerMemory,
         text: String,
         cause: MemoryChangeCause,
-    ): Boolean = withContext(Dispatchers.IO) {
-        val now = Instant.now().toString()
-        val newVersion = memory.version + 1
-        val condition = if (memory.tracked) "#version = :base"
-            else "attribute_exists($MEMORY_ID_KEY) AND attribute_not_exists(#version)"
-        val values = mutableMapOf(
-            ":text" to s(text), ":nv" to n(newVersion), ":now" to s(now), ":zero" to n(0), ":one" to n(1)
-        )
-        if (memory.tracked) values[":base"] = n(memory.version)
-        val update = Update.builder()
-            .tableName(DynamoDBConstants.CUSTOMER_MEMORY_TABLE)
-            .key(memoryKey(customerId, memory.memoryId))
-            .updateExpression(
-                "SET #text = :text, #version = :nv, #updatedAt = :now, #rev = if_not_exists(#rev, :zero) + :one"
-            )
-            .conditionExpression(condition)
-            .expressionAttributeNames(
-                mapOf("#text" to "text", "#version" to VERSION, "#updatedAt" to "updatedAt", "#rev" to REV)
-            )
-            .expressionAttributeValues(values)
-            .build()
-        transact(
-            buildList {
-                if (!memory.tracked) add(legacyBaselinePut(customerId, memory))
-                add(TransactWriteItem.builder().update(update).build())
-                add(
-                    changePut(
-                        customerId, memory.memoryId, now, cause,
-                        version = newVersion, text = text, previousText = memory.text
-                    )
-                )
-            },
-            "update text of ${memory.memoryId}"
-        )
+    ): Boolean {
+        val current = ensureVersioned(customerId, memory) ?: return false
+        val snapshot = MemorySnapshot(text, ordered(current.effectivePlacements()))
+        return commit(customerId, current, snapshot, cause, "update text of ${memory.memoryId}")
     }
 
     /**
-     * Sets where [memory] (as read) applies, logging the move or copy.
-     * Returns false when it is gone or changed since it was read.
+     * Sets where [memory] (as read) applies, as its next version, recording
+     * the move or copy. Returns false when it is gone or changed since it was
+     * read.
      */
     suspend fun setPlacements(
         customerId: String,
@@ -177,50 +156,167 @@ class MemoryRepository(
         cause: MemoryChangeCause,
         from: List<MemoryPlacement>,
         to: List<MemoryPlacement>,
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): Boolean {
         require(placements.isNotEmpty()) { "A memory must apply somewhere" }
+        val current = ensureVersioned(customerId, memory) ?: return false
+        val snapshot = MemorySnapshot(current.text, ordered(placements))
+        return commit(customerId, current, snapshot, cause, "set placements of ${memory.memoryId}", from, to)
+    }
+
+    /** Commits [snapshot] as the version after [memory]'s, made by [cause]. */
+    private suspend fun commit(
+        customerId: String,
+        memory: CustomerMemory,
+        snapshot: MemorySnapshot,
+        cause: MemoryChangeCause,
+        what: String,
+        from: List<MemoryPlacement>? = null,
+        to: List<MemoryPlacement>? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val version = memory.version + 1
         val now = Instant.now().toString()
-        val ordered = ordered(placements)
-        val values = mutableMapOf(
-            ":p" to placementsValue(ordered),
-            ":k" to s(ordered.first().kind.name),
-            ":nrev" to n(memory.rev + 1),
-            ":now" to s(now),
-        )
-        val revCondition = if (memory.rev == 0L) {
-            "attribute_not_exists(#rev)"
-        } else {
-            values[":rev"] = n(memory.rev)
-            "#rev = :rev"
-        }
-        val names = mutableMapOf(
-            "#placements" to PLACEMENTS, "#kind" to "kind", "#rev" to REV, "#updatedAt" to "updatedAt"
-        )
-        var expression = "SET #placements = :p, #kind = :k, #rev = :nrev, #updatedAt = :now"
-        if (!memory.tracked) {
-            expression += ", #version = :one"
-            names["#version"] = VERSION
-            values[":one"] = n(1)
-        }
-        val update = Update.builder()
-            .tableName(DynamoDBConstants.CUSTOMER_MEMORY_TABLE)
-            .key(memoryKey(customerId, memory.memoryId))
-            .updateExpression(expression)
-            .conditionExpression("attribute_exists($MEMORY_ID_KEY) AND $revCondition")
-            .expressionAttributeNames(names)
-            .expressionAttributeValues(values)
-            .build()
         transact(
-            buildList {
-                if (!memory.tracked) add(legacyBaselinePut(customerId, memory))
-                add(TransactWriteItem.builder().update(update).build())
-                add(changePut(customerId, memory.memoryId, now, cause, from = from, to = to))
-            },
-            "set placements of ${memory.memoryId}"
+            listOf(
+                memoryRowUpdate(customerId, memory.memoryId, snapshot, base = memory.version, now = now),
+                versions.versionPut(
+                    VersionedType.MEMORY, memory.memoryId,
+                    MemoryHistory.row(customerId, version, snapshot, cause, now, from, to),
+                ),
+            ),
+            what,
         )
     }
 
-    /** The memory's change log, oldest first. */
+    /**
+     * The write that makes [snapshot] the memory's next version, refused
+     * unless it is still at [base].
+     */
+    fun memoryRowUpdate(
+        customerId: String,
+        memoryId: String,
+        snapshot: MemorySnapshot,
+        base: Int,
+        now: String = Instant.now().toString(),
+    ): TransactWriteItem {
+        val placements = ordered(snapshot.placements)
+        return TransactWriteItem.builder().update(
+            Update.builder()
+                .tableName(DynamoDBConstants.CUSTOMER_MEMORY_TABLE)
+                .key(memoryKey(customerId, memoryId))
+                .updateExpression(
+                    "SET #text = :text, #placements = :p, #kind = :k, #version = :nv, #updatedAt = :now, " +
+                        "#rev = if_not_exists(#rev, :zero) + :one"
+                )
+                .conditionExpression("#version = :base AND #history = :versions")
+                .expressionAttributeNames(
+                    mapOf(
+                        "#text" to "text", "#placements" to PLACEMENTS, "#kind" to "kind", "#version" to VERSION,
+                        "#updatedAt" to "updatedAt", "#rev" to REV, "#history" to HISTORY,
+                    )
+                )
+                .expressionAttributeValues(
+                    mapOf(
+                        ":text" to s(snapshot.text), ":p" to placementsValue(placements), ":k" to s(placements.first().kind.name),
+                        ":nv" to n(base + 1), ":base" to n(base), ":now" to s(now), ":zero" to n(0), ":one" to n(1),
+                        ":versions" to s(HISTORY_IN_VERSIONS),
+                    )
+                )
+                .build()
+        ).build()
+    }
+
+    /** Deletes every version and draft of the memory. */
+    suspend fun deleteVersions(memoryId: String): Int = versions.deleteItem(VersionedType.MEMORY, memoryId)
+
+    /**
+     * Every memory, of every customer, whose history isn't in versions yet:
+     * what the one-time move of the old change logs has left to do.
+     */
+    suspend fun scanUnversioned(): List<Pair<String, CustomerMemory>> = withContext(Dispatchers.IO) {
+        dynamoDbClient.scanPaginator(
+            software.amazon.awssdk.services.dynamodb.model.ScanRequest.builder()
+                .tableName(DynamoDBConstants.CUSTOMER_MEMORY_TABLE)
+                .filterExpression("begins_with(#id, :prefix) AND attribute_not_exists(#history)")
+                .expressionAttributeNames(mapOf("#id" to MEMORY_ID_KEY, "#history" to HISTORY))
+                .expressionAttributeValues(mapOf(":prefix" to s(MEMORY_ITEM_PREFIX)))
+                .build()
+        ).items().mapNotNull { item ->
+            val customerId = item[CUSTOMER_ID_KEY]?.s() ?: return@mapNotNull null
+            itemToMemory(item)?.let { customerId to it }
+        }
+    }
+
+    /** Every version of the memory, oldest first, with what made it. */
+    suspend fun versionsOf(memoryId: String): List<EntityVersionRepository.VersionRow> =
+        versions.allVersions(VersionedType.MEMORY, memoryId)
+
+    /**
+     * Moves [memory]'s change log into its versions, the first time it is
+     * touched: each change becomes a version, numbered in order, and the
+     * memory's own number follows; the change-log rows are then deleted.
+     * Returns the memory as it is afterwards; null when it is gone.
+     */
+    suspend fun ensureVersioned(customerId: String, memory: CustomerMemory): CustomerMemory? {
+        var read: CustomerMemory = memory
+        repeat(MIGRATION_ATTEMPTS) {
+            if (read.versioned) return read
+            val changes = getChanges(customerId, read.memoryId)
+            val rows = MemoryHistory.replay(customerId, read, changes)
+            rows.forEach { versions.putVersionIfAbsent(VersionedType.MEMORY, read.memoryId, it) }
+            if (markVersioned(customerId, read, rows.size)) {
+                deleteChangeLog(customerId, changes)
+                logger.info { "Moved ${changes.size} change(s) of ${read.memoryId} into ${rows.size} version(s)" }
+                return read.copy(version = rows.size, versioned = true, tracked = true)
+            }
+            read = getMemory(customerId, read.memoryId) ?: return null
+        }
+        return read.takeIf { it.versioned }
+    }
+
+    /** Points the memory at its versions, unless it changed since [memory] was read. */
+    private suspend fun markVersioned(customerId: String, memory: CustomerMemory, version: Int): Boolean =
+        withContext(Dispatchers.IO) {
+            val values = mutableMapOf(":v" to n(version), ":versions" to s(HISTORY_IN_VERSIONS))
+            val revCondition = if (memory.rev == 0L) "attribute_not_exists(#rev)" else {
+                values[":rev"] = n(memory.rev)
+                "#rev = :rev"
+            }
+            try {
+                dynamoDbClient.updateItem(
+                    UpdateItemRequest.builder()
+                        .tableName(DynamoDBConstants.CUSTOMER_MEMORY_TABLE)
+                        .key(memoryKey(customerId, memory.memoryId))
+                        .updateExpression("SET #version = :v, #history = :versions")
+                        .conditionExpression("attribute_exists($MEMORY_ID_KEY) AND attribute_not_exists(#history) AND $revCondition")
+                        .expressionAttributeNames(mapOf("#version" to VERSION, "#history" to HISTORY, "#rev" to REV))
+                        .expressionAttributeValues(values)
+                        .build()
+                )
+                true
+            } catch (e: ConditionalCheckFailedException) {
+                false
+            }
+        }
+
+    private suspend fun deleteChangeLog(customerId: String, changes: List<MemoryChange>) = withContext(Dispatchers.IO) {
+        changes.forEach { change ->
+            dynamoDbClient.deleteItem(
+                DeleteItemRequest.builder()
+                    .tableName(DynamoDBConstants.CUSTOMER_MEMORY_TABLE)
+                    .key(memoryKey(customerId, change.changeId))
+                    .build()
+            )
+        }
+    }
+
+    /**
+     * Every memory of [customerId] whose history isn't in versions yet, for
+     * the one-time move of the old change logs.
+     */
+    suspend fun unversionedMemories(customerId: String): List<CustomerMemory> =
+        getMemories(customerId).filter { !it.versioned }
+
+    /** The memory's old change log, oldest first: read only to move it into versions. */
     suspend fun getChanges(customerId: String, memoryId: String): List<MemoryChange> =
         withContext(Dispatchers.IO) {
             queryPrefix(customerId, "$MEMORY_CHANGE_PREFIX${uuidOf(memoryId)}#").mapNotNull { itemToChange(it) }
@@ -717,63 +813,6 @@ class MemoryRepository(
         }
     }
 
-    private fun changePut(
-        customerId: String,
-        memoryId: String,
-        createdAt: String,
-        cause: MemoryChangeCause,
-        version: Int? = null,
-        text: String? = null,
-        previousText: String? = null,
-        from: List<MemoryPlacement>? = null,
-        to: List<MemoryPlacement>? = null,
-        suffix: String = UUID.randomUUID().toString().take(8),
-    ): TransactWriteItem {
-        val item = mutableMapOf(
-            CUSTOMER_ID_KEY to s(customerId),
-            MEMORY_ID_KEY to s("$MEMORY_CHANGE_PREFIX${uuidOf(memoryId)}#$createdAt#$suffix"),
-            CHANGE_TYPE to s(cause.type.name),
-            "createdAt" to s(createdAt),
-        )
-        version?.let { item[VERSION] = n(it) }
-        text?.let { item["text"] = s(it) }
-        previousText?.let { item["previousText"] = s(it) }
-        cause.sourceType?.let { item["sourceType"] = s(it.name) }
-        cause.conversationId?.let { item["conversationId"] = s(it) }
-        cause.messageId?.let { item["messageId"] = s(it) }
-        cause.noteKey?.let { item["noteKey"] = s(it) }
-        cause.reason?.takeIf { it.isNotBlank() }?.let { item["reason"] = s(it) }
-        cause.runId?.let { item["runId"] = s(it) }
-        from?.let { item[FROM_PLACEMENTS] = placementsValue(it) }
-        to?.let { item[TO_PLACEMENTS] = placementsValue(it) }
-        return TransactWriteItem.builder().put(
-            Put.builder()
-                .tableName(DynamoDBConstants.CUSTOMER_MEMORY_TABLE)
-                .item(item)
-                .conditionExpression("attribute_not_exists($MEMORY_ID_KEY)")
-                .build()
-        ).build()
-    }
-
-    /**
-     * Version 1 of a memory stored before versions were recorded: its text as
-     * it is now, written with its first recorded change. The fixed key makes
-     * a second, racing baseline fail instead of duplicating it.
-     */
-    private fun legacyBaselinePut(customerId: String, memory: CustomerMemory): TransactWriteItem =
-        changePut(
-            customerId, memory.memoryId, memory.createdAt.ifBlank { EPOCH },
-            MemoryChangeCause(
-                type = MemoryChangeType.LEGACY,
-                sourceType = memory.sourceType,
-                conversationId = memory.sourceId.takeIf { memory.sourceType == MemorySourceType.CONVERSATION },
-                noteKey = memory.sourceId.takeIf { memory.sourceType == MemorySourceType.NOTE },
-            ),
-            version = 1,
-            text = memory.text,
-            suffix = BASELINE_SUFFIX,
-        )
-
     private fun queryPrefix(customerId: String, prefix: String): List<Map<String, AttributeValue>> =
         dynamoDbClient.queryPaginator(
             QueryRequest.builder()
@@ -804,6 +843,7 @@ class MemoryRepository(
             placements = placements,
             version = item[VERSION]?.n()?.toIntOrNull() ?: 1,
             tracked = item.containsKey(VERSION),
+            versioned = item[HISTORY]?.s() == HISTORY_IN_VERSIONS,
             hitCount = item[HIT_COUNT]?.n()?.toLongOrNull() ?: 0,
             lastUsedAt = item[LAST_USED_AT]?.s(),
             rev = item[REV]?.n()?.toLongOrNull() ?: 0,
@@ -872,14 +912,14 @@ class MemoryRepository(
         const val CHANGE_TYPE = "changeType"
         const val FROM_PLACEMENTS = "fromPlacements"
         const val TO_PLACEMENTS = "toPlacements"
-        const val BASELINE_SUFFIX = "base"
-        const val EPOCH = "1970-01-01T00:00:00Z"
+        /** Where the memory's history is kept; set once it is in the versioning system. */
+        const val HISTORY = "history"
+        const val HISTORY_IN_VERSIONS = "VERSIONS"
+        const val MIGRATION_ATTEMPTS = 3
 
         fun uuidOf(memoryId: String) = memoryId.removePrefix(MEMORY_ITEM_PREFIX)
 
-        /** Profile first, then projects by id: stable, and the first one gives [CustomerMemory.kind]. */
-        fun ordered(placements: List<MemoryPlacement>): List<MemoryPlacement> =
-            placements.distinctBy { it.projectId }.sortedWith(compareBy({ it.projectId != null }, { it.projectId }))
+        fun ordered(placements: List<MemoryPlacement>): List<MemoryPlacement> = MemoryHistory.ordered(placements)
 
         fun encodeCursor(sortKey: String): String =
             Base64.getUrlEncoder().withoutPadding().encodeToString(sortKey.toByteArray())

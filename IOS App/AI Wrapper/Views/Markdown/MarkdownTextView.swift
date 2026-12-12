@@ -243,9 +243,16 @@ struct WebSelectableText: View {
     }
 }
 
-struct MarkdownTextView: UIViewRepresentable {
+struct MarkdownTextView: UIViewRepresentable, Equatable {
     let attributedText: NSAttributedString
     var onSelectionChange: ((String?) -> Void)?
+
+    /// Same text, same view. A conversation rebuilds every reply's selection handler on each
+    /// streamed update; the handlers only read ids that never change, so a new one alone isn't
+    /// worth updating the text view for.
+    static func == (lhs: MarkdownTextView, rhs: MarkdownTextView) -> Bool {
+        (lhs.onSelectionChange == nil) == (rhs.onSelectionChange == nil) && lhs.attributedText.isEqual(to: rhs.attributedText)
+    }
 
     static func height(of text: NSAttributedString, width: CGFloat) -> CGFloat {
         guard text.length > 0 else { return 0 }
@@ -290,7 +297,9 @@ struct MarkdownTextView: UIViewRepresentable {
     func updateUIView(_ view: MarkdownUITextView, context: Context) {
         context.coordinator.onSelectionChange = onSelectionChange
         context.coordinator.citations = context.environment.citationLookup
-        if context.coordinator.current !== attributedText {
+        // A streamed reply is parsed again on every update, so unchanged blocks arrive as new
+        // strings with the same content: only a real change resets the text view.
+        if context.coordinator.current?.isEqual(to: attributedText) != true {
             context.coordinator.current = attributedText
             view.attributedText = attributedText
         }
@@ -309,7 +318,7 @@ struct MarkdownTextView: UIViewRepresentable {
 
         /// `UITextView.sizeThatFits` rounds up to whole points, and CSS block heights don't.
         func height(of text: NSAttributedString, width: CGFloat) -> CGFloat {
-            if let measured, measured.text === text, measured.width == width { return measured.height }
+            if let measured, measured.width == width, measured.text.isEqual(to: text) { return measured.height }
             let height = MarkdownTextView.height(of: text, width: width)
             measured = (text, width, height)
             return height

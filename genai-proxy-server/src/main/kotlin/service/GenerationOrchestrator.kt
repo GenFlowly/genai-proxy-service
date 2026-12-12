@@ -1,5 +1,7 @@
 package com.genflowly.service
 
+import kotlinx.serialization.json.JsonPrimitive
+import com.genflowly.messages.TurnMessage
 import com.genflowly.models.AIVendor
 import com.genflowly.models.api.InstructionResponse
 import com.genflowly.models.ToolDefinition
@@ -19,8 +21,12 @@ import com.genflowly.providers.MemoryContext
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.RunsClient
 import com.genflowly.repository.GraphRepository
+import com.genflowly.DynamoDBConstants.LATEST_VERSION_KEY
 import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
 import com.genflowly.di.AppScope
+import com.genflowly.messages.GenerationMessage
+import com.genflowly.messages.invalidInput
+import com.genflowly.messages.requireInput
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
@@ -33,8 +39,10 @@ import com.genflowly.observability.Metrics
 import com.genflowly.observability.metricVendor
 import org.slf4j.LoggerFactory
 import com.genflowly.utils.ActivityLog
+import com.genflowly.utils.ActivityDetails
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.coroutines.async
@@ -61,7 +69,14 @@ class GenerationOrchestrator(
     private val appScope: AppScope,
     private val runsClient: RunsClient,
     private val conversationManagementService: ConversationManagementService,
-    private val customerEntitlementService: CustomerEntitlementService
+    private val customerEntitlementService: CustomerEntitlementService,
+    private val providerStatsService: ProviderStatsService? = null,
+    private val usageRollupRepository: com.genflowly.repository.UsageRollupRepository? = null,
+    /** The versioning system's store: a test run runs the caller's draft of the agent. */
+    private val entityVersions: com.genflowly.repository.EntityVersionRepository? = null,
+    private val testRunStore: com.genflowly.repository.AgentTestRunRepository? = null,
+    /** Where a saved reply's llm step texts (`step.detail`) are kept for its author. */
+    private val activityDetails: com.genflowly.repository.ActivityDetailRepository? = null,
 ) {
     private val logger = LoggerFactory.getLogger("GenerationOrchestrator")
 
@@ -169,10 +184,66 @@ class GenerationOrchestrator(
         if (agentId.isNullOrBlank()) return
         val item = graphRepository.getCustomerGraph(agentId)
         val owner = item?.get("customerId")?.s()
-        require(item != null && item["deletedAt"] == null && (owner == customerId || owner == SYSTEM_GRAPH_OWNER)) {
-            "Agent '$agentId' not found."
+        requireInput(
+            item != null && item["deletedAt"] == null && (owner == customerId || owner == SYSTEM_GRAPH_OWNER),
+            GenerationMessage.GENERATION_AGENT_NOT_FOUND,
+            "agentId" to agentId
+        )
+    }
+
+    /**
+     * Counts a chat turn on the agent it runs, on the customer's own usage
+     * row: the requested one, else the customer's default, else the System
+     * default (the order the retrieval server resolves them in). Launched, so
+     * the count never delays the turn. Only agentic turns run an agent.
+     */
+    private fun recordAgentUse(customerId: String, agentId: String?) {
+        appScope.launch {
+            runCatching {
+                val graphId = agentId?.takeIf { it.isNotBlank() }
+                    ?: defaultGraphId(customerId)
+                    ?: defaultGraphId(SYSTEM_GRAPH_OWNER)
+                    ?: return@runCatching
+                graphRepository.recordAgentUse(customerId, graphId)
+            }.onFailure { logger.warn("Could not count a turn on agent {}: {}", agentId ?: "(default)", it.message) }
         }
     }
+
+    /**
+     * A finished comparison run's per-provider stats, under the agent it ran
+     * (resolved like [recordAgentUse]). Launched, so the stats never delay
+     * the turn; a run without claims records nothing.
+     */
+    private fun recordProviderStats(customerId: String, agentId: String?, runId: String, activity: List<String>) {
+        val stats = providerStatsService ?: return
+        appScope.launch {
+            runCatching {
+                if (ClaimAudit.of(activity) == null) return@runCatching
+                val graphId = agentId?.takeIf { it.isNotBlank() }
+                    ?: defaultGraphId(customerId)
+                    ?: defaultGraphId(SYSTEM_GRAPH_OWNER)
+                    ?: return@runCatching
+                stats.recordRun(customerId, graphId, runId, activity, java.time.Instant.now().toString())
+            }.onFailure { logger.warn("Could not record provider stats of run {}: {}", runId, it.message) }
+        }
+    }
+
+    /**
+     * Keeps the saved reply's llm step texts for its author, when any step sent
+     * them. Best effort: the reply is already saved, and without the record
+     * the panel still shows the excerpts in its activity log.
+     */
+    private suspend fun saveActivityDetails(reply: Message, details: ActivityDetails) {
+        val store = activityDetails ?: return
+        val record = details.record() ?: return
+        runCatching { store.save(reply.customerId, reply.conversationId, reply.messageId, record) }
+            .onFailure { logger.warn("Could not save the step texts of reply {}: {}", reply.messageId, it.message) }
+    }
+
+    private suspend fun defaultGraphId(owner: String): String? =
+        graphRepository.listCustomerGraphs(owner)
+            .firstOrNull { it["isDefault"]?.bool() == true && it["deletedAt"] == null }
+            ?.get("graphId")?.s()
 
     suspend fun processTextGenerateRequest(
         aiConfig: List<AIConfig>,
@@ -197,10 +268,9 @@ class GenerationOrchestrator(
 
         requestValidator.validateAttachments(attachments, customerId)
         requestValidator.validateTools(tools, toolResults, aiConfig.map { it.aiVendor }, customerId)
-        require(responseSchema == null || tools.isEmpty()) {
-            "responseSchema and tools are mutually exclusive — structured output reserves the vendor's tool channel"
-        }
+        requireInput(responseSchema == null || tools.isEmpty(), GenerationMessage.GENERATION_SCHEMA_WITH_TOOLS)
         validateAgentAccess(agentId, customerId)
+        if (agentic) recordAgentUse(customerId, agentId)
 
         // Blank instructionId means no persona — plain chat, nothing to resolve.
         val instructionResp = resolveInstruction(customerId, instructionId, instructionVersion)
@@ -295,7 +365,7 @@ class GenerationOrchestrator(
         turnStartedAt: String? = null
     ): Message {
         val apiKey = customerCredentialsService.getCustomerApiKeyForVendor(aiVendor, message.customerId)
-            ?: throw IllegalArgumentException("API key not found for vendor: $aiVendor")
+            ?: invalidInput(GenerationMessage.GENERATION_API_KEY_NOT_FOUND, "vendor" to aiVendor)
         // Chosen before the call so the MEMORY node can log which reply used each memory.
         val responseMessageId = java.util.UUID.randomUUID().toString()
 
@@ -364,17 +434,18 @@ class GenerationOrchestrator(
             tokensReadFromCache = result.tokensReadFromCache,
             tokensWrittenToCache = result.tokensWrittenToCache,
             reasoningTokens = result.reasoningTokens,
-            costUsd = costCalculationService.computeCostUsd(
+            costUsd = costCalculationService.computeTurnCostUsd(
                 aiVendor, model,
                 TokenUsageBreakdown(
                     inputTokens = result.inputTokens,
                     outputTokens = result.outputTokens,
                     cacheReadTokens = result.tokensReadFromCache,
                     tokensWrittenToCache = result.tokensWrittenToCache
-                )
+                ),
+                result.byModel,
             ),
-            reasoningCostUsd = costCalculationService.computeReasoningCostUsd(
-                aiVendor, model, result.reasoningTokens
+            reasoningCostUsd = costCalculationService.computeTurnReasoningCostUsd(
+                aiVendor, model, result.reasoningTokens, result.byModel
             )
         )
 
@@ -417,15 +488,22 @@ class GenerationOrchestrator(
         projectId: String? = null,
         regenerateMessageId: String? = null,
         clientGenerationId: String? = null,
-        developerKeyId: String? = null
+        developerKeyId: String? = null,
+        testRun: Boolean = false
     ): StreamExecutionResult {
 
+        if (testRun) {
+            requireInput(!agentId.isNullOrBlank(), GenerationMessage.GENERATION_TEST_RUN_NEEDS_AGENT)
+            requireInput(
+                conversationId.isNullOrBlank() && selectedResponseId.isNullOrBlank() && regenerateMessageId.isNullOrBlank(),
+                GenerationMessage.GENERATION_TEST_RUN_IN_CONVERSATION,
+            )
+        }
         requestValidator.validateAttachments(attachments, customerId)
         requestValidator.validateTools(tools, toolResults, aiConfig.map { it.aiVendor }, customerId)
-        require(responseSchema == null || tools.isEmpty()) {
-            "responseSchema and tools are mutually exclusive — structured output reserves the vendor's tool channel"
-        }
+        requireInput(responseSchema == null || tools.isEmpty(), GenerationMessage.GENERATION_SCHEMA_WITH_TOOLS)
         validateAgentAccess(agentId, customerId)
+        if (agentic && !testRun) recordAgentUse(customerId, agentId)
 
         // Blank instructionId means no persona — plain chat, nothing to resolve.
         val instructionResp = resolveInstruction(customerId, instructionId, instructionVersion)
@@ -440,11 +518,11 @@ class GenerationOrchestrator(
         val effectiveInstructionId = instructionResp?.id ?: ""
         val effectiveInstructionVersion = instructionResp?.version?.toString() ?: ""
 
-        // Step 1 - Fetch existing or Create new conversation
-        val activeConversationId =
+        // Step 1 - Fetch existing or Create new conversation (a test run has none)
+        val activeConversationId = if (testRun) "" else
             conversationService.resolveWritableConversationId(customerId, client, conversationId, projectId, userRequestRawPrompt)
         val turnStartedAt = java.time.Instant.now().toString()
-        val memoryProjectId = if (memoryEnabled) {
+        val memoryProjectId = if (memoryEnabled && !testRun) {
             conversationService.getOwnedConversationProjectId(activeConversationId, customerId)
         } else null
 
@@ -455,7 +533,7 @@ class GenerationOrchestrator(
         // Blank-id gating means multi-vendor sibling streams (explicit id)
         // and tool continuations (blank prompt) never fire it; the client
         // gate keeps titles opt-in for developer API-key traffic.
-        if (conversationId.isNullOrBlank() && userRequestRawPrompt.isNotBlank() &&
+        if (!testRun && conversationId.isNullOrBlank() && userRequestRawPrompt.isNotBlank() &&
             client == AppConfig.CLIENT_REACT_APP
         ) {
             conversationManagementService.launchTitleGenerationAsync(
@@ -496,7 +574,8 @@ class GenerationOrchestrator(
         val toolResultsFingerprint = toolResults.joinToString(",") { it.toolCallId }
         val uniqueContent = "${activeConversationId}-${userRequestRawPrompt}-${actualPreviousMessageId ?: ""}-${attachmentsFingerprint}-${toolResultsFingerprint}-user"
         val deterministicId = existingUserMessage?.messageId
-            ?: java.util.UUID.nameUUIDFromBytes(uniqueContent.toByteArray()).toString()
+            ?: if (testRun) java.util.UUID.randomUUID().toString()
+            else java.util.UUID.nameUUIDFromBytes(uniqueContent.toByteArray()).toString()
 
         val message = Message(
             messageId = deterministicId,
@@ -517,7 +596,9 @@ class GenerationOrchestrator(
 
         // Step 3 - Add message request to conversation (skip when a parallel
         // vendor stream already persisted this turn's user message)
-        if (existingUserMessage == null) {
+        if (testRun) {
+            logger.info("Test run of agent {} — nothing is saved", agentId)
+        } else if (existingUserMessage == null) {
             conversationService.addMessageInConversation(message)
             logger.info("Added Message id {} to conversation", message.messageId)
         } else {
@@ -525,7 +606,7 @@ class GenerationOrchestrator(
         }
 
         // Step 4 - Track instruction usage (strict: counts each unique conversation+instruction once)
-        if (effectiveInstructionId.isNotBlank()) {
+        if (effectiveInstructionId.isNotBlank() && !testRun) {
             instructionService.trackInstructionUsage(customerId, activeConversationId, effectiveInstructionId)
         }
 
@@ -539,7 +620,7 @@ class GenerationOrchestrator(
 
         // Fetch API key before building the flow so auth errors surface immediately
         val apiKey = customerCredentialsService.getCustomerApiKeyForVendor(config.aiVendor, customerId)
-            ?: throw IllegalArgumentException("API key not found for vendor: ${config.aiVendor}")
+            ?: invalidInput(GenerationMessage.GENERATION_API_KEY_NOT_FOUND, "vendor" to config.aiVendor)
 
         val llmCredentials = mapOf(config.aiVendor.toCredentialKey() to apiKey)
         val llmProvider = config.aiVendor.toProviderString()
@@ -559,8 +640,10 @@ class GenerationOrchestrator(
         // id, which lets the retrieval-server fetch shareable tool lookups once
         // per message. A regenerate answers an old message on its own and must
         // not inherit the original generation's results.
-        val turnId = deterministicId.takeIf { regenerateMessageId.isNullOrBlank() }
-        val memoryContext = MemoryContext(
+        val turnId = deterministicId.takeIf { regenerateMessageId.isNullOrBlank() && !testRun }
+        // No context on a test run: learned memories still apply, but the
+        // memory-usage log (keyed by conversation and reply) records nothing.
+        val memoryContext = if (testRun) null else MemoryContext(
             project_id = memoryProjectId,
             conversation_id = activeConversationId,
             response_message_id = responseMessageId,
@@ -582,17 +665,23 @@ class GenerationOrchestrator(
             var capturedUsage: StreamChunk.Usage? = null
             var capturedErrorMessage: String? = null
             var capturedErrorType: String? = null
+            var capturedError: StreamChunk.Error? = null
             var capturedToolCallsJson: String? = null
             var capturedWebSourcesJson: String? = null
             var capturedGeneratedArtifactsJson: String? = null
             var capturedStopReason: String? = null
             val capturedActivity = mutableListOf<String>()
+            val capturedDetails = ActivityDetails()
             var success = false
             var cancelled = false
             // The durable run this generation added to the conversation's pending
             // set (one entry per vendor), captured so the finally removes exactly
             // this one — not the sibling vendors' still-in-flight runs.
             var pendingRunEntry: com.genflowly.repository.PendingRun? = null
+            var durableRunId: String? = null
+            val startedAt = java.time.Instant.now()
+            // The agent version a test run runs, known before it starts: the person's draft, else the published one.
+            val testRunVersion = if (testRun) testRunVersionOf(customerId, agentId) else null
             try {
                 val resolvedMaxTokens = modelCatalogService.resolveMaxTokens(
                     vendor = config.aiVendor,
@@ -655,8 +744,12 @@ class GenerationOrchestrator(
                             thinkingLevel = config.thinkingLevel,
                             memoryContext = memoryContext,
                             entitlements = entitlements,
-                            turnId = turnId
+                            turnId = turnId,
+                            runId = if (testRun) TestRuns.newRunId(customerId) else null,
+                            testRun = testRun,
+                            graphSnapshot = if (testRun) draftToRun(customerId, agentId) else null,
                         )
+                        durableRunId = startedRunId
                         if (startedRunId != null) {
                             // Register for durable cancel FIRST — addPendingRun below
                             // suspends, and a user cancel landing in that gap would
@@ -666,10 +759,12 @@ class GenerationOrchestrator(
                             // per vendor) for reload rediscovery ("assistant is mid-run");
                             // best-effort. Carries the deterministic responseMessageId +
                             // vendor/model so a reload renders and reattaches this card.
-                            val entry = com.genflowly.repository.PendingRun(responseMessageId, startedRunId, config.aiVendor.name, config.model)
-                            pendingRunEntry = entry
-                            runCatching { conversationService.addPendingRun(customerId, activeConversationId, entry) }
-                                .onFailure { logger.warn("Failed to persist pending run {} on conversation {}: {}", startedRunId, activeConversationId, it.message) }
+                            if (!testRun) {
+                                val entry = com.genflowly.repository.PendingRun(responseMessageId, startedRunId, config.aiVendor.name, config.model)
+                                pendingRunEntry = entry
+                                runCatching { conversationService.addPendingRun(customerId, activeConversationId, entry) }
+                                    .onFailure { logger.warn("Failed to persist pending run {} on conversation {}: {}", startedRunId, activeConversationId, it.message) }
+                            }
                             runsClient.streamRun(startedRunId)
                         } else {
                             logger.warn("Durable run start failed for conversation {} — falling back to stateless stream", activeConversationId)
@@ -693,6 +788,7 @@ class GenerationOrchestrator(
                         is StreamChunk.RunRestarted -> {
                             sb.setLength(0)
                             capturedActivity.clear()
+                            capturedDetails.clear()
                             capturedStopReason = null
                             capturedToolCallsJson = null
                             capturedWebSourcesJson = null
@@ -700,12 +796,14 @@ class GenerationOrchestrator(
                             capturedUsage = null
                             capturedErrorMessage = null
                             capturedErrorType = null
+                            capturedError = null
                         }
                         // Last writer wins: only the terminal round emits this,
                         // and after a content_reset any earlier round's reason is
                         // moot — so the final value is the turn's real stop reason.
                         is StreamChunk.StopReason -> capturedStopReason = chunk.reason
-                        is StreamChunk.Activity -> capturedActivity.add(chunk.json)
+                        is StreamChunk.Activity -> if (!chunk.liveOnly) capturedActivity.add(chunk.json)
+                        is StreamChunk.ActivityDetail -> capturedDetails.add(chunk.json)
                         is StreamChunk.ToolCalls -> capturedToolCallsJson = chunk.json
                         is StreamChunk.WebSources -> capturedWebSourcesJson = chunk.json
                         is StreamChunk.GeneratedArtifacts ->
@@ -717,6 +815,7 @@ class GenerationOrchestrator(
                             // relayed (below) and any partial text is kept and persisted.
                             capturedErrorMessage = chunk.message
                             capturedErrorType = chunk.errorType ?: "provider_error"
+                            capturedError = chunk.copy(errorType = capturedErrorType)
                             logger.warn(
                                 "Generation {} failed mid-stream ({}): {}",
                                 responseMessageId, capturedErrorType, chunk.message
@@ -724,7 +823,7 @@ class GenerationOrchestrator(
                         }
                         is StreamChunk.AwaitingInput ->
                             logger.info("Generation {} awaiting input: {}", responseMessageId, chunk.json)
-                        is StreamChunk.RunStarted, is StreamChunk.Position -> {}
+                        is StreamChunk.RunStarted, is StreamChunk.Position, is StreamChunk.KeepAlive -> {}
                     }
                     framer.frame(chunk)?.let { emit(it) }
                 }
@@ -738,7 +837,9 @@ class GenerationOrchestrator(
                 logger.error("Error during streaming", e)
                 capturedErrorMessage = capturedErrorMessage ?: e.message
                 capturedErrorType = capturedErrorType ?: "exception"
-                runCatching { emit("\n\n[Error: ${e.message}]") }
+                val failure = StreamChunk.Error.of(TurnMessage.TURN_FAILED, "exception", detail = e.message)
+                capturedError = capturedError ?: failure
+                runCatching { framer.frame(failure)?.let { emit(it) } }
             } finally {
                 val responseText = sb.toString()
                 logger.info(
@@ -750,52 +851,94 @@ class GenerationOrchestrator(
                 // NonCancellable: after a user cancel this coroutine is dead —
                 // persistence of the partial text must still run.
                 kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                val interrupted = capturedStopReason == STOP_REASON_INTERRUPTED
+                val responseMessage = Message(
+                    messageId = responseMessageId,
+                    conversationId = message.conversationId,
+                    customerId = message.customerId,
+                    client = message.client,
+                    developerKeyId = message.developerKeyId,
+                    role = "assistant",
+                    text = responseText,
+                    toolCallsJson = capturedToolCallsJson,
+                    webSourcesJson = capturedWebSourcesJson,
+                    attachments = parseGeneratedArtifacts(capturedGeneratedArtifactsJson),
+                    previousMessageId = message.messageId,
+                    aiConfig = listOf(config),
+                    systemPrompt = message.systemPrompt,
+                    inputTokens = capturedUsage?.inputTokens,
+                    outputTokens = capturedUsage?.outputTokens,
+                    totalTokens = capturedUsage?.totalTokens,
+                    tokensReadFromCache = capturedUsage?.tokensReadFromCache,
+                    tokensWrittenToCache = capturedUsage?.tokensWrittenToCache,
+                    reasoningTokens = capturedUsage?.reasoningTokens,
+                    costUsd = capturedUsage?.let {
+                        costCalculationService.computeTurnCostUsd(
+                            config.aiVendor, config.model,
+                            TokenUsageBreakdown(
+                                inputTokens = it.inputTokens,
+                                outputTokens = it.outputTokens,
+                                cacheReadTokens = it.tokensReadFromCache,
+                                tokensWrittenToCache = it.tokensWrittenToCache
+                            ),
+                            it.byModel,
+                        )
+                    },
+                    reasoningCostUsd = capturedUsage?.let {
+                        costCalculationService.computeTurnReasoningCostUsd(
+                            config.aiVendor, config.model, it.reasoningTokens, it.byModel
+                        )
+                    },
+                    activityJson = ActivityLog.toPersistedJson(capturedActivity),
+                    stopReason = capturedStopReason
+                )
                 // A stopped or interrupted reply is kept even with no text yet
                 // (stopped while thinking, or after a tool-call preamble was
                 // reset), so the vendor's card, its note and its activity log
                 // survive a reload.
-                val interrupted = capturedStopReason == STOP_REASON_INTERRUPTED
-                if (cancelled || (success && (responseText.isNotEmpty() || capturedToolCallsJson != null || interrupted))) {
-                    val responseMessage = Message(
-                        messageId = responseMessageId,
-                        conversationId = message.conversationId,
-                        customerId = message.customerId,
-                        client = message.client,
-                        developerKeyId = message.developerKeyId,
-                        role = "assistant",
-                        text = responseText,
-                        toolCallsJson = capturedToolCallsJson,
-                        webSourcesJson = capturedWebSourcesJson,
-                        attachments = parseGeneratedArtifacts(capturedGeneratedArtifactsJson),
-                        previousMessageId = message.messageId,
-                        aiConfig = listOf(config),
-                        systemPrompt = message.systemPrompt,
-                        inputTokens = capturedUsage?.inputTokens,
-                        outputTokens = capturedUsage?.outputTokens,
-                        totalTokens = capturedUsage?.totalTokens,
-                        tokensReadFromCache = capturedUsage?.tokensReadFromCache,
-                        tokensWrittenToCache = capturedUsage?.tokensWrittenToCache,
-                        reasoningTokens = capturedUsage?.reasoningTokens,
-                        costUsd = capturedUsage?.let {
-                            costCalculationService.computeCostUsd(
-                                config.aiVendor, config.model,
-                                TokenUsageBreakdown(
-                                    inputTokens = it.inputTokens,
-                                    outputTokens = it.outputTokens,
-                                    cacheReadTokens = it.tokensReadFromCache,
-                                    tokensWrittenToCache = it.tokensWrittenToCache
-                                )
-                            )
-                        },
-                        reasoningCostUsd = capturedUsage?.let {
-                            costCalculationService.computeReasoningCostUsd(
-                                config.aiVendor, config.model, it.reasoningTokens
-                            )
-                        },
-                        activityJson = ActivityLog.toPersistedJson(capturedActivity),
-                        stopReason = capturedStopReason
-                    )
+                if (!testRun && (cancelled || (success && (responseText.isNotEmpty() || capturedToolCallsJson != null || interrupted)))) {
                     conversationService.addMessageInConversation(responseMessage)
+                    saveActivityDetails(responseMessage, capturedDetails)
+                    if (success && !cancelled) recordProviderStats(customerId, agentId, durableRunId ?: responseMessageId, capturedActivity.toList())
+                }
+                // A test run's reply isn't saved, but its calls cost what a
+                // chat's do, so they count in usage all the same.
+                if (testRun) {
+                    runCatching { usageRollupRepository?.incrementLlmUsage(responseMessage) }
+                        .onFailure { logger.warn("Failed to record usage for test run {}", responseMessageId, it) }
+                    // Kept with the agent until deleted, so runs can be reopened and compared.
+                    runCatching {
+                        val activity = capturedActivity.mapNotNull { runCatching { Json.parseToJsonElement(it) }.getOrNull() }
+                        testRunStore?.save(
+                            customerId,
+                            com.genflowly.models.api.SavedTestRunDetail(
+                                run = com.genflowly.models.api.SavedTestRun(
+                                    id = "$startedAt#${durableRunId ?: responseMessageId}",
+                                    graphId = agentId!!,
+                                    question = userRequestRawPrompt.take(MAX_SAVED_QUESTION_CHARS),
+                                    version = testRunVersion?.first ?: 1,
+                                    draft = testRunVersion?.second ?: false,
+                                    vendor = config.aiVendor.name,
+                                    model = config.model,
+                                    startedAt = startedAt.toString(),
+                                    durationMs = turnDurationMs(activity) ?: java.time.Duration.between(startedAt, java.time.Instant.now()).toMillis(),
+                                    status = when {
+                                        cancelled -> "stopped"
+                                        capturedErrorMessage != null || !success -> "failed"
+                                        else -> "done"
+                                    },
+                                    inputTokens = responseMessage.inputTokens?.toLong(),
+                                    outputTokens = responseMessage.outputTokens?.toLong(),
+                                    costUsd = responseMessage.costUsd,
+                                ),
+                                response = responseText,
+                                activity = activity,
+                                error = capturedErrorMessage,
+                                stopReason = capturedStopReason,
+                                details = capturedDetails.steps(),
+                            ),
+                        )
+                    }.onFailure { logger.warn("Failed to save test run {} of agent {}", responseMessageId, agentId, it) }
                 }
                 // Durable run finished — remove just this run from the pending set
                 // (the other vendors' in-flight runs stay reattachable). No-op when
@@ -832,7 +975,7 @@ class GenerationOrchestrator(
                         "vendor" to config.aiVendor.metricVendor(),
                         "model" to config.model,
                     )
-                    runCatching { emit(framer.done(doneStatus, capturedErrorMessage)) }
+                    runCatching { emit(framer.done(doneStatus, capturedError)) }
                     // Close AFTER persistence so a connected client's stream end
                     // implies the message is queryable (usage fetch follows it).
                     chunkChannel.close()
@@ -868,10 +1011,68 @@ class GenerationOrchestrator(
         )
     }
 
+    /**
+     * The caller's draft of [agentId] as the retrieval server builds an agent
+     * ({"graph": ..., "nodes": [...]}), so Try it runs what they are editing;
+     * null when they have none and the published agent runs.
+     */
+    /** The agent version [customerId]'s test run of [agentId] runs, and whether it's their draft of it. */
+    private suspend fun testRunVersionOf(customerId: String, agentId: String?): Pair<Int, Boolean>? {
+        if (agentId.isNullOrBlank()) return null
+        runCatching { entityVersions?.getDraft(com.genflowly.models.VersionedType.AGENT, agentId, customerId) }
+            .getOrNull()?.let { return it.baseVersion to true }
+        val published = runCatching { graphRepository.getCustomerGraph(agentId) }.getOrNull()
+        return (published?.get(LATEST_VERSION_KEY)?.n()?.toIntOrNull() ?: 1) to false
+    }
+
+    private suspend fun draftToRun(customerId: String, agentId: String?): JsonObject? {
+        if (agentId.isNullOrBlank()) return null
+        val draft = entityVersions?.getDraft(com.genflowly.models.VersionedType.AGENT, agentId, customerId) ?: return null
+        val graph = try {
+            draftJson.decodeFromString(com.genflowly.models.api.EditorGraph.serializer(), draft.snapshot)
+        } catch (e: Exception) {
+            logger.warn("Draft of agent {} by {} can't be read; running the published agent", agentId, customerId)
+            return null
+        }
+        logger.info("Test run of agent {} runs {}'s draft (from v{})", agentId, customerId, draft.baseVersion)
+        return kotlinx.serialization.json.buildJsonObject {
+            put("graph", kotlinx.serialization.json.buildJsonObject {
+                put("graphId", JsonPrimitive(agentId))
+                put("customerId", JsonPrimitive(customerId))
+                put("name", JsonPrimitive(graph.name))
+                put("entryPoint", JsonPrimitive(graph.entryPoint))
+                put("edges", JsonPrimitive(graph.edges))
+                put("maxIterations", JsonPrimitive(graph.maxIterations))
+                put("nodeIds", JsonArray(graph.nodes.map { JsonPrimitive(it.nodeId) }))
+                graph.inputName?.let { put("inputName", JsonPrimitive(it)) }
+                graph.category?.let { put("category", JsonPrimitive(it)) }
+            })
+            put("nodes", JsonArray(graph.nodes.map { node ->
+                kotlinx.serialization.json.buildJsonObject {
+                    put("nodeId", JsonPrimitive(node.nodeId))
+                    put("customerId", JsonPrimitive(customerId))
+                    put("nodeType", JsonPrimitive(node.nodeType))
+                    put("name", JsonPrimitive(node.name))
+                    put("config", JsonPrimitive(node.config))
+                }
+            }))
+        }
+    }
+
+    private val draftJson = Json { ignoreUnknownKeys = true }
 }
 
 /** Stop reason persisted on a reply the user stopped; the clients show a "you stopped" note. */
 private const val STOP_REASON_CANCELLED = "cancelled"
+
+/** How much of a test run's question its saved run keeps. */
+private const val MAX_SAVED_QUESTION_CHARS = 4000
+
+/** The run's own time, as its activity log ends it; what the live run and its log show. */
+internal fun turnDurationMs(activity: List<JsonElement>): Long? = activity
+    .filterIsInstance<JsonObject>()
+    .lastOrNull { (it["type"] as? JsonPrimitive)?.content == "turn.end" }
+    ?.let { (it["duration_ms"] as? JsonPrimitive)?.content?.toLongOrNull() }
 
 /** Concatenate two JSON arrays (either may be null); malformed input keeps the newer one. */
 private fun mergeJsonArrays(existing: String?, incoming: String): String {

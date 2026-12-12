@@ -80,14 +80,15 @@ internal suspend fun DynamoDbClient.batchGetWithRetry(
     tableName: String,
     keys: List<Map<String, AttributeValue>>,
     projectionExpression: String? = null,
-    expressionAttributeNames: Map<String, String>? = null
+    expressionAttributeNames: Map<String, String>? = null,
+    consistentRead: Boolean = false,
 ): List<Map<String, AttributeValue>> {
     val results = mutableListOf<Map<String, AttributeValue>>()
     for (chunk in keys.chunked(100)) {
         var requestKeys = chunk
         var retries = 0
         while (requestKeys.isNotEmpty()) {
-            val keysAndAttributes = KeysAndAttributes.builder().keys(requestKeys)
+            val keysAndAttributes = KeysAndAttributes.builder().keys(requestKeys).consistentRead(consistentRead)
             if (projectionExpression != null) keysAndAttributes.projectionExpression(projectionExpression)
             if (!expressionAttributeNames.isNullOrEmpty()) {
                 keysAndAttributes.expressionAttributeNames(expressionAttributeNames)
