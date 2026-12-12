@@ -8,6 +8,8 @@
  *   {"write": {"path": "a.txt", "append": "x"}}   append to a file in the working folder
  *   {"spawnChild": true}                      start a child that would outlive this process,
  *                                             and print {"childPid": <pid>}
+ *   {"spawnChild": {"pidFile": "child.pid"}}  the same, writing the pid to that file in the
+ *                                             working folder instead (output stays the CLI's)
  *   {"sleepMs": 60000}                        wait, for Stop and time-limit tests
  *   {"onStop": {"stdout": ["<line>"], "exit": 143}}   from here on, SIGTERM prints these lines
  *                                             and exits with this code, as the real CLI does
@@ -15,8 +17,11 @@
  *
  * Lines starting with // are comments: where the recording came from.
  *
- * The fixture comes from FAKE_CLI_FIXTURE. Every argument it was started with is printed first,
- * on stderr, as {"argv": [...]}, so tests can check the command line an adapter built.
+ * The fixture comes from FAKE_CLI_FIXTURE. FAKE_CLI_ANSWERS, a JSON object of argument prefixes to
+ * fixtures (such as {"--version": "version.jsonl", "auth status": "auth-signed-in.jsonl"}), answers
+ * those commands from their own fixtures, for an adapter's check. Every argument it was started
+ * with is printed first, on stderr, as {"argv": [...]}, so tests can check the command line an
+ * adapter built.
  */
 const fs = require('fs');
 const path = require('path');
@@ -26,7 +31,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function main() {
   process.stderr.write(JSON.stringify({ argv: process.argv.slice(2) }) + '\n');
-  const fixture = process.env.FAKE_CLI_FIXTURE;
+  const args = process.argv.slice(2).join(' ');
+  const answers = JSON.parse(process.env.FAKE_CLI_ANSWERS || '{}');
+  const answer = Object.keys(answers).find((prefix) => args === prefix || args.startsWith(prefix + ' '));
+  const fixture = answer ? answers[answer] : process.env.FAKE_CLI_FIXTURE;
   if (!fixture) {
     process.stderr.write('FAKE_CLI_FIXTURE is not set\n');
     process.exit(64);
@@ -56,7 +64,8 @@ async function main() {
     }
     if (step.spawnChild) {
       const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
-      process.stdout.write(JSON.stringify({ childPid: child.pid }) + '\n');
+      if (step.spawnChild.pidFile) fs.writeFileSync(path.resolve(process.cwd(), step.spawnChild.pidFile), String(child.pid));
+      else process.stdout.write(JSON.stringify({ childPid: child.pid }) + '\n');
     }
     if (step.sleepMs) await sleep(step.sleepMs);
     if (step.exit !== undefined) process.exit(step.exit);

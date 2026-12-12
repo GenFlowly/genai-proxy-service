@@ -29,6 +29,24 @@ The runner takes coding jobs for this Mac. It lives in the main process (`src/ru
 - **Menu bar:** the logo shows whether it's signed out, connected, offline or running a job. Its menu has Show Unbiase Code and Open Logs Folder.
 - **Log:** `~/Library/Logs/Unbiase Code/runner.log` records what it did. It never contains a token, a prompt or a file's contents; every line is scrubbed of tokens anyway.
 
+## Adapters
+
+An adapter runs one coding CLI headless and turns what it prints into our events (`src/adapters/types.ts`):
+* the interface: `check`, `start` and `stop`;
+* the events: messages, commands with their exit codes, files read and edited, other tools, errors, usage and the final answer.
+
+Nothing in it is any one CLI's.
+
+- **Claude Code** (`src/adapters/claude-code/`):
+  - The adapter passes every setting as a flag, so the person's own Claude Code settings and MCP servers can't widen what our app allows.
+  - Each permission level sets `--tools`, which decides which tools exist at all, and states the level in words. It never uses bypassPermissions.
+  - Output it doesn't know fails the run as an unsupported version; it never guesses.
+- **Finding the CLI:** the adapter reads the login shell's PATH once, because an app opened from the Dock doesn't get it.
+- **Stop:** the CLI runs in a process group of its own, so stopping it ends everything it started within 2 s. When a run ends, anything it left running goes too.
+- **Tests:**
+  - Every adapter passes `test/adapters/conformance.ts`, which runs against its CLI's recorded fixtures in `test/fake-cli/fixtures/<agent>/`.
+  - Real runs are opt-in and never in CI: `RUN_REAL_CLI=1 npx jest src/adapters/claude-code/real.test.ts`. Each is one small task on Haiku, capped at 4 turns and $0.05.
+
 ## Releasing
 
 Unbiase Code ships outside the Mac App Store, as a DMG signed with our Developer ID and notarized by Apple. The App Store's sandbox would stop the coding CLIs it runs from reaching their own files and tools.

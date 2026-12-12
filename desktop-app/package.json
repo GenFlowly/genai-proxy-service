@@ -6,7 +6,7 @@
   "description": "Unbiase Code, the Mac app: the Unbiase AI web app in a window, plus the runner that runs coding agent steps on this Mac.",
   "main": "dist/main/main.js",
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "npm run build && node scripts/devApp.js",
     "lint": "eslint .",

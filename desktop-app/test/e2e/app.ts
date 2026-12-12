@@ -2,11 +2,24 @@ import { _electron as electron, ElectronApplication, Page, TestInfo } from '@pla
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { FAKE_CLI_PATH, fixturePath } from '../fake-cli/fakeCli';
 
 export const APP_DIR = path.join(__dirname, '..', '..');
 export const LIVE = process.env.E2E_TARGET === 'local';
 /** The profile live mode signs in with, made once by hand with `npm run e2e:profile`. */
 export const LIVE_PROFILE_DIR = path.join(os.homedir(), 'Library', 'Application Support', 'Unbiase Code E2E');
+
+/**
+ * CI mode never runs a real coding CLI: Claude Code is the fake CLI, answering its version and a
+ * signed-in status from the recorded fixtures.
+ */
+export const FAKE_CLAUDE_CODE_ENV: Record<string, string> = {
+  GENFLOWLY_CLI_PATH_CLAUDE_CODE: FAKE_CLI_PATH,
+  FAKE_CLI_ANSWERS: JSON.stringify({
+    '--version': fixturePath('claude-code', 'version'),
+    'auth status': fixturePath('claude-code', 'auth-signed-in'),
+  }),
+};
 
 export interface LaunchedApp {
   app: ElectronApplication;
@@ -22,6 +35,7 @@ export async function launchApp(
   const env: Record<string, string> = {
     ...(process.env as Record<string, string>),
     GENFLOWLY_USER_DATA_DIR: userDataDir,
+    ...(options.startUrl && FAKE_CLAUDE_CODE_ENV),
     ...options.env,
   };
   delete env.ELECTRON_RUN_AS_NODE;

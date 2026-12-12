@@ -1,0 +1,7 @@
+// `claude auth status` signed out (an empty CLAUDE_CONFIG_DIR), 2026-12-12: loggedIn false, exit 1.
+{"stdout":"{"}
+{"stdout":"  \"loggedIn\": false,"}
+{"stdout":"  \"authMethod\": \"none\","}
+{"stdout":"  \"apiProvider\": \"firstParty\""}
+{"stdout":"}"}
+{"exit":1}

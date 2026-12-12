@@ -2589,6 +2589,8 @@
         "CODING_AGENT_FAILED": "The coding agent stopped with an error.",
         "CODING_AGENT_DISCONNECTED": "The Mac app stopped responding while the coding agent worked.",
         "CODING_AGENT_TIME_LIMIT": "The coding agent didn't finish within its {{minutes}}-minute time limit.",
+        "CODING_AGENT_MODEL_UNKNOWN": "{{agent}} doesn't know the model '{{model}}'. Choose another model in the step.",
+        "CODING_AGENT_UNSUPPORTED_VERSION": "This version of {{agent}} isn't supported yet. Update Unbiase Code, or use a version it supports.",
         "CODING_AGENT_IN_FLOW_STEP": "Node '{{nodeId}}': '{{stepId}}' runs a coding agent; only steps outside a For each, Parallel or Loop step can.",
         "CODING_AGENT_UNKNOWN_AGENT": "Node '{{nodeId}}': agent is claude-code, codex or opencode, not '{{agent}}'.",
         "CODING_AGENT_NO_WORKSPACE": "Node '{{nodeId}}': a Coding agent step names its workspace.",

@@ -30,7 +30,7 @@ test.describe('The runner, CI mode', () => {
     const { registrations } = server.runnerCalls();
     expect(registrations).toHaveLength(1);
     const body = JSON.parse(registrations[0].body);
-    expect(body).toMatchObject({ appVersion: '0.1.0', adapters: [] });
+    expect(body).toMatchObject({ appVersion: '0.1.0', adapters: [{ id: 'claude-code', installed: true, version: '2.1.309', signedIn: true }] });
     expect(body.runnerId).toMatch(/^[0-9a-f-]{36}$/);
     expect(registrations[0].headers.authorization).toBe(`Bearer ${STUB_TOKEN}`);
     await expect.poll(() => server.runnerCalls().heartbeats.length, { timeout: 35_000 - (Date.now() - started), intervals: [1_000] })

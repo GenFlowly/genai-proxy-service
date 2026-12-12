@@ -1,6 +1,8 @@
 import { app, BrowserWindow, Menu, nativeImage, session, shell, Tray } from 'electron';
 import os from 'os';
 import path from 'path';
+import { createClaudeCodeAdapter } from '../adapters/claude-code';
+import { AdapterRegistry } from '../adapters/registry';
 import { RunnerApi } from '../runner/api';
 import { RunnerLog } from '../runner/log';
 import { Runner, RunnerState, stateLabel } from '../runner/runner';
@@ -53,7 +55,7 @@ function showRunnerState(state: RunnerState, logsFolder: string): void {
  * The runner, signed in with the window's session: the token capture watches the page's calls to
  * our API, and the runner connects while it holds one. Its state shows in the menu bar.
  */
-function startRunner(config: AppConfig, runnerId: string): Runner {
+function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegistry): Runner {
   const capture = new TokenCapture([config.apiOrigin], { signedIn: () => runner.signIn(), signedOut: () => runner.signOut() });
   const log = new RunnerLog(path.join(app.getPath('logs'), 'runner.log'), () => [capture.current()]);
   const heartbeatMs = !app.isPackaged && process.env.GENFLOWLY_TEST_HEARTBEAT_MS ? Number(process.env.GENFLOWLY_TEST_HEARTBEAT_MS) : undefined;
@@ -62,7 +64,7 @@ function startRunner(config: AppConfig, runnerId: string): Runner {
     runnerId,
     deviceName: os.hostname(),
     appVersion: app.getVersion(),
-    adapters: async () => [],
+    adapters: () => adapters.infos(),
     log: (event, fields) => log.write(event, fields),
     heartbeatMs,
   });
@@ -150,7 +152,8 @@ async function start(): Promise<void> {
   Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate(app.getName(), opener)));
   if (!app.isPackaged) app.dock?.setIcon(path.join(ASSETS, 'icon.png'));
 
-  startRunner(config, runnerId);
+  const adapters = new AdapterRegistry([createClaudeCodeAdapter({ isPackaged: app.isPackaged })]);
+  startRunner(config, runnerId, adapters);
   createMainWindow(config);
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createMainWindow(config);

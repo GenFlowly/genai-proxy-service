@@ -1,0 +1,10 @@
+// `claude auth status` signed in (JSON, the default), 2026-12-12. Email and organization replaced.
+{"stdout":"{"}
+{"stdout":"  \"loggedIn\": true,"}
+{"stdout":"  \"authMethod\": \"claude.ai\","}
+{"stdout":"  \"apiProvider\": \"firstParty\","}
+{"stdout":"  \"email\": \"dev@example.com\","}
+{"stdout":"  \"orgName\": \"Example\","}
+{"stdout":"  \"subscriptionType\": \"max\""}
+{"stdout":"}"}
+{"exit":0}

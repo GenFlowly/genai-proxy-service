@@ -16,6 +16,8 @@ _HOST: dict[str, str] = {
     "CODING_AGENT_NOT_APPROVED": "The coding agent's run wasn't approved on the Mac.",
     "CODING_AGENT_WORKSPACE_MISSING": "This Mac has no folder for the workspace '{workspace}'.",
     "CODING_AGENT_FAILED": "The coding agent stopped with an error.",
+    "CODING_AGENT_MODEL_UNKNOWN": "{agent} doesn't know the model '{model}'. Choose another model in the step.",
+    "CODING_AGENT_UNSUPPORTED_VERSION": "This version of {agent} isn't supported yet. Update Unbiase Code, or use a version it supports.",
     # The Mac app went quiet for 2 minutes while the coding agent worked.
     "CODING_AGENT_DISCONNECTED": "The Mac app stopped responding while the coding agent worked.",
     # The step's time limit ran out; the Mac app is told to stop the agent.

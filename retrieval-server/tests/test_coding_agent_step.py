@@ -120,6 +120,10 @@ class NodeTest(unittest.IsolatedAsyncioTestCase):
         cases = [
             ({"status": "failed", "code": "CODING_AGENT_CLI_MISSING", "params": {"agent": "codex"}},
              "CODING_AGENT_CLI_MISSING", {"agent": "codex"}),
+            ({"status": "failed", "code": "CODING_AGENT_MODEL_UNKNOWN", "params": {"agent": "Claude Code", "model": "x"}},
+             "CODING_AGENT_MODEL_UNKNOWN", {"agent": "Claude Code", "model": "x"}),
+            ({"status": "failed", "code": "CODING_AGENT_UNSUPPORTED_VERSION", "params": {"agent": "Claude Code", "version": "3.0.0"}},
+             "CODING_AGENT_UNSUPPORTED_VERSION", {"agent": "Claude Code", "version": "3.0.0"}),
             ({"status": "failed", "code": "SOMETHING_ELSE"}, "CODING_AGENT_FAILED", {}),
             ({"status": "timeout"}, "CODING_AGENT_TIME_LIMIT", {"minutes": "20"}),
             (None, "CODING_AGENT_FAILED", {}),
