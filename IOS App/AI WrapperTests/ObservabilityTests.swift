@@ -104,6 +104,36 @@ struct SentryScrubbingTests {
     }
 }
 
+struct SentryFailedRequestsTests {
+    private static let targets = SentryFailedRequests.targets([
+        URL(string: "https://api.genflowly.com")!,
+        URL(string: "http://localhost:8080")!,
+        URL(string: "https://njcnp6og90.execute-api.us-east-1.amazonaws.com/support")!,
+    ])
+
+    private static func reported(_ url: String) -> Bool {
+        targets.contains { $0.firstMatch(in: url, range: NSRange(url.startIndex..., in: url)) != nil }
+    }
+
+    @Test func ourServersFailuresAreReported() {
+        #expect(Self.reported("https://api.genflowly.com/api/v1/onboard"))
+        #expect(Self.reported("https://API.genflowly.com/api/v1/onboard"))
+        #expect(Self.reported("https://api.genflowly.com"))
+        #expect(Self.reported("https://api.genflowly.com?x=1"))
+        #expect(Self.reported("http://localhost:8080/api/v1/runs/run_1/stream"))
+        #expect(Self.reported("https://njcnp6og90.execute-api.us-east-1.amazonaws.com/support"))
+    }
+
+    @Test func otherSitesFailuresAreNot() {
+        #expect(!Self.reported("https://oysterlink.com/favicon.ico"))
+        #expect(!Self.reported("https://api.genflowly.com.example.org/favicon.ico"))
+        #expect(!Self.reported("https://example.org/?next=https://api.genflowly.com/"))
+        #expect(!Self.reported("http://localhost:80801/api"))
+        #expect(!Self.reported("http://localhost/api"))
+        #expect(!Self.reported("http://api.genflowly.com/api/v1/onboard"))
+    }
+}
+
 struct SentryAppHangFilterTests {
     private static let app = "/private/var/containers/Bundle/Application/B3BEE6B3/AI Wrapper.app/AI Wrapper"
     private static let swiftUI = "/System/Library/Frameworks/SwiftUI.framework/SwiftUI"

@@ -22,6 +22,9 @@ struct SentryReporter: ErrorReporter {
             options.beforeBreadcrumb = SentryScrubbing.breadcrumb
             options.beforeSendSpan = SentryScrubbing.span
             options.beforeSend = SentryAppHangFilter.beforeSend
+            options.failedRequestTargets = SentryFailedRequests.targets(
+                [AppConfig.backendBaseURL, AppConfig.encodeAPIURL, AppConfig.supportRequestURL]
+            )
         }
     }
 
@@ -109,6 +112,21 @@ nonisolated enum SentryScrubbing {
     /// Every URL in [text] cut to its scheme, host and path.
     static func stripQueries(_ text: String) -> String {
         urlQuery.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "$1")
+    }
+}
+
+/// SDK 9 reports a 5xx from any host as an error, such as a cited site's favicon
+/// while that site is down. Only our own servers' failures are the app's.
+nonisolated enum SentryFailedRequests {
+    /// One pattern per URL's origin, so a lookalike host such as
+    /// `api.genflowly.com.example.org` doesn't match.
+    static func targets(_ urls: [URL]) -> [NSRegularExpression] {
+        urls.compactMap { url in
+            guard let scheme = url.scheme, let host = url.host else { return nil }
+            let origin = "\(scheme)://\(host)" + (url.port.map { ":\($0)" } ?? "")
+            let pattern = "^" + NSRegularExpression.escapedPattern(for: origin) + "(?:[/?#]|$)"
+            return try? NSRegularExpression(pattern: pattern, options: .caseInsensitive)
+        }
     }
 }
 
