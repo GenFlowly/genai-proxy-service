@@ -104,6 +104,7 @@ export const endpoints = {
     developerApiKey: (keyId: string) => `${BASE}${API_PREFIX}/developer/api-keys/${keyId}`,
     attachments: `${BASE}${API_PREFIX}/attachments`,
     attachmentUrl: (attachmentId: string) => `${BASE}${API_PREFIX}/attachments/url?attachmentId=${encodeURIComponent(attachmentId)}`,
+    activityDetail: (conversationId: string, messageId: string) => `${BASE}${API_PREFIX}/conversation/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/activity-detail`,
     getLearnedFacts: (conversationId: string, messageId: string) => `${BASE}${API_PREFIX}/conversation/learned-facts?conversationId=${encodeURIComponent(conversationId)}&messageId=${encodeURIComponent(messageId)}`,
     // Memory ids look like "MEM#<uuid>": the "#" must be encoded, or the
     // browser drops the rest of the id as a URL fragment.
