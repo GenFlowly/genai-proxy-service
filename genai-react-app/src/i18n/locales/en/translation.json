@@ -2128,7 +2128,8 @@
             "setAsDefault": "Set as default",
             "title": "Models",
             "reasoning": "Reasoning effort",
-            "reasoningDefault": "Default reasoning"
+            "reasoningDefault": "Default reasoning",
+            "oneModelForCoding": "This agent has a Coding agent step, so it runs on one model at a time."
         },
         "tokenCounter": {
             "estimated": "Estimated: {{tokenCount}}",

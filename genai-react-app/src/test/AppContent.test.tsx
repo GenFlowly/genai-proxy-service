@@ -25,6 +25,7 @@ jest.mock('../context/ToastContext', () => ({
     ToastProvider: ({ children }: any) => <>{children}</>,
 }))
 jest.mock('../components/common/ServiceWorkerUpdateNotifier/ServiceWorkerUpdateNotifier', () => () => null)
+jest.mock('../components/common/CodingAgentModelGuard/CodingAgentModelGuard', () => () => null)
 jest.mock('../hooks/useResponsiveBreakpoints', () => ({ useResponsiveBreakpoints: jest.fn() }))
 jest.mock('../components/sections/L1Menu/L1Menu', () => ({ L1Menu: () => <div data-testid="l1-menu" /> }))
 
