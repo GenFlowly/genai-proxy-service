@@ -1,0 +1,4 @@
+// No such CLI, started through /usr/bin/env: exit 127. Spawned directly, Node fails with ENOENT or EACCES (a PATH folder it cannot read) before any output; treat both as not installed. An app opened from the Dock does not get the login shell PATH, so look the CLI up in it first.
+// Command: /usr/bin/env claude-not-installed -p "say hi"
+{"stderr":"env: claude-not-installed: No such file or directory","delayMs":5}
+{"exit":127}

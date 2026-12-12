@@ -13,6 +13,8 @@ export const SCENARIOS = [
   'unknown-output',
   'long-run',
   'exit-nonzero',
+  'stopped',
+  'edit-files',
 ] as const;
 export type Scenario = (typeof SCENARIOS)[number];
 
