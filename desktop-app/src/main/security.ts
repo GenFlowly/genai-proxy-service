@@ -43,26 +43,31 @@ export function openOutside(url: string, opener: ExternalOpener): void {
 interface NavigationEvent {
   preventDefault(): void;
   url?: string;
+  isMainFrame?: boolean;
 }
 
 /** The parts of WebContents the guard uses, so tests can pass a fake. */
 export interface GuardedContents {
   on(event: 'will-navigate', listener: (event: NavigationEvent, url: string) => void): unknown;
+  on(event: 'will-redirect', listener: (event: NavigationEvent, url: string) => void): unknown;
   on(event: 'will-attach-webview', listener: (event: NavigationEvent) => void): unknown;
   setWindowOpenHandler(handler: (details: { url: string }) => { action: 'deny' }): void;
 }
 
 /**
- * Keeps the window on our origins. Any other link, and every new window the page asks for,
- * opens in the default browser instead.
+ * Keeps the window on our origins. Any other link, any server redirect elsewhere, and every new
+ * window the page asks for, opens in the default browser instead.
  */
 export function guardNavigation(contents: GuardedContents, allowedOrigins: readonly string[], opener: ExternalOpener): void {
-  contents.on('will-navigate', (event, url) => {
+  const keepOnOrigins = (event: NavigationEvent, url: string) => {
+    if (event.isMainFrame === false) return;
     const target = event.url ?? url;
     if (isAllowedUrl(target, allowedOrigins)) return;
     event.preventDefault();
     openOutside(target, opener);
-  });
+  };
+  contents.on('will-navigate', keepOnOrigins);
+  contents.on('will-redirect', keepOnOrigins);
   contents.setWindowOpenHandler(({ url }) => {
     openOutside(url, opener);
     return { action: 'deny' };

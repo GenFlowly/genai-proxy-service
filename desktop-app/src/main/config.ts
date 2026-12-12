@@ -10,8 +10,16 @@ export const APP_ORIGINS: Record<BuildTarget, readonly string[]> = {
   production: ['https://genflowly.com', 'https://www.genflowly.com'],
 };
 
-/** Sign-in pages the window may show: Auth0, and Google for "Continue with Google". */
-export const SIGN_IN_ORIGINS: readonly string[] = ['https://auth.genflowly.com', 'https://accounts.google.com'];
+/**
+ * Sign-in pages the window may show: Auth0, and the providers its sign-in page offers (Google,
+ * Apple, GitHub), which Auth0 redirects to.
+ */
+export const SIGN_IN_ORIGINS: readonly string[] = [
+  'https://auth.genflowly.com',
+  'https://accounts.google.com',
+  'https://appleid.apple.com',
+  'https://github.com',
+];
 
 export interface AppConfig {
   target: BuildTarget;

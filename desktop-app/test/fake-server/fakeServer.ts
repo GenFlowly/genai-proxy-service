@@ -9,9 +9,15 @@ export interface RecordedRequest {
   at: number;
 }
 
-export type RouteHandler = (
-  request: RecordedRequest,
-) => { status?: number; json?: unknown; html?: string } | Promise<{ status?: number; json?: unknown; html?: string }>;
+/** A route's reply: JSON (the default), an HTML page, or a redirect to `redirect`. */
+export interface RouteReply {
+  status?: number;
+  json?: unknown;
+  html?: string;
+  redirect?: string;
+}
+
+export type RouteHandler = (request: RecordedRequest) => RouteReply | Promise<RouteReply>;
 
 interface Fault {
   /** Matches the path exactly, or any path when omitted. */
@@ -147,6 +153,11 @@ export class FakeServer {
       return;
     }
     const result = await handler(recorded);
+    if (result.redirect !== undefined) {
+      res.writeHead(result.status ?? 302, { location: result.redirect });
+      res.end();
+      return;
+    }
     if (result.html !== undefined) {
       res.writeHead(result.status ?? 200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(result.html);

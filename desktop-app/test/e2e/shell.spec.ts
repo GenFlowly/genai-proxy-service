@@ -72,6 +72,17 @@ test.describe('Mac app shell, CI mode', () => {
     expect(await launched.window.evaluate(() => [location.href, document.title])).toEqual([`${server.url}/`, 'Stub']);
   });
 
+  test("a server redirect to another site doesn't take the window there", async () => {
+    server.route('GET /sign-in', () => ({ redirect: 'https://example.net/not-a-sign-in-page' }));
+    launched = await launchApp({ startUrl: `${server.url}/` });
+    await recordExternalOpens(launched.app);
+    await launched.window.evaluate(() => {
+      window.location.href = '/sign-in';
+    });
+    await expect.poll(() => externalOpens(launched!.app)).toEqual(['https://example.net/not-a-sign-in-page']);
+    expect(await launched.window.evaluate(() => [location.href, document.title])).toEqual([`${server.url}/`, 'Stub']);
+  });
+
   test("sends the user-agent marker with the page's API call", async () => {
     launched = await launchApp({ startUrl: `${server.url}/` });
     await expect(launched.window.locator('#status')).toHaveText('pinged 200');

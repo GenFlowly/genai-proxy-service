@@ -20,6 +20,11 @@ function fakeContents() {
       (handlers['will-navigate'] as unknown as (e: typeof event, u: string) => void)(event, url);
       return event;
     },
+    redirect(url: string, isMainFrame = true) {
+      const event = { preventDefault: jest.fn(), url, isMainFrame };
+      (handlers['will-redirect'] as unknown as (e: typeof event, u: string) => void)(event, url);
+      return event;
+    },
     attachWebview() {
       const event = { preventDefault: jest.fn() };
       (handlers['will-attach-webview'] as unknown as (e: typeof event) => void)(event);
@@ -114,6 +119,23 @@ describe('guardNavigation', () => {
     expect(fake.openWindow('https://example.com/new')).toEqual({ action: 'deny' });
     expect(fake.openWindow('http://localhost:3000/agents')).toEqual({ action: 'deny' });
     expect(opener.openExternal.mock.calls).toEqual([['https://example.com/new'], ['http://localhost:3000/agents']]);
+  });
+
+  it('checks a server redirect the same way: allowed origins stay, anything else opens outside', () => {
+    const fake = fakeContents();
+    const opener = { openExternal: jest.fn() };
+    guardNavigation(fake.contents, ALLOWED, opener);
+    expect(fake.redirect('https://auth.genflowly.com/u/login').preventDefault).not.toHaveBeenCalled();
+    expect(fake.redirect('https://evil.example/phish').preventDefault).toHaveBeenCalledTimes(1);
+    expect(opener.openExternal.mock.calls).toEqual([['https://evil.example/phish']]);
+  });
+
+  it("leaves a frame's own redirects to the frame", () => {
+    const fake = fakeContents();
+    const opener = { openExternal: jest.fn() };
+    guardNavigation(fake.contents, ALLOWED, opener);
+    expect(fake.redirect('https://idmsa.apple.com/frame', false).preventDefault).not.toHaveBeenCalled();
+    expect(opener.openExternal).not.toHaveBeenCalled();
   });
 
   it('refuses webviews', () => {
