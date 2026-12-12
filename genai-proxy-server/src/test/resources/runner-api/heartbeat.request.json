@@ -1,0 +1,5 @@
+{
+  "adapters": [
+    { "id": "claude-code", "installed": true, "version": "2.1.309", "signedIn": true }
+  ]
+}

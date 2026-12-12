@@ -120,6 +120,24 @@ class RunsClientTest {
     }
 
     @Test
+    fun `startRun passes the Mac app's runner id, and none without one`() = runTest {
+        val (runs, captured) = client {
+            respond(
+                content = """{"run_id":"r"}""",
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, "application/json")
+            )
+        }
+
+        runs.startRun(customerId = "c", client = "x", query = "q", llmProvider = "openai", llmModel = "m",
+            runnerId = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f")
+        runs.startRun(customerId = "c", client = "x", query = "q", llmProvider = "openai", llmModel = "m")
+
+        assertTrue((captured[0].body as TextContent).text.contains("\"runner_id\":\"7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f\""))
+        assertTrue(!(captured[1].body as TextContent).text.contains("7f1c2d3e"))
+    }
+
+    @Test
     fun `startRun returns null on server error`() = runTest {
         val (runs, _) = client { respondError(HttpStatusCode.ServiceUnavailable) }
         val runId = runs.startRun(

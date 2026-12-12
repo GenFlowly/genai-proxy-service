@@ -4,6 +4,7 @@ import com.genflowly.ResponseHeaders
 import com.genflowly.Routes
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.utils.bearerToken
+import com.genflowly.utils.desktopRunnerId
 import com.genflowly.utils.developerApiKeyId
 import com.genflowly.utils.ensureAiDataConsent
 import com.genflowly.utils.requireAuthenticatedCustomerId
@@ -126,7 +127,8 @@ fun Route.registerGenerateTextStreamRoutes(
                     request.regenerateMessageId,
                     request.generationId,
                     developerKeyId = call.developerApiKeyId(),
-                    testRun = request.testRun
+                    testRun = request.testRun,
+                    runnerId = desktopRunnerId(call.request.headers[HttpHeaders.UserAgent]),
                 )
 
                 call.response.header(ResponseHeaders.CONVERSATION_ID, streamResult.conversationId)

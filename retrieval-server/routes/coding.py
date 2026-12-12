@@ -1,0 +1,142 @@
+"""
+Coding job API, called only by the proxy, which authenticates the person and passes
+their customer_id. A Mac app's runner talks to the proxy; see coding_jobs.py.
+
+  POST /coding/runners/register                 register or update a runner
+  POST /coding/runners/heartbeat                mark it online; jobs it should stop
+  GET  /coding/runners/next-job                 long poll for the runner's next job
+  GET  /coding/jobs/{job_id}                    a job's state
+  POST /coding/jobs/{job_id}/events             a numbered batch of the CLI's events
+  POST /coding/jobs/{job_id}/finish             the result; resumes the run
+  POST /coding/jobs/{job_id}/fail               a failure code; resumes the run
+"""
+import logging
+from typing import Any, Optional
+
+from fastapi import APIRouter, HTTPException, Response
+from pydantic import BaseModel, Field
+
+import coding_jobs
+import durable_runtime
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/coding")
+
+# The proxy's request to next-job must outlast this.
+MAX_WAIT_SEC = 25
+MAX_EVENTS_PER_BATCH = 500
+
+
+class RunnerBody(BaseModel):
+    customer_id: str
+    runner_id: str
+    device_name: Optional[str] = None
+    app_version: Optional[str] = None
+    adapters: Optional[list[dict[str, Any]]] = None
+
+
+class EventsBody(BaseModel):
+    customer_id: str
+    runner_id: str
+    events: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class FinishBody(BaseModel):
+    customer_id: str
+    runner_id: str
+    result: dict[str, Any] = Field(default_factory=dict)
+
+
+class FailBody(BaseModel):
+    customer_id: str
+    runner_id: str
+    code: str
+    params: Optional[dict[str, Any]] = None
+
+
+def _require_ready() -> None:
+    if not durable_runtime.is_ready():
+        raise HTTPException(status_code=503, detail="coding jobs need durable runs, which are not available")
+
+
+def _not_found(job_id: str) -> HTTPException:
+    return HTTPException(status_code=404, detail={"error": "job not found", "job_id": job_id})
+
+
+@router.post("/runners/register")
+async def register_runner(body: RunnerBody):
+    _require_ready()
+    return await coding_jobs.register_runner(
+        body.customer_id, body.runner_id, body.device_name, body.app_version, body.adapters or [])
+
+
+@router.post("/runners/heartbeat")
+async def heartbeat(body: RunnerBody):
+    _require_ready()
+    reply = await coding_jobs.heartbeat(body.customer_id, body.runner_id, body.adapters)
+    if reply is None:
+        raise HTTPException(status_code=404, detail={"error": "runner not registered"})
+    return reply
+
+
+@router.get("/runners/next-job")
+async def next_job(customer_id: str, runner_id: str, wait: float = MAX_WAIT_SEC):
+    _require_ready()
+    if not await coding_jobs.is_registered(customer_id, runner_id):
+        raise HTTPException(status_code=404, detail={"error": "runner not registered"})
+    job = await coding_jobs.wait_for_job(customer_id, runner_id, min(max(wait, 0.0), MAX_WAIT_SEC))
+    if job is None:
+        return Response(status_code=204)
+    logger.info("Runner %s took job %s (run %s)", runner_id, job["jobId"], job["runId"])
+    return job
+
+
+@router.get("/jobs/{job_id}")
+async def get_job(job_id: str, customer_id: str, runner_id: Optional[str] = None):
+    _require_ready()
+    row = await coding_jobs.get_job(customer_id, job_id, runner_id)
+    if row is None:
+        raise _not_found(job_id)
+    return coding_jobs.job_view(row)
+
+
+@router.post("/jobs/{job_id}/events")
+async def accept_events(job_id: str, body: EventsBody):
+    _require_ready()
+    if len(body.events) > MAX_EVENTS_PER_BATCH:
+        raise HTTPException(status_code=413, detail={"error": "too many events", "max": MAX_EVENTS_PER_BATCH})
+    if any(not isinstance(e.get("seq"), int) or e["seq"] < 1 for e in body.events):
+        raise HTTPException(status_code=422, detail={"error": "every event needs a positive integer seq"})
+    try:
+        job, fresh = await coding_jobs.accept_events(body.customer_id, body.runner_id, job_id, body.events)
+    except coding_jobs.JobNotFound:
+        raise _not_found(job_id)
+    except coding_jobs.JobNotRunning as e:
+        raise HTTPException(status_code=409, detail={"error": "job not running", "status": e.status})
+    except coding_jobs.EventGap as e:
+        raise HTTPException(status_code=409, detail={"error": "event gap", "expected_seq": e.expected_seq})
+    await coding_jobs.publish_events(job, fresh)
+    return {"jobId": job_id, "lastSeq": job["lastSeq"], "accepted": len(fresh)}
+
+
+@router.post("/jobs/{job_id}/finish")
+async def finish_job(job_id: str, body: FinishBody):
+    _require_ready()
+    try:
+        return await coding_jobs.finish_job(body.customer_id, body.runner_id, job_id, body.result)
+    except coding_jobs.JobNotFound:
+        raise _not_found(job_id)
+    except coding_jobs.InvalidTransition as e:
+        raise HTTPException(status_code=409, detail={"error": "job already ended", "status": e.current})
+
+
+@router.post("/jobs/{job_id}/fail")
+async def fail_job(job_id: str, body: FailBody):
+    _require_ready()
+    try:
+        return await coding_jobs.fail_job(body.customer_id, job_id, body.code, body.params, runner_id=body.runner_id)
+    except coding_jobs.JobNotFound:
+        raise _not_found(job_id)
+    except coding_jobs.InvalidTransition as e:
+        raise HTTPException(status_code=409, detail={"error": "job already ended", "status": e.current})

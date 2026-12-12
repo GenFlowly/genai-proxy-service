@@ -70,6 +70,13 @@ except Exception:
     logging.getLogger(__name__).exception(
         "runs router import failed — durable /runs endpoints disabled"
     )
+try:
+    from routes.coding import router as coding_router
+except Exception:
+    coding_router = None
+    logging.getLogger(__name__).exception(
+        "coding router import failed — Mac app coding jobs disabled"
+    )
 
 configure_observability(service="retrieval-server", backend="prometheus")
 # Production logs problems only (WARNING+); development logs the full INFO
@@ -122,6 +129,8 @@ async def request_id_middleware(request: Request, call_next):
 app.include_router(retrieve_router)
 if runs_router is not None:
     app.include_router(runs_router)
+if coding_router is not None:
+    app.include_router(coding_router)
 app.include_router(models_router)
 app.include_router(probe_models_router)
 app.include_router(providers_router)

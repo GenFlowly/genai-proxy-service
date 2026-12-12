@@ -489,7 +489,9 @@ class GenerationOrchestrator(
         regenerateMessageId: String? = null,
         clientGenerationId: String? = null,
         developerKeyId: String? = null,
-        testRun: Boolean = false
+        testRun: Boolean = false,
+        /** The Mac app that sent the request (see DesktopUserAgent); it runs Coding agent steps. */
+        runnerId: String? = null,
     ): StreamExecutionResult {
 
         if (testRun) {
@@ -748,6 +750,7 @@ class GenerationOrchestrator(
                             runId = if (testRun) TestRuns.newRunId(customerId) else null,
                             testRun = testRun,
                             graphSnapshot = if (testRun) draftToRun(customerId, agentId) else null,
+                            runnerId = runnerId,
                         )
                         durableRunId = startedRunId
                         if (startedRunId != null) {

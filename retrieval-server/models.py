@@ -240,3 +240,6 @@ class RunRequest(BaseModel):
     # becomes the DBOS workflow id (a duplicate re-attaches to the same run
     # instead of starting a new one). Server-generated when omitted.
     run_id: Optional[str] = None
+    # The Mac app that started the run (its user-agent marker), which runs the
+    # run's Coding agent steps. None for a run started anywhere else.
+    runner_id: Optional[str] = None

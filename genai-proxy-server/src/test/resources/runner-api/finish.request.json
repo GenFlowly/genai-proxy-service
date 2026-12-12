@@ -1,0 +1,11 @@
+{
+  "result": {
+    "finalAnswer": "The test compared against the old label. I updated the expectation.",
+    "exitStatus": 0,
+    "filesChanged": [{ "path": "src/agentPath.test.ts", "added": 1, "removed": 1 }],
+    "diff": "--- a/src/agentPath.test.ts\n+++ b/src/agentPath.test.ts\n@@ -1 +1 @@\n-'LLM step'\n+'LLM Loop'\n",
+    "diffTruncated": false,
+    "usage": { "inputTokens": 12000, "outputTokens": 800, "costUsd": 0.04 },
+    "git": { "branch": "development", "commitBefore": "27768ae4", "commitAfter": "27768ae4", "dirtyBefore": false }
+  }
+}

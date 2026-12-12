@@ -43,6 +43,7 @@ import com.genflowly.activity.customer.registerCustomerToolsRoutes
 import com.genflowly.activity.customer.registerToolCredentialsRoutes
 import com.genflowly.activity.generation.registerCancelGenerationRoute
 import com.genflowly.activity.generation.registerRunRoutes
+import com.genflowly.activity.desktop.registerDesktopRunnerRoutes
 import com.genflowly.activity.generation.registerGenerateTextRoutes
 import com.genflowly.activity.generation.registerGenerateTextStreamRoutes
 import com.genflowly.activity.generation.registerGetAIUsageActivityRoutes
@@ -107,6 +108,13 @@ object Routes {
     // Durable-run reattach (reload recovery) + resume (human-in-the-loop reply).
     const val REATTACH_RUN = "$API_V1/runs/{runId}/stream"
     const val RESUME_RUN = "$API_V1/runs/{runId}/resume"
+    const val DESKTOP_RUNNERS = "$API_V1/desktop/runners"
+    const val DESKTOP_HEARTBEAT = "$API_V1/desktop/runners/{runnerId}/heartbeat"
+    const val DESKTOP_NEXT_JOB = "$API_V1/desktop/runners/{runnerId}/jobs/next"
+    const val DESKTOP_JOB = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}"
+    const val DESKTOP_JOB_EVENTS = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/events"
+    const val DESKTOP_JOB_FINISH = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/finish"
+    const val DESKTOP_JOB_FAIL = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/fail"
     const val STORE_API_KEY = "$API_V1/store-api-key"
     const val STORE_VENDOR_CONFIG = "$API_V1/store-vendor-config"
     const val EMBEDDING_KEYS = "$API_V1/embedding-keys"
@@ -307,6 +315,7 @@ fun Application.configureRouting(
     versioningService: com.genflowly.service.VersioningService,
     agentTestRuns: com.genflowly.repository.AgentTestRunRepository,
     activityDetails: com.genflowly.repository.ActivityDetailRepository,
+    codingJobsClient: com.genflowly.providers.CodingJobsClient,
 ) {
     routing {
         get(Routes.API_ROOT) {
@@ -344,6 +353,7 @@ fun Application.configureRouting(
         )
         registerCancelGenerationRoute(generationOrchestrator, customerProfileService)
         registerRunRoutes(runsClient, customerProfileService, conversationService)
+        registerDesktopRunnerRoutes(codingJobsClient, customerProfileService)
         registerStoreApiKeyRoutes(customerCredentialsService, customerProfileService)
         registerEmbeddingKeyRoutes(customerCredentialsService, customerProfileService)
         registerStoreVectorDBConfigRoutes(customerCredentialsService, customerProfileService)

@@ -1,0 +1,6 @@
+{
+  "events": [
+    { "seq": 1, "at": "2026-12-12T10:00:02Z", "type": "message", "text": "Looking at the failing test." },
+    { "seq": 2, "at": "2026-12-12T10:00:09Z", "type": "command", "command": "npm test", "exitCode": 1, "durationMs": 5120 }
+  ]
+}

@@ -68,6 +68,8 @@ private data class RunStartPayload(
     val test_run: Boolean = false,
     /** A test run of a draft: the agent to run ({"graph": ..., "nodes": [...]}), instead of graph_id's published one. */
     val graph_snapshot: JsonObject? = null,
+    /** The Mac app that started the run, from its user-agent marker; it runs the run's Coding agent steps. */
+    val runner_id: String? = null,
 )
 
 @Serializable
@@ -136,6 +138,7 @@ class RunsClient(
         turnId: String? = null,
         testRun: Boolean = false,
         graphSnapshot: JsonObject? = null,
+        runnerId: String? = null,
     ): String? {
         val payload = json.encodeToString(
             RunStartPayload(
@@ -163,6 +166,7 @@ class RunsClient(
                 turn_id = turnId,
                 test_run = testRun,
                 graph_snapshot = graphSnapshot,
+                runner_id = runnerId,
             )
         )
         return try {

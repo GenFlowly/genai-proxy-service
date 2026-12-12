@@ -1,0 +1,9 @@
+{
+  "runnerId": "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+  "deviceName": "Studio MacBook Pro",
+  "appVersion": "0.1.0",
+  "adapters": [
+    { "id": "claude-code", "installed": true, "version": "2.1.309", "signedIn": true },
+    { "id": "codex", "installed": false }
+  ]
+}
