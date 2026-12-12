@@ -1,0 +1,61 @@
+name: Desktop app CI
+
+on:
+  push:
+    branches: [development, main]
+    paths:
+      - 'desktop-app/**'
+      - '.github/workflows/desktop-app-ci.yml'
+  pull_request:
+    paths:
+      - 'desktop-app/**'
+      - '.github/workflows/desktop-app-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: desktop-app
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop-app/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Unit tests with coverage
+        run: npm run test:coverage
+
+      - name: End-to-end tests (CI mode)
+        run: npm run e2e
+
+      - name: Package
+        run: npm run package
+
+      - name: Keep test results on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-app-test-results
+          path: |
+            desktop-app/test-results
+            desktop-app/playwright-report
+          retention-days: 14

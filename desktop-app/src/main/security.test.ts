@@ -1,0 +1,153 @@
+import { canOpenOutside, guardNavigation, GuardedContents, isAllowedUrl, permissionHandler, WEB_PREFERENCES } from './security';
+
+const ALLOWED = ['http://localhost:3000', 'https://auth.genflowly.com'];
+
+function fakeContents() {
+  const handlers: Record<string, (...args: never[]) => void> = {};
+  let openHandler: ((details: { url: string }) => { action: 'deny' }) | undefined;
+  const contents: GuardedContents = {
+    on: ((event: string, listener: (...args: never[]) => void) => {
+      handlers[event] = listener;
+    }) as GuardedContents['on'],
+    setWindowOpenHandler: (handler) => {
+      openHandler = handler;
+    },
+  };
+  return {
+    contents,
+    navigate(url: string) {
+      const event = { preventDefault: jest.fn(), url };
+      (handlers['will-navigate'] as unknown as (e: typeof event, u: string) => void)(event, url);
+      return event;
+    },
+    attachWebview() {
+      const event = { preventDefault: jest.fn() };
+      (handlers['will-attach-webview'] as unknown as (e: typeof event) => void)(event);
+      return event;
+    },
+    openWindow(url: string) {
+      return openHandler!({ url });
+    },
+  };
+}
+
+describe('WEB_PREFERENCES', () => {
+  it('gives the page no Node, no preload, and isolation and the sandbox', () => {
+    expect(WEB_PREFERENCES.nodeIntegration).toBe(false);
+    expect(WEB_PREFERENCES.nodeIntegrationInSubFrames).toBe(false);
+    expect(WEB_PREFERENCES.contextIsolation).toBe(true);
+    expect(WEB_PREFERENCES.sandbox).toBe(true);
+    expect(WEB_PREFERENCES.webviewTag).toBe(false);
+    expect(WEB_PREFERENCES).not.toHaveProperty('preload');
+  });
+
+  it('is frozen, so nothing can loosen it at run time', () => {
+    expect(Object.isFrozen(WEB_PREFERENCES)).toBe(true);
+  });
+});
+
+describe('isAllowedUrl', () => {
+  it.each([
+    ['http://localhost:3000/agents', true],
+    ['https://auth.genflowly.com/authorize?x=1', true],
+    ['https://evil.example/', false],
+    ['http://localhost:3001/', false],
+    ['https://localhost:3000/', false],
+    ['https://auth.genflowly.com.evil.example/', false],
+    ['file:///etc/passwd', false],
+    ['javascript:alert(1)', false],
+    ['data:text/html,hi', false],
+    ['not a url', false],
+  ])('%s -> %s', (url, expected) => {
+    expect(isAllowedUrl(url, ALLOWED)).toBe(expected);
+  });
+});
+
+describe('canOpenOutside', () => {
+  it.each([
+    ['https://example.com/', true],
+    ['http://example.com/', true],
+    ['mailto:a@example.com', true],
+    ['file:///Applications', false],
+    ['javascript:alert(1)', false],
+    ['smb://server/share', false],
+    ['', false],
+  ])('%s -> %s', (url, expected) => {
+    expect(canOpenOutside(url)).toBe(expected);
+  });
+});
+
+describe('guardNavigation', () => {
+  it('lets the page move between allowed origins', () => {
+    const fake = fakeContents();
+    const opener = { openExternal: jest.fn() };
+    guardNavigation(fake.contents, ALLOWED, opener);
+    const event = fake.navigate('https://auth.genflowly.com/login');
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(opener.openExternal).not.toHaveBeenCalled();
+  });
+
+  it('keeps the window put and opens any other link once in the default browser', () => {
+    const fake = fakeContents();
+    const opener = { openExternal: jest.fn() };
+    guardNavigation(fake.contents, ALLOWED, opener);
+    const event = fake.navigate('https://example.com/page');
+    expect(event.preventDefault).toHaveBeenCalledTimes(1);
+    expect(opener.openExternal).toHaveBeenCalledTimes(1);
+    expect(opener.openExternal).toHaveBeenCalledWith('https://example.com/page');
+  });
+
+  it('blocks a file or script link without opening it anywhere', () => {
+    const fake = fakeContents();
+    const opener = { openExternal: jest.fn() };
+    guardNavigation(fake.contents, ALLOWED, opener);
+    for (const url of ['file:///etc/hosts', 'javascript:alert(1)']) {
+      expect(fake.navigate(url).preventDefault).toHaveBeenCalled();
+    }
+    expect(opener.openExternal).not.toHaveBeenCalled();
+  });
+
+  it('denies every new window and opens its link in the default browser', () => {
+    const fake = fakeContents();
+    const opener = { openExternal: jest.fn() };
+    guardNavigation(fake.contents, ALLOWED, opener);
+    expect(fake.openWindow('https://example.com/new')).toEqual({ action: 'deny' });
+    expect(fake.openWindow('http://localhost:3000/agents')).toEqual({ action: 'deny' });
+    expect(opener.openExternal.mock.calls).toEqual([['https://example.com/new'], ['http://localhost:3000/agents']]);
+  });
+
+  it('refuses webviews', () => {
+    const fake = fakeContents();
+    guardNavigation(fake.contents, ALLOWED, { openExternal: jest.fn() });
+    expect(fake.attachWebview().preventDefault).toHaveBeenCalled();
+  });
+});
+
+describe('permissionHandler', () => {
+  const handler = permissionHandler(ALLOWED);
+  const page = (url: string) => ({ getURL: () => url });
+
+  it('grants a listed permission to our origin', () => {
+    const callback = jest.fn();
+    handler(page('http://localhost:3000/'), 'media', callback, { requestingUrl: 'http://localhost:3000/chat' });
+    expect(callback).toHaveBeenCalledWith(true);
+  });
+
+  it('refuses a permission that is not listed', () => {
+    const callback = jest.fn();
+    handler(page('http://localhost:3000/'), 'geolocation', callback, { requestingUrl: 'http://localhost:3000/' });
+    expect(callback).toHaveBeenCalledWith(false);
+  });
+
+  it('refuses a listed permission to another origin', () => {
+    const callback = jest.fn();
+    handler(page('https://evil.example/'), 'media', callback, { requestingUrl: 'https://evil.example/' });
+    expect(callback).toHaveBeenCalledWith(false);
+  });
+
+  it('falls back to the page URL when the request has none', () => {
+    const callback = jest.fn();
+    handler(page('http://localhost:3000/'), 'notifications', callback);
+    expect(callback).toHaveBeenCalledWith(true);
+  });
+});

@@ -1,0 +1,83 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { readBuildTarget } from './buildTarget';
+import { APP_ORIGINS, isBuildTarget, resolveConfig, SIGN_IN_ORIGINS } from './config';
+
+describe('resolveConfig', () => {
+  it.each([
+    ['local', 'http://localhost:3000'],
+    ['development', 'https://development.genflowly.com'],
+    ['production', 'https://genflowly.com'],
+  ] as const)('%s starts at %s', (target, url) => {
+    const config = resolveConfig({ target, isPackaged: true, env: {} });
+    expect(config.startUrl).toBe(url);
+    expect(config.testMode).toBe(false);
+  });
+
+  it('allows the target origins and the sign-in pages, nothing else', () => {
+    const config = resolveConfig({ target: 'production', isPackaged: true, env: {} });
+    expect(config.allowedOrigins).toEqual([...APP_ORIGINS.production, ...SIGN_IN_ORIGINS]);
+    expect(config.allowedOrigins).not.toContain('http://localhost:3000');
+  });
+
+  it('lets a test point an unpackaged app at its own page, allowing only that origin', () => {
+    const config = resolveConfig({
+      target: 'local',
+      isPackaged: false,
+      env: { GENFLOWLY_TEST_START_URL: 'http://127.0.0.1:5555/stub' },
+    });
+    expect(config).toEqual({
+      target: 'local',
+      startUrl: 'http://127.0.0.1:5555/stub',
+      allowedOrigins: ['http://127.0.0.1:5555'],
+      testMode: true,
+    });
+  });
+
+  it('ignores the test page in a packaged app', () => {
+    const config = resolveConfig({
+      target: 'production',
+      isPackaged: true,
+      env: { GENFLOWLY_TEST_START_URL: 'http://127.0.0.1:5555/stub' },
+    });
+    expect(config.startUrl).toBe('https://genflowly.com');
+    expect(config.testMode).toBe(false);
+  });
+});
+
+describe('isBuildTarget', () => {
+  it('knows the three targets and nothing else', () => {
+    expect(['local', 'development', 'production'].every(isBuildTarget)).toBe(true);
+    expect(isBuildTarget('staging')).toBe(false);
+    expect(isBuildTarget(undefined)).toBe(false);
+  });
+});
+
+describe('readBuildTarget', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'build-target-'));
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it('reads the target written by the package script', () => {
+    fs.writeFileSync(path.join(dir, 'build-target.json'), JSON.stringify({ target: 'development' }));
+    expect(readBuildTarget(dir, true)).toBe('development');
+  });
+
+  it('shows the local dev server when an unpackaged app has no file', () => {
+    expect(readBuildTarget(dir, false)).toBe('local');
+  });
+
+  it('shows production when a packaged app has no file', () => {
+    expect(readBuildTarget(dir, true)).toBe('production');
+  });
+
+  it('ignores a file with an unknown target or bad JSON', () => {
+    fs.writeFileSync(path.join(dir, 'build-target.json'), JSON.stringify({ target: 'staging' }));
+    expect(readBuildTarget(dir, true)).toBe('production');
+    fs.writeFileSync(path.join(dir, 'build-target.json'), '{not json');
+    expect(readBuildTarget(dir, false)).toBe('local');
+  });
+});
