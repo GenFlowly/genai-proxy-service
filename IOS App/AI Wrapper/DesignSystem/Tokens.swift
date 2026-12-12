@@ -121,6 +121,11 @@ extension View {
         modifier(WebFontModifier(uiFont: DSFont.ui(size, weight: weight, italic: italic), lineHeight: lineHeight))
     }
 
+    /// The reading face (Source Serif 4) with a CSS line box.
+    func webText(serif size: CGFloat, _ weight: CGFloat = 400, lineHeight: CGFloat? = nil, italic: Bool = false) -> some View {
+        modifier(WebFontModifier(uiFont: DSFont.serif(size, weight: weight, italic: italic), lineHeight: lineHeight))
+    }
+
     func webText(mono size: CGFloat, lineHeight: CGFloat? = nil) -> some View {
         modifier(WebFontModifier(uiFont: DSFont.uiMono(size), lineHeight: lineHeight))
     }

@@ -411,6 +411,21 @@ enum AttachmentService {
     }
 }
 
+// MARK: - Activity detail (getActivityDetail)
+
+/// The whole texts of a reply's steps, kept with the message for its author.
+enum ActivityDetailService {
+    /// The steps' texts by step id; nil when the reply has none or isn't the caller's (404).
+    static func get(token: String, conversationId: String, messageId: String) async -> StepTextsById? {
+        guard let (data, _) = try? await APIClient.request(Endpoints.activityDetail(conversationId: conversationId, messageId: messageId),
+                                                           token: token, retries: 0),
+              let steps = JSONValue.parse(data)?["steps"]?.pairs else { return nil }
+        return Dictionary(steps.map { id, texts in
+            (id, StepTexts(system: texts["system"]?.string, prompt: texts["prompt"]?.string, response: texts["response"]?.string))
+        }, uniquingKeysWith: { first, _ in first })
+    }
+}
+
 // MARK: - Learned facts (src/services/learnedFactsService.ts)
 
 enum LearnedFactsService {

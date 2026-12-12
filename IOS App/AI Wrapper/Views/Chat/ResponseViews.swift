@@ -385,6 +385,11 @@ struct ResponseCardView: View {
         !conversation.conversationId.isEmpty && message.error == nil && message.hasRealId
     }
 
+    /// The steps' whole texts live with a saved reply; the server answers its author only.
+    private var canLoadStepTexts: Bool {
+        !conversation.conversationId.isEmpty && message.hasRealId && !message.isLoading
+    }
+
     private var canAsk: Bool {
         canGenerate && hasAnyValidApiKey && !message.isLoading && !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -402,6 +407,10 @@ struct ResponseCardView: View {
                 citedSources: message.webSources,
                 stopReason: message.stopReason,
                 clock: message.runClock,
+                loadStepTexts: canLoadStepTexts ? { [auth, conversationId = conversation.conversationId, messageId = message.messageId] in
+                    guard let token = try? await auth.getAccessTokenSilently() else { return nil }
+                    return await ActivityDetailService.get(token: token, conversationId: conversationId, messageId: messageId)
+                } : nil,
                 onThinkingChange: { thinking in
                     isThinking = thinking
                     onThinkingChange(thinking)
