@@ -1,9 +1,20 @@
+import fs from 'fs';
 import http from 'http';
 import type { AddressInfo } from 'net';
+import path from 'path';
+
+/** The runner API's request and response shapes, shared with the proxy and retrieval tests (UA-118). */
+export const CONTRACT_DIR = path.join(__dirname, '..', '..', '..', 'genai-proxy-server', 'src', 'test', 'resources', 'runner-api');
+
+export function contract(name: string): Record<string, unknown> {
+  return JSON.parse(fs.readFileSync(path.join(CONTRACT_DIR, name), 'utf8'));
+}
 
 export interface RecordedRequest {
   method: string;
   path: string;
+  /** Values of a route's :name segments. */
+  params: Record<string, string>;
   headers: http.IncomingHttpHeaders;
   body: string;
   at: number;
@@ -40,7 +51,9 @@ export function stubPage(): string {
 <a id="inside" href="/second">Another page here</a>
 <p id="status">loading</p>
 <script>
-fetch('/api/ping', { headers: { Authorization: 'Bearer ${STUB_TOKEN}' } })
+// The token is put together here, so it isn't in the page's source: the page is cached on disk,
+// and the tests check the app writes the token nowhere.
+fetch('/api/ping', { headers: { Authorization: 'Bearer ' + ${JSON.stringify(STUB_TOKEN.split('-'))}.join('-') } })
   .then(function (r) { document.getElementById('status').textContent = 'pinged ' + r.status; })
   .catch(function (e) { document.getElementById('status').textContent = 'failed ' + e; });
 </script>
@@ -62,6 +75,42 @@ export class FakeServer {
     this.route('GET /', () => ({ html: stubPage() }));
     this.route('GET /second', () => ({ html: '<!doctype html><title>Second</title><h1>Second page</h1>' }));
     this.route('GET /api/ping', () => ({ json: { ok: true } }));
+    this.route('POST /api/v1/desktop/runners', (req) => {
+      const body = JSON.parse(req.body || '{}');
+      return { json: { ...contract('runner.response.json'), runnerId: body.runnerId, deviceName: body.deviceName,
+        appVersion: body.appVersion, adapters: body.adapters ?? [], lastHeartbeat: new Date().toISOString() } };
+    });
+    this.route('POST /api/v1/desktop/runners/:runnerId/heartbeat', () => ({ json: { stopJobIds: [] } }));
+  }
+
+  /** The runner's registrations and heartbeats so far. */
+  runnerCalls(): { registrations: RecordedRequest[]; heartbeats: RecordedRequest[] } {
+    return {
+      registrations: this.requests.filter((r) => r.method === 'POST' && r.path === '/api/v1/desktop/runners'),
+      heartbeats: this.requests.filter((r) => r.method === 'POST' && /^\/api\/v1\/desktop\/runners\/[^/]+\/heartbeat$/.test(r.path)),
+    };
+  }
+
+  /** The route for a request: an exact "METHOD /path", else one with :name segments. */
+  private match(method: string, requestPath: string): { handler: RouteHandler; params: Record<string, string> } | null {
+    const exact = this.routes.get(`${method} ${requestPath}`);
+    if (exact) return { handler: exact, params: {} };
+    const parts = requestPath.split('/');
+    for (const [key, handler] of this.routes) {
+      const [routeMethod, routePath] = key.split(' ');
+      const routeParts = routePath.split('/');
+      if (routeMethod !== method || routeParts.length !== parts.length) continue;
+      const params: Record<string, string> = {};
+      const fits = routeParts.every((part, i) => {
+        if (part.startsWith(':')) {
+          params[part.slice(1)] = decodeURIComponent(parts[i]);
+          return parts[i] !== '';
+        }
+        return part === parts[i];
+      });
+      if (fits) return { handler, params };
+    }
+    return null;
   }
 
   /** Adds or replaces the handler for "METHOD /path". */
@@ -98,10 +147,16 @@ export class FakeServer {
     return `http://127.0.0.1:${port}`;
   }
 
-  async start(): Promise<this> {
+  /** Starts on a free port, or on `port` to come back where it was after stop(). */
+  async start(port = 0): Promise<this> {
     this.server = http.createServer((req, res) => void this.handle(req, res));
-    await new Promise<void>((resolve) => this.server!.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => this.server!.listen(port, '127.0.0.1', resolve));
     return this;
+  }
+
+  get port(): number {
+    if (!this.server) throw new Error('FakeServer is not started');
+    return (this.server.address() as AddressInfo).port;
   }
 
   async stop(): Promise<void> {
@@ -125,9 +180,11 @@ export class FakeServer {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
     const path = (req.url ?? '/').split('?')[0];
+    const route = this.match(req.method ?? 'GET', path);
     const recorded: RecordedRequest = {
       method: req.method ?? 'GET',
       path,
+      params: route?.params ?? {},
       headers: req.headers,
       body: Buffer.concat(chunks).toString('utf8'),
       at: Date.now(),
@@ -146,7 +203,7 @@ export class FakeServer {
       return;
     }
 
-    const handler = this.routes.get(`${recorded.method} ${path}`);
+    const handler = route?.handler;
     if (!handler) {
       res.writeHead(404, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: 'not found' }));

@@ -1,9 +1,15 @@
-import { app, BrowserWindow, Menu, session, shell } from 'electron';
+import { app, BrowserWindow, Menu, nativeImage, session, shell, Tray } from 'electron';
+import os from 'os';
 import path from 'path';
+import { RunnerApi } from '../runner/api';
+import { RunnerLog } from '../runner/log';
+import { Runner, RunnerState, stateLabel } from '../runner/runner';
+import { TokenCapture } from '../runner/tokenCapture';
 import { readBuildTarget } from './buildTarget';
 import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage } from './browserSignIn';
 import { AppConfig, resolveConfig } from './config';
 import { loadErrorPage } from './loadError';
+import { trayIconName, trayMenuTemplate } from './tray';
 import { buildMenuTemplate } from './menu';
 import { fileRunnerIdStore, getOrCreateRunnerId } from './runnerId';
 import { ExternalOpener, guardNavigation, permissionHandler, WEB_PREFERENCES } from './security';
@@ -12,9 +18,77 @@ import { buildUserAgent } from './userAgent';
 // Looked up on every call, so end-to-end tests can replace shell.openExternal in this process.
 const opener: ExternalOpener = { openExternal: (url) => shell.openExternal(url) };
 
-// Tests give each run its own profile. A packaged app always uses the standard one.
+const ASSETS = path.join(__dirname, '..', '..', 'assets');
+
+// Tests give each run its own profile, logs included. A packaged app always uses the standard one.
 if (!app.isPackaged && process.env.GENFLOWLY_USER_DATA_DIR) {
   app.setPath('userData', process.env.GENFLOWLY_USER_DATA_DIR);
+  app.setAppLogsPath(path.join(process.env.GENFLOWLY_USER_DATA_DIR, 'logs'));
+}
+
+// Held for the app's life: a tray the garbage collector takes leaves the menu bar.
+let tray: Tray | null = null;
+
+function showWindow(): void {
+  const [window] = BrowserWindow.getAllWindows();
+  if (!window) return;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
+
+function showRunnerState(state: RunnerState, logsFolder: string): void {
+  if (!tray) {
+    tray = new Tray(nativeImage.createFromPath(path.join(ASSETS, `${trayIconName(state)}.png`)));
+  }
+  tray.setImage(nativeImage.createFromPath(path.join(ASSETS, `${trayIconName(state)}.png`)));
+  tray.setToolTip(`${app.getName()}: ${stateLabel(state)}`);
+  tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(state, {
+    showWindow,
+    openLogs: () => void shell.openPath(logsFolder),
+  })));
+}
+
+/**
+ * The runner, signed in with the window's session: the token capture watches the page's calls to
+ * our API, and the runner connects while it holds one. Its state shows in the menu bar.
+ */
+function startRunner(config: AppConfig, runnerId: string): Runner {
+  const capture = new TokenCapture([config.apiOrigin], { signedIn: () => runner.signIn(), signedOut: () => runner.signOut() });
+  const log = new RunnerLog(path.join(app.getPath('logs'), 'runner.log'), () => [capture.current()]);
+  const heartbeatMs = !app.isPackaged && process.env.GENFLOWLY_TEST_HEARTBEAT_MS ? Number(process.env.GENFLOWLY_TEST_HEARTBEAT_MS) : undefined;
+  const runner = new Runner({
+    api: new RunnerApi(config.apiOrigin, () => capture.current()),
+    runnerId,
+    deviceName: os.hostname(),
+    appVersion: app.getVersion(),
+    adapters: async () => [],
+    log: (event, fields) => log.write(event, fields),
+    heartbeatMs,
+  });
+  const apiUrls = [`${config.apiOrigin}/api/*`];
+  session.defaultSession.webRequest.onBeforeSendHeaders({ urls: apiUrls }, (details, callback) => {
+    capture.observeRequest(details.url, details.requestHeaders);
+    callback({ requestHeaders: details.requestHeaders });
+  });
+  session.defaultSession.webRequest.onCompleted({ urls: apiUrls }, (details) => capture.observeResponse(details.url, details.statusCode));
+  // The web app signs out through Auth0's logout page.
+  session.defaultSession.webRequest.onBeforeRequest({ urls: [`${config.signInOrigin}/v2/logout*`] }, (_details, callback) => {
+    capture.signOut();
+    callback({});
+  });
+  runner.onState((state) => {
+    showRunnerState(state, log.folder);
+    log.write('state', { state: state.kind });
+  });
+  showRunnerState(runner.state, log.folder);
+  log.write('started', { runnerId, version: app.getVersion() });
+  app.on('before-quit', () => runner.stop());
+  if (!app.isPackaged) {
+    // End-to-end tests read the runner's state from the main process.
+    (globalThis as { __unbiaseRunner?: unknown }).__unbiaseRunner = { state: () => runner.state, label: () => stateLabel(runner.state), logs: log.folder };
+  }
+  return runner;
 }
 
 function createMainWindow(config: AppConfig): BrowserWindow {
@@ -74,8 +148,9 @@ async function start(): Promise<void> {
   app.userAgentFallback = userAgent;
   session.defaultSession.setPermissionRequestHandler(permissionHandler(config.allowedOrigins));
   Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate(app.getName(), opener)));
-  if (!app.isPackaged) app.dock?.setIcon(path.join(__dirname, '..', '..', 'assets', 'icon.png'));
+  if (!app.isPackaged) app.dock?.setIcon(path.join(ASSETS, 'icon.png'));
 
+  startRunner(config, runnerId);
   createMainWindow(config);
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createMainWindow(config);

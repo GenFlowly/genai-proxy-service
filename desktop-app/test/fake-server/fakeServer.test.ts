@@ -1,4 +1,4 @@
-import { FakeServer, STUB_TOKEN } from './fakeServer';
+import { contract, FakeServer, STUB_TOKEN } from './fakeServer';
 
 describe('FakeServer', () => {
   let server: FakeServer;
@@ -10,7 +10,8 @@ describe('FakeServer', () => {
   it('serves the stub page with its bearer call and outside link', async () => {
     const html = await (await fetch(`${server.url}/`)).text();
     expect(html).toContain('<title>Stub</title>');
-    expect(html).toContain(`Bearer ${STUB_TOKEN}`);
+    expect(html).toContain("'Bearer ' + [\"stub\",\"token\",\"0123456789\"].join('-')");
+    expect(html).not.toContain(STUB_TOKEN);
     expect(html).toContain('id="external" href="https://example.com/outside"');
   });
 
@@ -46,5 +47,33 @@ describe('FakeServer', () => {
     const started = Date.now();
     await fetch(`${server.url}/api/ping`);
     expect(Date.now() - started).toBeGreaterThanOrEqual(280);
+  });
+
+  it("answers the runner's registration and heartbeat in the contract's shapes, and records them", async () => {
+    const register = contract('register.request.json');
+    const reply = await (await fetch(`${server.url}/api/v1/desktop/runners`, { method: 'POST', body: JSON.stringify(register) })).json();
+    expect(Object.keys(reply).sort()).toEqual(Object.keys(contract('runner.response.json')).sort());
+    expect(reply.runnerId).toBe(register.runnerId);
+    const beat = await fetch(`${server.url}/api/v1/desktop/runners/${register.runnerId}/heartbeat`, { method: 'POST', body: '{}' });
+    expect(await beat.json()).toEqual({ stopJobIds: [] });
+    const { registrations, heartbeats } = server.runnerCalls();
+    expect(registrations).toHaveLength(1);
+    expect(heartbeats.map((r) => r.params.runnerId)).toEqual([register.runnerId]);
+  });
+
+  it('matches :name segments, preferring an exact route', async () => {
+    server.route('GET /api/items/:id', (req) => ({ json: { id: req.params.id } }));
+    server.route('GET /api/items/special', () => ({ json: { special: true } }));
+    expect(await (await fetch(`${server.url}/api/items/a%20b`)).json()).toEqual({ id: 'a b' });
+    expect(await (await fetch(`${server.url}/api/items/special`)).json()).toEqual({ special: true });
+    expect((await fetch(`${server.url}/api/items/a/b`)).status).toBe(404);
+  });
+
+  it('comes back on the same port after a stop', async () => {
+    const port = server.port;
+    await server.stop();
+    await expect(fetch(`http://127.0.0.1:${port}/api/ping`)).rejects.toThrow();
+    await server.start(port);
+    expect((await fetch(`${server.url}/api/ping`)).status).toBe(200);
   });
 });

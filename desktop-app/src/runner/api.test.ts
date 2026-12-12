@@ -1,0 +1,43 @@
+import { RunnerApi, Unreachable } from './api';
+
+function fakeFetch(reply: { status: number; text: string } | Error) {
+  return jest.fn(async (_url: string, _init: object) => {
+    if (reply instanceof Error) throw reply;
+    return { status: reply.status, text: async () => reply.text };
+  });
+}
+
+describe('RunnerApi', () => {
+  it('registers with the token, the runner id and its details', async () => {
+    const fetchImpl = fakeFetch({ status: 200, text: '{"runnerId":"r-1"}' });
+    const api = new RunnerApi('http://localhost:3000', () => 'tok', fetchImpl);
+    const reply = await api.register('r-1', { deviceName: 'Mac', appVersion: '0.1.0', adapters: [] });
+    expect(reply).toEqual({ status: 200, body: { runnerId: 'r-1' } });
+    const [url, init] = fetchImpl.mock.calls[0] as [string, { method: string; headers: Record<string, string>; body: string }];
+    expect(url).toBe('http://localhost:3000/api/v1/desktop/runners');
+    expect(init.method).toBe('POST');
+    expect(init.headers.authorization).toBe('Bearer tok');
+    expect(JSON.parse(init.body)).toEqual({ runnerId: 'r-1', deviceName: 'Mac', appVersion: '0.1.0', adapters: [] });
+  });
+
+  it('sends the heartbeat to its runner', async () => {
+    const fetchImpl = fakeFetch({ status: 200, text: '{"stopJobIds":[]}' });
+    const api = new RunnerApi('https://api.example.com', () => 'tok', fetchImpl);
+    expect((await api.heartbeat('r 1', { adapters: [] })).body).toEqual({ stopJobIds: [] });
+    expect(fetchImpl.mock.calls[0][0]).toBe('https://api.example.com/api/v1/desktop/runners/r%201/heartbeat');
+  });
+
+  it("without a token it's a 401 and nothing is sent", async () => {
+    const fetchImpl = fakeFetch({ status: 200, text: '' });
+    const api = new RunnerApi('http://localhost:3000', () => null, fetchImpl);
+    expect(await api.heartbeat('r-1', { adapters: [] })).toEqual({ status: 401, body: null });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("no connection is Unreachable; an answer that isn't JSON has no body", async () => {
+    await expect(new RunnerApi('http://x', () => 't', fakeFetch(new TypeError('fetch failed'))).heartbeat('r', { adapters: [] }))
+      .rejects.toBeInstanceOf(Unreachable);
+    expect(await new RunnerApi('http://x', () => 't', fakeFetch({ status: 502, text: '<html>' })).heartbeat('r', { adapters: [] }))
+      .toEqual({ status: 502, body: null });
+  });
+});

@@ -20,6 +20,15 @@ The window shows the live web app, unchanged. The page gets no access to the Mac
 | `npm run release` | The release: a universal app, signed, notarized and stapled, in `out/release/Unbiase Code.dmg`. See Releasing. |
 | `npm run release:check` | The same build unsigned, with the checks that don't need a signature (CI runs it). |
 
+## The runner
+
+The runner takes coding jobs for this Mac. It lives in the main process (`src/runner/`).
+
+- **Sign-in:** it uses the window's session. It keeps the latest bearer token the page sends to our API, in memory only (`TokenCapture`). Our API's 401, or signing out through Auth0, signs it out.
+- **Connection:** it registers once signed in, then sends a heartbeat every 15 s. When the server can't be reached it retries after 1, 2, 4… up to 60 s, with no restart (`Runner`).
+- **Menu bar:** the logo shows whether it's signed out, connected, offline or running a job. Its menu has Show Unbiase Code and Open Logs Folder.
+- **Log:** `~/Library/Logs/Unbiase Code/runner.log` records what it did. It never contains a token, a prompt or a file's contents; every line is scrubbed of tokens anyway.
+
 ## Releasing
 
 Unbiase Code ships outside the Mac App Store, as a DMG signed with our Developer ID and notarized by Apple. The App Store's sandbox would stop the coding CLIs it runs from reaching their own files and tools.
@@ -58,7 +67,9 @@ To make the live-mode profile, run `npm run e2e:profile`, sign in with the dev t
 - **Fake CLI** (`test/fake-cli/fake-cli.js`): replays a fixture of JSON Lines steps (print, write a file, start a child, sleep, exit). Fixtures live in `test/fake-cli/fixtures/<agent>/<scenario>.jsonl`, recorded from the real CLIs.
 - **Outside links**: `recordExternalOpens` in `test/e2e/app.ts` replaces `shell.openExternal` in the app's main process, so tests see links instead of opening a browser.
 
-Test-only switches work only in an unpackaged app:
+Switches that work only in an unpackaged app:
+
+- `GENFLOWLY_API_ORIGIN` tells the runner where the web app calls our API, when the local web app runs with `REACT_APP_BACKEND_URL` pointing at the backend directly (for example `http://localhost:8083`) instead of through `:3000`.
 
 - `GENFLOWLY_TEST_START_URL` points the window at a test page, and allows only its origin.
 - `GENFLOWLY_USER_DATA_DIR` gives the run its own profile.

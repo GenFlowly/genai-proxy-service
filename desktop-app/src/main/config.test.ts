@@ -21,6 +21,20 @@ describe('resolveConfig', () => {
     expect(config.allowedOrigins).not.toContain('http://localhost:3000');
   });
 
+  it.each([
+    ['local', 'http://localhost:3000'],
+    ['development', 'https://api-development.genflowly.com'],
+    ['production', 'https://api.genflowly.com'],
+  ] as const)("%s's API is at %s, as its web deploy's REACT_APP_BACKEND_URL", (target, origin) => {
+    expect(resolveConfig({ target, isPackaged: true, env: {} }).apiOrigin).toBe(origin);
+  });
+
+  it('an unpackaged app takes its API origin from GENFLOWLY_API_ORIGIN; a packaged one never', () => {
+    const env = { GENFLOWLY_API_ORIGIN: 'http://localhost:8083/whatever' };
+    expect(resolveConfig({ target: 'local', isPackaged: false, env }).apiOrigin).toBe('http://localhost:8083');
+    expect(resolveConfig({ target: 'production', isPackaged: true, env }).apiOrigin).toBe('https://api.genflowly.com');
+  });
+
   it('starts sign-in at our Auth0, and allows the providers its sign-in page offers', () => {
     const config = resolveConfig({ target: 'local', isPackaged: false, env: {} });
     expect(config.signInOrigin).toBe(AUTH0_ORIGIN);
@@ -40,6 +54,7 @@ describe('resolveConfig', () => {
       startUrl: 'http://127.0.0.1:5555/stub',
       allowedOrigins: ['http://127.0.0.1:5555'],
       signInOrigin: 'http://127.0.0.1:5555',
+      apiOrigin: 'http://127.0.0.1:5555',
       testMode: true,
     });
   });

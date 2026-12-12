@@ -15,9 +15,15 @@ export interface LaunchedApp {
 }
 
 /** Starts the built app. In CI mode pass the fake server's page as startUrl. */
-export async function launchApp(options: { startUrl?: string; userDataDir?: string } = {}): Promise<LaunchedApp> {
+export async function launchApp(
+  options: { startUrl?: string; userDataDir?: string; env?: Record<string, string> } = {},
+): Promise<LaunchedApp> {
   const userDataDir = options.userDataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-e2e-'));
-  const env: Record<string, string> = { ...(process.env as Record<string, string>), GENFLOWLY_USER_DATA_DIR: userDataDir };
+  const env: Record<string, string> = {
+    ...(process.env as Record<string, string>),
+    GENFLOWLY_USER_DATA_DIR: userDataDir,
+    ...options.env,
+  };
   delete env.ELECTRON_RUN_AS_NODE;
   if (options.startUrl) env.GENFLOWLY_TEST_START_URL = options.startUrl;
   const app = await electron.launch({ args: [APP_DIR], env });
@@ -52,4 +58,30 @@ export async function screenshotOnFailure(window: Page | undefined, testInfo: Te
   } catch {
     // The window may already be gone.
   }
+}
+
+interface RunnerProbe {
+  __unbiaseRunner?: { state(): { kind: string }; label(): string; logs: string };
+}
+
+/** The runner's state and its menu bar line, read in the app's main process. */
+export async function runnerState(app: ElectronApplication): Promise<{ kind: string; label: string; logs: string }> {
+  return app.evaluate(() => {
+    const probe = (globalThis as unknown as RunnerProbe).__unbiaseRunner!;
+    return { kind: probe.state().kind, label: probe.label(), logs: probe.logs };
+  });
+}
+
+/** Every file under a folder that contains the text, for checking a secret never reached disk. */
+export function filesContaining(dir: string, text: string): string[] {
+  const found: string[] = [];
+  const walk = (folder: string) => {
+    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+      const full = path.join(folder, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile() && fs.readFileSync(full).includes(text)) found.push(full);
+    }
+  };
+  walk(dir);
+  return found;
 }

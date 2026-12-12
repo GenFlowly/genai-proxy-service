@@ -1,7 +1,9 @@
 """
-Makes the Mac app's icon from the iOS app's: the same art in the macOS icon shape (an 824 px
+Makes the Mac app's icons from the iOS app's: the same art in the macOS icon shape (an 824 px
 rounded square with continuous corners on a 1024 canvas, with Apple's drop shadow), as
-assets/icon.png (the Dock icon of an unpackaged run) and assets/icon.icns.
+assets/icon.png (the Dock icon of an unpackaged run) and assets/icon.icns; and the menu bar
+icons, the logo's shape alone as black template images (macOS colours them for the menu bar),
+full for connected and dimmed for signed out or offline.
 
 Run from desktop-app/ when the iOS icon changes:  python3 scripts/make_icon.py
 Needs Pillow, and macOS for iconutil.
@@ -50,7 +52,32 @@ def mac_icon() -> Image.Image:
     return icon
 
 
+def logo_shape() -> Image.Image:
+    """The logo's blue shape from the iOS art, as an alpha mask cropped to it."""
+    art = Image.open(IOS_ICON).convert("RGB")
+    r, g, b = art.split()
+    blue = ImageChops.subtract(b, r).point(lambda v: 255 if v > 60 else 0)
+    return blue.crop(blue.getbbox())
+
+
+def tray_icons() -> None:
+    shape = logo_shape()
+    for name, opacity in (("trayTemplate", 1.0), ("trayOffTemplate", 0.4)):
+        for scale, suffix in ((1, ""), (2, "@2x")):
+            size, pad = 18 * scale, 2 * scale
+            inner = size - 2 * pad
+            mask = shape.resize((inner, round(inner * shape.height / shape.width)), Image.LANCZOS)
+            if mask.height > inner:
+                mask = shape.resize((round(inner * shape.width / shape.height), inner), Image.LANCZOS)
+            alpha = Image.new("L", (size, size), 0)
+            alpha.paste(mask.point(lambda v: round(v * opacity)), ((size - mask.width) // 2, (size - mask.height) // 2))
+            icon = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+            icon.putalpha(alpha)
+            icon.save(ROOT / "assets" / f"{name}{suffix}.png")
+
+
 def main() -> None:
+    tray_icons()
     icon = mac_icon()
     icon.save(ROOT / "assets" / "icon.png")
     with tempfile.TemporaryDirectory() as tmp:
@@ -60,7 +87,7 @@ def main() -> None:
             name = f"icon_{size}x{size}{'@2x' if scale == 2 else ''}.png"
             icon.resize((size * scale, size * scale), Image.LANCZOS).save(iconset / name)
         subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(ROOT / "assets" / "icon.icns")], check=True)
-    print("Wrote assets/icon.png and assets/icon.icns")
+    print("Wrote assets/icon.png, assets/icon.icns and the menu bar icons")
 
 
 if __name__ == "__main__":

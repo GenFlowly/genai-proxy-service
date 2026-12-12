@@ -8,7 +8,9 @@ module.exports = {
   moduleNameMapper: { '^electron$': '<rootDir>/test/mocks/electron.ts' },
   // main.ts only wires the modules together; the end-to-end suite covers it.
   collectCoverageFrom: ['src/**/*.ts', '!src/**/*.test.ts', '!src/main/main.ts'],
+  // The runner and the adapters run coding agents on the person's Mac: 80% of their lines.
   coverageThreshold: {
     global: { lines: 60 },
+    './src/runner/': { lines: 80 },
   },
 };

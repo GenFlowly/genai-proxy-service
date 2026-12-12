@@ -13,6 +13,16 @@ export const APP_ORIGINS: Record<BuildTarget, readonly string[]> = {
   production: ['https://genflowly.com', 'https://www.genflowly.com'],
 };
 
+/**
+ * Where each build's web app calls our API (REACT_APP_BACKEND_URL in its deploy workflow; the local dev server proxies
+ * /api to the local stack). The runner reads the window's token from these calls and makes its own.
+ */
+export const API_ORIGINS: Record<BuildTarget, string> = {
+  local: 'http://localhost:3000',
+  development: 'https://api-development.genflowly.com',
+  production: 'https://api.genflowly.com',
+};
+
 /** Our Auth0, where the web app's sign-in starts. */
 export const AUTH0_ORIGIN = 'https://auth.genflowly.com';
 
@@ -35,8 +45,19 @@ export interface AppConfig {
   allowedOrigins: string[];
   /** Where a sign-in starts: our Auth0, or a test's own page. */
   signInOrigin: string;
+  /** Where the web app calls our API: the build's, or a test's own page. */
+  apiOrigin: string;
   /** True when a test pointed the window at its own page (never in a packaged app). */
   testMode: boolean;
+}
+
+/**
+ * The build's API origin. An unpackaged app can be pointed elsewhere with GENFLOWLY_API_ORIGIN, for a
+ * local web app whose REACT_APP_BACKEND_URL calls the backend directly instead of through :3000.
+ */
+function apiOrigin(options: { target: BuildTarget; isPackaged: boolean; env: Record<string, string | undefined> }): string {
+  const override = options.isPackaged ? undefined : options.env.GENFLOWLY_API_ORIGIN;
+  return override ? new URL(override).origin : API_ORIGINS[options.target];
 }
 
 export function isBuildTarget(value: unknown): value is BuildTarget {
@@ -59,6 +80,7 @@ export function resolveConfig(options: {
       startUrl: testUrl,
       allowedOrigins: [new URL(testUrl).origin],
       signInOrigin: new URL(testUrl).origin,
+      apiOrigin: new URL(testUrl).origin,
       testMode: true,
     };
   }
@@ -68,6 +90,7 @@ export function resolveConfig(options: {
     startUrl: origins[0],
     allowedOrigins: [...origins, ...SIGN_IN_ORIGINS],
     signInOrigin: AUTH0_ORIGIN,
+    apiOrigin: apiOrigin(options),
     testMode: false,
   };
 }
