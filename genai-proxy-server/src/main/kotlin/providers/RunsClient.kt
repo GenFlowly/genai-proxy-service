@@ -70,6 +70,8 @@ private data class RunStartPayload(
     val graph_snapshot: JsonObject? = null,
     /** The Mac app that started the run, from its user-agent marker; it runs the run's Coding agent steps. */
     val runner_id: String? = null,
+    /** With a runner: the level its Coding agent steps start from (see CodingPreferenceService.resolve). */
+    val coding_preference: com.genflowly.models.api.ResolvedCodingPreference? = null,
 )
 
 @Serializable
@@ -139,6 +141,7 @@ class RunsClient(
         testRun: Boolean = false,
         graphSnapshot: JsonObject? = null,
         runnerId: String? = null,
+        codingPreference: com.genflowly.models.api.ResolvedCodingPreference? = null,
     ): String? {
         val payload = json.encodeToString(
             RunStartPayload(
@@ -167,6 +170,7 @@ class RunsClient(
                 test_run = testRun,
                 graph_snapshot = graphSnapshot,
                 runner_id = runnerId,
+                coding_preference = codingPreference,
             )
         )
         return try {

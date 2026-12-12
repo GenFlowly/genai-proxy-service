@@ -696,6 +696,23 @@ export class DynamoDBStack extends cdk.Stack {
             },
         };
 
+        // What a coding agent may do, saved per chat, project or agent (an
+        // agent's for its Try it runs). PK=customerId, SK=scope
+        // ("chat#<conversationId>", "project#<projectId>" or
+        // "agent#<graphId>"). No GSI: every access carries the account, and
+        // the account purge deletes the partition.
+        const codingPreferencesTableProps: CreateTableProps = {
+            tableName: 'CodingPreferences',
+            partitionKey: {
+                name: 'customerId',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'scope',
+                type: dynamodb.AttributeType.STRING,
+            },
+        };
+
         // How each vendor + model's claims fared in an agent's comparison
         // runs (claims made, agreed, disputed, omitted, supported, contradicted,
         // no evidence). One row per vendor + model per run. PK (agentKey) the
@@ -894,6 +911,7 @@ export class DynamoDBStack extends cdk.Stack {
         const customerProjectsTable = createDefaultDynamoDbTable(this, customerProjectsTableProps);
         const customerHelpersTable = createDefaultDynamoDbTable(this, customerHelpersTableProps);
         const agentProviderStatsTable = createDefaultDynamoDbTable(this, agentProviderStatsTableProps);
+        const codingPreferencesTable = createDefaultDynamoDbTable(this, codingPreferencesTableProps);
         const customerAgentUsageTable = createDefaultDynamoDbTable(this, customerAgentUsageTableProps);
         const entityVersionsTable = createDefaultDynamoDbTable(this, entityVersionsTableProps);
         const agentTestRunsTable = createDefaultDynamoDbTable(this, agentTestRunsTableProps);
@@ -912,7 +930,7 @@ export class DynamoDBStack extends cdk.Stack {
             requestAgentMapTable, customerMemoryTable, nodePresetsTable, customerProjectsTable,
             purgeJobsTable, usageRateCardTable, vectorSyncPendingTable, contentReportsTable, customerBlocksTable,
             customerHelpersTable, agentProviderStatsTable, customerAgentUsageTable,
-            entityVersionsTable, agentTestRunsTable
+            entityVersionsTable, agentTestRunsTable, codingPreferencesTable
         );
     }
 }

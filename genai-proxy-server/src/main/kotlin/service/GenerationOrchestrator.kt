@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.models.api.ResolvedCodingPreference
 import kotlinx.serialization.json.JsonPrimitive
 import com.genflowly.messages.TurnMessage
 import com.genflowly.models.AIVendor
@@ -77,8 +78,25 @@ class GenerationOrchestrator(
     private val testRunStore: com.genflowly.repository.AgentTestRunRepository? = null,
     /** Where a saved reply's llm step texts (`step.detail`) are kept for its author. */
     private val activityDetails: com.genflowly.repository.ActivityDetailRepository? = null,
+    /** Resolves a Mac app run's coding preference (chat, then project; an agent's for Try it). */
+    private val codingPreferences: CodingPreferenceService? = null,
 ) {
     private val logger = LoggerFactory.getLogger("GenerationOrchestrator")
+
+    /** The level a Mac app run's Coding agent steps start from. A failed lookup only means the Mac app asks. */
+    private suspend fun codingPreferenceOf(
+        customerId: String, conversationId: String, agentId: String?, testRun: Boolean,
+    ): ResolvedCodingPreference? {
+        val preferences = codingPreferences ?: return null
+        return try {
+            preferences.resolve(customerId, conversationId, agentId, testRun)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn("Coding preference lookup failed for {}; the Mac app will ask", customerId, e)
+            ResolvedCodingPreference(null, "none", conversationId = conversationId.ifBlank { null }, agentId = agentId)
+        }
+    }
 
     /**
      * In-flight streamed generations, for explicit client cancellation. Each
@@ -751,6 +769,7 @@ class GenerationOrchestrator(
                             testRun = testRun,
                             graphSnapshot = if (testRun) draftToRun(customerId, agentId) else null,
                             runnerId = runnerId,
+                            codingPreference = runnerId?.let { codingPreferenceOf(customerId, activeConversationId, agentId, testRun) },
                         )
                         durableRunId = startedRunId
                         if (startedRunId != null) {

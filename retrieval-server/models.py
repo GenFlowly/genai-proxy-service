@@ -243,3 +243,6 @@ class RunRequest(BaseModel):
     # The Mac app that started the run (its user-agent marker), which runs the
     # run's Coding agent steps. None for a run started anywhere else.
     runner_id: Optional[str] = None
+    # With a runner: the level its Coding agent steps start from, and where it came from
+    # ({level, source, conversationId, projectId, agentId}); see coding_jobs.capped_preference.
+    coding_preference: Optional[dict] = None

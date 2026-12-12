@@ -2,6 +2,7 @@ package com.genflowly.repository
 
 import com.genflowly.DynamoDBConstants
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
+import com.genflowly.models.api.CodingScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -283,6 +284,13 @@ class PurgeRepository(
                 sortKeyPrefix = DynamoDBConstants.INSTRUCTION_USAGE_SEEN_SORT_KEY to "$conversationId#"
             )
         )
+
+    /** Deletes the conversation's coding preference. Returns true when there was one. */
+    suspend fun deleteCodingPreferenceOfConversation(customerId: String, conversationId: String): Boolean =
+        deleteKeys(
+            DynamoDBConstants.CODING_PREFERENCES_TABLE,
+            listOf(mapOf(CUSTOMER_ID_KEY to s(customerId), DynamoDBConstants.CODING_PREFERENCE_SCOPE_KEY to s(CodingScope.CHAT.key(conversationId))))
+        ) > 0
 
     /** Deletes the note's row. Returns true when there was one. */
     suspend fun deleteNoteRow(customerId: String, noteKey: String): Boolean =

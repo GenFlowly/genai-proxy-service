@@ -43,6 +43,7 @@ import com.genflowly.activity.customer.registerCustomerToolsRoutes
 import com.genflowly.activity.customer.registerToolCredentialsRoutes
 import com.genflowly.activity.generation.registerCancelGenerationRoute
 import com.genflowly.activity.generation.registerRunRoutes
+import com.genflowly.activity.coding.registerCodingPreferenceRoutes
 import com.genflowly.activity.desktop.registerDesktopRunnerRoutes
 import com.genflowly.activity.generation.registerGenerateTextRoutes
 import com.genflowly.activity.generation.registerGenerateTextStreamRoutes
@@ -108,6 +109,8 @@ object Routes {
     // Durable-run reattach (reload recovery) + resume (human-in-the-loop reply).
     const val REATTACH_RUN = "$API_V1/runs/{runId}/stream"
     const val RESUME_RUN = "$API_V1/runs/{runId}/resume"
+    const val CODING_PREFERENCES = "$API_V1/coding-preferences"
+    const val CODING_PREFERENCE = "$API_V1/coding-preferences/{scope}/{id}"
     const val DESKTOP_RUNNERS = "$API_V1/desktop/runners"
     const val DESKTOP_HEARTBEAT = "$API_V1/desktop/runners/{runnerId}/heartbeat"
     const val DESKTOP_NEXT_JOB = "$API_V1/desktop/runners/{runnerId}/jobs/next"
@@ -316,6 +319,7 @@ fun Application.configureRouting(
     agentTestRuns: com.genflowly.repository.AgentTestRunRepository,
     activityDetails: com.genflowly.repository.ActivityDetailRepository,
     codingJobsClient: com.genflowly.providers.CodingJobsClient,
+    codingPreferenceService: com.genflowly.service.CodingPreferenceService,
 ) {
     routing {
         get(Routes.API_ROOT) {
@@ -354,6 +358,7 @@ fun Application.configureRouting(
         registerCancelGenerationRoute(generationOrchestrator, customerProfileService)
         registerRunRoutes(runsClient, customerProfileService, conversationService)
         registerDesktopRunnerRoutes(codingJobsClient, customerProfileService)
+        registerCodingPreferenceRoutes(codingPreferenceService, customerProfileService)
         registerStoreApiKeyRoutes(customerCredentialsService, customerProfileService)
         registerEmbeddingKeyRoutes(customerCredentialsService, customerProfileService)
         registerStoreVectorDBConfigRoutes(customerCredentialsService, customerProfileService)

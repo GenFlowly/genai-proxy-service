@@ -321,6 +321,11 @@ object DynamoDBConstants {
     const val CUSTOMER_HELPERS_TABLE = "CustomerHelpers"
     const val HELPER_ID_KEY = "helperId"
 
+    // What a coding agent may do, per chat, project or agent. PK customerId,
+    // SK scope: "chat#<conversationId>", "project#<projectId>" or "agent#<graphId>".
+    const val CODING_PREFERENCES_TABLE = "CodingPreferences"
+    const val CODING_PREFERENCE_SCOPE_KEY = "scope"
+
     // Admin-curated pre-made nodes for the graph editor palette. PK=presetId.
     // Attributes: name, nodeType, description, config (JSON string),
     // requiredAttributes (list<string>), sortOrder (number).

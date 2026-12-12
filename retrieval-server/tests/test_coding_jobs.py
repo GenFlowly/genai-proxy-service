@@ -44,6 +44,40 @@ class EventNumberingTest(unittest.TestCase):
         self.assertEqual(caught.exception.expected_seq, 3)
 
 
+class CappedPreferenceTest(unittest.TestCase):
+    chat_edit = {"level": "edit", "source": "chat", "conversationId": "C1", "projectId": "P1"}
+
+    def test_the_step_maximum_caps_a_higher_level_and_says_so(self):
+        capped = coding_jobs.capped_preference(self.chat_edit, "read")
+        self.assertEqual((capped["level"], capped["source"]), ("read", "step"))
+
+    def test_a_lower_or_equal_level_is_left_alone(self):
+        for max_level in ("edit", "edit_and_run", None):
+            capped = coding_jobs.capped_preference(self.chat_edit, max_level)
+            self.assertEqual((capped["level"], capped["source"]), ("edit", "chat"), max_level)
+
+    def test_nothing_saved_stays_none_whatever_the_maximum(self):
+        for preference in (None, {}, {"level": None, "source": "none", "agentId": "G1"}):
+            capped = coding_jobs.capped_preference(preference, "read")
+            self.assertEqual((capped["level"], capped["source"]), (None, "none"))
+
+    def test_an_unknown_level_counts_as_none(self):
+        capped = coding_jobs.capped_preference({"level": "admin", "source": "chat"}, None)
+        self.assertEqual((capped["level"], capped["source"]), (None, "none"))
+
+    def test_it_keeps_where_to_save_an_answer(self):
+        capped = coding_jobs.capped_preference(self.chat_edit, "read")
+        self.assertEqual((capped["conversationId"], capped["projectId"], capped["agentId"]), ("C1", "P1", None))
+
+    def test_its_keys_are_the_contracts(self):
+        import json
+        path = os.path.join(os.path.dirname(__file__), "..", "..", "genai-proxy-server", "src", "test",
+                            "resources", "runner-api", "job.response.json")
+        with open(path) as f:
+            contract = json.load(f)["preferences"]
+        self.assertEqual(set(coding_jobs.capped_preference(self.chat_edit, None)), set(contract))
+
+
 class StateChangeTest(unittest.TestCase):
     def test_allowed_changes(self):
         allowed = [("queued", "running"), ("queued", "failed"), ("queued", "stopped"),

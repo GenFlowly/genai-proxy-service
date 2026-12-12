@@ -12,7 +12,13 @@
     "outputKey": "coding_result"
   },
   "prompt": "Fix the failing test in src/agentPath.ts.",
-  "preferences": { "level": "edit", "source": "chat" },
+  "preferences": {
+    "level": "edit",
+    "source": "chat",
+    "conversationId": "C1",
+    "projectId": "P1",
+    "agentId": null
+  },
   "lastSeq": 0,
   "createdAt": "2026-12-12T10:00:00+00:00",
   "startedAt": "2026-12-12T10:00:01+00:00",

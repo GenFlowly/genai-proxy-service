@@ -6,6 +6,7 @@ import com.genflowly.messages.InvalidInputException
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
 import com.genflowly.models.Message
+import com.genflowly.models.api.ResolvedCodingPreference
 import com.genflowly.providers.MemoryContext
 import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.providers.RetrievalServerClient
@@ -98,6 +99,75 @@ class GenerationTestRunTest {
                 StreamChunk.Usage(inputTokens = 120, outputTokens = 30, totalTokens = 150, tokensReadFromCache = 0),
             )
         }
+    }
+
+    private fun orchestratorWith(codingPreferences: CodingPreferenceService) = GenerationOrchestrator(
+        credentialsService, instructionService, conversationService, mockk<RetrievalServerClient>(),
+        mockk(relaxed = true), mockk(relaxed = true), memoryService, mockk(relaxed = true), graphRepository,
+        AppScope(), runsClient, conversationManagement, entitlementServiceWith(),
+        usageRollupRepository = usageRollup, codingPreferences = codingPreferences,
+    )
+
+    @Test
+    fun `a Try it run from the Mac app carries the agent's coding preference`() = runTest {
+        val preferences = mockk<CodingPreferenceService>()
+        val resolved = ResolvedCodingPreference("edit", "agent", agentId = agent)
+        coEvery { preferences.resolve(cust, any(), agent, true) } returns resolved
+        val sent = mutableListOf<ResolvedCodingPreference?>()
+        coEvery {
+            runsClient.startRun(
+                customerId = any(), client = any(), query = any(), llmProvider = any(), llmModel = any(),
+                llmMaxTokens = any(), conversationHistory = any(), systemPrompt = any(), agentic = any(),
+                queryImages = any(), queryFiles = any(), tools = any(), toolChoice = any(),
+                toolResults = any(), responseSchema = any(), memoryEnabled = any(), requestSource = any(),
+                graphId = agent, thinkingLevel = any(), runId = any(), memoryContext = any(),
+                entitlements = any(), turnId = any(), testRun = any(), graphSnapshot = any(),
+                runnerId = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f", codingPreference = captureNullable(sent),
+            )
+        } returns "run_mac"
+
+        orchestratorWith(preferences).processTextGenerateStreamRequest(
+            aiConfig, "", "", "hi", null, null, "REACT_APP", cust,
+            agentId = agent, testRun = true, runnerId = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+        ).flow.toList()
+
+        assertEquals(listOf<ResolvedCodingPreference?>(resolved), sent)
+    }
+
+    @Test
+    fun `a failed preference lookup still starts the run, and the Mac app asks`() = runTest {
+        val preferences = mockk<CodingPreferenceService>()
+        coEvery { preferences.resolve(any(), any(), any(), any()) } throws RuntimeException("Requested resource not found")
+        val sent = mutableListOf<ResolvedCodingPreference?>()
+        coEvery {
+            runsClient.startRun(
+                customerId = any(), client = any(), query = any(), llmProvider = any(), llmModel = any(),
+                llmMaxTokens = any(), conversationHistory = any(), systemPrompt = any(), agentic = any(),
+                queryImages = any(), queryFiles = any(), tools = any(), toolChoice = any(),
+                toolResults = any(), responseSchema = any(), memoryEnabled = any(), requestSource = any(),
+                graphId = agent, thinkingLevel = any(), runId = any(), memoryContext = any(),
+                entitlements = any(), turnId = any(), testRun = any(), graphSnapshot = any(),
+                runnerId = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f", codingPreference = captureNullable(sent),
+            )
+        } returns "run_mac"
+
+        orchestratorWith(preferences).processTextGenerateStreamRequest(
+            aiConfig, "", "", "hi", null, null, "REACT_APP", cust,
+            agentId = agent, testRun = true, runnerId = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+        ).flow.toList()
+
+        assertEquals(listOf<ResolvedCodingPreference?>(ResolvedCodingPreference(null, "none", agentId = agent)), sent)
+    }
+
+    @Test
+    fun `a run from a browser looks up no coding preference`() = runTest {
+        val preferences = mockk<CodingPreferenceService>()
+
+        orchestratorWith(preferences).processTextGenerateStreamRequest(
+            aiConfig, "", "", "hi", null, null, "REACT_APP", cust, agentId = agent, testRun = true,
+        ).flow.toList()
+
+        coVerify(exactly = 0) { preferences.resolve(any(), any(), any(), any()) }
     }
 
     private suspend fun testRun(prompt: String = "hi") =

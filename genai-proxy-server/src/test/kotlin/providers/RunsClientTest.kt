@@ -19,6 +19,7 @@ import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.writeStringUtf8
 import io.mockk.mockk
 import io.mockk.verify
+import kotlin.test.assertEquals
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +30,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import mu.KLogger
 import mu.KotlinLogging
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -135,6 +138,28 @@ class RunsClientTest {
 
         assertTrue((captured[0].body as TextContent).text.contains("\"runner_id\":\"7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f\""))
         assertTrue(!(captured[1].body as TextContent).text.contains("7f1c2d3e"))
+    }
+
+    @Test
+    fun `startRun passes the Mac app run's coding preference`() = runTest {
+        val (runs, captured) = client {
+            respond(
+                content = """{"run_id":"r"}""",
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, "application/json")
+            )
+        }
+
+        runs.startRun(customerId = "c", client = "x", query = "q", llmProvider = "openai", llmModel = "m",
+            runnerId = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+            codingPreference = com.genflowly.models.api.ResolvedCodingPreference("edit", "chat", conversationId = "C1", projectId = "P1"))
+        runs.startRun(customerId = "c", client = "x", query = "q", llmProvider = "openai", llmModel = "m")
+
+        val sent = kotlinx.serialization.json.Json.parseToJsonElement((captured[0].body as TextContent).text).jsonObject["coding_preference"]!!.jsonObject
+        assertEquals("edit", sent["level"]!!.jsonPrimitive.content)
+        assertEquals("chat", sent["source"]!!.jsonPrimitive.content)
+        assertEquals("C1", sent["conversationId"]!!.jsonPrimitive.content)
+        assertTrue(!(captured[1].body as TextContent).text.contains("coding_preference\":{"))
     }
 
     @Test

@@ -3,6 +3,7 @@ package com.genflowly.service
 import com.genflowly.messages.HasServerMessage
 import com.genflowly.messages.ProjectMessage
 import com.genflowly.messages.requireInput
+import com.genflowly.models.api.CodingScope
 import com.genflowly.models.api.GetProjectsResponse
 import com.genflowly.models.api.Project
 import com.genflowly.repository.CacheVersionRepository
@@ -26,7 +27,8 @@ class ProjectService(
     private val projectRepository: ProjectRepository,
     private val conversationRepository: ConversationRepository,
     private val cacheVersionService: CacheVersionService,
-    private val memoryService: MemoryService
+    private val memoryService: MemoryService,
+    private val codingPreferences: CodingPreferenceService,
 ) {
     private val logger = LoggerFactory.getLogger(ProjectService::class.java)
 
@@ -81,6 +83,7 @@ class ProjectService(
             logger.info("Unassigned ${assigned.size} conversations while deleting project $projectId")
         }
         memoryService.removeProject(customerId, projectId)
+        codingPreferences.forget(customerId, CodingScope.PROJECT, projectId)
         projectRepository.deleteProject(customerId, projectId)
         cacheVersionService.bumpCustomer(customerId, CacheVersionRepository.Resource.PROJECTS)
     }

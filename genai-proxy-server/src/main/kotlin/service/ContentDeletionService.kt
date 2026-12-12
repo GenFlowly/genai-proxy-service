@@ -129,6 +129,7 @@ class ContentDeletionService(
                 purge.deleteMemoryBookkeeping(job.customerId, itemId)
                 purge.deleteMemoryUsageOfConversation(job.customerId, itemId)
                 purge.deleteInstructionUsageSeen(job.customerId, itemId)
+                purge.deleteCodingPreferenceOfConversation(job.customerId, itemId)
                 if (messages > 0) logger.info("Deleted {} message(s) of conversation {}", messages, itemId)
             }
             PurgeJobType.NOTE -> {

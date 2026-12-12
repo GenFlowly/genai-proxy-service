@@ -158,6 +158,8 @@ fun appModule(): Module = module {
     single { RetrievalServerClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
     single { RunsClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
     single { com.genflowly.providers.CodingJobsClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
+    single { com.genflowly.repository.CodingPreferenceRepository(get(), get()) }
+    single { com.genflowly.service.CodingPreferenceService(get(), get(), get(), get(), get()) }
     single { EncodingServerClient(get(), get(), get<AppConfig>().encodingServerUrl) }
 
     // Per-domain repositories (the dissolved DynamoDBProvider)
@@ -243,7 +245,7 @@ fun appModule(): Module = module {
     single { com.genflowly.service.ContentReportService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.InstructionUsageService(get(), get(), get()) }
     single { ConversationManagementService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-    single { com.genflowly.service.ProjectService(get(), get(), get(), get()) }
+    single { com.genflowly.service.ProjectService(get(), get(), get(), get(), get()) }
     single { GenerationRequestValidator(get()) }
     single { com.genflowly.service.MemoryVectorService(get(), get(), get(), get(), get()) }
     single { com.genflowly.service.MemoryService(get(), get(), get(), get(), get(), get(), get()) }
@@ -280,7 +282,7 @@ fun appModule(): Module = module {
     }
     single { com.genflowly.service.ExchangeSideEffects(get(), get(), get()) }
     single { com.genflowly.service.UnifiedSearchService(get(), get(), get(), get(), get(), get()) }
-    single { GenerationOrchestrator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), testRunStore = get(), activityDetails = get()) }
+    single { GenerationOrchestrator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), testRunStore = get(), activityDetails = get(), codingPreferences = get()) }
     single { com.genflowly.service.AttachmentService(get()) }
     single { com.genflowly.service.VoiceSessionService(get(), get(), get(), get(), get(), get(), get()) }
     single { AIModelsService(get(), get()) }

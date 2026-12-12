@@ -115,6 +115,7 @@ class ContentDeletionServiceTest {
             purge.deleteMemoryBookkeeping("CU1", "C1")
             purge.deleteMemoryUsageOfConversation("CU1", "C1")
             purge.deleteInstructionUsageSeen("CU1", "C1")
+            purge.deleteCodingPreferenceOfConversation("CU1", "C1")
             jobs.recordStage(conversationJob(), STAGE_CONTENT, any())
             retrieval.deleteConversationVectors("CU1", "C1")
             jobs.recordStage(conversationJob(), STAGE_VECTORS, any())

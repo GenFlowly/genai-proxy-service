@@ -2325,6 +2325,9 @@
 "serverMessages.CONVERSATION_NOT_FOUND" = "Conversation not found";
 "serverMessages.CONVERSATION_MESSAGE_NOT_FOUND" = "Message {{messageId}} not found in conversation {{conversationId}}";
 "serverMessages.CONVERSATION_ARCHIVED_SHARE" = "Cannot share an archived conversation";
+"serverMessages.CODING_PREFERENCE_NOT_FOUND" = "No coding preference is saved for this {{scope}}.";
+"serverMessages.CODING_PREFERENCE_SCOPE_INVALID" = "'{{scope}}' isn't a chat, a project or an agent.";
+"serverMessages.CODING_PREFERENCE_LEVEL_INVALID" = "'{{level}}' isn't a permission level. Use read, edit or edit_and_run.";
 "serverMessages.DESKTOP_RUNNER_ID_INVALID" = "'{{runnerId}}' isn't a Mac app runner id.";
 "serverMessages.DESKTOP_RUNNER_NOT_REGISTERED" = "This Mac app isn't registered. Restart the Mac app to register it again.";
 "serverMessages.DESKTOP_JOB_NOT_FOUND" = "Coding job '{{jobId}}' not found.";

@@ -1,0 +1,6 @@
+{
+  "preferences": [
+    { "scope": "chat", "id": "C1", "level": "edit", "setBy": "CU-A", "setAt": "2026-12-12T10:00:00Z", "name": "Fix the build" },
+    { "scope": "project", "id": "P1", "level": "read", "setBy": "CU-A", "setAt": "2026-12-11T09:00:00Z", "name": "Website" }
+  ]
+}

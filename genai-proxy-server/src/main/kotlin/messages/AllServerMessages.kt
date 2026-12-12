@@ -9,6 +9,7 @@ val ALL_SERVER_MESSAGES: List<ServerMessage> =
     AttachmentMessage.entries +
     ConnectorMessage.entries +
     ConversationMessage.entries +
+    CodingMessage.entries +
     DesktopMessage.entries +
     GeneralMessage.entries +
     GenerationMessage.entries +
