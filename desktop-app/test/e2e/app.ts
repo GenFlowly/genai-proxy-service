@@ -6,7 +6,7 @@ import path from 'path';
 export const APP_DIR = path.join(__dirname, '..', '..');
 export const LIVE = process.env.E2E_TARGET === 'local';
 /** The profile live mode signs in with, made once by hand with `npm run e2e:profile`. */
-export const LIVE_PROFILE_DIR = path.join(os.homedir(), 'Library', 'Application Support', 'Unbiase AI E2E');
+export const LIVE_PROFILE_DIR = path.join(os.homedir(), 'Library', 'Application Support', 'Unbiase Code E2E');
 
 export interface LaunchedApp {
   app: ElectronApplication;

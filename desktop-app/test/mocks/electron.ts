@@ -3,7 +3,7 @@
  * parameters; this stand-in only keeps a stray import from failing.
  */
 export const app = {
-  getName: () => 'Unbiase AI',
+  getName: () => 'Unbiase Code',
   getVersion: () => '0.1.0',
   getPath: () => '/tmp',
   isPackaged: false,

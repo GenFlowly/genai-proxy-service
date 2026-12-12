@@ -1,4 +1,4 @@
-# Unbiase AI for Mac
+# Unbiase Code
 
 The Mac app: our web app in a window, plus a runner that runs coding agent steps (Claude Code, Codex, OpenCode) on this Mac. The design is on the Linear initiative [Electron App Meta Harness](https://linear.app/unbiaseai/initiative/electron-app-meta-harness-fc1065be803c/overview).
 
@@ -38,7 +38,7 @@ With the variable unset, the web app signs in inside the window, as before.
 - **CI mode** (default, and what CI runs). The window shows the fake server's stub page (`test/fake-server/`), and coding CLIs are replaced by the fake CLI (`test/fake-cli/`). No sign-in and no network.
 - **Live mode** (`npm run e2e:live`). The window shows http://localhost:3000 against the local stack, signed in. Run it before merging.
 
-To make the live-mode profile, run `npm run e2e:profile`, sign in with the dev test account, and quit. The profile is kept in `~/Library/Application Support/Unbiase AI E2E`.
+To make the live-mode profile, run `npm run e2e:profile`, sign in with the dev test account, and quit. The profile is kept in `~/Library/Application Support/Unbiase Code E2E`.
 
 ### Test doubles
 

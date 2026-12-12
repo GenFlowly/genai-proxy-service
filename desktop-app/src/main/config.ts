@@ -1,3 +1,6 @@
+/** The app's name, as the Mac shows it (package.json productName) and its own pages say it. */
+export const APP_NAME = 'Unbiase Code';
+
 /** Which web app a build shows: the local dev server, development, or production. */
 export type BuildTarget = 'local' | 'development' | 'production';
 

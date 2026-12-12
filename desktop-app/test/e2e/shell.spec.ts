@@ -111,7 +111,7 @@ test.describe('Mac app shell, CI mode', () => {
     const url = `${down.url}/`;
     await down.stop();
     launched = await launchApp({ startUrl: url });
-    await expect(launched.window.getByText("Can't reach Unbiase AI")).toBeVisible();
+    await expect(launched.window.getByText("Can't reach Unbiase Code")).toBeVisible();
     await expect(launched.window.getByRole('link', { name: 'Try again' })).toHaveAttribute('href', url);
   });
 });

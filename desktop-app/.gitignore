@@ -4,3 +4,4 @@ out/
 coverage/
 test-results/
 playwright-report/
+.dev-app/

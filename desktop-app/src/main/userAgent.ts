@@ -14,7 +14,7 @@ export function buildUserAgent(
   defaultUserAgent: string,
   app: { name: string; version: string; runnerId: string },
 ): string {
-  // Electron writes the app token with the name's spaces removed ("UnbiaseAI/0.1.0").
+  // Electron writes the app token with the name's spaces removed ("UnbiaseCode/0.1.0").
   const names = [app.name, app.name.replace(/\s+/g, '')].map(escapeRegExp).join('|');
   const appToken = new RegExp(`\\s*(?:${names})/${escapeRegExp(app.version)}`, 'g');
   const base = defaultUserAgent

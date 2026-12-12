@@ -21,13 +21,13 @@ async function main() {
     const { packager } = await import('@electron/packager');
     const paths = await packager({
       dir: root,
-      name: 'Unbiase AI',
+      name: 'Unbiase Code',
       out: path.join(root, 'out', target),
       overwrite: true,
       platform: 'darwin',
       arch: process.arch,
       icon: path.join(root, 'assets', 'icon.icns'),
-      appBundleId: target === 'production' ? 'com.unbiase.ai.desktop' : `com.unbiase.ai.desktop.${target}`,
+      appBundleId: target === 'production' ? 'com.unbiase.code' : `com.unbiase.code.${target}`,
       appCategoryType: 'public.app-category.productivity',
       asar: true,
       prune: true,
@@ -35,7 +35,7 @@ async function main() {
         /^\/src($|\/)/,
         /^\/test($|\/)/,
         /^\/scripts($|\/)/,
-        /^\/(out|coverage|test-results|playwright-report)($|\/)/,
+        /^\/(out|coverage|test-results|playwright-report|\.dev-app)($|\/)/,
         /^\/(tsconfig.*|jest\.config\.js|playwright\.config\.ts|eslint\.config\.mjs|README\.md|\.gitignore)$/,
       ],
     });

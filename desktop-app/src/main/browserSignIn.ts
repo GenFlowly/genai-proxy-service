@@ -1,4 +1,5 @@
 import http from 'http';
+import { APP_NAME } from './config';
 import { dataPage, simplePage } from './page';
 import { ExternalOpener, openOutside } from './security';
 
@@ -105,18 +106,18 @@ export class BrowserSignIn {
   private answer(request: SignInRequest, req: http.IncomingMessage, res: http.ServerResponse): void {
     const url = new URL(req.url ?? '/', `http://${CALLBACK_HOST}`);
     if (req.method !== 'GET' || url.pathname !== CALLBACK_PATH) {
-      send(res, 404, simplePage('Not found', 'This page only finishes a sign-in to Unbiase AI.'));
+      send(res, 404, simplePage('Not found', `This page only finishes a sign-in to ${APP_NAME}.`));
       return;
     }
     const answered = url.searchParams.has('code') || url.searchParams.has('error');
     if (this.pending?.request !== request || url.searchParams.get('state') !== request.state || !answered) {
-      send(res, 400, simplePage("This sign-in isn't for this app", 'Go back to Unbiase AI and sign in from there.'));
+      send(res, 400, simplePage("This sign-in isn't for this app", `Go back to ${APP_NAME} and sign in from there.`));
       return;
     }
     const failed = url.searchParams.has('error');
     send(res, 200, failed
-      ? simplePage("Sign-in didn't finish", 'Go back to Unbiase AI to try again. You can close this tab.')
-      : simplePage("You're signed in", 'Go back to Unbiase AI. You can close this tab.'));
+      ? simplePage("Sign-in didn't finish", `Go back to ${APP_NAME} to try again. You can close this tab.`)
+      : simplePage("You're signed in", `Go back to ${APP_NAME}. You can close this tab.`));
     const forwarded = new URLSearchParams();
     for (const key of RETURN_PARAMS) {
       const value = url.searchParams.get(key);
