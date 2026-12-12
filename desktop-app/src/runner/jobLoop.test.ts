@@ -1,0 +1,410 @@
+import { execFileSync } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { EventQueue } from '../adapters/queue';
+import { Adapter, AgentEvent, AgentRun, CheckResult, RunResult, StartOptions } from '../adapters/types';
+import { ApiReply, Unreachable } from './api';
+import { ServerEvent } from './events';
+import { Job } from './job';
+import { allowedLevels, Approval, ApprovalRequest, JobLoop } from './jobLoop';
+import { Workspaces } from './workspaces';
+
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+async function until(condition: () => boolean, ms = 5_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!condition()) {
+    if (Date.now() > end) throw new Error('timed out waiting');
+    await wait(5);
+  }
+}
+
+function gitRepo(): string {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'job-'));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: folder });
+  git('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(folder, 'README.md'), '# Demo\n');
+  git('add', '.');
+  git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'init');
+  return folder;
+}
+
+function job(overrides: Partial<Job> = {}, settings: Partial<Job['settings']> = {}): Job {
+  return {
+    jobId: 'job_1', runId: 'run_1', nodeId: 'N1', status: 'running', prompt: 'Add a line to README.md.',
+    settings: { agent: 'fake', workspace: 'website', model: null, maxLevel: null, stepName: 'Fix the build', agentName: 'Site fixer', ...settings },
+    preferences: { level: 'edit', source: 'chat', conversationId: 'C1', projectId: 'P1', agentId: null },
+    ...overrides,
+  };
+}
+
+/** An adapter whose run edits README.md, then finishes; or waits to be stopped when `hold` is set. */
+function fakeAdapter(behaviour: { check?: CheckResult; hold?: boolean; result?: Partial<RunResult> } = {}) {
+  const starts: StartOptions[] = [];
+  const runs: { stopped: boolean }[] = [];
+  const adapter: Adapter = {
+    id: 'fake', name: 'Fake Code',
+    check: async () => behaviour.check ?? { installed: true, version: '1.0.0', signedIn: true },
+    args: () => [],
+    async start(options): Promise<AgentRun> {
+      starts.push(options);
+      const queue = new EventQueue<AgentEvent>();
+      const state = { stopped: false };
+      runs.push(state);
+      let stop: () => void = () => undefined;
+      const stoppedSignal = new Promise<void>((resolve) => (stop = resolve));
+      const result = (async (): Promise<RunResult> => {
+        queue.push({ type: 'message', text: 'Reading the README.' });
+        queue.push({ type: 'file_read', path: path.join(options.folder, 'README.md') });
+        if (behaviour.hold) {
+          await stoppedSignal;
+          queue.end();
+          return { status: 'stopped', exitCode: null };
+        }
+        fs.appendFileSync(path.join(options.folder, 'README.md'), 'Hello from the agent.\n');
+        queue.push({ type: 'file_edit', path: path.join(options.folder, 'README.md') });
+        queue.push({ type: 'usage', inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.001 });
+        queue.push({ type: 'final', text: 'Added the line.', isError: false });
+        queue.end();
+        return { status: 'finished', exitCode: 0, finalAnswer: 'Added the line.', usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.001 }, ...behaviour.result };
+      })();
+      return { events: queue, result, stop: async () => { state.stopped = true; stop(); await result; } };
+    },
+  };
+  return { adapter, starts, runs };
+}
+
+/** The server side: a job queue, events kept once per number, the finish and fail calls. */
+function fakeApi(jobs: Job[]) {
+  const queue = [...jobs];
+  const events: Record<string, ServerEvent[]> = {};
+  const finished: { jobId: string; result: Record<string, unknown> }[] = [];
+  const failed: { jobId: string; code: string; params: Record<string, string> }[] = [];
+  const saved: { scope: string; id: string; level: string }[] = [];
+  const taken: { jobId: string; at: number }[] = [];
+  const ended: { jobId: string; at: number }[] = [];
+  const faults: (ApiReply | Error)[] = [];
+  let order = 0;
+  const api = {
+    nextJob: jest.fn(async (): Promise<ApiReply> => {
+      const next = queue.shift();
+      if (!next) {
+        await wait(10);
+        return { status: 204, body: null };
+      }
+      taken.push({ jobId: next.jobId, at: order++ });
+      return { status: 200, body: next };
+    }),
+    sendEvents: jest.fn(async (_r: string, jobId: string, batch: object[]): Promise<ApiReply> => {
+      const fault = faults.shift();
+      if (fault instanceof Error) throw fault;
+      if (fault) return fault;
+      const stored = (events[jobId] ??= []);
+      for (const event of batch as ServerEvent[]) if (event.seq === stored.length + 1) stored.push(event);
+      return { status: 200, body: { lastSeq: stored.length } };
+    }),
+    finish: jest.fn(async (_r: string, jobId: string, result: object): Promise<ApiReply> => {
+      finished.push({ jobId, result: result as Record<string, unknown> });
+      ended.push({ jobId, at: order++ });
+      return { status: 200, body: {} };
+    }),
+    fail: jest.fn(async (_r: string, jobId: string, code: string, params: Record<string, string>): Promise<ApiReply> => {
+      failed.push({ jobId, code, params });
+      ended.push({ jobId, at: order++ });
+      return { status: 200, body: {} };
+    }),
+    savePreference: jest.fn(async (scope: string, id: string, level: string): Promise<ApiReply> => {
+      saved.push({ scope, id, level });
+      return { status: 200, body: {} };
+    }),
+  };
+  return { api, events, finished, failed, saved, taken, ended, faults, queue };
+}
+
+function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, answers: { folder?: string | null; approval?: Approval | null } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loop-'));
+  const repo = gitRepo();
+  const server = fakeApi(jobs);
+  const fake = fakeAdapter(behaviour);
+  const workspaces = new Workspaces(path.join(dir, 'workspaces.json'));
+  const folderAsks: unknown[] = [];
+  const approvals: ApprovalRequest[] = [];
+  const dialogs = {
+    chooseFolder: jest.fn(async (request: unknown) => {
+      folderAsks.push(request);
+      return answers.folder === undefined ? repo : answers.folder;
+    }),
+    approve: jest.fn(async (request: ApprovalRequest) => {
+      approvals.push(request);
+      return answers.approval === undefined ? { level: 'edit' as const, remember: 'run' as const } : answers.approval;
+    }),
+  };
+  const onJob = jest.fn();
+  const currentJobPath = path.join(dir, 'current-job.json');
+  const loop = new JobLoop({
+    api: server.api, runnerId: 'r-1',
+    adapters: { get: (id) => (id === 'fake' ? fake.adapter : undefined), check: () => fake.adapter.check() },
+    workspaces, dialogs, currentJobPath, log: jest.fn(), onJob, sleep: (ms) => wait(Math.min(ms, 5)),
+  });
+  const cleanup = () => {
+    loop.pause();
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(repo, { recursive: true, force: true });
+  };
+  return { ...server, ...fake, loop, workspaces, dialogs, folderAsks, approvals, onJob, repo, dir, currentJobPath, cleanup };
+}
+
+describe('JobLoop', () => {
+  let cleanup: () => void = () => undefined;
+  afterEach(() => cleanup());
+
+  it('runs a job end to end: events in order, then the answer, files changed, diff, git details and usage', async () => {
+    const t = setup([job()]);
+    cleanup = t.cleanup;
+    t.loop.start();
+    await until(() => t.finished.length === 1);
+    expect(t.events.job_1.map((e) => [e.seq, e.type])).toEqual([[1, 'message'], [2, 'file_read'], [3, 'file_edit'], [4, 'usage'], [5, 'final']]);
+    const result = t.finished[0].result;
+    expect(result).toMatchObject({
+      finalAnswer: 'Added the line.', exitStatus: 0, diffTruncated: false,
+      filesChanged: [{ path: 'README.md', added: 1, removed: 0 }],
+      git: { repo: true, branch: 'main', dirtyBefore: false, dirtyAfter: true },
+      usage: { inputTokens: 10, outputTokens: 5, costUsd: 0.001 },
+    });
+    expect(result.diff).toContain('+Hello from the agent.');
+    expect(t.starts[0]).toMatchObject({ prompt: 'Add a line to README.md.', folder: t.repo, level: 'edit' });
+    expect(t.onJob).toHaveBeenCalledWith({ job: expect.objectContaining({ jobId: 'job_1' }), cli: 'Fake Code' });
+    expect(t.onJob).toHaveBeenLastCalledWith(null);
+  });
+
+  it('takes one job at a time: the second starts only after the first ends', async () => {
+    const t = setup([job(), job({ jobId: 'job_2' })]);
+    cleanup = t.cleanup;
+    t.loop.start();
+    await until(() => t.finished.length === 2);
+    const takenSecond = t.taken.find((x) => x.jobId === 'job_2')!.at;
+    const endedFirst = t.ended.find((x) => x.jobId === 'job_1')!.at;
+    expect(takenSecond).toBeGreaterThan(endedFirst);
+  });
+
+  describe('workspaces', () => {
+    it('asks for the folder the first time and remembers it; the next job does not ask', async () => {
+      const t = setup([job(), job({ jobId: 'job_2' })]);
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.finished.length === 2);
+      expect(t.folderAsks).toEqual([{ workspace: 'website', agentName: 'Site fixer', stepName: 'Fix the build' }]);
+      expect(t.workspaces.folder('website')).toBe(t.repo);
+    });
+
+    it('a remembered folder that is gone fails the job with the missing-folder code', async () => {
+      const t = setup([job()]);
+      cleanup = t.cleanup;
+      t.workspaces.set('website', path.join(t.dir, 'gone'));
+      t.loop.start();
+      await until(() => t.failed.length === 1);
+      expect(t.failed[0]).toEqual({ jobId: 'job_1', code: 'CODING_AGENT_WORKSPACE_MISSING', params: { workspace: 'website' } });
+      expect(t.dialogs.chooseFolder).not.toHaveBeenCalled();
+      expect(t.starts).toEqual([]);
+    });
+
+    it('cancelling the folder dialog fails with the missing-folder code', async () => {
+      const t = setup([job()], {}, { folder: null });
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.failed.length === 1);
+      expect(t.failed[0].code).toBe('CODING_AGENT_WORKSPACE_MISSING');
+      expect(t.workspaces.list()).toEqual([]);
+    });
+  });
+
+  describe('preferences', () => {
+    it('a job with a level starts without asking, and the level reaches the adapter', async () => {
+      const t = setup([job({ preferences: { level: 'read', source: 'project', projectId: 'P1' } })]);
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      expect(t.dialogs.approve).not.toHaveBeenCalled();
+      expect(t.starts[0].level).toBe('read');
+    });
+
+    it('a level above the step\'s most is cut to the most', async () => {
+      const t = setup([job({ preferences: { level: 'edit_and_run', source: 'chat', conversationId: 'C1' } }, { maxLevel: 'read' })]);
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      expect(t.starts[0].level).toBe('read');
+    });
+
+    it('with none it asks, naming the agent, step, coding agent and folder, and suggesting Edit files', async () => {
+      const t = setup([job({ preferences: { level: null, source: 'none', conversationId: 'C1', projectId: 'P1' }, prompt: 'x'.repeat(600) })],
+        {}, { approval: { level: 'edit_and_run', remember: 'run' } });
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      expect(t.approvals[0]).toEqual({
+        agentName: 'Site fixer', stepName: 'Fix the build', cli: 'Fake Code', folder: t.repo,
+        prompt: `${'x'.repeat(400)}…`, levels: ['read', 'edit', 'edit_and_run'], suggested: 'edit', remember: ['chat', 'project', 'run'],
+      });
+      expect(t.starts[0].level).toBe('edit_and_run');
+      expect(t.saved).toEqual([]);
+    });
+
+    it('"remember for this chat" saves the level in our app', async () => {
+      const t = setup([job({ preferences: { level: null, source: 'none', conversationId: 'C1', projectId: null } })],
+        {}, { approval: { level: 'edit', remember: 'chat' } });
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      expect(t.saved).toEqual([{ scope: 'chat', id: 'C1', level: 'edit' }]);
+      expect(t.approvals[0].remember).toEqual(['chat', 'run']);
+    });
+
+    it('"remember for this project" saves it for the project', async () => {
+      const t = setup([job({ preferences: { level: null, source: 'none', conversationId: 'C1', projectId: 'P1' } })],
+        {}, { approval: { level: 'read', remember: 'project' } });
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      expect(t.saved).toEqual([{ scope: 'project', id: 'P1', level: 'read' }]);
+    });
+
+    it('cancelling fails the job with "run not approved", and nothing runs', async () => {
+      const t = setup([job({ preferences: null })], {}, { approval: null });
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.failed.length === 1);
+      expect(t.failed[0]).toEqual({ jobId: 'job_1', code: 'CODING_AGENT_NOT_APPROVED', params: {} });
+      expect(t.starts).toEqual([]);
+    });
+
+    it('the dialog offers only the levels the step allows', () => {
+      expect(allowedLevels('read')).toEqual(['read']);
+      expect(allowedLevels('edit')).toEqual(['read', 'edit']);
+      expect(allowedLevels(null)).toEqual(['read', 'edit', 'edit_and_run']);
+    });
+  });
+
+  describe('the coding agent', () => {
+    it('not installed, or not signed in, fails the job with its code', async () => {
+      const missing = setup([job()], { check: { installed: false } });
+      cleanup = missing.cleanup;
+      missing.loop.start();
+      await until(() => missing.failed.length === 1);
+      expect(missing.failed[0]).toEqual({ jobId: 'job_1', code: 'CODING_AGENT_CLI_MISSING', params: { agent: 'Fake Code' } });
+      missing.cleanup();
+
+      const out = setup([job()], { check: { installed: true, signedIn: false } });
+      cleanup = out.cleanup;
+      out.loop.start();
+      await until(() => out.failed.length === 1);
+      expect(out.failed[0]).toEqual({ jobId: 'job_1', code: 'CODING_AGENT_CLI_SIGNED_OUT', params: { agent: 'Fake Code' } });
+    });
+
+    it('an agent this app does not have fails as missing', async () => {
+      const t = setup([job({}, { agent: 'codex' })]);
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.failed.length === 1);
+      expect(t.failed[0]).toEqual({ jobId: 'job_1', code: 'CODING_AGENT_CLI_MISSING', params: { agent: 'codex' } });
+    });
+
+    it("a failed run fails the job with the adapter's code and reason", async () => {
+      const t = setup([job()], { result: { status: 'failed', exitCode: 1, error: { code: 'CODING_AGENT_FAILED', params: { agent: 'Fake Code', exitCode: '1', reason: 'error_max_turns' } } } });
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.failed.length === 1);
+      expect(t.failed[0]).toEqual({ jobId: 'job_1', code: 'CODING_AGENT_FAILED', params: { agent: 'Fake Code', exitCode: '1', reason: 'error_max_turns' } });
+      expect(t.finished).toEqual([]);
+    });
+  });
+
+  describe('events', () => {
+    it('after a 500 and a dropped connection, each event is stored once, in order', async () => {
+      const t = setup([job()]);
+      cleanup = t.cleanup;
+      t.faults.push({ status: 500, body: null }, new Unreachable('dropped'));
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      expect(t.events.job_1.map((e) => e.seq)).toEqual([1, 2, 3, 4, 5]);
+      expect(t.api.sendEvents.mock.calls.length).toBeGreaterThan(2);
+    });
+  });
+
+  describe('ending a job early', () => {
+    it('a stop from the server ends the CLI, and the job is not reported again', async () => {
+      const t = setup([job()], { hold: true });
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.starts.length === 1 && (t.events.job_1?.length ?? 0) === 2);
+      const asked = Date.now();
+      t.loop.stopJobs(['job_1']);
+      await until(() => t.loop.running === null);
+      expect(Date.now() - asked).toBeLessThan(2_000);
+      expect(t.runs[0].stopped).toBe(true);
+      expect(t.finished).toEqual([]);
+      expect(t.failed).toEqual([]);
+    });
+
+    it('a stop for another job changes nothing', async () => {
+      const t = setup([job()], { hold: true });
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.starts.length === 1);
+      t.loop.stopJobs(['job_9']);
+      await wait(50);
+      expect(t.runs[0].stopped).toBe(false);
+      await t.loop.quit();
+    });
+
+    it('the server refusing events (the job ended) stops the CLI', async () => {
+      const t = setup([job()], { hold: true });
+      cleanup = t.cleanup;
+      t.faults.push({ status: 409, body: { code: 'DESKTOP_JOB_NOT_RUNNING', params: { status: 'stopped' } } });
+      t.loop.start();
+      await until(() => t.loop.running === null && t.starts.length === 1);
+      expect(t.runs[0].stopped).toBe(true);
+      expect(t.failed).toEqual([]);
+    });
+
+    it('quitting ends the CLI and reports the job as stopped', async () => {
+      const t = setup([job()], { hold: true });
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.starts.length === 1);
+      await t.loop.quit();
+      expect(t.runs[0].stopped).toBe(true);
+      expect(t.failed).toEqual([{ jobId: 'job_1', code: 'CODING_AGENT_STOPPED', params: {} }]);
+    });
+
+    it('a job the last session left running is reported as disconnected at the next start', async () => {
+      const t = setup([]);
+      cleanup = t.cleanup;
+      fs.writeFileSync(t.currentJobPath, JSON.stringify({ jobId: 'job_crashed' }));
+      t.loop.start();
+      await until(() => t.failed.length === 1);
+      expect(t.failed[0]).toEqual({ jobId: 'job_crashed', code: 'CODING_AGENT_DISCONNECTED', params: {} });
+      expect(fs.existsSync(t.currentJobPath)).toBe(false);
+    });
+
+    it('keeps the running job on disk while it runs', async () => {
+      const t = setup([job()], { hold: true });
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.starts.length === 1);
+      expect(JSON.parse(fs.readFileSync(t.currentJobPath, 'utf8'))).toEqual({ jobId: 'job_1' });
+      t.loop.stopJobs(['job_1']);
+      await until(() => t.loop.running === null);
+      expect(fs.existsSync(t.currentJobPath)).toBe(false);
+    });
+  });
+
+  it('keeps polling after the server cannot be reached', async () => {
+    const t = setup([job()]);
+    cleanup = t.cleanup;
+    t.api.nextJob.mockRejectedValueOnce(new Unreachable('down')).mockResolvedValueOnce({ status: 503, body: null });
+    t.loop.start();
+    await until(() => t.finished.length === 1);
+  });
+});

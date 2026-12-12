@@ -18,12 +18,15 @@ DEFAULT_TIME_LIMIT_MINUTES = 30
 MAX_TIME_LIMIT_MINUTES = 60
 MAX_FILES_IN_ACTIVITY = 50
 RESPONSE_EXCERPT_CHARS = 1500
+# Run-time keys on a Coding agent step's config: its own name and its agent's, for the Mac app's dialogs.
+STEP_NAME_KEY = "_step_name"
+AGENT_NAME_KEY = "_agent_name"
 
 # Codes the Mac app's runner fails a job with; any other becomes CODING_AGENT_FAILED.
 RUNNER_CODES = frozenset({
     "CODING_AGENT_CLI_MISSING", "CODING_AGENT_CLI_SIGNED_OUT", "CODING_AGENT_NOT_APPROVED",
     "CODING_AGENT_WORKSPACE_MISSING", "CODING_AGENT_DISCONNECTED", "CODING_AGENT_FAILED",
-    "CODING_AGENT_MODEL_UNKNOWN", "CODING_AGENT_UNSUPPORTED_VERSION",
+    "CODING_AGENT_MODEL_UNKNOWN", "CODING_AGENT_UNSUPPORTED_VERSION", "CODING_AGENT_STOPPED",
 })
 
 
@@ -44,6 +47,15 @@ def job_id_for(run_id: str, node_id: str, run_number: int) -> str:
     step finds the job it created instead of creating another."""
     digest = hashlib.sha256(f"{run_id}|{node_id}|{run_number}".encode()).hexdigest()
     return f"job_{digest[:32]}"
+
+
+def attach_names(graph_record: dict, node_type_map: dict, node_name_map: dict, node_configs: dict) -> None:
+    """Puts each Coding agent step's name and its agent's on its run config, so the job
+    can tell the person which step asks to run."""
+    agent_name = (graph_record or {}).get("name")
+    for node, node_type in node_type_map.items():
+        if node_type == "CODING_AGENT":
+            node_configs[node] = {**(node_configs.get(node) or {}), STEP_NAME_KEY: node_name_map.get(node), AGENT_NAME_KEY: agent_name}
 
 
 def coding_agent(node_id: Optional[str] = None):
@@ -85,6 +97,8 @@ def coding_agent(node_id: Optional[str] = None):
                 "timeLimitMinutes": minutes,
                 "outputKey": step_config.get("output_key") or DEFAULT_OUTPUT_KEY,
                 "activityStepId": f"{node_id}:{run_number}",
+                "stepName": step_config.get(STEP_NAME_KEY),
+                "agentName": step_config.get(AGENT_NAME_KEY),
             }
             preference = coding_jobs.capped_preference(state.get("coding_preference"), step_config.get("max_level"))
             await coding_jobs.create_job(customer_id, run_id, node_id, runner_id, settings, prompt,

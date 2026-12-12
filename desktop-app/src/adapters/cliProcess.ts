@@ -31,6 +31,19 @@ function killGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   }
 }
 
+/** What a CLI needs from the system to find its tools, its home folder and its own sign-in. */
+const SYSTEM_ENV = ['HOME', 'USER', 'LOGNAME', 'TMPDIR', 'LANG'];
+
+/**
+ * A CLI's environment: PATH, the system basics and the variables it reads itself, never the app's
+ * own (no token, no key, nothing of ours).
+ */
+export function cliEnv(searchPath: string, passEnv: readonly string[], source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { PATH: searchPath };
+  for (const name of [...SYSTEM_ENV, ...passEnv]) if (source[name] !== undefined) env[name] = source[name];
+  return env;
+}
+
 /**
  * Starts a CLI in a process group of its own, so stopping it ends everything it started too. When
  * it ends by itself, anything it left running (a dev server, a watcher) is killed with the group.

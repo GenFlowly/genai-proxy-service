@@ -39,10 +39,37 @@ export class RunnerApi {
   }
 
   heartbeat(runnerId: string, body: { adapters: AdapterInfo[] }): Promise<ApiReply> {
-    return this.call('POST', `/api/v1/desktop/runners/${encodeURIComponent(runnerId)}/heartbeat`, body);
+    return this.call('POST', `${this.runner(runnerId)}/heartbeat`, body);
   }
 
-  private async call(method: string, path: string, body: object): Promise<ApiReply> {
+  /** The runner's next job, waiting up to `waitSec` for one: 200 with the job, or 204. */
+  nextJob(runnerId: string, waitSec: number): Promise<ApiReply> {
+    return this.call('GET', `${this.runner(runnerId)}/jobs/next?wait=${waitSec}`, undefined, (waitSec + 15) * 1000);
+  }
+
+  /** A numbered batch of the job's events: 200 {lastSeq}, or 409 with the sequence number to resend from. */
+  sendEvents(runnerId: string, jobId: string, events: object[]): Promise<ApiReply> {
+    return this.call('POST', `${this.runner(runnerId)}/jobs/${encodeURIComponent(jobId)}/events`, { events });
+  }
+
+  finish(runnerId: string, jobId: string, result: object): Promise<ApiReply> {
+    return this.call('POST', `${this.runner(runnerId)}/jobs/${encodeURIComponent(jobId)}/finish`, { result });
+  }
+
+  fail(runnerId: string, jobId: string, code: string, params: Record<string, string>): Promise<ApiReply> {
+    return this.call('POST', `${this.runner(runnerId)}/jobs/${encodeURIComponent(jobId)}/fail`, { code, params });
+  }
+
+  /** Saves a permission level in our app, for a chat, a project or an agent. */
+  savePreference(scope: 'chat' | 'project' | 'agent', id: string, level: string): Promise<ApiReply> {
+    return this.call('PUT', `/api/v1/coding-preferences/${scope}/${encodeURIComponent(id)}`, { level });
+  }
+
+  private runner(runnerId: string): string {
+    return `/api/v1/desktop/runners/${encodeURIComponent(runnerId)}`;
+  }
+
+  private async call(method: string, path: string, body: object | undefined, timeoutMs = this.timeoutMs): Promise<ApiReply> {
     const token = this.token();
     if (!token) return { status: 401, body: null };
     let response;
@@ -50,8 +77,8 @@ export class RunnerApi {
       response = await this.fetchImpl(`${this.apiOrigin}${path}`, {
         method,
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(this.timeoutMs),
+        ...(body !== undefined && { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
       throw new Unreachable((error as Error).name === 'TimeoutError' ? 'timed out' : 'no connection');

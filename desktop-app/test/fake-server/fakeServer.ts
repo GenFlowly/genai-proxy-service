@@ -60,6 +60,21 @@ fetch('/api/ping', { headers: { Authorization: 'Bearer ' + ${JSON.stringify(STUB
 </body></html>`;
 }
 
+/** A coding job on the fake server, with what the runner sent for it. */
+export interface FakeJob {
+  job: Record<string, unknown> & { jobId: string };
+  status: 'queued' | 'running' | 'finished' | 'failed' | 'stopped';
+  events: { seq: number; type: string; [key: string]: unknown }[];
+  result?: Record<string, unknown>;
+  failure?: { code: string; params: Record<string, string> };
+}
+
+/** A job as job.response.json has it, with these changes. */
+export function contractJob(overrides: Record<string, unknown> = {}, settings: Record<string, unknown> = {}): FakeJob['job'] {
+  const base = contract('job.response.json');
+  return { ...base, status: 'running', lastSeq: 0, ...overrides, settings: { ...(base.settings as object), ...settings } } as unknown as FakeJob['job'];
+}
+
 /**
  * An in-process stand-in for our server. It records every request, serves the stub page, and can
  * fail on purpose, so tests can check retries, order and idempotency.
@@ -80,7 +95,68 @@ export class FakeServer {
       return { json: { ...contract('runner.response.json'), runnerId: body.runnerId, deviceName: body.deviceName,
         appVersion: body.appVersion, adapters: body.adapters ?? [], lastHeartbeat: new Date().toISOString() } };
     });
-    this.route('POST /api/v1/desktop/runners/:runnerId/heartbeat', () => ({ json: { stopJobIds: [] } }));
+    this.route('POST /api/v1/desktop/runners/:runnerId/heartbeat', () => ({
+      json: { stopJobIds: [...this.jobs.values()].filter((j) => j.status === 'stopped').map((j) => j.job.jobId) },
+    }));
+    this.route('GET /api/v1/desktop/runners/:runnerId/jobs/next', async () => {
+      const next = [...this.jobs.values()].find((j) => j.status === 'queued');
+      if (!next) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return { status: 204 };
+      }
+      next.status = 'running';
+      return { json: next.job };
+    });
+    this.route('POST /api/v1/desktop/runners/:runnerId/jobs/:jobId/events', (req) => {
+      const job = this.jobs.get(req.params.jobId);
+      if (!job) return { status: 404, json: { code: 'DESKTOP_JOB_NOT_FOUND' } };
+      if (job.status !== 'running') return { status: 409, json: { code: 'DESKTOP_JOB_NOT_RUNNING', params: { status: job.status } } };
+      const events = JSON.parse(req.body).events as FakeJob['events'];
+      if (events[0].seq > job.events.length + 1) {
+        return { status: 409, json: { ...contract('gap.response.json'), params: { jobId: job.job.jobId, expectedSeq: String(job.events.length + 1) } } };
+      }
+      for (const event of events) if (event.seq === job.events.length + 1) job.events.push(event);
+      return { json: { jobId: job.job.jobId, lastSeq: job.events.length, accepted: events.length } };
+    });
+    this.route('POST /api/v1/desktop/runners/:runnerId/jobs/:jobId/finish', (req) => this.end(req.params.jobId, 'finished', (job) => {
+      job.result = JSON.parse(req.body).result;
+    }));
+    this.route('POST /api/v1/desktop/runners/:runnerId/jobs/:jobId/fail', (req) => this.end(req.params.jobId, 'failed', (job) => {
+      job.failure = JSON.parse(req.body);
+    }));
+    this.route('PUT /api/v1/coding-preferences/:scope/:id', (req) => ({
+      json: { ...contract('preference.response.json'), scope: req.params.scope, id: req.params.id, level: JSON.parse(req.body).level },
+    }));
+  }
+
+  /** The jobs, by id: queue one with queueJob, stop it with stopJob. */
+  readonly jobs = new Map<string, FakeJob>();
+
+  queueJob(job: FakeJob['job']): FakeJob {
+    const entry: FakeJob = { job, status: 'queued', events: [] };
+    this.jobs.set(job.jobId, entry);
+    return entry;
+  }
+
+  /** Stops a job as the run does: the runner learns from its next heartbeat. */
+  stopJob(jobId: string): void {
+    const job = this.jobs.get(jobId);
+    if (job && (job.status === 'queued' || job.status === 'running')) job.status = 'stopped';
+  }
+
+  /** The preferences the runner saved. */
+  savedPreferences(): { scope: string; id: string; level: string }[] {
+    return this.requests.filter((r) => r.method === 'PUT' && r.path.startsWith('/api/v1/coding-preferences/'))
+      .map((r) => ({ scope: r.params.scope, id: r.params.id, level: JSON.parse(r.body).level }));
+  }
+
+  private end(jobId: string, status: 'finished' | 'failed', keep: (job: FakeJob) => void): RouteReply {
+    const job = this.jobs.get(jobId);
+    if (!job) return { status: 404, json: { code: 'DESKTOP_JOB_NOT_FOUND' } };
+    if (job.status !== 'running') return { status: 409, json: { code: 'DESKTOP_JOB_NOT_RUNNING', params: { status: job.status } } };
+    job.status = status;
+    keep(job);
+    return { json: { ...job.job, status } };
   }
 
   /** The runner's registrations and heartbeats so far. */
@@ -218,6 +294,11 @@ export class FakeServer {
     if (result.html !== undefined) {
       res.writeHead(result.status ?? 200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(result.html);
+      return;
+    }
+    if (result.status === 204) {
+      res.writeHead(204);
+      res.end();
       return;
     }
     res.writeHead(result.status ?? 200, { 'content-type': 'application/json' });

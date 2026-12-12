@@ -1,0 +1,92 @@
+import { PERMISSION_LEVELS, PermissionLevel } from '../adapters/types';
+import { Approval, ApprovalRequest, Remember } from '../runner/jobLoop';
+import { Workspace } from '../runner/workspaces';
+import { dataPage, escapeAttribute, escapeText } from './page';
+
+/** Where our local pages send their answers; the window catches the navigation, nothing loads. */
+export const APPROVE_URL = 'https://approve.unbiase.invalid/';
+export const WORKSPACES_URL = 'https://workspaces.unbiase.invalid/';
+
+export const LEVEL_LABELS: Record<PermissionLevel, { label: string; detail: string }> = {
+  read: { label: 'Read only', detail: 'It reads the folder and answers. Nothing is changed.' },
+  edit: { label: 'Edit files', detail: 'It reads and edits files. It runs no commands.' },
+  edit_and_run: { label: 'Edit files and run commands', detail: 'It edits files and runs commands, such as tests, in the folder.' },
+};
+
+const REMEMBER_LABELS: Record<Remember, string> = { chat: 'For this chat', project: 'For this project', run: 'For this run only' };
+
+const STYLE = `:root{color-scheme:light dark;--fg:#1f2328;--muted:#656d76;--bg:#fff;--line:#d0d7de;--well:#f6f8fa;--accent:#0969da;--accent-fg:#fff}
+@media (prefers-color-scheme:dark){:root{--fg:#e6edf3;--muted:#8d96a0;--bg:#0d1117;--line:#30363d;--well:#161b22;--accent:#2f81f7}}
+*{box-sizing:border-box}body{font:14px/1.45 -apple-system,system-ui,sans-serif;margin:0;color:var(--fg);background:var(--bg)}
+main{padding:20px 24px 16px}h1{font-size:17px;margin:0 0 12px}h2{font-size:13px;margin:16px 0 6px}
+dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0}dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}
+blockquote{margin:0;padding:8px 10px;background:var(--well);border:1px solid var(--line);border-radius:6px;white-space:pre-wrap;max-height:120px;overflow:auto;font-size:13px}
+fieldset{border:0;margin:0;padding:0}label{display:flex;gap:8px;align-items:flex-start;padding:4px 0}label small{display:block;color:var(--muted)}
+footer{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
+a.button,button{font:inherit;padding:5px 14px;border-radius:6px;border:1px solid var(--line);background:var(--well);color:var(--fg);text-decoration:none;cursor:default}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
+table{width:100%;border-collapse:collapse}td{padding:8px 4px;border-top:1px solid var(--line);vertical-align:top}td.actions{white-space:nowrap;text-align:right}
+td.actions a{margin-left:12px;color:var(--accent);text-decoration:none}p.empty{color:var(--muted)}`;
+
+function page(title: string, body: string, formAction: string): string {
+  const csp = `default-src 'none'; style-src 'unsafe-inline'; form-action ${formAction}`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${escapeAttribute(csp)}">
+<title>${escapeText(title)}</title><style>${STYLE}</style></head><body><main>${body}</main></body></html>`;
+}
+
+/** The dialog that asks how far the coding agent may go before it starts. */
+export function approvalPage(request: ApprovalRequest): string {
+  const facts = [
+    request.agentName && ['Agent', request.agentName],
+    request.stepName && ['Step', request.stepName],
+    ['Coding agent', request.cli],
+    ['Folder', request.folder],
+  ].filter((fact): fact is string[] => !!fact);
+  const levels = request.levels.map((level) => `<label><input type="radio" name="level" value="${level}"${level === request.suggested ? ' checked' : ''}>
+<span>${escapeText(LEVEL_LABELS[level].label)}<small>${escapeText(LEVEL_LABELS[level].detail)}</small></span></label>`).join('');
+  const remember = request.remember.map((choice) => `<label><input type="radio" name="remember" value="${choice}"${choice === request.remember[0] ? ' checked' : ''}>
+<span>${escapeText(REMEMBER_LABELS[choice])}</span></label>`).join('');
+  const title = `Run ${request.cli}?`;
+  return dataPage(page(title, `<h1>${escapeText(title)}</h1>
+<dl>${facts.map(([name, value]) => `<dt>${escapeText(name)}</dt><dd>${escapeText(value)}</dd>`).join('')}</dl>
+<h2>Prompt</h2><blockquote>${escapeText(request.prompt)}</blockquote>
+<form method="get" action="${APPROVE_URL}run">
+<h2>What it may do</h2><fieldset>${levels}</fieldset>
+<h2>Remember this choice</h2><fieldset>${remember}</fieldset>
+<footer><a class="button" href="${APPROVE_URL}cancel">Cancel</a><button class="primary" type="submit" autofocus>Run</button></footer>
+</form>`, APPROVE_URL));
+}
+
+/** The answer an approval page navigated to: null for Cancel, or for anything the request didn't offer. */
+export function parseApproval(rawUrl: string, request: ApprovalRequest): Approval | null {
+  if (!rawUrl.startsWith(`${APPROVE_URL}run?`)) return null;
+  const params = new URL(rawUrl).searchParams;
+  const level = params.get('level') as PermissionLevel | null;
+  const remember = params.get('remember') as Remember | null;
+  if (!level || !PERMISSION_LEVELS.includes(level) || !request.levels.includes(level)) return null;
+  if (!remember || !request.remember.includes(remember)) return null;
+  return { level, remember };
+}
+
+/** The Workspaces window: each workspace's folder on this Mac, to change or forget. */
+export function workspacesPage(workspaces: Workspace[]): string {
+  const rows = workspaces.map(({ name, folder }) => {
+    const query = `?name=${encodeURIComponent(name)}`;
+    return `<tr><td><strong>${escapeText(name)}</strong><br><small>${escapeText(folder)}</small></td>
+<td class="actions"><a href="${escapeAttribute(`${WORKSPACES_URL}change${query}`)}">Change…</a><a href="${escapeAttribute(`${WORKSPACES_URL}forget${query}`)}">Forget</a></td></tr>`;
+  }).join('');
+  const body = workspaces.length
+    ? `<table>${rows}</table>`
+    : '<p class="empty">No folders yet. The first time a Coding agent step uses a workspace, Unbiase Code asks which folder it is.</p>';
+  return dataPage(page('Workspaces', `<h1>Workspaces</h1>${body}`, WORKSPACES_URL));
+}
+
+export type WorkspaceAction = { action: 'change' | 'forget'; name: string };
+
+export function parseWorkspaceAction(rawUrl: string): WorkspaceAction | null {
+  if (!rawUrl.startsWith(WORKSPACES_URL)) return null;
+  const url = new URL(rawUrl);
+  const action = url.pathname.slice(1);
+  const name = url.searchParams.get('name');
+  return (action === 'change' || action === 'forget') && name ? { action, name } : null;
+}

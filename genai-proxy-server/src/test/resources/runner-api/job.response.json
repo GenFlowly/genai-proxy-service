@@ -9,7 +9,9 @@
     "workspace": "genai-proxy-service",
     "maxLevel": null,
     "timeLimitMinutes": 30,
-    "outputKey": "coding_result"
+    "outputKey": "coding_result",
+    "stepName": "Fix the build",
+    "agentName": "Site fixer"
   },
   "prompt": "Fix the failing test in src/agentPath.ts.",
   "preferences": {

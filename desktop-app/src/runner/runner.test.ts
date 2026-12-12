@@ -1,5 +1,5 @@
 import { ApiReply, Unreachable } from './api';
-import { BACKOFF_MS, HEARTBEAT_MS, Runner, RunnerState } from './runner';
+import { BACKOFF_MS, HEARTBEAT_MS, JOB_HEARTBEAT_MS, Runner, RunnerState } from './runner';
 
 const OK: ApiReply = { status: 200, body: {} };
 const ADAPTERS = [{ id: 'claude-code', installed: true, version: '2.1.309', signedIn: true }];
@@ -7,10 +7,11 @@ const ADAPTERS = [{ id: 'claude-code', installed: true, version: '2.1.309', sign
 function setup() {
   const api = { register: jest.fn(async (): Promise<ApiReply> => OK), heartbeat: jest.fn(async (): Promise<ApiReply> => OK) };
   const log = jest.fn();
-  const runner = new Runner({ api, runnerId: 'r-1', deviceName: 'Mac', appVersion: '0.1.0', adapters: async () => ADAPTERS, log });
+  const onStopJobs = jest.fn();
+  const runner = new Runner({ api, runnerId: 'r-1', deviceName: 'Mac', appVersion: '0.1.0', adapters: async () => ADAPTERS, log, onStopJobs });
   const states: RunnerState['kind'][] = [];
   runner.onState((state) => states.push(state.kind));
-  return { api, log, runner, states };
+  return { api, log, runner, states, onStopJobs };
 }
 
 describe('Runner', () => {
@@ -40,6 +41,51 @@ describe('Runner', () => {
     await jest.advanceTimersByTimeAsync(HEARTBEAT_MS * 4);
     expect(api.heartbeat).toHaveBeenCalledTimes(2);
     expect(runner.state.kind).toBe('signed-out');
+  });
+
+  it('while a job runs: shows it, beats every second and passes on the jobs the server stopped', async () => {
+    const { api, runner, states, onStopJobs } = setup();
+    runner.signIn();
+    await jest.advanceTimersByTimeAsync(0);
+    runner.setJob({ step: 'Fix the build', agent: 'Claude Code' });
+    expect(runner.state).toEqual({ kind: 'running', step: 'Fix the build', agent: 'Claude Code' });
+    await jest.advanceTimersByTimeAsync(JOB_HEARTBEAT_MS * 3);
+    expect(api.heartbeat).toHaveBeenCalledTimes(3);
+    api.heartbeat.mockResolvedValueOnce({ status: 200, body: { stopJobIds: ['job_1'] } });
+    await jest.advanceTimersByTimeAsync(JOB_HEARTBEAT_MS);
+    expect(onStopJobs).toHaveBeenCalledWith(['job_1']);
+    runner.setJob(null);
+    expect(runner.state.kind).toBe('connected');
+    await jest.advanceTimersByTimeAsync(HEARTBEAT_MS - 1);
+    expect(api.heartbeat).toHaveBeenCalledTimes(4);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(api.heartbeat).toHaveBeenCalledTimes(5);
+    expect(states).toEqual(['connecting', 'connected', 'running', 'connected']);
+  });
+
+  it('a job that starts during a heartbeat keeps a single heartbeat going', async () => {
+    const { api, runner } = setup();
+    let answer: (reply: ApiReply) => void = () => undefined;
+    runner.signIn();
+    await jest.advanceTimersByTimeAsync(0);
+    api.heartbeat.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await jest.advanceTimersByTimeAsync(HEARTBEAT_MS);
+    runner.setJob({ step: 'Fix', agent: 'Claude Code' });
+    answer(OK);
+    await jest.advanceTimersByTimeAsync(JOB_HEARTBEAT_MS * 5);
+    expect(api.heartbeat).toHaveBeenCalledTimes(6);
+  });
+
+  it('offline during a job, then back: the job shows again', async () => {
+    const { api, runner } = setup();
+    runner.signIn();
+    await jest.advanceTimersByTimeAsync(0);
+    runner.setJob({ step: 'Fix', agent: 'Claude Code' });
+    api.heartbeat.mockRejectedValueOnce(new Unreachable('down'));
+    await jest.advanceTimersByTimeAsync(JOB_HEARTBEAT_MS);
+    expect(runner.state.kind).toBe('offline');
+    await jest.advanceTimersByTimeAsync(BACKOFF_MS[0]);
+    expect(runner.state).toEqual({ kind: 'running', step: 'Fix', agent: 'Claude Code' });
   });
 
   it('backs off 1, 2, 4, 8 … up to 60 s while the server is unreachable, and a success resets it', async () => {

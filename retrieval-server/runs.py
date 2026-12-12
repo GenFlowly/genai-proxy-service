@@ -174,6 +174,7 @@ def _resolve_durable_graph(customer_id: str, graph_id, checkpointer, snapshot: d
         attach_routes(graph_record, node_configs)
         attach_step_order(graph_record, node_configs)
         node_name_map = {n["nodeId"]: n.get("name") or n["nodeType"] for n in nodes}
+        coding_agent.attach_names(graph_record, node_type_map, node_name_map, node_configs)
         return graph, node_type_map, node_name_map, node_configs, streaming_nodes, max_iterations
     if graph_id:
         graph_data = get_graph_and_nodes_by_id(graph_id)
@@ -195,6 +196,7 @@ def _resolve_durable_graph(customer_id: str, graph_id, checkpointer, snapshot: d
     attach_routes(graph_record, node_configs)
     attach_step_order(graph_record, node_configs)
     node_name_map = {n["nodeId"]: n.get("name") or n["nodeType"] for n in nodes}
+    coding_agent.attach_names(graph_record, node_type_map, node_name_map, node_configs)
     return graph, node_type_map, node_name_map, node_configs, streaming_nodes, max_iterations
 
 

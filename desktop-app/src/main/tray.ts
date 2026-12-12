@@ -3,6 +3,7 @@ import { RunnerState, stateLabel } from '../runner/runner';
 
 export interface TrayActions {
   showWindow(): void;
+  openWorkspaces(): void;
   openLogs(): void;
 }
 
@@ -17,6 +18,7 @@ export function trayMenuTemplate(state: RunnerState, actions: TrayActions): Menu
     { id: 'state', label: stateLabel(state), enabled: false },
     { type: 'separator' },
     { label: 'Show Unbiase Code', click: () => actions.showWindow() },
+    { label: 'Workspaces…', click: () => actions.openWorkspaces() },
     { label: 'Open Logs Folder', click: () => actions.openLogs() },
   ];
 }

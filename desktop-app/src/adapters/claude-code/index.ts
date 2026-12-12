@@ -1,5 +1,5 @@
 import { execFile } from 'child_process';
-import { startCli } from '../cliProcess';
+import { startCli, cliEnv } from '../cliProcess';
 import { EventQueue } from '../queue';
 import { resolveCli } from '../shellPath';
 import { Adapter, AdapterErrorCode, AgentEvent, AgentRun, CheckResult, PermissionLevel, RunResult, StartOptions } from '../types';
@@ -44,9 +44,9 @@ function problem(code: AdapterErrorCode, params: Record<string, string> = {}) {
   return { code, params: { agent: NAME, ...params }, message: MESSAGES[code](params) };
 }
 
-function run(file: string, args: string[], searchPath: string): Promise<{ code: number; stdout: string }> {
+function run(file: string, args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number; stdout: string }> {
   return new Promise((resolve) => {
-    execFile(file, args, { timeout: 15_000, env: { ...process.env, PATH: searchPath } }, (error, stdout) => {
+    execFile(file, args, { timeout: 15_000, env }, (error, stdout) => {
       const code = error ? (typeof (error as NodeJS.ErrnoException).code === 'number' ? Number((error as NodeJS.ErrnoException).code) : 1) : 0;
       resolve({ code, stdout: stdout ?? '' });
     });
@@ -69,7 +69,12 @@ function failedRun(code: AdapterErrorCode, params: Record<string, string>): Agen
   return { events: queue, result: Promise.resolve({ status: 'failed', exitCode: null, error: { code, params: { agent: NAME, ...params } } }), stop: async () => undefined };
 }
 
-export function createClaudeCodeAdapter(options: { isPackaged: boolean }): Adapter {
+/** Claude Code's own variables, which a person may set for it: their key, their config folder. */
+const OWN_ENV = ['ANTHROPIC_API_KEY', 'CLAUDE_CONFIG_DIR'];
+
+/** `passEnv`: more variables the CLI gets, for tests (the fake CLI's fixture). */
+export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?: readonly string[] }): Adapter {
+  const passEnv = [...OWN_ENV, ...(options.passEnv ?? [])];
   const args = (start: StartOptions): string[] => [
     '-p', start.prompt,
     '--output-format', 'stream-json', '--verbose',
@@ -89,16 +94,17 @@ export function createClaudeCodeAdapter(options: { isPackaged: boolean }): Adapt
     async check(): Promise<CheckResult> {
       const { file, searchPath } = await resolveCli(ID, BINARY, options.isPackaged);
       if (!file) return { installed: false, problem: problem('CODING_AGENT_CLI_MISSING') };
-      const version = /(\d+\.\d+\.\d+)/.exec((await run(file, ['--version'], searchPath)).stdout)?.[1];
+      const env = cliEnv(searchPath, passEnv);
+      const version = /(\d+\.\d+\.\d+)/.exec((await run(file, ['--version'], env)).stdout)?.[1];
       // `claude auth status` prints JSON and exits 1 when signed out; it also prints the email, which isn't kept.
-      const signedIn = isLoggedIn((await run(file, ['auth', 'status'], searchPath)).stdout);
+      const signedIn = isLoggedIn((await run(file, ['auth', 'status'], env)).stdout);
       return { installed: true, version, signedIn, ...(!signedIn && { problem: problem('CODING_AGENT_CLI_SIGNED_OUT') }) };
     },
 
     async start(start: StartOptions): Promise<AgentRun> {
       const { file, searchPath } = await resolveCli(ID, BINARY, options.isPackaged);
       if (!file) return failedRun('CODING_AGENT_CLI_MISSING', {});
-      const cli = startCli(file, args(start), { cwd: start.folder, env: { ...process.env, PATH: searchPath } });
+      const cli = startCli(file, args(start), { cwd: start.folder, env: cliEnv(searchPath, passEnv) });
       const parser = new ClaudeCodeParser();
       const queue = new EventQueue<AgentEvent>();
       let unsupported = false;

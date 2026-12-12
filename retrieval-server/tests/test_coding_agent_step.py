@@ -89,12 +89,22 @@ class NodeTest(unittest.IsolatedAsyncioTestCase):
         args, kwargs = self.create.await_args
         self.assertEqual(args[:5], ("CU1", "run_1", NODE, "r1", {
             "agent": "claude-code", "model": None, "workspace": "website", "maxLevel": "edit",
-            "timeLimitMinutes": 20, "outputKey": "fix", "activityStepId": f"{NODE}:1"}))
+            "timeLimitMinutes": 20, "outputKey": "fix", "activityStepId": f"{NODE}:1",
+            "stepName": None, "agentName": None}))
         self.assertEqual(args[5], "Fix this: the pricing test")
         self.assertEqual((kwargs["preferences"]["level"], kwargs["preferences"]["source"]), ("edit", "step"))
         self.assertEqual(kwargs["job_id"], coding_agent.job_id_for("run_1", NODE, 1))
         self.assertEqual(self.interrupts, [{"type": "coding_agent", "node": NODE,
                                             "job": kwargs["job_id"], "time_limit_sec": 1200}])
+
+    async def test_the_job_names_the_step_and_its_agent(self):
+        configs = {NODE: dict(CONFIG), "NODLLM": {"input_template": "x"}}
+        coding_agent.attach_names({"name": "Site fixer"}, {NODE: "CODING_AGENT", "NODLLM": "LLM"},
+                                  {NODE: "Fix the build", "NODLLM": "Plan"}, configs)
+        self.assertNotIn(coding_agent.STEP_NAME_KEY, configs["NODLLM"])
+        await self._run(_state(node_configs=configs))
+        settings = self.create.await_args.args[4]
+        self.assertEqual((settings["stepName"], settings["agentName"]), ("Fix the build", "Site fixer"))
 
     async def test_a_resumed_step_finds_its_job_and_creates_none(self):
         await self._run(_state(), job={"job_id": "existing", "status": "finished"}, online=False)
@@ -124,6 +134,7 @@ class NodeTest(unittest.IsolatedAsyncioTestCase):
              "CODING_AGENT_MODEL_UNKNOWN", {"agent": "Claude Code", "model": "x"}),
             ({"status": "failed", "code": "CODING_AGENT_UNSUPPORTED_VERSION", "params": {"agent": "Claude Code", "version": "3.0.0"}},
              "CODING_AGENT_UNSUPPORTED_VERSION", {"agent": "Claude Code", "version": "3.0.0"}),
+            ({"status": "failed", "code": "CODING_AGENT_STOPPED"}, "CODING_AGENT_STOPPED", {}),
             ({"status": "failed", "code": "SOMETHING_ELSE"}, "CODING_AGENT_FAILED", {}),
             ({"status": "timeout"}, "CODING_AGENT_TIME_LIMIT", {"minutes": "20"}),
             (None, "CODING_AGENT_FAILED", {}),

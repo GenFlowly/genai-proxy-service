@@ -2,6 +2,8 @@ import { AdapterInfo, ApiReply, RunnerApi, Unreachable } from './api';
 import { LogFields } from './log';
 
 export const HEARTBEAT_MS = 15_000;
+/** While a job runs: a Stop reaches the runner on a heartbeat, so it ends the CLI within about 2 s. */
+export const JOB_HEARTBEAT_MS = 1_000;
 /** Waits between attempts after the server can't be reached. */
 export const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000];
 
@@ -41,6 +43,9 @@ export interface RunnerOptions {
   adapters: () => Promise<AdapterInfo[]>;
   log: (event: string, fields?: LogFields) => void;
   heartbeatMs?: number;
+  jobHeartbeatMs?: number;
+  /** The server stopped these jobs. */
+  onStopJobs?: (jobIds: string[]) => void;
   timers?: Timers;
 }
 
@@ -56,6 +61,7 @@ export class Runner {
   private generation = 0;
   private readonly listeners: ((state: RunnerState) => void)[] = [];
   private readonly timers: Timers;
+  private job: { step: string; agent: string } | null = null;
 
   constructor(private readonly options: RunnerOptions) {
     this.timers = options.timers ?? { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout) };
@@ -83,6 +89,18 @@ export class Runner {
     this.options.log('signed out');
   }
 
+  /** A job started (its step and coding agent) or ended (null): heartbeats come every second while it runs. */
+  setJob(job: { step: string; agent: string } | null): void {
+    this.job = job;
+    if (this.current.kind !== 'connected' && this.current.kind !== 'running') return;
+    this.set(this.online());
+    // A heartbeat in flight schedules the next one itself; one that is waiting moves to the new pace.
+    if (this.timer !== null) {
+      const generation = this.generation;
+      this.schedule(() => void this.beat(generation), this.interval());
+    }
+  }
+
   /** Stops all work, for quitting the app. */
   stop(): void {
     this.cancel();
@@ -97,9 +115,9 @@ export class Runner {
     if (!reply || generation !== this.generation) return;
     if (reply.status === 200) {
       this.attempt = 0;
-      this.set({ kind: 'connected' });
+      this.set(this.online());
       this.options.log('connected', { runnerId: this.options.runnerId });
-      this.schedule(() => void this.beat(generation), this.options.heartbeatMs ?? HEARTBEAT_MS);
+      this.schedule(() => void this.beat(generation), this.interval());
     } else {
       this.failed(reply, generation, 'register');
     }
@@ -109,14 +127,24 @@ export class Runner {
     const reply = await this.attemptCall(async () => this.options.api.heartbeat(this.options.runnerId, { adapters: await this.options.adapters() }), generation);
     if (!reply || generation !== this.generation) return;
     if (reply.status === 200) {
-      if (this.current.kind === 'offline') this.set({ kind: 'connected' });
-      this.schedule(() => void this.beat(generation), this.options.heartbeatMs ?? HEARTBEAT_MS);
+      if (this.current.kind === 'offline') this.set(this.online());
+      const stopJobIds = (reply.body as { stopJobIds?: unknown } | null)?.stopJobIds;
+      if (Array.isArray(stopJobIds) && stopJobIds.length) this.options.onStopJobs?.(stopJobIds.filter((id): id is string => typeof id === 'string'));
+      this.schedule(() => void this.beat(generation), this.interval());
     } else if (reply.status === 404) {
       this.options.log('not registered: registering again');
       void this.connect();
     } else {
       this.failed(reply, generation, 'heartbeat');
     }
+  }
+
+  private online(): RunnerState {
+    return this.job ? { kind: 'running', ...this.job } : { kind: 'connected' };
+  }
+
+  private interval(): number {
+    return this.job ? this.options.jobHeartbeatMs ?? JOB_HEARTBEAT_MS : this.options.heartbeatMs ?? HEARTBEAT_MS;
   }
 
   private async registerCall(): Promise<ApiReply> {
@@ -161,7 +189,10 @@ export class Runner {
 
   private schedule(fn: () => void, ms: number): void {
     this.cancel();
-    this.timer = this.timers.setTimeout(fn, ms);
+    this.timer = this.timers.setTimeout(() => {
+      this.timer = null;
+      fn();
+    }, ms);
   }
 
   private cancel(): void {

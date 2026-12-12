@@ -29,6 +29,20 @@ The runner takes coding jobs for this Mac. It lives in the main process (`src/ru
 - **Menu bar:** the logo shows whether it's signed out, connected, offline or running a job. Its menu has Show Unbiase Code and Open Logs Folder.
 - **Log:** `~/Library/Logs/Unbiase Code/runner.log` records what it did. It never contains a token, a prompt or a file's contents; every line is scrubbed of tokens anyway.
 
+## Coding jobs
+
+The runner takes one job at a time (`src/runner/jobLoop.ts`).
+
+- **The folder:** the first time a workspace name comes up, it asks which folder on this Mac it is, then remembers. Folders are kept in `workspaces.json` in the app's user data folder, and the menu bar's **Workspaces…** window changes or forgets them.
+- **The level:** the job carries the permission level our app resolved for the chat, project or agent, capped at the step's most. With none, the run dialog asks, and an answer remembered "for this chat" or "for this project" is saved in our app, not on the Mac. Cancel fails the step with "run not approved".
+- **The run:** the coding agent runs in the folder with only PATH, the system basics and its own variables, never the app's. Its events go to the server in numbered batches that survive a dropped connection.
+- **The result:** the final answer, files changed, exit status, usage, the git details from before and after, and `git diff` against where the run started, capped at 2 MB.
+- **Ending a job early:**
+  - Stop reaches the runner on its heartbeat, which comes every second while a job runs. The CLI then ends within about 2 s.
+  - Quitting ends the CLI and reports the job as stopped.
+  - A job a crash cut off is reported as disconnected on the next launch (`current-job.json`).
+- **Dialogs:** they're local pages with no Node and no preload, and their answers come back as navigations the main process catches. For end-to-end tests, `GENFLOWLY_TEST_FOLDER` answers the native folder picker in an unpackaged app.
+
 ## Adapters
 
 An adapter runs one coding CLI headless and turns what it prints into our events (`src/adapters/types.ts`):

@@ -4,12 +4,15 @@ import path from 'path';
 import { createClaudeCodeAdapter } from '../adapters/claude-code';
 import { AdapterRegistry } from '../adapters/registry';
 import { RunnerApi } from '../runner/api';
+import { JobLoop } from '../runner/jobLoop';
 import { RunnerLog } from '../runner/log';
 import { Runner, RunnerState, stateLabel } from '../runner/runner';
 import { TokenCapture } from '../runner/tokenCapture';
+import { Workspaces } from '../runner/workspaces';
 import { readBuildTarget } from './buildTarget';
 import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage } from './browserSignIn';
 import { AppConfig, resolveConfig } from './config';
+import { ElectronJobDialogs } from './electronDialogs';
 import { loadErrorPage } from './loadError';
 import { trayIconName, trayMenuTemplate } from './tray';
 import { buildMenuTemplate } from './menu';
@@ -30,16 +33,18 @@ if (!app.isPackaged && process.env.GENFLOWLY_USER_DATA_DIR) {
 
 // Held for the app's life: a tray the garbage collector takes leaves the menu bar.
 let tray: Tray | null = null;
+// The web app's window; the run dialog and the Workspaces window are others.
+let mainWindow: BrowserWindow | null = null;
 
 function showWindow(): void {
-  const [window] = BrowserWindow.getAllWindows();
-  if (!window) return;
+  const window = mainWindow;
+  if (!window || window.isDestroyed()) return;
   if (window.isMinimized()) window.restore();
   window.show();
   window.focus();
 }
 
-function showRunnerState(state: RunnerState, logsFolder: string): void {
+function showRunnerState(state: RunnerState, logsFolder: string, openWorkspaces: () => void): void {
   if (!tray) {
     tray = new Tray(nativeImage.createFromPath(path.join(ASSETS, `${trayIconName(state)}.png`)));
   }
@@ -47,6 +52,7 @@ function showRunnerState(state: RunnerState, logsFolder: string): void {
   tray.setToolTip(`${app.getName()}: ${stateLabel(state)}`);
   tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(state, {
     showWindow,
+    openWorkspaces,
     openLogs: () => void shell.openPath(logsFolder),
   })));
 }
@@ -59,15 +65,30 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const capture = new TokenCapture([config.apiOrigin], { signedIn: () => runner.signIn(), signedOut: () => runner.signOut() });
   const log = new RunnerLog(path.join(app.getPath('logs'), 'runner.log'), () => [capture.current()]);
   const heartbeatMs = !app.isPackaged && process.env.GENFLOWLY_TEST_HEARTBEAT_MS ? Number(process.env.GENFLOWLY_TEST_HEARTBEAT_MS) : undefined;
+  const api = new RunnerApi(config.apiOrigin, () => capture.current());
+  const workspaces = new Workspaces(path.join(app.getPath('userData'), 'workspaces.json'));
+  const dialogs = new ElectronJobDialogs(!app.isPackaged ? process.env.GENFLOWLY_TEST_FOLDER : undefined);
+  const jobs = new JobLoop({
+    api,
+    runnerId,
+    adapters,
+    workspaces,
+    dialogs,
+    currentJobPath: path.join(app.getPath('userData'), 'current-job.json'),
+    log: (event, fields) => log.write(event, fields),
+    onJob: (running) => runner.setJob(running && { step: running.job.settings.stepName ?? 'Coding agent', agent: running.cli }),
+  });
   const runner = new Runner({
-    api: new RunnerApi(config.apiOrigin, () => capture.current()),
+    api,
     runnerId,
     deviceName: os.hostname(),
     appVersion: app.getVersion(),
     adapters: () => adapters.infos(),
     log: (event, fields) => log.write(event, fields),
     heartbeatMs,
+    onStopJobs: (jobIds) => jobs.stopJobs(jobIds),
   });
+  const openWorkspaces = () => dialogs.openWorkspaces(workspaces);
   const apiUrls = [`${config.apiOrigin}/api/*`];
   session.defaultSession.webRequest.onBeforeSendHeaders({ urls: apiUrls }, (details, callback) => {
     capture.observeRequest(details.url, details.requestHeaders);
@@ -80,15 +101,38 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     callback({});
   });
   runner.onState((state) => {
-    showRunnerState(state, log.folder);
+    showRunnerState(state, log.folder, openWorkspaces);
     log.write('state', { state: state.kind });
+    if (state.kind === 'connected' || state.kind === 'running') jobs.start();
+    if (state.kind === 'signed-out') jobs.pause();
   });
-  showRunnerState(runner.state, log.folder);
+  showRunnerState(runner.state, log.folder, openWorkspaces);
   log.write('started', { runnerId, version: app.getVersion() });
-  app.on('before-quit', () => runner.stop());
+  let quitting = false;
+  app.on('before-quit', (event) => {
+    if (quitting) return;
+    quitting = true;
+    if (!jobs.running) {
+      runner.stop();
+      return;
+    }
+    // The coding agent is ended and its job reported as stopped before the app goes.
+    event.preventDefault();
+    void jobs.quit().finally(() => {
+      runner.stop();
+      app.quit();
+    });
+  });
   if (!app.isPackaged) {
     // End-to-end tests read the runner's state from the main process.
-    (globalThis as { __unbiaseRunner?: unknown }).__unbiaseRunner = { state: () => runner.state, label: () => stateLabel(runner.state), logs: log.folder };
+    (globalThis as { __unbiaseRunner?: unknown }).__unbiaseRunner = {
+      state: () => runner.state,
+      label: () => stateLabel(runner.state),
+      logs: log.folder,
+      job: () => jobs.running?.jobId ?? null,
+      workspaces: () => workspaces.list(),
+      openWorkspaces,
+    };
   }
   return runner;
 }
@@ -130,6 +174,10 @@ function createMainWindow(config: AppConfig): BrowserWindow {
     if (isMainFrame && errorCode !== -3) void window.loadURL(loadErrorPage(config.startUrl, description));
   });
   window.once('ready-to-show', () => window.show());
+  window.on('closed', () => {
+    if (mainWindow === window) mainWindow = null;
+  });
+  mainWindow = window;
   void window.loadURL(config.startUrl);
   return window;
 }
@@ -152,23 +200,19 @@ async function start(): Promise<void> {
   Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate(app.getName(), opener)));
   if (!app.isPackaged) app.dock?.setIcon(path.join(ASSETS, 'icon.png'));
 
-  const adapters = new AdapterRegistry([createClaudeCodeAdapter({ isPackaged: app.isPackaged })]);
+  // Unpackaged runs may pass the fake coding CLI its fixture; a packaged app passes nothing of its own.
+  const passEnv = !app.isPackaged ? (process.env.GENFLOWLY_CLI_PASS_ENV ?? '').split(',').filter(Boolean) : [];
+  const adapters = new AdapterRegistry([createClaudeCodeAdapter({ isPackaged: app.isPackaged, passEnv })]);
   startRunner(config, runnerId, adapters);
   createMainWindow(config);
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createMainWindow(config);
+    if (!mainWindow || mainWindow.isDestroyed()) createMainWindow(config);
   });
 }
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    const [window] = BrowserWindow.getAllWindows();
-    if (window) {
-      if (window.isMinimized()) window.restore();
-      window.focus();
-    }
-  });
+  app.on('second-instance', () => showWindow());
   void app.whenReady().then(start);
 }

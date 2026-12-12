@@ -2,7 +2,7 @@ import { _electron as electron, ElectronApplication, Page, TestInfo } from '@pla
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { FAKE_CLI_PATH, fixturePath } from '../fake-cli/fakeCli';
+import { FAKE_CLI_ENV, FAKE_CLI_PATH, fixturePath } from '../fake-cli/fakeCli';
 
 export const APP_DIR = path.join(__dirname, '..', '..');
 export const LIVE = process.env.E2E_TARGET === 'local';
@@ -15,6 +15,7 @@ export const LIVE_PROFILE_DIR = path.join(os.homedir(), 'Library', 'Application 
  */
 export const FAKE_CLAUDE_CODE_ENV: Record<string, string> = {
   GENFLOWLY_CLI_PATH_CLAUDE_CODE: FAKE_CLI_PATH,
+  GENFLOWLY_CLI_PASS_ENV: FAKE_CLI_ENV.join(','),
   FAKE_CLI_ANSWERS: JSON.stringify({
     '--version': fixturePath('claude-code', 'version'),
     'auth status': fixturePath('claude-code', 'auth-signed-in'),

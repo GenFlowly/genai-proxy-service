@@ -1,11 +1,12 @@
 import fs from 'fs';
 import { fixturePath } from '../../../test/fake-cli/fakeCli';
 import { describeConformance } from '../../../test/adapters/conformance';
+import { FAKE_CLI_ENV } from '../../../test/fake-cli/fakeCli';
 import { createClaudeCodeAdapter, LEVEL_FLAGS, LEVEL_NOTES } from './index';
 import { ClaudeCodeParser, UnsupportedOutput } from './parser';
 
 describeConformance({
-  make: () => createClaudeCodeAdapter({ isPackaged: false }),
+  make: () => createClaudeCodeAdapter({ isPackaged: false, passEnv: FAKE_CLI_ENV }),
   agent: 'claude-code',
   cliPathEnv: 'GENFLOWLY_CLI_PATH_CLAUDE_CODE',
   levelFlags: {
