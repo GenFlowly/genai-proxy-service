@@ -138,6 +138,28 @@ describe('guardNavigation', () => {
     expect(opener.openExternal).not.toHaveBeenCalled();
   });
 
+  it('lets a takeover keep a navigation or new window, and the window stays put', () => {
+    const fake = fakeContents();
+    const opener = { openExternal: jest.fn() };
+    const takeOver = jest.fn((url: string) => url.includes('/authorize'));
+    guardNavigation(fake.contents, ALLOWED, opener, takeOver);
+    expect(fake.navigate('https://auth.genflowly.com/authorize?state=s').preventDefault).toHaveBeenCalled();
+    expect(fake.openWindow('https://auth.genflowly.com/authorize?state=t')).toEqual({ action: 'deny' });
+    expect(opener.openExternal).not.toHaveBeenCalled();
+    expect(fake.navigate('https://auth.genflowly.com/u/login').preventDefault).not.toHaveBeenCalled();
+    expect(takeOver.mock.calls.map(([url]) => url)).toEqual([
+      'https://auth.genflowly.com/authorize?state=s', 'https://auth.genflowly.com/authorize?state=t', 'https://auth.genflowly.com/u/login',
+    ]);
+  });
+
+  it('never offers a server redirect to the takeover', () => {
+    const fake = fakeContents();
+    const takeOver = jest.fn(() => true);
+    guardNavigation(fake.contents, ALLOWED, { openExternal: jest.fn() }, takeOver);
+    fake.redirect('https://auth.genflowly.com/authorize?state=s');
+    expect(takeOver).not.toHaveBeenCalled();
+  });
+
   it('refuses webviews', () => {
     const fake = fakeContents();
     guardNavigation(fake.contents, ALLOWED, { openExternal: jest.fn() });

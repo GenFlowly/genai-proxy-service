@@ -55,10 +55,21 @@ export interface GuardedContents {
 }
 
 /**
+ * Takes over a navigation or new window the page starts, such as a sign-in that goes through the
+ * browser. True when it did, so the window stays where it is.
+ */
+export type NavigationTakeover = (url: string) => boolean;
+
+/**
  * Keeps the window on our origins. Any other link, any server redirect elsewhere, and every new
  * window the page asks for, opens in the default browser instead.
  */
-export function guardNavigation(contents: GuardedContents, allowedOrigins: readonly string[], opener: ExternalOpener): void {
+export function guardNavigation(
+  contents: GuardedContents,
+  allowedOrigins: readonly string[],
+  opener: ExternalOpener,
+  takeOver: NavigationTakeover = () => false,
+): void {
   const keepOnOrigins = (event: NavigationEvent, url: string) => {
     if (event.isMainFrame === false) return;
     const target = event.url ?? url;
@@ -66,10 +77,16 @@ export function guardNavigation(contents: GuardedContents, allowedOrigins: reado
     event.preventDefault();
     openOutside(target, opener);
   };
-  contents.on('will-navigate', keepOnOrigins);
+  contents.on('will-navigate', (event, url) => {
+    if (event.isMainFrame !== false && takeOver(event.url ?? url)) {
+      event.preventDefault();
+      return;
+    }
+    keepOnOrigins(event, url);
+  });
   contents.on('will-redirect', keepOnOrigins);
   contents.setWindowOpenHandler(({ url }) => {
-    openOutside(url, opener);
+    if (!takeOver(url)) openOutside(url, opener);
     return { action: 'deny' };
   });
   contents.on('will-attach-webview', (event) => event.preventDefault());

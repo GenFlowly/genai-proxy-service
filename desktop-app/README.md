@@ -18,6 +18,17 @@ The window shows the live web app, unchanged. The page gets no access to the Mac
 | `npm run package` | An unsigned app in `out/development/` that shows https://development.genflowly.com. |
 | `npm run package:release` | The same for https://genflowly.com, in `out/production/`. |
 
+## Signing in
+
+Sign-in goes through the default browser, because macOS gives passkeys, Touch ID and Face ID only to real browsers; inside the window a passkey prompt would hang.
+
+1. In the Mac app, the web app asks Auth0 to return to `http://127.0.0.1:47103/callback` (`REACT_APP_DESKTOP_SIGNIN_CALLBACK`, see `genai-react-app/src/utils/desktopApp.ts`). That address must be in the Auth0 application's Allowed Callback URLs.
+2. The Mac app sees the sign-in start (`src/main/browserSignIn.ts`), opens it in the default browser, and shows "Finish signing in in your browser".
+3. After the sign-in, Auth0 sends the browser to the return page, which the Mac app serves on 127.0.0.1 while a sign-in is waiting. It takes only the `state` it opened.
+4. The window loads the web app with the code, and the web app finishes the sign-in. It holds the PKCE secret, so the code is useless to anyone else.
+
+With the variable unset, the web app signs in inside the window, as before.
+
 ## Tests
 
 **Unit tests** (`src/**/*.test.ts`, `test/**/*.test.ts`) never start Electron. Code takes the Electron pieces it needs as parameters, so tests pass fakes.

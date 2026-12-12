@@ -8,18 +8,21 @@ const mockNavigate = jest.fn();
 jest.mock('../config/env', () => ({
     config: {
         auth0: { domain: 'd', clientId: 'c', audience: 'a' },
-        backend: { baseUrl: 'b' }
+        backend: { baseUrl: 'b' },
+        desktop: { signInCallback: 'http://127.0.0.1:47103/callback' },
     }
 }));
 
 // We use a local variable to capture the callback
 let capturedOnRedirect: any = null;
+let capturedAuthorizationParams: any = null;
 
 jest.mock('@auth0/auth0-react', () => {
     const React = require('react');
     return {
         Auth0Provider: (props: any) => {
             capturedOnRedirect = props.onRedirectCallback;
+            capturedAuthorizationParams = props.authorizationParams;
             return React.createElement('div', null, props.children);
         },
         useAuth0: () => ({
@@ -49,6 +52,23 @@ describe('App Redirection', () => {
     beforeEach(() => {
         jest.clearAllMocks();
         capturedOnRedirect = null;
+        capturedAuthorizationParams = null;
+    });
+
+    test('a browser signs in back to this site', () => {
+        render(<MemoryRouter><App /></MemoryRouter>);
+        expect(capturedAuthorizationParams.redirect_uri).toBe(window.location.origin);
+    });
+
+    test("the Mac app signs in through the browser, back to the Mac app's return page", () => {
+        const userAgent = jest.spyOn(window.navigator, 'userAgent', 'get')
+            .mockReturnValue('Mozilla/5.0 Chrome/156.0.0.0 Safari/537.36 GenflowlyDesktop/0.1.0 runner/7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f');
+        try {
+            render(<MemoryRouter><App /></MemoryRouter>);
+            expect(capturedAuthorizationParams.redirect_uri).toBe('http://127.0.0.1:47103/callback');
+        } finally {
+            userAgent.mockRestore();
+        }
     });
 
     test('onRedirectCallback navigates to returnTo if provided', () => {

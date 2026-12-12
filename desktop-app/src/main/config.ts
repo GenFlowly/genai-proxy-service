@@ -10,12 +10,16 @@ export const APP_ORIGINS: Record<BuildTarget, readonly string[]> = {
   production: ['https://genflowly.com', 'https://www.genflowly.com'],
 };
 
+/** Our Auth0, where the web app's sign-in starts. */
+export const AUTH0_ORIGIN = 'https://auth.genflowly.com';
+
 /**
  * Sign-in pages the window may show: Auth0, and the providers its sign-in page offers (Google,
- * Apple, GitHub), which Auth0 redirects to.
+ * Apple, GitHub), which Auth0 redirects to. Used when the web app signs in inside the window; with
+ * a browser sign-in they never load here.
  */
 export const SIGN_IN_ORIGINS: readonly string[] = [
-  'https://auth.genflowly.com',
+  AUTH0_ORIGIN,
   'https://accounts.google.com',
   'https://appleid.apple.com',
   'https://github.com',
@@ -26,6 +30,8 @@ export interface AppConfig {
   startUrl: string;
   /** Origins the window may navigate to. Anything else opens in the default browser. */
   allowedOrigins: string[];
+  /** Where a sign-in starts: our Auth0, or a test's own page. */
+  signInOrigin: string;
   /** True when a test pointed the window at its own page (never in a packaged app). */
   testMode: boolean;
 }
@@ -49,6 +55,7 @@ export function resolveConfig(options: {
       target: options.target,
       startUrl: testUrl,
       allowedOrigins: [new URL(testUrl).origin],
+      signInOrigin: new URL(testUrl).origin,
       testMode: true,
     };
   }
@@ -57,6 +64,7 @@ export function resolveConfig(options: {
     target: options.target,
     startUrl: origins[0],
     allowedOrigins: [...origins, ...SIGN_IN_ORIGINS],
+    signInOrigin: AUTH0_ORIGIN,
     testMode: false,
   };
 }

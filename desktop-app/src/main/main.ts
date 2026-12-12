@@ -1,6 +1,7 @@
 import { app, BrowserWindow, Menu, session, shell } from 'electron';
 import path from 'path';
 import { readBuildTarget } from './buildTarget';
+import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage } from './browserSignIn';
 import { AppConfig, resolveConfig } from './config';
 import { loadErrorPage } from './loadError';
 import { buildMenuTemplate } from './menu';
@@ -26,7 +27,28 @@ function createMainWindow(config: AppConfig): BrowserWindow {
     show: false,
     webPreferences: { ...WEB_PREFERENCES },
   });
-  guardNavigation(window.webContents, config.allowedOrigins, opener);
+  const appOrigin = new URL(config.startUrl).origin;
+  const signIn = new BrowserSignIn({
+    appOrigin,
+    opener,
+    view: {
+      waiting: (request) => void window.loadURL(signInWaitingPage(request, appOrigin)),
+      finish: (appUrl) => {
+        void window.loadURL(appUrl);
+        if (window.isMinimized()) window.restore();
+        window.show();
+        app.focus({ steal: true });
+      },
+      failed: (request, reason) => void window.loadURL(signInFailedPage(request, reason, appOrigin)),
+    },
+  });
+  window.on('closed', () => void signIn.cancel());
+  guardNavigation(window.webContents, config.allowedOrigins, opener, (url) => {
+    const request = parseSignInRequest(url, config.signInOrigin);
+    if (!request) return false;
+    void signIn.start(request);
+    return true;
+  });
   window.webContents.on('did-fail-load', (_event, errorCode, description, _url, isMainFrame) => {
     // -3 is an aborted load, such as a redirect during sign-in.
     if (isMainFrame && errorCode !== -3) void window.loadURL(loadErrorPage(config.startUrl, description));

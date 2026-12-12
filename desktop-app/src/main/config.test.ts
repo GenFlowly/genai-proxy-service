@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { readBuildTarget } from './buildTarget';
-import { APP_ORIGINS, isBuildTarget, resolveConfig, SIGN_IN_ORIGINS } from './config';
+import { APP_ORIGINS, AUTH0_ORIGIN, isBuildTarget, resolveConfig, SIGN_IN_ORIGINS } from './config';
 
 describe('resolveConfig', () => {
   it.each([
@@ -21,6 +21,14 @@ describe('resolveConfig', () => {
     expect(config.allowedOrigins).not.toContain('http://localhost:3000');
   });
 
+  it('starts sign-in at our Auth0, and allows the providers its sign-in page offers', () => {
+    const config = resolveConfig({ target: 'local', isPackaged: false, env: {} });
+    expect(config.signInOrigin).toBe(AUTH0_ORIGIN);
+    expect(SIGN_IN_ORIGINS).toEqual([
+      'https://auth.genflowly.com', 'https://accounts.google.com', 'https://appleid.apple.com', 'https://github.com',
+    ]);
+  });
+
   it('lets a test point an unpackaged app at its own page, allowing only that origin', () => {
     const config = resolveConfig({
       target: 'local',
@@ -31,6 +39,7 @@ describe('resolveConfig', () => {
       target: 'local',
       startUrl: 'http://127.0.0.1:5555/stub',
       allowedOrigins: ['http://127.0.0.1:5555'],
+      signInOrigin: 'http://127.0.0.1:5555',
       testMode: true,
     });
   });
