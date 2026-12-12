@@ -634,4 +634,94 @@ class GraphValidationServiceTest {
         }
         assertTrue(e.message!!.contains("cycle", ignoreCase = true), e.message)
     }
+
+    // ── Coding agent steps ───────────────────────────────────────────────────
+
+    private val goodCoding = """{"agent":"claude-code","model":"opus","workspace":"repo","input_template":"Fix {plan}",""" +
+        """"max_level":"edit","time_limit_minutes":30,"output_key":"coding_result"}"""
+
+    private fun validateCoding(codingConfig: String) = GraphValidationService.validateAgentUpdate(
+        nodeIds = listOf("PLAN", "CODE", "Z"),
+        nodeTypeById = mapOf("PLAN" to "GENERATION", "CODE" to "CODING_AGENT", "Z" to "RESPONSE_GENERATOR"),
+        entryPoint = "PLAN",
+        edgesJson = """{"edges":[{"from":"PLAN","to":"CODE"},{"from":"CODE","to":"Z"},{"from":"Z","to":"__end__"}]}""",
+        maxIterations = 10,
+        name = null,
+        isDefault = null,
+        isOnlyGraph = false,
+        nodePatchConfigs = emptyMap(),
+        nodeConfigs = mapOf(
+            "PLAN" to """{"output_key":"plan","input_template":"{original_query}"}""",
+            "CODE" to codingConfig,
+            "Z" to """{"output_key":"generated_response","input_template":"{coding_result}"}""",
+        ),
+    )
+
+    private fun codingIssues(codingConfig: String) =
+        assertFailsWith<GraphValidationException> { validateCoding(codingConfig) }.issues
+
+    @Test
+    fun `a Coding agent step on the main path is accepted, with or without its optional settings`() {
+        validateCoding(goodCoding)
+        validateCoding("""{"agent":"codex","workspace":"repo","input_template":"Fix {plan}"}""")
+        for (agent in listOf("claude-code", "codex", "opencode")) {
+            validateCoding(goodCoding.replace("claude-code", agent))
+        }
+        for (level in listOf("read", "edit", "edit_and_run")) {
+            validateCoding(goodCoding.replace("\"max_level\":\"edit\"", "\"max_level\":\"$level\""))
+        }
+        for (minutes in listOf(1, 60)) {
+            validateCoding(goodCoding.replace("\"time_limit_minutes\":30", "\"time_limit_minutes\":$minutes"))
+        }
+    }
+
+    @Test
+    fun `a Coding agent step's settings are checked, each on its field with its code`() {
+        val issues = codingIssues("""{"agent":"aider","workspace":"  ","max_level":"admin","time_limit_minutes":61}""")
+        assertEquals(
+            listOf(
+                Triple("agent", "CODING_AGENT_UNKNOWN_AGENT", mapOf("nodeId" to "CODE", "agent" to "aider")),
+                Triple("workspace", "CODING_AGENT_NO_WORKSPACE", mapOf("nodeId" to "CODE")),
+                Triple("max_level", "CODING_AGENT_MAX_LEVEL_INVALID", mapOf("nodeId" to "CODE", "level" to "admin")),
+                Triple("time_limit_minutes", "AGENT_FLOW_SETTING_OUT_OF_RANGE",
+                    mapOf("nodeId" to "CODE", "setting" to "time_limit_minutes", "min" to "1", "max" to "60")),
+            ),
+            issues.filter { it.stepId == "CODE" }.map { Triple(it.field, it.code, it.params) },
+        )
+        assertEquals("Node 'CODE': agent is claude-code, codex or opencode, not 'aider'.", issues.first().message)
+
+        for (minutes in listOf("0", "-5", "\"30\"", "12.5")) {
+            val limit = codingIssues(goodCoding.replace("\"time_limit_minutes\":30", "\"time_limit_minutes\":$minutes"))
+            assertEquals(listOf("AGENT_FLOW_SETTING_OUT_OF_RANGE"), limit.map { it.code }, minutes)
+        }
+        assertEquals(listOf("CODING_AGENT_UNKNOWN_AGENT", "CODING_AGENT_NO_WORKSPACE"), codingIssues("{}").map { it.code })
+    }
+
+    @Test
+    fun `a Coding agent step is refused inside a For each, a Loop and a Parallel step`() {
+        val code = "CODE" to ("CODING_AGENT" to """{"agent":"claude-code","workspace":"repo","output_key":"fix"}""")
+
+        val forEach = assertFailsWith<GraphValidationException> {
+            validateForEach("""{"items":[1,2],"steps":["A","CODE"],"saves":"answers"}""", extra = mapOf(code))
+        }.issues.single { it.code == "CODING_AGENT_IN_FLOW_STEP" }
+        assertEquals("F" to "config", forEach.stepId to forEach.field)
+        assertEquals(
+            "Node 'F': 'CODE' runs a coding agent; only steps outside a For each, Parallel or Loop step can.",
+            forEach.message,
+        )
+
+        val loop = assertFailsWith<GraphValidationException> {
+            validateLoop(goodLoop.replace("\"R\"]", "\"CODE\"]"), extra = mapOf(code))
+        }.issues
+        assertEquals(listOf(mapOf("nodeId" to "L", "stepId" to "CODE")), loop.filter { it.code == "CODING_AGENT_IN_FLOW_STEP" }.map { it.params })
+
+        val parallel = assertFailsWith<GraphValidationException> {
+            validateParallel("""{"branches":[["A"],["CODE"]],"join":["facts","fix"]}""", extra = mapOf(code))
+        }.issues
+        assertEquals(
+            listOf(mapOf("nodeId" to "P", "stepId" to "CODE", "branch" to "2")),
+            parallel.filter { it.code == "CODING_AGENT_IN_FLOW_STEP" }.map { it.params },
+        )
+        assertTrue(listOf(forEach).plus(loop).plus(parallel).none { it.code == "AGENT_INNER_STEP_TYPE_INVALID" || it.code == "AGENT_BRANCH_STEP_TYPE_INVALID" })
+    }
 }

@@ -17,7 +17,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, Sys
 
 from activity import ActivityRecorder
 from activity.recorder import attach_step_order
-from activity.schema import BRANCH_FINISHED_EVENT, CALL_FINISHED_EVENT, STEP_DETAIL, TURN_COMPLETED, TURN_ERROR
+from activity.schema import BRANCH_FINISHED_EVENT, CALL_FINISHED_EVENT, STEP_DETAIL, TURN_COMPLETED, TURN_ERROR, step_coding
 from graph.route import result_key
 
 FIXTURE_DIR = pathlib.Path(__file__).parent / "fixtures" / "activity"
@@ -25,12 +25,15 @@ FIXTURE_DIR = pathlib.Path(__file__).parent / "fixtures" / "activity"
 MEMORY, AGENT, TOOLS, INPUT = "NODMEMORY01", "NODAGENT001", "NODTOOLS001", "NODINPUT001"
 FOR_EACH, BRANCH_STEP, REPORT, REVIEWER, REVISE = "NODFOREACH1", "NODANSWER01", "NODREPORT01", "NODREVIEW01", "NODREVISE01"
 ROUTE = "NODROUTE001"
+PLAN, CODER, SUMMARY = "NODPLAN0001", "NODCODER001", "NODSUMMARY1"
 NODE_TYPES = {MEMORY: "MEMORY", AGENT: "RESPONSE_GENERATOR", TOOLS: "TOOL_EXECUTOR", INPUT: "HUMAN_INPUT",
               FOR_EACH: "FOR_EACH", BRANCH_STEP: "QUERY_ANALYZER", REPORT: "RESPONSE_GENERATOR",
-              REVIEWER: "QUERY_ANALYZER", REVISE: "RESPONSE_GENERATOR", ROUTE: "ROUTE"}
+              REVIEWER: "QUERY_ANALYZER", REVISE: "RESPONSE_GENERATOR", ROUTE: "ROUTE",
+              PLAN: "GENERATION", CODER: "CODING_AGENT", SUMMARY: "GENERATION"}
 NODE_NAMES = {MEMORY: "Memory", AGENT: "Agent", TOOLS: "Tools", INPUT: "Ask the user",
               FOR_EACH: "Each vendor answers", BRANCH_STEP: "Answer + claims", REPORT: "Report",
-              REVIEWER: "Reviewer", REVISE: "Revise", ROUTE: "Verdict?"}
+              REVIEWER: "Reviewer", REVISE: "Revise", ROUTE: "Verdict?",
+              PLAN: "Plan the fix", CODER: "Fix it on the Mac", SUMMARY: "Tell them what changed"}
 STREAMING = {AGENT}
 PERSONA = "You are a careful research assistant."
 CLAIMS_OUTPUT = [{"key": "answer", "label": "Answer", "type": "text"},
@@ -49,6 +52,10 @@ NODE_CONFIGS = {
                           {"key": "issues", "type": "text"}]},
     REVISE: {"input_template": "{generated_response}\n\nFix: {issues}", "output_key": "generated_response"},
     ROUTE: {"paths": [{"id": "fixable"}, {"id": "approved"}]},
+    PLAN: {"input_template": "{original_query}", "output_key": "plan"},
+    CODER: {"agent": "claude-code", "workspace": "website", "input_template": "Carry out this plan:\n{plan}",
+            "time_limit_minutes": 30, "output_key": "coding_result"},
+    SUMMARY: {"input_template": "Tell the person what changed:\n{coding_result}", "output_key": "generated_response"},
 }
 # The graphs the scenarios run, as their records store them.
 AGENT_GRAPH = {"entryPoint": MEMORY, "edges": json.dumps({
@@ -63,6 +70,11 @@ RT_GRAPH = {"entryPoint": REVIEWER, "edges": json.dumps({
     "edges": [{"from": REVIEWER, "to": ROUTE}, {"from": REVISE, "to": "__end__"}],
     "conditional_edges": [{"from": ROUTE, "condition_type": "rules",
                            "routes": {"approved": "__end__", "fixable": REVISE, "__default__": "__end__"}}]})}
+
+
+CD_GRAPH = {"entryPoint": PLAN, "edges": json.dumps({
+    "edges": [{"from": PLAN, "to": CODER}, {"from": CODER, "to": SUMMARY}, {"from": SUMMARY, "to": "__end__"}],
+    "conditional_edges": []})}
 
 
 def configs_for(graph_record: dict) -> dict:
@@ -689,6 +701,47 @@ def _route_timeline() -> list:
     ]
 
 
+CD_Q = "The pricing page test fails after the plan rename. Fix it."
+CD_PLAN = "Update the test's expected label from 'Pro' to 'Team', then run the tests."
+CD_ANSWER = "The test still expected the old 'Pro' label. I changed it to 'Team'; all 214 tests pass."
+CD_SUMMARY = "Fixed: the pricing test expected the old plan name. One line changed in pricing.test.ts."
+CD_CODING = {"agent": "claude-code", "exit_status": 0,
+             "files_changed": [{"path": "src/pricing.test.ts", "added": 1, "removed": 1}],
+             "usage": {"inputTokens": 18200, "outputTokens": 950, "costUsd": 0.06},
+             "diff_truncated": False, "response": CD_ANSWER}
+HOLD = {"_hold": True}
+
+
+def _published(step_id: str, node: str, events: list) -> dict:
+    """An event the coding job's listener publishes into the run, not the recorder's."""
+    return {"_published": step_coding(None, step_id, node, events)}
+
+
+def _coding_timeline() -> list:
+    coder_prompt = f"Carry out this plan:\n{CD_PLAN}"
+    summary_prompt = f"Tell the person what changed:\n{CD_ANSWER}"
+    return [
+        (0.00, start(PLAN, "p1")),
+        (0.00, model_start(PLAN, PERSONA, CD_Q)),
+        (1.40, end(PLAN, "p1", {"scratch": {"plan": CD_PLAN}, "trace": trace(CD_Q, CD_PLAN)})),
+        (1.40, start(CODER, "c1")),
+        (1.40, HOLD),
+        (2.10, _published(f"{CODER}:1", CODER, [
+            {"seq": 1, "at": "2026-12-12T10:00:02Z", "type": "message", "text": "Looking at the failing test."},
+            {"seq": 2, "at": "2026-12-12T10:00:03Z", "type": "file_read", "path": "src/pricing.test.ts"}])),
+        (6.30, _published(f"{CODER}:1", CODER, [
+            {"seq": 3, "at": "2026-12-12T10:00:06Z", "type": "file_edit", "path": "src/pricing.test.ts"},
+            {"seq": 4, "at": "2026-12-12T10:00:07Z", "type": "command", "command": "npm test", "exitCode": 0,
+             "durationMs": 3900}])),
+        (11.20, start(CODER, "c2")),
+        (11.20, end(CODER, "c2", {"scratch": {"coding_result": CD_ANSWER, "coding": CD_CODING},
+                                  "trace": trace(coder_prompt, CD_ANSWER), "coding_runs": {CODER: 1}})),
+        (11.20, start(SUMMARY, "s1")),
+        (11.20, model_start(SUMMARY, PERSONA, summary_prompt)),
+        (12.90, end(SUMMARY, "s1", {"generated_response": CD_SUMMARY, "trace": trace(summary_prompt, CD_SUMMARY)})),
+    ]
+
+
 def _stopped_timeline() -> list:
     return [e for e in _completed_timeline() if e[0] <= 7.9]
 
@@ -727,6 +780,9 @@ SCENARIOS = [
              _for_each_timeline(), 11.70, TURN_COMPLETED, [], routes=FE_ROUTES, graph=FE_GRAPH),
     Scenario("route_step", "The Reviewer, then a Route step sends the run down its fixable path to Revise.",
              _route_timeline(), 4.20, TURN_COMPLETED, [], routes=RT_ROUTES, graph=RT_GRAPH),
+    Scenario("coding_step", "Plan, then a Coding agent step: the run waits on the Mac app with the step open, "
+             "the runner's events go into it, and the resumed step ends with the agent's answer; then Summary.",
+             _coding_timeline(), 13.00, TURN_COMPLETED, [], graph=CD_GRAPH),
 ]
 
 
@@ -739,7 +795,12 @@ def run(scenario: Scenario) -> list:
     events: list = []
     for t, event in scenario.timeline:
         clock.t = base + t
-        events.extend(recorder.observe(event))
+        if event.get("_hold"):
+            recorder.hold()
+        elif "_published" in event:
+            events.append(event["_published"])
+        else:
+            events.extend(recorder.observe(event))
     if scenario.outcome is not None:
         clock.t = base + scenario.end_at
         if scenario.cited is not None:

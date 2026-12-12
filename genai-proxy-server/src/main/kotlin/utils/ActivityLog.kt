@@ -17,8 +17,10 @@ import kotlinx.serialization.json.jsonArray
  * is shrunk in a fixed order, stopping at the first step that fits: developer
  * excerpts and `step.prompt` texts, then each call's result excerpt, then
  * each call's sources beyond the first [MAX_SOURCES_PER_CALL], then long
- * argument strings, then memory texts (their counts stay). The story and the
- * evidence stay readable at every step.
+ * argument strings, then the texts of a coding agent's events (each event's
+ * type, file, command and exit code stay; the audit record keeps them whole),
+ * then memory texts (their counts stay). The story and the evidence stay
+ * readable at every step.
  */
 object ActivityLog {
 
@@ -33,6 +35,7 @@ object ActivityLog {
         { e -> mapCalls(e) { c -> JsonObject(c - "result_excerpt") } },
         { e -> mapCalls(e) { c -> capSources(c) } },
         { e -> mapCalls(e) { c -> truncateArgs(c) } },
+        { e -> if (e.string("type") == "step.coding") withoutCodingTexts(e) else e },
         { e -> if (isMemoryEnd(e)) JsonObject(e - "memories") else e },
     )
 
@@ -59,6 +62,13 @@ object ActivityLog {
     private fun mapCalls(event: JsonObject, transform: (JsonObject) -> JsonObject): JsonObject {
         val calls = event["calls"] as? JsonArray ?: return event
         return JsonObject(event + ("calls" to JsonArray(calls.map { if (it is JsonObject) transform(it) else it })))
+    }
+
+    private fun withoutCodingTexts(event: JsonObject): JsonObject {
+        val events = event["events"] as? JsonArray ?: return event
+        return JsonObject(event + ("events" to JsonArray(events.map {
+            if (it is JsonObject) JsonObject(it - "text" - "text_chars") else it
+        })))
     }
 
     private fun capSources(call: JsonObject): JsonObject {

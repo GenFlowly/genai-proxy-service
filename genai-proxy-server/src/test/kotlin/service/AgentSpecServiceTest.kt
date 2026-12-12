@@ -490,6 +490,70 @@ class AgentSpecServiceTest {
         assertEquals(text, exportYaml("A", again.graphId))
     }
 
+    private val coder = """
+        specVersion: 1
+        name: Fix it
+        category: conversation
+        steps:
+          - id: plan
+            type: QUERY_ANALYZER
+            name: Plan
+            config:
+              output_key: plan
+              input_template: "{original_query}"
+          - id: code
+            type: CODING_AGENT
+            name: Code
+            config:
+              agent: claude-code
+              model: opus
+              workspace: genai-proxy-service
+              input_template: "Do this: {plan}"
+              max_level: edit
+              time_limit_minutes: 45
+              output_key: fix_summary
+          - id: answer
+            type: RESPONSE_GENERATOR
+            name: Answer
+            config:
+              output_key: generated_response
+              input_template: "{fix_summary}"
+        routes:
+          - { from: START, to: plan }
+          - { from: plan, to: code }
+          - { from: code, to: answer }
+          - { from: answer, to: END }
+    """.trimIndent()
+
+    @Test
+    fun `a Coding agent step round-trips with every setting`() = runTest {
+        val agent = specs.import("A", coder, null, null).agent
+        val code = agent.nodes.single { it.nodeType == "CODING_AGENT" }
+        assertEquals("Code", code.name)
+        assertEquals(
+            Json.parseToJsonElement("""{"agent":"claude-code","model":"opus","workspace":"genai-proxy-service",""" +
+                """"input_template":"Do this: {plan}","max_level":"edit","time_limit_minutes":45,"output_key":"fix_summary"}"""),
+            Json.parseToJsonElement(code.config),
+        )
+
+        val text = exportYaml("A", agent.graphId)
+        val again = specs.import("A", text, null, null).agent
+        assertEquals(text, exportYaml("A", again.graphId))
+        assertEquals(
+            agent.nodes.map { Triple(it.nodeType, it.name, Json.parseToJsonElement(it.config)) },
+            again.nodes.map { Triple(it.nodeType, it.name, Json.parseToJsonElement(it.config)) },
+        )
+        val json = specs.render(specs.export("A", agent.graphId), "json")
+        assertEquals(text, exportYaml("A", specs.import("A", json, "json", null).agent.graphId))
+    }
+
+    @Test
+    fun `a Coding agent step's bad settings are reported on its line`() = runTest {
+        val issues = specs.validate("A", coder.replace("agent: claude-code", "agent: aider").replace("time_limit_minutes: 45", "time_limit_minutes: 90"), null).issues
+        assertEquals(setOf("CODING_AGENT_UNKNOWN_AGENT", "AGENT_FLOW_SETTING_OUT_OF_RANGE"), issues.map { it.code }.toSet(), issues.toString())
+        assertTrue(issues.all { it.stepId == "code" }, issues.toString())
+    }
+
     @Test
     fun `a Route step's issues name it by its name, on its route line`() = runTest {
         val broken = routed.replace(", __default__: fallback }", " }")

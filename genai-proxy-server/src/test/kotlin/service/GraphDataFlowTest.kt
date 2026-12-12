@@ -237,6 +237,35 @@ class GraphDataFlowTest {
         assertTrue(result.readableKeys.getValue("Z").any { it.key == "notes" && it.sourceStepId == "A" })
     }
 
+    // ── Coding agent steps ───────────────────────────────────────────────────
+
+    private fun coding(id: String, template: String = "{plan}", extra: String = "") =
+        Step(id, "CODING_AGENT", """{"agent":"claude-code","workspace":"repo","input_template":"$template"$extra}""")
+
+    @Test
+    fun `a Coding agent step's Response is readable after it, under its name or coding_result`() {
+        val byDefault = check(listOf(llm("A", "plan"), coding("C"), answer("Z", "{coding_result}")), chain("A", "C", "Z"))
+        assertEquals(emptyList(), byDefault.issues)
+        assertTrue(byDefault.readableKeys.getValue("Z").any {
+            it.key == "coding_result" && it.sourceStepId == "C" && it.sourceType == "CODING_AGENT" && it.label == "Coding agent's answer"
+        }, byDefault.readableKeys.toString())
+
+        val named = check(
+            listOf(llm("A", "plan"), coding("C", extra = ""","output_key":"fix_summary""""), answer("Z", "{fix_summary}")),
+            chain("A", "C", "Z"),
+        )
+        assertEquals(emptyList(), named.issues)
+        assertTrue(named.readableKeys.getValue("Z").none { it.key == "coding_result" }, named.readableKeys.toString())
+    }
+
+    @Test
+    fun `a Coding agent step's Prompt reads only keys written before it`() {
+        val result = check(listOf(llm("A", "plan"), coding("C", "{plan} {review}"), answer("Z", "{coding_result}")), chain("A", "C", "Z"))
+        assertEquals(listOf("C" to "input_template"), result.issues.map { it.stepId to it.field }, result.issues.toString())
+        assertEquals("AGENT_STEP_READS_UNWRITTEN", result.issues.single().code)
+        assertEquals("review", result.issues.single().params?.get("key"))
+    }
+
     // ── Every issue at once ──────────────────────────────────────────────────
 
     @Test

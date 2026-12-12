@@ -47,7 +47,7 @@ object GraphDataFlow {
         "loop_pass", "item_index",
     )
     private val writtenLabels = mapOf("memories" to "Memories", "human_response" to "Person's reply",
-        "loop_capped" to "Loop hit its cap")
+        "loop_capped" to "Loop hit its cap", "coding_result" to "Coding agent's answer")
 
     private val placeholder = Regex("""\{(\w+(?:\.\w+)*)\}""")
     private val section = Regex("""\{\?(\w+)\}(.*?)\{/\1\}""", RegexOption.DOT_MATCHES_ALL)
@@ -110,6 +110,7 @@ object GraphDataFlow {
                 }
                 "memory" -> listOf(Written("memories", "Memories", id, type), Written("memories_block", "Memories", id, type))
                 "human_input" -> (str(c, "output_key") ?: "human_response").let { listOf(Written(it, writtenLabels[it] ?: humanize(it), id, type)) }
+                "coding" -> listOfNotNull(outputKeyOf(type, c)?.let { Written(it, writtenLabels[it] ?: humanize(it), id, type) })
                 else -> emptyList()
             }
         }

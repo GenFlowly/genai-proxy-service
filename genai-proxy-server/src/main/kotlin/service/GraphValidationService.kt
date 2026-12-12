@@ -2,11 +2,13 @@ package com.genflowly.service
 
 import com.genflowly.ROUTE_NODE_TYPE
 import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.CodingMessage
 import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.invalidInput
 import com.genflowly.messages.params
 import com.genflowly.messages.requireInput
 import com.genflowly.models.GraphNodeTypes
+import com.genflowly.models.api.CodingLevel
 import com.genflowly.models.api.ValidationIssue
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -93,6 +95,12 @@ private val logger = KotlinLogging.logger {}
  *     is_empty and is_not_empty) a value, a number for greater_than and
  *     less_than; ids are unique. It leads on through one rules edge whose
  *     routes are its path ids and __default__ (Otherwise), and nothing else.
+ *
+ * 23. A Coding agent step names a known coding agent (claude-code, codex or
+ *     opencode) and a workspace; max_level, when set, is read, edit or
+ *     edit_and_run, and time_limit_minutes 1 to 60 (default 30). It runs on
+ *     the main path only: steps inside a Parallel, For each or Loop step
+ *     can't pause for the Mac app (rules 15–17).
  */
 object GraphValidationService {
 
@@ -102,6 +110,9 @@ object GraphValidationService {
     private val ROUTE_OPS = listOf("is", "is_not", "contains", "not_contains", "is_empty", "is_not_empty", "greater_than", "less_than")
     private val ROUTE_OPS_WITHOUT_VALUE = setOf("is_empty", "is_not_empty")
     private val ROUTE_NUMBER_OPS = setOf("greater_than", "less_than")
+    private const val CODING_KIND = "coding"
+    private val CODING_AGENTS = setOf("claude-code", "codex", "opencode")
+    private val CODING_TIME_LIMIT_MINUTES = 1..60
 
     private val jsonParser = Json { ignoreUnknownKeys = true }
 
@@ -205,6 +216,7 @@ object GraphValidationService {
         val configs = nodeConfigs + nodePatchConfigs
         val branchEdges = validateFlowSteps(nodeIds, types, entryPoint, edgesObj, configs, issues)
         validateRouteSteps(nodeIds, types, edgesObj, configs, nameOf, issues)
+        validateCodingSteps(nodeIds, types, configs, issues)
         collect(field = "edges") { validateReachability(entryPoint, nodeIdSet, edgesObj, branchEdges) }
         toolNames?.let { known -> validateTools(nodeIds, types, configs, known, warnings) }
 
@@ -440,6 +452,49 @@ object GraphValidationService {
         }
     }
 
+    /** Rule 23. */
+    private fun validateCodingSteps(
+        nodeIds: List<String>,
+        nodeTypeById: Map<String, String>,
+        configs: Map<String, String>,
+        issues: MutableList<ValidationIssue>,
+    ) {
+        nodeIds.filter { GraphNodeTypes.kinds[nodeTypeById[it]] == CODING_KIND }.forEach { id ->
+            fun guard(field: String, rule: () -> Unit) {
+                try {
+                    rule()
+                } catch (e: IllegalArgumentException) {
+                    issues += ValidationIssue.of(id, field, e)
+                }
+            }
+            val config = configs[id]?.let { runCatching { jsonParser.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+                ?: JsonObject(emptyMap())
+            fun text(key: String) = (config[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            guard("agent") {
+                val agent = text("agent")
+                requireInput(agent in CODING_AGENTS, CodingMessage.CODING_AGENT_UNKNOWN_AGENT, "nodeId" to id, "agent" to agent.orEmpty())
+            }
+            guard("workspace") { requireInput(!text("workspace").isNullOrBlank(), CodingMessage.CODING_AGENT_NO_WORKSPACE, "nodeId" to id) }
+            config["max_level"]?.takeIf { it !is JsonNull }?.let { level ->
+                guard("max_level") {
+                    val code = (level as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    requireInput(CodingLevel.fromCode(code) != null, CodingMessage.CODING_AGENT_MAX_LEVEL_INVALID,
+                        "nodeId" to id, "level" to (code ?: level.toString()))
+                }
+            }
+            config["time_limit_minutes"]?.takeIf { it !is JsonNull }?.let { limit ->
+                guard("time_limit_minutes") {
+                    val minutes = (limit as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+                    requireInput(
+                        minutes != null && minutes in CODING_TIME_LIMIT_MINUTES, AgentMessage.AGENT_FLOW_SETTING_OUT_OF_RANGE,
+                        "nodeId" to id, "setting" to "time_limit_minutes",
+                        "min" to CODING_TIME_LIMIT_MINUTES.first, "max" to CODING_TIME_LIMIT_MINUTES.last,
+                    )
+                }
+            }
+        }
+    }
+
     /** Rule 22. */
     private fun validateRouteSteps(
         nodeIds: List<String>,
@@ -666,6 +721,7 @@ object GraphValidationService {
                 else invalidInput(AgentMessage.AGENT_STEP_IN_TWO_FLOWS, "stepId" to id, "first" to previous, "second" to flowId)
             }
             val kind = GraphNodeTypes.kinds[nodeTypeById[id]]
+            requireInput(kind != CODING_KIND, CodingMessage.CODING_AGENT_IN_FLOW_STEP, *at)
             requireInput(
                 kind == "llm" || kind == "memory",
                 pick(AgentMessage.AGENT_INNER_STEP_TYPE_INVALID, AgentMessage.AGENT_BRANCH_STEP_TYPE_INVALID),

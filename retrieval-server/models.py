@@ -198,6 +198,10 @@ class RetrieveRequest(BaseModel):
     # [<node>, ...]} in the shape of its stored rows, instead of graph_id's
     # published agent. The proxy sends it only for the draft's author.
     graph_snapshot: Optional[dict] = None
+    # Same semantics as RunRequest.runner_id and RunRequest.coding_preference:
+    # durable runs only, so the Coding agent step can pause.
+    runner_id: Optional[str] = None
+    coding_preference: Optional[dict] = None
 
 
 class RunRequest(BaseModel):

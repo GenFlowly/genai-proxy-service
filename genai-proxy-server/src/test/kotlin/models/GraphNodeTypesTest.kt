@@ -30,14 +30,15 @@ class GraphNodeTypesTest {
                 "FOR_EACH" to "for_each",
                 "LOOP" to "loop",
                 "ROUTE" to "route",
+                "CODING_AGENT" to "coding",
             ),
             GraphNodeTypes.kinds,
         )
     }
 
     @Test
-    fun `the bundled file gives a GENERATION step without an output name the answer, and no other type a default`() {
-        assertEquals(mapOf("GENERATION" to "generated_response"), GraphNodeTypes.defaultOutputKeys)
+    fun `the bundled file gives a GENERATION step without an output name the answer, a Coding agent step coding_result, and no other type a default`() {
+        assertEquals(mapOf("GENERATION" to "generated_response", "CODING_AGENT" to "coding_result"), GraphNodeTypes.defaultOutputKeys)
     }
 
     @Test

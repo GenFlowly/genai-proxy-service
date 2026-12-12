@@ -30,9 +30,11 @@
     "PARALLEL": "parallel",
     "FOR_EACH": "for_each",
     "LOOP": "loop",
-    "ROUTE": "route"
+    "ROUTE": "route",
+    "CODING_AGENT": "coding"
   },
   "defaultOutputKeys": {
-    "GENERATION": "generated_response"
+    "GENERATION": "generated_response",
+    "CODING_AGENT": "coding_result"
   }
 }

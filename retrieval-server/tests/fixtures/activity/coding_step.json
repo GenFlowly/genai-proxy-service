@@ -1,0 +1,201 @@
+{
+  "name": "coding_step",
+  "description": "Plan, then a Coding agent step: the run waits on the Mac app with the step open, the runner's events go into it, and the resumed step ends with the agent's answer; then Summary.",
+  "live": false,
+  "stop_reason": null,
+  "events": [
+    {
+      "v": 2,
+      "at": 0,
+      "type": "turn.start",
+      "steps": [
+        {
+          "node": "NODPLAN0001",
+          "name": "Plan the fix",
+          "kind": "llm"
+        },
+        {
+          "node": "NODCODER001",
+          "name": "Fix it on the Mac",
+          "kind": "coding"
+        },
+        {
+          "node": "NODSUMMARY1",
+          "name": "Tell them what changed",
+          "kind": "llm"
+        }
+      ]
+    },
+    {
+      "v": 2,
+      "at": 0,
+      "type": "step.start",
+      "id": "NODPLAN0001:1",
+      "kind": "llm",
+      "node": "NODPLAN0001",
+      "name": "Plan the fix",
+      "node_type": "GENERATION",
+      "saves": "plan"
+    },
+    {
+      "v": 2,
+      "at": 0,
+      "type": "step.prompt",
+      "id": "NODPLAN0001:1",
+      "prompt": "The pricing page test fails after the plan rename. Fix it.",
+      "chars": 58,
+      "inputs": [
+        {
+          "key": "original_query",
+          "from": "question"
+        }
+      ],
+      "history": 0
+    },
+    {
+      "v": 2,
+      "at": 1400,
+      "type": "step.end",
+      "id": "NODPLAN0001:1",
+      "kind": "llm",
+      "node": "NODPLAN0001",
+      "name": "Plan the fix",
+      "duration_ms": 1400,
+      "outcome": "output",
+      "developer": {
+        "response_excerpt": "Update the test's expected label from 'Pro' to 'Team', then run the tests."
+      }
+    },
+    {
+      "v": 2,
+      "at": 1400,
+      "type": "step.start",
+      "id": "NODCODER001:1",
+      "kind": "coding",
+      "node": "NODCODER001",
+      "name": "Fix it on the Mac",
+      "node_type": "CODING_AGENT",
+      "saves": "coding_result"
+    },
+    {
+      "v": 2,
+      "at": null,
+      "type": "step.coding",
+      "id": "NODCODER001:1",
+      "node": "NODCODER001",
+      "events": [
+        {
+          "seq": 1,
+          "at": "2026-12-12T10:00:02Z",
+          "type": "message",
+          "text": "Looking at the failing test."
+        },
+        {
+          "seq": 2,
+          "at": "2026-12-12T10:00:03Z",
+          "type": "file_read",
+          "path": "src/pricing.test.ts"
+        }
+      ]
+    },
+    {
+      "v": 2,
+      "at": null,
+      "type": "step.coding",
+      "id": "NODCODER001:1",
+      "node": "NODCODER001",
+      "events": [
+        {
+          "seq": 3,
+          "at": "2026-12-12T10:00:06Z",
+          "type": "file_edit",
+          "path": "src/pricing.test.ts"
+        },
+        {
+          "seq": 4,
+          "at": "2026-12-12T10:00:07Z",
+          "type": "command",
+          "command": "npm test",
+          "exitCode": 0,
+          "durationMs": 3900
+        }
+      ]
+    },
+    {
+      "v": 2,
+      "at": 11200,
+      "type": "step.end",
+      "id": "NODCODER001:1",
+      "kind": "coding",
+      "node": "NODCODER001",
+      "name": "Fix it on the Mac",
+      "duration_ms": 9800,
+      "agent": "claude-code",
+      "exit_status": 0,
+      "files_changed": [
+        {
+          "path": "src/pricing.test.ts",
+          "added": 1,
+          "removed": 1
+        }
+      ],
+      "usage": {
+        "inputTokens": 18200,
+        "outputTokens": 950,
+        "costUsd": 0.06
+      },
+      "diff_truncated": false,
+      "response": "The test still expected the old 'Pro' label. I changed it to 'Team'; all 214 tests pass."
+    },
+    {
+      "v": 2,
+      "at": 11200,
+      "type": "step.start",
+      "id": "NODSUMMARY1:1",
+      "kind": "llm",
+      "node": "NODSUMMARY1",
+      "name": "Tell them what changed",
+      "node_type": "GENERATION",
+      "saves": "generated_response"
+    },
+    {
+      "v": 2,
+      "at": 11200,
+      "type": "step.prompt",
+      "id": "NODSUMMARY1:1",
+      "prompt": "Tell the person what changed:\nThe test still expected the old 'Pro' label. I changed it to 'Team'; all 214 tests pass.",
+      "chars": 118,
+      "inputs": [
+        {
+          "key": "coding_result",
+          "from": "step",
+          "node": "NODCODER001",
+          "name": "Fix it on the Mac"
+        }
+      ],
+      "history": 0
+    },
+    {
+      "v": 2,
+      "at": 12900,
+      "type": "step.end",
+      "id": "NODSUMMARY1:1",
+      "kind": "llm",
+      "node": "NODSUMMARY1",
+      "name": "Tell them what changed",
+      "duration_ms": 1700,
+      "outcome": "answer",
+      "developer": {
+        "response_excerpt": "Fixed: the pricing test expected the old plan name. One line changed in pricing.test.ts."
+      }
+    },
+    {
+      "v": 2,
+      "at": 13000,
+      "type": "turn.end",
+      "duration_ms": 13000,
+      "outcome": "completed"
+    }
+  ],
+  "web_sources": []
+}

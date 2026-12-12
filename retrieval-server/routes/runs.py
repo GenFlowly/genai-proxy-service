@@ -21,6 +21,7 @@ import uuid
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
+import coding_jobs
 import durable_runtime
 import run_events
 import runs as runs_module
@@ -196,6 +197,12 @@ async def cancel_run(run_id: str):
         logger.exception("Failed to cancel run %s", run_id)
         raise HTTPException(status_code=500, detail=f"could not cancel run: {e}")
     runs_module.signal_cancel(run_id)
+    try:
+        stopped = await coding_jobs.stop_run_jobs(run_id)
+        if stopped:
+            logger.info("Stopped coding job(s) %s of cancelled run %s", ", ".join(stopped), run_id)
+    except Exception:
+        logger.exception("Could not stop the coding jobs of run %s", run_id)
     await run_events.delete_run(run_id)
     logger.info("Cancelled durable run %s", run_id)
     return {"run_id": run_id, "status": "cancelled"}

@@ -8,6 +8,18 @@ the proxy's `messages` package."""
 from graph_tools.messages import ENGLISH, CodedMessage, payload, text  # noqa: F401
 
 _HOST: dict[str, str] = {
+    # A Coding agent step needs the Mac app that started the run, online.
+    "CODING_AGENT_NO_RUNNER": "Open the Mac app to run this step.",
+    # The Mac app's runner failed the coding job with one of these codes.
+    "CODING_AGENT_CLI_MISSING": "{agent} isn't installed on this Mac.",
+    "CODING_AGENT_CLI_SIGNED_OUT": "{agent} isn't signed in on this Mac.",
+    "CODING_AGENT_NOT_APPROVED": "The coding agent's run wasn't approved on the Mac.",
+    "CODING_AGENT_WORKSPACE_MISSING": "This Mac has no folder for the workspace '{workspace}'.",
+    "CODING_AGENT_FAILED": "The coding agent stopped with an error.",
+    # The Mac app went quiet for 2 minutes while the coding agent worked.
+    "CODING_AGENT_DISCONNECTED": "The Mac app stopped responding while the coding agent worked.",
+    # The step's time limit ran out; the Mac app is told to stop the agent.
+    "CODING_AGENT_TIME_LIMIT": "The coding agent didn't finish within its {minutes}-minute time limit.",
     # A turn's model call failed; the provider's own words follow as the detail.
     "TURN_RATE_LIMIT": "Rate limit or quota exceeded ({provider})",
     "TURN_KEY_REJECTED": "API key rejected by the provider ({provider})",

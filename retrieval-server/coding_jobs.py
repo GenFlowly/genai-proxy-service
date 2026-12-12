@@ -447,6 +447,21 @@ async def stop_job(customer_id: str, job_id: str) -> Optional[dict]:
         return None
 
 
+async def stop_run_jobs(run_id: str) -> list[str]:
+    """The run was stopped: its jobs not yet ended stop, and each runner learns from its
+    next heartbeat. Returns the stopped jobs' ids."""
+    async with _pool.connection() as conn:
+        cur = await conn.execute(
+            f"""
+            UPDATE {JOBS_TABLE} SET status = %s, ended_at = now()
+            WHERE run_id = %s AND status IN (%s, %s)
+            RETURNING job_id
+            """,
+            (STOPPED, run_id, QUEUED, RUNNING),
+        )
+        return [row["job_id"] for row in await cur.fetchall()]
+
+
 async def _notify(row: dict, message: dict) -> None:
     try:
         await _notify_run(row["run_id"], message)

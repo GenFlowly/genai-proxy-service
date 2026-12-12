@@ -49,6 +49,7 @@ class SharedListTest(unittest.TestCase):
                 "FOR_EACH": "for_each",
                 "LOOP": "loop",
                 "ROUTE": "route",
+                "CODING_AGENT": "coding",
             },
         )
 
@@ -88,7 +89,8 @@ class DefaultOutputKeyTest(unittest.TestCase):
     """What a step writes when its config names nothing, read from the shared file."""
 
     def test_a_generation_step_without_an_output_name_gives_the_answer(self):
-        self.assertEqual(node_types.DEFAULT_OUTPUT_KEYS, {"GENERATION": "generated_response"})
+        self.assertEqual(node_types.DEFAULT_OUTPUT_KEYS,
+                         {"GENERATION": "generated_response", "CODING_AGENT": "coding_result"})
         self.assertEqual(node_types.default_output_key("GENERATION", {"input_template": "{original_query}"}),
                          "generated_response")
         self.assertEqual(node_types.default_output_key("GENERATION", {"output_key": "  "}), "generated_response")

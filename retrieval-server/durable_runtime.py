@@ -199,6 +199,16 @@ def _quiet_cancelled_run_errors() -> None:
 _construct_dbos()
 
 
+async def _publish_coding_events(job: dict, events: list[dict]) -> None:
+    """A coding job's new events go into its run's open Coding agent step, live."""
+    import run_events
+    from activity import schema
+
+    step_id = (job.get("settings") or {}).get("activityStepId")
+    if step_id:
+        await run_events.publish(job["runId"], {"activity": schema.step_coding(None, step_id, job["nodeId"], events)})
+
+
 async def startup() -> None:
     """FastAPI startup hook. Fail-safe: on any error durable runs stay disabled
     and the server continues serving /retrieve normally."""
@@ -232,6 +242,7 @@ async def startup() -> None:
         # Coding jobs (Mac app runners) share it too.
         import coding_jobs
         await coding_jobs.setup(_pool)
+        coding_jobs.set_event_listener(_publish_coding_events)
         await _enable_row_level_security()
 
         DBOS.launch()  # runs migrations + recovers any interrupted workflows

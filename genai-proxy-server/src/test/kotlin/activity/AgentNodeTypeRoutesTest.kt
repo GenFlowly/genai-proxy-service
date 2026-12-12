@@ -78,7 +78,7 @@ class AgentNodeTypeRoutesTest {
     )
 
     private val allowedLine = "Allowed types: GENERATION, QUERY_ANALYZER, QUERY_REWRITER, RESULT_RANKER, " +
-        "RESPONSE_GENERATOR, MEMORY, TOOL_EXECUTOR, HUMAN_INPUT, PARALLEL, FOR_EACH, LOOP, ROUTE."
+        "RESPONSE_GENERATOR, MEMORY, TOOL_EXECUTOR, HUMAN_INPUT, PARALLEL, FOR_EACH, LOOP, ROUTE, CODING_AGENT."
 
     private fun ApplicationTestBuilder.setUpRoutes() {
         install(ContentNegotiation) { json() }

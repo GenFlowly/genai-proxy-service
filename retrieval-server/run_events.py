@@ -12,11 +12,13 @@ by durable_runtime.startup().
 """
 import logging
 
+from psycopg.errors import UniqueViolation
 from psycopg.types.json import Json
 
 logger = logging.getLogger(__name__)
 
 TABLE = "run_events"
+_PUBLISH_ATTEMPTS = 3
 _pool = None
 
 _CREATE_SQL = f"""
@@ -43,24 +45,33 @@ async def setup(pool) -> None:
 
 async def publish(run_id: str, event: dict, terminal: bool = False) -> int:
     """Append one event to the run's ordered channel; returns its assigned seq.
-    There is a single writer per run (the agent_run workflow, which awaits each
-    publish in order), so computing MAX(seq)+1 inline is race-free per run_id.
+    The agent_run workflow writes a run's events, awaiting each publish in
+    order, so MAX(seq)+1 is computed inline. While a Coding agent step waits,
+    the workflow is quiet and the runner's events come in one batch at a time;
+    should two writers still take the same seq, the later one tries again.
     `terminal=True` marks the last event so the SSE tailer can close cleanly."""
-    async with _pool.connection() as conn:
-        cur = await conn.execute(
-            f"""
-            INSERT INTO {TABLE} (run_id, seq, event, terminal)
-            VALUES (
-                %s,
-                (SELECT COALESCE(MAX(seq), 0) + 1 FROM {TABLE} WHERE run_id = %s),
-                %s, %s
-            )
-            RETURNING seq
-            """,
-            (run_id, run_id, Json(event), terminal),
-        )
-        row = await cur.fetchone()
-        return row["seq"]
+    attempts = 0
+    while True:
+        try:
+            async with _pool.connection() as conn:
+                cur = await conn.execute(
+                    f"""
+                    INSERT INTO {TABLE} (run_id, seq, event, terminal)
+                    VALUES (
+                        %s,
+                        (SELECT COALESCE(MAX(seq), 0) + 1 FROM {TABLE} WHERE run_id = %s),
+                        %s, %s
+                    )
+                    RETURNING seq
+                    """,
+                    (run_id, run_id, Json(event), terminal),
+                )
+                row = await cur.fetchone()
+                return row["seq"]
+        except UniqueViolation:
+            attempts += 1
+            if attempts >= _PUBLISH_ATTEMPTS:
+                raise
 
 
 async def read_since(run_id: str, from_seq: int = 0, limit: int = 500) -> list[dict]:

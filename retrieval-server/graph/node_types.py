@@ -19,6 +19,7 @@ PARALLEL = "parallel"
 FOR_EACH = "for_each"
 LOOP = "loop"
 ROUTE = "route"
+CODING = "coding"
 
 _SHARED = json.loads((Path(__file__).with_name("node_types.json")).read_text(encoding="utf-8"))
 NODE_KINDS: dict[str, str] = _SHARED["nodeTypes"]

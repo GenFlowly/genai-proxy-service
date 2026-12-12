@@ -215,6 +215,14 @@ class RetrievalState(TypedDict):
     # the parallel per-model runs of one turn and inherited by their subagents.
     # None disables cross-run lookup sharing (graph.lookup_pool).
     turn_id: Optional[str]
+    # The Mac app that started the run (RunRequest.runner_id), which runs its
+    # Coding agent steps, and the permission level they start from
+    # (RunRequest.coding_preference). None for runs started anywhere else.
+    runner_id: Optional[str]
+    coding_preference: Optional[dict]
+    # How many times each Coding agent step has finished this run: names the
+    # job of its next run, so a resumed step finds its own job again.
+    coding_runs: Annotated[dict, _merge_scratch]
     # The vendor and model the turn is priced at, when this state isn't the
     # turn's own (a helper's run); unset, they are llm_provider / llm_model.
     turn_provider: Optional[str]

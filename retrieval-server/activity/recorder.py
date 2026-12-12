@@ -174,6 +174,8 @@ def kind_of(node_type: str) -> str:
         return schema.KIND_TOOLS
     if key == "HUMAN_INPUT":
         return schema.KIND_INPUT
+    if key == "CODING_AGENT":
+        return schema.KIND_CODING
     return schema.KIND_LLM
 
 
@@ -396,6 +398,7 @@ class ActivityRecorder:
         self._occurrences: dict[str, int] = {}
         self._open: dict[str, _Step] = {}        # correlation key -> step
         self._open_by_node: dict[str, list[str]] = {}  # node -> correlation keys, oldest first
+        self._held: dict[str, str] = {}                # node -> key of its step waiting on the Mac app
         self._writers: dict[str, str] = {}             # key -> the node that last wrote it this turn
         self._memories_block = ""
         self._last_prompt: dict[str, str] = {}         # _place_key -> the last step.prompt's text
@@ -436,6 +439,12 @@ class ActivityRecorder:
         if self._paused_at is None:
             self._paused_at = self._clock()
         return out
+
+    def hold(self) -> None:
+        """The run waits on a Coding agent step's Mac app. Unlike a pause, its step
+        stays open (the runner's events go into it) and its time counts; the
+        resumed node continues that step instead of starting a new one."""
+        self._held = {step.node: key for key, step in self._open.items() if step.kind == schema.KIND_CODING}
 
     def resume(self) -> None:
         if self._paused_at is not None:
@@ -553,6 +562,14 @@ class ActivityRecorder:
 
     def _start(self, node: str, run_id: Optional[str], extra: Optional[dict] = None) -> Optional[dict]:
         if self._is_flow(node):
+            return None
+        held = self._held.pop(node, None)
+        if held is not None and held in self._open:
+            step = self._open.pop(held)
+            self._open_by_node[node].remove(held)
+            key = run_id or step.id
+            self._open[key] = step
+            self._open_by_node[node].append(key)
             return None
         n = self._occurrences.get(node, 0) + 1
         self._occurrences[node] = n
@@ -728,6 +745,7 @@ class ActivityRecorder:
             schema.KIND_MEMORY: _memory_payload,
             schema.KIND_TOOLS: _tools_payload,
             schema.KIND_INPUT: lambda o: {},
+            schema.KIND_CODING: _coding_payload,
         }.get(step.kind)
         if payload is not None:
             fields = payload(output)
@@ -815,6 +833,13 @@ def _memory_payload(output: dict) -> dict:
         core, recalled = len(lines), 0
         memories = {"core": lines, "recalled": []}
     return {"counts": {"core": core, "recalled": recalled}, "memories": memories}
+
+
+def _coding_payload(output: dict) -> dict:
+    """What a Coding agent step's CLI did (graph.nodes.coding_agent): its agent,
+    exit status, files changed, usage and an excerpt of its final answer."""
+    coding = (output.get("scratch") or {}).get("coding")
+    return dict(coding) if isinstance(coding, dict) else {}
 
 
 def _tools_payload(output: dict) -> dict:

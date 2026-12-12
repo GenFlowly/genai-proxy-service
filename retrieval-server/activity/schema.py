@@ -27,9 +27,10 @@ STEP_ROUTE = "step.route"
 STEP_PROMPT = "step.prompt"
 STEP_TEXT = "step.text"
 STEP_DETAIL = "step.detail"
+STEP_CODING = "step.coding"
 TURN_END = "turn.end"
 EVENT_TYPES = (TURN_START, STEP_START, STEP_PROGRESS, STEP_CALLING, STEP_WRITING, STEP_CALL, STEP_END, STEP_BRANCH,
-               STEP_ROUTE, STEP_PROMPT, STEP_TEXT, STEP_DETAIL, TURN_END)
+               STEP_ROUTE, STEP_PROMPT, STEP_TEXT, STEP_DETAIL, STEP_CODING, TURN_END)
 
 # Where a step.prompt input's value came from: the person's question, the
 # For each item, an earlier step (with its `node` and `name`), or the turn's
@@ -41,6 +42,11 @@ INPUT_SOURCES = ("question", "item", "step", "memory")
 PROMPT_EXCERPT_CHARS = 1500
 TEXT_EXCERPT_CHARS = 1500
 
+# Bounds each text of a coding agent's event in a step.coding; the audit
+# record keeps every event whole.
+CODING_EVENT_TEXT_CHARS = 2000
+CODING_EVENT_FIELDS = ("seq", "at", "type", "text", "command", "exitCode", "durationMs", "path", "tool", "status")
+
 # More text than a tool-call preamble ("Let me look that up…") runs to: one or
 # two sentences, 99-174 characters across the dev account's recorded rounds.
 PREAMBLE_MAX_CHARS = 240
@@ -49,7 +55,8 @@ KIND_MEMORY = "memory"
 KIND_LLM = "llm"
 KIND_TOOLS = "tools"
 KIND_INPUT = "input"
-STEP_KINDS = (KIND_MEMORY, KIND_LLM, KIND_TOOLS, KIND_INPUT)
+KIND_CODING = "coding"
+STEP_KINDS = (KIND_MEMORY, KIND_LLM, KIND_TOOLS, KIND_INPUT, KIND_CODING)
 
 # Why an llm step ended. tool_calls: the model asked for tools (a planning or
 # reasoning round). answer / structured: it produced the turn's reply. output:
@@ -129,6 +136,24 @@ def step_detail(at: Optional[int], step_id: str, **texts: Any) -> dict:
     the node's previous step. Internal: the proxy stores it apart from the
     activity log and never relays it to clients."""
     return _event(STEP_DETAIL, at, id=step_id, **texts)
+
+
+def step_coding(at: Optional[int], step_id: str, node: str, events: list) -> dict:
+    """A batch of what a Coding agent step's CLI did on the Mac, live, while the
+    step stays open: each event cut to its known fields, texts to a cap."""
+    return _event(STEP_CODING, at, id=step_id, node=node, events=[_coding_event(e) for e in events if isinstance(e, dict)])
+
+
+def _coding_event(event: dict) -> dict:
+    out = {}
+    for key in CODING_EVENT_FIELDS:
+        value = event.get(key)
+        if isinstance(value, str) and len(value) > CODING_EVENT_TEXT_CHARS:
+            out[key] = value[:CODING_EVENT_TEXT_CHARS]
+            out[f"{key}_chars"] = len(value)
+        elif value is not None:
+            out[key] = value
+    return out
 
 
 def step_progress(at: Optional[int], step_id: str, first_token_ms: int) -> dict:
@@ -236,6 +261,7 @@ _REQUIRED = {
     STEP_PROMPT: ("id", "inputs", "history"),
     STEP_TEXT: ("id", "text", "chars"),
     STEP_DETAIL: ("id",),
+    STEP_CODING: ("id", "node", "events"),
     TURN_END: ("outcome",),
 }
 
@@ -244,6 +270,7 @@ _REQUIRED_BY_KIND = {
     KIND_LLM: ("outcome",),
     KIND_TOOLS: ("calls",),
     KIND_INPUT: (),
+    KIND_CODING: (),
 }
 
 

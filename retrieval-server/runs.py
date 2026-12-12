@@ -34,6 +34,7 @@ import time
 
 from dbos._error import DBOSWorkflowCancelledError
 
+import coding_jobs
 import durable_runtime
 import run_cleanup
 import run_events
@@ -42,6 +43,7 @@ from graph import allocator, for_each, messages, parallel
 from graph.dynamic_graph import build_durable_graph_for_customer, get_or_build_durable_graph
 from graph.graph_loader import get_default_graph_and_nodes, get_graph_and_nodes_by_id
 from graph.helper_loader import attach_helpers
+from graph.nodes import coding_agent
 from activity.recorder import attach_routes, attach_step_order, routes_of
 from graph.ask_user_tool import ASK_USER_TOOL, NO_REPLY
 from models import ExecuteAgentGraphRequest, RetrieveRequest
@@ -90,6 +92,23 @@ async def _drain_replies() -> int:
     while await DBOS.recv_async(topic=_RESUME_TOPIC, timeout_seconds=0) is not None:
         drained += 1
     return drained
+
+
+async def _wait_for_coding_job(request: dict) -> dict | None:
+    """The runner's reply for a Coding agent step's job (coding_jobs.finish_job or
+    fail_job), or None once the step's time limit runs out. Anything else on the
+    resume topic, such as a late answer to an earlier question, is dropped."""
+    from dbos import DBOS
+
+    deadline = time.monotonic() + min(int(request.get("time_limit_sec") or 0), _RESUME_TIMEOUT_SEC)
+    while (remaining := deadline - time.monotonic()) > 0:
+        value = await DBOS.recv_async(topic=_RESUME_TOPIC, timeout_seconds=max(1, int(remaining)))
+        if value is None:
+            return None
+        if isinstance(value, dict) and value.get("coding_job") == request.get("job"):
+            return value
+        logger.info("Dropped a reply that isn't for coding job %s", request.get("job"))
+    return None
 
 
 def _unanswered(request):
@@ -322,6 +341,17 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
             _ai_payload = {**_ai, "run_id": run_id} if isinstance(_ai, dict) else {"value": _ai, "run_id": run_id}
             from dbos import DBOS
             from langgraph.types import Command
+
+            # A Coding agent step waits on the Mac app's runner, not a person: no
+            # reply box, and its step stays open for the runner's events.
+            if isinstance(_ai, dict) and _ai.get("type") == coding_agent.INTERRUPT_TYPE:
+                recorder.hold()
+                value = await _wait_for_coding_job(_ai)
+                if value is None:
+                    await coding_jobs.stop_job(req.customer_id, _ai.get("job"))
+                    value = {"coding_job": _ai.get("job"), "status": "timeout"}
+                graph_input = Command(resume=value)
+                continue
 
             # A reply sent while nothing waited (a late answer to a question that
             # went unanswered) is dropped before the person is asked again, so it

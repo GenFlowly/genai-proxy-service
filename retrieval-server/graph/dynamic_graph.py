@@ -6,6 +6,7 @@ from langgraph.graph import END, StateGraph
 
 from graph import for_each, loop, node_types, parallel, route
 from graph.bounded_cache import BoundedCache
+from graph.nodes.coding_agent import coding_agent
 from graph.nodes.human_input import human_input
 from graph.nodes.llm_node import DEFAULT_MAX_ROUNDS, make_llm_node
 from graph.nodes.memory import memory
@@ -117,6 +118,8 @@ def _build_node_fn(node_type: str, node_id: str, max_rounds: int, parallel_spec:
         return tool_executor(node_id)
     if kind == node_types.HUMAN_INPUT:
         return human_input(node_id)
+    if kind == node_types.CODING:
+        return coding_agent(node_id)
     if kind in (node_types.PARALLEL, node_types.FOR_EACH, node_types.LOOP):
         return parallel.passthrough(node_id, parallel_spec)
     if kind == node_types.ROUTE:

@@ -87,6 +87,19 @@ class ActivityLogTest {
     }
 
     @Test
+    fun `a coding agent's event texts go before memory texts, what it did stays`() {
+        val coding = """{"v":2,"at":null,"type":"step.coding","id":"c:1","node":"c","events":[{"seq":1,"type":"message","text":"${"x".repeat(2000)}"},{"seq":2,"type":"command","command":"npm test","exitCode":0,"text":"${"y".repeat(2000)}","text_chars":9000}]}"""
+        val events = listOf(memoryEnd, toolsEnd(3, argChars = 10), coding)
+        val full = events.joinToString(",", "[", "]").length
+        val out = parsed(ActivityLog.toPersistedJson(events, maxChars = full - 3000))
+        val kept = out.first { it["type"]?.jsonPrimitive?.content == "step.coding" }["events"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(listOf("message", "command"), kept.map { it["type"]!!.jsonPrimitive.content })
+        assertFalse(kept.any { "text" in it || "text_chars" in it })
+        assertEquals("npm test", kept[1]["command"]!!.jsonPrimitive.content)
+        assertTrue("memories" in out[0])
+    }
+
+    @Test
     fun `memory texts are the last resort and their counts stay`() {
         val out = parsed(ActivityLog.toPersistedJson(listOf(memoryEnd, toolsEnd(2)), maxChars = 300))
         assertFalse("memories" in out[0])

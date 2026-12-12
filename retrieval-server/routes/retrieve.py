@@ -133,6 +133,9 @@ def _build_state(
         error=None,
         agent_depth=0,
         turn_id=req.turn_id,
+        runner_id=req.runner_id,
+        coding_preference=req.coding_preference,
+        coding_runs={},
     )
 
 
