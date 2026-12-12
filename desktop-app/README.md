@@ -17,6 +17,18 @@ The window shows the live web app, unchanged. The page gets no access to the Mac
 | `npm run e2e:profile` | Opens the app with the live-mode profile, to sign in once. |
 | `npm run package` | An unsigned app in `out/development/` that shows https://development.genflowly.com. |
 | `npm run package:release` | The same for https://genflowly.com, in `out/production/`. |
+| `npm run release` | The release: a universal app, signed, notarized and stapled, in `out/release/Unbiase Code.dmg`. See Releasing. |
+| `npm run release:check` | The same build unsigned, with the checks that don't need a signature (CI runs it). |
+
+## Releasing
+
+Unbiase Code ships outside the Mac App Store, as a DMG signed with our Developer ID and notarized by Apple. The App Store's sandbox would stop the coding CLIs it runs from reaching their own files and tools.
+
+- **Manifest:** `scripts/package.js` (`packagerOptions`). It sets the bundle ID `com.unbiase.code`, the category Developer Tools, macOS 12 or later, the copyright, and `ITSAppUsesNonExemptEncryption` false (HTTPS only).
+- **Entitlements:** `distribution/entitlements.mac.plist`. It has JIT only, under the hardened runtime, and no sandbox.
+- **Locally:** `npm run release`. It signs with the keychain's "Developer ID Application" identity for team FQ229A9NBM, and notarizes with an App Store Connect API key from `APPLE_API_KEY` (the .p8 path), `APPLE_API_KEY_ID` and `APPLE_API_ISSUER`. It then checks the build as Gatekeeper will: the signature, the hardened runtime, `spctl`, and the stapled tickets on the app and the DMG.
+- **CI:** the "Desktop app release" workflow, run by hand. It signs and notarizes from repository secrets and keeps the DMG as an artifact.
+- **Icon:** `python3 scripts/make_icon.py` remakes `assets/icon.icns` and `assets/icon.png` from the iOS app's icon.
 
 ## Signing in
 
