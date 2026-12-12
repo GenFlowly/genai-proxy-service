@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import fs from 'fs';
 import { launchApp, LaunchedApp, LIVE, LIVE_PROFILE_DIR, screenshotOnFailure } from './app';
@@ -18,13 +19,21 @@ test.describe('Mac app shell, live mode', () => {
     launched = undefined;
   });
 
+  /** Signed in: the app's menu, and no way to log in. */
+  const expectSignedIn = async (window: Page) => {
+    await expect(window.getByRole('navigation', { name: 'Menu' }).getByRole('link', { name: 'Agents' })).toBeVisible({ timeout: 30_000 });
+    await expect(window.getByRole('button', { name: /log ?in|sign ?in/i })).toHaveCount(0);
+  };
+
   test('shows the signed-in web app: the chat page and the agents list', async () => {
     launched = await launchApp({ userDataDir: LIVE_PROFILE_DIR });
     const { window } = launched;
-    await expect(window.getByTestId('navbar')).toBeVisible({ timeout: 30_000 });
-    await expect(window.getByTestId('chat-sidebar')).toBeVisible();
+    await expectSignedIn(window);
+    await window.goto('http://localhost:3000/chat');
+    await expect(window.getByRole('button', { name: 'Generate' })).toBeVisible({ timeout: 30_000 });
+    await expect(window.getByRole('textbox')).toBeVisible();
     await window.goto('http://localhost:3000/agents');
-    await expect(window.getByTestId('page-agents')).toBeVisible({ timeout: 30_000 });
+    await expect(window.getByTestId('agents-grid')).toBeVisible({ timeout: 30_000 });
     await expect(window.getByTestId('agent-tile-step').first()).toBeVisible();
   });
 
@@ -32,7 +41,7 @@ test.describe('Mac app shell, live mode', () => {
     launched = await launchApp({ userDataDir: LIVE_PROFILE_DIR });
     const { window } = launched;
     const apiCall = window.waitForRequest((request) => new URL(request.url()).pathname.startsWith('/api/'));
-    await expect(window.getByTestId('navbar')).toBeVisible({ timeout: 30_000 });
+    await expectSignedIn(window);
     const userAgent = (await apiCall).headers()['user-agent'];
     expect(userAgent).toMatch(/GenflowlyDesktop\/0\.1\.0 runner\/[0-9a-f-]{36}$/);
   });
