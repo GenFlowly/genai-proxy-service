@@ -67,6 +67,8 @@ export interface FakeJob {
   events: { seq: number; type: string; [key: string]: unknown }[];
   result?: Record<string, unknown>;
   failure?: { code: string; params: Record<string, string> };
+  /** What the runner said just before the CLI started: the folder, CLI version, level and approval. */
+  start?: Record<string, unknown>;
 }
 
 /** A job as job.response.json has it, with these changes. */
@@ -124,6 +126,12 @@ export class FakeServer {
     this.route('POST /api/v1/desktop/runners/:runnerId/jobs/:jobId/fail', (req) => this.end(req.params.jobId, 'failed', (job) => {
       job.failure = JSON.parse(req.body);
     }));
+    this.route('POST /api/v1/desktop/runners/:runnerId/jobs/:jobId/start', (req) => {
+      const job = this.jobs.get(req.params.jobId);
+      if (!job) return { status: 404, json: { code: 'DESKTOP_JOB_NOT_FOUND' } };
+      job.start = JSON.parse(req.body);
+      return { status: 204 };
+    });
     this.route('PUT /api/v1/coding-preferences/:scope/:id', (req) => ({
       json: { ...contract('preference.response.json'), scope: req.params.scope, id: req.params.id, level: JSON.parse(req.body).level },
     }));

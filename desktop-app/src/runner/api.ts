@@ -52,6 +52,11 @@ export class RunnerApi {
     return this.call('POST', `${this.runner(runnerId)}/jobs/${encodeURIComponent(jobId)}/events`, { events });
   }
 
+  /** Just before the CLI starts: where it runs and how it was approved, for the job's audit record. */
+  startJob(runnerId: string, jobId: string, start: object): Promise<ApiReply> {
+    return this.call('POST', `${this.runner(runnerId)}/jobs/${encodeURIComponent(jobId)}/start`, start);
+  }
+
   finish(runnerId: string, jobId: string, result: object): Promise<ApiReply> {
     return this.call('POST', `${this.runner(runnerId)}/jobs/${encodeURIComponent(jobId)}/finish`, { result });
   }

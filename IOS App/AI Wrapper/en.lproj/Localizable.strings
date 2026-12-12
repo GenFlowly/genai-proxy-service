@@ -2341,6 +2341,7 @@
 "serverMessages.CODING_AGENT_NO_WORKSPACE" = "Node '{{nodeId}}': a Coding agent step names its workspace.";
 "serverMessages.CODING_AGENT_MAX_LEVEL_INVALID" = "Node '{{nodeId}}': max_level is read, edit or edit_and_run, not '{{level}}'.";
 "serverMessages.CODING_PREFERENCE_NOT_FOUND" = "No coding preference is saved for this {{scope}}.";
+"serverMessages.CODING_JOB_NOT_FOUND" = "There's no coding job '{{jobId}}' in your account.";
 "serverMessages.CODING_PREFERENCE_SCOPE_INVALID" = "'{{scope}}' isn't a chat, a project or an agent.";
 "serverMessages.CODING_PREFERENCE_LEVEL_INVALID" = "'{{level}}' isn't a permission level. Use read, edit or edit_and_run.";
 "serverMessages.DESKTOP_RUNNER_ID_INVALID" = "'{{runnerId}}' isn't a Mac app runner id.";

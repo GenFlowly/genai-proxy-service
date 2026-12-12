@@ -82,6 +82,7 @@ function fakeApi(jobs: Job[]) {
   const finished: { jobId: string; result: Record<string, unknown> }[] = [];
   const failed: { jobId: string; code: string; params: Record<string, string> }[] = [];
   const saved: { scope: string; id: string; level: string }[] = [];
+  const started: { jobId: string; start: Record<string, unknown> }[] = [];
   const taken: { jobId: string; at: number }[] = [];
   const ended: { jobId: string; at: number }[] = [];
   const faults: (ApiReply | Error)[] = [];
@@ -114,12 +115,16 @@ function fakeApi(jobs: Job[]) {
       ended.push({ jobId, at: order++ });
       return { status: 200, body: {} };
     }),
+    startJob: jest.fn(async (_r: string, jobId: string, start: object): Promise<ApiReply> => {
+      started.push({ jobId, start: start as Record<string, unknown> });
+      return { status: 204, body: null };
+    }),
     savePreference: jest.fn(async (scope: string, id: string, level: string): Promise<ApiReply> => {
       saved.push({ scope, id, level });
       return { status: 200, body: {} };
     }),
   };
-  return { api, events, finished, failed, saved, taken, ended, faults, queue };
+  return { api, events, finished, failed, saved, started, taken, ended, faults, queue };
 }
 
 function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, answers: { folder?: string | null; approval?: Approval | null } = {}) {
@@ -178,6 +183,45 @@ describe('JobLoop', () => {
     expect(t.starts[0]).toMatchObject({ prompt: 'Add a line to README.md.', folder: t.repo, level: 'edit' });
     expect(t.onJob).toHaveBeenCalledWith({ job: expect.objectContaining({ jobId: 'job_1' }), cli: 'Fake Code' });
     expect(t.onJob).toHaveBeenLastCalledWith(null);
+  });
+
+  it('tells the server where the job runs and how it was approved, before the CLI starts', async () => {
+    const t = setup([job()]);
+    cleanup = t.cleanup;
+    t.loop.start();
+    await until(() => t.finished.length === 1);
+    expect(t.started).toEqual([{ jobId: 'job_1', start: { folder: t.repo, agentVersion: '1.0.0', model: undefined, level: 'edit', approval: { source: 'chat' } } }]);
+  });
+
+  it('records a level cut to the step\'s most, and an answer from the dialog', async () => {
+    const capped = setup([job({ preferences: { level: 'edit_and_run', source: 'project', projectId: 'P1' } }, { maxLevel: 'read' })]);
+    cleanup = capped.cleanup;
+    capped.loop.start();
+    await until(() => capped.finished.length === 1);
+    expect(capped.started[0].start).toMatchObject({ level: 'read', approval: { source: 'project', cappedFrom: 'edit_and_run' } });
+    capped.cleanup();
+
+    const asked = setup([job({ preferences: null })], {}, { approval: { level: 'edit', remember: 'run' } });
+    cleanup = asked.cleanup;
+    asked.loop.start();
+    await until(() => asked.finished.length === 1);
+    expect(asked.started[0].start).toMatchObject({ level: 'edit', approval: { source: 'dialog', remember: 'run' } });
+  });
+
+  it('runs even when the start can\'t be recorded', async () => {
+    const t = setup([job()]);
+    cleanup = t.cleanup;
+    t.api.startJob.mockRejectedValueOnce(new Unreachable('down'));
+    t.loop.start();
+    await until(() => t.finished.length === 1);
+  });
+
+  it('a job not approved never reports a start', async () => {
+    const t = setup([job({ preferences: null })], {}, { approval: null });
+    cleanup = t.cleanup;
+    t.loop.start();
+    await until(() => t.failed.length === 1);
+    expect(t.started).toEqual([]);
   });
 
   it('takes one job at a time: the second starts only after the first ends', async () => {

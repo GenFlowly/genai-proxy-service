@@ -7,6 +7,7 @@ import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.respondMessage
 import com.genflowly.providers.CodingJobsClient
 import com.genflowly.providers.CodingReply
+import com.genflowly.repository.CodingAuditRepository
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.utils.isRunnerId
 import com.genflowly.utils.requireAuthenticatedCustomerId
@@ -37,6 +38,11 @@ private val lenientJson = Json { ignoreUnknownKeys = true }
 /** The longest a runner's long poll for its next job waits, in seconds. */
 const val MAX_NEXT_JOB_WAIT_SECONDS = 25
 
+/** How a coding job ended, in its audit record. */
+private const val FINISHED = "finished"
+private const val FAILED = "failed"
+private const val STOPPED = "stopped"
+
 /**
  * The Mac app's runner: it registers, sends heartbeats, waits for coding jobs, and reports each
  * job's events and its result. The account comes from the sign-in, the runner from the path;
@@ -46,7 +52,14 @@ const val MAX_NEXT_JOB_WAIT_SECONDS = 25
 fun Route.registerDesktopRunnerRoutes(
     codingJobs: CodingJobsClient,
     customerProfileService: CustomerProfileService,
+    audit: CodingAuditRepository? = null,
 ) {
+    /** The audit record follows the runner; a write that fails is logged and the runner's call still answers. */
+    suspend fun audited(what: String, jobId: String, write: suspend (CodingAuditRepository) -> Unit) {
+        val repository = audit ?: return
+        runCatching { write(repository) }.onFailure { logger.error("Coding audit: {} for job {} failed", what, jobId, it) }
+    }
+
     authenticate("auth0", "apiKey") {
         post(Routes.DESKTOP_RUNNERS, {
             tags("Desktop")
@@ -76,6 +89,13 @@ fun Route.registerDesktopRunnerRoutes(
             val body = call.jsonBody() ?: JsonObject(emptyMap())
             val reply = codingJobs.heartbeat(customerId, runnerId, body)
             if (reply.status == 404) return@post call.respondMessage(HttpStatusCode.NotFound, DesktopMessage.DESKTOP_RUNNER_NOT_REGISTERED)
+            // The jobs the runner must stop were stopped on the server (Stop, the time limit): their record ends here.
+            if (reply.ok) {
+                val stopped = runCatching { lenientJson.parseToJsonElement(reply.body).jsonObject["stopJobIds"] as? JsonArray }.getOrNull()
+                stopped?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }?.forEach { jobId ->
+                    audited("stop", jobId) { it.recordEnd(customerId, jobId, STOPPED) }
+                }
+            }
             call.relay(reply)
         }
 
@@ -93,6 +113,10 @@ fun Route.registerDesktopRunnerRoutes(
                 .coerceIn(0, MAX_NEXT_JOB_WAIT_SECONDS)
             val reply = codingJobs.nextJob(customerId, runnerId, wait)
             if (reply.status == 404) return@get call.respondMessage(HttpStatusCode.NotFound, DesktopMessage.DESKTOP_RUNNER_NOT_REGISTERED)
+            if (reply.status == 200) {
+                val job = runCatching { lenientJson.parseToJsonElement(reply.body).jsonObject }.getOrNull()
+                if (job != null) audited("claim", job["jobId"]?.jsonPrimitive?.contentOrNull.orEmpty()) { it.recordClaim(customerId, runnerId, job) }
+            }
             call.relay(reply)
         }
 
@@ -119,6 +143,15 @@ fun Route.registerDesktopRunnerRoutes(
             if (events == null || events.any { !it.hasPositiveSeq() }) {
                 return@post call.respondMessage(HttpStatusCode.BadRequest, DesktopMessage.DESKTOP_EVENTS_INVALID)
             }
+            // Kept before they go on to the run: when the record can't be written, the runner sends
+            // the batch again, and the record keeps each event once.
+            if (audit != null) {
+                val kept = runCatching { audit.putEvents(jobId, events.map { it.jsonObject }) }
+                if (kept.isFailure) {
+                    logger.error("Coding audit: events for job {} failed", jobId, kept.exceptionOrNull())
+                    return@post call.respondMessage(HttpStatusCode.ServiceUnavailable, DesktopMessage.DESKTOP_UNAVAILABLE)
+                }
+            }
             call.relay(codingJobs.events(customerId, runnerId, jobId, events), jobId)
         }
 
@@ -132,7 +165,9 @@ fun Route.registerDesktopRunnerRoutes(
             val jobId = call.parameters["jobId"].orEmpty()
             val result = call.jsonBody()?.get("result") as? JsonObject
                 ?: return@post call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_BODY)
-            call.relay(codingJobs.finish(customerId, runnerId, jobId, result), jobId)
+            val reply = codingJobs.finish(customerId, runnerId, jobId, result)
+            if (reply.ok) audited("finish", jobId) { it.recordEnd(customerId, jobId, FINISHED, result = result) }
+            call.relay(reply, jobId)
         }
 
         post(Routes.DESKTOP_JOB_FAIL, {
@@ -146,7 +181,26 @@ fun Route.registerDesktopRunnerRoutes(
             val body = call.jsonBody()
             val code = (body?.get("code") as? JsonPrimitive)?.contentOrNull
             if (code.isNullOrBlank()) return@post call.respondMessage(HttpStatusCode.BadRequest, DesktopMessage.DESKTOP_FAIL_CODE_MISSING)
-            call.relay(codingJobs.fail(customerId, runnerId, jobId, code, body["params"]), jobId)
+            val reply = codingJobs.fail(customerId, runnerId, jobId, code, body["params"])
+            if (reply.ok) audited("fail", jobId) { it.recordEnd(customerId, jobId, FAILED, code = code, params = body["params"]) }
+            call.relay(reply, jobId)
+        }
+
+        post(Routes.DESKTOP_JOB_START, {
+            tags("Desktop")
+            summary = "A coding job is starting on the Mac"
+            description = "Just before the CLI starts: the local folder it runs in, the CLI's version, the model, " +
+                "the permission level and how it was approved. Kept in the job's audit record. 404 when the " +
+                "runner has no such job."
+        }) {
+            val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
+            val runnerId = call.runnerIdOrReject() ?: return@post
+            val jobId = call.parameters["jobId"].orEmpty()
+            val body = call.jsonBody() ?: return@post call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_BODY)
+            val job = codingJobs.job(customerId, runnerId, jobId)
+            if (!job.ok) return@post call.relay(job, jobId)
+            audited("start", jobId) { it.recordStart(customerId, runnerId, jobId, body) }
+            call.respond(HttpStatusCode.NoContent)
         }
     }
 }

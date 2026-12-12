@@ -102,6 +102,7 @@ test.describe('Coding jobs, CI mode', () => {
       git: { repo: true, branch: 'main', dirtyBefore: false, dirtyAfter: true },
     });
     expect(first.result!.diff).toContain('+Hello from the spike.');
+    expect(first.start).toMatchObject({ folder: repo, agentVersion: '2.1.309', level: 'edit', approval: { source: 'dialog', remember: 'chat' } });
     expect(String(first.result!.finalAnswer).length).toBeGreaterThan(0);
     expect(fs.readFileSync(path.join(repo, 'README.md'), 'utf8')).toContain('Hello from the spike.');
     expect(server.savedPreferences()).toEqual([{ scope: 'chat', id: 'C1', level: 'edit' }]);

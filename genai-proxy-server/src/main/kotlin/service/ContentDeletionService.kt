@@ -47,6 +47,8 @@ class ContentDeletionService(
     private val documentsPurger: CustomerDocumentsPurger,
     private val retrievalServerClient: RetrievalServerClient,
     private val appScope: AppScope,
+    /** The coding jobs' audit records, deleted with the conversation whose runs made them. */
+    private val codingAudit: com.genflowly.repository.CodingAuditRepository? = null,
     private val clock: () -> Instant = Instant::now
 ) : PurgeJobHandler {
     private val logger = LoggerFactory.getLogger(ContentDeletionService::class.java)
@@ -130,6 +132,7 @@ class ContentDeletionService(
                 purge.deleteMemoryUsageOfConversation(job.customerId, itemId)
                 purge.deleteInstructionUsageSeen(job.customerId, itemId)
                 purge.deleteCodingPreferenceOfConversation(job.customerId, itemId)
+                codingAudit?.deleteJobsOfConversation(job.customerId, itemId)
                 if (messages > 0) logger.info("Deleted {} message(s) of conversation {}", messages, itemId)
             }
             PurgeJobType.NOTE -> {

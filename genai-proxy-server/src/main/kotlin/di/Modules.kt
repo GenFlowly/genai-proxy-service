@@ -159,6 +159,7 @@ fun appModule(): Module = module {
     single { RunsClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
     single { com.genflowly.providers.CodingJobsClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
     single { com.genflowly.repository.CodingPreferenceRepository(get(), get()) }
+    single { com.genflowly.repository.CodingAuditRepository(get(), get()) }
     single { com.genflowly.service.CodingPreferenceService(get(), get(), get(), get(), get()) }
     single { EncodingServerClient(get(), get(), get<AppConfig>().encodingServerUrl) }
 
@@ -209,7 +210,7 @@ fun appModule(): Module = module {
         )
     }
     single { com.genflowly.service.VendorAllowlistService(get()) }
-    single { com.genflowly.repository.AgentTestRunRepository(get(), get(), get()) }
+    single { com.genflowly.repository.AgentTestRunRepository(get(), get(), get(), codingAudit = get()) }
     single { com.genflowly.repository.ActivityDetailRepository(get(), get()) }
     single { GraphService(get(), get(), get(), get(), get(), customerToolsRepository = get(), versions = get(), testRuns = get()) }
     single { com.genflowly.repository.EntityVersionRepository(get(), get()) }
@@ -262,11 +263,11 @@ fun appModule(): Module = module {
     single { com.genflowly.service.PurgeJobRunner(get()) }
     single {
         com.genflowly.service.AccountDeletionService(
-            get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(),
+            get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), codingAudit = get(),
         )
     }
     single {
-        com.genflowly.service.ContentDeletionService(get(), get(), get(), get(), get(), get(), get())
+        com.genflowly.service.ContentDeletionService(get(), get(), get(), get(), get(), get(), get(), codingAudit = get())
     }
     single {
         com.genflowly.service.PurgeJobWorker(

@@ -10,6 +10,7 @@ enum class CodingMessage(
     override val literals: Map<String, String> = emptyMap(),
 ) : ServerMessage {
     CODING_PREFERENCE_NOT_FOUND("No coding preference is saved for this {scope}."),
+    CODING_JOB_NOT_FOUND("There's no coding job '{jobId}' in your account."),
     CODING_PREFERENCE_SCOPE_INVALID("'{scope}' isn't a chat, a project or an agent."),
     CODING_PREFERENCE_LEVEL_INVALID("'{level}' isn't a permission level. Use read, edit or edit_and_run."),
     CODING_AGENT_IN_FLOW_STEP(

@@ -43,6 +43,7 @@ import com.genflowly.activity.customer.registerCustomerToolsRoutes
 import com.genflowly.activity.customer.registerToolCredentialsRoutes
 import com.genflowly.activity.generation.registerCancelGenerationRoute
 import com.genflowly.activity.generation.registerRunRoutes
+import com.genflowly.activity.coding.registerCodingJobRecordRoutes
 import com.genflowly.activity.coding.registerCodingPreferenceRoutes
 import com.genflowly.activity.desktop.registerDesktopRunnerRoutes
 import com.genflowly.activity.generation.registerGenerateTextRoutes
@@ -118,6 +119,9 @@ object Routes {
     const val DESKTOP_JOB_EVENTS = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/events"
     const val DESKTOP_JOB_FINISH = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/finish"
     const val DESKTOP_JOB_FAIL = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/fail"
+    const val DESKTOP_JOB_START = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/start"
+    const val CODING_JOB_RECORD = "$API_V1/coding-jobs/{jobId}"
+    const val CODING_JOB_DIFF = "$API_V1/coding-jobs/{jobId}/diff"
     const val STORE_API_KEY = "$API_V1/store-api-key"
     const val STORE_VENDOR_CONFIG = "$API_V1/store-vendor-config"
     const val EMBEDDING_KEYS = "$API_V1/embedding-keys"
@@ -320,6 +324,7 @@ fun Application.configureRouting(
     activityDetails: com.genflowly.repository.ActivityDetailRepository,
     codingJobsClient: com.genflowly.providers.CodingJobsClient,
     codingPreferenceService: com.genflowly.service.CodingPreferenceService,
+    codingAudit: com.genflowly.repository.CodingAuditRepository? = null,
 ) {
     routing {
         get(Routes.API_ROOT) {
@@ -357,7 +362,8 @@ fun Application.configureRouting(
         )
         registerCancelGenerationRoute(generationOrchestrator, customerProfileService)
         registerRunRoutes(runsClient, customerProfileService, conversationService)
-        registerDesktopRunnerRoutes(codingJobsClient, customerProfileService)
+        registerDesktopRunnerRoutes(codingJobsClient, customerProfileService, codingAudit)
+        codingAudit?.let { registerCodingJobRecordRoutes(it, customerProfileService) }
         registerCodingPreferenceRoutes(codingPreferenceService, customerProfileService)
         registerStoreApiKeyRoutes(customerCredentialsService, customerProfileService)
         registerEmbeddingKeyRoutes(customerCredentialsService, customerProfileService)

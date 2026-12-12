@@ -70,6 +70,8 @@ class AccountDeletionService(
     private val appScope: AppScope,
     /** The versioning system's history and drafts, deleted with the content. */
     private val entityVersions: com.genflowly.repository.EntityVersionRepository? = null,
+    /** The coding jobs' audit records (CodingJobs and their events), deleted with the content. */
+    private val codingAudit: com.genflowly.repository.CodingAuditRepository? = null,
     private val clock: () -> Instant = Instant::now,
 ) : PurgeJobHandler {
     private val logger = LoggerFactory.getLogger(AccountDeletionService::class.java)
@@ -170,6 +172,7 @@ class AccountDeletionService(
         purge.deleteProviderStats(customerId)
         // A kept instruction keeps its history; every other version and draft goes.
         entityVersions?.deleteAllOf(customerId, keep = kept.map { "${VersionedType.INSTRUCTION.name}#$it" }.toSet())
+        codingAudit?.deleteAll(customerId)
         for ((table, sortKey) in CONTENT_PARTITIONS) purge.deleteCustomerPartition(customerId, table, sortKey)
         logger.info("Deleted the content of customer {} ({} conversation(s))", customerId, conversations.size)
     }

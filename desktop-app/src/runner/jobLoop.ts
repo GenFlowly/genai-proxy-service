@@ -43,7 +43,7 @@ export interface JobDialogs {
 }
 
 export interface JobLoopOptions {
-  api: Pick<RunnerApi, 'nextJob' | 'sendEvents' | 'finish' | 'fail' | 'savePreference'>;
+  api: Pick<RunnerApi, 'nextJob' | 'sendEvents' | 'finish' | 'fail' | 'savePreference' | 'startJob'>;
   runnerId: string;
   adapters: { get(id: string): Adapter | undefined; check(id: string, fresh?: boolean): Promise<CheckResult> };
   workspaces: Workspaces;
@@ -204,9 +204,21 @@ export class JobLoop {
     if (!folder) return this.fail(job, 'CODING_AGENT_WORKSPACE_MISSING', { workspace: settings.workspace });
     if (current.ending) return;
 
-    const level = await this.levelFor(job, adapter, folder);
+    const approved = await this.levelFor(job, adapter, folder);
     if (current.ending) return;
-    if (!level) return this.fail(job, 'CODING_AGENT_NOT_APPROVED', {});
+    if (!approved) return this.fail(job, 'CODING_AGENT_NOT_APPROVED', {});
+    const { level, approval } = approved;
+    try {
+      await this.options.api.startJob(this.options.runnerId, job.jobId, {
+        folder,
+        agentVersion: check.version,
+        model: settings.model ?? undefined,
+        level,
+        approval,
+      });
+    } catch {
+      this.options.log('job start not recorded', { jobId: job.jobId });
+    }
 
     const before = await snapshot(folder);
     const sender = new EventSender({ send: (events) => this.options.api.sendEvents(this.options.runnerId, job.jobId, events) });
@@ -243,10 +255,13 @@ export class JobLoop {
    * The level our app resolved, kept within the step's most; with none, the person picks one, and
    * a remembered answer is saved in our app.
    */
-  private async levelFor(job: Job, adapter: Adapter, folder: string): Promise<PermissionLevel | null> {
+  private async levelFor(job: Job, adapter: Adapter, folder: string): Promise<{ level: PermissionLevel; approval: object } | null> {
     const levels = allowedLevels(job.settings.maxLevel);
     const resolved = job.preferences?.level;
-    if (resolved && PERMISSION_LEVELS.includes(resolved)) return levels.includes(resolved) ? resolved : levels[levels.length - 1];
+    if (resolved && PERMISSION_LEVELS.includes(resolved)) {
+      const level = levels.includes(resolved) ? resolved : levels[levels.length - 1];
+      return { level, approval: { source: job.preferences?.source ?? 'saved', ...(level !== resolved && { cappedFrom: resolved }) } };
+    }
     const remember: Remember[] = [
       ...(job.preferences?.conversationId ? (['chat'] as const) : []),
       ...(job.preferences?.projectId ? (['project'] as const) : []),
@@ -272,7 +287,7 @@ export class JobLoop {
         this.options.log('preference not saved', { scope: answer.remember });
       }
     }
-    return answer.level;
+    return { level: answer.level, approval: { source: 'dialog', remember: answer.remember } };
   }
 
   private async report(current: Current, result: RunResult, folder: string, before: GitSnapshot): Promise<void> {

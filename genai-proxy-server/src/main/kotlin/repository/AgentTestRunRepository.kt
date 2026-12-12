@@ -26,6 +26,8 @@ class AgentTestRunRepository(
     private val dynamoDbClient: DynamoDbClient,
     private val s3: S3Provider,
     private val logger: KLogger,
+    /** The audit records of the coding jobs a run made, deleted with the run. */
+    private val codingAudit: CodingAuditRepository? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
@@ -89,6 +91,7 @@ class AgentTestRunRepository(
             ).attributes()?.isNotEmpty() == true
         }
         if (s3.isConfigured) s3.deleteObjects(listOf(recordKey(customerId, graphId, id)))
+        deleteCodingJobs(customerId, listOf(id))
         return existed
     }
 
@@ -103,7 +106,17 @@ class AgentTestRunRepository(
             }
         }
         if (s3.isConfigured) s3.deleteObjects(s3.listKeys(recordPrefix(customerId, graphId)))
+        deleteCodingJobs(customerId, ids)
         return ids.size
+    }
+
+    /** A run's id is "<startedAt>#<runId>"; its coding jobs are found by the run. */
+    private suspend fun deleteCodingJobs(customerId: String, ids: List<String>) {
+        val audit = codingAudit ?: return
+        ids.map { it.substringAfter('#') }.filter { it.isNotBlank() }.forEach { runId ->
+            runCatching { audit.deleteJobsOfRun(customerId, runId) }
+                .onFailure { logger.warn { "Coding jobs of test run $runId can't be deleted: ${it.message}" } }
+        }
     }
 
     private fun key(customerId: String, graphId: String, id: String) =

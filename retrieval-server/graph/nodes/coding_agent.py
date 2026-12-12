@@ -116,18 +116,21 @@ def coding_agent(node_id: Optional[str] = None):
 def _result(node_id: str, step_config: dict, prompt: str, reply, minutes: int, runs: dict) -> dict:
     reply = reply if isinstance(reply, dict) else {}
     status = reply.get("status")
+    # The step's end names its job, so the panel can open the job's audit record.
+    job = {"job": reply["coding_job"]} if isinstance(reply.get("coding_job"), str) else {}
     if status == "timeout":
-        raise CodingAgentError("CODING_AGENT_TIME_LIMIT", minutes=minutes)
+        raise CodingAgentError("CODING_AGENT_TIME_LIMIT", minutes=minutes, **job)
     if status != coding_jobs.FINISHED:
         code = reply.get("code") if reply.get("code") in RUNNER_CODES else "CODING_AGENT_FAILED"
         params = {k: v for k, v in (reply.get("params") or {}).items() if isinstance(k, str)}
-        raise CodingAgentError(code, **params)
+        raise CodingAgentError(code, **{**params, **job})
 
     result = reply.get("result") if isinstance(reply.get("result"), dict) else {}
     answer = result.get("finalAnswer") if isinstance(result.get("finalAnswer"), str) else ""
     files = [f for f in result.get("filesChanged") or [] if isinstance(f, dict)]
     logger.info("Node CODING_AGENT (%s): finished, %d file(s) changed", node_id, len(files))
     summary = {
+        **job,
         "agent": step_config.get("agent"),
         "exit_status": result.get("exitStatus"),
         "files_changed": files[:MAX_FILES_IN_ACTIVITY],

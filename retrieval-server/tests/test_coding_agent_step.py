@@ -116,7 +116,7 @@ class NodeTest(unittest.IsolatedAsyncioTestCase):
         out = await self._run(_state())
         self.assertEqual(out["scratch"]["fix"], "Changed the label; tests pass.")
         self.assertEqual(out["scratch"]["coding"], {
-            "agent": "claude-code", "exit_status": 0, "files_changed": [{"path": "src/a.ts", "added": 1, "removed": 1}],
+            "job": "job", "agent": "claude-code", "exit_status": 0, "files_changed": [{"path": "src/a.ts", "added": 1, "removed": 1}],
             "usage": {"inputTokens": 900, "outputTokens": 120}, "diff_truncated": False,
             "response": "Changed the label; tests pass."})
         self.assertEqual(out["coding_runs"], {NODE: 1})
@@ -125,6 +125,12 @@ class NodeTest(unittest.IsolatedAsyncioTestCase):
     async def test_the_second_run_of_the_step_gets_a_job_of_its_own(self):
         await self._run(_state(coding_runs={NODE: 1}))
         self.assertEqual(self.create.await_args.kwargs["job_id"], coding_agent.job_id_for("run_1", NODE, 2))
+
+    async def test_a_failure_names_its_job_so_its_record_can_be_opened(self):
+        with self.assertRaises(coding_agent.CodingAgentError) as caught:
+            await self._run(_state(), reply={"coding_job": "job_9", "status": "failed", "code": "CODING_AGENT_STOPPED"})
+        self.assertEqual(caught.exception.params, {"job": "job_9"})
+        self.assertEqual(str(caught.exception), "The coding agent was stopped on the Mac.")
 
     async def test_failures_fail_the_step_with_their_message(self):
         cases = [

@@ -713,6 +713,57 @@ export class DynamoDBStack extends cdk.Stack {
             },
         };
 
+        // The audit record of each coding job (a Coding agent step's work on the
+        // person's Mac): what ran, where (the local folder), at which level, the
+        // git state before and after, and how it ended. PK=customerId, so the
+        // account purge finds every job; SK=jobId. The run index finds a Try it
+        // run's jobs, and the conversation index a chat's, to delete them with it.
+        const codingJobsTableProps: CreateTableProps = {
+            tableName: 'CodingJobs',
+            partitionKey: {
+                name: 'customerId',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'jobId',
+                type: dynamodb.AttributeType.STRING,
+            },
+            globalSecondaryIndexes: [
+                {
+                    indexName: 'runIdIndex',
+                    partitionKey: {
+                        name: 'runId',
+                        type: dynamodb.AttributeType.STRING,
+                    },
+                    projectionType: dynamodb.ProjectionType.KEYS_ONLY,
+                },
+                {
+                    indexName: 'conversationIdIndex',
+                    partitionKey: {
+                        name: 'conversationId',
+                        type: dynamodb.AttributeType.STRING,
+                    },
+                    projectionType: dynamodb.ProjectionType.KEYS_ONLY,
+                },
+            ],
+        };
+
+        // Every event a coding job's runner sent, unshortened, and its diff.
+        // PK=jobId; SK itemKey "e#<10-digit seq>" for an event (a conditional
+        // put stores a retried batch once) or "diff#<4-digit n>" for a chunk
+        // of the diff, each under the 400 KB item limit. Deleted with its job.
+        const codingJobEventsTableProps: CreateTableProps = {
+            tableName: 'CodingJobEvents',
+            partitionKey: {
+                name: 'jobId',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'itemKey',
+                type: dynamodb.AttributeType.STRING,
+            },
+        };
+
         // How each vendor + model's claims fared in an agent's comparison
         // runs (claims made, agreed, disputed, omitted, supported, contradicted,
         // no evidence). One row per vendor + model per run. PK (agentKey) the
@@ -912,6 +963,8 @@ export class DynamoDBStack extends cdk.Stack {
         const customerHelpersTable = createDefaultDynamoDbTable(this, customerHelpersTableProps);
         const agentProviderStatsTable = createDefaultDynamoDbTable(this, agentProviderStatsTableProps);
         const codingPreferencesTable = createDefaultDynamoDbTable(this, codingPreferencesTableProps);
+        const codingJobsTable = createDefaultDynamoDbTable(this, codingJobsTableProps);
+        const codingJobEventsTable = createDefaultDynamoDbTable(this, codingJobEventsTableProps);
         const customerAgentUsageTable = createDefaultDynamoDbTable(this, customerAgentUsageTableProps);
         const entityVersionsTable = createDefaultDynamoDbTable(this, entityVersionsTableProps);
         const agentTestRunsTable = createDefaultDynamoDbTable(this, agentTestRunsTableProps);
@@ -930,7 +983,8 @@ export class DynamoDBStack extends cdk.Stack {
             requestAgentMapTable, customerMemoryTable, nodePresetsTable, customerProjectsTable,
             purgeJobsTable, usageRateCardTable, vectorSyncPendingTable, contentReportsTable, customerBlocksTable,
             customerHelpersTable, agentProviderStatsTable, customerAgentUsageTable,
-            entityVersionsTable, agentTestRunsTable, codingPreferencesTable
+            entityVersionsTable, agentTestRunsTable, codingPreferencesTable,
+            codingJobsTable, codingJobEventsTable
         );
     }
 }
