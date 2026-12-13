@@ -9,6 +9,11 @@
 136eb30f4533714326bb02c75b15939b9ab8bcc2:encoding-server/tests/test_purge_vectors_lambda.py:generic-api-key:83
 136eb30f4533714326bb02c75b15939b9ab8bcc2:encoding-server/tests/test_purge_vectors_lambda.py:generic-api-key:84
 
+# Made-up secrets the Mac app's MCP tests plant to prove a secret never reaches the CLI's setup,
+# the logs or any request (UA-136): not credentials.
+ec069aa777de3e766f86dabdf9afba83689ca25c:desktop-app/src/runner/mcp-bridge/host.test.ts:generic-api-key:14
+ec069aa777de3e766f86dabdf9afba83689ca25c:desktop-app/test/e2e/job.spec.ts:generic-api-key:171
+
 # KMS key id in a comment (an identifier, not key material).
 96a795ae274110f369bd5d465a36dbb57891d32c:genai-proxy-server/docker-compose.yml:generic-api-key:26
 
