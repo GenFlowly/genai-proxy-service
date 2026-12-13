@@ -36,6 +36,7 @@ from langgraph.types import interrupt
 
 from activity.facts import report_call
 from encoding_library.observability import count, observe
+from graph import approvals
 from graph.ask_user_tool import ASK_USER_TOOL, UNAVAILABLE_TEXT, reply_text
 from graph.fs_tools import SCRATCH_TAGS
 from graph.lookup_pool import OUTCOME_DEDUPLICATED, OUTCOME_SHARED, lookup_pool
@@ -389,6 +390,12 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
     step_config = (configs.get(tool_step) if tool_step else None) or {}
     own_tools_step = tool_step is not None and step_config.get("tools") is not None
     answering_step = tool_step is None or step_config.get("output_key") == "generated_response"
+    # "Ask before using": the tools whose calls the person approves first, as
+    # the step that owns this tool list flags them (graph.approvals).
+    ask_before = set(config.get("ask_before") or [])
+    if own_tools_step:
+        ask_before |= set(step_config.get("ask_before") or [])
+    ask_before.discard(ASK_USER_TOOL)
     search_counter_key = f"web_search_calls:{tool_step}" if own_tools_step else "web_search_calls"
 
     # One scratch-FS namespace per request, minted on the first executor round
@@ -501,8 +508,11 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
         # module, so a module-level import would be a cycle.
         from graph.subagent import run_subagent
 
+        # A helper can't pause to ask, so it never gets a tool this step
+        # flags "Ask before using".
         return await run_subagent(
-            state, profile, prompt, agent_depth + 1, child_slot=child_slot
+            {**state, "ask_before_tools": sorted(ask_before)}, profile, prompt, agent_depth + 1,
+            child_slot=child_slot,
         )
 
     context.runtime.update({
@@ -544,10 +554,30 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
 
     # The person's answers, before any other tool runs: the pause is the
     # Human check's interrupt, and a resumed round re-runs this node from the
-    # top, so nothing may have run yet. Each question asked in turn.
+    # top, so nothing may have run yet. Each question, and each call to a tool
+    # flagged "Ask before using", asked in turn, in the model's order. A gated
+    # call runs only once approved, with exactly the arguments shown; one that
+    # can't be asked (a run that can't pause) doesn't run: the gate fails closed.
     answers: dict[int, str] = {}
+    decided: dict[int, approvals.Answer] = {}
     can_ask = _resumable()
+    gated = [seq for seq, call in enumerate(builtin_calls, start=1) if call.get("name") in ask_before]
     for seq, call in enumerate(builtin_calls, start=1):
+        if seq in gated:
+            if not can_ask:
+                decided[seq] = approvals.Answer(approvals.REJECT, refused="the run can't pause here")
+            else:
+                request = approvals.tool_approval_request(
+                    node=node_id or "TOOL_EXECUTOR", name="Tools", call_id=call.get("id", ""),
+                    tool=call.get("name", ""), label=approvals.tool_label(call.get("name", "")),
+                    args=call.get("args") or {}, index=gated.index(seq) + 1, count=len(gated))
+                logger.info("Node tool_executor: asking to run %s (call %s)", call.get("name"), call.get("id"))
+                decided[seq] = approvals.read_answer(request, interrupt(request))
+            if decided[seq].refused:
+                logger.info("Node tool_executor: call %s counted as Reject (%s)", call.get("id"), decided[seq].refused)
+            if decided[seq].decision != approvals.APPROVE:
+                answers[seq] = approvals.declined_result(decided[seq])
+            continue
         if call.get("name") != ASK_USER_TOOL:
             continue
         question = " ".join(str((call.get("args") or {}).get("question") or "").split())
@@ -580,13 +610,18 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
             "name": call.get("name", ""),
             "mode": mode,
             "duration_ms": duration_ms,
-            "result_count": _result_count(call.get("name", ""), result),
+            "result_count": None if seq in decided and seq in answers else _result_count(call.get("name", ""), result),
             "error": error,
+            **({"asked": approvals.asked(decided[seq])} if seq in decided else {}),
         })
         return result, error, duration_ms
 
     async def _execute_one(seq: int, call: dict, mode: str):
         name = call.get("name", "")
+        # The person's reply, or a gated call they didn't approve: nothing runs.
+        if seq in answers:
+            count("tool_execution_total", status="declined" if seq in decided else "ok", tool=name)
+            return ToolResult(content=answers[seq]), None, 0
         # Ahead of the budget answers: "issue ONE refined query" would invite
         # the very retry the refusal rules out. The call still counted toward
         # the budget above, like every search the model asks for, so the
@@ -600,9 +635,6 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
         if mode == "skip":
             count("tool_execution_total", status="budget_skipped", tool=name)
             return ToolResult(content=_search_budget_skip_message(searches_after_round)), None, 0
-        if seq in answers:
-            count("tool_execution_total", status="ok", tool=name)
-            return ToolResult(content=answers[seq]), None, 0
         start = time.perf_counter()
         tool = by_name[name]
         args = call.get("args") or {}
@@ -699,7 +731,8 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
             "args": args,
             "mode": mode,
             "duration_ms": duration_ms,
-            "result_count": _result_count(name, result),
+            # A gated call the person didn't approve never ran: no results to count.
+            "result_count": None if seq in decided and seq in answers else _result_count(name, result),
             "result_excerpt": (result.content or "")[:_RESULT_EXCERPT_CHARS] if result is not None else None,
             # This call's own slice of new_sources — reuses the already-numbered
             # entries above rather than re-deriving titles/urls from result.sources.
@@ -707,6 +740,9 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
             "artifacts": [a.to_dict() for a in result.artifacts] if result else [],
             "error": error,
         }
+        if seq in decided:
+            # A call flagged "Ask before using": the person's answer to it.
+            call_entry["asked"] = approvals.asked(decided[seq])
         if result is not None and result.details:
             # Structured extras (e.g. a subagent's own step trace) for the
             # thinking panel — never part of what the model sees.

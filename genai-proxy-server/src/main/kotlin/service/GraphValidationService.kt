@@ -1,6 +1,9 @@
 package com.genflowly.service
 
 import com.genflowly.APPROVAL_NODE_TYPE
+import com.genflowly.FOR_EACH_NODE_TYPE
+import com.genflowly.LOOP_NODE_TYPE
+import com.genflowly.PARALLEL_NODE_TYPE
 import com.genflowly.ROUTE_NODE_TYPE
 import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.CodingMessage
@@ -109,6 +112,10 @@ private val logger = KotlinLogging.logger {}
  *     to its Send back step when it has one. That "changes" route is the only
  *     backward link a graph may hold (rule 6). Like a Coding agent step it
  *     pauses the run, so it can't go inside a flow step.
+ * 25. "Ask before using" (`ask_before`, on a Tools step or an LLM step with its
+ *     own tool list) names tools the step can call, other than ask_user (which
+ *     already asks the person). A step inside a flow step can't pause, so it
+ *     can't flag any.
  */
 object GraphValidationService {
 
@@ -230,6 +237,7 @@ object GraphValidationService {
         validateRouteSteps(nodeIds, types, edgesObj, configs, nameOf, issues)
         validateCodingSteps(nodeIds, types, configs, issues)
         validateApprovalSteps(nodeIds, types, edgesObj, configs, nameOf, issues)
+        validateAskBefore(nodeIds, types, configs, nameOf, issues)
         collect(field = "edges") { validateReachability(entryPoint, nodeIdSet, edgesObj, branchEdges) }
         toolNames?.let { known -> validateTools(nodeIds, types, configs, known, warnings) }
 
@@ -467,6 +475,51 @@ object GraphValidationService {
                 AgentMessage.AGENT_CONDITIONAL_EDGE_TARGET_UNKNOWN,
                 "target" to target
             )
+        }
+    }
+
+    /** Rule 25. */
+    private fun validateAskBefore(
+        nodeIds: List<String>,
+        nodeTypeById: Map<String, String>,
+        configs: Map<String, String>,
+        nameOf: (String) -> String,
+        issues: MutableList<ValidationIssue>,
+    ) {
+        fun configOf(id: String) = configs[id]?.let { runCatching { jsonParser.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+        fun strings(el: JsonElement?) = (el as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+        val inFlow = nodeIds.filter { nodeTypeById[it] in setOf(FOR_EACH_NODE_TYPE, LOOP_NODE_TYPE, PARALLEL_NODE_TYPE) }
+            .flatMap { flow ->
+                val c = configOf(flow)
+                strings(c?.get("steps")).orEmpty() + (c?.get("branches") as? JsonArray).orEmpty().flatMap { strings(it).orEmpty() }
+            }.toSet()
+        nodeIds.forEach { id ->
+            val kind = GraphNodeTypes.kinds[nodeTypeById[id]]
+            if (kind != "llm" && kind != "tools") return@forEach
+            val config = configOf(id) ?: return@forEach
+            val raw = config["ask_before"] ?: return@forEach
+            val name = nameOf(id)
+            fun guard(rule: () -> Unit) {
+                try {
+                    rule()
+                } catch (e: IllegalArgumentException) {
+                    issues += ValidationIssue.of(id, "config", e)
+                }
+            }
+            val flagged = strings(raw)
+            if (flagged == null || flagged.size != (raw as JsonArray).size) {
+                guard { invalidInput(AgentMessage.AGENT_ASK_BEFORE_INVALID, "name" to name) }
+                return@forEach
+            }
+            if (flagged.isEmpty()) return@forEach
+            guard { requireInput(id !in inFlow, AgentMessage.AGENT_ASK_BEFORE_IN_FLOW_STEP, "name" to name) }
+            val listed = strings(config["tools"])
+            flagged.forEach { tool ->
+                guard {
+                    requireInput(tool != "ask_user", AgentMessage.AGENT_ASK_BEFORE_NOT_ALLOWED, "name" to name, "tool" to tool)
+                    requireInput(listed == null || tool in listed, AgentMessage.AGENT_ASK_BEFORE_NOT_LISTED, "name" to name, "tool" to tool)
+                }
+            }
         }
     }
 

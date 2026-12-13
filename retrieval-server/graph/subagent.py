@@ -164,7 +164,8 @@ async def run_subagent(
     as a DBOS child workflow, its start and its result taken in the turns the
     slot gives (call order across the round's children).
     """
-    tools = [t for t in (profile.get("tools") or DEFAULT_SUBAGENT_TOOLS) if t and t not in _HELPER_BLOCKED_TOOLS]
+    blocked = _HELPER_BLOCKED_TOOLS | set(parent_state.get("ask_before_tools") or [])
+    tools = [t for t in (profile.get("tools") or DEFAULT_SUBAGENT_TOOLS) if t and t not in blocked]
     # A child is the same customer: it gets no tool the root couldn't bind.
     tools = entitled_tools(tools, parent_state.get("entitlements"))
 

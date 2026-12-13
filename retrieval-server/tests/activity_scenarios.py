@@ -823,6 +823,65 @@ def _approval_stopped_timeline() -> list:
 
 
 
+# ----- "Ask before using": calls asked one at a time before any of them run ------
+# The queries are from real gpt-5.4-nano runs on the dev account (2026-12-13).
+TA_Q = "What does a gallon of exterior paint for an old cedar fence cost at Home Depot right now? Search the web."
+TA_NOTE = "Search homedepot.com only, and look for solid-color stain, not paint."
+TA_A = tool_call("call_ta1", "Home Depot 1 gallon exterior paint price today cedar fence",
+                 "Find current Home Depot price for a gallon of exterior paint suitable for wood/cedar fences.", topic="news")
+TA_C = tool_call("call_ta2", "best exterior paint for old cedar fence", "Check which paint holds up on weathered cedar.")
+TA_B = tool_call("call_ta3", "site:homedepot.com 1-gal exterior solid color stain price",
+                 "Get current Home Depot price per gallon for exterior stain suitable for cedar fences.", topic="news")
+_TA_SRC = [source(1, "Maximum 1 gal. Solid Color Exterior Stain and Sealer", "https://www.homedepot.com/p/325323758"),
+           source(2, "Solid Color Exterior Wood Stain, 1 gal.", "https://www.homedepot.com/p/312044716")]
+
+
+def _asked_entry(call: dict, seq: int, decision: str, text: str, note: str | None = None) -> dict:
+    """A gated call the person didn't approve: it never ran, so no results."""
+    entry = call_entry(call, seq, "run", 0, [], excerpt=text)
+    entry["result_count"] = None
+    entry["asked"] = {"decision": decision, **({"note": note} if note else {})}
+    return entry
+
+
+def _ran_entry(call: dict, seq: int, duration_ms: int, sources: list) -> dict:
+    entry = call_entry(call, seq, "run", duration_ms, sources)
+    entry["asked"] = {"decision": "approve"}
+    return entry
+
+
+def _facts(entry: dict) -> dict:
+    return {**facts_of(entry), "asked": entry["asked"]}
+
+
+def _tool_approval_timeline() -> list:
+    changed = _asked_entry(TA_A, 1, "changes", "The person didn't run this and asked for changes: " + TA_NOTE, TA_NOTE)
+    rejected = _asked_entry(TA_C, 2, "reject", "The person rejected this call. Don't try it again; carry on without it.")
+    approved = _ran_entry(TA_B, 1, 3100, _TA_SRC)
+    answer = "Home Depot lists a 1-gallon solid-color exterior stain at about $45 [1][2]."
+    return [
+        (0.00, start(AGENT, "a1")),
+        (0.00, model_start(AGENT, PERSONA, TA_Q)),
+        (1.20, calling(AGENT)),
+        (1.60, end(AGENT, "a1", {"tool_calls": [TA_A, TA_C], "trace": trace(TA_Q)})),
+        (1.60, start(TOOLS, "t1")), (1.60, PAUSE),
+        (9.60, RESUME), (9.60, start(TOOLS, "t2")), (9.60, PAUSE),
+        (14.60, RESUME), (14.60, start(TOOLS, "t3")),
+        (14.60, call_done(TOOLS, _facts(changed))),
+        (14.60, call_done(TOOLS, _facts(rejected))),
+        (14.60, end(TOOLS, "t3", tools_output([changed, rejected]))),
+        (14.60, start(AGENT, "a2")),
+        (16.10, calling(AGENT)),
+        (16.40, end(AGENT, "a2", {"tool_calls": [TA_B], "trace": trace(TA_Q)})),
+        (16.40, start(TOOLS, "t4")), (16.40, PAUSE),
+        (21.40, RESUME), (21.40, start(TOOLS, "t5")),
+        (24.50, call_done(TOOLS, _facts(approved))),
+        (24.50, end(TOOLS, "t5", tools_output([approved], None, _TA_SRC))),
+        (24.50, start(AGENT, "a3")),
+        (25.30, stream(AGENT, "Home Depot lists ")),
+        (27.00, end(AGENT, "a3", {"generated_response": answer, "trace": trace(TA_Q, answer)})),
+    ]
+
 def _stopped_timeline() -> list:
     return [e for e in _completed_timeline() if e[0] <= 7.9]
 
@@ -877,6 +936,10 @@ SCENARIOS = [
     Scenario("approval_stopped_while_waiting", "Draft, then the person presses Stop while the Approval step "
              "waits; no turn.end.",
              _approval_stopped_timeline(), None, None, [], graph=AP_GRAPH, stopped=True),
+    Scenario("tool_approval_mixed", "A Web search flagged \"Ask before using\": round 1 asks its two calls one at a "
+             "time before either runs (the first gets Ask for changes with a note, the second is rejected; neither "
+             "runs); round 2's rewritten call is approved and runs; round 3 answers. The waits aren't agent time.",
+             _tool_approval_timeline(), 27.00, TURN_COMPLETED, _TA_SRC, [1, 2]),
 ]
 
 

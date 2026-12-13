@@ -1,0 +1,420 @@
+{
+  "name": "tool_approval_mixed",
+  "description": "A Web search flagged \"Ask before using\": round 1 asks its two calls one at a time before either runs (the first gets Ask for changes with a note, the second is rejected; neither runs); round 2's rewritten call is approved and runs; round 3 answers. The waits aren't agent time.",
+  "live": false,
+  "stop_reason": null,
+  "events": [
+    {
+      "v": 2,
+      "at": 0,
+      "type": "turn.start",
+      "steps": [
+        {
+          "node": "NODMEMORY01",
+          "name": "Memory",
+          "kind": "memory"
+        },
+        {
+          "node": "NODAGENT001",
+          "name": "Agent",
+          "kind": "llm"
+        }
+      ]
+    },
+    {
+      "v": 2,
+      "at": 0,
+      "type": "step.start",
+      "id": "NODAGENT001:1",
+      "kind": "llm",
+      "node": "NODAGENT001",
+      "name": "Agent",
+      "node_type": "RESPONSE_GENERATOR",
+      "saves": "generated_response"
+    },
+    {
+      "v": 2,
+      "at": 0,
+      "type": "step.prompt",
+      "id": "NODAGENT001:1",
+      "prompt": "What does a gallon of exterior paint for an old cedar fence cost at Home Depot right now? Search the web.",
+      "chars": 105,
+      "inputs": [
+        {
+          "key": "original_query",
+          "from": "question"
+        }
+      ],
+      "history": 0
+    },
+    {
+      "v": 2,
+      "at": 1200,
+      "type": "step.calling",
+      "id": "NODAGENT001:1"
+    },
+    {
+      "v": 2,
+      "at": 1600,
+      "type": "step.end",
+      "id": "NODAGENT001:1",
+      "kind": "llm",
+      "node": "NODAGENT001",
+      "name": "Agent",
+      "duration_ms": 1600,
+      "outcome": "tool_calls",
+      "tool_calls": [
+        {
+          "id": "call_ta1",
+          "name": "web_search",
+          "args": {
+            "purpose": "Find current Home Depot price for a gallon of exterior paint suitable for wood/cedar fences.",
+            "query": "Home Depot 1 gallon exterior paint price today cedar fence",
+            "topic": "news"
+          }
+        },
+        {
+          "id": "call_ta2",
+          "name": "web_search",
+          "args": {
+            "purpose": "Check which paint holds up on weathered cedar.",
+            "query": "best exterior paint for old cedar fence"
+          }
+        }
+      ]
+    },
+    {
+      "v": 2,
+      "at": 1600,
+      "type": "step.start",
+      "id": "NODTOOLS001:1",
+      "kind": "tools",
+      "node": "NODTOOLS001",
+      "name": "Tools",
+      "node_type": "TOOL_EXECUTOR"
+    },
+    {
+      "v": 2,
+      "at": 1600,
+      "type": "step.end",
+      "id": "NODTOOLS001:1",
+      "kind": "tools",
+      "node": "NODTOOLS001",
+      "name": "Tools",
+      "duration_ms": 0,
+      "interrupted": true,
+      "calls": []
+    },
+    {
+      "v": 2,
+      "at": 1600,
+      "type": "step.start",
+      "id": "NODTOOLS001:2",
+      "kind": "tools",
+      "node": "NODTOOLS001",
+      "name": "Tools",
+      "node_type": "TOOL_EXECUTOR"
+    },
+    {
+      "v": 2,
+      "at": 1600,
+      "type": "step.end",
+      "id": "NODTOOLS001:2",
+      "kind": "tools",
+      "node": "NODTOOLS001",
+      "name": "Tools",
+      "duration_ms": 0,
+      "interrupted": true,
+      "calls": []
+    },
+    {
+      "v": 2,
+      "at": 1600,
+      "type": "step.start",
+      "id": "NODTOOLS001:3",
+      "kind": "tools",
+      "node": "NODTOOLS001",
+      "name": "Tools",
+      "node_type": "TOOL_EXECUTOR"
+    },
+    {
+      "v": 2,
+      "at": 1600,
+      "type": "step.call",
+      "id": "NODTOOLS001:3",
+      "call": {
+        "id": "call_ta1",
+        "seq": 1,
+        "name": "web_search",
+        "mode": "run",
+        "duration_ms": 0,
+        "asked": {
+          "decision": "changes",
+          "note": "Search homedepot.com only, and look for solid-color stain, not paint."
+        }
+      }
+    },
+    {
+      "v": 2,
+      "at": 1600,
+      "type": "step.call",
+      "id": "NODTOOLS001:3",
+      "call": {
+        "id": "call_ta2",
+        "seq": 2,
+        "name": "web_search",
+        "mode": "run",
+        "duration_ms": 0,
+        "asked": {
+          "decision": "reject"
+        }
+      }
+    },
+    {
+      "v": 2,
+      "at": 1600,
+      "type": "step.end",
+      "id": "NODTOOLS001:3",
+      "kind": "tools",
+      "node": "NODTOOLS001",
+      "name": "Tools",
+      "duration_ms": 0,
+      "calls": [
+        {
+          "id": "call_ta1",
+          "seq": 1,
+          "name": "web_search",
+          "args": {
+            "purpose": "Find current Home Depot price for a gallon of exterior paint suitable for wood/cedar fences.",
+            "query": "Home Depot 1 gallon exterior paint price today cedar fence",
+            "topic": "news"
+          },
+          "mode": "run",
+          "duration_ms": 0,
+          "result_count": null,
+          "result_excerpt": "The person didn't run this and asked for changes: Search homedepot.com only, and look for solid-color stain, not paint.",
+          "sources": [],
+          "artifacts": [],
+          "error": null,
+          "asked": {
+            "decision": "changes",
+            "note": "Search homedepot.com only, and look for solid-color stain, not paint."
+          }
+        },
+        {
+          "id": "call_ta2",
+          "seq": 2,
+          "name": "web_search",
+          "args": {
+            "purpose": "Check which paint holds up on weathered cedar.",
+            "query": "best exterior paint for old cedar fence"
+          },
+          "mode": "run",
+          "duration_ms": 0,
+          "result_count": null,
+          "result_excerpt": "The person rejected this call. Don't try it again; carry on without it.",
+          "sources": [],
+          "artifacts": [],
+          "error": null,
+          "asked": {
+            "decision": "reject"
+          }
+        }
+      ]
+    },
+    {
+      "v": 2,
+      "at": 1600,
+      "type": "step.start",
+      "id": "NODAGENT001:2",
+      "kind": "llm",
+      "node": "NODAGENT001",
+      "name": "Agent",
+      "node_type": "RESPONSE_GENERATOR",
+      "saves": "generated_response"
+    },
+    {
+      "v": 2,
+      "at": 3100,
+      "type": "step.calling",
+      "id": "NODAGENT001:2"
+    },
+    {
+      "v": 2,
+      "at": 3400,
+      "type": "step.end",
+      "id": "NODAGENT001:2",
+      "kind": "llm",
+      "node": "NODAGENT001",
+      "name": "Agent",
+      "duration_ms": 1800,
+      "outcome": "tool_calls",
+      "tool_calls": [
+        {
+          "id": "call_ta3",
+          "name": "web_search",
+          "args": {
+            "purpose": "Get current Home Depot price per gallon for exterior stain suitable for cedar fences.",
+            "query": "site:homedepot.com 1-gal exterior solid color stain price",
+            "topic": "news"
+          }
+        }
+      ],
+      "developer": {
+        "prompt_excerpt": "What does a gallon of exterior paint for an old cedar fence cost at Home Depot right now? Search the web."
+      }
+    },
+    {
+      "v": 2,
+      "at": 3400,
+      "type": "step.start",
+      "id": "NODTOOLS001:4",
+      "kind": "tools",
+      "node": "NODTOOLS001",
+      "name": "Tools",
+      "node_type": "TOOL_EXECUTOR"
+    },
+    {
+      "v": 2,
+      "at": 3400,
+      "type": "step.end",
+      "id": "NODTOOLS001:4",
+      "kind": "tools",
+      "node": "NODTOOLS001",
+      "name": "Tools",
+      "duration_ms": 0,
+      "interrupted": true,
+      "calls": []
+    },
+    {
+      "v": 2,
+      "at": 3400,
+      "type": "step.start",
+      "id": "NODTOOLS001:5",
+      "kind": "tools",
+      "node": "NODTOOLS001",
+      "name": "Tools",
+      "node_type": "TOOL_EXECUTOR"
+    },
+    {
+      "v": 2,
+      "at": 6500,
+      "type": "step.call",
+      "id": "NODTOOLS001:5",
+      "call": {
+        "id": "call_ta3",
+        "seq": 1,
+        "name": "web_search",
+        "mode": "run",
+        "duration_ms": 3100,
+        "result_count": 2,
+        "asked": {
+          "decision": "approve"
+        }
+      }
+    },
+    {
+      "v": 2,
+      "at": 6500,
+      "type": "step.end",
+      "id": "NODTOOLS001:5",
+      "kind": "tools",
+      "node": "NODTOOLS001",
+      "name": "Tools",
+      "duration_ms": 3100,
+      "calls": [
+        {
+          "id": "call_ta3",
+          "seq": 1,
+          "name": "web_search",
+          "args": {
+            "purpose": "Get current Home Depot price per gallon for exterior stain suitable for cedar fences.",
+            "query": "site:homedepot.com 1-gal exterior solid color stain price",
+            "topic": "news"
+          },
+          "mode": "run",
+          "duration_ms": 3100,
+          "result_count": 2,
+          "result_excerpt": "Web search results for 'site:homedepot.com 1-gal exterior solid color stain price'.",
+          "sources": [
+            {
+              "index": 1,
+              "title": "Maximum 1 gal. Solid Color Exterior Stain and Sealer",
+              "url": "https://www.homedepot.com/p/325323758",
+              "favicon": "https://www.homedepot.com/favicon.ico"
+            },
+            {
+              "index": 2,
+              "title": "Solid Color Exterior Wood Stain, 1 gal.",
+              "url": "https://www.homedepot.com/p/312044716",
+              "favicon": "https://www.homedepot.com/favicon.ico"
+            }
+          ],
+          "artifacts": [],
+          "error": null,
+          "asked": {
+            "decision": "approve"
+          }
+        }
+      ]
+    },
+    {
+      "v": 2,
+      "at": 6500,
+      "type": "step.start",
+      "id": "NODAGENT001:3",
+      "kind": "llm",
+      "node": "NODAGENT001",
+      "name": "Agent",
+      "node_type": "RESPONSE_GENERATOR",
+      "saves": "generated_response"
+    },
+    {
+      "v": 2,
+      "at": 7300,
+      "type": "step.progress",
+      "id": "NODAGENT001:3",
+      "first_token_ms": 800
+    },
+    {
+      "v": 2,
+      "at": 9000,
+      "type": "step.end",
+      "id": "NODAGENT001:3",
+      "kind": "llm",
+      "node": "NODAGENT001",
+      "name": "Agent",
+      "duration_ms": 2500,
+      "outcome": "answer",
+      "developer": {
+        "prompt_excerpt": "What does a gallon of exterior paint for an old cedar fence cost at Home Depot right now? Search the web."
+      },
+      "first_token_ms": 800
+    },
+    {
+      "v": 2,
+      "at": 9000,
+      "type": "turn.end",
+      "duration_ms": 9000,
+      "outcome": "completed",
+      "cited": [
+        1,
+        2
+      ]
+    }
+  ],
+  "web_sources": [
+    {
+      "index": 1,
+      "title": "Maximum 1 gal. Solid Color Exterior Stain and Sealer",
+      "url": "https://www.homedepot.com/p/325323758",
+      "favicon": "https://www.homedepot.com/favicon.ico"
+    },
+    {
+      "index": 2,
+      "title": "Solid Color Exterior Wood Stain, 1 gal.",
+      "url": "https://www.homedepot.com/p/312044716",
+      "favicon": "https://www.homedepot.com/favicon.ico"
+    }
+  ]
+}

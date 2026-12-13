@@ -26,6 +26,7 @@ File shape: `{name, description, live, stop_reason, events: [activity events], w
 | `approval_rejected.json` | Draft, then an Approval step the person rejects in round 1 |
 | `approval_no_reply.json` | Draft, then an Approval step nobody answers: after the run's wait limit it ends `no_reply` |
 | `approval_stopped_while_waiting.json` | Stop pressed while the Approval step waits: its `interrupted` end, no `turn.end` (`stop_reason` "cancelled") |
+| `tool_approval_mixed.json` | A Web search flagged "Ask before using". Round 1's two calls are asked one at a time before either runs: the Tools step ends `interrupted` once per question. Every gated call carries `asked` (`decision`: approve, changes, reject or no_reply, and `note`), live in `step.call` and in its tools `step.end`; one the person didn't approve never ran, so its `result_count` is null and its excerpt is what the model was told. Round 2's rewritten call is approved and runs |
 
 ## Where each design 6 element comes from
 

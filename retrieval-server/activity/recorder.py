@@ -819,7 +819,7 @@ class ActivityRecorder:
         return schema.step_detail(self._at(), step.id, **fields)
 
 
-_LIVE_CALL_KEYS = ("id", "step", "seq", "name", "mode", "duration_ms", "result_count", "error")
+_LIVE_CALL_KEYS = ("id", "step", "seq", "name", "mode", "duration_ms", "result_count", "error", "asked")
 # What a failed step's trace entry carries next to its `error` (schema.error_fields).
 _ERROR_DETAIL_KEYS = ("error_code", "error_params", "error_detail")
 

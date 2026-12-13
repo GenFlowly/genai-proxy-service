@@ -84,6 +84,44 @@ def tool_approval_request(*, node: str, name: str, call_id: str, tool: str, labe
     }
 
 
+# The built-in tools' names in the apps (the editor's "Tools it may call");
+# a customer's own tool goes by its name.
+TOOL_LABELS = {
+    "search_knowledge_base": "Knowledge search",
+    "web_search": "Web search",
+    "generate_pdf": "PDF",
+    "write_todos": "Todos",
+    "fs_write": "Scratch files",
+    "fs_read": "Scratch files",
+    "fs_list": "Scratch files",
+    "spawn_agent": "Helpers",
+    "search_memories": "Memories",
+    "similarity": "Similarity",
+}
+
+
+def tool_label(name: str) -> str:
+    return TOOL_LABELS.get(name, name)
+
+
+def declined_result(answer: Answer) -> str:
+    """What the model reads as the result of a gated call that didn't run."""
+    if answer.decision == CHANGES:
+        return (f"The person didn't run this and asked for changes: {answer.note}\n"
+                "Adjust the call to what they asked, or carry on without it.")
+    if answer.decision == NO_REPLY:
+        return "The person didn't answer in time, so this call didn't run. Carry on without it."
+    return "The person rejected this call. Don't try it again; carry on without it."
+
+
+def asked(answer: Answer) -> dict:
+    """A gated call's record of the person's answer, for the activity log."""
+    out = {"decision": answer.decision}
+    if answer.note:
+        out["note"] = answer.note
+    return out
+
+
 def read_answer(request: dict, value) -> Answer:
     """The decision `value` (a resume body) comes to for the open `request`."""
     if not isinstance(value, dict):
