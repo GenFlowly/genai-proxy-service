@@ -1,8 +1,10 @@
 import { execFile } from 'child_process';
+import fs from 'fs';
+import path from 'path';
 import { startCli, cliEnv } from '../cliProcess';
 import { EventQueue } from '../queue';
 import { resolveCli } from '../shellPath';
-import { Adapter, AdapterErrorCode, AgentEvent, AgentRun, CheckResult, PermissionLevel, RunResult, StartOptions } from '../types';
+import { Adapter, AdapterErrorCode, AgentEvent, AgentRun, CheckResult, McpStdioServer, PermissionLevel, RunResult, StartOptions } from '../types';
 import { ClaudeCodeParser, UnsupportedOutput } from './parser';
 
 const ID = 'claude-code';
@@ -16,8 +18,20 @@ const BINARY = 'claude';
 export const LEVEL_FLAGS: Record<PermissionLevel, string[]> = {
   read: ['--tools', 'Read,Glob,Grep', '--permission-mode', 'dontAsk'],
   edit: ['--tools', 'Read,Edit,Write,Glob,Grep', '--permission-mode', 'acceptEdits'],
-  edit_and_run: ['--tools', 'Read,Edit,Write,Glob,Grep,Bash', '--permission-mode', 'acceptEdits', '--allowedTools', 'Bash'],
+  edit_and_run: ['--tools', 'Read,Edit,Write,Glob,Grep,Bash', '--permission-mode', 'acceptEdits'],
 };
+
+/** Tools a level lets run without asking, before the job's MCP servers are added. */
+const LEVEL_ALLOWED: Record<PermissionLevel, string[]> = { read: [], edit: [], edit_and_run: ['Bash'] };
+
+/** The job's MCP setup, in Claude Code's --mcp-config format. */
+export const MCP_CONFIG_FILE = 'claude-code.mcp.json';
+
+export function mcpConfig(servers: McpStdioServer[]): { mcpServers: Record<string, unknown> } {
+  return {
+    mcpServers: Object.fromEntries(servers.map((s) => [s.name, { type: 'stdio', command: s.command, args: s.args, ...(s.env && { env: s.env }) }])),
+  };
+}
 
 /**
  * Each level said in words too, so the agent answers within it instead of trying tools it won't
@@ -29,7 +43,10 @@ export const LEVEL_NOTES: Record<PermissionLevel, string> = {
   edit_and_run: 'In this run you can read and edit files and run commands in this folder.',
 };
 
-/** None of the person's own Claude Code settings or MCP servers: our app decides what it may do. */
+/**
+ * None of the person's own Claude Code settings or MCP servers: our app decides what it may do.
+ * --strict-mcp-config keeps every MCP server but the job's out, even with none.
+ */
 const ISOLATED = ['--setting-sources', '', '--strict-mcp-config', '--no-session-persistence'];
 
 const MESSAGES: Record<AdapterErrorCode, (params: Record<string, string>) => string> = {
@@ -75,16 +92,23 @@ const OWN_ENV = ['ANTHROPIC_API_KEY', 'CLAUDE_CONFIG_DIR'];
 /** `passEnv`: more variables the CLI gets, for tests (the fake CLI's fixture). */
 export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?: readonly string[] }): Adapter {
   const passEnv = [...OWN_ENV, ...(options.passEnv ?? [])];
-  const args = (start: StartOptions): string[] => [
+  const args = (start: StartOptions): string[] => {
+    const servers = start.mcp?.servers ?? [];
+    // The job's servers were chosen in our app, so their tools run without asking, at any level.
+    const allowed = [...LEVEL_ALLOWED[start.level], ...servers.map((s) => `mcp__${s.name}`)];
+    return [
     '-p', start.prompt,
     '--output-format', 'stream-json', '--verbose',
     ...ISOLATED,
     ...LEVEL_FLAGS[start.level],
+    ...(allowed.length ? ['--allowedTools', allowed.join(',')] : []),
+    ...(start.mcp && servers.length ? ['--mcp-config', path.join(start.mcp.dir, MCP_CONFIG_FILE)] : []),
     '--append-system-prompt', LEVEL_NOTES[start.level],
     ...(start.model ? ['--model', start.model] : []),
     ...(start.maxTurns ? ['--max-turns', String(start.maxTurns)] : []),
     ...(start.maxBudgetUsd ? ['--max-budget-usd', String(start.maxBudgetUsd)] : []),
-  ];
+    ];
+  };
 
   return {
     id: ID,
@@ -104,8 +128,11 @@ export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?
     async start(start: StartOptions): Promise<AgentRun> {
       const { file, searchPath } = await resolveCli(ID, BINARY, options.isPackaged);
       if (!file) return failedRun('CODING_AGENT_CLI_MISSING', {});
+      if (start.mcp?.servers.length) {
+        fs.writeFileSync(path.join(start.mcp.dir, MCP_CONFIG_FILE), JSON.stringify(mcpConfig(start.mcp.servers), null, 2), { mode: 0o600 });
+      }
       const cli = startCli(file, args(start), { cwd: start.folder, env: cliEnv(searchPath, passEnv) });
-      const parser = new ClaudeCodeParser();
+      const parser = new ClaudeCodeParser(start.mcp?.servers ?? []);
       const queue = new EventQueue<AgentEvent>();
       let unsupported = false;
 

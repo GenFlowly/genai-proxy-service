@@ -1,5 +1,5 @@
 import { ApprovalRequest } from '../runner/jobLoop';
-import { APPROVE_URL, approvalPage, parseApproval } from './jobDialogs';
+import { APPROVE_URL, approvalPage, parseApproval, SECRET_URL, secretPage } from './jobDialogs';
 
 const REQUEST: ApprovalRequest = {
   agentName: 'Site <fixer>', stepName: 'Fix the build', cli: 'Claude Code', folder: '/Users/a/site',
@@ -31,3 +31,22 @@ describe('the run dialog', () => {
     expect(parseApproval('https://example.com/run?level=edit&remember=chat', REQUEST)).toBeNull();
   });
 });
+
+describe('the secret page', () => {
+  const html = decodeURIComponent(secretPage({ server: 'Browser <dev>', name: 'GITHUB_TOKEN' }).replace('data:text/html;charset=utf-8,', ''));
+
+  it("asks for the named secret, says where it's kept, and escapes the server's name", () => {
+    expect(html).toContain('<strong>Browser &lt;dev&gt;</strong> needs <strong>GITHUB_TOKEN</strong>');
+    expect(html).toContain("this Mac's Keychain");
+    expect(html).toContain(`action="${SECRET_URL}save"`);
+    expect(html).toContain(`href="${SECRET_URL}cancel"`);
+  });
+
+  it('gives the field no name, so submitting puts nothing of the secret in the address', () => {
+    const input = /<input[^>]*id="secret"[^>]*>/.exec(html)?.[0] ?? '';
+    expect(input).toContain('type="password"');
+    expect(input).not.toMatch(/\sname=/);
+    expect(html.match(/<input/g)).toHaveLength(1);
+  });
+});
+

@@ -7,7 +7,7 @@ import { Adapter, AgentEvent, AgentRun, CheckResult, RunResult, StartOptions } f
 import { ApiReply, Unreachable } from './api';
 import { ServerEvent } from './events';
 import { Job } from './job';
-import { allowedLevels, Approval, ApprovalRequest, JobLoop } from './jobLoop';
+import { allowedLevels, Approval, ApprovalRequest, JobLoop, McpRun } from './jobLoop';
 import { Workspaces } from './workspaces';
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -127,7 +127,8 @@ function fakeApi(jobs: Job[]) {
   return { api, events, finished, failed, saved, started, taken, ended, faults, queue };
 }
 
-function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, answers: { folder?: string | null; approval?: Approval | null } = {}) {
+function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, answers: { folder?: string | null; approval?: Approval | null } = {},
+  mcp?: (job: Job) => Promise<McpRun>) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loop-'));
   const repo = gitRepo();
   const server = fakeApi(jobs);
@@ -152,6 +153,7 @@ function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, a
     api: server.api, runnerId: 'r-1',
     adapters: { get: (id) => (id === 'fake' ? fake.adapter : undefined), check: () => fake.adapter.check() },
     workspaces, dialogs, currentJobPath, log: jest.fn(), onJob, onPreferenceSaved, sleep: (ms) => wait(Math.min(ms, 5)),
+    ...(mcp && { mcp }),
   });
   const cleanup = () => {
     loop.pause();
@@ -455,5 +457,76 @@ describe('JobLoop', () => {
     t.api.nextJob.mockRejectedValueOnce(new Unreachable('down')).mockResolvedValueOnce({ status: 503, body: null });
     t.loop.start();
     await until(() => t.finished.length === 1);
+  });
+
+  describe("the job's MCP servers", () => {
+    const withServers = (overrides: Partial<Job> = {}) => job({
+      preferences: { level: 'edit', source: 'chat', conversationId: 'C1', projectId: null, agentId: null,
+        mcpServers: [{ kind: 'connector', id: 'mcp-github', name: 'GitHub' }] },
+      ...overrides,
+    });
+    /** A stand-in for the MCP host: its folder, its servers, and whether it was closed. */
+    const fakeMcp = (skipped: McpRun['skipped'] = []) => {
+      const runs: { job: string; closed: boolean }[] = [];
+      const make = jest.fn(async (j: Job): Promise<McpRun> => {
+        const state = { job: j.jobId, closed: false };
+        runs.push(state);
+        return {
+          dir: `/tmp/run-${j.jobId}`,
+          servers: [{ name: 'github', kind: 'connector', command: 'relay', args: ['s1.sock'] }],
+          skipped,
+          close: async () => { state.closed = true; },
+        };
+      });
+      return { make, runs };
+    };
+
+    it('are set up before the CLI starts, handed to it, and closed when the run finishes', async () => {
+      const mcp = fakeMcp();
+      const t = setup([withServers()], {}, {}, mcp.make);
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      expect(t.starts[0].mcp).toEqual({ dir: '/tmp/run-job_1', servers: [{ name: 'github', kind: 'connector', command: 'relay', args: ['s1.sock'] }] });
+      expect(mcp.runs).toEqual([{ job: 'job_1', closed: true }]);
+    });
+
+    it('are closed after a Stop too', async () => {
+      const mcp = fakeMcp();
+      const t = setup([withServers()], { hold: true }, {}, mcp.make);
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.starts.length === 1);
+      expect(mcp.runs[0].closed).toBe(false);
+      t.loop.stopJobs(['job_1']);
+      await until(() => t.loop.running === null);
+      expect(mcp.runs[0].closed).toBe(true);
+    });
+
+    it('a job that allows none gets no setup', async () => {
+      const mcp = fakeMcp();
+      const t = setup([job()], {}, {}, mcp.make);
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      expect(mcp.make).not.toHaveBeenCalled();
+      expect(t.starts[0].mcp).toBeUndefined();
+    });
+
+    it('a server left out is said in the run, and a setup that fails leaves the run without servers', async () => {
+      const left = fakeMcp([{ name: 'Fake local', reason: "FAKE_TOKEN wasn't given" }]);
+      const t = setup([withServers()], {}, {}, left.make);
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      expect(t.events.job_1.map((e) => e.text)).toContain("The MCP server Fake local is left out of this run: FAKE_TOKEN wasn't given.");
+      t.cleanup();
+
+      const broken = setup([withServers({ jobId: 'job_2' })], {}, {}, async () => { throw new Error('no sockets'); });
+      cleanup = broken.cleanup;
+      broken.loop.start();
+      await until(() => broken.finished.length === 1);
+      expect(broken.starts[0].mcp).toBeUndefined();
+    });
   });
 });

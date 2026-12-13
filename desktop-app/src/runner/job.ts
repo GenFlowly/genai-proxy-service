@@ -25,8 +25,14 @@ export interface Job {
     conversationId?: string | null;
     projectId?: string | null;
     agentId?: string | null;
+    /** The MCP servers the coding agent may use (UA-134): a connector by id and name, a local server in full. */
+    mcpServers?: JobMcpServer[];
   } | null;
 }
+
+export type JobMcpServer =
+  | { kind: 'connector'; id: string; name: string }
+  | { kind: 'local'; id: string; name: string; command: string; args: string[]; secretNames: string[] };
 
 export function isJob(value: unknown): value is Job {
   const job = value as Job;

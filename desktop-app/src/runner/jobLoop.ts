@@ -1,4 +1,4 @@
-import { Adapter, AgentRun, CheckResult, PERMISSION_LEVELS, PermissionLevel, RunResult } from '../adapters/types';
+import { Adapter, AgentRun, CheckResult, McpStdioServer, PERMISSION_LEVELS, PermissionLevel, RunResult } from '../adapters/types';
 import { RunnerApi, Unreachable } from './api';
 import { EventSender, inFolder, JobEnded } from './events';
 import { GitSnapshot, outcome, snapshot } from './git';
@@ -42,6 +42,15 @@ export interface JobDialogs {
   approve(request: ApprovalRequest): Promise<Approval | null>;
 }
 
+/** A job's MCP servers, offered to its CLI for the run (mcp-bridge/host.ts). */
+export interface McpRun {
+  dir: string;
+  servers: McpStdioServer[];
+  /** Local servers left out of the run, and why. */
+  skipped: { name: string; reason: string }[];
+  close(): Promise<void>;
+}
+
 export interface JobLoopOptions {
   api: Pick<RunnerApi, 'nextJob' | 'sendEvents' | 'finish' | 'fail' | 'savePreference' | 'startJob'>;
   runnerId: string;
@@ -52,6 +61,8 @@ export interface JobLoopOptions {
   currentJobPath: string;
   log: (event: string, fields?: LogFields) => void;
   onJob?: (job: { job: Job; cli: string } | null) => void;
+  /** Sets up the job's MCP servers before its CLI starts; closed when the run ends. */
+  mcp?: (job: Job) => Promise<McpRun>;
   /** After the run dialog's choice is saved in our app, so an open Preferences window can show it. */
   onPreferenceSaved?: () => void;
   sleep?: (ms: number) => Promise<void>;
@@ -229,14 +240,27 @@ export class JobLoop {
       current.ending = 'server';
       void current.run?.stop();
     };
-    const run = await adapter.start({ prompt: job.prompt, folder, model: settings.model ?? undefined, level });
-    current.run = run;
-    if (current.ending) await run.stop();
-    for await (const event of run.events) {
-      sender.push(inFolder(event, folder));
-      sender.flush().catch(ended);
+    const mcp = await this.mcpFor(job);
+    let result;
+    try {
+      for (const left of mcp?.skipped ?? []) {
+        sender.push({ type: 'message', text: `The MCP server ${left.name} is left out of this run: ${left.reason}.` });
+      }
+      const run = await adapter.start({
+        prompt: job.prompt, folder, model: settings.model ?? undefined, level,
+        ...(mcp && { mcp: { dir: mcp.dir, servers: mcp.servers } }),
+      });
+      current.run = run;
+      if (current.ending) await run.stop();
+      for await (const event of run.events) {
+        sender.push(inFolder(event, folder));
+        sender.flush().catch(ended);
+      }
+      result = await run.result;
+    } finally {
+      // The CLI's MCP setup, the sockets and the local servers go with the run, however it ended.
+      await mcp?.close().catch(() => this.options.log('mcp close failed', { jobId: job.jobId }));
     }
-    const result = await run.result;
     await sender.flush().catch(ended);
     await this.report(current, result, folder, before);
   }
@@ -291,6 +315,17 @@ export class JobLoop {
       }
     }
     return { level: answer.level, approval: { source: 'dialog', remember: answer.remember } };
+  }
+
+  /** The job's MCP servers for its run, or null: none allowed, or they couldn't be set up. */
+  private async mcpFor(job: Job): Promise<McpRun | null> {
+    if (!job.preferences?.mcpServers?.length || !this.options.mcp) return null;
+    try {
+      return await this.options.mcp(job);
+    } catch (error) {
+      this.options.log('mcp setup failed', { jobId: job.jobId, message: String((error as Error).message) });
+      return null;
+    }
   }
 
   private async report(current: Current, result: RunResult, folder: string, before: GitSnapshot): Promise<void> {

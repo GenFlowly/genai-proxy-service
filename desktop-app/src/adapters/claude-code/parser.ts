@@ -1,4 +1,4 @@
-import { AdapterErrorCode, AgentEvent, Usage } from '../types';
+import { AdapterErrorCode, AgentEvent, McpStdioServer, Usage } from '../types';
 
 /** Output this adapter doesn't know: a newer Claude Code. The job fails rather than guess. */
 export class UnsupportedOutput extends Error {}
@@ -16,6 +16,13 @@ const ERRORS: Record<string, AdapterErrorCode> = {
 interface ToolUse {
   name: string;
   input: Record<string, unknown>;
+  startedAt: number;
+}
+
+/** An MCP tool's name, mcp__<server>__<tool>, in parts. */
+function mcpParts(name: string): { server: string; tool: string } | null {
+  const match = /^mcp__(.+?)__(.+)$/.exec(name);
+  return match ? { server: match[1], tool: match[2] } : null;
 }
 
 type Block = { type?: string; [key: string]: unknown };
@@ -41,6 +48,13 @@ function str(input: Record<string, unknown>, key: string): string {
  */
 export class ClaudeCodeParser {
   private readonly tools = new Map<string, ToolUse>();
+  /** Connectors' calls are recorded by our server (the MCP bridge), so they aren't reported again. */
+  private readonly connectors: Set<string>;
+
+  constructor(servers: McpStdioServer[] = [], private readonly now: () => number = Date.now) {
+    this.connectors = new Set(servers.filter((s) => s.kind === 'connector').map((s) => s.name));
+  }
+
   version?: string;
   model?: string;
   finalAnswer?: string;
@@ -92,7 +106,7 @@ export class ClaudeCodeParser {
       } else if (block.type === 'thinking' || block.type === 'redacted_thinking') {
         continue;
       } else if (block.type === 'tool_use') {
-        const use = { name: String(block.name), input: (block.input as Record<string, unknown>) ?? {} };
+        const use = { name: String(block.name), input: (block.input as Record<string, unknown>) ?? {}, startedAt: this.now() };
         this.tools.set(String(block.id), use);
         if (use.name === 'Bash') out.push({ type: 'command', status: 'started', id: String(block.id), command: str(use.input, 'command') });
       } else {
@@ -109,11 +123,20 @@ export class ClaudeCodeParser {
       if (block.type === 'text') continue;
       if (block.type !== 'tool_result') throw new UnsupportedOutput(`a tool result part of type ${JSON.stringify(block.type)}`);
       const id = String(block.tool_use_id);
-      const use = this.tools.get(id) ?? { name: 'unknown', input: {} };
+      const use = this.tools.get(id) ?? { name: 'unknown', input: {}, startedAt: this.now() };
       const content = text(block.content);
       const refused = block.is_error === true && /<tool_use_error>/.test(content);
       const reason = content.replace(/<\/?tool_use_error>/g, '').trim();
-      if (use.name === 'Bash') {
+      const mcp = mcpParts(use.name);
+      if (mcp) {
+        if (this.connectors.has(mcp.server)) continue;
+        const status = refused ? 'refused' : block.is_error === true ? 'failed' : 'used';
+        const result = status === 'used' ? content : reason;
+        out.push({
+          type: 'mcp_call', status, server: mcp.server, tool: use.name, arguments: excerpt(JSON.stringify(use.input)),
+          ...(result && { text: excerpt(result) }), durationMs: Math.max(0, this.now() - use.startedAt),
+        });
+      } else if (use.name === 'Bash') {
         const command = str(use.input, 'command');
         if (refused) {
           out.push({ type: 'command', status: 'refused', id, command, text: excerpt(reason) });

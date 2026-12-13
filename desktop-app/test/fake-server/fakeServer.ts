@@ -166,6 +166,10 @@ export class FakeServer {
       const allowed = (contract('mcp-tools.response.json') as { tools: { connector: string }[] }).tools.some((t) => t.connector === call.connector);
       return allowed ? { json: contract('mcp-call.response.json') } : { status: 403, json: { code: 'CODING_MCP_CONNECTOR_NOT_ALLOWED' } };
     });
+    this.route('PUT /api/v1/local-mcp-servers/:serverId/tools', (req) => {
+      this.localToolReports.push({ serverId: req.params.serverId, ...JSON.parse(req.body) });
+      return { json: { ...contract('local-mcp-server.response.json'), id: req.params.serverId, tools: JSON.parse(req.body).tools } };
+    });
     this.route('GET /api/v1/coding-preferences', () => ({ json: { preferences: [...this.preferences.values()] } }));
     this.route('PUT /api/v1/coding-preferences/:scope/:id', (req) => {
       const saved = { ...contract('preference.response.json'), scope: req.params.scope, id: req.params.id, level: JSON.parse(req.body).level,
@@ -176,6 +180,9 @@ export class FakeServer {
     this.route('DELETE /api/v1/coding-preferences/:scope/:id', (req) =>
       this.preferences.delete(`${req.params.scope}#${req.params.id}`) ? { status: 204 } : { status: 404, json: { code: 'CODING_PREFERENCE_NOT_FOUND' } });
   }
+
+  /** The tools runners reported for local MCP servers, in order. */
+  readonly localToolReports: { serverId: string; tools: { name: string }[] }[] = [];
 
   /** The coding preferences saved in "our app", by "<scope>#<id>". */
   readonly preferences = new Map<string, FakePreference>();

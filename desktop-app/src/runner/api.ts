@@ -75,6 +75,21 @@ export class RunnerApi {
     return this.call('GET', '/api/v1/coding-preferences', undefined);
   }
 
+  /** The tools of the connectors a running job may use: {tools: [{connector, server, name, description, inputSchema}], unavailable}. */
+  mcpTools(runnerId: string, jobId: string): Promise<ApiReply> {
+    return this.call('GET', `${this.runner(runnerId)}/jobs/${encodeURIComponent(jobId)}/mcp/tools`, undefined);
+  }
+
+  /** One connector call for a running job, made by our server with the stored key. Waits up to two and a half minutes. */
+  mcpCall(runnerId: string, jobId: string, call: { connector: string; tool: string; arguments: Record<string, unknown> }): Promise<ApiReply> {
+    return this.call('POST', `${this.runner(runnerId)}/jobs/${encodeURIComponent(jobId)}/mcp/call`, call, 150_000);
+  }
+
+  /** The tools a local MCP server offers, the first time this Mac started it, for Settings → Connectors. */
+  reportLocalTools(serverId: string, tools: { name: string; description?: string }[]): Promise<ApiReply> {
+    return this.call('PUT', `/api/v1/local-mcp-servers/${encodeURIComponent(serverId)}/tools`, { tools });
+  }
+
   /** Clears a preference, so the next run in that chat, project or agent asks again. */
   clearPreference(scope: 'chat' | 'project' | 'agent', id: string): Promise<ApiReply> {
     return this.call('DELETE', `/api/v1/coding-preferences/${scope}/${encodeURIComponent(id)}`, undefined);

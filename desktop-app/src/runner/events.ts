@@ -13,6 +13,10 @@ export interface ServerEvent {
   path?: string;
   tool?: string;
   status?: string;
+  /** An MCP call's server, its arguments (as JSON) and how long it took. */
+  server?: string;
+  arguments?: string;
+  durationMs?: number;
 }
 
 /** A file the agent read or edited, relative to the workspace folder when it's inside it. */
@@ -36,6 +40,12 @@ export function toServerEvent(event: AgentEvent): Omit<ServerEvent, 'seq' | 'at'
       return { type: event.type, path: event.path };
     case 'tool':
       return { type: 'tool', tool: event.tool, status: event.status, ...(event.text && { text: event.text }) };
+    // The thinking panel shows it as a tool line named mcp__<server>__<tool>; the record keeps the rest.
+    case 'mcp_call':
+      return {
+        type: 'tool', tool: event.tool, status: event.status, server: event.server, arguments: event.arguments,
+        ...(event.text && { text: event.text }), ...(event.durationMs !== undefined && { durationMs: event.durationMs }),
+      };
     case 'error':
       return { type: 'error', status: event.code, text: event.text };
     case 'usage':

@@ -29,6 +29,20 @@ export interface CheckResult {
   problem?: AdapterProblem;
 }
 
+/**
+ * An MCP server the CLI starts over stdio for this run: the relay to the runner's MCP host
+ * (runner/mcp-bridge). Never a secret in it: the host holds the keys and the local servers' secrets.
+ */
+export interface McpStdioServer {
+  /** The server's name as the CLI shows its tools: mcp__<name>__<tool>. */
+  name: string;
+  /** A connector's calls are recorded by our server, so the adapter doesn't report them again. */
+  kind: 'connector' | 'local';
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+}
+
 export interface StartOptions {
   prompt: string;
   folder: string;
@@ -37,6 +51,11 @@ export interface StartOptions {
   /** Caps on the run, where the CLI has them. */
   maxTurns?: number;
   maxBudgetUsd?: number;
+  /**
+   * The MCP servers the job allows, and the job's temporary folder: the adapter writes the CLI's
+   * MCP setup there (the runner deletes the folder). The CLI's own MCP list stays off either way.
+   */
+  mcp?: { dir: string; servers: McpStdioServer[] };
 }
 
 export interface Usage {
@@ -58,6 +77,8 @@ export type AgentEvent =
   | { type: 'file_edit'; path: string }
   /** Any other tool (a search, a fetch), or a tool the CLI refused. */
   | { type: 'tool'; status: 'used' | 'refused' | 'failed'; tool: string; text?: string }
+  /** A call to a local MCP server's tool: tool is mcp__<server>__<tool>. */
+  | { type: 'mcp_call'; status: 'used' | 'refused' | 'failed'; server: string; tool: string; arguments: string; text?: string; durationMs?: number }
   | { type: 'error'; code: AdapterErrorCode; text: string }
   | ({ type: 'usage' } & Usage)
   | { type: 'final'; text: string; isError: boolean };

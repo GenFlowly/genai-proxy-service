@@ -166,6 +166,39 @@ test.describe('Coding jobs, CI mode', () => {
     expect(processRunning(marker)).toBe(false);
   });
 
+  test("a job's MCP servers: a connector's call goes through the bridge, a local server's call runs with its secret, and nothing is left behind", async () => {
+    test.setTimeout(60_000);
+    const secret = 'tok_E2E_5f4e3d2c';
+    const runFolders = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('unbiase-mcp-'));
+    const before = runFolders();
+    const job = server.queueJob(contractJob({
+      jobId: 'job_e2e_mcp',
+      preferences: { ...SAVED_FOR_CHAT, mcpServers: [
+        { kind: 'connector', id: 'mcp-github', name: 'GitHub' },
+        { kind: 'local', id: 'lms_fake', name: 'Fake local', command: process.execPath, args: [path.join(__dirname, '../fake-mcp/server.js')], secretNames: ['FAKE_TOKEN'] },
+      ] },
+    }, SETTINGS));
+    launched = await launchApp({ startUrl: `${server.url}/`, env: {
+      FAKE_CLI_FIXTURE: fixturePath('claude-code', 'mcp'), GENFLOWLY_TEST_FOLDER: repo,
+      GENFLOWLY_TEST_SECRETS: JSON.stringify({ 'lms_fake/FAKE_TOKEN': secret }),
+    } });
+    await expect.poll(() => job.status, { timeout: 30_000 }).toBe('finished');
+
+    expect(job.mcpCalls).toEqual([{ connector: 'mcp-github', tool: 'search_code', arguments: { q: 'agentPath' } }]);
+    const tools = job.events.filter((e) => e.type === 'tool');
+    expect(tools).toEqual([expect.objectContaining({
+      tool: 'mcp__fake-local__secret_present', server: 'fake-local', status: 'used', text: `FAKE_TOKEN is set (${secret.length} characters)`,
+    })]);
+    expect(server.localToolReports).toEqual([{ serverId: 'lms_fake', tools: [
+      { name: 'secret_present', description: 'Says whether FAKE_TOKEN is set.' },
+      { name: 'echo', description: 'Returns its text.' },
+      { name: 'fail', description: 'Always fails.' },
+    ] }]);
+    expect(runFolders()).toEqual(before);
+    const logs = fs.readFileSync(path.join((await runnerState(launched.app)).logs, 'runner.log'), 'utf8');
+    expect(`${logs}${JSON.stringify(job.events)}${JSON.stringify(server.requests)}`).not.toContain(secret);
+  });
+
   const openPreferences = async (app: ElectronApplication) => {
     await app.evaluate(() => (globalThis as unknown as { __unbiaseRunner: { openPreferences(): void } }).__unbiaseRunner.openPreferences());
     return windowTitled(app, 'Preferences');

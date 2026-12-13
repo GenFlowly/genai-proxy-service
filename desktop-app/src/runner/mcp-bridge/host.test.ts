@@ -1,0 +1,174 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import type { McpStdioServer } from '../../adapters/types';
+import type { ApiReply } from '../api';
+import type { JobMcpServer } from '../job';
+import { MemorySecrets } from '../secrets';
+import { McpHost, McpHostOptions, runFolderPrefix, serverNames, sweepRunFolders } from './host';
+
+const FAKE_SERVER = path.join(__dirname, '../../../test/fake-mcp/server.js');
+const RUNNER = '7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
+const SECRET = 'tok_PLANTED_5d4c3b2a1';
+const github: JobMcpServer = { kind: 'connector', id: 'mcp-github', name: 'GitHub' };
+const local: JobMcpServer = { kind: 'local', id: 'lms_1', name: 'Fake local', command: process.execPath, args: [FAKE_SERVER], secretNames: ['FAKE_TOKEN'] };
+
+function setup(overrides: Partial<McpHostOptions> = {}) {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-'));
+  const requests: unknown[] = [];
+  const api = {
+    mcpTools: jest.fn(async (jobId: string): Promise<ApiReply> => {
+      requests.push({ tools: jobId });
+      return { status: 200, body: { tools: [
+        { connector: 'mcp-github', server: 'GitHub', name: 'search_code', description: 'Search code.', inputSchema: { type: 'object', properties: { q: { type: 'string' } } } },
+        { connector: 'mcp-linear', server: 'Linear', name: 'list_issues', description: 'List issues.', inputSchema: { type: 'object' } },
+      ], unavailable: [] } };
+    }),
+    mcpCall: jest.fn(async (jobId: string, call: { connector: string; tool: string; arguments: Record<string, unknown> }): Promise<ApiReply> => {
+      requests.push({ jobId, ...call });
+      if (call.tool === 'denied') return { status: 403, body: { code: 'CODING_MCP_CONNECTOR_NOT_ALLOWED', error: "This coding job may not use the connector 'GitHub'." } };
+      if (call.tool === 'explode') throw new Error('network down');
+      return { status: 200, body: { content: `3 results for ${String(call.arguments.q)}`, isError: false, truncated: false, chars: 20, durationMs: 5 } };
+    }),
+    reportLocalTools: jest.fn(async (serverId: string, tools: unknown[]): Promise<ApiReply> => {
+      requests.push({ report: serverId, tools });
+      return { status: 200, body: {} };
+    }),
+  };
+  const secrets = new MemorySecrets();
+  const reportedKeys = new Set<string>();
+  const log = jest.fn();
+  const options: McpHostOptions = {
+    runnerId: RUNNER, jobId: 'job_1', servers: [github, local], api, secrets,
+    askSecret: jest.fn(async () => null),
+    reported: { has: (k) => reportedKeys.has(k), add: (k) => reportedKeys.add(k) },
+    env: { PATH: process.env.PATH ?? '' }, log, tempDir,
+    relayCommand: { command: process.execPath, env: {} },
+    ...overrides,
+  };
+  return { options, api, secrets, requests, log, tempDir, reportedKeys };
+}
+
+/** What the CLI does: start the server's command from the MCP setup and talk MCP to it. */
+async function connect(server: McpStdioServer): Promise<Client> {
+  const client = new Client({ name: 'test-cli', version: '1.0.0' });
+  await client.connect(new StdioClientTransport({ command: server.command, args: server.args, env: { ...server.env, PATH: process.env.PATH ?? '' }, stderr: 'ignore' }));
+  return client;
+}
+
+const textOf = (result: unknown) => ((result as { content: { text: string }[] }).content ?? []).map((c) => c.text).join('');
+
+describe('McpHost', () => {
+  let host: McpHost | undefined;
+  const clients: Client[] = [];
+  afterEach(async () => {
+    await Promise.all(clients.splice(0).map((c) => c.close().catch(() => undefined)));
+    await host?.close();
+    host = undefined;
+  });
+
+  it("offers a connector's tools from our server, and forwards each call with the job id", async () => {
+    const t = setup({ servers: [github] });
+    host = await McpHost.start(t.options);
+    const [server] = host.servers;
+    expect(server).toMatchObject({ name: 'github', kind: 'connector' });
+    const cli = await connect(server);
+    clients.push(cli);
+    const { tools } = await cli.listTools();
+    expect(tools.map((tool) => tool.name)).toEqual(['search_code']);
+    expect(tools[0].inputSchema).toEqual({ type: 'object', properties: { q: { type: 'string' } } });
+    const result = await cli.callTool({ name: 'search_code', arguments: { q: 'agentPath' } });
+    expect(textOf(result)).toBe('3 results for agentPath');
+    expect(t.api.mcpCall).toHaveBeenCalledWith('job_1', { connector: 'mcp-github', tool: 'search_code', arguments: { q: 'agentPath' } });
+  });
+
+  it("turns our server's refusal, or a failure to reach it, into an MCP error the CLI reads, not a crash", async () => {
+    const t = setup({ servers: [github] });
+    host = await McpHost.start(t.options);
+    const cli = await connect(host.servers[0]);
+    clients.push(cli);
+    const denied = await cli.callTool({ name: 'denied', arguments: {} });
+    expect(denied.isError).toBe(true);
+    expect(textOf(denied)).toBe("This coding job may not use the connector 'GitHub'.");
+    const exploded = await cli.callTool({ name: 'explode', arguments: {} });
+    expect(exploded.isError).toBe(true);
+    expect(textOf(exploded)).toContain('network down');
+    expect(textOf(await cli.callTool({ name: 'search_code', arguments: { q: 'still up' } }))).toBe('3 results for still up');
+  });
+
+  it('starts a local server with its secret from the Keychain, in its environment only, and reports its tools once', async () => {
+    const t = setup({ servers: [local] });
+    await t.secrets.set('lms_1', 'FAKE_TOKEN', SECRET);
+    host = await McpHost.start(t.options);
+    const cli = await connect(host.servers[0]);
+    clients.push(cli);
+    expect((await cli.listTools()).tools.map((tool) => tool.name)).toEqual(['secret_present', 'echo', 'fail']);
+    expect(textOf(await cli.callTool({ name: 'secret_present', arguments: {} }))).toBe(`FAKE_TOKEN is set (${SECRET.length} characters)`);
+    expect(textOf(await cli.callTool({ name: 'echo', arguments: { text: 'hello' } }))).toBe('hello');
+    expect(t.api.reportLocalTools).toHaveBeenCalledWith('lms_1', [
+      { name: 'secret_present', description: 'Says whether FAKE_TOKEN is set.' },
+      { name: 'echo', description: 'Returns its text.' },
+      { name: 'fail', description: 'Always fails.' },
+    ]);
+    await Promise.all(clients.splice(0).map((c) => c.close()));
+    await host.close();
+    host = await McpHost.start(t.options);
+    expect(t.api.reportLocalTools).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks once for a missing secret and keeps it in the Keychain; a server whose secret isn\'t given is left out', async () => {
+    const asked = setup({ servers: [local], askSecret: jest.fn(async () => SECRET) });
+    host = await McpHost.start(asked.options);
+    expect(asked.options.askSecret).toHaveBeenCalledWith({ server: 'Fake local', name: 'FAKE_TOKEN' });
+    expect(await asked.secrets.get('lms_1', 'FAKE_TOKEN')).toBe(SECRET);
+    expect(host.servers).toHaveLength(1);
+    await host.close();
+
+    const declined = setup({ servers: [github, local] });
+    host = await McpHost.start(declined.options);
+    expect(host.servers.map((s) => s.name)).toEqual(['github']);
+    expect(host.skipped).toEqual([{ name: 'Fake local', reason: "FAKE_TOKEN wasn't given" }]);
+  });
+
+  it('never puts a secret in the CLI\'s setup, the log, or a request to our server', async () => {
+    const t = setup();
+    await t.secrets.set('lms_1', 'FAKE_TOKEN', SECRET);
+    host = await McpHost.start(t.options);
+    for (const server of host.servers) {
+      const cli = await connect(server);
+      clients.push(cli);
+      await cli.listTools();
+    }
+    await clients[0].callTool({ name: 'search_code', arguments: { q: 'x' } });
+    expect(JSON.stringify(host.servers)).not.toContain(SECRET);
+    for (const file of fs.readdirSync(host.dir)) {
+      if (!file.endsWith('.sock')) expect(fs.readFileSync(path.join(host.dir, file), 'utf8')).not.toContain(SECRET);
+    }
+    expect(JSON.stringify(t.log.mock.calls)).not.toContain(SECRET);
+    expect(JSON.stringify(t.requests)).not.toContain(SECRET);
+  });
+
+  it("closing stops the local server and deletes the job's folder; the startup sweep deletes only this runner's leftovers", async () => {
+    const t = setup({ servers: [local] });
+    await t.secrets.set('lms_1', 'FAKE_TOKEN', SECRET);
+    host = await McpHost.start(t.options);
+    const dir = host.dir;
+    expect(path.basename(dir).startsWith(runFolderPrefix(RUNNER))).toBe(true);
+    expect((fs.statSync(dir).mode & 0o777).toString(8)).toBe('700');
+    await host.close();
+    host = undefined;
+    expect(fs.existsSync(dir)).toBe(false);
+
+    fs.mkdirSync(path.join(t.tempDir, `${runFolderPrefix(RUNNER)}crashed`));
+    fs.mkdirSync(path.join(t.tempDir, `${runFolderPrefix('0a1b2c3d-0000-0000-0000-000000000000')}other`));
+    expect(sweepRunFolders(RUNNER, t.tempDir)).toBe(1);
+    expect(fs.readdirSync(t.tempDir)).toEqual([`${runFolderPrefix('0a1b2c3d-0000-0000-0000-000000000000')}other`]);
+  });
+
+  it('names each server as the CLI shows it, unique in the job', () => {
+    expect(serverNames([github, { ...github, id: 'mcp-github-2' }, { ...local, name: 'mcp.deepwiki.com' }, { ...local, name: '***' }]))
+      .toEqual(['github', 'github-2', 'mcp-deepwiki-com', 'server']);
+  });
+});

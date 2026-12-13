@@ -25,7 +25,8 @@ footer{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
 a.button,button{font:inherit;padding:5px 14px;border-radius:6px;border:1px solid var(--line);background:var(--well);color:var(--fg);text-decoration:none;cursor:default}
 button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
 table{width:100%;border-collapse:collapse}td{padding:8px 4px;border-top:1px solid var(--line);vertical-align:top}td.actions{white-space:nowrap;text-align:right}
-td.actions a{margin-left:12px;color:var(--accent);text-decoration:none}p.empty{color:var(--muted)}`;
+td.actions a{margin-left:12px;color:var(--accent);text-decoration:none}p.empty{color:var(--muted)}
+label.field{display:block}label.field input{display:block;width:100%;margin-top:6px;font:inherit;padding:6px 8px;border-radius:6px;border:1px solid var(--line);background:var(--well);color:var(--fg)}`;
 
 /** A local page with the app's dialog styles and a CSP that lets its forms answer only to `formAction`. */
 export function page(title: string, body: string, formAction: string): string {
@@ -67,3 +68,21 @@ export function parseApproval(rawUrl: string, request: ApprovalRequest): Approva
   if (!remember || !request.remember.includes(remember)) return null;
   return { level, remember };
 }
+
+/** Where the secret page's buttons go; the window catches them. */
+export const SECRET_URL = 'https://secret.unbiase.invalid/';
+
+/**
+ * Asks for a local MCP server's secret, once: it goes into this Mac's Keychain. The field has no
+ * name, so submitting puts nothing in the address; the app reads the field itself.
+ */
+export function secretPage(request: { server: string; name: string }): string {
+  const title = `${request.name} for ${request.server}`;
+  return dataPage(page(title, `<h1>${escapeText(title)}</h1>
+<p>The local MCP server <strong>${escapeText(request.server)}</strong> needs <strong>${escapeText(request.name)}</strong> to start. Unbiase Code keeps it in this Mac's Keychain and gives it only to that server. It never leaves this Mac.</p>
+<form method="get" action="${SECRET_URL}save">
+<fieldset><label class="field">${escapeText(request.name)}<input id="secret" type="password" autocomplete="off" spellcheck="false" autofocus></label></fieldset>
+<footer><a class="button" href="${SECRET_URL}cancel">Leave it out of this run</a><button class="primary" type="submit">Save in Keychain</button></footer>
+</form>`, SECRET_URL));
+}
+

@@ -5,6 +5,11 @@ import { createClaudeCodeAdapter } from '../adapters/claude-code';
 import { AdapterRegistry } from '../adapters/registry';
 import { RunnerApi } from '../runner/api';
 import { JobLoop } from '../runner/jobLoop';
+import { JsonFile } from '../runner/jsonFile';
+import { McpHost, sweepRunFolders } from '../runner/mcp-bridge/host';
+import { KeychainSecrets, MemorySecrets, SecretStore } from '../runner/secrets';
+import { cliEnv } from '../adapters/cliProcess';
+import { loginShellPath } from '../adapters/shellPath';
 import { RunnerLog } from '../runner/log';
 import { Runner, RunnerState, stateLabel } from '../runner/runner';
 import { TokenCapture } from '../runner/tokenCapture';
@@ -59,16 +64,42 @@ function showRunnerState(state: RunnerState, logsFolder: string, openPreferences
 }
 
 /**
+ * An unpackaged app under test keeps local MCP servers' secrets in memory, from
+ * GENFLOWLY_TEST_SECRETS ({"<server id>/<NAME>": "<value>"}), never in the Mac's Keychain.
+ */
+function testSecrets(): SecretStore | null {
+  if (app.isPackaged || process.env.GENFLOWLY_TEST_SECRETS === undefined) return null;
+  const secrets = new MemorySecrets();
+  for (const [key, value] of Object.entries(JSON.parse(process.env.GENFLOWLY_TEST_SECRETS) as Record<string, string>)) secrets.values.set(key, value);
+  return secrets;
+}
+
+/**
  * The runner, signed in with the window's session: the token capture watches the page's calls to
  * our API, and the runner connects while it holds one. Its state shows in the menu bar.
  */
 function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegistry): { runner: Runner; openPreferences: () => void } {
-  const capture = new TokenCapture([config.apiOrigin], { signedIn: () => runner.signIn(), signedOut: () => runner.signOut() });
+  // An open Preferences window follows the sign-in: it lists the preferences once there is one.
+  const capture = new TokenCapture([config.apiOrigin], {
+    signedIn: () => {
+      runner.signIn();
+      dialogs.refreshPreferences();
+    },
+    signedOut: () => {
+      runner.signOut();
+      dialogs.refreshPreferences();
+    },
+  });
   const log = new RunnerLog(path.join(app.getPath('logs'), 'runner.log'), () => [capture.current()]);
   const heartbeatMs = !app.isPackaged && process.env.GENFLOWLY_TEST_HEARTBEAT_MS ? Number(process.env.GENFLOWLY_TEST_HEARTBEAT_MS) : undefined;
   const api = new RunnerApi(config.apiOrigin, () => capture.current());
   const workspaces = new Workspaces(path.join(app.getPath('userData'), 'workspaces.json'));
   const dialogs = new ElectronJobDialogs(!app.isPackaged ? process.env.GENFLOWLY_TEST_FOLDER : undefined);
+  // A crash leaves its run's MCP setup and sockets behind; they go before the next job.
+  const swept = sweepRunFolders(runnerId);
+  if (swept) log.write('mcp leftovers deleted', { folders: swept });
+  const reported = new JsonFile<string[]>(path.join(app.getPath('userData'), 'mcp-reported.json'), () => []);
+  const secrets = testSecrets() ?? new KeychainSecrets();
   const jobs = new JobLoop({
     api,
     runnerId,
@@ -79,6 +110,21 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     log: (event, fields) => log.write(event, fields),
     onJob: (running) => runner.setJob(running && { step: running.job.settings.stepName ?? 'Coding agent', agent: running.cli }),
     onPreferenceSaved: () => dialogs.refreshPreferences(),
+    mcp: async (job) => McpHost.start({
+      runnerId,
+      jobId: job.jobId,
+      servers: job.preferences?.mcpServers ?? [],
+      api: {
+        mcpTools: (jobId) => api.mcpTools(runnerId, jobId),
+        mcpCall: (jobId, call) => api.mcpCall(runnerId, jobId, call),
+        reportLocalTools: (serverId, tools) => api.reportLocalTools(serverId, tools),
+      },
+      secrets,
+      askSecret: (request) => dialogs.askSecret(request),
+      reported: { has: (key) => reported.read().includes(key), add: (key) => reported.write([...reported.read(), key]) },
+      env: cliEnv(await loginShellPath(), []),
+      log: (event, fields) => log.write(event, fields),
+    }),
   });
   const runner = new Runner({
     api,
@@ -140,6 +186,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     event.preventDefault();
     void jobs.quit().finally(() => {
       runner.stop();
+      // Nothing of the run's MCP setup stays behind, even if the run's own cleanup didn't finish.
+      sweepRunFolders(runnerId);
       app.quit();
     });
   });
