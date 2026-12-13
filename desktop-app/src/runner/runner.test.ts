@@ -4,11 +4,11 @@ import { BACKOFF_MS, HEARTBEAT_MS, JOB_HEARTBEAT_MS, Runner, RunnerState } from 
 const OK: ApiReply = { status: 200, body: {} };
 const ADAPTERS = [{ id: 'claude-code', installed: true, version: '2.1.309', signedIn: true }];
 
-function setup() {
+function setup(holding?: () => string | null) {
   const api = { register: jest.fn(async (): Promise<ApiReply> => OK), heartbeat: jest.fn(async (): Promise<ApiReply> => OK) };
   const log = jest.fn();
   const onStopJobs = jest.fn();
-  const runner = new Runner({ api, runnerId: 'r-1', deviceName: 'Mac', appVersion: '0.1.0', adapters: async () => ADAPTERS, log, onStopJobs });
+  const runner = new Runner({ api, runnerId: 'r-1', deviceName: 'Mac', appVersion: '0.1.0', adapters: async () => ADAPTERS, log, onStopJobs, holding });
   const states: RunnerState['kind'][] = [];
   runner.onState((state) => states.push(state.kind));
   return { api, log, runner, states, onStopJobs };
@@ -25,6 +25,18 @@ describe('Runner', () => {
     await jest.advanceTimersByTimeAsync(0);
     expect(api.register).toHaveBeenCalledWith('r-1', { deviceName: 'Mac', appVersion: '0.1.0', adapters: ADAPTERS });
     expect(states).toEqual(['connecting', 'connected']);
+  });
+
+  it('says in each heartbeat which job it holds, none included', async () => {
+    let held: string | null = null;
+    const { api, runner } = setup(() => held);
+    runner.signIn();
+    await jest.advanceTimersByTimeAsync(HEARTBEAT_MS);
+    expect(api.heartbeat).toHaveBeenLastCalledWith('r-1', { adapters: ADAPTERS, jobId: null });
+    held = 'job_1';
+    await jest.advanceTimersByTimeAsync(HEARTBEAT_MS);
+    expect(api.heartbeat).toHaveBeenLastCalledWith('r-1', { adapters: ADAPTERS, jobId: 'job_1' });
+    runner.signOut();
   });
 
   it('sends a heartbeat every 15 s with the adapters, and stops on sign-out', async () => {

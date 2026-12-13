@@ -136,6 +136,8 @@ test.describe('Coding jobs, CI mode', () => {
     await expect.poll(() => job.events.map((e) => `${e.type}:${e.status}`), { timeout: 15_000 }).toEqual(['command:started']);
     expect((await runnerState(launched.app)).label).toBe('Running "Fix the build" in Claude Code');
     expect(processRunning(marker)).toBe(true);
+    const held = () => server.runnerCalls().heartbeats.map((r) => (JSON.parse(r.body || '{}') as { jobId?: string | null }).jobId);
+    await expect.poll(() => held().includes('job_e2e_stop'), { timeout: 5_000 }).toBe(true);
     const asked = Date.now();
     server.stopJob('job_e2e_stop');
     await expect.poll(() => runningJob(launched!.app), { timeout: 5_000, intervals: [100] }).toBeNull();
@@ -146,6 +148,7 @@ test.describe('Coding jobs, CI mode', () => {
     expect(job.result).toBeUndefined();
     expect(job.failure).toBeUndefined();
     await expect.poll(async () => (await runnerState(launched!.app)).kind).toBe('connected');
+    await expect.poll(() => held().at(-1), { timeout: 20_000, intervals: [500] }).toBeNull();
     test.info().annotations.push({ type: 'stop', description: `${took} ms from Stop to the CLI ending` });
   });
 
@@ -163,18 +166,73 @@ test.describe('Coding jobs, CI mode', () => {
     expect(processRunning(marker)).toBe(false);
   });
 
-  test('the Workspaces window lists folders and forgets one', async () => {
+  const openPreferences = async (app: ElectronApplication) => {
+    await app.evaluate(() => (globalThis as unknown as { __unbiaseRunner: { openPreferences(): void } }).__unbiaseRunner.openPreferences());
+    return windowTitled(app, 'Preferences');
+  };
+
+  test('Preferences lists the coding preferences saved in our app, and changing one saves it', async () => {
+    test.setTimeout(60_000);
+    server.savePreference('chat', 'C1', 'edit', 'Fix the build', '2026-12-12T10:00:00Z');
+    server.savePreference('project', 'P1', 'read', 'Website', '2026-12-11T10:00:00Z');
+    launched = await launch('edit-files');
+    const window = await openPreferences(launched.app);
+    const prefs = window.getByTestId('coding-preferences');
+    await expect(prefs.locator('tr')).toHaveCount(2);
+    await expect(prefs.locator('h3')).toHaveText(['Projects', 'Chats']);
+    await expect(prefs.locator('tr[data-id="C1"]')).toContainText('Fix the build');
+    await expect(prefs.locator('tr[data-id="C1"] select')).toHaveValue('edit');
+    await expect(prefs.locator('tr[data-id="P1"] select')).toHaveValue('read');
+    await keepScreenshot(window, 'preferences');
+
+    await prefs.locator('tr[data-id="C1"] select').selectOption('edit_and_run');
+    await prefs.locator('tr[data-id="C1"]').getByRole('button', { name: 'Save' }).click();
+    await expect.poll(() => server.preferences.get('chat#C1')?.level).toBe('edit_and_run');
+    await expect(window.getByTestId('coding-preferences').locator('tr[data-id="C1"] select')).toHaveValue('edit_and_run');
+  });
+
+  test('a preference saved from the run dialog shows in the open Preferences window', async () => {
+    test.setTimeout(60_000);
+    launched = await launch('edit-files');
+    const window = await openPreferences(launched.app);
+    await expect(window.getByTestId('coding-preferences')).toContainText('None saved yet.');
+    const job = server.queueJob(contractJob({ jobId: 'job_e2e_remember', preferences: ASKING }, SETTINGS));
+    const dialog = await windowTitled(launched.app, 'Run Claude Code?');
+    await dialog.getByRole('button', { name: 'Run' }).click();
+    await expect(window.getByTestId('coding-preferences').locator('tr[data-id="C1"] select')).toHaveValue('edit', { timeout: 10_000 });
+    await expect.poll(() => job.status, { timeout: 20_000 }).toBe('finished');
+  });
+
+  test('clearing a preference in Preferences makes the next run ask', async () => {
+    test.setTimeout(60_000);
+    server.savePreference('chat', 'C1', 'edit', 'Fix the build');
+    launched = await launch('edit-files');
+    const first = server.queueJob(contractJob({ jobId: 'job_e2e_saved', preferences: ASKING }, SETTINGS));
+    await expect.poll(() => first.status, { timeout: 20_000 }).toBe('finished');
+    expect(launched.app.windows().some((w) => w.url().startsWith('data:') && w.url().includes('Run%20Claude%20Code'))).toBe(false);
+
+    const window = await openPreferences(launched.app);
+    await window.getByTestId('coding-preferences').locator('tr[data-id="C1"]').getByRole('link', { name: 'Clear' }).click();
+    await expect.poll(() => server.preferences.has('chat#C1')).toBe(false);
+    await expect(window.getByTestId('coding-preferences')).toContainText('None saved yet.');
+
+    const next = server.queueJob(contractJob({ jobId: 'job_e2e_asks', preferences: ASKING }, SETTINGS));
+    const dialog = await windowTitled(launched.app, 'Run Claude Code?');
+    await dialog.getByRole('link', { name: 'Cancel' }).click();
+    await expect.poll(() => next.status, { timeout: 10_000 }).toBe('failed');
+  });
+
+  test('Preferences lists the workspaces on this Mac, and forgets one', async () => {
     test.setTimeout(60_000);
     const job = server.queueJob(contractJob({ jobId: 'job_e2e_ws', preferences: SAVED_FOR_CHAT }, SETTINGS));
     launched = await launch('edit-files');
     await expect.poll(() => job.status, { timeout: 20_000 }).toBe('finished');
-    await launched.app.evaluate(() => (globalThis as unknown as { __unbiaseRunner: { openWorkspaces(): void } }).__unbiaseRunner.openWorkspaces());
-    const window = await windowTitled(launched.app, 'Workspaces');
-    await expect(window.getByText('demo', { exact: true })).toBeVisible();
-    await expect(window.getByText(repo)).toBeVisible();
-    await keepScreenshot(window, 'workspaces');
-    await window.getByRole('link', { name: 'Forget' }).click();
-    await expect(window.getByText(/No folders yet/)).toBeVisible();
+    const window = await openPreferences(launched.app);
+    const spaces = window.getByTestId('workspaces');
+    await expect(spaces.getByText('demo', { exact: true })).toBeVisible();
+    await expect(spaces.getByText(repo)).toBeVisible();
+    await spaces.getByRole('link', { name: 'Forget' }).click();
+    await expect(window.getByTestId('workspaces').getByText(/No folders yet/)).toBeVisible();
     expect(await launched.app.evaluate(() => (globalThis as unknown as JobProbe).__unbiaseRunner!.workspaces())).toEqual([]);
   });
 });

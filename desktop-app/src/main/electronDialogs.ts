@@ -1,7 +1,10 @@
 import { app, BrowserWindow, dialog } from 'electron';
 import { JobDialogs } from '../runner/jobLoop';
 import { Workspaces } from '../runner/workspaces';
-import { APPROVE_URL, approvalPage, parseApproval, parseWorkspaceAction, workspacesPage } from './jobDialogs';
+import { APPROVE_URL, approvalPage, parseApproval } from './jobDialogs';
+import { parsePreferencesAction, PreferencesState, preferencesPage } from './preferencesPage';
+import { PermissionLevel } from '../adapters/types';
+import { PreferenceScope } from '../runner/preferences';
 import { WEB_PREFERENCES } from './security';
 
 /** A small window of our own: sandboxed like the main one, no new windows, its answers caught as navigations. */
@@ -28,8 +31,21 @@ function localWindow(options: { title: string; width: number; height: number }):
  * The job's dialogs: the native folder picker, and the run dialog. `testFolder` answers the folder
  * picker in end-to-end tests, which can't drive a native panel.
  */
+/** The coding preferences saved in our app, as the Preferences window reads and changes them. */
+export interface PreferencesSource {
+  load(): Promise<PreferencesState>;
+  save(scope: PreferenceScope, id: string, level: PermissionLevel): Promise<void>;
+  clear(scope: PreferenceScope, id: string): Promise<void>;
+}
+
 export class ElectronJobDialogs implements JobDialogs {
-  private workspacesWindow: BrowserWindow | null = null;
+  private preferencesWindow: BrowserWindow | null = null;
+  private reloadPreferences: (() => void) | null = null;
+
+  /** Reloads the Preferences window, when it's open: a preference changed elsewhere. */
+  refreshPreferences(): void {
+    this.reloadPreferences?.();
+  }
 
   constructor(private readonly testFolder?: string) {}
 
@@ -65,31 +81,47 @@ export class ElectronJobDialogs implements JobDialogs {
     });
   }
 
-  /** The Workspaces window, from the menu bar: one at a time, it follows every change. */
-  openWorkspaces(workspaces: Workspaces): void {
-    if (this.workspacesWindow && !this.workspacesWindow.isDestroyed()) {
-      this.workspacesWindow.show();
-      this.workspacesWindow.focus();
+  /**
+   * The Preferences window, from the menu bar or ⌘,: the coding preferences saved in our app (each
+   * changed or cleared there) and the workspaces on this Mac. One at a time; it reloads after every
+   * change.
+   */
+  openPreferences(workspaces: Workspaces, preferences: PreferencesSource): void {
+    if (this.preferencesWindow && !this.preferencesWindow.isDestroyed()) {
+      this.preferencesWindow.show();
+      this.preferencesWindow.focus();
       return;
     }
-    const window = localWindow({ title: 'Workspaces', width: 560, height: 380 });
-    this.workspacesWindow = window;
+    const window = localWindow({ title: 'Preferences', width: 620, height: 560 });
+    this.preferencesWindow = window;
+    let state: PreferencesState = { kind: 'loaded', preferences: [] };
     const render = () => {
-      if (!window.isDestroyed()) void window.loadURL(workspacesPage(workspaces.list()));
+      if (!window.isDestroyed()) void window.loadURL(preferencesPage(state, workspaces.list()));
+    };
+    const reload = async () => {
+      state = await preferences.load().catch((): PreferencesState => ({ kind: 'failed' }));
+      render();
     };
     const stopFollowing = workspaces.onChange(render);
+    this.reloadPreferences = () => void reload();
     window.webContents.on('will-navigate', (event, url) => {
       event.preventDefault();
-      const action = parseWorkspaceAction(url);
-      if (action?.action === 'forget') workspaces.forget(action.name);
-      if (action?.action === 'change') {
+      const action = parsePreferencesAction(url);
+      if (!action) return;
+      if (action.action === 'forget') workspaces.forget(action.name);
+      if (action.action === 'change') {
         void this.chooseFolder({ workspace: action.name, stepName: null }).then((folder) => folder && workspaces.set(action.name, folder));
       }
+      if (action.action === 'set') void preferences.save(action.scope, action.id, action.level).catch(() => undefined).then(reload);
+      if (action.action === 'clear') void preferences.clear(action.scope, action.id).catch(() => undefined).then(reload);
+      if (action.action === 'reload') void reload();
     });
+    window.on('focus', () => void reload());
     window.on('closed', () => {
       stopFollowing();
-      this.workspacesWindow = null;
+      this.preferencesWindow = null;
+      this.reloadPreferences = null;
     });
-    render();
+    void reload();
   }
 }

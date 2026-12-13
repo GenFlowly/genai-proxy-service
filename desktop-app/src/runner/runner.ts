@@ -46,6 +46,8 @@ export interface RunnerOptions {
   jobHeartbeatMs?: number;
   /** The server stopped these jobs. */
   onStopJobs?: (jobIds: string[]) => void;
+  /** The job this app holds now, or null: the server queues again a job it handed out that never arrived. */
+  holding?: () => string | null;
   timers?: Timers;
 }
 
@@ -124,7 +126,11 @@ export class Runner {
   }
 
   private async beat(generation: number): Promise<void> {
-    const reply = await this.attemptCall(async () => this.options.api.heartbeat(this.options.runnerId, { adapters: await this.options.adapters() }), generation);
+    const reply = await this.attemptCall(async () => {
+      const adapters = await this.options.adapters();
+      const { holding } = this.options;
+      return this.options.api.heartbeat(this.options.runnerId, holding ? { adapters, jobId: holding() } : { adapters });
+    }, generation);
     if (!reply || generation !== this.generation) return;
     if (reply.status === 200) {
       if (this.current.kind === 'offline') this.set(this.online());

@@ -71,6 +71,15 @@ export interface FakeJob {
   start?: Record<string, unknown>;
 }
 
+/** A saved coding preference, as preference.response.json has it. */
+export interface FakePreference {
+  scope: string;
+  id: string;
+  level: string;
+  setAt: string;
+  name?: string | null;
+}
+
 /** A job as job.response.json has it, with these changes. */
 export function contractJob(overrides: Record<string, unknown> = {}, settings: Record<string, unknown> = {}): FakeJob['job'] {
   const base = contract('job.response.json');
@@ -107,7 +116,7 @@ export class FakeServer {
         return { status: 204 };
       }
       next.status = 'running';
-      return { json: next.job };
+      return { json: this.resolved(next.job) };
     });
     this.route('POST /api/v1/desktop/runners/:runnerId/jobs/:jobId/events', (req) => {
       const job = this.jobs.get(req.params.jobId);
@@ -132,9 +141,31 @@ export class FakeServer {
       job.start = JSON.parse(req.body);
       return { status: 204 };
     });
-    this.route('PUT /api/v1/coding-preferences/:scope/:id', (req) => ({
-      json: { ...contract('preference.response.json'), scope: req.params.scope, id: req.params.id, level: JSON.parse(req.body).level },
-    }));
+    this.route('GET /api/v1/coding-preferences', () => ({ json: { preferences: [...this.preferences.values()] } }));
+    this.route('PUT /api/v1/coding-preferences/:scope/:id', (req) => {
+      const saved = { ...contract('preference.response.json'), scope: req.params.scope, id: req.params.id, level: JSON.parse(req.body).level,
+        setAt: new Date().toISOString() } as FakePreference;
+      this.preferences.set(`${saved.scope}#${saved.id}`, saved);
+      return { json: saved };
+    });
+    this.route('DELETE /api/v1/coding-preferences/:scope/:id', (req) =>
+      this.preferences.delete(`${req.params.scope}#${req.params.id}`) ? { status: 204 } : { status: 404, json: { code: 'CODING_PREFERENCE_NOT_FOUND' } });
+  }
+
+  /** The coding preferences saved in "our app", by "<scope>#<id>". */
+  readonly preferences = new Map<string, FakePreference>();
+
+  savePreference(scope: string, id: string, level: string, name?: string, setAt = new Date().toISOString()): void {
+    this.preferences.set(`${scope}#${id}`, { ...contract('preference.response.json'), scope, id, level, name: name ?? null, setAt } as FakePreference);
+  }
+
+  /** A job with no level gets the chat's saved one, else its project's, as our app resolves them. */
+  private resolved(job: FakeJob['job']): FakeJob['job'] {
+    const prefs = job.preferences as { level?: string | null; conversationId?: string | null; projectId?: string | null } | null | undefined;
+    if (!prefs || prefs.level) return job;
+    const saved = (prefs.conversationId && this.preferences.get(`chat#${prefs.conversationId}`))
+      || (prefs.projectId && this.preferences.get(`project#${prefs.projectId}`));
+    return saved ? { ...job, preferences: { ...prefs, level: saved.level, source: saved.scope } } : job;
   }
 
   /** The jobs, by id: queue one with queueJob, stop it with stopJob. */

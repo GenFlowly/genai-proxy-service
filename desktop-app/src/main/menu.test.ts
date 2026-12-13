@@ -3,8 +3,19 @@ import { buildMenuTemplate, SUPPORT_URL } from './menu';
 
 describe('buildMenuTemplate', () => {
   it('has the standard Mac menus', () => {
-    const roles = buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }).map((item) => item.role);
-    expect(roles).toEqual(['appMenu', 'editMenu', 'viewMenu', 'windowMenu', 'help']);
+    const menu = buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() });
+    expect(menu.map((item) => item.role ?? item.label)).toEqual(['Unbiase Code', 'editMenu', 'viewMenu', 'windowMenu', 'help']);
+    const app = (menu[0].submenu as { role?: string; type?: string }[]).map((i) => i.role ?? i.type);
+    expect(app).toEqual(['about', 'separator', 'services', 'separator', 'hide', 'hideOthers', 'unhide', 'separator', 'quit']);
+  });
+
+  it('opens Preferences from Settings… (⌘,) in the app menu', () => {
+    const openPreferences = jest.fn();
+    const app = buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, openPreferences)[0].submenu as { label?: string; accelerator?: string; click?: () => void }[];
+    const settings = app.find((i) => i.label === 'Settings…')!;
+    expect(settings.accelerator).toBe('CommandOrControl+,');
+    settings.click!();
+    expect(openPreferences).toHaveBeenCalledTimes(1);
   });
 
   it('opens support in the default browser from Help', () => {

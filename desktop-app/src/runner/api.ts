@@ -38,7 +38,7 @@ export class RunnerApi {
     return this.call('POST', '/api/v1/desktop/runners', { runnerId, ...body });
   }
 
-  heartbeat(runnerId: string, body: { adapters: AdapterInfo[] }): Promise<ApiReply> {
+  heartbeat(runnerId: string, body: { adapters: AdapterInfo[]; jobId?: string | null }): Promise<ApiReply> {
     return this.call('POST', `${this.runner(runnerId)}/heartbeat`, body);
   }
 
@@ -68,6 +68,16 @@ export class RunnerApi {
   /** Saves a permission level in our app, for a chat, a project or an agent. */
   savePreference(scope: 'chat' | 'project' | 'agent', id: string, level: string): Promise<ApiReply> {
     return this.call('PUT', `/api/v1/coding-preferences/${scope}/${encodeURIComponent(id)}`, { level });
+  }
+
+  /** The account's coding preferences: {preferences: [{scope, id, level, setAt, name?}]}. */
+  listPreferences(): Promise<ApiReply> {
+    return this.call('GET', '/api/v1/coding-preferences', undefined);
+  }
+
+  /** Clears a preference, so the next run in that chat, project or agent asks again. */
+  clearPreference(scope: 'chat' | 'project' | 'agent', id: string): Promise<ApiReply> {
+    return this.call('DELETE', `/api/v1/coding-preferences/${scope}/${encodeURIComponent(id)}`, undefined);
   }
 
   private runner(runnerId: string): string {

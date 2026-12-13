@@ -146,18 +146,19 @@ function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, a
     }),
   };
   const onJob = jest.fn();
+  const onPreferenceSaved = jest.fn();
   const currentJobPath = path.join(dir, 'current-job.json');
   const loop = new JobLoop({
     api: server.api, runnerId: 'r-1',
     adapters: { get: (id) => (id === 'fake' ? fake.adapter : undefined), check: () => fake.adapter.check() },
-    workspaces, dialogs, currentJobPath, log: jest.fn(), onJob, sleep: (ms) => wait(Math.min(ms, 5)),
+    workspaces, dialogs, currentJobPath, log: jest.fn(), onJob, onPreferenceSaved, sleep: (ms) => wait(Math.min(ms, 5)),
   });
   const cleanup = () => {
     loop.pause();
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(repo, { recursive: true, force: true });
   };
-  return { ...server, ...fake, loop, workspaces, dialogs, folderAsks, approvals, onJob, repo, dir, currentJobPath, cleanup };
+  return { ...server, ...fake, loop, workspaces, dialogs, folderAsks, approvals, onJob, onPreferenceSaved, repo, dir, currentJobPath, cleanup };
 }
 
 describe('JobLoop', () => {
@@ -295,6 +296,7 @@ describe('JobLoop', () => {
       });
       expect(t.starts[0].level).toBe('edit_and_run');
       expect(t.saved).toEqual([]);
+      expect(t.onPreferenceSaved).not.toHaveBeenCalled();
     });
 
     it('"remember for this chat" saves the level in our app', async () => {
@@ -304,6 +306,7 @@ describe('JobLoop', () => {
       t.loop.start();
       await until(() => t.finished.length === 1);
       expect(t.saved).toEqual([{ scope: 'chat', id: 'C1', level: 'edit' }]);
+      expect(t.onPreferenceSaved).toHaveBeenCalledTimes(1);
       expect(t.approvals[0].remember).toEqual(['chat', 'run']);
     });
 

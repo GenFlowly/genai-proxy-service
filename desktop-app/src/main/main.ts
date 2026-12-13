@@ -12,7 +12,8 @@ import { Workspaces } from '../runner/workspaces';
 import { readBuildTarget } from './buildTarget';
 import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage } from './browserSignIn';
 import { AppConfig, resolveConfig } from './config';
-import { ElectronJobDialogs } from './electronDialogs';
+import { ElectronJobDialogs, PreferencesSource } from './electronDialogs';
+import { parsePreferences } from '../runner/preferences';
 import { loadErrorPage } from './loadError';
 import { trayIconName, trayMenuTemplate } from './tray';
 import { buildMenuTemplate } from './menu';
@@ -44,7 +45,7 @@ function showWindow(): void {
   window.focus();
 }
 
-function showRunnerState(state: RunnerState, logsFolder: string, openWorkspaces: () => void): void {
+function showRunnerState(state: RunnerState, logsFolder: string, openPreferences: () => void): void {
   if (!tray) {
     tray = new Tray(nativeImage.createFromPath(path.join(ASSETS, `${trayIconName(state)}.png`)));
   }
@@ -52,7 +53,7 @@ function showRunnerState(state: RunnerState, logsFolder: string, openWorkspaces:
   tray.setToolTip(`${app.getName()}: ${stateLabel(state)}`);
   tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(state, {
     showWindow,
-    openWorkspaces,
+    openPreferences,
     openLogs: () => void shell.openPath(logsFolder),
   })));
 }
@@ -61,7 +62,7 @@ function showRunnerState(state: RunnerState, logsFolder: string, openWorkspaces:
  * The runner, signed in with the window's session: the token capture watches the page's calls to
  * our API, and the runner connects while it holds one. Its state shows in the menu bar.
  */
-function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegistry): Runner {
+function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegistry): { runner: Runner; openPreferences: () => void } {
   const capture = new TokenCapture([config.apiOrigin], { signedIn: () => runner.signIn(), signedOut: () => runner.signOut() });
   const log = new RunnerLog(path.join(app.getPath('logs'), 'runner.log'), () => [capture.current()]);
   const heartbeatMs = !app.isPackaged && process.env.GENFLOWLY_TEST_HEARTBEAT_MS ? Number(process.env.GENFLOWLY_TEST_HEARTBEAT_MS) : undefined;
@@ -77,6 +78,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     currentJobPath: path.join(app.getPath('userData'), 'current-job.json'),
     log: (event, fields) => log.write(event, fields),
     onJob: (running) => runner.setJob(running && { step: running.job.settings.stepName ?? 'Coding agent', agent: running.cli }),
+    onPreferenceSaved: () => dialogs.refreshPreferences(),
   });
   const runner = new Runner({
     api,
@@ -87,8 +89,26 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     log: (event, fields) => log.write(event, fields),
     heartbeatMs,
     onStopJobs: (jobIds) => jobs.stopJobs(jobIds),
+    holding: () => jobs.running?.jobId ?? null,
   });
-  const openWorkspaces = () => dialogs.openWorkspaces(workspaces);
+  // Preferences live in our app: the window reads and changes them through our API.
+  const preferences: PreferencesSource = {
+    load: async () => {
+      if (!capture.current()) return { kind: 'signed-out' };
+      const reply = await api.listPreferences();
+      if (reply.status === 401) return { kind: 'signed-out' };
+      return reply.status === 200 ? { kind: 'loaded', preferences: parsePreferences(reply.body) } : { kind: 'failed' };
+    },
+    save: async (scope, id, level) => {
+      const reply = await api.savePreference(scope, id, level);
+      log.write('preference changed', { scope, status: reply.status });
+    },
+    clear: async (scope, id) => {
+      const reply = await api.clearPreference(scope, id);
+      log.write('preference cleared', { scope, status: reply.status });
+    },
+  };
+  const openPreferences = () => dialogs.openPreferences(workspaces, preferences);
   const apiUrls = [`${config.apiOrigin}/api/*`];
   session.defaultSession.webRequest.onBeforeSendHeaders({ urls: apiUrls }, (details, callback) => {
     capture.observeRequest(details.url, details.requestHeaders);
@@ -101,12 +121,12 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     callback({});
   });
   runner.onState((state) => {
-    showRunnerState(state, log.folder, openWorkspaces);
+    showRunnerState(state, log.folder, openPreferences);
     log.write('state', { state: state.kind });
     if (state.kind === 'connected' || state.kind === 'running') jobs.start();
     if (state.kind === 'signed-out') jobs.pause();
   });
-  showRunnerState(runner.state, log.folder, openWorkspaces);
+  showRunnerState(runner.state, log.folder, openPreferences);
   log.write('started', { runnerId, version: app.getVersion() });
   let quitting = false;
   app.on('before-quit', (event) => {
@@ -131,10 +151,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       logs: log.folder,
       job: () => jobs.running?.jobId ?? null,
       workspaces: () => workspaces.list(),
-      openWorkspaces,
+      openPreferences,
     };
   }
-  return runner;
+  return { runner, openPreferences };
 }
 
 function createMainWindow(config: AppConfig): BrowserWindow {
@@ -197,13 +217,13 @@ async function start(): Promise<void> {
   session.defaultSession.setUserAgent(userAgent);
   app.userAgentFallback = userAgent;
   session.defaultSession.setPermissionRequestHandler(permissionHandler(config.allowedOrigins));
-  Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate(app.getName(), opener)));
   if (!app.isPackaged) app.dock?.setIcon(path.join(ASSETS, 'icon.png'));
 
   // Unpackaged runs may pass the fake coding CLI its fixture; a packaged app passes nothing of its own.
   const passEnv = !app.isPackaged ? (process.env.GENFLOWLY_CLI_PASS_ENV ?? '').split(',').filter(Boolean) : [];
   const adapters = new AdapterRegistry([createClaudeCodeAdapter({ isPackaged: app.isPackaged, passEnv })]);
-  startRunner(config, runnerId, adapters);
+  const { openPreferences } = startRunner(config, runnerId, adapters);
+  Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate(app.getName(), opener, openPreferences)));
   createMainWindow(config);
   app.on('activate', () => {
     if (!mainWindow || mainWindow.isDestroyed()) createMainWindow(config);

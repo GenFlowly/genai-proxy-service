@@ -1,5 +1,5 @@
 import { ApprovalRequest } from '../runner/jobLoop';
-import { APPROVE_URL, approvalPage, parseApproval, parseWorkspaceAction, WORKSPACES_URL, workspacesPage } from './jobDialogs';
+import { APPROVE_URL, approvalPage, parseApproval } from './jobDialogs';
 
 const REQUEST: ApprovalRequest = {
   agentName: 'Site <fixer>', stepName: 'Fix the build', cli: 'Claude Code', folder: '/Users/a/site',
@@ -29,21 +29,5 @@ describe('the run dialog', () => {
     expect(parseApproval(`${APPROVE_URL}run?level=edit&remember=project`, REQUEST)).toBeNull();
     expect(parseApproval(`${APPROVE_URL}cancel`, REQUEST)).toBeNull();
     expect(parseApproval('https://example.com/run?level=edit&remember=chat', REQUEST)).toBeNull();
-  });
-});
-
-describe('the Workspaces window', () => {
-  it('lists each workspace with Change and Forget', () => {
-    const page = html(workspacesPage([{ name: 'web site', folder: '/Users/a/site' }]));
-    expect(page).toContain('<strong>web site</strong>');
-    expect(page).toContain(`${WORKSPACES_URL}change?name=web%20site`);
-    expect(page).toContain(`${WORKSPACES_URL}forget?name=web%20site`);
-    expect(html(workspacesPage([]))).toContain('No folders yet');
-  });
-
-  it('reads the action', () => {
-    expect(parseWorkspaceAction(`${WORKSPACES_URL}forget?name=web%20site`)).toEqual({ action: 'forget', name: 'web site' });
-    expect(parseWorkspaceAction(`${WORKSPACES_URL}delete?name=x`)).toBeNull();
-    expect(parseWorkspaceAction('https://example.com/forget?name=x')).toBeNull();
   });
 });
