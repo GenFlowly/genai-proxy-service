@@ -28,6 +28,16 @@ NO_REPLY_ANSWER = {"decision": NO_REPLY}
 NOTE_MAX_CHARS = 2000
 
 
+def feedback_key(node_id: str) -> str:
+    """Scratch key where an Approval step leaves its Send back step the shown
+    response and the person's note: {"response", "note"} (llm_node reads it)."""
+    return f"feedback:{node_id}"
+
+
+def changes_message(note: str) -> str:
+    """The person's message a Send back step gets after its last response."""
+    return f"Please change this: {note}"
+
 
 @dataclass(frozen=True)
 class Answer:

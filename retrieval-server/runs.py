@@ -39,7 +39,7 @@ import durable_runtime
 import run_cleanup
 import run_events
 from encoding_library.observability import count, observe
-from graph import allocator, for_each, messages, parallel
+from graph import allocator, approvals, for_each, messages, parallel
 from graph.dynamic_graph import build_durable_graph_for_customer, get_or_build_durable_graph
 from graph.graph_loader import get_default_graph_and_nodes, get_graph_and_nodes_by_id
 from graph.helper_loader import attach_helpers
@@ -114,8 +114,14 @@ async def _wait_for_coding_job(request: dict) -> dict | None:
 def _unanswered(request):
     """What a run waiting on `request` resumes with when no reply came in
     time: a question the model asked (ask_user) goes on with "no reply" as
-    its tool result; anything else (a Human check) ends the run."""
-    return NO_REPLY if isinstance(request, dict) and request.get("type") == ASK_USER_TOOL else None
+    its tool result; an approval goes down Not approved, failing closed;
+    anything else (a Human check) ends the run."""
+    kind = request.get("type") if isinstance(request, dict) else None
+    if kind == ASK_USER_TOOL:
+        return NO_REPLY
+    if kind in approvals.TYPES:
+        return approvals.NO_REPLY_ANSWER
+    return None
 
 
 async def _pending_interrupts(graph, cfg) -> list:

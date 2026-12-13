@@ -2,6 +2,7 @@ package com.genflowly.service
 
 import com.genflowly.models.VersionReason
 import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
+import com.genflowly.APPROVAL_NODE_TYPE
 import com.genflowly.FOR_EACH_NODE_TYPE
 import com.genflowly.GENERATION_NODE_TYPE
 import com.genflowly.LOOP_NODE_TYPE
@@ -160,7 +161,11 @@ class AgentSpecService(
                     })
                 }
                 else -> {
-                    val portable = portableConfig(config, folds[id], helpers.refs, instructions.refs)
+                    // An Approval step names the steps it shows and sends back to: by spec id.
+                    val own = if (n.nodeType == APPROVAL_NODE_TYPE) JsonObject(config.mapValues { (k, v) ->
+                        if (k in APPROVAL_STEP_KEYS) (v as? JsonPrimitive)?.contentOrNull?.let { JsonPrimitive(ref(it)) } ?: v else v
+                    }) else config
+                    val portable = portableConfig(own, folds[id], helpers.refs, instructions.refs)
                     if (portable.isNotEmpty()) step["config"] = portable
                 }
             }
@@ -376,7 +381,7 @@ class AgentSpecService(
         val routes = (c["routes"] as? JsonObject).orEmpty()
         val type = c.string("condition_type") ?: "bool"
         val out = linkedMapOf<String, JsonElement>("from" to JsonPrimitive(ref(c.string("from")!!)))
-        if (type != "rules") c.string("condition_key")?.let { out["route"] = JsonPrimitive(it) }
+        if (type != "rules" && type != "approval") c.string("condition_key")?.let { out["route"] = JsonPrimitive(it) }
         if (type != "value") out["type"] = JsonPrimitive(type)
         val targets = routes.mapValues { (_, v) -> JsonPrimitive(ref((v as? JsonPrimitive)?.contentOrNull ?: "")) }
         if (targets.keys.any { it in ROUTE_KEYS }) out["routes"] = JsonObject(targets) else out.putAll(targets)
@@ -784,6 +789,7 @@ class AgentSpecService(
                 return null
             }
             readSteps(stepsEl, listOf("steps"))
+            resolveApprovalSteps()
             if (steps.size > MAX_STEPS) issue(listOf("steps"), AgentSpecMessage.AGENT_SPEC_TOO_MANY_STEPS, "count" to steps.size, "max" to MAX_STEPS)
             checkReferences(helpers.map { it.specId }.toSet(), instructions.map { it.specId }.toSet())
 
@@ -800,6 +806,22 @@ class AgentSpecService(
                 helpers = helpers,
                 instructions = instructions,
             )
+        }
+
+        /** An Approval step's `show` and `send_back` name steps by spec id; a run needs their node ids. */
+        private fun resolveApprovalSteps() {
+            steps.filter { it.type == APPROVAL_NODE_TYPE }.forEach { step ->
+                val resolved = step.config.mapValues { (key, value) ->
+                    val target = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    if (key !in APPROVAL_STEP_KEYS || target == null) return@mapValues value
+                    bySpecId[target]?.let { JsonPrimitive(it.nodeId) } ?: run {
+                        issue(step.path + "config" + key, AgentSpecMessage.AGENT_SPEC_APPROVAL_STEP_UNKNOWN,
+                            "stepId" to step.specId, "key" to key, "target" to target, stepId = step.specId, field = key)
+                        value
+                    }
+                }
+                step.config = JsonObject(resolved)
+            }
         }
 
         /** Reads [arr] into steps (flows' own steps after them) and returns their node ids. */
@@ -1037,8 +1059,8 @@ class AgentSpecService(
                 }
                 // A tool loop routes on the step's tool calls and a Route step on its paths' keys;
                 // neither names a key of its own.
-                val key = obj.string("route").takeIf { type != "rules" }
-                if (key == null && type != "tool_route" && type != "rules") {
+                val key = obj.string("route").takeIf { type != "rules" && type != "approval" }
+                if (key == null && type != "tool_route" && type != "rules" && type != "approval") {
                     issue(path, AgentSpecMessage.AGENT_SPEC_ROUTE_KEY_MISSING, stepId = fromStep.specId, field = "routes")
                 }
                 val values = (obj["routes"] as? JsonObject) ?: JsonObject(obj.filterKeys { it !in ROUTE_KEYS })
@@ -1131,7 +1153,8 @@ class AgentSpecService(
         private val TOP_LEVEL_KEY = mapOf("routes" to "routes", "maxRounds" to "maxRounds", "name" to "name", "category" to "category")
         private val HELPER_KEYS = listOf("id", "name", "whenToUse", "vendor", "model", "tools", "maxRounds", "maxTurnTokens", "prompt", "instruction", "instructionVersion")
         private val ROUTE_KEYS = setOf("from", "to", "route", "type", "routes")
-        private val CONDITION_TYPES = listOf("value", "bool", "list_empty", "tool_route", "rules")
+        private val APPROVAL_STEP_KEYS = setOf("show", "send_back")
+        private val CONDITION_TYPES = listOf("value", "bool", "list_empty", "tool_route", "rules", "approval")
         /** Codes whose own words (placeholders aside) say nodeId or '__end__', which a spec calls a step id and END. */
         private val SPEC_REWORDED_CODES by lazy {
             val placeholder = Regex("""\{[A-Za-z][A-Za-z0-9]*\}""")

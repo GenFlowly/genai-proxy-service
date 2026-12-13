@@ -6,6 +6,7 @@ from langgraph.graph import END, StateGraph
 
 from graph import for_each, loop, node_types, parallel, route
 from graph.bounded_cache import BoundedCache
+from graph.nodes import approval
 from graph.nodes.coding_agent import coding_agent
 from graph.nodes.human_input import human_input
 from graph.nodes.llm_node import DEFAULT_MAX_ROUNDS, make_llm_node
@@ -53,13 +54,21 @@ def _make_condition_router(condition: dict, routes: dict[str, str]):
         "rules"      : the path the edge's Route step chose (graph.route),
                        read from scratch; "__default__" is Otherwise
                        (condition_key is ignored)
+        "approval"   : the person's decision at the edge's Approval step:
+                       routes["approved"], routes["changes"] (back to its Send
+                       back step) or routes["not_approved"], which also takes
+                       Ask for changes when the edge has no "changes" route
+                       (condition_key is ignored)
     """
     ctype = condition.get("condition_type", "bool")
-    # tool_route and rules ignore condition_key, so don't require one — demanding
-    # it here made an otherwise valid edge raise at graph-build time.
-    key = condition["condition_key"] if ctype not in ("tool_route", route.RULES) else None
+    # tool_route, rules and approval ignore condition_key, so don't require one —
+    # demanding it here made an otherwise valid edge raise at graph-build time.
+    key = condition["condition_key"] if ctype not in ("tool_route", route.RULES, approval.CONDITION) else None
 
     def router(state: RetrievalState) -> str:
+        if ctype == approval.CONDITION:
+            label = approval.decision_of(state, condition.get("from") or "")
+            return routes.get(label) or routes.get(approval.NOT_APPROVED) or END
         if ctype == route.RULES:
             chosen = (state.get("scratch") or {}).get(route.result_key(condition.get("from") or ""))
             return route.target(routes, chosen)
@@ -106,7 +115,7 @@ def recursion_limit_for(max_rounds: int, node_count: int) -> int:
 
 
 def _build_node_fn(node_type: str, node_id: str, max_rounds: int, parallel_spec: dict | None = None,
-                   config: dict | None = None):
+                   config: dict | None = None, approval_spec: dict | None = None):
     # Knowledge and web search are model-triggered tools bound by
     # TOOL_EXECUTOR, so RETRIEVAL / WEB_SEARCH / RESPONSE_GENERATOR_WITH_REFLECTION
     # are not node types. A stored node of such a type still runs, as an LLM
@@ -118,6 +127,8 @@ def _build_node_fn(node_type: str, node_id: str, max_rounds: int, parallel_spec:
         return tool_executor(node_id)
     if kind == node_types.HUMAN_INPUT:
         return human_input(node_id)
+    if kind == node_types.APPROVAL:
+        return approval.node(node_id, approval_spec or approval.EMPTY_SPEC)
     if kind == node_types.CODING:
         return coding_agent(node_id)
     if kind in (node_types.PARALLEL, node_types.FOR_EACH, node_types.LOOP):
@@ -141,9 +152,12 @@ def _build_workflow(graph_record: dict, nodes: list[dict]) -> tuple[StateGraph, 
     parallels = parallel.specs(nodes)
     for_eaches = for_each.specs(nodes)
     loops = loop.specs(nodes)
-    # A Loop step's passes count once each toward the run's recursion limit.
-    max_iterations = recursion_limit_for(max_rounds, len(nodes) + len(parallels)) + sum(
-        spec["maxPasses"] for spec in loops.values())
+    approvals_ = approval.specs(nodes)
+    # A Loop step's passes count once each toward the run's recursion limit, and
+    # each Approval round after the first can run the whole graph once more.
+    per_pass = recursion_limit_for(max_rounds, len(nodes) + len(parallels))
+    max_iterations = per_pass + sum(spec["maxPasses"] for spec in loops.values()) + per_pass * sum(
+        approval.ROUNDS_LIMIT - 1 for spec in approvals_.values() if spec["send_back"])
     in_branch = {step for spec in parallels.values() for branch in spec["branches"] for step in branch}
     in_branch |= {step for spec in [*for_eaches.values(), *loops.values()] for step in spec["steps"]}
     configs = {n["nodeId"]: for_each.config_of(n) for n in nodes}
@@ -155,7 +169,8 @@ def _build_workflow(graph_record: dict, nodes: list[dict]) -> tuple[StateGraph, 
         if node_id in for_eaches or node_id in loops:
             node_types.node_kind(node_type, node_id)
             continue  # added below, once its steps are built
-        fn = _build_node_fn(node_type, node_id, max_rounds, parallels.get(node_id), configs.get(node_id))
+        fn = _build_node_fn(node_type, node_id, max_rounds, parallels.get(node_id), configs.get(node_id),
+                            approvals_.get(node_id))
         if node_id in in_branch:
             branch_fns[node_id] = fn  # run by its branch's node (graph.parallel)
         else:

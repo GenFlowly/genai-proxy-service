@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.APPROVAL_NODE_TYPE
 import com.genflowly.ROUTE_NODE_TYPE
 import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.CodingMessage
@@ -101,11 +102,18 @@ private val logger = KotlinLogging.logger {}
  *     edit_and_run, and time_limit_minutes 1 to 60 (default 30). It runs on
  *     the main path only: steps inside a Parallel, For each or Loop step
  *     can't pause for the Mac app (rules 15–17).
+ * 24. An Approval step shows an LLM or Coding agent step that runs before
+ *     it (`show`), optionally sends back to an LLM step at or before that one
+ *     (`send_back`), and allows 1 to 5 rounds (`max_rounds`). It leads on only
+ *     through one approval edge: "approved" and "not_approved", plus "changes"
+ *     to its Send back step when it has one. That "changes" route is the only
+ *     backward link a graph may hold (rule 6). Like a Coding agent step it
+ *     pauses the run, so it can't go inside a flow step.
  */
 object GraphValidationService {
 
     private val BOOLEAN_CONDITION_TYPES = setOf("bool", "list_empty")
-    private val CONDITION_TYPES = listOf("bool", "list_empty", "value", "tool_route", "rules")
+    private val CONDITION_TYPES = listOf("bool", "list_empty", "value", "tool_route", "rules", "approval")
     private const val OTHERWISE = "__default__"
     private val ROUTE_OPS = listOf("is", "is_not", "contains", "not_contains", "is_empty", "is_not_empty", "greater_than", "less_than")
     private val ROUTE_OPS_WITHOUT_VALUE = setOf("is_empty", "is_not_empty")
@@ -113,6 +121,10 @@ object GraphValidationService {
     private const val CODING_KIND = "coding"
     private val CODING_AGENTS = setOf("claude-code", "codex", "opencode")
     private val CODING_TIME_LIMIT_MINUTES = 1..60
+    private const val APPROVED = "approved"
+    private const val NOT_APPROVED = "not_approved"
+    private const val CHANGES = "changes"
+    private val APPROVAL_ROUNDS = 1..5
 
     private val jsonParser = Json { ignoreUnknownKeys = true }
 
@@ -217,6 +229,7 @@ object GraphValidationService {
         val branchEdges = validateFlowSteps(nodeIds, types, entryPoint, edgesObj, configs, issues)
         validateRouteSteps(nodeIds, types, edgesObj, configs, nameOf, issues)
         validateCodingSteps(nodeIds, types, configs, issues)
+        validateApprovalSteps(nodeIds, types, edgesObj, configs, nameOf, issues)
         collect(field = "edges") { validateReachability(entryPoint, nodeIdSet, edgesObj, branchEdges) }
         toolNames?.let { known -> validateTools(nodeIds, types, configs, known, warnings) }
 
@@ -420,12 +433,17 @@ object GraphValidationService {
             conditionType != "rules" || nodeTypeById[from] == ROUTE_NODE_TYPE,
             AgentMessage.AGENT_RULES_EDGE_NOT_FROM_ROUTE, "name" to nameOf(from)
         )
+        requireInput(
+            conditionType != "approval" || nodeTypeById[from] == APPROVAL_NODE_TYPE,
+            AgentMessage.AGENT_APPROVAL_EDGE_NOT_FROM_APPROVAL, "name" to nameOf(from)
+        )
         // tool_route inspects state["tool_calls"], never a condition key —
         // the retrieval-server's router ignores the field entirely, so
         // demanding one here would reject an otherwise valid edge (its
         // runtime learned the same lesson; see _make_condition_router).
-        // rules checks the keys its Route step's paths name.
-        if (conditionType != "tool_route" && conditionType != "rules") {
+        // rules checks the keys its Route step's paths name, and approval
+        // routes on the person's decision (rule 24).
+        if (conditionType != "tool_route" && conditionType != "rules" && conditionType != "approval") {
             val conditionKey = cond["condition_key"]?.jsonPrimitive?.content
                 ?: invalidInput(AgentMessage.AGENT_CONDITIONAL_EDGE_KEY_MISSING)
             requireInput(conditionKey.isNotBlank(), AgentMessage.AGENT_CONDITIONAL_EDGE_KEY_BLANK, "from" to from)
@@ -449,6 +467,86 @@ object GraphValidationService {
                 AgentMessage.AGENT_CONDITIONAL_EDGE_TARGET_UNKNOWN,
                 "target" to target
             )
+        }
+    }
+
+    /** Rule 24. */
+    private fun validateApprovalSteps(
+        nodeIds: List<String>,
+        nodeTypeById: Map<String, String>,
+        edgesObj: JsonObject,
+        configs: Map<String, String>,
+        nameOf: (String) -> String,
+        issues: MutableList<ValidationIssue>,
+    ) {
+        val approvals = nodeIds.filter { nodeTypeById[it] == APPROVAL_NODE_TYPE }
+        if (approvals.isEmpty()) return
+        val plain = (edgesObj["edges"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        val conditional = (edgesObj["conditional_edges"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        fun from(edge: JsonObject) = (edge["from"] as? JsonPrimitive)?.contentOrNull
+        // Which steps run before a step: every step it can be reached from, the
+        // Send back routes left out (they're the way back, not the way there).
+        val into = mutableMapOf<String, MutableSet<String>>()
+        buildAdjacency(edgesObj, includeToolRoutes = true).forEach { (src, targets) ->
+            targets.forEach { into.getOrPut(it) { mutableSetOf() } += src }
+        }
+        conditional.filter { (it["condition_type"] as? JsonPrimitive)?.contentOrNull == "approval" }.forEach { edge ->
+            val src = from(edge) ?: return@forEach
+            ((edge["routes"] as? JsonObject)?.get(CHANGES) as? JsonPrimitive)?.contentOrNull?.let { into[it]?.remove(src) }
+        }
+        fun before(id: String): Set<String> {
+            val seen = mutableSetOf<String>()
+            val stack = ArrayDeque(into[id].orEmpty())
+            while (stack.isNotEmpty()) {
+                val next = stack.removeLast()
+                if (next != id && seen.add(next)) stack.addAll(into[next].orEmpty())
+            }
+            return seen
+        }
+        fun kind(id: String?) = GraphNodeTypes.kinds[nodeTypeById[id]]
+
+        approvals.forEach { aid ->
+            val name = nameOf(aid)
+            fun guard(field: String, rule: () -> Unit) {
+                try {
+                    rule()
+                } catch (e: IllegalArgumentException) {
+                    issues += ValidationIssue.of(aid, field, e)
+                }
+            }
+            val config = configs[aid]?.let { runCatching { jsonParser.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+            fun text(key: String) = (config?.get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+            val earlier = before(aid)
+            val show = text("show")
+            val sendBack = text("send_back")
+            guard("config") {
+                requireInput(show != null, AgentMessage.AGENT_APPROVAL_SHOW_MISSING, "name" to name)
+                requireInput(show in earlier, AgentMessage.AGENT_APPROVAL_SHOW_NOT_EARLIER, "name" to name)
+                requireInput(kind(show) == "llm" || kind(show) == CODING_KIND, AgentMessage.AGENT_APPROVAL_SHOW_NO_RESPONSE, "name" to name)
+            }
+            if (sendBack != null && show != null) guard("config") {
+                requireInput(
+                    sendBack in earlier && kind(sendBack) == "llm" && (sendBack == show || sendBack in (show?.let(::before) ?: emptySet())),
+                    AgentMessage.AGENT_APPROVAL_SEND_BACK_INVALID, "name" to name
+                )
+            }
+            config?.get("max_rounds")?.let { rounds -> guard("config") {
+                val n = (rounds as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+                requireInput(n != null && n in APPROVAL_ROUNDS, AgentMessage.AGENT_APPROVAL_ROUNDS_INVALID, "name" to name)
+            } }
+
+            val own = conditional.filter { from(it) == aid }
+            val routes = own.singleOrNull()?.takeIf { (it["condition_type"] as? JsonPrimitive)?.contentOrNull == "approval" }
+                ?.get("routes") as? JsonObject
+            if (plain.any { from(it) == aid } || routes == null ||
+                !routes.keys.containsAll(setOf(APPROVED, NOT_APPROVED)) || !setOf(APPROVED, NOT_APPROVED, CHANGES).containsAll(routes.keys)) {
+                issues += ValidationIssue.of(aid, "edges", AgentMessage.AGENT_APPROVAL_EDGES_INVALID, params("name" to name))
+                return@forEach
+            }
+            val changesTo = (routes[CHANGES] as? JsonPrimitive)?.contentOrNull
+            if (changesTo != sendBack) {
+                issues += ValidationIssue.of(aid, "edges", AgentMessage.AGENT_APPROVAL_CHANGES_ROUTE_MISMATCH, params("name" to name))
+            }
         }
     }
 
@@ -575,7 +673,9 @@ object GraphValidationService {
      * tool_route conditional edges are excluded from cycle detection: the
      * agent↔TOOL_EXECUTOR loop they close exits by construction once the model
      * stops emitting built-in tool calls (the "none"/"caller" routes), and the
-     * runtime's recursion limit (maxIterations) bounds it regardless.
+     * runtime's recursion limit (maxIterations) bounds it regardless. So is an
+     * Approval step's "changes" route back to its Send back step: the person
+     * ends that loop, within the step's rounds (rule 24).
      */
     private fun validateCycleSafety(edgesObj: JsonObject) {
         requireInput(
@@ -586,8 +686,9 @@ object GraphValidationService {
 
     /**
      * Adjacency over plain + conditional edges, "__end__" targets excluded.
-     * With [includeToolRoutes] false, tool_route conditional edges are skipped
-     * (cycle detection only — reachability must still traverse them).
+     * With [includeToolRoutes] false, tool_route conditional edges and Approval
+     * steps' "changes" routes are skipped (cycle detection only — reachability
+     * must still traverse them).
      */
     private fun buildAdjacency(
         edgesObj: JsonObject,
@@ -605,7 +706,8 @@ object GraphValidationService {
             val conditionType = cond["condition_type"]?.jsonPrimitive?.content ?: "bool"
             if (!includeToolRoutes && conditionType == "tool_route") return@forEach
             val from = cond["from"]?.jsonPrimitive?.content ?: return@forEach
-            cond["routes"]?.jsonObject?.values?.forEach { routeVal ->
+            cond["routes"]?.jsonObject?.forEach { (label, routeVal) ->
+                if (!includeToolRoutes && conditionType == "approval" && label == CHANGES) return@forEach
                 val target = routeVal.jsonPrimitive.content
                 if (target != "__end__") adjacency.getOrPut(from) { mutableSetOf() }.add(target)
             }
@@ -722,6 +824,7 @@ object GraphValidationService {
             }
             val kind = GraphNodeTypes.kinds[nodeTypeById[id]]
             requireInput(kind != CODING_KIND, CodingMessage.CODING_AGENT_IN_FLOW_STEP, *at)
+            requireInput(nodeTypeById[id] != APPROVAL_NODE_TYPE, AgentMessage.AGENT_APPROVAL_IN_FLOW_STEP, *at)
             requireInput(
                 kind == "llm" || kind == "memory",
                 pick(AgentMessage.AGENT_INNER_STEP_TYPE_INVALID, AgentMessage.AGENT_BRANCH_STEP_TYPE_INVALID),

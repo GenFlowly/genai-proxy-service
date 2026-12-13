@@ -62,6 +62,7 @@ enum class AgentSpecMessage(override val english: String) : ServerMessage {
     AGENT_SPEC_STEP_HELPER_UNKNOWN(
         "Step '{stepId}' lists helper '{helperId}', which isn't a built-in ({builtIns}) or in the spec's helpers."
     ),
+    AGENT_SPEC_APPROVAL_STEP_UNKNOWN("Step {stepId}'s {key} names {target}, which isn't a step of this agent."),
     AGENT_SPEC_STEP_INSTRUCTION_UNKNOWN(
         "Step '{stepId}' uses instruction '{instructionId}', which isn't in the spec's instructions."
     ),

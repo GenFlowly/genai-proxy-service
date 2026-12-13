@@ -78,7 +78,7 @@ class AgentNodeTypeRoutesTest {
     )
 
     private val allowedLine = "Allowed types: GENERATION, QUERY_ANALYZER, QUERY_REWRITER, RESULT_RANKER, " +
-        "RESPONSE_GENERATOR, MEMORY, TOOL_EXECUTOR, HUMAN_INPUT, PARALLEL, FOR_EACH, LOOP, ROUTE, CODING_AGENT."
+        "RESPONSE_GENERATOR, MEMORY, TOOL_EXECUTOR, HUMAN_INPUT, APPROVAL, PARALLEL, FOR_EACH, LOOP, ROUTE, CODING_AGENT."
 
     private fun ApplicationTestBuilder.setUpRoutes() {
         install(ContentNegotiation) { json() }
@@ -266,6 +266,25 @@ class AgentNodeTypeRoutesTest {
         val stored = storedSteps()
         val steps = Json.parseToJsonElement(stored.getValue("Review loop").second).jsonObject.getValue("steps")
         assertEquals("""["${stored.getValue("Critique").first}"]""", steps.toString())
+    }
+
+    @Test
+    fun `an Approval step is saved naming the real ids of the steps it shows and sends back to`() = testApplication {
+        setUpRoutes()
+
+        val response = send("/api/v1/agents/graph", """
+            {"name":"Email draft","maxIterations":5,"entryPoint":"d","isDefault":false,
+             "edges":"{\"edges\":[{\"from\":\"d\",\"to\":\"a\"}],\"conditional_edges\":[{\"from\":\"a\",\"condition_type\":\"approval\",\"routes\":{\"approved\":\"__end__\",\"changes\":\"d\",\"not_approved\":\"__end__\"}}]}",
+             "nodes":[{"tempId":"d","nodeType":"RESPONSE_GENERATOR","name":"Draft","config":"{\"output_key\":\"generated_response\"}"},
+                      {"tempId":"a","nodeType":"APPROVAL","name":"Approval","config":"{\"show\":\"d\",\"question\":\"Send this email?\",\"send_back\":\"d\",\"max_rounds\":3}"}]}
+        """.trimIndent())
+
+        assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+        val stored = storedSteps()
+        val draft = stored.getValue("Draft").first
+        val config = Json.parseToJsonElement(stored.getValue("Approval").second).jsonObject
+        assertEquals(draft, config.getValue("show").toString().trim('"'))
+        assertEquals(draft, config.getValue("send_back").toString().trim('"'))
     }
 
     @Test

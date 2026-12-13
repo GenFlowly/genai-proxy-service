@@ -21,6 +21,7 @@ import com.genflowly.DynamoDBConstants.NODE_TYPE_KEY
 import com.genflowly.DynamoDBConstants.VERSION_KEY
 import com.genflowly.GENERATION_NODE_TYPE
 import com.genflowly.FOR_EACH_NODE_TYPE
+import com.genflowly.APPROVAL_NODE_TYPE
 import com.genflowly.LOOP_NODE_TYPE
 import com.genflowly.PARALLEL_NODE_TYPE
 import com.genflowly.TOOL_EXECUTOR_NODE_TYPE
@@ -947,10 +948,20 @@ class GraphService(
         }
     }
 
-    /** Parallel branches and For each and Loop steps name steps by the client's tempIds until the real ids are assigned. */
+    /**
+     * Parallel branches, For each and Loop steps, and an Approval step's `show`
+     * and `send_back` name steps by the client's tempIds until the real ids are assigned.
+     */
     private fun withBranchIds(nodeType: String, config: String, idMap: Map<String, String>): String {
-        if (nodeType != PARALLEL_NODE_TYPE && nodeType != FOR_EACH_NODE_TYPE && nodeType != LOOP_NODE_TYPE || idMap.isEmpty()) return config
+        if (nodeType != PARALLEL_NODE_TYPE && nodeType != FOR_EACH_NODE_TYPE && nodeType != LOOP_NODE_TYPE &&
+            nodeType != APPROVAL_NODE_TYPE || idMap.isEmpty()) return config
         val obj = runCatching { nodeConfigJson.parseToJsonElement(config) as? JsonObject }.getOrNull() ?: return config
+        if (nodeType == APPROVAL_NODE_TYPE) {
+            return JsonObject(obj.mapValues { (key, value) ->
+                if (key != "show" && key != "send_back") value
+                else (value as? JsonPrimitive)?.contentOrNull?.let { JsonPrimitive(idMap[it] ?: it) } ?: value
+            }).toString()
+        }
         fun swap(steps: JsonArray) = JsonArray(steps.map { step ->
             (step as? JsonPrimitive)?.contentOrNull?.let { JsonPrimitive(idMap[it] ?: it) } ?: step
         })

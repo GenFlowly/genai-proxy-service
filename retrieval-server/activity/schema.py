@@ -56,7 +56,13 @@ KIND_LLM = "llm"
 KIND_TOOLS = "tools"
 KIND_INPUT = "input"
 KIND_CODING = "coding"
-STEP_KINDS = (KIND_MEMORY, KIND_LLM, KIND_TOOLS, KIND_INPUT, KIND_CODING)
+KIND_APPROVAL = "approval"
+STEP_KINDS = (KIND_MEMORY, KIND_LLM, KIND_TOOLS, KIND_INPUT, KIND_CODING, KIND_APPROVAL)
+
+# How an Approval step ended (graph.nodes.approval.OUTCOMES). Its step.end also
+# carries round, max_rounds, question, shown and, after Ask for changes, note.
+# While it waits the run pauses, and the step ends `interrupted` with none of these.
+APPROVAL_OUTCOMES = ("approved", "changes", "rejected", "no_reply")
 
 # Why an llm step ended. tool_calls: the model asked for tools (a planning or
 # reasoning round). answer / structured: it produced the turn's reply. output:
@@ -272,6 +278,7 @@ _REQUIRED_BY_KIND = {
     KIND_TOOLS: ("calls",),
     KIND_INPUT: (),
     KIND_CODING: (),
+    KIND_APPROVAL: (),
 }
 
 
@@ -296,6 +303,8 @@ def validate(event: Any) -> None:
             missing += [k for k in _REQUIRED_BY_KIND[kind] if k not in event]
             if kind == KIND_LLM and event.get("outcome") not in LLM_OUTCOMES:
                 raise ValueError(f"step.end: unknown llm outcome {event.get('outcome')!r}")
+            if kind == KIND_APPROVAL and not event.get("interrupted") and event.get("outcome") not in APPROVAL_OUTCOMES:
+                raise ValueError(f"step.end: unknown approval outcome {event.get('outcome')!r}")
             if kind == KIND_TOOLS:
                 for call in event.get("calls") or []:
                     _validate_call(call, require_sources=True)

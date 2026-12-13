@@ -25,6 +25,8 @@ _TEST_RUN_TEXT_LIMIT = 50_000
 # What a step writes about its run rather than as its output.
 _RUN_KEYS = frozenset({"trace", "usage", "rounds", "tool_step", "tool_calls", "error", "scratch"})
 _RUN_SCRATCH_KEYS = frozenset({"compaction"})
+# Scratch an Approval step keeps for the run itself, not for later steps.
+_RUN_SCRATCH_PREFIXES = ("approval:", "feedback:")
 # Caps of a step.detail's texts.
 _DETAIL_LIMITS = {"system": 50_000, "prompt": 100_000, "response": 100_000}
 # The least turn time between two step.text snapshots of one step.
@@ -162,7 +164,8 @@ def written_keys(output) -> list:
     keys = [k for k, v in output.items() if k not in _RUN_KEYS and v is not None]
     scratch = output.get("scratch")
     if isinstance(scratch, dict):
-        keys += [k for k, v in scratch.items() if k not in _RUN_SCRATCH_KEYS and v is not None]
+        keys += [k for k, v in scratch.items()
+                 if k not in _RUN_SCRATCH_KEYS and not k.startswith(_RUN_SCRATCH_PREFIXES) and v is not None]
     return keys
 
 
@@ -174,6 +177,8 @@ def kind_of(node_type: str) -> str:
         return schema.KIND_TOOLS
     if key == "HUMAN_INPUT":
         return schema.KIND_INPUT
+    if key == "APPROVAL":
+        return schema.KIND_APPROVAL
     if key == "CODING_AGENT":
         return schema.KIND_CODING
     return schema.KIND_LLM
@@ -749,6 +754,7 @@ class ActivityRecorder:
             schema.KIND_TOOLS: _tools_payload,
             schema.KIND_INPUT: lambda o: {},
             schema.KIND_CODING: _coding_payload,
+            schema.KIND_APPROVAL: _approval_payload,
         }.get(step.kind)
         if payload is not None:
             fields = payload(output)
@@ -821,6 +827,25 @@ _ERROR_DETAIL_KEYS = ("error_code", "error_params", "error_detail")
 def _last_trace(output: dict) -> dict:
     trace = output.get("trace") or []
     return trace[-1] if trace and isinstance(trace[-1], dict) else {}
+
+
+_APPROVAL_OUTCOMES = {"approve": "approved", "changes": "changes", "reject": "rejected", "no_reply": "no_reply"}
+
+
+def _approval_payload(output: dict) -> dict:
+    """An Approval step's end: the person's decision, the round, what was asked
+    and shown, and the note they sent with Ask for changes."""
+    decided = ((output.get("scratch") or {}).get("approval")) or {}
+    fields = {
+        "outcome": _APPROVAL_OUTCOMES.get(decided.get("decision"), "rejected"),
+        "round": decided.get("round") or 1,
+        "max_rounds": decided.get("max_rounds") or 1,
+        "question": decided.get("question") or "",
+        "shown": decided.get("shown") or "",
+    }
+    if decided.get("note"):
+        fields["note"] = decided["note"]
+    return fields
 
 
 def _memory_payload(output: dict) -> dict:

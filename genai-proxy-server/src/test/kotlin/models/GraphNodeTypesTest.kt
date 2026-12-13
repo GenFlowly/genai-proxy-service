@@ -26,6 +26,7 @@ class GraphNodeTypesTest {
                 "MEMORY" to "memory",
                 "TOOL_EXECUTOR" to "tools",
                 "HUMAN_INPUT" to "human_input",
+                "APPROVAL" to "approval",
                 "PARALLEL" to "parallel",
                 "FOR_EACH" to "for_each",
                 "LOOP" to "loop",

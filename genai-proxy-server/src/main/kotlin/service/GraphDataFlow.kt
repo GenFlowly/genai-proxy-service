@@ -47,7 +47,8 @@ object GraphDataFlow {
         "loop_pass", "item_index",
     )
     private val writtenLabels = mapOf("memories" to "Memories", "human_response" to "Person's reply",
-        "loop_capped" to "Loop hit its cap", "coding_result" to "Coding agent's answer")
+        "loop_capped" to "Loop hit its cap", "coding_result" to "Coding agent's answer",
+        "approved" to "Approved text", "approval" to "Approval")
 
     private val placeholder = Regex("""\{(\w+(?:\.\w+)*)\}""")
     private val section = Regex("""\{\?(\w+)\}(.*?)\{/\1\}""", RegexOption.DOT_MATCHES_ALL)
@@ -111,6 +112,11 @@ object GraphDataFlow {
                 "memory" -> listOf(Written("memories", "Memories", id, type), Written("memories_block", "Memories", id, type))
                 "human_input" -> (str(c, "output_key") ?: "human_response").let { listOf(Written(it, writtenLabels[it] ?: humanize(it), id, type)) }
                 "coding" -> listOfNotNull(outputKeyOf(type, c)?.let { Written(it, writtenLabels[it] ?: humanize(it), id, type) })
+                // The shown text, unchanged, once approved; and the decision itself.
+                "approval" -> listOf(
+                    Written("approved", writtenLabels.getValue("approved"), id, type),
+                    Written("approval", writtenLabels.getValue("approval"), id, type, listOf("decision", "note", "round")),
+                )
                 else -> emptyList()
             }
         }
@@ -244,6 +250,7 @@ object GraphDataFlow {
             val c = cfg(id)
             str(c, "input_template")?.let { checkTemplate(id, "input_template", it, inForEach) }
             if (kind(id) == "human_input") str(c, "prompt_template")?.let { checkTemplate(id, "prompt_template", it, inForEach) }
+            if (kind(id) == "approval") str(c, "question")?.let { checkTemplate(id, "question", it, inForEach) }
             itemOutside(id, inForEach)
         }
         innerOf.filterKeys { nodeTypeById[it] == "FOR_EACH" }.forEach { (fid, _) ->

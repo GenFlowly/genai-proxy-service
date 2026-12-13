@@ -12,7 +12,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from content_logging import LOG_USER_CONTENT, redact
 from encoding_library.observability import count, observe
 from graph.credentials import credentials_for, provider_for_vendor, provider_label, resolve_credentials
-from graph import output_contract, parallel
+from graph import approvals, output_contract, parallel
 from graph.ask_user_tool import ASK_USER_INSTRUCTION, ASK_USER_TOOL
 from graph.llm_factory import THINKING_LEVELS, get_llm, thinking_level_for_asking
 from graph.messages import CodedMessage
@@ -1329,6 +1329,14 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                     messages.append(
                         ToolMessage(content=lm.get("content", ""), tool_call_id=lm.get("tool_call_id", ""))
                     )
+
+        # Asked for changes at an Approval step (graph.nodes.approval): this
+        # step's last response, then the person's note, so the model rewrites
+        # its own draft rather than starting over.
+        feedback = (state.get("scratch") or {}).get(approvals.feedback_key(round_key))
+        if isinstance(feedback, dict) and feedback.get("note"):
+            messages.append(AIMessage(content=feedback.get("response") or ""))
+            messages.append(HumanMessage(content=approvals.changes_message(feedback["note"])))
 
         # Where the loop stands goes last, after the replayed tool exchange: the
         # system prompt stays the same in every round, so rounds 2..N read the

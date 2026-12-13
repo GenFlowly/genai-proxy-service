@@ -1,0 +1,130 @@
+{
+  "name": "approval_rejected",
+  "description": "Draft, then an Approval step the person rejects in round 1.",
+  "live": false,
+  "stop_reason": null,
+  "events": [
+    {
+      "v": 2,
+      "at": 0,
+      "type": "turn.start",
+      "steps": [
+        {
+          "node": "NODDRAFT001",
+          "name": "Draft",
+          "kind": "llm"
+        },
+        {
+          "node": "NODAPPROVE1",
+          "name": "Approval",
+          "kind": "approval"
+        }
+      ]
+    },
+    {
+      "v": 2,
+      "at": 0,
+      "type": "step.start",
+      "id": "NODDRAFT001:1",
+      "kind": "llm",
+      "node": "NODDRAFT001",
+      "name": "Draft",
+      "node_type": "GENERATION",
+      "saves": "generated_response"
+    },
+    {
+      "v": 2,
+      "at": 0,
+      "type": "step.prompt",
+      "id": "NODDRAFT001:1",
+      "prompt": "Draft a short email to Sam Patel at Cedar Fence Co. asking to move the fence-painting quote visit from Tuesday to Thursday this week. Keep it friendly.",
+      "chars": 151,
+      "inputs": [
+        {
+          "key": "original_query",
+          "from": "question"
+        }
+      ],
+      "history": 0
+    },
+    {
+      "v": 2,
+      "at": 900,
+      "type": "step.progress",
+      "id": "NODDRAFT001:1",
+      "first_token_ms": 900
+    },
+    {
+      "v": 2,
+      "at": 2600,
+      "type": "step.writing",
+      "id": "NODDRAFT001:1"
+    },
+    {
+      "v": 2,
+      "at": 3000,
+      "type": "step.end",
+      "id": "NODDRAFT001:1",
+      "kind": "llm",
+      "node": "NODDRAFT001",
+      "name": "Draft",
+      "duration_ms": 3000,
+      "outcome": "answer",
+      "first_token_ms": 900
+    },
+    {
+      "v": 2,
+      "at": 3000,
+      "type": "step.start",
+      "id": "NODAPPROVE1:1",
+      "kind": "approval",
+      "node": "NODAPPROVE1",
+      "name": "Approval",
+      "node_type": "APPROVAL"
+    },
+    {
+      "v": 2,
+      "at": 3000,
+      "type": "step.end",
+      "id": "NODAPPROVE1:1",
+      "kind": "approval",
+      "node": "NODAPPROVE1",
+      "name": "Approval",
+      "duration_ms": 0,
+      "interrupted": true
+    },
+    {
+      "v": 2,
+      "at": 3000,
+      "type": "step.start",
+      "id": "NODAPPROVE1:2",
+      "kind": "approval",
+      "node": "NODAPPROVE1",
+      "name": "Approval",
+      "node_type": "APPROVAL"
+    },
+    {
+      "v": 2,
+      "at": 3000,
+      "type": "step.end",
+      "id": "NODAPPROVE1:2",
+      "kind": "approval",
+      "node": "NODAPPROVE1",
+      "name": "Approval",
+      "duration_ms": 0,
+      "outcome": "rejected",
+      "round": 1,
+      "max_rounds": 3,
+      "question": "Send this email?",
+      "shown": "Draft"
+    },
+    {
+      "v": 2,
+      "at": 3000,
+      "type": "turn.end",
+      "duration_ms": 3000,
+      "outcome": "completed"
+    }
+  ],
+  "web_sources": []
+}

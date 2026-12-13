@@ -411,6 +411,7 @@ const val PARALLEL_NODE_TYPE = "PARALLEL"
 const val FOR_EACH_NODE_TYPE = "FOR_EACH"
 const val LOOP_NODE_TYPE = "LOOP"
 const val ROUTE_NODE_TYPE = "ROUTE"
+const val APPROVAL_NODE_TYPE = "APPROVAL"
 @Serializable
 data class PersonaCategory(
     val categoryName: String,

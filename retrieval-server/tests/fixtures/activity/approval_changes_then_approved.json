@@ -1,0 +1,228 @@
+{
+  "name": "approval_changes_then_approved",
+  "description": "Draft, then an Approval step: the person asks for changes, Draft rewrites with the note after its last response, and round 2 is approved. The waits (38 s and 8 s) aren't the agent's time.",
+  "live": false,
+  "stop_reason": null,
+  "events": [
+    {
+      "v": 2,
+      "at": 0,
+      "type": "turn.start",
+      "steps": [
+        {
+          "node": "NODDRAFT001",
+          "name": "Draft",
+          "kind": "llm"
+        },
+        {
+          "node": "NODAPPROVE1",
+          "name": "Approval",
+          "kind": "approval"
+        }
+      ]
+    },
+    {
+      "v": 2,
+      "at": 0,
+      "type": "step.start",
+      "id": "NODDRAFT001:1",
+      "kind": "llm",
+      "node": "NODDRAFT001",
+      "name": "Draft",
+      "node_type": "GENERATION",
+      "saves": "generated_response"
+    },
+    {
+      "v": 2,
+      "at": 0,
+      "type": "step.prompt",
+      "id": "NODDRAFT001:1",
+      "prompt": "Draft a short email to Sam Patel at Cedar Fence Co. asking to move the fence-painting quote visit from Tuesday to Thursday this week. Keep it friendly.",
+      "chars": 151,
+      "inputs": [
+        {
+          "key": "original_query",
+          "from": "question"
+        }
+      ],
+      "history": 0
+    },
+    {
+      "v": 2,
+      "at": 900,
+      "type": "step.progress",
+      "id": "NODDRAFT001:1",
+      "first_token_ms": 900
+    },
+    {
+      "v": 2,
+      "at": 2600,
+      "type": "step.writing",
+      "id": "NODDRAFT001:1"
+    },
+    {
+      "v": 2,
+      "at": 3000,
+      "type": "step.end",
+      "id": "NODDRAFT001:1",
+      "kind": "llm",
+      "node": "NODDRAFT001",
+      "name": "Draft",
+      "duration_ms": 3000,
+      "outcome": "answer",
+      "first_token_ms": 900
+    },
+    {
+      "v": 2,
+      "at": 3000,
+      "type": "step.start",
+      "id": "NODAPPROVE1:1",
+      "kind": "approval",
+      "node": "NODAPPROVE1",
+      "name": "Approval",
+      "node_type": "APPROVAL"
+    },
+    {
+      "v": 2,
+      "at": 3000,
+      "type": "step.end",
+      "id": "NODAPPROVE1:1",
+      "kind": "approval",
+      "node": "NODAPPROVE1",
+      "name": "Approval",
+      "duration_ms": 0,
+      "interrupted": true
+    },
+    {
+      "v": 2,
+      "at": 3000,
+      "type": "step.start",
+      "id": "NODAPPROVE1:2",
+      "kind": "approval",
+      "node": "NODAPPROVE1",
+      "name": "Approval",
+      "node_type": "APPROVAL"
+    },
+    {
+      "v": 2,
+      "at": 3000,
+      "type": "step.end",
+      "id": "NODAPPROVE1:2",
+      "kind": "approval",
+      "node": "NODAPPROVE1",
+      "name": "Approval",
+      "duration_ms": 0,
+      "outcome": "changes",
+      "round": 1,
+      "max_rounds": 3,
+      "question": "Send this email?",
+      "shown": "Draft",
+      "note": "Suggest 10am on Thursday, and make it a bit shorter."
+    },
+    {
+      "v": 2,
+      "at": 3000,
+      "type": "step.start",
+      "id": "NODDRAFT001:2",
+      "kind": "llm",
+      "node": "NODDRAFT001",
+      "name": "Draft",
+      "node_type": "GENERATION",
+      "saves": "generated_response"
+    },
+    {
+      "v": 2,
+      "at": 3000,
+      "type": "step.prompt",
+      "id": "NODDRAFT001:2",
+      "prompt": "Please change this: Suggest 10am on Thursday, and make it a bit shorter.",
+      "chars": 72,
+      "inputs": [
+        {
+          "key": "original_query",
+          "from": "question"
+        }
+      ],
+      "history": 2
+    },
+    {
+      "v": 2,
+      "at": 3900,
+      "type": "step.progress",
+      "id": "NODDRAFT001:2",
+      "first_token_ms": 900
+    },
+    {
+      "v": 2,
+      "at": 5600,
+      "type": "step.writing",
+      "id": "NODDRAFT001:2"
+    },
+    {
+      "v": 2,
+      "at": 6000,
+      "type": "step.end",
+      "id": "NODDRAFT001:2",
+      "kind": "llm",
+      "node": "NODDRAFT001",
+      "name": "Draft",
+      "duration_ms": 3000,
+      "outcome": "answer",
+      "first_token_ms": 900
+    },
+    {
+      "v": 2,
+      "at": 6000,
+      "type": "step.start",
+      "id": "NODAPPROVE1:3",
+      "kind": "approval",
+      "node": "NODAPPROVE1",
+      "name": "Approval",
+      "node_type": "APPROVAL"
+    },
+    {
+      "v": 2,
+      "at": 6000,
+      "type": "step.end",
+      "id": "NODAPPROVE1:3",
+      "kind": "approval",
+      "node": "NODAPPROVE1",
+      "name": "Approval",
+      "duration_ms": 0,
+      "interrupted": true
+    },
+    {
+      "v": 2,
+      "at": 6000,
+      "type": "step.start",
+      "id": "NODAPPROVE1:4",
+      "kind": "approval",
+      "node": "NODAPPROVE1",
+      "name": "Approval",
+      "node_type": "APPROVAL"
+    },
+    {
+      "v": 2,
+      "at": 6000,
+      "type": "step.end",
+      "id": "NODAPPROVE1:4",
+      "kind": "approval",
+      "node": "NODAPPROVE1",
+      "name": "Approval",
+      "duration_ms": 0,
+      "outcome": "approved",
+      "round": 2,
+      "max_rounds": 3,
+      "question": "Send this email?",
+      "shown": "Draft"
+    },
+    {
+      "v": 2,
+      "at": 6000,
+      "type": "turn.end",
+      "duration_ms": 6000,
+      "outcome": "completed"
+    }
+  ],
+  "web_sources": []
+}

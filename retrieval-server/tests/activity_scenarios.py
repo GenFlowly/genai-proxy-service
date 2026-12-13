@@ -26,15 +26,18 @@ MEMORY, AGENT, TOOLS, INPUT = "NODMEMORY01", "NODAGENT001", "NODTOOLS001", "NODI
 FOR_EACH, BRANCH_STEP, REPORT, REVIEWER, REVISE = "NODFOREACH1", "NODANSWER01", "NODREPORT01", "NODREVIEW01", "NODREVISE01"
 ROUTE = "NODROUTE001"
 PLAN, CODER, SUMMARY = "NODPLAN0001", "NODCODER001", "NODSUMMARY1"
+DRAFT, APPROVAL = "NODDRAFT001", "NODAPPROVE1"
 NODE_TYPES = {MEMORY: "MEMORY", AGENT: "RESPONSE_GENERATOR", TOOLS: "TOOL_EXECUTOR", INPUT: "HUMAN_INPUT",
               FOR_EACH: "FOR_EACH", BRANCH_STEP: "QUERY_ANALYZER", REPORT: "RESPONSE_GENERATOR",
               REVIEWER: "QUERY_ANALYZER", REVISE: "RESPONSE_GENERATOR", ROUTE: "ROUTE",
-              PLAN: "GENERATION", CODER: "CODING_AGENT", SUMMARY: "GENERATION"}
+              PLAN: "GENERATION", CODER: "CODING_AGENT", SUMMARY: "GENERATION",
+              DRAFT: "GENERATION", APPROVAL: "APPROVAL"}
 NODE_NAMES = {MEMORY: "Memory", AGENT: "Agent", TOOLS: "Tools", INPUT: "Ask the user",
               FOR_EACH: "Each vendor answers", BRANCH_STEP: "Answer + claims", REPORT: "Report",
               REVIEWER: "Reviewer", REVISE: "Revise", ROUTE: "Verdict?",
-              PLAN: "Plan the fix", CODER: "Fix it on the Mac", SUMMARY: "Tell them what changed"}
-STREAMING = {AGENT}
+              PLAN: "Plan the fix", CODER: "Fix it on the Mac", SUMMARY: "Tell them what changed",
+              DRAFT: "Draft", APPROVAL: "Approval"}
+STREAMING = {AGENT, DRAFT}
 PERSONA = "You are a careful research assistant."
 CLAIMS_OUTPUT = [{"key": "answer", "label": "Answer", "type": "text"},
                  {"key": "claims", "type": "list", "fields": [
@@ -56,6 +59,8 @@ NODE_CONFIGS = {
     CODER: {"agent": "claude-code", "workspace": "website", "input_template": "Carry out this plan:\n{plan}",
             "time_limit_minutes": 30, "output_key": "coding_result"},
     SUMMARY: {"input_template": "Tell the person what changed:\n{coding_result}", "output_key": "generated_response"},
+    DRAFT: {"output_key": "generated_response"},
+    APPROVAL: {"show": DRAFT, "question": "Send this email?", "send_back": DRAFT, "max_rounds": 3},
 }
 # The graphs the scenarios run, as their records store them.
 AGENT_GRAPH = {"entryPoint": MEMORY, "edges": json.dumps({
@@ -70,6 +75,12 @@ RT_GRAPH = {"entryPoint": REVIEWER, "edges": json.dumps({
     "edges": [{"from": REVIEWER, "to": ROUTE}, {"from": REVISE, "to": "__end__"}],
     "conditional_edges": [{"from": ROUTE, "condition_type": "rules",
                            "routes": {"approved": "__end__", "fixable": REVISE, "__default__": "__end__"}}]})}
+
+
+AP_GRAPH = {"entryPoint": DRAFT, "edges": json.dumps({
+    "edges": [{"from": DRAFT, "to": APPROVAL}],
+    "conditional_edges": [{"from": APPROVAL, "condition_type": "approval",
+                           "routes": {"approved": "__end__", "changes": DRAFT, "not_approved": "__end__"}}]})}
 
 
 CD_GRAPH = {"entryPoint": PLAN, "edges": json.dumps({
@@ -742,6 +753,76 @@ def _coding_timeline() -> list:
     ]
 
 
+# A real gpt-5.4-nano draft and its rewrite after the note (dev account, 2026-12-13).
+AP_Q = ("Draft a short email to Sam Patel at Cedar Fence Co. asking to move the fence-painting quote visit "
+        "from Tuesday to Thursday this week. Keep it friendly.")
+AP_DRAFT1 = ("Subject: Fence-painting quote visit — Thursday?\n\nHi Sam Patel,  \n\nHope you’re doing well! I’m "
+             "writing about the fence-painting quote visit currently scheduled for Tuesday. Would it be possible "
+             "to move it to Thursday this week instead?  \n\nThanks so much—please let me know what time works "
+             "best for you.  \n\nBest regards,  \n[Your Name]")
+AP_DRAFT2 = ("Subject: Fence painting quote visit — Thursday?\n\nHi Sam,  \nHope you’re doing well! Would it be "
+             "possible to move our fence-painting quote visit from Tuesday to **10:00 AM Thursday** this week?  "
+             "\n\nThanks so much—looking forward to it.  \nBest,  \n[Your Name]")
+AP_NOTE = "Suggest 10am on Thursday, and make it a bit shorter."
+PAUSE, RESUME = {"_pause": True}, {"_resume": True}
+
+
+def _decided(decision: str, round_: int, note: str | None = None) -> dict:
+    """What the Approval step's node returns once the person has answered."""
+    outcome = {"decision": decision, "round": round_, "max_rounds": 3, "question": "Send this email?", "shown": "Draft"}
+    if note:
+        outcome["note"] = note
+    scratch = {f"approval:{APPROVAL}": outcome, "approval": outcome}
+    if decision == "approve":
+        scratch["approved"] = AP_DRAFT2 if round_ == 2 else AP_DRAFT1
+    if decision == "changes":
+        scratch[f"feedback:{DRAFT}"] = {"response": AP_DRAFT1, "note": note}
+    return {"scratch": scratch}
+
+
+def _draft(run: str, at: float, text: str, after: tuple = ()) -> list:
+    """The Draft step writing `text` from `at`, streamed in two pieces over 3 s."""
+    cut = len(text) // 2
+    return [
+        (at, start(DRAFT, run)),
+        (at, model_start(DRAFT, PERSONA, AP_Q, after=after)),
+        (at + 0.9, stream(DRAFT, text[:cut])),
+        (at + 2.6, stream(DRAFT, text[cut:])),
+        (at + 3.0, end(DRAFT, run, {"generated_response": text, "trace": trace(AP_Q, text)})),
+    ]
+
+
+def _asked(run: str, at: float) -> list:
+    """The Approval step starts and the run pauses on it."""
+    return [(at, start(APPROVAL, run)), (at, PAUSE)]
+
+
+def _answered(run: str, at: float, decided: dict) -> list:
+    """The person answers: the run resumes and the step runs again to its end."""
+    return [(at, RESUME), (at, start(APPROVAL, run)), (at, end(APPROVAL, run, decided))]
+
+
+def _approval_changes_timeline() -> list:
+    rewrite_context = (AIMessage(content=AP_DRAFT1), HumanMessage(content=f"Please change this: {AP_NOTE}"))
+    return [
+        *_draft("d1", 0.00, AP_DRAFT1),
+        *_asked("a1", 3.00),
+        *_answered("a2", 41.00, _decided("changes", 1, AP_NOTE)),
+        *_draft("d2", 41.00, AP_DRAFT2, after=rewrite_context),
+        *_asked("a3", 44.00),
+        *_answered("a4", 52.00, _decided("approve", 2)),
+    ]
+
+
+def _approval_answered_timeline(decision: str, answered_at: float) -> list:
+    return [*_draft("d1", 0.00, AP_DRAFT1), *_asked("a1", 3.00), *_answered("a2", answered_at, _decided(decision, 1))]
+
+
+def _approval_stopped_timeline() -> list:
+    return [*_draft("d1", 0.00, AP_DRAFT1), *_asked("a1", 3.00)]
+
+
+
 def _stopped_timeline() -> list:
     return [e for e in _completed_timeline() if e[0] <= 7.9]
 
@@ -757,6 +838,7 @@ class Scenario:
     cited: list | None = None
     routes: dict | None = None
     graph: dict = field(default_factory=lambda: AGENT_GRAPH)
+    stopped: bool = False
 
 
 SCENARIOS = [
@@ -783,6 +865,18 @@ SCENARIOS = [
     Scenario("coding_step", "Plan, then a Coding agent step: the run waits on the Mac app with the step open, "
              "the runner's events go into it, and the resumed step ends with the agent's answer; then Summary.",
              _coding_timeline(), 13.00, TURN_COMPLETED, [], graph=CD_GRAPH),
+    Scenario("approval_changes_then_approved", "Draft, then an Approval step: the person asks for changes, "
+             "Draft rewrites with the note after its last response, and round 2 is approved. The waits "
+             "(38 s and 8 s) aren't the agent's time.",
+             _approval_changes_timeline(), 52.00, TURN_COMPLETED, [], graph=AP_GRAPH),
+    Scenario("approval_rejected", "Draft, then an Approval step the person rejects in round 1.",
+             _approval_answered_timeline("reject", 20.00), 20.00, TURN_COMPLETED, [], graph=AP_GRAPH),
+    Scenario("approval_no_reply", "Draft, then an Approval step nobody answers: after the run's wait limit "
+             "it goes down Not approved.",
+             _approval_answered_timeline("no_reply", 3603.00), 3603.00, TURN_COMPLETED, [], graph=AP_GRAPH),
+    Scenario("approval_stopped_while_waiting", "Draft, then the person presses Stop while the Approval step "
+             "waits; no turn.end.",
+             _approval_stopped_timeline(), None, None, [], graph=AP_GRAPH, stopped=True),
 ]
 
 
@@ -797,6 +891,10 @@ def run(scenario: Scenario) -> list:
         clock.t = base + t
         if event.get("_hold"):
             recorder.hold()
+        elif event.get("_pause"):
+            events.extend(recorder.pause())
+        elif event.get("_resume"):
+            recorder.resume()
         elif "_published" in event:
             events.append(event["_published"])
         else:
@@ -815,8 +913,8 @@ def fixture(scenario: Scenario) -> dict:
     return {
         "name": scenario.name,
         "description": scenario.description,
-        "live": scenario.outcome is None and scenario.name != "stopped_turn",
-        "stop_reason": "cancelled" if scenario.name == "stopped_turn" else None,
+        "live": scenario.outcome is None and not (scenario.stopped or scenario.name == "stopped_turn"),
+        "stop_reason": "cancelled" if scenario.stopped or scenario.name == "stopped_turn" else None,
         "events": [e for e in run(scenario) if e["type"] != STEP_DETAIL],
         "web_sources": scenario.web_sources,
     }

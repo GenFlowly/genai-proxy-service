@@ -12,7 +12,7 @@ from activity.schema import TURN_COMPLETED, TURN_ERROR
 from encoding_library.observability import count
 from graph import messages
 from graph.image_normalize import ImageNormalizationError
-from graph import for_each, parallel
+from graph import approvals, for_each, parallel
 from graph.output_contract import StepOutputError
 from graph.knowledge_references import ReferenceTail
 from graph.state import RetrievalState, merge_by_model
@@ -315,6 +315,15 @@ async def stream_events_dicts(
                     written = output.get("generated_response")
                     if isinstance(written, str) and written.strip() and not output.get("tool_calls"):
                         last_written_answer = written
+                if node_type == "APPROVAL" and isinstance(output, dict) and (
+                        ((output.get("scratch") or {}).get("approval") or {}).get("decision") == approvals.CHANGES):
+                    # The person asked for changes: the draft streamed so far is
+                    # replaced by the Send back step's next one, so consumers drop
+                    # it (the activity log keeps it, in that step's response).
+                    answer_parts.clear()
+                    reference_tail.reset()
+                    last_written_answer = ""
+                    yield {"content_reset": True}
                 if isinstance(output, dict):
                     # Web sources go to the caller so [n] citation markers in the
                     # generated text can be rendered as links. Emitted as soon as

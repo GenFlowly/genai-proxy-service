@@ -22,6 +22,10 @@ File shape: `{name, description, live, stop_reason, events: [activity events], w
 | `round_cap_loop.json` | a tool loop capped at 4 rounds: llm `step.end` carries `round` and `maxRounds`; two knowledge searches, two web searches, the last round answers; one `step.prompt` (the round line after the prompt is not the prompt) |
 | `for_each_branches.json` | a For each over two vendors (inner steps carry `forEach`, `branch`, `label`; one `step.branch` per finished branch), then Report, then the Reviewer's `step.end` with `route`. `step.start` `node_type`, `fields` (output contract) and `saves`; a `step.prompt` per branch with `item` inputs; Report's `answers` input names the For each's first inner step; throttled `step.text` of a branch that doesn't stream |
 | `route_step.json` | the Reviewer, then a Route step: no `step.start` / `step.end` of its own, one `step.route` with the chosen `path`, the node id it goes `to` ("End" for the end) and its `to_name`, then Revise, whose `issues` input names the Reviewer |
+| `approval_changes_then_approved.json` | Draft, then an Approval step (kind `approval`). While it waits the run pauses: the step ends `interrupted`, and the wait isn't the agent's time. Answered, the step runs again and ends with `outcome` (`approved`, `changes`, `rejected`, `no_reply`), `round`, `max_rounds`, `question`, `shown` and, for changes, `note`. Ask for changes runs Draft again: its `step.prompt` is the person's note ("Please change this: …") with `history` 2 (the first prompt and draft 1); round 2 is approved |
+| `approval_rejected.json` | Draft, then an Approval step the person rejects in round 1 |
+| `approval_no_reply.json` | Draft, then an Approval step nobody answers: after the run's wait limit it ends `no_reply` |
+| `approval_stopped_while_waiting.json` | Stop pressed while the Approval step waits: its `interrupted` end, no `turn.end` (`stop_reason` "cancelled") |
 
 ## Where each design 6 element comes from
 

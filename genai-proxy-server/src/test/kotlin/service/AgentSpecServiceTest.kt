@@ -525,6 +525,65 @@ class AgentSpecServiceTest {
           - { from: answer, to: END }
     """.trimIndent()
 
+    private val approving = """
+        specVersion: 1
+        name: Email draft
+        category: conversation
+        steps:
+          - id: draft
+            type: RESPONSE_GENERATOR
+            name: Draft
+            config:
+              output_key: generated_response
+              input_template: "{original_query}"
+          - id: approval
+            type: APPROVAL
+            name: Approval
+            config:
+              show: draft
+              question: Send this email?
+              send_back: draft
+              max_rounds: 3
+          - id: decline
+            type: QUERY_ANALYZER
+            name: Decline
+            config:
+              output_key: declined
+              input_template: "Say it wasn't sent: {approval.note}"
+        routes:
+          - { from: START, to: draft }
+          - { from: draft, to: approval }
+          - { from: approval, type: approval, approved: END, changes: draft, not_approved: decline }
+          - { from: decline, to: END }
+    """.trimIndent()
+
+    @Test
+    fun `an Approval step round-trips, naming the steps it shows and sends back to by their spec ids`() = runTest {
+        val agent = specs.import("A", approving, null, null).agent
+        val draft = agent.nodes.single { it.name == "Draft" }
+        val approval = agent.nodes.single { it.nodeType == "APPROVAL" }
+        val config = Json.parseToJsonElement(approval.config).jsonObject
+        assertEquals(draft.nodeId, config["show"]!!.jsonPrimitive.content)
+        assertEquals(draft.nodeId, config["send_back"]!!.jsonPrimitive.content)
+        val edge = Json.parseToJsonElement(agent.edges).jsonObject["conditional_edges"]!!.jsonArray.single().jsonObject
+        assertEquals("approval", edge["condition_type"]!!.jsonPrimitive.content)
+        assertFalse("condition_key" in edge, edge.toString())
+        assertEquals(draft.nodeId, edge["routes"]!!.jsonObject["changes"]!!.jsonPrimitive.content)
+
+        val text = exportYaml("A", agent.graphId)
+        assertTrue("show: draft" in text && "send_back: draft" in text, text)
+        assertTrue("  - { from: approval, type: approval, approved: END, changes: draft, not_approved: decline }\n" in text, text)
+        val again = specs.import("A", text, null, null).agent
+        assertEquals(text, exportYaml("A", again.graphId))
+    }
+
+    @Test
+    fun `an Approval step naming a step the spec doesn't have is reported on its line`() = runTest {
+        val bad = approving.replace("send_back: draft", "send_back: drafts")
+        val refused = assertFailsWith<AgentSpecInvalidException> { specs.import("A", bad, null, null) }
+        assertTrue(refused.issues.any { it.code == "AGENT_SPEC_APPROVAL_STEP_UNKNOWN" }, refused.issues.toString())
+    }
+
     @Test
     fun `a Coding agent step round-trips with every setting`() = runTest {
         val agent = specs.import("A", coder, null, null).agent

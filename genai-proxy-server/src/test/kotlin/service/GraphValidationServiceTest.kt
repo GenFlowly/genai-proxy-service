@@ -539,13 +539,13 @@ class GraphValidationServiceTest {
     }
 
     @Test
-    fun `a route type that isn't one of the five is rejected, naming the step`() {
+    fun `a route type that isn't one of the six is rejected, naming the step`() {
         val issue = checkRoute(conditional = listOf(rulesEdge("""{"approved":"Z","__default__":"Y"}"""),
             """{"from":"J","condition_key":"verdict","condition_type":"regex","routes":{"a":"R"}}""")).issues.first()
         assertEquals(
-            ValidationIssue("J", "edges", "Step “Judge” has an unknown route type “regex”; use one of bool, list_empty, value, tool_route, rules.",
+            ValidationIssue("J", "edges", "Step “Judge” has an unknown route type “regex”; use one of bool, list_empty, value, tool_route, rules, approval.",
                 null, "AGENT_CONDITIONAL_EDGE_TYPE_INVALID",
-                mapOf("name" to "Judge", "conditionType" to "regex", "allowed" to "bool, list_empty, value, tool_route, rules")),
+                mapOf("name" to "Judge", "conditionType" to "regex", "allowed" to "bool, list_empty, value, tool_route, rules, approval")),
             issue,
         )
     }
