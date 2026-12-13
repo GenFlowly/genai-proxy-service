@@ -2394,6 +2394,7 @@
 "serverMessages.GENERATION_USAGE_NOT_FOUND" = "Message not found or usage not available";
 "serverMessages.GENERATION_RUN_NOT_ACTIVE" = "run is not active for this conversation";
 "serverMessages.GENERATION_RUN_NOT_FOUND" = "run not found";
+"serverMessages.GENERATION_RUN_ANSWER_FORBIDDEN" = "Only the owner or an editor can answer this";
 "serverMessages.GENERATION_ONE_EMBEDDING_MODEL" = "One embedding model is used for all data; send a single embeddingModel.";
 "serverMessages.GENERATION_EMBEDDING_MODEL_UNSUPPORTED" = "Unsupported embedding model";
 "serverMessages.GENERATION_EMBEDDING_MODEL_LOCKED" = "The embedding model is locked and can't be changed.";

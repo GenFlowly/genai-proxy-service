@@ -12,6 +12,7 @@ import com.genflowly.providers.RunsClient
 import com.genflowly.utils.MemoryRedaction
 import com.genflowly.service.ConversationAccessDeniedException
 import com.genflowly.service.ConversationService
+import com.genflowly.service.RunAnswerForbiddenException
 import com.genflowly.service.TestRuns
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.utils.requireAuthenticatedCustomerId
@@ -155,9 +156,12 @@ fun Route.registerRunRoutes(
                     return@post
                 }
                 val pending = try {
-                    conversationService.pendingRunIdsIfAccessible(conversationId, customerId)
+                    conversationService.pendingRunIdsIfCanAnswer(conversationId, customerId)
                 } catch (e: ConversationAccessDeniedException) {
                     call.respondMessage(HttpStatusCode.Forbidden, GeneralMessage.ACCESS_DENIED)
+                    return@post
+                } catch (e: RunAnswerForbiddenException) {
+                    call.respondMessage(HttpStatusCode.Forbidden, GenerationMessage.GENERATION_RUN_ANSWER_FORBIDDEN)
                     return@post
                 }
                 if (runId !in pending) {

@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import com.genflowly.messages.ConversationMessage
+import com.genflowly.messages.GenerationMessage
 import com.genflowly.messages.HasServerMessage
 import com.genflowly.messages.ModerationMessage
 import com.genflowly.messages.ServerMessage
@@ -30,6 +31,11 @@ class ConversationAccessDeniedException(
     override val serverMessage: ServerMessage,
     override val params: Map<String, String> = emptyMap(),
 ) : Exception(serverMessage.text(params)), HasServerMessage
+
+class RunAnswerForbiddenException : Exception(GenerationMessage.GENERATION_RUN_ANSWER_FORBIDDEN.english), HasServerMessage {
+    override val serverMessage = GenerationMessage.GENERATION_RUN_ANSWER_FORBIDDEN
+    override val params = emptyMap<String, String>()
+}
 
 class ConversationArchivedException : Exception(ConversationMessage.CONVERSATION_ARCHIVED_SHARE.english), HasServerMessage {
     override val serverMessage = ConversationMessage.CONVERSATION_ARCHIVED_SHARE
@@ -76,14 +82,38 @@ class ConversationService(
     /**
      * The run ids currently pending for [conversationId] IF [callerCustomerId] may
      * access it (owner or share recipient); throws ConversationAccessDeniedException
-     * otherwise. Used to authorize run reattach/resume: you may only touch a run
-     * that is a pending run of a conversation you can access.
+     * otherwise. Used to authorize run reattach: you may only watch a run that
+     * is a pending run of a conversation you can access. Answering a paused run
+     * needs more: see pendingRunIdsIfCanAnswer.
      */
     suspend fun pendingRunIdsIfAccessible(conversationId: String, callerCustomerId: String): Set<String> {
         getConversationRole(conversationId, callerCustomerId)
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
         val owner = conversationRepository.getConversationById(conversationId) ?: return emptySet()
         return conversationRepository.getPendingRuns(owner.customerId, conversationId).map { it.runId }.toSet()
+    }
+
+    /**
+     * The run ids pending for [conversationId] IF [callerCustomerId] may answer
+     * them: the owner, or someone the conversation is shared with directly to
+     * edit (and not blocked either way). A viewer or a public-link visitor gets
+     * RunAnswerForbiddenException; no access at all, ConversationAccessDeniedException.
+     * An answer can approve an email or a tool call, so reading the
+     * conversation is not enough.
+     */
+    suspend fun pendingRunIdsIfCanAnswer(conversationId: String, callerCustomerId: String): Set<String> {
+        val conversation = conversationRepository.getConversationById(conversationId)
+            ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
+        val owner = conversation.customerId
+        val canAnswer = owner == callerCustomerId ||
+            (shareRepository.getConversationShare(conversationId, callerCustomerId) == ShareRole.EDIT &&
+                !customerBlockRepository.isBlockedEitherWay(callerCustomerId, owner))
+        if (!canAnswer) {
+            getConversationRole(conversationId, callerCustomerId)
+                ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
+            throw RunAnswerForbiddenException()
+        }
+        return conversationRepository.getPendingRuns(owner, conversationId).map { it.runId }.toSet()
     }
 
     /**
