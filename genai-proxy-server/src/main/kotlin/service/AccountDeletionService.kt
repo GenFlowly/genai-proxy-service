@@ -282,6 +282,7 @@ class AccountDeletionService(
             DynamoDBConstants.CUSTOMER_HELPERS_TABLE to DynamoDBConstants.HELPER_ID_KEY,
             DynamoDBConstants.AGENT_TEST_RUNS_TABLE to DynamoDBConstants.RUN_KEY,
             DynamoDBConstants.CODING_PREFERENCES_TABLE to DynamoDBConstants.CODING_PREFERENCE_SCOPE_KEY,
+            DynamoDBConstants.LOCAL_MCP_SERVERS_TABLE to DynamoDBConstants.LOCAL_MCP_SERVER_ID_KEY,
         )
 
         /** Keys and connection settings, deleted only after the vectors they reach. */

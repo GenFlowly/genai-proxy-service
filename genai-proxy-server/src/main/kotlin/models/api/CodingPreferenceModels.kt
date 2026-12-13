@@ -38,10 +38,17 @@ data class CodingPreference(
     val setBy: String,
     val setAt: String,
     val name: String? = null,
+    /** The MCP servers a coding agent may use here: connectors and local servers, none by default. */
+    val mcpServers: List<McpServerRef> = emptyList(),
 )
 
+/** An MCP server a coding preference allows: kind "connector" (Settings → Connectors) or "local" (on the Mac). */
 @Serializable
-data class SaveCodingPreferenceRequest(val level: String)
+data class McpServerRef(val kind: String, val id: String)
+
+/** [mcpServers] null keeps the ones already saved, so the Mac app's run dialog can save a level alone. */
+@Serializable
+data class SaveCodingPreferenceRequest(val level: String, val mcpServers: List<McpServerRef>? = null)
 
 @Serializable
 data class GetCodingPreferencesResponse(val preferences: List<CodingPreference>)
@@ -58,4 +65,9 @@ data class ResolvedCodingPreference(
     val conversationId: String? = null,
     val projectId: String? = null,
     val agentId: String? = null,
+    /**
+     * The MCP servers the coding agent may use: a connector as {kind, id, name} (its url and key
+     * stay on our server), a local server as {kind, id, name, command, args, secretNames}.
+     */
+    val mcpServers: List<kotlinx.serialization.json.JsonObject> = emptyList(),
 )

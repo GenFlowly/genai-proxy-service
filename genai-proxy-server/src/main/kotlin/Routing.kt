@@ -45,6 +45,7 @@ import com.genflowly.activity.generation.registerCancelGenerationRoute
 import com.genflowly.activity.generation.registerRunRoutes
 import com.genflowly.activity.coding.registerCodingJobRecordRoutes
 import com.genflowly.activity.coding.registerCodingPreferenceRoutes
+import com.genflowly.activity.coding.registerLocalMcpServerRoutes
 import com.genflowly.activity.desktop.registerDesktopRunnerRoutes
 import com.genflowly.activity.generation.registerGenerateTextRoutes
 import com.genflowly.activity.generation.registerGenerateTextStreamRoutes
@@ -112,6 +113,9 @@ object Routes {
     const val RESUME_RUN = "$API_V1/runs/{runId}/resume"
     const val CODING_PREFERENCES = "$API_V1/coding-preferences"
     const val CODING_PREFERENCE = "$API_V1/coding-preferences/{scope}/{id}"
+    const val LOCAL_MCP_SERVERS = "$API_V1/local-mcp-servers"
+    const val LOCAL_MCP_SERVER = "$API_V1/local-mcp-servers/{serverId}"
+    const val LOCAL_MCP_SERVER_TOOLS = "$API_V1/local-mcp-servers/{serverId}/tools"
     const val DESKTOP_RUNNERS = "$API_V1/desktop/runners"
     const val DESKTOP_HEARTBEAT = "$API_V1/desktop/runners/{runnerId}/heartbeat"
     const val DESKTOP_NEXT_JOB = "$API_V1/desktop/runners/{runnerId}/jobs/next"
@@ -325,6 +329,7 @@ fun Application.configureRouting(
     codingJobsClient: com.genflowly.providers.CodingJobsClient,
     codingPreferenceService: com.genflowly.service.CodingPreferenceService,
     codingAudit: com.genflowly.repository.CodingAuditRepository? = null,
+    localMcpServers: com.genflowly.service.LocalMcpServerService? = null,
 ) {
     routing {
         get(Routes.API_ROOT) {
@@ -365,6 +370,7 @@ fun Application.configureRouting(
         registerDesktopRunnerRoutes(codingJobsClient, customerProfileService, codingAudit)
         codingAudit?.let { registerCodingJobRecordRoutes(it, customerProfileService) }
         registerCodingPreferenceRoutes(codingPreferenceService, customerProfileService)
+        localMcpServers?.let { registerLocalMcpServerRoutes(it, customerProfileService) }
         registerStoreApiKeyRoutes(customerCredentialsService, customerProfileService)
         registerEmbeddingKeyRoutes(customerCredentialsService, customerProfileService)
         registerStoreVectorDBConfigRoutes(customerCredentialsService, customerProfileService)

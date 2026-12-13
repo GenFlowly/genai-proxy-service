@@ -19,7 +19,24 @@
     "source": "chat",
     "conversationId": "C1",
     "projectId": "P1",
-    "agentId": null
+    "agentId": null,
+    "mcpServers": [
+      {
+        "kind": "connector",
+        "id": "mcp-github",
+        "name": "GitHub"
+      },
+      {
+        "kind": "local",
+        "id": "lms_3f2a9c",
+        "name": "Browser",
+        "command": "npx",
+        "args": [
+          "@playwright/mcp@latest"
+        ],
+        "secretNames": []
+      }
+    ]
   },
   "lastSeq": 0,
   "createdAt": "2026-12-12T10:00:00+00:00",

@@ -5,8 +5,11 @@ import com.genflowly.DynamoDBConstants.CODING_PREFERENCE_SCOPE_KEY
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
 import com.genflowly.models.api.CodingPreference
 import com.genflowly.models.api.CodingScope
+import com.genflowly.models.api.McpServerRef
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
@@ -25,6 +28,7 @@ class CodingPreferenceRepository(
     private val dynamoDbClient: DynamoDbClient,
     private val logger: KLogger,
 ) {
+    private val serversSerializer = ListSerializer(McpServerRef.serializer())
 
     suspend fun get(customerId: String, scope: CodingScope, id: String): CodingPreference? = withContext(Dispatchers.IO) {
         val item = dynamoDbClient.getItem(
@@ -60,6 +64,7 @@ class CodingPreferenceRepository(
             "level" to s(preference.level),
             "setBy" to s(preference.setBy),
             "setAt" to s(preference.setAt),
+            "mcpServers" to s(Json.encodeToString(serversSerializer, preference.mcpServers)),
         )
         dynamoDbClient.putItem(PutItemRequest.builder().tableName(CODING_PREFERENCES_TABLE).item(item).build())
         logger.info("Saved coding preference ${scope.key(preference.id)} = ${preference.level} for $customerId")
@@ -79,6 +84,21 @@ class CodingPreferenceRepository(
         existed
     }
 
+    /**
+     * Takes a removed connector or local server out of every preference of the account that
+     * allows it. Returns how many preferences changed.
+     */
+    suspend fun removeServer(customerId: String, server: McpServerRef): Int {
+        var changed = 0
+        for (preference in list(customerId)) {
+            if (server !in preference.mcpServers) continue
+            put(customerId, preference.copy(mcpServers = preference.mcpServers - server))
+            changed++
+        }
+        if (changed > 0) logger.info("Removed MCP server ${server.kind}:${server.id} from $changed coding preference(s) of $customerId")
+        return changed
+    }
+
     private fun key(customerId: String, scope: CodingScope, id: String) =
         mapOf(CUSTOMER_ID_KEY to s(customerId), CODING_PREFERENCE_SCOPE_KEY to s(scope.key(id)))
 
@@ -92,6 +112,9 @@ class CodingPreferenceRepository(
             level = item["level"]?.s() ?: return null,
             setBy = item["setBy"]?.s() ?: "",
             setAt = item["setAt"]?.s() ?: "",
+            mcpServers = item["mcpServers"]?.s()
+                ?.let { runCatching { Json.decodeFromString(serversSerializer, it) }.getOrNull() }
+                .orEmpty(),
         )
     }
 }

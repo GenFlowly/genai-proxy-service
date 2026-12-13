@@ -12,7 +12,9 @@ import kotlinx.serialization.json.JsonElement
  *  - an **mcp** connector is a single row with `provider == "mcp"`, whose
  *    [CustomerTool.discoveredTools] manifest is the list of tools it yields;
  *  - an **openapi** connector is the set of rows sharing an
- *    [CustomerTool.originRef] — the spec url they were generated from.
+ *    [CustomerTool.originRef] — the spec url they were generated from;
+ *  - a **local** connector is an MCP server that runs on the person's Mac, from
+ *    the CustomerLocalMcpServers table. It never runs on our server.
  *
  * Deriving instead of storing means the two can never disagree: deleting the
  * last tool of a spec deletes the connector, and nothing can leave a connector
@@ -26,11 +28,11 @@ data class Connector(
      * and the next one.
      */
     val id: String,
-    /** "openapi" | "mcp". */
+    /** "openapi" | "mcp" | "local". */
     val kind: String,
     /** Human-facing label — the host of [ref] when it parses, else [ref]. */
     val label: String,
-    /** The spec url (openapi) or the server url (mcp) the customer supplied. */
+    /** The spec url (openapi), the server url (mcp), or the command line (local). */
     val ref: String,
     /** How many tools this connector yields: rows for openapi, manifest entries for mcp. */
     val toolCount: Int,
@@ -38,6 +40,8 @@ data class Connector(
     val credentialRef: String = "",
     /** ISO-8601 creation time of the connector's oldest row. */
     val connectedAt: String = "",
+    /** For kind "local": the server on the Mac, as Settings → Connectors edits it. */
+    val local: LocalMcpServer? = null,
 )
 
 @Serializable

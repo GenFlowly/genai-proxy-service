@@ -69,6 +69,13 @@ class CappedPreferenceTest(unittest.TestCase):
         capped = coding_jobs.capped_preference(self.chat_edit, "read")
         self.assertEqual((capped["conversationId"], capped["projectId"], capped["agentId"]), ("C1", "P1", None))
 
+    def test_it_carries_the_mcp_servers_the_agent_may_use_and_none_by_default(self):
+        servers = [{"kind": "connector", "id": "github", "name": "GitHub"},
+                   {"kind": "local", "id": "lms_1", "name": "Browser", "command": "npx", "args": ["pw"], "secretNames": []}]
+        self.assertEqual(coding_jobs.capped_preference({**self.chat_edit, "mcpServers": servers}, "read")["mcpServers"], servers)
+        self.assertEqual(coding_jobs.capped_preference(self.chat_edit, None)["mcpServers"], [])
+        self.assertEqual(coding_jobs.capped_preference({"mcpServers": ["junk", None]}, None)["mcpServers"], [])
+
     def test_its_keys_are_the_contracts(self):
         import json
         path = os.path.join(os.path.dirname(__file__), "..", "..", "genai-proxy-server", "src", "test",

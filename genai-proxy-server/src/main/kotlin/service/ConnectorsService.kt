@@ -18,6 +18,9 @@ import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.ImportConnectorResponse
 import com.genflowly.models.api.ImportOpenApiConnectorRequest
 import com.genflowly.models.api.ListConnectorsResponse
+import com.genflowly.models.api.LocalMcpServer
+import com.genflowly.models.api.McpServerRef
+import com.genflowly.repository.CodingPreferenceRepository
 import com.genflowly.models.api.McpConnectorTool
 import com.genflowly.models.api.PreviewOpenApiConnectorRequest
 import com.genflowly.models.api.PreviewOpenApiConnectorResponse
@@ -52,7 +55,8 @@ private val logger = KotlinLogging.logger {}
  *
  * **It owns no storage.** A connector is derived by grouping `CustomerTools`
  * rows — an mcp row is a connector by itself, openapi rows are a connector when
- * they share an `originRef`. A connector therefore cannot drift out of sync
+ * they share an `originRef`. Local MCP servers (kind "local") are listed too;
+ * they are [LocalMcpServerService]'s and never run here. A connector therefore cannot drift out of sync
  * with the tools it claims to have produced, because it *is* those tools.
  *
  * **It never fetches the customer's url.** Both the spec url and the MCP server
@@ -68,12 +72,17 @@ class ConnectorsService(
     private val json: Json,
     private val httpClient: HttpClient,
     private val retrievalServerUrl: String,
+    private val localServers: LocalMcpServerService? = null,
+    private val codingPreferences: CodingPreferenceRepository? = null,
 ) {
 
     // ── Listing: connectors derived from the rows that already exist ──────────
 
-    suspend fun listConnectors(customerId: String): ListConnectorsResponse =
-        ListConnectorsResponse(connectors = deriveConnectors(customerToolsRepository.listCustomerTools(customerId)))
+    suspend fun listConnectors(customerId: String): ListConnectorsResponse {
+        val local = localServers?.list(customerId).orEmpty().map { localConnector(it) }
+        val connectors = deriveConnectors(customerToolsRepository.listCustomerTools(customerId)) + local
+        return ListConnectorsResponse(connectors = connectors.sortedWith(compareBy({ it.label.lowercase() }, { it.id })))
+    }
 
     // ── OpenAPI: preview (writes nothing) then import ─────────────────────────
 
@@ -339,12 +348,20 @@ class ConnectorsService(
      * @throws IllegalStateException when no connector has that id (→ HTTP 404).
      */
     suspend fun deleteConnector(customerId: String, id: String): DeleteConnectorResponse {
+        localServers?.let { servers ->
+            val server = runCatching { servers.get(customerId, id) }.getOrNull()
+            if (server != null) {
+                servers.remove(customerId, id)
+                return DeleteConnectorResponse(id = id, removed = server.tools.size, rowsDeleted = 1)
+            }
+        }
         val rows = customerToolsRepository.listCustomerTools(customerId)
         val connector = deriveConnectors(rows).firstOrNull { it.id == id }
             ?: notFound(ConnectorMessage.CONNECTOR_NOT_FOUND, "id" to id)
 
         val doomed = rowsOf(rows, connector)
         doomed.forEach { customerToolsRepository.deleteCustomerTool(customerId, it.name) }
+        codingPreferences?.removeServer(customerId, McpServerRef(LocalMcpServerService.CONNECTOR, id))
         logger.info {
             "Disconnected ${connector.kind} connector '$id' for customer $customerId: " +
                 "${doomed.size} row(s), ${connector.toolCount} tool(s)"
@@ -388,6 +405,16 @@ class ConnectorsService(
             connectedAt = row.createdAt.orEmpty(),
         )
     }
+
+    private fun localConnector(server: LocalMcpServer) = Connector(
+        id = server.id,
+        kind = LocalMcpServerService.LOCAL,
+        label = server.name,
+        ref = (listOf(server.command) + server.args).joinToString(" "),
+        toolCount = server.tools.size,
+        connectedAt = server.createdAt,
+        local = server,
+    )
 
     private fun specConnector(ref: String, group: List<CustomerTool>) = Connector(
         id = slugFor(ref),

@@ -18,6 +18,7 @@ import io.github.smiley4.ktoropenapi.put
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.auth.authenticate
+import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
@@ -62,7 +63,9 @@ fun Route.registerCodingPreferenceRoutes(
         put(Routes.CODING_PREFERENCE, {
             tags("Coding")
             summary = "Save the coding preference of a chat, project or agent"
-            description = "level is read, edit or edit_and_run. The chat, project or agent must be the account's."
+            description = "level is read, edit or edit_and_run. The chat, project or agent must be the account's. " +
+                "mcpServers lists the connectors and local MCP servers a coding agent may use there " +
+                "([{kind: connector | local, id}]); left out, the ones already allowed stay."
             request { body<SaveCodingPreferenceRequest>() }
             response {
                 code(HttpStatusCode.OK) { body<CodingPreference>() }
@@ -72,7 +75,9 @@ fun Route.registerCodingPreferenceRoutes(
         }) {
             handle(call, customerProfileService) { customerId ->
                 val request = call.receive<SaveCodingPreferenceRequest>()
-                call.respond(codingPreferences.save(customerId, call.parameters["scope"]!!, call.parameters["id"]!!, request.level))
+                call.respond(
+                    codingPreferences.save(customerId, call.parameters["scope"]!!, call.parameters["id"]!!, request.level, request.mcpServers)
+                )
             }
         }
 
@@ -105,6 +110,8 @@ private suspend fun handle(
     try {
         block(customerId)
     } catch (e: SerializationException) {
+        call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
+    } catch (e: BadRequestException) {
         call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
     } catch (e: IllegalArgumentException) {
         call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)

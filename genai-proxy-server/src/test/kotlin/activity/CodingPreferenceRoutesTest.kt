@@ -7,6 +7,7 @@ import com.genflowly.messages.CodingMessage
 import com.genflowly.messages.ConversationMessage
 import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.models.api.CodingPreference
+import com.genflowly.models.api.McpServerRef
 import com.genflowly.service.CodingPreferenceService
 import com.genflowly.service.CustomerProfileService
 import io.ktor.client.request.bearerAuth
@@ -42,7 +43,8 @@ import kotlin.test.assertEquals
 class CodingPreferenceRoutesTest {
 
     private val service = mockk<CodingPreferenceService>()
-    private val saved = CodingPreference("chat", "C1", "edit", "CU-A", "2026-12-12T10:00:00Z", name = "Fix the build")
+    private val servers = listOf(McpServerRef("connector", "mcp-github"), McpServerRef("local", "lms_3f2a9c"))
+    private val saved = CodingPreference("chat", "C1", "edit", "CU-A", "2026-12-12T10:00:00Z", name = "Fix the build", mcpServers = servers)
 
     private fun fixture(name: String) = javaClass.getResourceAsStream("/runner-api/$name")!!.bufferedReader().readText()
 
@@ -69,7 +71,7 @@ class CodingPreferenceRoutesTest {
     @Test
     fun `save takes the contract's body and answers the contract's preference`() = testApplication {
         setUp()
-        coEvery { service.save("CU-A", "chat", "C1", "edit") } returns saved
+        coEvery { service.save("CU-A", "chat", "C1", "edit", servers) } returns saved
         val response = client.put("/api/v1/coding-preferences/chat/C1") {
             bearerAuth("CU-A")
             contentType(ContentType.Application.Json)

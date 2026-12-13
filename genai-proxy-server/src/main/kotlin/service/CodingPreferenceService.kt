@@ -11,18 +11,28 @@ import com.genflowly.messages.notFound
 import com.genflowly.models.api.CodingLevel
 import com.genflowly.models.api.CodingPreference
 import com.genflowly.models.api.CodingScope
+import com.genflowly.models.api.McpServerRef
 import com.genflowly.models.api.ResolvedCodingPreference
 import com.genflowly.repository.CodingPreferenceRepository
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.GraphRepository
+import com.genflowly.repository.LocalMcpServerRepository
 import com.genflowly.repository.ProjectRepository
+import com.genflowly.service.LocalMcpServerService.Companion.CONNECTOR
+import com.genflowly.service.LocalMcpServerService.Companion.LOCAL
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.time.Instant
 
 /**
  * Coding preferences: what a coding agent may do, saved in our app per chat, project or agent
  * (an agent's apply to its Try it runs, which have no chat). The coding CLI on the Mac reads the
  * level from the job; when nothing is saved the Mac app asks. A preference can only name the
- * account's own chats, projects and agents (and the System agents it can run).
+ * account's own chats, projects and agents (and the System agents it can run). It also lists the
+ * MCP servers a coding agent may use there: the account's connectors and local servers.
  */
 class CodingPreferenceService(
     private val preferences: CodingPreferenceRepository,
@@ -31,6 +41,8 @@ class CodingPreferenceService(
     private val projectRepository: ProjectRepository,
     private val graphRepository: GraphRepository,
     private val clock: () -> Instant = Instant::now,
+    private val connectors: ConnectorsService? = null,
+    private val localServers: LocalMcpServerRepository? = null,
 ) {
 
     /** Every saved preference, each with its chat's, project's or agent's name. */
@@ -43,12 +55,20 @@ class CodingPreferenceService(
             ?: notFound(CodingMessage.CODING_PREFERENCE_NOT_FOUND, "scope" to scope.code)
     }
 
-    suspend fun save(customerId: String, scopeCode: String, id: String, levelCode: String): CodingPreference {
+    /** [mcpServers] null keeps the servers already allowed there; each one must be the account's. */
+    suspend fun save(
+        customerId: String, scopeCode: String, id: String, levelCode: String, mcpServers: List<McpServerRef>? = null,
+    ): CodingPreference {
         val scope = scopeOf(scopeCode)
         val level = CodingLevel.fromCode(levelCode)
             ?: invalidInput(CodingMessage.CODING_PREFERENCE_LEVEL_INVALID, "level" to levelCode)
         val name = requireTarget(customerId, scope, id)
-        val saved = CodingPreference(scope.code, id, level.code, setBy = customerId, setAt = clock().toString())
+        val servers = if (mcpServers == null) {
+            preferences.get(customerId, scope, id)?.mcpServers.orEmpty()
+        } else {
+            requireServers(customerId, mcpServers.distinct())
+        }
+        val saved = CodingPreference(scope.code, id, level.code, setBy = customerId, setAt = clock().toString(), mcpServers = servers)
         preferences.put(customerId, saved)
         return saved.copy(name = name)
     }
@@ -73,7 +93,10 @@ class CodingPreferenceService(
     suspend fun resolve(customerId: String, conversationId: String?, agentId: String?, testRun: Boolean): ResolvedCodingPreference {
         if (testRun || conversationId.isNullOrBlank()) {
             val agent = agentId?.takeIf { it.isNotBlank() }?.let { preferences.get(customerId, CodingScope.AGENT, it) }
-            return ResolvedCodingPreference(agent?.level, if (agent != null) "agent" else "none", agentId = agentId)
+            return ResolvedCodingPreference(
+                agent?.level, if (agent != null) "agent" else "none", agentId = agentId,
+                mcpServers = allowedServers(customerId, agent?.mcpServers.orEmpty()),
+            )
         }
         val projectId = conversationRepository.getConversationAttributes(conversationId, customerId)?.projectId
         val chat = preferences.get(customerId, CodingScope.CHAT, conversationId)
@@ -83,8 +106,60 @@ class CodingPreferenceService(
             project != null -> project.level to "project"
             else -> null to "none"
         }
-        return ResolvedCodingPreference(level, source, conversationId = conversationId, projectId = projectId)
+        return ResolvedCodingPreference(
+            level, source, conversationId = conversationId, projectId = projectId,
+            mcpServers = allowedServers(customerId, (chat ?: project)?.mcpServers.orEmpty()),
+        )
     }
+
+    /**
+     * The servers as a job carries them: a connector by id and name only (its url and key stay
+     * here), a local server with how to start it and the names of its secrets. One removed
+     * since is left out.
+     */
+    private suspend fun allowedServers(customerId: String, refs: List<McpServerRef>): List<JsonObject> {
+        if (refs.isEmpty()) return emptyList()
+        val connected = if (refs.any { it.kind == CONNECTOR }) {
+            connectors?.listConnectors(customerId)?.connectors.orEmpty().filter { it.kind != LOCAL }.associateBy { it.id }
+        } else {
+            emptyMap()
+        }
+        val local = if (refs.any { it.kind == LOCAL }) localServers?.list(customerId).orEmpty().associateBy { it.id } else emptyMap()
+        return refs.mapNotNull { ref ->
+            when (ref.kind) {
+                CONNECTOR -> connected[ref.id]?.let { connector ->
+                    buildJsonObject {
+                        put("kind", CONNECTOR)
+                        put("id", connector.id)
+                        put("name", connector.label)
+                    }
+                }
+                LOCAL -> local[ref.id]?.let { server ->
+                    buildJsonObject {
+                        put("kind", LOCAL)
+                        put("id", server.id)
+                        put("name", server.name)
+                        put("command", server.command)
+                        put("args", JsonArray(server.args.map { JsonPrimitive(it) }))
+                        put("secretNames", JsonArray(server.secretNames.map { JsonPrimitive(it) }))
+                    }
+                }
+                else -> null
+            }
+        }
+    }
+
+    /** The servers, each one the account's own connector or local server; else 400 or 404. */
+    private suspend fun requireServers(customerId: String, refs: List<McpServerRef>): List<McpServerRef> {
+        refs.firstOrNull { it.kind != CONNECTOR && it.kind != LOCAL }?.let {
+            invalidInput(CodingMessage.CODING_MCP_SERVER_KIND_INVALID, "kind" to it.kind)
+        }
+        val known = allowedServers(customerId, refs).map { McpServerRef(it["kind"].text(), it["id"].text()) }.toSet()
+        refs.firstOrNull { it !in known }?.let { notFound(CodingMessage.CODING_MCP_SERVER_NOT_FOUND, "id" to it.id) }
+        return refs
+    }
+
+    private fun kotlinx.serialization.json.JsonElement?.text(): String = (this as? JsonPrimitive)?.content.orEmpty()
 
     private fun scopeOf(code: String): CodingScope =
         CodingScope.fromCode(code) ?: invalidInput(CodingMessage.CODING_PREFERENCE_SCOPE_INVALID, "scope" to code)

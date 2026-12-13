@@ -332,6 +332,11 @@ object DynamoDBConstants {
     const val CODING_ITEM_KEY = "itemKey"
     const val CODING_PREFERENCE_SCOPE_KEY = "scope"
 
+    // The MCP servers that run on the person's Mac. PK customerId, SK serverId.
+    // Secret names only: their values stay in the Mac's Keychain.
+    const val LOCAL_MCP_SERVERS_TABLE = "CustomerLocalMcpServers"
+    const val LOCAL_MCP_SERVER_ID_KEY = "serverId"
+
     // Admin-curated pre-made nodes for the graph editor palette. PK=presetId.
     // Attributes: name, nodeType, description, config (JSON string),
     // requiredAttributes (list<string>), sortOrder (number).

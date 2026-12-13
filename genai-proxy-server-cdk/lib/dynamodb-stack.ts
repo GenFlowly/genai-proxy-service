@@ -713,6 +713,23 @@ export class DynamoDBStack extends cdk.Stack {
             },
         };
 
+        // The MCP servers that run on the person's Mac (a coding agent may be
+        // allowed to use them). PK=customerId, SK=serverId. Only the name, the
+        // command, its arguments and the names of the secrets it needs: secret
+        // values stay in the Mac's Keychain. The account purge deletes the
+        // partition.
+        const localMcpServersTableProps: CreateTableProps = {
+            tableName: 'CustomerLocalMcpServers',
+            partitionKey: {
+                name: 'customerId',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'serverId',
+                type: dynamodb.AttributeType.STRING,
+            },
+        };
+
         // The audit record of each coding job (a Coding agent step's work on the
         // person's Mac): what ran, where (the local folder), at which level, the
         // git state before and after, and how it ended. PK=customerId, so the
@@ -963,6 +980,7 @@ export class DynamoDBStack extends cdk.Stack {
         const customerHelpersTable = createDefaultDynamoDbTable(this, customerHelpersTableProps);
         const agentProviderStatsTable = createDefaultDynamoDbTable(this, agentProviderStatsTableProps);
         const codingPreferencesTable = createDefaultDynamoDbTable(this, codingPreferencesTableProps);
+        const localMcpServersTable = createDefaultDynamoDbTable(this, localMcpServersTableProps);
         const codingJobsTable = createDefaultDynamoDbTable(this, codingJobsTableProps);
         const codingJobEventsTable = createDefaultDynamoDbTable(this, codingJobEventsTableProps);
         const customerAgentUsageTable = createDefaultDynamoDbTable(this, customerAgentUsageTableProps);
@@ -984,7 +1002,7 @@ export class DynamoDBStack extends cdk.Stack {
             purgeJobsTable, usageRateCardTable, vectorSyncPendingTable, contentReportsTable, customerBlocksTable,
             customerHelpersTable, agentProviderStatsTable, customerAgentUsageTable,
             entityVersionsTable, agentTestRunsTable, codingPreferencesTable,
-            codingJobsTable, codingJobEventsTable
+            codingJobsTable, codingJobEventsTable, localMcpServersTable
         );
     }
 }

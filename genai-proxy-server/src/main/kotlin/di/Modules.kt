@@ -160,7 +160,11 @@ fun appModule(): Module = module {
     single { com.genflowly.providers.CodingJobsClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
     single { com.genflowly.repository.CodingPreferenceRepository(get(), get()) }
     single { com.genflowly.repository.CodingAuditRepository(get(), get()) }
-    single { com.genflowly.service.CodingPreferenceService(get(), get(), get(), get(), get()) }
+    single { com.genflowly.repository.LocalMcpServerRepository(get(), get()) }
+    single { com.genflowly.service.LocalMcpServerService(get(), get()) }
+    single {
+        com.genflowly.service.CodingPreferenceService(get(), get(), get(), get(), get(), connectors = get(), localServers = get())
+    }
     single { EncodingServerClient(get(), get(), get<AppConfig>().encodingServerUrl) }
 
     // Per-domain repositories (the dissolved DynamoDBProvider)
@@ -206,7 +210,7 @@ fun appModule(): Module = module {
     }
     single {
         com.genflowly.service.ConnectorsService(
-            get(), get(), get(), get<AppConfig>().retrievalServerUrl
+            get(), get(), get(), get<AppConfig>().retrievalServerUrl, localServers = get(), codingPreferences = get()
         )
     }
     single { com.genflowly.service.VendorAllowlistService(get()) }
