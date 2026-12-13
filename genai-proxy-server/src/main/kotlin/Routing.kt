@@ -124,6 +124,8 @@ object Routes {
     const val DESKTOP_JOB_FINISH = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/finish"
     const val DESKTOP_JOB_FAIL = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/fail"
     const val DESKTOP_JOB_START = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/start"
+    const val DESKTOP_JOB_MCP_TOOLS = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/mcp/tools"
+    const val DESKTOP_JOB_MCP_CALL = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/mcp/call"
     const val CODING_JOB_RECORD = "$API_V1/coding-jobs/{jobId}"
     const val CODING_JOB_DIFF = "$API_V1/coding-jobs/{jobId}/diff"
     const val STORE_API_KEY = "$API_V1/store-api-key"

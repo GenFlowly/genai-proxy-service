@@ -9,6 +9,8 @@ their customer_id. A Mac app's runner talks to the proxy; see coding_jobs.py.
   POST /coding/jobs/{job_id}/events             a numbered batch of the CLI's events
   POST /coding/jobs/{job_id}/finish             the result; resumes the run
   POST /coding/jobs/{job_id}/fail               a failure code; resumes the run
+  POST /coding/mcp/tools                        the tools of the connectors a job may use
+  POST /coding/jobs/{job_id}/mcp/call           one connector call for a running job (mcp_bridge.py)
 """
 import logging
 from typing import Any, Optional
@@ -18,6 +20,7 @@ from pydantic import BaseModel, Field
 
 import coding_jobs
 import durable_runtime
+import mcp_bridge
 
 logger = logging.getLogger(__name__)
 
@@ -143,3 +146,42 @@ async def fail_job(job_id: str, body: FailBody):
         raise _not_found(job_id)
     except coding_jobs.InvalidTransition as e:
         raise HTTPException(status_code=409, detail={"error": "job already ended", "status": e.current})
+
+
+class BridgeToolsBody(BaseModel):
+    customer_id: str
+    connectors: list[str] = Field(default_factory=list)
+
+
+class BridgeCallBody(BaseModel):
+    customer_id: str
+    runner_id: str
+    connector: str
+    # The connector's name, as the thinking panel shows the call.
+    server: str = ""
+    tool: str
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    # Where the call sits among the job's events (after the runner's last one).
+    seq: float
+    # Set by the proxy when it refused the call: it is recorded, not made.
+    refused_code: Optional[str] = None
+
+
+@router.post("/mcp/tools")
+async def bridge_tools(body: BridgeToolsBody):
+    """No server is called: the tools are the manifests approved when each connector was connected."""
+    return await mcp_bridge.list_tools(body.customer_id, body.connectors)
+
+
+@router.post("/jobs/{job_id}/mcp/call")
+async def bridge_call(job_id: str, body: BridgeCallBody):
+    _require_ready()
+    try:
+        return await mcp_bridge.bridge_call(
+            body.customer_id, body.runner_id, job_id, connector=body.connector, server=body.server,
+            tool=body.tool, arguments=body.arguments, seq=body.seq, refused_code=body.refused_code,
+        )
+    except coding_jobs.JobNotFound:
+        raise _not_found(job_id)
+    except coding_jobs.JobNotRunning as e:
+        raise HTTPException(status_code=409, detail={"error": "job not running", "status": e.status})

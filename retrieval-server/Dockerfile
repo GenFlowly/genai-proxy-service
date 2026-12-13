@@ -18,6 +18,7 @@ COPY app.py .
 COPY content_logging.py .
 COPY durable_runtime.py .
 COPY coding_jobs.py .
+COPY mcp_bridge.py .
 COPY run_cleanup.py .
 COPY run_events.py .
 COPY runs.py .

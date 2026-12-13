@@ -120,7 +120,8 @@ class CodingPreferenceService(
     private suspend fun allowedServers(customerId: String, refs: List<McpServerRef>): List<JsonObject> {
         if (refs.isEmpty()) return emptyList()
         val connected = if (refs.any { it.kind == CONNECTOR }) {
-            connectors?.listConnectors(customerId)?.connectors.orEmpty().filter { it.kind != LOCAL }.associateBy { it.id }
+            // Only an MCP connector can be offered to a coding agent; an OpenAPI one isn't an MCP server.
+            connectors?.listConnectors(customerId)?.connectors.orEmpty().filter { it.kind == "mcp" }.associateBy { it.id }
         } else {
             emptyMap()
         }

@@ -38,7 +38,8 @@ fun Route.registerCodingJobRecordRoutes(audit: CodingAuditRepository, customerPr
             tags("Coding")
             summary = "A coding job's audit record"
             description = "The job and up to ?limit (at most $MAX_EVENTS_PAGE) of its events after sequence " +
-                "number ?after, as the runner sent them. nextAfter reads the next page. 404 unless the job is yours."
+                "number ?after, as the runner sent them. nextAfter reads the next page. mcpCalls are the connector " +
+                "calls it made through the MCP bridge. 404 unless the job is yours."
             request {
                 queryParameter<Int>("after") { description = "Read events after this sequence number"; required = false }
                 queryParameter<Int>("limit") { description = "Events per page"; required = false }
@@ -55,6 +56,7 @@ fun Route.registerCodingJobRecordRoutes(audit: CodingAuditRepository, customerPr
                 put("job", buildJsonObject { record.fields.forEach { (key, value) -> put(key, value.toJson(key)) } })
                 put("events", buildJsonArray { page.events.forEach { add(Json.parseToJsonElement(it)) } })
                 put("nextAfter", page.nextAfter?.let { JsonPrimitive(it) } ?: JsonNull)
+                put("mcpCalls", buildJsonArray { audit.mcpCalls(jobId).forEach { add(Json.parseToJsonElement(it)) } })
             }
             call.respondText(body.toString(), ContentType.Application.Json)
         }

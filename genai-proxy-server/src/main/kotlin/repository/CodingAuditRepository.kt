@@ -24,6 +24,7 @@ import software.amazon.awssdk.services.dynamodb.model.DeleteRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
+import software.amazon.awssdk.services.dynamodb.model.ReturnValue
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 import software.amazon.awssdk.services.dynamodb.model.WriteRequest
 import java.time.Instant
@@ -36,8 +37,8 @@ data class CodingEventPage(val events: List<String>, val nextAfter: Int?)
 
 /**
  * The audit record of every coding job: the CodingJobs item (what ran, where, at which level, how
- * it ended) and, in CodingJobEvents, every event the runner sent, unshortened, plus the diff in
- * chunks. The activity log keeps only excerpts, and the live buffer is cleared after the run.
+ * it ended) and, in CodingJobEvents, every event the runner sent, unshortened, the diff in
+ * chunks, and every connector call the job made through the MCP bridge. The activity log keeps only excerpts, and the live buffer is cleared after the run.
  *
  * Every read carries the account, so another account (or a shared chat's viewer) finds nothing.
  */
@@ -192,6 +193,53 @@ class CodingAuditRepository(
         return chunks.size
     }
 
+    /**
+     * Takes the job's next connector call number, or null when it has made [max] calls. The count
+     * is on the job's item, so two calls at once can't both take the last one.
+     */
+    suspend fun reserveMcpCall(customerId: String, jobId: String, max: Int): Int? = withContext(Dispatchers.IO) {
+        try {
+            dynamoDbClient.updateItem(
+                UpdateItemRequest.builder().tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId))
+                    .updateExpression("ADD mcpCalls :one")
+                    .conditionExpression("attribute_not_exists(mcpCalls) OR mcpCalls < :max")
+                    .expressionAttributeValues(mapOf(":one" to n(1), ":max" to n(max)))
+                    .returnValues(ReturnValue.UPDATED_NEW)
+                    .build()
+            ).attributes()["mcpCalls"]?.n()?.toInt()
+        } catch (_: ConditionalCheckFailedException) {
+            null
+        }
+    }
+
+    /** Keeps connector call [call] as it stands: written before the call is made, and again with how it went. */
+    suspend fun putMcpCall(jobId: String, call: Int, record: JsonObject): Unit = withContext(Dispatchers.IO) {
+        dynamoDbClient.putItem(
+            PutItemRequest.builder().tableName(CODING_JOB_EVENTS_TABLE)
+                .item(mapOf(CODING_JOB_ID_KEY to s(jobId), CODING_ITEM_KEY to s(MCP_CALL_PREFIX + call.toString().padStart(4, '0')),
+                    "call" to n(call), "record" to s(record.toString())))
+                .build()
+        )
+        Unit
+    }
+
+    /** The job's connector calls, in the order they were made. */
+    suspend fun mcpCalls(jobId: String): List<String> = withContext(Dispatchers.IO) {
+        val calls = mutableListOf<String>()
+        var startKey: Map<String, AttributeValue>? = null
+        do {
+            val builder = QueryRequest.builder().tableName(CODING_JOB_EVENTS_TABLE)
+                .keyConditionExpression("#j = :j AND begins_with(#k, :m)")
+                .expressionAttributeNames(mapOf("#j" to CODING_JOB_ID_KEY, "#k" to CODING_ITEM_KEY))
+                .expressionAttributeValues(mapOf(":j" to s(jobId), ":m" to s(MCP_CALL_PREFIX)))
+            if (!startKey.isNullOrEmpty()) builder.exclusiveStartKey(startKey)
+            val page = dynamoDbClient.query(builder.build())
+            page.items().forEach { calls.add(it.getValue("record").s()) }
+            startKey = if (page.hasLastEvaluatedKey()) page.lastEvaluatedKey() else null
+        } while (!startKey.isNullOrEmpty())
+        calls
+    }
+
     /** The job's record, or null when this account has none by that id. */
     suspend fun getJob(customerId: String, jobId: String): CodingJobRecord? = withContext(Dispatchers.IO) {
         val item = dynamoDbClient.getItem(
@@ -330,6 +378,7 @@ class CodingAuditRepository(
         const val RUNNING = "running"
         const val EVENT_PREFIX = "e#"
         const val DIFF_PREFIX = "diff#"
+        const val MCP_CALL_PREFIX = "mcp#"
 
         /** Each diff chunk: 399 KiB of the diff, which with its keys stays under the 400 KB item limit. */
         const val DIFF_CHUNK_BYTES = 399 * 1024

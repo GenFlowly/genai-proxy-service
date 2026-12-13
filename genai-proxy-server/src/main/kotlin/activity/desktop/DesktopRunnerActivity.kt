@@ -33,7 +33,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.slf4j.LoggerFactory
 
 private val logger = LoggerFactory.getLogger("DesktopRunnerActivity")
-private val lenientJson = Json { ignoreUnknownKeys = true }
+internal val lenientJson = Json { ignoreUnknownKeys = true }
 
 /** The longest a runner's long poll for its next job waits, in seconds. */
 const val MAX_NEXT_JOB_WAIT_SECONDS = 25
@@ -203,18 +203,19 @@ fun Route.registerDesktopRunnerRoutes(
             call.respond(HttpStatusCode.NoContent)
         }
     }
+    audit?.let { registerMcpBridgeRoutes(codingJobs, customerProfileService, it) }
 }
 
 private fun JsonElement.hasPositiveSeq(): Boolean =
     ((this as? JsonObject)?.get("seq") as? JsonPrimitive)?.intOrNull?.let { it >= 1 } == true
 
-private suspend fun ApplicationCall.jsonBody(): JsonObject? = try {
+internal suspend fun ApplicationCall.jsonBody(): JsonObject? = try {
     lenientJson.parseToJsonElement(receiveText()) as? JsonObject
 } catch (e: Exception) {
     null
 }
 
-private suspend fun ApplicationCall.runnerIdOrReject(): String? {
+internal suspend fun ApplicationCall.runnerIdOrReject(): String? {
     val runnerId = parameters["runnerId"]
     if (isRunnerId(runnerId)) return runnerId
     respondMessage(HttpStatusCode.BadRequest, DesktopMessage.DESKTOP_RUNNER_ID_INVALID, "runnerId" to runnerId)
@@ -222,7 +223,7 @@ private suspend fun ApplicationCall.runnerIdOrReject(): String? {
 }
 
 /** Passes a successful reply through unchanged; turns a refusal into the runner's message. */
-private suspend fun ApplicationCall.relay(reply: CodingReply, jobId: String = "") {
+internal suspend fun ApplicationCall.relay(reply: CodingReply, jobId: String = "") {
     if (reply.status == 204) return respond(HttpStatusCode.NoContent)
     if (reply.ok) return respondText(reply.body, ContentType.Application.Json, HttpStatusCode.fromValue(reply.status))
     val detail = runCatching { lenientJson.parseToJsonElement(reply.body).jsonObject["detail"]?.jsonObject }.getOrNull()

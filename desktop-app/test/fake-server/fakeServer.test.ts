@@ -1,4 +1,4 @@
-import { contract, FakeServer, STUB_TOKEN } from './fakeServer';
+import { contract, contractJob, FakeServer, STUB_TOKEN } from './fakeServer';
 
 describe('FakeServer', () => {
   let server: FakeServer;
@@ -59,6 +59,20 @@ describe('FakeServer', () => {
     const { registrations, heartbeats } = server.runnerCalls();
     expect(registrations).toHaveLength(1);
     expect(heartbeats.map((r) => r.params.runnerId)).toEqual([register.runnerId]);
+  });
+
+  it("answers the MCP bridge in the contract's shapes for a running job, and records each call", async () => {
+    const job = server.queueJob(contractJob({ jobId: 'job_bridge' }));
+    const base = `${server.url}/api/v1/desktop/runners/r-1/jobs/job_bridge/mcp`;
+    expect((await fetch(`${base}/tools`)).status).toBe(409);
+    job.status = 'running';
+    expect(await (await fetch(`${base}/tools`)).json()).toEqual(contract('mcp-tools.response.json'));
+    const call = await fetch(`${base}/call`, { method: 'POST', body: JSON.stringify(contract('mcp-call.request.json')) });
+    expect(await call.json()).toEqual(contract('mcp-call.response.json'));
+    const refused = await fetch(`${base}/call`, { method: 'POST', body: JSON.stringify({ connector: 'mcp-slack', tool: 'post' }) });
+    expect(refused.status).toBe(403);
+    expect(job.mcpCalls.map((c) => c.connector)).toEqual(['mcp-github', 'mcp-slack']);
+    expect((await fetch(`${server.url}/api/v1/desktop/runners/r-1/jobs/job_none/mcp/tools`)).status).toBe(404);
   });
 
   it('matches :name segments, preferring an exact route', async () => {

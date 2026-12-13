@@ -4,6 +4,8 @@ import com.genflowly.DynamoDBConstants.CODING_JOBS_CONVERSATION_INDEX
 import com.genflowly.DynamoDBConstants.CODING_JOBS_RUN_INDEX
 import com.genflowly.DynamoDBConstants.CODING_JOBS_TABLE
 import com.genflowly.DynamoDBConstants.CODING_JOB_EVENTS_TABLE
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -200,6 +202,34 @@ class CodingAuditRepositoryTest {
         // An ended job stays as it ended: a late stop doesn't overwrite a finish.
         audit.recordEnd("CU1", "job_f", "stopped")
         assertEquals("finished", field(audit.getJob("CU1", "job_f"), "status"))
+    }
+
+    @Test
+    fun `connector calls are numbered up to the cap, kept as they stand, and read back in order`() = runTest {
+        audit.recordClaim("CU1", "r1", job("job_1"))
+        val numbers = (1..4).map { audit.reserveMcpCall("CU1", "job_1", max = 3) }
+        assertEquals(listOf(1, 2, 3, null), numbers)
+        assertEquals("3", field(audit.getJob("CU1", "job_1"), "mcpCalls"))
+        audit.putMcpCall("job_1", 1, buildJsonObject { put("call", 1); put("status", "calling") })
+        audit.putMcpCall("job_1", 2, buildJsonObject { put("call", 2); put("status", "refused") })
+        audit.putMcpCall("job_1", 1, buildJsonObject { put("call", 1); put("status", "used"); put("excerpt", "found it") })
+        assertEquals(
+            listOf("""{"call":1,"status":"used","excerpt":"found it"}""", """{"call":2,"status":"refused"}"""),
+            audit.mcpCalls("job_1"),
+        )
+        assertEquals(0, audit.events("job_1").events.size)
+        audit.deleteJob("CU1", "job_1")
+        assertEquals(emptyList(), audit.mcpCalls("job_1"))
+    }
+
+    @Test
+    fun `two calls at once can't both take the last one`() = runTest {
+        audit.recordClaim("CU1", "r1", job("job_1"))
+        val numbers = kotlinx.coroutines.coroutineScope {
+            (1..10).map { async(kotlinx.coroutines.Dispatchers.IO) { audit.reserveMcpCall("CU1", "job_1", max = 5) } }.awaitAll()
+        }
+        assertEquals(listOf(1, 2, 3, 4, 5), numbers.filterNotNull().sorted())
+        assertEquals(5, numbers.count { it == null })
     }
 
     @Test

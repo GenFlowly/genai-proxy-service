@@ -69,6 +69,15 @@ export interface FakeJob {
   failure?: { code: string; params: Record<string, string> };
   /** What the runner said just before the CLI started: the folder, CLI version, level and approval. */
   start?: Record<string, unknown>;
+  /** The connector calls the runner made through the MCP bridge. */
+  mcpCalls: FakeMcpCall[];
+}
+
+/** A connector call through the MCP bridge, as mcp-call.request.json has it. */
+export interface FakeMcpCall {
+  connector: string;
+  tool: string;
+  arguments?: Record<string, unknown>;
 }
 
 /** A saved coding preference, as preference.response.json has it. */
@@ -141,6 +150,22 @@ export class FakeServer {
       job.start = JSON.parse(req.body);
       return { status: 204 };
     });
+    // The MCP bridge: a running job's connector tools, and a call to one of them.
+    this.route('GET /api/v1/desktop/runners/:runnerId/jobs/:jobId/mcp/tools', (req) => {
+      const job = this.jobs.get(req.params.jobId);
+      if (!job) return { status: 404, json: { code: 'DESKTOP_JOB_NOT_FOUND' } };
+      if (job.status !== 'running') return { status: 409, json: { code: 'DESKTOP_JOB_NOT_RUNNING' } };
+      return { json: contract('mcp-tools.response.json') };
+    });
+    this.route('POST /api/v1/desktop/runners/:runnerId/jobs/:jobId/mcp/call', (req) => {
+      const job = this.jobs.get(req.params.jobId);
+      if (!job) return { status: 404, json: { code: 'DESKTOP_JOB_NOT_FOUND' } };
+      if (job.status !== 'running') return { status: 409, json: { code: 'DESKTOP_JOB_NOT_RUNNING' } };
+      const call = JSON.parse(req.body) as FakeMcpCall;
+      job.mcpCalls.push(call);
+      const allowed = (contract('mcp-tools.response.json') as { tools: { connector: string }[] }).tools.some((t) => t.connector === call.connector);
+      return allowed ? { json: contract('mcp-call.response.json') } : { status: 403, json: { code: 'CODING_MCP_CONNECTOR_NOT_ALLOWED' } };
+    });
     this.route('GET /api/v1/coding-preferences', () => ({ json: { preferences: [...this.preferences.values()] } }));
     this.route('PUT /api/v1/coding-preferences/:scope/:id', (req) => {
       const saved = { ...contract('preference.response.json'), scope: req.params.scope, id: req.params.id, level: JSON.parse(req.body).level,
@@ -172,7 +197,7 @@ export class FakeServer {
   readonly jobs = new Map<string, FakeJob>();
 
   queueJob(job: FakeJob['job']): FakeJob {
-    const entry: FakeJob = { job, status: 'queued', events: [] };
+    const entry: FakeJob = { job, status: 'queued', events: [], mcpCalls: [] };
     this.jobs.set(job.jobId, entry);
     return entry;
   }

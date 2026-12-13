@@ -11,8 +11,10 @@ import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import mu.KLogger
@@ -80,6 +82,29 @@ class CodingJobsClient(
             put("code", code)
             if (params != null) put("params", params)
         })
+
+    /** The tools of these connectors, from the manifests approved when they were connected. */
+    suspend fun mcpTools(customerId: String, connectors: List<String>): CodingReply =
+        post("/coding/mcp/tools", buildJsonObject {
+            put("customer_id", customerId)
+            put("connectors", JsonArray(connectors.map { JsonPrimitive(it) }))
+        })
+
+    /**
+     * One connector call for a running job, made with the stored key (or recorded as refused, with
+     * [refusedCode]). Waits for the connector's own timeout, which is at most two minutes.
+     */
+    suspend fun mcpCall(customerId: String, runnerId: String, jobId: String, call: JsonObject): CodingReply = call {
+        val response = httpClient.post("$retrievalServerUrl/coding/jobs/$jobId/mcp/call") {
+            contentType(ContentType.Application.Json)
+            setBody(json.encodeToString(JsonObject.serializer(), JsonObject(call + mapOf(
+                "customer_id" to JsonPrimitive(customerId),
+                "runner_id" to JsonPrimitive(runnerId),
+            ))))
+            timeout { requestTimeoutMillis = 150_000L }
+        }
+        CodingReply(response.status.value, response.bodyAsText())
+    }
 
     private suspend fun post(path: String, body: JsonObject): CodingReply = call {
         val response = httpClient.post("$retrievalServerUrl$path") {
