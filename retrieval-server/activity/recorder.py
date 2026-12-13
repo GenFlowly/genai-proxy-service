@@ -122,8 +122,8 @@ def model_call(messages) -> dict:
     messages = list(messages or [])
     roles = [_role(m) for m in messages]
     texts = [message_text(m) for m in messages]
-    system = "\n\n".join(t for r, t in zip(roles, texts) if r == "system")
     leading = next((i for i, r in enumerate(roles) if r != "system"), len(roles))
+    system = "\n\n".join(texts[:leading])
     at = next((i for i in range(len(roles) - 1, -1, -1)
                if roles[i] == "human" and not is_round_line(texts[i])), None)
     return {"system": system, "prompt": texts[at] if at is not None else "",

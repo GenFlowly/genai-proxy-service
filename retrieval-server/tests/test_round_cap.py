@@ -15,12 +15,12 @@ import json
 import unittest
 from unittest.mock import patch
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 import graph.nodes.llm_node as llm_node_module
-from activity.recorder import ActivityRecorder
+from activity.recorder import ActivityRecorder, model_call
 from graph.dynamic_graph import _build_workflow, recursion_limit_for
-from graph.nodes.llm_node import round_line
+from graph.nodes.llm_node import is_round_line, round_line, round_message
 from graph.subagent import run_subagent
 
 _AGENT = "NODagent"
@@ -152,6 +152,36 @@ class RoundLineTest(unittest.TestCase):
             "final answer now from what you already have, and say plainly what you could "
             "not verify.",
         )
+
+    def test_openai_gets_it_as_a_system_message_every_round(self):
+        for round_no in range(1, 9):
+            message = round_message("openai", round_no, 8)
+            self.assertIsInstance(message, SystemMessage)
+            self.assertEqual(message.content, round_line(round_no, 8))
+
+    def test_other_vendors_hear_nothing_until_it_is_time_to_wrap_up(self):
+        for provider in ("anthropic", "gemini", "xai", "mistral"):
+            self.assertEqual([round_message(provider, n, 8) for n in range(1, 6)], [None] * 5)
+
+    def test_other_vendors_get_a_user_message_that_says_it_is_not_the_persons(self):
+        for provider in ("anthropic", "gemini", "xai", "mistral"):
+            for round_no in (6, 7, 8):
+                message = round_message(provider, round_no, 8)
+                self.assertIsInstance(message, HumanMessage)
+                self.assertIn("not from the person", message.content)
+                self.assertTrue(message.content.endswith(round_line(round_no, 8)))
+                self.assertTrue(is_round_line(message.content))
+
+    def test_a_short_cap_warns_other_vendors_from_the_first_round(self):
+        self.assertIn("Start wrapping up", round_message("anthropic", 1, 3).content)
+        self.assertIn("It is the last round", round_message("anthropic", 1, 1).content)
+
+    def test_the_activity_log_keeps_the_prompt_and_system_prompt_apart_from_it(self):
+        for provider in ("openai", "anthropic"):
+            call = model_call([SystemMessage(content="Be brief."), HumanMessage(content="Translate this for me."),
+                               round_message(provider, 7, 8)])
+            self.assertEqual(call["system"], "Be brief.")
+            self.assertEqual(call["prompt"], "Translate this for me.")
 
     def test_a_cap_of_one_is_the_last_round_at_once(self):
         self.assertIn("It is the last round, so tools are off", round_line(1, 1))

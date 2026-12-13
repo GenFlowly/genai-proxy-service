@@ -583,11 +583,34 @@ def round_line(round_no: int, max_rounds: int) -> str:
 
 _ROUND_LINE_RE = re.compile(r"This is round \d+ of \d+\.")
 
+# OpenAI takes a system message after the conversation, so the round line goes
+# there. Anthropic and Gemini take only a leading system prompt, and Grok reads
+# a late one as the person's words, so for them it is a user message that says
+# it isn't the person's, sent only once it asks for something: unmarked, a
+# model translated "This is round 1 of 40." or quoted it back to the person.
+_LATE_SYSTEM_PROVIDERS = frozenset({"openai"})
+_ROUND_NOTE = (
+    "[A note from the agent loop, not from the person. Don't reply to it, "
+    "translate it or mention it.] "
+)
+
+
+def round_message(provider: str, round_no: int, max_rounds: int):
+    """The round line as the message that follows the step's prompt, or None
+    when a vendor without late system messages has nothing to act on yet."""
+    line = round_line(round_no, max_rounds)
+    if provider in _LATE_SYSTEM_PROVIDERS:
+        return SystemMessage(content=line)
+    if round_no < max_rounds - _WRAP_UP_ROUNDS:
+        return None
+    return HumanMessage(content=_ROUND_NOTE + line)
+
 
 def is_round_line(text: str) -> bool:
-    """True for a round_line message: it follows the step's prompt in every
+    """True for a round_message's text: it follows the step's prompt in every
     round, so the activity log looks past it for the prompt itself."""
-    return bool(_ROUND_LINE_RE.match(text or ""))
+    text = text or ""
+    return bool(_ROUND_LINE_RE.match(text.removeprefix(_ROUND_NOTE)))
 
 
 def _text_of(content) -> str:
@@ -1303,8 +1326,9 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         # Where the loop stands goes last, after the replayed tool exchange: the
         # system prompt stays the same in every round, so rounds 2..N read the
         # prompt cache round 1 wrote.
-        if round_no is not None:
-            messages.append(HumanMessage(content=round_line(round_no, rounds_cap)))
+        round_msg = round_message(provider, round_no, rounds_cap) if round_no is not None else None
+        if round_msg is not None:
+            messages.append(round_msg)
 
         logger.info(
             "Node %s: calling LLM, format=%s model=%s caching=%s query_images=%d",
