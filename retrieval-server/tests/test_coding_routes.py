@@ -83,6 +83,13 @@ class RoutesTest(unittest.TestCase):
             response = self.client.get("/coding/runners/next-job", params={"customer_id": "c", "runner_id": "r"})
         self.assertEqual(response.json()["jobId"], "job_1")
 
+    def test_a_heartbeat_passes_on_the_job_the_runner_holds_only_when_it_says(self):
+        with patch.object(coding_jobs, "heartbeat", AsyncMock(return_value={"stopJobIds": []})) as beat:
+            self.client.post("/coding/runners/heartbeat", json={"customer_id": "c", "runner_id": "r", "job_id": None})
+            self.client.post("/coding/runners/heartbeat", json={"customer_id": "c", "runner_id": "r", "job_id": "job_1"})
+            self.client.post("/coding/runners/heartbeat", json={"customer_id": "c", "runner_id": "r"})
+        self.assertEqual([c.kwargs for c in beat.await_args_list], [{"holding": None}, {"holding": "job_1"}, {}])
+
     def test_a_heartbeat_from_an_unknown_runner_is_404(self):
         with patch.object(coding_jobs, "heartbeat", AsyncMock(return_value=None)):
             response = self.client.post("/coding/runners/heartbeat", json={"customer_id": "c", "runner_id": "r"})

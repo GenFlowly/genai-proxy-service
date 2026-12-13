@@ -276,6 +276,44 @@ class CodingJobTablesTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sent, [])
         self.assertEqual(await coding_jobs.heartbeat(self.customer, self.runner), {"stopJobIds": [job["jobId"]]})
 
+    async def _hand_out(self, seconds_ago: int):
+        await coding_jobs.register_runner(self.customer, self.runner, None, None, [])
+        await self._job()
+        job = await coding_jobs.claim_next_job(self.customer, self.runner)
+        async with self.pool.connection() as conn:
+            await conn.execute(f"UPDATE {coding_jobs.JOBS_TABLE} SET started_at = now() - make_interval(secs => %s)"
+                               " WHERE job_id = %s", (seconds_ago, job["jobId"]))
+        return job
+
+    async def test_a_job_the_runner_never_got_is_queued_again(self):
+        job = await self._hand_out(coding_jobs.LOST_HANDOFF_SEC + 5)
+        await coding_jobs.heartbeat(self.customer, self.runner, holding=None)
+        again = await coding_jobs.claim_next_job(self.customer, self.runner)
+        self.assertEqual(again["jobId"], job["jobId"])
+        self.assertEqual(again["status"], "running")
+
+    async def test_a_job_the_runner_holds_stays_running(self):
+        job = await self._hand_out(coding_jobs.LOST_HANDOFF_SEC + 5)
+        await coding_jobs.heartbeat(self.customer, self.runner, holding=job["jobId"])
+        self.assertIsNone(await coding_jobs.claim_next_job(self.customer, self.runner))
+        self.assertEqual((await coding_jobs.get_job(self.customer, job["jobId"]))["status"], "running")
+
+    async def test_a_job_just_handed_out_stays_running_while_it_is_on_the_way(self):
+        await self._hand_out(2)
+        await coding_jobs.heartbeat(self.customer, self.runner, holding=None)
+        self.assertIsNone(await coding_jobs.claim_next_job(self.customer, self.runner))
+
+    async def test_a_job_that_sent_events_is_never_queued_again(self):
+        job = await self._hand_out(coding_jobs.LOST_HANDOFF_SEC + 5)
+        await coding_jobs.accept_events(self.customer, self.runner, job["jobId"], [{"seq": 1, "type": "message", "text": "hi"}])
+        await coding_jobs.heartbeat(self.customer, self.runner, holding=None)
+        self.assertIsNone(await coding_jobs.claim_next_job(self.customer, self.runner))
+
+    async def test_a_heartbeat_that_says_nothing_about_its_job_changes_nothing(self):
+        await self._hand_out(coding_jobs.LOST_HANDOFF_SEC + 5)
+        await coding_jobs.heartbeat(self.customer, self.runner)
+        self.assertIsNone(await coding_jobs.claim_next_job(self.customer, self.runner))
+
     async def test_stopping_an_ended_job_changes_nothing(self):
         await self._job()
         job = await coding_jobs.claim_next_job(self.customer, self.runner)

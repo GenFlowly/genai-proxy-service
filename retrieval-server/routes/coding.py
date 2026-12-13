@@ -34,6 +34,8 @@ class RunnerBody(BaseModel):
     device_name: Optional[str] = None
     app_version: Optional[str] = None
     adapters: Optional[list[dict[str, Any]]] = None
+    # The job the runner holds (null for none); left out by app builds that don't say.
+    job_id: Optional[str] = None
 
 
 class EventsBody(BaseModel):
@@ -74,7 +76,8 @@ async def register_runner(body: RunnerBody):
 @router.post("/runners/heartbeat")
 async def heartbeat(body: RunnerBody):
     _require_ready()
-    reply = await coding_jobs.heartbeat(body.customer_id, body.runner_id, body.adapters)
+    holding = {"holding": body.job_id} if "job_id" in body.model_fields_set else {}
+    reply = await coding_jobs.heartbeat(body.customer_id, body.runner_id, body.adapters, **holding)
     if reply is None:
         raise HTTPException(status_code=404, detail={"error": "runner not registered"})
     return reply

@@ -35,6 +35,10 @@ SWEEP_INTERVAL_SEC = 30
 _CLAIM_POLL_SEC = 0.5
 # A stopped or failed job is reported to its runner's heartbeats for this long.
 _STOP_NOTICE_SEC = 600
+# A job handed out this long ago, with no event yet, that its runner says it doesn't hold was
+# lost on the way (the app quit while its long poll was open): it goes back in the queue.
+LOST_HANDOFF_SEC = 30
+_NOT_SENT = object()
 
 QUEUED, RUNNING, FINISHED, FAILED, STOPPED = "queued", "running", "finished", "failed", "stopped"
 ENDED = frozenset({FINISHED, FAILED, STOPPED})
@@ -211,9 +215,14 @@ async def register_runner(customer_id: str, runner_id: str, device_name: Optiona
         return runner_view(await cur.fetchone())
 
 
-async def heartbeat(customer_id: str, runner_id: str, adapters: Optional[list] = None) -> Optional[dict]:
+async def heartbeat(customer_id: str, runner_id: str, adapters: Optional[list] = None,
+                    holding=_NOT_SENT) -> Optional[dict]:
     """Marks the runner online. Returns None for a runner that never registered, else
-    the jobs it should stop: its jobs that were stopped or failed while it ran them."""
+    the jobs it should stop: its jobs that were stopped or failed while it ran them.
+
+    `holding` is the job the runner has (None for none), when the runner says. A job it was
+    handed over LOST_HANDOFF_SEC ago that it doesn't have and that sent no event never reached
+    it, so it is queued again for the runner's next poll."""
     async with _pool.connection() as conn:
         if adapters is None:
             cur = await conn.execute(
@@ -228,6 +237,18 @@ async def heartbeat(customer_id: str, runner_id: str, adapters: Optional[list] =
             )
         if await cur.fetchone() is None:
             return None
+        if holding is not _NOT_SENT:
+            cur = await conn.execute(
+                f"""
+                UPDATE {JOBS_TABLE} SET status = %s, started_at = NULL
+                WHERE customer_id = %s AND runner_id = %s AND status = %s AND last_seq = 0
+                  AND started_at < now() - make_interval(secs => %s) AND job_id IS DISTINCT FROM %s
+                RETURNING job_id
+                """,
+                (QUEUED, customer_id, runner_id, RUNNING, LOST_HANDOFF_SEC, holding),
+            )
+            for row in await cur.fetchall():
+                logger.info("Runner %s never got job %s: queued it again", runner_id, row["job_id"])
         cur = await conn.execute(
             f"""
             SELECT job_id FROM {JOBS_TABLE}

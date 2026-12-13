@@ -81,14 +81,6 @@ class CodingJobsClient(
             if (params != null) put("params", params)
         })
 
-    private fun runnerBody(customerId: String, runnerId: String, body: JsonObject) = buildJsonObject {
-        put("customer_id", customerId)
-        put("runner_id", runnerId)
-        body["deviceName"]?.let { put("device_name", it) }
-        body["appVersion"]?.let { put("app_version", it) }
-        body["adapters"]?.let { put("adapters", it) }
-    }
-
     private suspend fun post(path: String, body: JsonObject): CodingReply = call {
         val response = httpClient.post("$retrievalServerUrl$path") {
             contentType(ContentType.Application.Json)
@@ -104,5 +96,17 @@ class CodingJobsClient(
     } catch (e: Exception) {
         logger.warn(e) { "Coding API call failed" }
         CodingReply(503, "")
+    }
+
+    companion object {
+        /** The runner's body for the retrieval server. `jobId` (the job it holds, null for none) only when the app sent it. */
+        internal fun runnerBody(customerId: String, runnerId: String, body: JsonObject) = buildJsonObject {
+            put("customer_id", customerId)
+            put("runner_id", runnerId)
+            body["deviceName"]?.let { put("device_name", it) }
+            body["appVersion"]?.let { put("app_version", it) }
+            body["adapters"]?.let { put("adapters", it) }
+            body["jobId"]?.let { put("job_id", it) }
+        }
     }
 }
