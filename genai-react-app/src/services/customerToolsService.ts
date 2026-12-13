@@ -73,6 +73,8 @@ export interface CustomerTool {
     originRef: string
     /** ISO-8601; non-empty is what lets a tool leave `draft` */
     lastDryRunAt: string
+    /** An MCP connector's approved tools (JSON: [{name, description, inputSchema}]); "" for others */
+    discoveredTools?: string
     createdAt?: string | null
     updatedAt?: string | null
 }
@@ -90,6 +92,8 @@ export interface UpsertCustomerToolRequest {
     originRef: string
     /** Carried back on save: `active` is refused while this is empty */
     lastDryRunAt: string
+    /** An MCP connector's approved tools; a save without them would drop them */
+    discoveredTools?: string
 }
 
 export interface ListCustomerToolsResponse {
@@ -165,6 +169,27 @@ export interface DryRunCustomerToolRequest {
 
 /** The only `provider` value Phase 1 writes. */
 export const HTTP_PROVIDER = 'http'
+
+/** An MCP connector's row (Settings → Connectors makes them): one server, many tools. */
+export const MCP_PROVIDER = 'mcp'
+
+/** A stored tool saved again exactly as it is, but for its status. */
+export function withStatus(tool: CustomerTool, status: CustomerToolStatus): UpsertCustomerToolRequest {
+    return {
+        name: tool.name,
+        description: tool.description,
+        parameters: tool.parameters,
+        provider: tool.provider,
+        request: tool.request,
+        credentialRef: tool.credentialRef,
+        responseTransform: tool.responseTransform,
+        status,
+        origin: tool.origin,
+        originRef: tool.originRef,
+        lastDryRunAt: tool.lastDryRunAt,
+        discoveredTools: tool.discoveredTools ?? '',
+    }
+}
 
 /** Tools built by hand in this page, as opposed to imported from a spec. */
 export const MANUAL_ORIGIN = 'manual'

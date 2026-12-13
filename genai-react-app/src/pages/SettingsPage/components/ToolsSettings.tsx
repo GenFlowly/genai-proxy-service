@@ -12,6 +12,7 @@ import {
     DryRunResolvedRequest,
     DryRunResult,
     HTTP_PROVIDER,
+    MCP_PROVIDER,
     MANUAL_ORIGIN,
     MAX_DESCRIPTION_LENGTH,
     MAX_MAX_CHARS,
@@ -42,6 +43,7 @@ import {
     urlOriginIsLiteral,
 } from '../../../services/customerToolsService'
 import styles from './ToolsSettings.module.scss'
+import { McpToolPanel } from './McpToolPanel'
 import { serverMessageText } from '../../../utils/serverMessage'
 
 /** Credentials stored from this page are plain secret values, not OAuth. */
@@ -233,6 +235,8 @@ export function ToolsSettings(): React.ReactElement {
     const [formOpen, setFormOpen] = useState(false)
     // Set while editing: the stored tool the form was opened from
     const [editing, setEditing] = useState<CustomerTool | null>(null)
+    // An MCP connector shown in its own panel: the HTTP editor would save it as an HTTP tool
+    const [mcpTool, setMcpTool] = useState<CustomerTool | null>(null)
     const [draft, setDraft] = useState<ToolFormDraft>(emptyDraft)
     const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
 
@@ -303,11 +307,19 @@ export function ToolsSettings(): React.ReactElement {
     }
 
     const handleAddTool = () => {
+        setMcpTool(null)
         resetForm()
         setFormOpen(true)
     }
 
     const handleEditTool = (tool: CustomerTool) => {
+        if (tool.provider === MCP_PROVIDER) {
+            resetForm()
+            setFormOpen(false)
+            setMcpTool(tool)
+            return
+        }
+        setMcpTool(null)
         const parameters = parseJsonField<ToolParametersSchema>(tool.parameters, {
             type: 'object',
             properties: {},
@@ -723,6 +735,10 @@ export function ToolsSettings(): React.ReactElement {
                     </div>
                 )}
             </div>
+
+            {mcpTool && (
+                <McpToolPanel key={mcpTool.name} tool={mcpTool} onChanged={loadTools} onClose={() => setMcpTool(null)} />
+            )}
 
             {formOpen && (
                 <div className={styles.form} data-testid="tool-form">

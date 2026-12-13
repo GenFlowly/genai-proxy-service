@@ -1785,7 +1785,16 @@
             "urlHint": "Address",
             "urlPlaceholder": "https://api.example.com/v1/issues",
             "valueColumn": "Value",
-            "yourTools": "Your tools"
+            "yourTools": "Your tools",
+            "mcpServerAddress": "Server address",
+            "mcpApprovedTools_one": "{{count}} tool approved when it was connected",
+            "mcpApprovedTools_other": "{{count}} tools approved when it was connected",
+            "mcpTest": "Test",
+            "mcpTestHelp": "Connects to the server and checks it still offers the approved tools. Nothing is called.",
+            "mcpTestPassed": "The server answered, and it offers the approved tools.",
+            "mcpTestFailed": "The test didn't pass.",
+            "mcpActivateHelp": "An MCP server can be turned on once a test has passed.",
+            "mcpClose": "Close"
         },
         "connectorsSettings": {
             "addConnector": "Add a connector",
