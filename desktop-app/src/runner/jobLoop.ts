@@ -2,9 +2,10 @@ import { Adapter, AgentRun, CheckResult, McpStdioServer, PERMISSION_LEVELS, Perm
 import { RunnerApi, Unreachable } from './api';
 import { EventSender, inFolder, JobEnded } from './events';
 import { GitSnapshot, outcome, snapshot } from './git';
-import { isJob, Job } from './job';
+import { isJob, Job, JobMcpServer } from './job';
 import { JsonFile } from './jsonFile';
 import { LogFields } from './log';
+import { McpServerOption } from './mcpServers';
 import { folderExists, Workspaces } from './workspaces';
 
 /** How long one long poll for the next job waits on the server (its most is 25 s). */
@@ -29,11 +30,15 @@ export interface ApprovalRequest {
   levels: PermissionLevel[];
   suggested: PermissionLevel;
   remember: Remember[];
+  /** The account's MCP servers the agent may be allowed; none ticked. */
+  servers: McpServerOption[];
 }
 
 export interface Approval {
   level: PermissionLevel;
   remember: Remember;
+  /** The servers ticked, of those offered. */
+  servers: { kind: 'connector' | 'local'; id: string }[];
 }
 
 /** The native dialogs a job may need. Each resolves null when the person cancels. */
@@ -63,6 +68,8 @@ export interface JobLoopOptions {
   onJob?: (job: { job: Job; cli: string } | null) => void;
   /** Sets up the job's MCP servers before its CLI starts; closed when the run ends. */
   mcp?: (job: Job) => Promise<McpRun>;
+  /** The account's MCP servers the run dialog offers, when nothing is saved. */
+  serverOptions?: () => Promise<McpServerOption[]>;
   /** After the run dialog's choice is saved in our app, so an open Preferences window can show it. */
   onPreferenceSaved?: () => void;
   sleep?: (ms: number) => Promise<void>;
@@ -221,14 +228,23 @@ export class JobLoop {
     if (current.ending) return;
     if (!approved) return this.fail(job, 'CODING_AGENT_NOT_APPROVED', {});
     const { level, approval } = approved;
+    const ticked = approved.servers ?? [];
     try {
-      await this.options.api.startJob(this.options.runnerId, job.jobId, {
+      const started = await this.options.api.startJob(this.options.runnerId, job.jobId, {
         folder,
         agentVersion: check.version,
         model: settings.model ?? undefined,
         level,
         approval,
+        ...(ticked.length && { mcpServers: ticked }),
       });
+      // The servers ticked in the run dialog, as our app checked them, are this run's.
+      const allowed = (started.body as { mcpServers?: JobMcpServer[] } | null)?.mcpServers;
+      if (ticked.length && started.status === 200 && Array.isArray(allowed)) {
+        job.preferences = { level, source: 'dialog', ...job.preferences, mcpServers: allowed };
+      } else if (ticked.length) {
+        this.options.log('mcp servers not allowed', { jobId: job.jobId, status: started.status });
+      }
     } catch {
       this.options.log('job start not recorded', { jobId: job.jobId });
     }
@@ -281,7 +297,8 @@ export class JobLoop {
    * The level our app resolved, kept within the step's most; with none, the person picks one, and
    * a remembered answer is saved in our app.
    */
-  private async levelFor(job: Job, adapter: Adapter, folder: string): Promise<{ level: PermissionLevel; approval: object } | null> {
+  private async levelFor(job: Job, adapter: Adapter, folder: string):
+    Promise<{ level: PermissionLevel; approval: object; servers?: Approval['servers'] } | null> {
     const levels = allowedLevels(job.settings.maxLevel);
     const resolved = job.preferences?.level;
     if (resolved && PERMISSION_LEVELS.includes(resolved)) {
@@ -293,6 +310,7 @@ export class JobLoop {
       ...(job.preferences?.projectId ? (['project'] as const) : []),
       'run',
     ];
+    const servers = await (this.options.serverOptions?.() ?? Promise.resolve([])).catch((): McpServerOption[] => []);
     const answer = await this.options.dialogs.approve({
       agentName: job.settings.agentName ?? null,
       stepName: job.settings.stepName ?? null,
@@ -302,19 +320,20 @@ export class JobLoop {
       levels,
       suggested: levels.includes('edit') ? 'edit' : levels[levels.length - 1],
       remember,
+      servers,
     });
     if (!answer || !levels.includes(answer.level)) return null;
     const id = answer.remember === 'chat' ? job.preferences?.conversationId : answer.remember === 'project' ? job.preferences?.projectId : null;
     if (id && answer.remember !== 'run') {
       try {
-        const saved = await this.options.api.savePreference(answer.remember, id, answer.level);
+        const saved = await this.options.api.savePreference(answer.remember, id, answer.level, answer.servers);
         this.options.log('preference saved', { scope: answer.remember, status: saved.status });
         if (saved.status >= 200 && saved.status < 300) this.options.onPreferenceSaved?.();
       } catch {
         this.options.log('preference not saved', { scope: answer.remember });
       }
     }
-    return { level: answer.level, approval: { source: 'dialog', remember: answer.remember } };
+    return { level: answer.level, approval: { source: 'dialog', remember: answer.remember }, servers: answer.servers };
   }
 
   /** The job's MCP servers for its run, or null: none allowed, or they couldn't be set up. */

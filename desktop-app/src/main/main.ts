@@ -7,6 +7,8 @@ import { RunnerApi } from '../runner/api';
 import { JobLoop } from '../runner/jobLoop';
 import { JsonFile } from '../runner/jsonFile';
 import { McpHost, sweepRunFolders } from '../runner/mcp-bridge/host';
+import { testLocalServer } from '../runner/mcp-bridge/localServer';
+import { localServers, serverOptions } from '../runner/mcpServers';
 import { KeychainSecrets, MemorySecrets, SecretStore } from '../runner/secrets';
 import { cliEnv } from '../adapters/cliProcess';
 import { loginShellPath } from '../adapters/shellPath';
@@ -110,6 +112,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     log: (event, fields) => log.write(event, fields),
     onJob: (running) => runner.setJob(running && { step: running.job.settings.stepName ?? 'Coding agent', agent: running.cli }),
     onPreferenceSaved: () => dialogs.refreshPreferences(),
+    serverOptions: async () => serverOptions(...(await Promise.all([api.listConnectors(), api.listLocalServers()]))),
     mcp: async (job) => McpHost.start({
       runnerId,
       jobId: job.jobId,
@@ -141,13 +144,38 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const preferences: PreferencesSource = {
     load: async () => {
       if (!capture.current()) return { kind: 'signed-out' };
-      const reply = await api.listPreferences();
+      const [reply, connectors, locals] = await Promise.all([api.listPreferences(), api.listConnectors(), api.listLocalServers()]);
       if (reply.status === 401) return { kind: 'signed-out' };
-      return reply.status === 200 ? { kind: 'loaded', preferences: parsePreferences(reply.body) } : { kind: 'failed' };
+      if (reply.status !== 200) return { kind: 'failed' };
+      const servers = localServers(locals);
+      return {
+        kind: 'loaded',
+        preferences: parsePreferences(reply.body),
+        servers: serverOptions(connectors, locals),
+        locals: await Promise.all(servers.map(async (server) => ({
+          server,
+          secrets: await Promise.all(server.secretNames.map(async (name) => ({ name, set: (await secrets.get(server.id, name)) !== null }))),
+        }))),
+      };
     },
-    save: async (scope, id, level) => {
-      const reply = await api.savePreference(scope, id, level);
-      log.write('preference changed', { scope, status: reply.status });
+    save: async (scope, id, level, servers) => {
+      const reply = await api.savePreference(scope, id, level, servers);
+      log.write('preference changed', { scope, status: reply.status, ...(servers && { servers: servers.length }) });
+    },
+    storeSecret: async (serverId, name, value) => {
+      await secrets.set(serverId, name, value);
+      log.write('mcp secret kept', { server: serverId, name });
+    },
+    forgetSecret: async (serverId, name) => {
+      await secrets.delete(serverId, name);
+      log.write('mcp secret removed', { server: serverId, name });
+    },
+    test: async (serverId) => {
+      const server = localServers(await api.listLocalServers()).find((s) => s.id === serverId);
+      if (!server) return { error: 'This server is no longer in Unbiase AI.' };
+      const outcome = await testLocalServer(server, { secrets, env: cliEnv(await loginShellPath(), []), report: (id, tools) => api.reportLocalTools(id, tools) });
+      log.write('mcp server tested', { server: serverId, ok: !('error' in outcome) });
+      return outcome;
     },
     clear: async (scope, id) => {
       const reply = await api.clearPreference(scope, id);
@@ -200,6 +228,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       job: () => jobs.running?.jobId ?? null,
       workspaces: () => workspaces.list(),
       openPreferences,
+      // Tests run with GENFLOWLY_TEST_SECRETS: in-memory secrets, never the Keychain.
+      secret: (serverId: string, name: string) => secrets.get(serverId, name),
     };
   }
   return { runner, openPreferences };

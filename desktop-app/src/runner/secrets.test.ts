@@ -43,11 +43,21 @@ describe('KeychainSecrets', () => {
   });
 });
 
+describe('KeychainSecrets: delete', () => {
+  it('deletes the one item, through security -i', async () => {
+    const fake = fakeSecurity();
+    await new KeychainSecrets(fake.bin).delete('lms_1', 'GITHUB_TOKEN');
+    expect(fake.read('stdin')).toBe(`delete-generic-password -s "${KEYCHAIN_SERVICE}" -a "lms_1/GITHUB_TOKEN"\n`);
+  });
+});
+
 describe('MemorySecrets', () => {
   it('keeps secrets per server and name', async () => {
     const secrets = new MemorySecrets();
     await secrets.set('a', 'TOKEN', '1');
     expect(await secrets.get('a', 'TOKEN')).toBe('1');
     expect(await secrets.get('b', 'TOKEN')).toBeNull();
+    await secrets.delete('a', 'TOKEN');
+    expect(await secrets.get('a', 'TOKEN')).toBeNull();
   });
 });

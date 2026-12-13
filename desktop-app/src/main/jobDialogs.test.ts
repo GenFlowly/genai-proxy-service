@@ -3,7 +3,11 @@ import { APPROVE_URL, approvalPage, parseApproval, SECRET_URL, secretPage } from
 
 const REQUEST: ApprovalRequest = {
   agentName: 'Site <fixer>', stepName: 'Fix the build', cli: 'Claude Code', folder: '/Users/a/site',
-  prompt: 'Fix "this" & that', levels: ['read', 'edit'], suggested: 'edit', remember: ['chat', 'run'],
+  prompt: 'Fix "this" & that', levels: ['read', 'edit'], suggested: 'edit', remember: ['chat', 'run'], servers: [],
+};
+const WITH_SERVERS: ApprovalRequest = {
+  ...REQUEST,
+  servers: [{ kind: 'connector', id: 'deepwiki', name: 'DeepWiki' }, { kind: 'local', id: 'lms_1', name: 'Browser <dev>' }],
 };
 
 const html = (url: string) => decodeURIComponent(url.replace('data:text/html;charset=utf-8,', ''));
@@ -24,11 +28,32 @@ describe('the run dialog', () => {
   });
 
   it('reads the answer, and refuses one the dialog did not offer', () => {
-    expect(parseApproval(`${APPROVE_URL}run?level=edit&remember=chat`, REQUEST)).toEqual({ level: 'edit', remember: 'chat' });
+    expect(parseApproval(`${APPROVE_URL}run?level=edit&remember=chat`, REQUEST)).toEqual({ level: 'edit', remember: 'chat', servers: [] });
     expect(parseApproval(`${APPROVE_URL}run?level=edit_and_run&remember=chat`, REQUEST)).toBeNull();
     expect(parseApproval(`${APPROVE_URL}run?level=edit&remember=project`, REQUEST)).toBeNull();
     expect(parseApproval(`${APPROVE_URL}cancel`, REQUEST)).toBeNull();
     expect(parseApproval('https://example.com/run?level=edit&remember=chat', REQUEST)).toBeNull();
+  });
+});
+
+describe("the run dialog's MCP servers", () => {
+  it('lists the servers it may use, none ticked, saying which are on this Mac', () => {
+    const page = html(approvalPage(WITH_SERVERS));
+    expect(page).toContain('<h2>MCP servers it may use</h2>');
+    expect(page).toContain('<input type="checkbox" name="server" value="connector:deepwiki">');
+    expect(page).toContain('<span>Browser &lt;dev&gt;<small>On this Mac</small></span>');
+    expect(page).not.toMatch(/name="server"[^>]*checked/);
+  });
+
+  it('with no servers to offer, shows no list', () => {
+    expect(html(approvalPage(REQUEST))).not.toContain('MCP servers it may use');
+  });
+
+  it('returns the ticked servers with the level, and only servers it offered', () => {
+    const url = `${APPROVE_URL}run?level=edit&server=connector%3Adeepwiki&server=local%3Alms_9&server=connector%3Adeepwiki&remember=chat`;
+    expect(parseApproval(url, WITH_SERVERS)).toEqual({ level: 'edit', remember: 'chat', servers: [{ kind: 'connector', id: 'deepwiki' }] });
+    expect(parseApproval(`${APPROVE_URL}run?level=read&remember=run`, WITH_SERVERS)).toEqual({ level: 'read', remember: 'run', servers: [] });
+    expect(parseApproval(`${APPROVE_URL}cancel`, WITH_SERVERS)).toBeNull();
   });
 });
 

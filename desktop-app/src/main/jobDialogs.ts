@@ -1,3 +1,4 @@
+import { parseServerKey } from '../runner/mcpServers';
 import { PERMISSION_LEVELS, PermissionLevel } from '../adapters/types';
 import { Approval, ApprovalRequest, Remember } from '../runner/jobLoop';
 import { dataPage, escapeAttribute, escapeText } from './page';
@@ -26,6 +27,7 @@ a.button,button{font:inherit;padding:5px 14px;border-radius:6px;border:1px solid
 button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
 table{width:100%;border-collapse:collapse}td{padding:8px 4px;border-top:1px solid var(--line);vertical-align:top}td.actions{white-space:nowrap;text-align:right}
 td.actions a{margin-left:12px;color:var(--accent);text-decoration:none}p.empty{color:var(--muted)}
+td ul{list-style:none;margin:6px 0 0;padding:0}td ul li{padding:2px 0}td ul a,td small+a{margin-left:8px;color:var(--accent);text-decoration:none}
 label.field{display:block}label.field input{display:block;width:100%;margin-top:6px;font:inherit;padding:6px 8px;border-radius:6px;border:1px solid var(--line);background:var(--well);color:var(--fg)}`;
 
 /** A local page with the app's dialog styles and a CSP that lets its forms answer only to `formAction`. */
@@ -47,12 +49,15 @@ export function approvalPage(request: ApprovalRequest): string {
 <span>${escapeText(LEVEL_LABELS[level].label)}<small>${escapeText(LEVEL_LABELS[level].detail)}</small></span></label>`).join('');
   const remember = request.remember.map((choice) => `<label><input type="radio" name="remember" value="${choice}"${choice === request.remember[0] ? ' checked' : ''}>
 <span>${escapeText(REMEMBER_LABELS[choice])}</span></label>`).join('');
+  const servers = request.servers.map((server) => `<label><input type="checkbox" name="server" value="${escapeAttribute(`${server.kind}:${server.id}`)}">
+<span>${escapeText(server.name)}<small>${server.kind === 'connector' ? 'Connector' : 'On this Mac'}</small></span></label>`).join('');
   const title = `Run ${request.cli}?`;
   return dataPage(page(title, `<h1>${escapeText(title)}</h1>
 <dl>${facts.map(([name, value]) => `<dt>${escapeText(name)}</dt><dd>${escapeText(value)}</dd>`).join('')}</dl>
 <h2>Prompt</h2><blockquote>${escapeText(request.prompt)}</blockquote>
 <form method="get" action="${APPROVE_URL}run">
 <h2>What it may do</h2><fieldset>${levels}</fieldset>
+${servers ? `<h2>MCP servers it may use</h2><fieldset>${servers}</fieldset>` : ''}
 <h2>Remember this choice</h2><fieldset>${remember}</fieldset>
 <footer><a class="button" href="${APPROVE_URL}cancel">Cancel</a><button class="primary" type="submit" autofocus>Run</button></footer>
 </form>`, APPROVE_URL));
@@ -66,7 +71,9 @@ export function parseApproval(rawUrl: string, request: ApprovalRequest): Approva
   const remember = params.get('remember') as Remember | null;
   if (!level || !PERMISSION_LEVELS.includes(level) || !request.levels.includes(level)) return null;
   if (!remember || !request.remember.includes(remember)) return null;
-  return { level, remember };
+  const offered = new Set(request.servers.map((s) => `${s.kind}:${s.id}`));
+  const servers = [...new Set(params.getAll('server'))].filter((key) => offered.has(key)).map(parseServerKey).filter((s) => s !== null);
+  return { level, remember, servers };
 }
 
 /** Where the secret page's buttons go; the window catches them. */
@@ -76,13 +83,13 @@ export const SECRET_URL = 'https://secret.unbiase.invalid/';
  * Asks for a local MCP server's secret, once: it goes into this Mac's Keychain. The field has no
  * name, so submitting puts nothing in the address; the app reads the field itself.
  */
-export function secretPage(request: { server: string; name: string }): string {
+export function secretPage(request: { server: string; name: string }, cancelLabel = 'Leave it out of this run'): string {
   const title = `${request.name} for ${request.server}`;
   return dataPage(page(title, `<h1>${escapeText(title)}</h1>
 <p>The local MCP server <strong>${escapeText(request.server)}</strong> needs <strong>${escapeText(request.name)}</strong> to start. Unbiase Code keeps it in this Mac's Keychain and gives it only to that server. It never leaves this Mac.</p>
 <form method="get" action="${SECRET_URL}save">
 <fieldset><label class="field">${escapeText(request.name)}<input id="secret" type="password" autocomplete="off" spellcheck="false" autofocus></label></fieldset>
-<footer><a class="button" href="${SECRET_URL}cancel">Leave it out of this run</a><button class="primary" type="submit">Save in Keychain</button></footer>
+<footer><a class="button" href="${SECRET_URL}cancel">${escapeText(cancelLabel)}</a><button class="primary" type="submit">Save in Keychain</button></footer>
 </form>`, SECRET_URL));
 }
 

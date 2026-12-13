@@ -10,6 +10,8 @@ export interface CodingPreference {
   setAt: string;
   /** The chat's, project's or agent's name, when our app still has it. */
   name?: string | null;
+  /** The MCP servers a coding agent may use there (UA-134). */
+  mcpServers?: { kind: 'connector' | 'local'; id: string }[];
 }
 
 export interface PreferenceGroup {

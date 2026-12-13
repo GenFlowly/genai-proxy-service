@@ -7,7 +7,7 @@ import { Adapter, AgentEvent, AgentRun, CheckResult, RunResult, StartOptions } f
 import { ApiReply, Unreachable } from './api';
 import { ServerEvent } from './events';
 import { Job } from './job';
-import { allowedLevels, Approval, ApprovalRequest, JobLoop, McpRun } from './jobLoop';
+import { allowedLevels, Approval, ApprovalRequest, JobLoop, JobLoopOptions, McpRun } from './jobLoop';
 import { Workspaces } from './workspaces';
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -119,8 +119,8 @@ function fakeApi(jobs: Job[]) {
       started.push({ jobId, start: start as Record<string, unknown> });
       return { status: 204, body: null };
     }),
-    savePreference: jest.fn(async (scope: string, id: string, level: string): Promise<ApiReply> => {
-      saved.push({ scope, id, level });
+    savePreference: jest.fn(async (scope: string, id: string, level: string, servers?: { kind: string; id: string }[]): Promise<ApiReply> => {
+      saved.push({ scope, id, level, ...(servers?.length ? { servers } : {}) });
       return { status: 200, body: {} };
     }),
   };
@@ -128,7 +128,7 @@ function fakeApi(jobs: Job[]) {
 }
 
 function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, answers: { folder?: string | null; approval?: Approval | null } = {},
-  mcp?: (job: Job) => Promise<McpRun>) {
+  extra: Partial<JobLoopOptions> = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loop-'));
   const repo = gitRepo();
   const server = fakeApi(jobs);
@@ -143,7 +143,7 @@ function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, a
     }),
     approve: jest.fn(async (request: ApprovalRequest) => {
       approvals.push(request);
-      return answers.approval === undefined ? { level: 'edit' as const, remember: 'run' as const } : answers.approval;
+      return answers.approval === undefined ? { level: 'edit' as const, remember: 'run' as const, servers: [] } : answers.approval;
     }),
   };
   const onJob = jest.fn();
@@ -153,7 +153,7 @@ function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, a
     api: server.api, runnerId: 'r-1',
     adapters: { get: (id) => (id === 'fake' ? fake.adapter : undefined), check: () => fake.adapter.check() },
     workspaces, dialogs, currentJobPath, log: jest.fn(), onJob, onPreferenceSaved, sleep: (ms) => wait(Math.min(ms, 5)),
-    ...(mcp && { mcp }),
+    ...extra,
   });
   const cleanup = () => {
     loop.pause();
@@ -204,7 +204,7 @@ describe('JobLoop', () => {
     expect(capped.started[0].start).toMatchObject({ level: 'read', approval: { source: 'project', cappedFrom: 'edit_and_run' } });
     capped.cleanup();
 
-    const asked = setup([job({ preferences: null })], {}, { approval: { level: 'edit', remember: 'run' } });
+    const asked = setup([job({ preferences: null })], {}, { approval: { level: 'edit', remember: 'run', servers: [] } });
     cleanup = asked.cleanup;
     asked.loop.start();
     await until(() => asked.finished.length === 1);
@@ -288,13 +288,14 @@ describe('JobLoop', () => {
 
     it('with none it asks, naming the agent, step, coding agent and folder, and suggesting Edit files', async () => {
       const t = setup([job({ preferences: { level: null, source: 'none', conversationId: 'C1', projectId: 'P1' }, prompt: 'x'.repeat(600) })],
-        {}, { approval: { level: 'edit_and_run', remember: 'run' } });
+        {}, { approval: { level: 'edit_and_run', remember: 'run', servers: [] } });
       cleanup = t.cleanup;
       t.loop.start();
       await until(() => t.finished.length === 1);
       expect(t.approvals[0]).toEqual({
         agentName: 'Site fixer', stepName: 'Fix the build', cli: 'Fake Code', folder: t.repo,
         prompt: `${'x'.repeat(400)}…`, levels: ['read', 'edit', 'edit_and_run'], suggested: 'edit', remember: ['chat', 'project', 'run'],
+        servers: [],
       });
       expect(t.starts[0].level).toBe('edit_and_run');
       expect(t.saved).toEqual([]);
@@ -303,7 +304,7 @@ describe('JobLoop', () => {
 
     it('"remember for this chat" saves the level in our app', async () => {
       const t = setup([job({ preferences: { level: null, source: 'none', conversationId: 'C1', projectId: null } })],
-        {}, { approval: { level: 'edit', remember: 'chat' } });
+        {}, { approval: { level: 'edit', remember: 'chat', servers: [] } });
       cleanup = t.cleanup;
       t.loop.start();
       await until(() => t.finished.length === 1);
@@ -314,7 +315,7 @@ describe('JobLoop', () => {
 
     it('"remember for this project" saves it for the project', async () => {
       const t = setup([job({ preferences: { level: null, source: 'none', conversationId: 'C1', projectId: 'P1' } })],
-        {}, { approval: { level: 'read', remember: 'project' } });
+        {}, { approval: { level: 'read', remember: 'project', servers: [] } });
       cleanup = t.cleanup;
       t.loop.start();
       await until(() => t.finished.length === 1);
@@ -483,7 +484,7 @@ describe('JobLoop', () => {
 
     it('are set up before the CLI starts, handed to it, and closed when the run finishes', async () => {
       const mcp = fakeMcp();
-      const t = setup([withServers()], {}, {}, mcp.make);
+      const t = setup([withServers()], {}, {}, { mcp: mcp.make });
       cleanup = t.cleanup;
       t.loop.start();
       await until(() => t.finished.length === 1);
@@ -493,7 +494,7 @@ describe('JobLoop', () => {
 
     it('are closed after a Stop too', async () => {
       const mcp = fakeMcp();
-      const t = setup([withServers()], { hold: true }, {}, mcp.make);
+      const t = setup([withServers()], { hold: true }, {}, { mcp: mcp.make });
       cleanup = t.cleanup;
       t.loop.start();
       await until(() => t.starts.length === 1);
@@ -505,7 +506,7 @@ describe('JobLoop', () => {
 
     it('a job that allows none gets no setup', async () => {
       const mcp = fakeMcp();
-      const t = setup([job()], {}, {}, mcp.make);
+      const t = setup([job()], {}, {}, { mcp: mcp.make });
       cleanup = t.cleanup;
       t.loop.start();
       await until(() => t.finished.length === 1);
@@ -513,16 +514,33 @@ describe('JobLoop', () => {
       expect(t.starts[0].mcp).toBeUndefined();
     });
 
+    it('when nothing is saved, the run dialog offers the servers, none ticked, and the ticked ones are this run\'s and saved with the choice', async () => {
+      const mcp = fakeMcp();
+      const asking = job({ preferences: { level: null, source: 'none', conversationId: 'C1', projectId: null, agentId: null } });
+      const offered = [{ kind: 'connector' as const, id: 'deepwiki', name: 'DeepWiki' }, { kind: 'local' as const, id: 'lms_1', name: 'Browser' }];
+      const t = setup([asking], {}, { approval: { level: 'read', remember: 'chat', servers: [{ kind: 'connector', id: 'deepwiki' }] } },
+        { mcp: mcp.make, serverOptions: async () => offered });
+      cleanup = t.cleanup;
+      t.api.startJob.mockImplementation(async () => ({ status: 200, body: { mcpServers: [{ kind: 'connector', id: 'deepwiki', name: 'DeepWiki' }] } }));
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      expect(t.approvals[0].servers).toEqual(offered);
+      expect(t.api.startJob.mock.calls[0][2]).toMatchObject({ level: 'read', mcpServers: [{ kind: 'connector', id: 'deepwiki' }] });
+      expect(t.saved).toEqual([{ scope: 'chat', id: 'C1', level: 'read', servers: [{ kind: 'connector', id: 'deepwiki' }] }]);
+      expect(mcp.make.mock.calls[0][0].preferences?.mcpServers).toEqual([{ kind: 'connector', id: 'deepwiki', name: 'DeepWiki' }]);
+      expect(t.starts[0].mcp?.servers).toHaveLength(1);
+    });
+
     it('a server left out is said in the run, and a setup that fails leaves the run without servers', async () => {
       const left = fakeMcp([{ name: 'Fake local', reason: "FAKE_TOKEN wasn't given" }]);
-      const t = setup([withServers()], {}, {}, left.make);
+      const t = setup([withServers()], {}, {}, { mcp: left.make });
       cleanup = t.cleanup;
       t.loop.start();
       await until(() => t.finished.length === 1);
       expect(t.events.job_1.map((e) => e.text)).toContain("The MCP server Fake local is left out of this run: FAKE_TOKEN wasn't given.");
       t.cleanup();
 
-      const broken = setup([withServers({ jobId: 'job_2' })], {}, {}, async () => { throw new Error('no sockets'); });
+      const broken = setup([withServers({ jobId: 'job_2' })], {}, {}, { mcp: async () => { throw new Error('no sockets'); } });
       cleanup = broken.cleanup;
       broken.loop.start();
       await until(() => broken.finished.length === 1);

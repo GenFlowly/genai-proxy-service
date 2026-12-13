@@ -3,7 +3,6 @@ import net from 'net';
 import os from 'os';
 import path from 'path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, CallToolResult, ListToolsRequestSchema, Tool } from '@modelcontextprotocol/sdk/types.js';
@@ -12,6 +11,7 @@ import type { ApiReply } from '../api';
 import type { JobMcpServer } from '../job';
 import type { LogFields } from '../log';
 import type { SecretStore } from '../secrets';
+import { baseEnv, connectLocal } from './localServer';
 
 /** The runner's calls the bridge makes for a job (RunnerApi, with the runner's id). */
 export interface BridgeApi {
@@ -159,7 +159,7 @@ export class McpHost {
   /** Starts the local server with its secrets, and reports its tools the first time. */
   private async local(server: Extract<JobMcpServer, { kind: 'local' }>) {
     const { secrets, askSecret, log } = this.options;
-    const env: Record<string, string> = Object.fromEntries(Object.entries(this.options.env).filter((e): e is [string, string] => typeof e[1] === 'string'));
+    const env = baseEnv(this.options.env);
     for (const name of server.secretNames) {
       let value = await secrets.get(server.id, name);
       if (value === null) {
@@ -173,9 +173,9 @@ export class McpHost {
       }
       env[name] = value;
     }
-    const client = new Client({ name: 'unbiase-code', version: '0.1.0' });
+    let client: Client;
     try {
-      await client.connect(new StdioClientTransport({ command: server.command, args: server.args, env, stderr: 'ignore' }));
+      client = await connectLocal(server, env);
     } catch {
       this.skipped.push({ name: server.name, reason: "it didn't start" });
       log('mcp server skipped', { server: server.id, reason: 'did not start' });

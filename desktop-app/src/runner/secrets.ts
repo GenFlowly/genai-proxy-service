@@ -5,8 +5,10 @@ import { spawn } from 'child_process';
  * values never leave this Mac, and never go into a CLI's MCP setup or a log.
  */
 export interface SecretStore {
+  /** The value, or null when there is none: a missing secret is never given a default. */
   get(serverId: string, name: string): Promise<string | null>;
   set(serverId: string, name: string, value: string): Promise<void>;
+  delete(serverId: string, name: string): Promise<void>;
 }
 
 /** The Keychain item's service; the account is "<server id>/<secret name>". */
@@ -49,6 +51,10 @@ export class KeychainSecrets implements SecretStore {
     );
     if (code !== 0) throw new Error(`the Keychain didn't keep ${name}`);
   }
+
+  async delete(serverId: string, name: string): Promise<void> {
+    await security(`delete-generic-password -s ${quoted(KEYCHAIN_SERVICE)} -a ${quoted(`${serverId}/${name}`)}`, this.runner);
+  }
 }
 
 /** For tests: secrets in memory. */
@@ -61,5 +67,9 @@ export class MemorySecrets implements SecretStore {
 
   async set(serverId: string, name: string, value: string): Promise<void> {
     this.values.set(`${serverId}/${name}`, value);
+  }
+
+  async delete(serverId: string, name: string): Promise<void> {
+    this.values.delete(`${serverId}/${name}`);
   }
 }

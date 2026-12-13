@@ -87,6 +87,7 @@ export interface FakePreference {
   level: string;
   setAt: string;
   name?: string | null;
+  mcpServers?: { kind: string; id: string }[];
 }
 
 /** A job as job.response.json has it, with these changes. */
@@ -148,7 +149,11 @@ export class FakeServer {
       const job = this.jobs.get(req.params.jobId);
       if (!job) return { status: 404, json: { code: 'DESKTOP_JOB_NOT_FOUND' } };
       job.start = JSON.parse(req.body);
-      return { status: 204 };
+      const ticked = (job.start?.mcpServers ?? []) as { kind: string; id: string }[];
+      if (!ticked.length) return { status: 204 };
+      const servers = this.resolveServers(ticked);
+      job.job = { ...job.job, preferences: { ...(job.job.preferences as object), mcpServers: servers } };
+      return { json: { mcpServers: servers } };
     });
     // The MCP bridge: a running job's connector tools, and a call to one of them.
     this.route('GET /api/v1/desktop/runners/:runnerId/jobs/:jobId/mcp/tools', (req) => {
@@ -166,14 +171,18 @@ export class FakeServer {
       const allowed = (contract('mcp-tools.response.json') as { tools: { connector: string }[] }).tools.some((t) => t.connector === call.connector);
       return allowed ? { json: contract('mcp-call.response.json') } : { status: 403, json: { code: 'CODING_MCP_CONNECTOR_NOT_ALLOWED' } };
     });
+    this.route('GET /api/v1/connectors', () => ({ json: { connectors: this.connectors } }));
+    this.route('GET /api/v1/local-mcp-servers', () => ({ json: { servers: this.localServers } }));
     this.route('PUT /api/v1/local-mcp-servers/:serverId/tools', (req) => {
       this.localToolReports.push({ serverId: req.params.serverId, ...JSON.parse(req.body) });
       return { json: { ...contract('local-mcp-server.response.json'), id: req.params.serverId, tools: JSON.parse(req.body).tools } };
     });
     this.route('GET /api/v1/coding-preferences', () => ({ json: { preferences: [...this.preferences.values()] } }));
     this.route('PUT /api/v1/coding-preferences/:scope/:id', (req) => {
-      const saved = { ...contract('preference.response.json'), scope: req.params.scope, id: req.params.id, level: JSON.parse(req.body).level,
-        setAt: new Date().toISOString() } as FakePreference;
+      const body = JSON.parse(req.body) as { level: string; mcpServers?: { kind: string; id: string }[] };
+      const before = this.preferences.get(`${req.params.scope}#${req.params.id}`);
+      const saved = { ...contract('preference.response.json'), scope: req.params.scope, id: req.params.id, level: body.level,
+        mcpServers: body.mcpServers ?? before?.mcpServers ?? [], setAt: new Date().toISOString() } as FakePreference;
       this.preferences.set(`${saved.scope}#${saved.id}`, saved);
       return { json: saved };
     });
@@ -188,7 +197,23 @@ export class FakeServer {
   readonly preferences = new Map<string, FakePreference>();
 
   savePreference(scope: string, id: string, level: string, name?: string, setAt = new Date().toISOString()): void {
-    this.preferences.set(`${scope}#${id}`, { ...contract('preference.response.json'), scope, id, level, name: name ?? null, setAt } as FakePreference);
+    this.preferences.set(`${scope}#${id}`, { ...contract('preference.response.json'), scope, id, level, name: name ?? null, setAt, mcpServers: [] } as FakePreference);
+  }
+
+  /** The account's connectors and local MCP servers, as "our app" lists them. */
+  readonly connectors: { id: string; kind: string; label: string }[] = [];
+  readonly localServers: { id: string; name: string; command: string; args: string[]; secretNames: string[] }[] = [];
+
+  /** The servers ticked in the run dialog, as our app checks them: a connector by id and name, a local server in full. */
+  private resolveServers(refs: { kind: string; id: string }[]): Record<string, unknown>[] {
+    return refs.flatMap((ref) => {
+      if (ref.kind === 'connector') {
+        const c = this.connectors.find((x) => x.id === ref.id);
+        return c ? [{ kind: 'connector', id: c.id, name: c.label }] : [];
+      }
+      const l = this.localServers.find((x) => x.id === ref.id);
+      return l ? [{ kind: 'local', ...l }] : [];
+    });
   }
 
   /** A job with no level gets the chat's saved one, else its project's, as our app resolves them. */

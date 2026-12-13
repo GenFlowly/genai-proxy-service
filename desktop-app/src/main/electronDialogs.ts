@@ -5,6 +5,7 @@ import { APPROVE_URL, approvalPage, parseApproval, SECRET_URL, secretPage } from
 import { parsePreferencesAction, PreferencesState, preferencesPage } from './preferencesPage';
 import { PermissionLevel } from '../adapters/types';
 import { PreferenceScope } from '../runner/preferences';
+import { TestOutcome } from '../runner/mcp-bridge/localServer';
 import { WEB_PREFERENCES } from './security';
 
 /** A small window of our own: sandboxed like the main one, no new windows, its answers caught as navigations. */
@@ -34,8 +35,13 @@ function localWindow(options: { title: string; width: number; height: number }):
 /** The coding preferences saved in our app, as the Preferences window reads and changes them. */
 export interface PreferencesSource {
   load(): Promise<PreferencesState>;
-  save(scope: PreferenceScope, id: string, level: PermissionLevel): Promise<void>;
+  save(scope: PreferenceScope, id: string, level: PermissionLevel, servers?: { kind: 'connector' | 'local'; id: string }[]): Promise<void>;
   clear(scope: PreferenceScope, id: string): Promise<void>;
+  /** A local server's secret, kept in this Mac's Keychain only. */
+  storeSecret(serverId: string, name: string, value: string): Promise<void>;
+  forgetSecret(serverId: string, name: string): Promise<void>;
+  /** Starts the local server with its secrets, lists and reports its tools, and stops it. */
+  test(serverId: string): Promise<TestOutcome>;
 }
 
 export class ElectronJobDialogs implements JobDialogs {
@@ -63,7 +69,7 @@ export class ElectronJobDialogs implements JobDialogs {
   }
 
   /** A local MCP server's missing secret, typed once; null when the person leaves the server out. */
-  askSecret(request: { server: string; name: string }): Promise<string | null> {
+  askSecret(request: { server: string; name: string }, cancelLabel?: string): Promise<string | null> {
     const window = localWindow({ title: `${request.name} for ${request.server}`, width: 480, height: 300 });
     return new Promise((resolve) => {
       let answered = false;
@@ -81,7 +87,7 @@ export class ElectronJobDialogs implements JobDialogs {
           .catch(() => answer(null));
       });
       window.on('closed', () => answer(null));
-      void window.loadURL(secretPage(request));
+      void window.loadURL(secretPage(request, cancelLabel));
     });
   }
 
@@ -118,13 +124,22 @@ export class ElectronJobDialogs implements JobDialogs {
     const window = localWindow({ title: 'Preferences', width: 620, height: 560 });
     this.preferencesWindow = window;
     let state: PreferencesState = { kind: 'loaded', preferences: [] };
+    let choosing: { scope: PreferenceScope; id: string } | undefined;
+    const tests = new Map<string, TestOutcome>();
     const render = () => {
-      if (!window.isDestroyed()) void window.loadURL(preferencesPage(state, workspaces.list()));
+      if (window.isDestroyed()) return;
+      const shown: PreferencesState = state.kind !== 'loaded' ? state : {
+        ...state,
+        choosing,
+        locals: (state.locals ?? []).map((local) => ({ ...local, test: tests.get(local.server.id) })),
+      };
+      void window.loadURL(preferencesPage(shown, workspaces.list()));
     };
     const reload = async () => {
       state = await preferences.load().catch((): PreferencesState => ({ kind: 'failed' }));
       render();
     };
+    const localServer = (id: string) => (state.kind === 'loaded' ? state.locals?.find((l) => l.server.id === id) : undefined);
     const stopFollowing = workspaces.onChange(render);
     this.reloadPreferences = () => void reload();
     window.webContents.on('will-navigate', (event, url) => {
@@ -137,7 +152,32 @@ export class ElectronJobDialogs implements JobDialogs {
       }
       if (action.action === 'set') void preferences.save(action.scope, action.id, action.level).catch(() => undefined).then(reload);
       if (action.action === 'clear') void preferences.clear(action.scope, action.id).catch(() => undefined).then(reload);
-      if (action.action === 'reload') void reload();
+      if (action.action === 'servers') {
+        choosing = { scope: action.scope, id: action.id };
+        render();
+      }
+      if (action.action === 'save-servers') {
+        choosing = undefined;
+        void preferences.save(action.scope, action.id, action.level, action.servers).catch(() => undefined).then(reload);
+      }
+      if (action.action === 'secret') {
+        const local = localServer(action.server);
+        void this.askSecret({ server: local?.server.name ?? action.server, name: action.name }, 'Cancel').then(async (value) => {
+          if (value !== null) await preferences.storeSecret(action.server, action.name, value).catch(() => undefined);
+          await reload();
+        });
+      }
+      if (action.action === 'forget-secret') void preferences.forgetSecret(action.server, action.name).catch(() => undefined).then(reload);
+      if (action.action === 'test') {
+        void preferences.test(action.server).catch((error): TestOutcome => ({ error: String((error as Error).message) })).then(async (outcome) => {
+          tests.set(action.server, outcome);
+          await reload();
+        });
+      }
+      if (action.action === 'reload') {
+        choosing = undefined;
+        void reload();
+      }
     });
     window.on('focus', () => void reload());
     window.on('closed', () => {

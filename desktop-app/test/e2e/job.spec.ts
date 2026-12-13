@@ -199,6 +199,61 @@ test.describe('Coding jobs, CI mode', () => {
     expect(`${logs}${JSON.stringify(job.events)}${JSON.stringify(server.requests)}`).not.toContain(secret);
   });
 
+  const FAKE_LOCAL = { id: 'lms_fake', name: 'Fake local', command: process.execPath, args: [path.join(__dirname, '../fake-mcp/server.js')], secretNames: ['FAKE_TOKEN'] };
+
+  test("Preferences: a local server's secret goes into the Keychain only, and Test lists and reports its tools", async () => {
+    test.setTimeout(60_000);
+    // A plain phrase, not a key-shaped value: it only has to be found, or not, in what was sent.
+    const secret = 'typed-into-preferences';
+    server.localServers.push(FAKE_LOCAL);
+    launched = await launchApp({ startUrl: `${server.url}/`, env: { FAKE_CLI_FIXTURE: fixturePath('claude-code', 'happy-path'), GENFLOWLY_TEST_FOLDER: repo, GENFLOWLY_TEST_SECRETS: '{}' } });
+    await expect.poll(async () => (await runnerState(launched!.app)).kind, { timeout: 20_000 }).toBe('connected');
+    const window = await openPreferences(launched.app);
+    const local = () => window.getByTestId('local-servers').locator('tr[data-server="lms_fake"]');
+    await expect(local().locator('[data-secret="FAKE_TOKEN"]')).toContainText('not set');
+
+    // These links open a window or start a test; the page loads again only when they're done.
+    await local().getByRole('link', { name: 'Set…' }).click({ noWaitAfter: true });
+    const dialog = await windowTitled(launched.app, 'FAKE_TOKEN for Fake local');
+    await dialog.locator('#secret').fill(secret);
+    await dialog.getByRole('button', { name: 'Save in Keychain' }).click();
+    await expect(local().locator('[data-secret="FAKE_TOKEN"]')).toContainText('in the Keychain', { timeout: 10_000 });
+    expect(await launched.app.evaluate(() => (globalThis as unknown as { __unbiaseRunner: { secret(s: string, n: string): Promise<string | null> } })
+      .__unbiaseRunner.secret('lms_fake', 'FAKE_TOKEN'))).toBe(secret);
+
+    await local().getByRole('link', { name: 'Test' }).click({ noWaitAfter: true });
+    await expect(local().getByTestId('test-result')).toContainText('Test passed: 3 tools (secret_present, echo, fail), shown in Settings → Connectors.', { timeout: 15_000 });
+    expect(server.localToolReports.map((r) => [r.serverId, r.tools.length])).toEqual([['lms_fake', 3]]);
+    await keepScreenshot(window, 'preferences-local-servers');
+    expect(server.requests.some((r) => r.body.includes(secret) || r.path.includes(secret))).toBe(false);
+  });
+
+  test("the run dialog offers the account's MCP servers, none ticked; the ticked ones are this run's and are saved with the choice", async () => {
+    test.setTimeout(60_000);
+    server.connectors.push({ id: 'mcp-github', kind: 'mcp', label: 'GitHub' }, { id: 'stripe', kind: 'openapi', label: 'Stripe' });
+    server.localServers.push(FAKE_LOCAL);
+    const job = server.queueJob(contractJob({ jobId: 'job_e2e_dialog_mcp', preferences: ASKING }, SETTINGS));
+    launched = await launchApp({ startUrl: `${server.url}/`, env: {
+      FAKE_CLI_FIXTURE: fixturePath('claude-code', 'mcp'), GENFLOWLY_TEST_FOLDER: repo,
+      GENFLOWLY_TEST_SECRETS: JSON.stringify({ 'lms_fake/FAKE_TOKEN': 'tok_dialog_1' }),
+    } });
+    const dialog = await windowTitled(launched.app, 'Run Claude Code?');
+    const boxes = dialog.locator('input[name=server]');
+    await expect(boxes).toHaveCount(2);
+    for (const box of await boxes.all()) await expect(box).not.toBeChecked();
+    await keepScreenshot(dialog, 'run-dialog-servers');
+    await dialog.locator('input[name=server][value="connector:mcp-github"]').check();
+    await dialog.locator('input[name=server][value="local:lms_fake"]').check();
+    await dialog.getByRole('button', { name: 'Run' }).click();
+
+    await expect.poll(() => job.status, { timeout: 30_000 }).toBe('finished');
+    // In the dialog's order: by name.
+    expect(job.start?.mcpServers).toEqual([{ kind: 'local', id: 'lms_fake' }, { kind: 'connector', id: 'mcp-github' }]);
+    expect(job.mcpCalls).toEqual([{ connector: 'mcp-github', tool: 'search_code', arguments: { q: 'agentPath' } }]);
+    expect(job.events.filter((e) => e.type === 'tool').map((e) => [e.tool, e.status])).toEqual([['mcp__fake-local__secret_present', 'used']]);
+    expect(server.preferences.get('chat#C1')?.mcpServers).toEqual([{ kind: 'local', id: 'lms_fake' }, { kind: 'connector', id: 'mcp-github' }]);
+  });
+
   const openPreferences = async (app: ElectronApplication) => {
     await app.evaluate(() => (globalThis as unknown as { __unbiaseRunner: { openPreferences(): void } }).__unbiaseRunner.openPreferences());
     return windowTitled(app, 'Preferences');

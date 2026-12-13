@@ -66,8 +66,19 @@ export class RunnerApi {
   }
 
   /** Saves a permission level in our app, for a chat, a project or an agent. */
-  savePreference(scope: 'chat' | 'project' | 'agent', id: string, level: string): Promise<ApiReply> {
-    return this.call('PUT', `/api/v1/coding-preferences/${scope}/${encodeURIComponent(id)}`, { level });
+  /** Saves a preference's level, and its allowed MCP servers when given (else the saved ones stay). */
+  savePreference(scope: 'chat' | 'project' | 'agent', id: string, level: string, mcpServers?: { kind: string; id: string }[]): Promise<ApiReply> {
+    return this.call('PUT', `/api/v1/coding-preferences/${scope}/${encodeURIComponent(id)}`, { level, ...(mcpServers && { mcpServers }) });
+  }
+
+  /** The account's connectors (Settings → Connectors): {connectors: [{id, kind, label, …}]}. */
+  listConnectors(): Promise<ApiReply> {
+    return this.call('GET', '/api/v1/connectors', undefined);
+  }
+
+  /** The account's local MCP servers: {servers: [{id, name, command, args, secretNames, tools}]}. */
+  listLocalServers(): Promise<ApiReply> {
+    return this.call('GET', '/api/v1/local-mcp-servers', undefined);
   }
 
   /** The account's coding preferences: {preferences: [{scope, id, level, setAt, name?}]}. */
