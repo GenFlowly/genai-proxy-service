@@ -355,6 +355,36 @@ async def get_job(customer_id: str, job_id: str, runner_id: Optional[str] = None
         return row
 
 
+async def allow_servers(customer_id: str, runner_id: str, job_id: str, servers: list[dict]) -> dict:
+    """The MCP servers the person ticked in the Mac app's run dialog, for this run: only for a
+    running job that had nothing saved (the dialog asked). The proxy has checked each server is
+    the account's. Returns the job as the runner sees it."""
+    async with _pool.connection() as conn:
+        cur = await conn.execute(
+            f"""
+            UPDATE {JOBS_TABLE}
+            SET preferences = jsonb_set(COALESCE(preferences, '{{}}'::jsonb), '{{mcpServers}}', %s::jsonb)
+            WHERE job_id = %s AND customer_id = %s AND runner_id = %s AND status = %s
+              AND COALESCE(preferences->>'source', 'none') = 'none'
+            RETURNING *
+            """,
+            (Json(servers), job_id, customer_id, runner_id, RUNNING),
+        )
+        row = await cur.fetchone()
+        if row is not None:
+            return job_view(row)
+        current = await get_job(customer_id, job_id, runner_id)
+        if current is None:
+            raise JobNotFound(job_id)
+        if current["status"] != RUNNING:
+            raise JobNotRunning(current["status"])
+        raise ServersAlreadySaved()
+
+
+class ServersAlreadySaved(Exception):
+    """The job's servers came from a saved preference; the run dialog didn't choose them."""
+
+
 def capped_preference(preference: Optional[dict], max_level: Optional[str]) -> dict:
     """The level a job carries: the run's coding preference (resolved by the proxy from the
     chat, its project, or the agent of a Try it run), capped by the step's maximum. A capped

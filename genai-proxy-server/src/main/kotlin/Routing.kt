@@ -369,7 +369,7 @@ fun Application.configureRouting(
         )
         registerCancelGenerationRoute(generationOrchestrator, customerProfileService)
         registerRunRoutes(runsClient, customerProfileService, conversationService)
-        registerDesktopRunnerRoutes(codingJobsClient, customerProfileService, codingAudit)
+        registerDesktopRunnerRoutes(codingJobsClient, customerProfileService, codingAudit, codingPreferenceService)
         codingAudit?.let { registerCodingJobRecordRoutes(it, customerProfileService) }
         registerCodingPreferenceRoutes(codingPreferenceService, customerProfileService)
         localMcpServers?.let { registerLocalMcpServerRoutes(it, customerProfileService) }

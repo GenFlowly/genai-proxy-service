@@ -11,6 +11,7 @@ their customer_id. A Mac app's runner talks to the proxy; see coding_jobs.py.
   POST /coding/jobs/{job_id}/fail               a failure code; resumes the run
   POST /coding/mcp/tools                        the tools of the connectors a job may use
   POST /coding/jobs/{job_id}/mcp/call           one connector call for a running job (mcp_bridge.py)
+  POST /coding/jobs/{job_id}/servers            the MCP servers the run dialog chose, for this run
 """
 import logging
 from typing import Any, Optional
@@ -185,3 +186,22 @@ async def bridge_call(job_id: str, body: BridgeCallBody):
         raise _not_found(job_id)
     except coding_jobs.JobNotRunning as e:
         raise HTTPException(status_code=409, detail={"error": "job not running", "status": e.status})
+
+
+class ServersBody(BaseModel):
+    customer_id: str
+    runner_id: str
+    mcp_servers: list[dict[str, Any]] = Field(default_factory=list)
+
+
+@router.post("/jobs/{job_id}/servers")
+async def allow_servers(job_id: str, body: ServersBody):
+    _require_ready()
+    try:
+        return await coding_jobs.allow_servers(body.customer_id, body.runner_id, job_id, body.mcp_servers)
+    except coding_jobs.JobNotFound:
+        raise _not_found(job_id)
+    except coding_jobs.JobNotRunning as e:
+        raise HTTPException(status_code=409, detail={"error": "job not running", "status": e.status})
+    except coding_jobs.ServersAlreadySaved:
+        raise HTTPException(status_code=409, detail={"error": "servers already saved"})

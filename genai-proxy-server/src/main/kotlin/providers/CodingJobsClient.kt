@@ -83,6 +83,14 @@ class CodingJobsClient(
             if (params != null) put("params", params)
         })
 
+    /** The MCP servers the run dialog chose, kept on the running job for this run (the bridge allows them). */
+    suspend fun allowServers(customerId: String, runnerId: String, jobId: String, servers: List<JsonObject>): CodingReply =
+        post("/coding/jobs/$jobId/servers", buildJsonObject {
+            put("customer_id", customerId)
+            put("runner_id", runnerId)
+            put("mcp_servers", JsonArray(servers))
+        })
+
     /** The tools of these connectors, from the manifests approved when they were connected. */
     suspend fun mcpTools(customerId: String, connectors: List<String>): CodingReply =
         post("/coding/mcp/tools", buildJsonObject {

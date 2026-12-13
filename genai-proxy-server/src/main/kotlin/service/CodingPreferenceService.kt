@@ -162,6 +162,13 @@ class CodingPreferenceService(
 
     private fun kotlinx.serialization.json.JsonElement?.text(): String = (this as? JsonPrimitive)?.content.orEmpty()
 
+    /**
+     * Servers the Mac app's run dialog ticked, as a job carries them: each one the account's own
+     * MCP connector or local server (else 400 or 404).
+     */
+    suspend fun jobServers(customerId: String, refs: List<McpServerRef>): List<JsonObject> =
+        allowedServers(customerId, requireServers(customerId, refs.distinct()))
+
     private fun scopeOf(code: String): CodingScope =
         CodingScope.fromCode(code) ?: invalidInput(CodingMessage.CODING_PREFERENCE_SCOPE_INVALID, "scope" to code)
 

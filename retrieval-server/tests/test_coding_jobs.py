@@ -124,10 +124,10 @@ class CodingJobTablesTest(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.pool.close()
 
-    async def _job(self, runner=None, run_id="run_1", node_id="code"):
+    async def _job(self, runner=None, run_id="run_1", node_id="code", preferences=None):
         return await coding_jobs.create_job(
             self.customer, run_id, node_id, runner or self.runner,
-            {"agent": "claude-code", "workspace": "repo"}, "Fix the tests.", {"level": "edit"})
+            {"agent": "claude-code", "workspace": "repo"}, "Fix the tests.", preferences or {"level": "edit"})
 
     async def _age_heartbeat(self, seconds):
         async with self.pool.connection() as conn:
@@ -320,6 +320,28 @@ class CodingJobTablesTest(unittest.IsolatedAsyncioTestCase):
         await self._hand_out(coding_jobs.LOST_HANDOFF_SEC + 5)
         await coding_jobs.heartbeat(self.customer, self.runner)
         self.assertIsNone(await coding_jobs.claim_next_job(self.customer, self.runner))
+
+    async def test_the_run_dialogs_servers_are_kept_on_a_job_that_had_none_saved(self):
+        await coding_jobs.register_runner(self.customer, self.runner, None, None, [])
+        await self._job()
+        job = await coding_jobs.claim_next_job(self.customer, self.runner)
+        servers = [{"kind": "connector", "id": "deepwiki", "name": "DeepWiki"}]
+        view = await coding_jobs.allow_servers(self.customer, self.runner, job["jobId"], servers)
+        self.assertEqual(view["preferences"]["mcpServers"], servers)
+        self.assertEqual((await coding_jobs.get_job(self.customer, job["jobId"]))["preferences"]["mcpServers"], servers)
+
+    async def test_the_run_dialogs_servers_are_refused_for_a_saved_preference_another_runner_or_an_ended_job(self):
+        await coding_jobs.register_runner(self.customer, self.runner, None, None, [])
+        await self._job(preferences={"level": "edit", "source": "chat", "conversationId": "C1", "mcpServers": []})
+        job = await coding_jobs.claim_next_job(self.customer, self.runner)
+        servers = [{"kind": "connector", "id": "deepwiki", "name": "DeepWiki"}]
+        with self.assertRaises(coding_jobs.ServersAlreadySaved):
+            await coding_jobs.allow_servers(self.customer, self.runner, job["jobId"], servers)
+        with self.assertRaises(coding_jobs.JobNotFound):
+            await coding_jobs.allow_servers(self.customer, "other-runner", job["jobId"], servers)
+        await coding_jobs.finish_job(self.customer, self.runner, job["jobId"], {})
+        with self.assertRaises(coding_jobs.JobNotRunning):
+            await coding_jobs.allow_servers(self.customer, self.runner, job["jobId"], servers)
 
     async def test_stopping_an_ended_job_changes_nothing(self):
         await self._job()

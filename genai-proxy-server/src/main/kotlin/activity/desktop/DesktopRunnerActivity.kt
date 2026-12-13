@@ -1,13 +1,17 @@
 package com.genflowly.activity.desktop
 
 import com.genflowly.Routes
+import com.genflowly.messages.CodingMessage
 import com.genflowly.messages.DesktopMessage
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.ServerMessage
+import com.genflowly.messages.respondError
 import com.genflowly.messages.respondMessage
+import com.genflowly.models.api.McpServerRef
 import com.genflowly.providers.CodingJobsClient
 import com.genflowly.providers.CodingReply
 import com.genflowly.repository.CodingAuditRepository
+import com.genflowly.service.CodingPreferenceService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.utils.isRunnerId
 import com.genflowly.utils.requireAuthenticatedCustomerId
@@ -26,6 +30,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -53,6 +58,7 @@ fun Route.registerDesktopRunnerRoutes(
     codingJobs: CodingJobsClient,
     customerProfileService: CustomerProfileService,
     audit: CodingAuditRepository? = null,
+    preferences: CodingPreferenceService? = null,
 ) {
     /** The audit record follows the runner; a write that fails is logged and the runner's call still answers. */
     suspend fun audited(what: String, jobId: String, write: suspend (CodingAuditRepository) -> Unit) {
@@ -191,7 +197,8 @@ fun Route.registerDesktopRunnerRoutes(
             summary = "A coding job is starting on the Mac"
             description = "Just before the CLI starts: the local folder it runs in, the CLI's version, the model, " +
                 "the permission level and how it was approved. Kept in the job's audit record. 404 when the " +
-                "runner has no such job."
+                "runner has no such job. mcpServers ([{kind, id}]) are the servers ticked in the run dialog when " +
+                "nothing was saved: checked, kept on the job for this run, and answered as the job carries them."
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
             val runnerId = call.runnerIdOrReject() ?: return@post
@@ -199,6 +206,30 @@ fun Route.registerDesktopRunnerRoutes(
             val body = call.jsonBody() ?: return@post call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_BODY)
             val job = codingJobs.job(customerId, runnerId, jobId)
             if (!job.ok) return@post call.relay(job, jobId)
+            // The servers ticked in the run dialog, for this run: checked, then kept on the job.
+            val ticked = (body["mcpServers"] as? JsonArray)?.mapNotNull { entry ->
+                val server = entry as? JsonObject ?: return@mapNotNull null
+                val kind = (server["kind"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+                val id = (server["id"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+                McpServerRef(kind, id)
+            }
+            if (!ticked.isNullOrEmpty() && preferences != null) {
+                val servers = try {
+                    preferences.jobServers(customerId, ticked)
+                } catch (e: IllegalArgumentException) {
+                    return@post call.respondError(HttpStatusCode.BadRequest, e, CodingMessage.CODING_MCP_SERVER_KIND_INVALID)
+                } catch (e: IllegalStateException) {
+                    return@post call.respondError(HttpStatusCode.NotFound, e, CodingMessage.CODING_MCP_SERVER_NOT_FOUND)
+                }
+                val kept = codingJobs.allowServers(customerId, runnerId, jobId, servers)
+                if (!kept.ok) {
+                    val error = runCatching { lenientJson.parseToJsonElement(kept.body).jsonObject["detail"]?.jsonObject?.get("error")?.jsonPrimitive?.contentOrNull }.getOrNull()
+                    if (error == "servers already saved") return@post call.respondMessage(HttpStatusCode.Conflict, CodingMessage.CODING_MCP_SERVERS_ALREADY_SAVED)
+                    return@post call.relay(kept, jobId)
+                }
+                audited("start", jobId) { it.recordStart(customerId, runnerId, jobId, body) }
+                return@post call.respondText(buildJsonObject { put("mcpServers", JsonArray(servers)) }.toString(), ContentType.Application.Json)
+            }
             audited("start", jobId) { it.recordStart(customerId, runnerId, jobId, body) }
             call.respond(HttpStatusCode.NoContent)
         }
