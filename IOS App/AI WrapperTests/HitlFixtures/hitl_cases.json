@@ -1,0 +1,76 @@
+{
+  "decisions": [
+    {
+      "request": "request_approval_round1.json",
+      "answer": "answer_approve.json",
+      "decision": "approve"
+    },
+    {
+      "request": "request_approval_round1.json",
+      "answer": "answer_changes.json",
+      "decision": "changes",
+      "note": "Suggest 10am on Thursday, and make it a bit shorter."
+    },
+    {
+      "request": "request_approval_round1.json",
+      "answer": "answer_reject.json",
+      "decision": "reject"
+    },
+    {
+      "request": "request_approval_round1.json",
+      "answer": "answer_changes_without_note.json",
+      "decision": "reject"
+    },
+    {
+      "request": "request_approval_last_round.json",
+      "answer": "answer_changes_not_offered.json",
+      "decision": "reject"
+    },
+    {
+      "request": "request_approval_round1.json",
+      "answer": "answer_unknown_decision.json",
+      "decision": "reject"
+    },
+    {
+      "request": "request_approval_round2.json",
+      "answer": "answer_stale_request_id.json",
+      "decision": "reject"
+    },
+    {
+      "request": "request_approval_round1.json",
+      "answer": "answer_note_too_long.json",
+      "decision": "reject"
+    },
+    {
+      "request": "request_tool_approval_call1_of2.json",
+      "answer": "answer_tool_approve.json",
+      "decision": "approve"
+    },
+    {
+      "request": "request_tool_approval_call1_of2.json",
+      "answer": "answer_tool_changes.json",
+      "decision": "changes",
+      "note": "Look for solid-color stain, not paint."
+    },
+    {
+      "request": "request_tool_approval_call1_of2.json",
+      "answer": "answer_tool_reject.json",
+      "decision": "reject"
+    },
+    {
+      "request": "request_tool_approval_call1_of2.json",
+      "answer": "answer_tool_other_call.json",
+      "decision": "reject"
+    }
+  ],
+  "replies": [
+    {
+      "request": "request_ask_user.json",
+      "answer": "answer_ask_user_reply.json"
+    },
+    {
+      "request": "request_human_input.json",
+      "answer": "answer_human_input_reply.json"
+    }
+  ]
+}

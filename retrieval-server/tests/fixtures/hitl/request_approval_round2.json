@@ -1,0 +1,14 @@
+{
+  "type": "approval",
+  "request_id": "NOD3A1F0C2B9E77:2",
+  "node": "NOD3A1F0C2B9E77",
+  "name": "Approval",
+  "question": "Send this email?",
+  "shown_node": "NOD5C2E8A41D09B",
+  "shown_name": "Draft",
+  "content": "Subject: Fence painting quote visit — Thursday?\n\nHi Sam,  \nHope you’re doing well! Would it be possible to move our fence-painting quote visit from Tuesday to **10:00 AM Thursday** this week?  \n\nThanks so much—looking forward to it.  \nBest,  \n[Your Name]",
+  "round": 2,
+  "max_rounds": 3,
+  "can_change": true,
+  "run_id": "run_9a94f1532aab4b49bdfdfe3e53dbefe3"
+}

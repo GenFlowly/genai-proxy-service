@@ -556,7 +556,8 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
             continue
         logger.info("Node tool_executor: asking the person (call %s)", call.get("id"))
         value = interrupt({"type": ASK_USER_TOOL, "node": node_id or "TOOL_EXECUTOR",
-                           "prompt": question, "call_id": call.get("id", "")})
+                           "prompt": question, "call_id": call.get("id", ""),
+                           "request_id": call.get("id", "")})
         answers[seq] = reply_text(value)
 
     async def _run_one(seq: int, call: dict, mode: str = "run"):

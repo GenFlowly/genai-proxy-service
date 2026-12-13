@@ -81,7 +81,7 @@ class AskUserRoundTest(unittest.IsolatedAsyncioTestCase):
         snap = await self.app.aget_state(self.cfg)
         requests = [i.value for task in snap.tasks for i in task.interrupts]
         self.assertEqual(requests, [{"type": "ask_user", "node": "tools", "prompt": "Which city do you mean?",
-                                     "call_id": "ask-1"}])
+                                     "call_id": "ask-1", "request_id": "ask-1"}])
         self.assertEqual(runs._unanswered(requests[0]), NO_REPLY)
         self.assertEqual(self.search.runs, 0)
 
