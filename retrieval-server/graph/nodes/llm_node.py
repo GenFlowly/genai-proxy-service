@@ -13,7 +13,8 @@ from content_logging import LOG_USER_CONTENT, redact
 from encoding_library.observability import count, observe
 from graph.credentials import credentials_for, provider_for_vendor, provider_label, resolve_credentials
 from graph import output_contract, parallel
-from graph.llm_factory import THINKING_LEVELS, get_llm
+from graph.ask_user_tool import ASK_USER_INSTRUCTION, ASK_USER_TOOL
+from graph.llm_factory import THINKING_LEVELS, get_llm, thinking_level_for_asking
 from graph.messages import CodedMessage
 from graph.model_capabilities import supports_structured_output
 from graph.image_normalize import ImageLimits, ImageNormalizationError, limits_for_request, max_images_for_request
@@ -958,7 +959,9 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                                             reasoning_effort, Anthropic adaptive
                                             thinking + effort, Gemini thinking
                                             budget/level). Unset keeps each vendor's
-                                            default behavior.
+                                            default behavior, except that a step
+                                            that can call ask_user runs at "low"
+                                            on models that don't reason by default.
 
     The step that writes the answer (output_key "generated_response") uses its
     own system_prompt and model when it has them, else the request's resolved
@@ -1071,6 +1074,8 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                 system_prompt += f"\n\n{_KNOWLEDGE_CITATION_INSTRUCTION}"
         else:
             system_prompt = config.get("system_prompt", "You are a helpful assistant.")
+        if not tools_off and ASK_USER_TOOL in step_tool_names:
+            system_prompt += f"\n\n{ASK_USER_INSTRUCTION}"
         # A step with its own model runs on it (on its own vendor, when it names
         # one); every other step runs on the request's model.
         model_override = config.get("model_override")
@@ -1123,6 +1128,8 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         if provider != state["llm_provider"] and not model_override:
             raise StepConfigError("STEP_VENDOR_NO_MODEL", step=node_id or agent_type, vendor=provider_label(provider))
         step_state = state if provider == state["llm_provider"] else {**state, "llm_provider": provider}
+        if thinking_level is None and ASK_USER_TOOL in step_tool_names and not tools_off:
+            thinking_level = thinking_level_for_asking(provider, effective_model)
 
         # Structured output: a caller-supplied JSON Schema the response must
         # conform to. Only the response generator honors it. Enforced through

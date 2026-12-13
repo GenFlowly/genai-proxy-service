@@ -1,4 +1,5 @@
 import logging
+import re
 from typing import Optional
 
 from langchain_core.language_models import BaseChatModel
@@ -85,6 +86,19 @@ THINKING_LEVELS = ("none", "low", "medium", "high")
 # gpt-5-family concept; the o-series only accepts low/medium/high.
 _OPENAI_REASONING_PREFIXES = ("gpt-5", "o1", "o3", "o4")
 
+# gpt-5.1 and later: no reasoning is effort "none" ("minimal" is a 400), and
+# it is also what they do when no effort is sent. gpt-5 itself takes "minimal".
+_OPENAI_EFFORT_NONE_MODELS = re.compile(r"gpt-5\.\d")
+
+
+def thinking_level_for_asking(provider: str, model: Optional[str]) -> Optional[str]:
+    """The thinking level a step that can ask the person (ask_user) runs at
+    when it sets none. Without reasoning, gpt-5.1 and later ask their question
+    in the reply, which ends the run, instead of calling the tool."""
+    if provider == "openai" and _OPENAI_EFFORT_NONE_MODELS.match(model or ""):
+        return "low"
+    return None
+
 
 def get_llm(
     provider: str,
@@ -150,7 +164,9 @@ def get_llm(
             kwargs["include"] = ["reasoning.encrypted_content"]
         if thinking_level and (resolved_model or "").startswith(_OPENAI_REASONING_PREFIXES):
             if thinking_level == "none":
-                if (resolved_model or "").startswith("gpt-5"):
+                if _OPENAI_EFFORT_NONE_MODELS.match(resolved_model or ""):
+                    kwargs["reasoning_effort"] = "none"
+                elif (resolved_model or "").startswith("gpt-5"):
                     kwargs["reasoning_effort"] = "minimal"
                 else:
                     # o-series has no minimal/none — leave the vendor default

@@ -19,7 +19,7 @@ import graph.nodes.llm_node as llm_node_module
 import graph.nodes.tool_executor as tool_executor_module
 import graph.subagent as subagent_module
 import runs
-from graph.ask_user_tool import NO_REPLY, NO_REPLY_TEXT, UNAVAILABLE_TEXT, AskUserTool
+from graph.ask_user_tool import ASK_USER_INSTRUCTION, NO_REPLY, NO_REPLY_TEXT, UNAVAILABLE_TEXT, AskUserTool
 from graph.dynamic_graph import _build_workflow
 from graph.nodes.tool_executor import tool_executor
 from graph.state import RetrievalState
@@ -166,6 +166,76 @@ class AskUserLoopTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out["generated_response"], "Kyoto: mild, 18°C.")
         last_round = seen[-1]
         self.assertTrue(any(isinstance(m, ToolMessage) and m.content == "The person replied: Kyoto" for m in last_round))
+
+
+class AskingThinkingTest(unittest.IsolatedAsyncioTestCase):
+    """A step that can ask the person is told to ask with the tool, and reasons a
+    little on models that don't by default."""
+
+    async def _call(self, model="gpt-5.4-nano", tools=("ask_user",), agent=None, request_level=None):
+        levels: list = []
+        systems: list = []
+
+        class _Answer:
+            async def ainvoke(self, messages):
+                systems.append(str(messages[0].content))
+                reply = AIMessage(content="Done.")
+                reply.usage_metadata = {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+                return reply
+
+        def build(provider, creds, model, max_tokens, betas, tools_bound, tool_specs, *args, **kwargs):
+            levels.append(kwargs.get("thinking_level"))
+            return _Answer(), None
+
+        agent_config = {"output_key": "generated_response", "include_conversation_history": False, **(agent or {})}
+        nodes = [{"nodeId": "agent", "nodeType": "RESPONSE_GENERATOR", "config": json.dumps(agent_config)},
+                 {"nodeId": "tools", "nodeType": "TOOL_EXECUTOR", "config": json.dumps({"tools": list(tools)})}]
+        record = {"graphId": "GR", "entryPoint": "agent", "maxIterations": 4, "edges": json.dumps({
+            "edges": [{"from": "tools", "to": "agent"}],
+            "conditional_edges": [{"from": "agent", "condition_key": "tool_route", "condition_type": "tool_route",
+                                   "routes": {"builtin": "tools", "caller": "__end__", "none": "__end__"}}]})}
+        workflow, limit = _build_workflow(record, nodes)
+        state = {"customer_id": "cust-1", "client": "test", "data_type": "text", "request_source": "conversation",
+                 "original_query": "Book me a table for tonight.", "llm_credentials": {}, "llm_provider": "openai",
+                 "llm_model": model, "conversation_history": [], "query_images": [], "query_files": [],
+                 "tools": [], "query_tool_results": [], "builtin_tools": list(tools), "loop_messages": [],
+                 "trace": [], "scratch": {}, "usage": {}, "memory_enabled": False,
+                 "node_configs": {"agent": agent_config, "tools": {"tools": list(tools)}},
+                 "request_system_prompt": "persona", "request_thinking_level": request_level}
+        with patch.object(llm_node_module, "_build_llm_and_structured", side_effect=build), \
+                patch.object(llm_node_module, "credentials_for", return_value={}):
+            await workflow.compile().ainvoke(state, {"recursion_limit": limit})
+        return levels[0], systems[0]
+
+    async def _thinking_level(self, **kwargs):
+        return (await self._call(**kwargs))[0]
+
+    async def test_a_step_that_can_ask_runs_at_low(self):
+        self.assertEqual(await self._thinking_level(), "low")
+
+    async def test_a_step_without_ask_user_keeps_the_vendor_default(self):
+        self.assertIsNone(await self._thinking_level(tools=("write_todos",)))
+
+    async def test_a_model_that_reasons_by_default_keeps_it(self):
+        self.assertIsNone(await self._thinking_level(model="gpt-5-mini"))
+
+    async def test_the_step_s_own_level_and_the_person_s_choice_win(self):
+        self.assertEqual(await self._thinking_level(agent={"thinking_level": "none"}), "none")
+        self.assertEqual(await self._thinking_level(request_level="high"), "high")
+
+    async def test_a_step_that_can_ask_is_told_to_ask_with_the_tool(self):
+        for model in ("gpt-5.4-nano", "gpt-5-mini"):
+            _, system = await self._call(model=model)
+            self.assertIn(ASK_USER_INSTRUCTION, system)
+
+    async def test_so_is_a_step_that_doesn_t_write_the_answer(self):
+        _, system = await self._call(agent={"output_key": "draft", "tools": ["ask_user"], "system_prompt": "Draft it."})
+        self.assertTrue(system.startswith("Draft it."))
+        self.assertIn(ASK_USER_INSTRUCTION, system)
+
+    async def test_a_step_without_ask_user_is_not(self):
+        _, system = await self._call(tools=("write_todos",))
+        self.assertNotIn("ask_user", system)
 
 
 class HelperToolsTest(unittest.IsolatedAsyncioTestCase):

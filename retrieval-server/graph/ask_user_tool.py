@@ -22,6 +22,13 @@ NO_REPLY_TEXT = (
     "The person didn't reply in time. Go on without their answer: use what you "
     "have, and say plainly what you had to assume."
 )
+# Added to the system prompt of a step that can call ask_user. Without it, a
+# model that reasons still often asks in its reply, which ends the run.
+ASK_USER_INSTRUCTION = (
+    "When you need something from the person before you can help (which one "
+    "they mean, a missing detail, a preference), ask with the ask_user tool. "
+    "Never end your reply with a question to them."
+)
 UNAVAILABLE_TEXT = (
     "Asking the person isn't available in this conversation. Go on without "
     "their answer and say what you had to assume."
