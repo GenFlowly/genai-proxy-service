@@ -13,6 +13,7 @@ enum class DesktopMessage(
     DESKTOP_EVENTS_GAP("Coding job '{jobId}' is missing events: send them again from event {expectedSeq}."),
     DESKTOP_EVENTS_INVALID("Every event of a coding job needs a sequence number of 1 or more."),
     DESKTOP_EVENTS_TOO_MANY("Send at most {max} events at a time."),
+    DESKTOP_EVENT_TOO_LARGE("An event of a coding job can be at most {max} characters."),
     DESKTOP_FAIL_CODE_MISSING("Say why the coding job failed: the code is missing."),
     DESKTOP_UNAVAILABLE("Coding jobs aren't available right now. Please try again."),
 }

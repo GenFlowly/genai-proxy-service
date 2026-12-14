@@ -128,8 +128,9 @@ class CodingAuditRepositoryTest {
 
     @Test
     fun `a retried batch stores each event once`() = runTest {
-        assertEquals(3, audit.putEvents("job_1", (1..3).map { event(it) }))
-        assertEquals(1, audit.putEvents("job_1", (2..4).map { event(it, "resent $it") }))
+        audit.recordClaim("CU1", "r1", job("job_1"))
+        assertEquals(3, audit.putEvents("CU1", "r1", "job_1", (1..3).map { event(it) }))
+        assertEquals(1, audit.putEvents("CU1", "r1", "job_1", (2..4).map { event(it, "resent $it") }))
         val page = audit.events("job_1")
         assertEquals(listOf(1, 2, 3, 4), page.events.map { Json.parseToJsonElement(it).jsonObject["seq"].toString().toInt() })
         assertEquals("event 2", Json.parseToJsonElement(page.events[1]).jsonObject["text"]!!.toString().trim('"'))
@@ -137,8 +138,22 @@ class CodingAuditRepositoryTest {
     }
 
     @Test
+    fun `events for another account's job, another runner's, or no job at all are not kept`() = runTest {
+        audit.recordClaim("CU1", "r1", job("job_1"))
+
+        assertNull(audit.putEvents("CU2", "r1", "job_1", (1..3).map { event(it, "forged $it") }))
+        assertNull(audit.putEvents("CU1", "r2", "job_1", (1..3).map { event(it, "forged $it") }))
+        assertNull(audit.putEvents("CU1", "r1", "job_unknown", (1..3).map { event(it) }))
+
+        assertEquals(0, audit.events("job_1").events.size)
+        assertEquals(0, audit.events("job_unknown").events.size)
+        assertEquals(2, audit.putEvents("CU1", "r1", "job_1", (1..2).map { event(it) }))
+    }
+
+    @Test
     fun `events read back in sequence order across many pages`() = runTest {
-        audit.putEvents("job_1", (1..1205).shuffled().map { event(it, "x".repeat(300)) })
+        audit.recordClaim("CU1", "r1", job("job_1"))
+        audit.putEvents("CU1", "r1", "job_1", (1..1205).shuffled().map { event(it, "x".repeat(300)) })
         val seen = mutableListOf<Int>()
         var after = 0
         var pages = 0
@@ -245,8 +260,10 @@ class CodingAuditRepositoryTest {
         audit.recordClaim("CU1", "r1", job("job_try", runId = "run_try", conversationId = null))
         audit.recordClaim("CU1", "r1", job("job_other", runId = "run_other", conversationId = "C2"))
         audit.recordClaim("CU2", "r2", job("job_theirs", runId = "run_theirs", conversationId = "C1"))
-        for (id in listOf("job_chat", "job_try", "job_other", "job_theirs")) {
-            audit.putEvents(id, (1..30).map { event(it) })
+        for ((owner, runner, id) in listOf(
+            Triple("CU1", "r1", "job_chat"), Triple("CU1", "r1", "job_try"), Triple("CU1", "r1", "job_other"), Triple("CU2", "r2", "job_theirs"),
+        )) {
+            audit.putEvents(owner, runner, id, (1..30).map { event(it) })
             audit.putDiff(id, "d".repeat(500 * 1024))
         }
 

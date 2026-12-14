@@ -94,15 +94,43 @@ class CodingAuditRoutesTest {
         }
         assertEquals(HttpStatusCode.OK, response.status)
         coVerifyOrder {
-            audit.putEvents(job, match { it.size == 2 && it[0]["seq"]?.jsonPrimitive?.content == "1" })
+            audit.putEvents("CU-A", runner, job, match { it.size == 2 && it[0]["seq"]?.jsonPrimitive?.content == "1" })
             codingJobs.events("CU-A", runner, job, any())
         }
     }
 
     @Test
+    fun `another account's events keep nothing and go on to the run, which doesn't find the job`() = testApplication {
+        setUp()
+        coEvery { audit.putEvents("CU-A", runner, job, any()) } returns null
+        coEvery { codingJobs.events("CU-A", runner, job, any()) } returns CodingReply(404, """{"detail":"job not found"}""")
+        val response = client.post("$base/jobs/$job/events") {
+            bearerAuth("CU-A"); contentType(ContentType.Application.Json); setBody(fixture("events.request.json"))
+        }
+        assertEquals(HttpStatusCode.NotFound, response.status)
+        coVerify { audit.putEvents("CU-A", runner, job, any()) }
+    }
+
+    @Test
+    fun `too many events, or one too large, are refused before anything is kept`() = testApplication {
+        setUp()
+        val tooMany = (1..501).joinToString(",", "{\"events\":[", "]}") { """{"seq":$it,"type":"message","text":"x"}""" }
+        val tooLarge = """{"events":[{"seq":1,"type":"message","text":"${"x".repeat(300_001)}"}]}"""
+        for ((body, code) in listOf(tooMany to "DESKTOP_EVENTS_TOO_MANY", tooLarge to "DESKTOP_EVENT_TOO_LARGE")) {
+            val response = client.post("$base/jobs/$job/events") {
+                bearerAuth("CU-A"); contentType(ContentType.Application.Json); setBody(body)
+            }
+            assertEquals(HttpStatusCode.PayloadTooLarge, response.status, code)
+            assertEquals(code, response.json()["code"]?.jsonPrimitive?.content)
+        }
+        coVerify(exactly = 0) { audit.putEvents(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { codingJobs.events(any(), any(), any(), any()) }
+    }
+
+    @Test
     fun `when the record can't be written, the runner is told to send the batch again`() = testApplication {
         setUp()
-        coEvery { audit.putEvents(any(), any()) } throws RuntimeException("DynamoDB down")
+        coEvery { audit.putEvents(any(), any(), any(), any()) } throws RuntimeException("DynamoDB down")
         val response = client.post("$base/jobs/$job/events") {
             bearerAuth("CU-A"); contentType(ContentType.Application.Json); setBody(fixture("events.request.json"))
         }

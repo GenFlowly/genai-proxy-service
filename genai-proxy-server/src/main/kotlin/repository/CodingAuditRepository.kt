@@ -111,8 +111,16 @@ class CodingAuditRepository(
         }
     }
 
-    /** Stores each event once (a retried batch stores nothing twice); how many were new. */
-    suspend fun putEvents(jobId: String, events: List<JsonObject>): Int = withContext(Dispatchers.IO) {
+    /**
+     * Stores each event once (a retried batch stores nothing twice); how many were new. Only for the
+     * account's own job, taken by this runner: null, with nothing stored, for anyone else's.
+     */
+    suspend fun putEvents(customerId: String, runnerId: String, jobId: String, events: List<JsonObject>): Int? = withContext(Dispatchers.IO) {
+        val job = dynamoDbClient.getItem(
+            GetItemRequest.builder().tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId))
+                .projectionExpression("runnerId").consistentRead(true).build()
+        ).item()
+        if (job.isNullOrEmpty() || job["runnerId"]?.s() != runnerId) return@withContext null
         var stored = 0
         for (event in events) {
             val seq = (event["seq"] as? JsonPrimitive)?.intOrNull ?: continue

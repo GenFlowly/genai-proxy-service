@@ -43,6 +43,12 @@ internal val lenientJson = Json { ignoreUnknownKeys = true }
 /** The longest a runner's long poll for its next job waits, in seconds. */
 const val MAX_NEXT_JOB_WAIT_SECONDS = 25
 
+/** The most events one batch may carry: retrieval's own limit, checked before anything is kept. */
+const val MAX_EVENTS_PER_BATCH = 500
+
+/** The longest event the audit record keeps, in characters: a bigger one wouldn't fit its item. */
+const val MAX_EVENT_CHARS = 300_000
+
 /** How a coding job ended, in its audit record. */
 private const val FINISHED = "finished"
 private const val FAILED = "failed"
@@ -149,10 +155,17 @@ fun Route.registerDesktopRunnerRoutes(
             if (events == null || events.any { !it.hasPositiveSeq() }) {
                 return@post call.respondMessage(HttpStatusCode.BadRequest, DesktopMessage.DESKTOP_EVENTS_INVALID)
             }
+            if (events.size > MAX_EVENTS_PER_BATCH) {
+                return@post call.respondMessage(HttpStatusCode.PayloadTooLarge, DesktopMessage.DESKTOP_EVENTS_TOO_MANY, "max" to MAX_EVENTS_PER_BATCH.toString())
+            }
+            if (events.any { it.toString().length > MAX_EVENT_CHARS }) {
+                return@post call.respondMessage(HttpStatusCode.PayloadTooLarge, DesktopMessage.DESKTOP_EVENT_TOO_LARGE, "max" to MAX_EVENT_CHARS.toString())
+            }
             // Kept before they go on to the run: when the record can't be written, the runner sends
             // the batch again, and the record keeps each event once.
             if (audit != null) {
-                val kept = runCatching { audit.putEvents(jobId, events.map { it.jsonObject }) }
+                // Another account's job, or another runner's, keeps nothing; retrieval then answers 404.
+                val kept = runCatching { audit.putEvents(customerId, runnerId, jobId, events.map { it.jsonObject }) }
                 if (kept.isFailure) {
                     logger.error("Coding audit: events for job {} failed", jobId, kept.exceptionOrNull())
                     return@post call.respondMessage(HttpStatusCode.ServiceUnavailable, DesktopMessage.DESKTOP_UNAVAILABLE)
