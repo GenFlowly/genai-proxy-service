@@ -42,6 +42,29 @@ struct ServerMessageTests {
         #expect(ActivityEvent(json: plain)?.error == nil)
     }
 
+    /// A reply that failed is saved with its error, even with no text; reopening the chat keeps it
+    /// and shows it in the app's wording, next to its activity log (UA-145).
+    @MainActor @Test func aReloadedReplyThatFailedKeepsItsError() throws {
+        let json = try #require(JSONValue.parse(#"""
+        {"promptAndResponseList":[{"prompt":{"prompt":"Fix the build"},"responses":[
+          {"text":"","aiVendor":"OPENAI","messageId":"rm1","error":{"error":"The coding agent was stopped on the Mac.","code":"CODING_AGENT_STOPPED"},
+           "activity":[{"v":2,"at":100,"type":"step.start","id":"code:1","kind":"coding","node":"code","name":"Fix the build"}]},
+          {"text":"Half an answ","aiVendor":"XAI","messageId":"rm2","error":{"error":"Something new went wrong.","code":"NOT_A_CODE_YET"}},
+          {"text":"Hello","aiVendor":"OPENAI","messageId":"rm3"}
+        ]}]}
+        """#))
+        let backend = try #require(BackendGetConversationResponse(json: json))
+
+        let messages = ConversationService.result(conversationId: "c1", backend: backend).blocks[0].responseMessages
+
+        #expect(messages.map(\.messageId) == ["rm1", "rm2", "rm3"])
+        #expect(messages[0].text == "")
+        #expect(messages[0].error == "The coding agent was stopped on the Mac.")
+        #expect(messages[0].activity.count == 1)
+        #expect(messages[1].error == "Something new went wrong.")
+        #expect(messages[2].error == nil)
+    }
+
     /// Localizable.strings holds the same serverMessages text as the web's translation.json.
     @Test func theCatalogMatchesTheWeb() throws {
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

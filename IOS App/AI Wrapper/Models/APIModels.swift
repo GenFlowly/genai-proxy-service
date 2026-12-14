@@ -310,6 +310,8 @@ struct BackendGetConversationResponse {
         var tokensReadFromCache: Int?
         var costUsd: Double?
         var stopReason: String?
+        /// How the turn failed, when it did: the message its stream's error carried.
+        var error: ServerMessage?
         /// The turn's activity log (the `ac` events), as persisted with the message.
         var activity: [ActivityEvent]
         var webSources: [WebSource]?
@@ -355,6 +357,7 @@ struct BackendGetConversationResponse {
                         tokensReadFromCache: r["tokensReadFromCache"]?.int,
                         costUsd: r["costUsd"]?.double,
                         stopReason: r["stopReason"]?.string,
+                        error: r["error"].flatMap { $0["error"]?.string != nil || $0["code"]?.string != nil ? ServerMessage(json: $0) : nil },
                         activity: r["activity"]?.array?.compactMap(ActivityEvent.init(json:)) ?? [],
                         webSources: r["webSources"]?.array?.compactMap(WebSource.init(json:)),
                         generatedAttachments: r["generatedAttachments"]?.array?.compactMap(Self.attachment),
