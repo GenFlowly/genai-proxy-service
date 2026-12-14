@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import fs from 'fs';
-import { launchApp, LaunchedApp, LIVE, LIVE_PROFILE_DIR, screenshotOnFailure } from './app';
+import { launchApp, LaunchedApp, LIVE, LIVE_PROFILE_DIR, runnerState, screenshotOnFailure, windowTitled } from './app';
 
 /**
  * Live mode: the app shows localhost:3000 against the local stack, with the profile signed in
@@ -113,6 +113,42 @@ routes:
       await expect(window.getByTestId(`${steps}-reply-name-${coding.nodeId}`)).toHaveValue('Code report');
     } finally {
       await api('DELETE', `/agents/${agentId}`);
+    }
+  });
+
+  test('a server added in Settings → Connectors is in the Preferences window, waiting for its secret', async () => {
+    test.setTimeout(90_000);
+    // The runner signs in from the window's calls to our API, which this web app makes to :8083 directly.
+    launched = await launchApp({ userDataDir: LIVE_PROFILE_DIR, env: { GENFLOWLY_API_ORIGIN: 'http://localhost:8083' } });
+    const { app, window } = launched;
+    await expectSignedIn(window);
+    await expect.poll(async () => (await runnerState(app)).kind, { timeout: 30_000 }).toBe('connected');
+    const name = `E2E local ${Date.now()}`;
+    await window.goto('http://localhost:3000/settings/connectors');
+    await window.getByTestId('add-connector').click();
+    await window.getByTestId('choose-local-server').click();
+    const form = window.getByTestId('local-connector-form');
+    await expect(form.locator('input[type="password"]')).toHaveCount(0);
+    // The web's text fields are named by their placeholders.
+    await form.getByPlaceholder('e.g. Playwright').fill(name);
+    await form.getByPlaceholder('npx').fill('node');
+    await form.getByTestId('local-args').fill('server.js');
+    await form.getByTestId('local-secret-names').fill('E2E_TOKEN');
+    await form.getByTestId('save-local-server').click();
+    const row = window.locator('[data-testid^="connector-row-"]', { hasText: name });
+    await expect(row).toContainText('Not started on a Mac yet', { timeout: 15_000 });
+    const serverId = (await row.getAttribute('data-testid'))!.replace('connector-row-', '');
+    window.on('dialog', (dialog) => void dialog.accept());
+    try {
+      await app.evaluate(() => (globalThis as unknown as { __unbiaseRunner: { openPreferences(): void } }).__unbiaseRunner.openPreferences());
+      const preferences = await windowTitled(app, 'Preferences');
+      const listed = preferences.getByTestId('local-servers').locator(`tr[data-server="${serverId}"]`);
+      await expect(listed).toContainText(name, { timeout: 15_000 });
+      await expect(listed.locator('[data-secret="E2E_TOKEN"]')).toContainText('E2E_TOKEN: not set');
+    } finally {
+      await window.bringToFront();
+      await window.getByTestId(`disconnect-connector-${serverId}`).click();
+      await expect(row).toHaveCount(0, { timeout: 15_000 });
     }
   });
 

@@ -1,4 +1,4 @@
-import { _electron as electron, ElectronApplication, Page, TestInfo } from '@playwright/test';
+import { _electron as electron, ElectronApplication, expect, Page, TestInfo } from '@playwright/test';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -63,6 +63,16 @@ export async function recordExternalOpens(app: ElectronApplication): Promise<voi
 
 export function externalOpens(app: ElectronApplication): Promise<string[]> {
   return app.evaluate(() => (globalThis as unknown as OpenRecorder).__opened ?? []);
+}
+
+/** The app's window with this title, once it is open. */
+export async function windowTitled(app: ElectronApplication, title: string): Promise<Page> {
+  let found: Page | undefined;
+  await expect.poll(async () => {
+    for (const page of app.windows()) if ((await page.title().catch(() => '')) === title) found = page;
+    return !!found;
+  }, { timeout: 15_000 }).toBe(true);
+  return found!;
 }
 
 /** On a failure, keeps a screenshot of the window with the test's results. */

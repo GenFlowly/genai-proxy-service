@@ -6,7 +6,7 @@ import os from 'os';
 import path from 'path';
 import { fixturePath } from '../fake-cli/fakeCli';
 import { contractJob, FakeServer } from '../fake-server/fakeServer';
-import { launchApp, LaunchedApp, LIVE, runnerState, screenshotOnFailure } from './app';
+import { launchApp, LaunchedApp, LIVE, runnerState, screenshotOnFailure, windowTitled } from './app';
 
 interface JobProbe {
   __unbiaseRunner?: { job(): string | null; workspaces(): { name: string; folder: string }[] };
@@ -33,15 +33,6 @@ function processRunning(marker: string): boolean {
 
 function runningJob(app: ElectronApplication): Promise<string | null> {
   return app.evaluate(() => (globalThis as unknown as JobProbe).__unbiaseRunner!.job());
-}
-
-async function windowTitled(app: ElectronApplication, title: string): Promise<Page> {
-  let found: Page | undefined;
-  await expect.poll(async () => {
-    for (const page of app.windows()) if ((await page.title().catch(() => '')) === title) found = page;
-    return !!found;
-  }, { timeout: 15_000 }).toBe(true);
-  return found!;
 }
 
 /** Screenshots for the issue, when E2E_SHOT_DIR names a folder. */
