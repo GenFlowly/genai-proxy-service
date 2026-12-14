@@ -15,6 +15,36 @@ const TEAM_ID = 'FQ229A9NBM';
 const MINIMUM_MACOS = '12.0';
 const ENTITLEMENTS = path.join(ROOT, 'distribution', 'entitlements.mac.plist');
 
+/**
+ * Electron's switches built into its binary, set off where the app doesn't need them (Electron's
+ * security checklist: change the fuses you can). Nothing can run the signed app as plain Node or hand
+ * it NODE_OPTIONS or a debugger, it loads only its own checked app.asar, and its cookies are encrypted.
+ */
+const FUSES = {
+  RunAsNode: false,
+  EnableNodeOptionsEnvironmentVariable: false,
+  EnableNodeCliInspectArguments: false,
+  EnableEmbeddedAsarIntegrityValidation: true,
+  OnlyLoadAppFromAsar: true,
+  EnableCookieEncryption: true,
+};
+
+/**
+ * Sets FUSES in each architecture's Electron before the app is merged and signed. A single Apple
+ * silicon build gets its ad hoc signature back so it still opens unsigned; a universal one is merged
+ * from both and signed whole, and the two halves must match.
+ */
+function setFuses({ universal }) {
+  return async ({ buildPath, platform, arch }) => {
+    const { flipFuses, FuseVersion, FuseV1Options } = await import('@electron/fuses');
+    await flipFuses(path.join(buildPath, 'Electron.app'), {
+      version: FuseVersion.V1,
+      resetAdHocDarwinSignature: !universal && platform === 'darwin' && arch === 'arm64',
+      ...Object.fromEntries(Object.entries(FUSES).map(([name, on]) => [FuseV1Options[name], on])),
+    });
+  };
+}
+
 function bundleId(target) {
   return target === 'production' ? 'com.unbiase.code' : `com.unbiase.code.${target}`;
 }
@@ -50,6 +80,7 @@ function packagerOptions(target, { arch = process.arch, build, sign, notarize, n
     },
     asar: true,
     prune: true,
+    afterExtract: [setFuses({ universal: arch === 'universal' })],
     ignore: [
       /^\/src($|\/)/,
       /^\/test($|\/)/,
@@ -81,7 +112,7 @@ async function packageApp(target, options) {
   }
 }
 
-module.exports = { TARGETS, TEAM_ID, MINIMUM_MACOS, ENTITLEMENTS, bundleId, packagerOptions, packageApp };
+module.exports = { TARGETS, TEAM_ID, MINIMUM_MACOS, ENTITLEMENTS, FUSES, bundleId, packagerOptions, packageApp };
 
 if (require.main === module) {
   packageApp(process.argv[2] || 'development')

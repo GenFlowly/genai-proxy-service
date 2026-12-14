@@ -15,7 +15,7 @@ const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { packageApp, TEAM_ID, MINIMUM_MACOS, bundleId } = require('./package');
+const { packageApp, TEAM_ID, MINIMUM_MACOS, FUSES, bundleId } = require('./package');
 
 const ROOT = path.join(__dirname, '..');
 const { productName, version } = require(path.join(ROOT, 'package.json'));
@@ -94,6 +94,12 @@ function verify({ app, dmg, target, signed, notarized }) {
       const wrong = Object.entries(expected).filter(([name, value]) => key(name) !== value);
       if (wrong.length) throw new Error(wrong.map(([name, value]) => `${name} is ${key(name)}, not ${value}`).join('; '));
       return `${bundleId(target)} ${version} (${key('CFBundleVersion')})`;
+    }),
+    check('fuses: not runnable as Node, only its own app.asar', null, () => {
+      const read = run(process.execPath, [path.join(ROOT, 'node_modules', '@electron', 'fuses', 'dist', 'bin.js'), 'read', '--app', app]);
+      const wrong = Object.entries(FUSES).filter(([name, on]) => !read.includes(`${name} is ${on ? 'Enabled' : 'Disabled'}`));
+      if (wrong.length) throw new Error(wrong.map(([name, on]) => `${name} isn't ${on ? 'on' : 'off'}`).join('; '));
+      return Object.keys(FUSES).length + ' set';
     }),
     check('codesign --verify --deep --strict', unsigned, () => run('codesign', ['--verify', '--deep', '--strict', app])),
     check('hardened runtime, Developer ID, our team', unsigned, () => {

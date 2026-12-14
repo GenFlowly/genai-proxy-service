@@ -14,6 +14,7 @@ interface PackagerOptions {
 /* eslint-disable @typescript-eslint/no-require-imports */
 const packaging = require('../scripts/package.js') as {
   packagerOptions(target: string, options?: Record<string, unknown>): PackagerOptions;
+  FUSES: Record<string, boolean>;
   bundleId(target: string): string;
   ENTITLEMENTS: string;
   TEAM_ID: string;
@@ -48,6 +49,19 @@ describe('the manifest', () => {
       extendInfo: { LSMinimumSystemVersion: '12.0', ITSAppUsesNonExemptEncryption: false, ElectronTeamID: 'FQ229A9NBM' },
     });
     expect(packaging.packagerOptions('production', { now: NOW }).buildVersion).toBe(version);
+  });
+
+  it("sets Electron's fuses before signing: no running as Node, only its own checked app.asar", () => {
+    expect(packaging.FUSES).toEqual({
+      RunAsNode: false,
+      EnableNodeOptionsEnvironmentVariable: false,
+      EnableNodeCliInspectArguments: false,
+      EnableEmbeddedAsarIntegrityValidation: true,
+      OnlyLoadAppFromAsar: true,
+      EnableCookieEncryption: true,
+    });
+    const hooks = packaging.packagerOptions('production', { now: NOW }).afterExtract as unknown[];
+    expect(hooks).toHaveLength(1);
   });
 
   it('builds universal only when asked', () => {
