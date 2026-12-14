@@ -117,7 +117,11 @@
 }
 
 .toolActions {
-    display: flex;
+    // A PillButton's min-width is min(120px, 100%), which can't size a flex box around it:
+    // each button gets a column at least that wide instead.
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(120px, max-content);
     align-items: center;
     gap: 0.5rem;
     flex-shrink: 0;
