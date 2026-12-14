@@ -268,7 +268,7 @@ object GraphDataFlow {
             val from = c["from"]?.jsonPrimitive?.content ?: return@forEach
             val key = c["condition_key"]?.jsonPrimitive?.contentOrNull ?: return@forEach
             val type = c["condition_type"]?.jsonPrimitive?.contentOrNull
-            if (type == "tool_route" || type == "rules" || from !in outKeys) return@forEach
+            if (type == "tool_route" || type == "rules" || type == "approval" || from !in outKeys) return@forEach
             if (key !in outKeys.getValue(from) && key !in builtins) {
                 issue(from, "routes",
                     if (key in writtenAnywhere) AgentMessage.AGENT_STEP_ROUTES_BEFORE_WRITTEN else AgentMessage.AGENT_STEP_ROUTES_ON_UNWRITTEN,

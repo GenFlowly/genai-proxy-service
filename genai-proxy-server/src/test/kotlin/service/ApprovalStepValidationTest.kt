@@ -53,6 +53,13 @@ class ApprovalStepValidationTest {
     private fun codes(result: GraphDataFlow.Result) = result.issues.map { it.code }
 
     @Test
+    fun `the editor's empty condition key on an Approval route is no routing value to check`() {
+        val result = check(conditional = listOf(
+            """{"from":"A","condition_key":"","condition_type":"approval","routes":$goodRoutes}"""))
+        assertEquals(emptyList(), result.issues)
+    }
+
+    @Test
     fun `an Approval step that sends back to the step it shows is accepted, and later steps read what it saves`() {
         val result = check()
         assertEquals(emptyList(), result.issues)
