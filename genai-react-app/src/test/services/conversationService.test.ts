@@ -155,6 +155,54 @@ describe('conversationService', () => {
         ]);
     });
 
+    test('getConversation keeps a reply that failed with no text, with its error in the app\'s wording', async () => {
+        const codingStart = { v: 2, at: 100, type: 'step.start', id: 'code:1', kind: 'coding', node: 'code', name: 'Fix the build' };
+        mockFetchWithRetry.mockResolvedValue({
+            ok: true,
+            json: jest.fn().mockResolvedValue({
+                promptAndResponseList: [{
+                    prompt: { instructionId: '', instructionVersion: '', prompt: 'Fix the build' },
+                    responses: [
+                        {
+                            text: '', aiVendor: 'OPENAI', conversationId: 'c1', messageId: 'rm1', activity: [codingStart],
+                            error: { error: 'The coding agent was stopped on the Mac.', code: 'CODING_AGENT_STOPPED' },
+                        },
+                        {
+                            text: 'Half an answ', aiVendor: 'XAI', conversationId: 'c1', messageId: 'rm2',
+                            error: { error: 'Something new went wrong.', code: 'NOT_A_CODE_YET', detail: '502 upstream' },
+                        },
+                    ],
+                }],
+            }),
+        });
+
+        const result = await getConversation(mockToken, mockConversationId);
+
+        const [stopped, partial] = result!.blocks[0].responseMessages;
+        expect(stopped).toEqual(expect.objectContaining({
+            messageId: 'rm1', text: '', error: 'The coding agent was stopped on the Mac.', isLoading: false,
+        }));
+        expect(stopped.activity).toHaveLength(1);
+        // A code this app doesn't know keeps the server's English
+        expect(partial).toEqual(expect.objectContaining({ messageId: 'rm2', text: 'Half an answ', error: 'Something new went wrong.' }));
+    });
+
+    test('getConversation gives a reply that did not fail no error', async () => {
+        mockFetchWithRetry.mockResolvedValue({
+            ok: true,
+            json: jest.fn().mockResolvedValue({
+                promptAndResponseList: [{
+                    prompt: { instructionId: '', instructionVersion: '', prompt: 'Hi' },
+                    responses: [{ text: 'Hello', aiVendor: 'OPENAI', conversationId: 'c1', messageId: 'rm1' }],
+                }],
+            }),
+        });
+
+        const result = await getConversation(mockToken, mockConversationId);
+
+        expect(result!.blocks[0].responseMessages[0]).not.toHaveProperty('error');
+    });
+
     test("getConversation shows a saved reply's failed step in the app's wording by its code", async () => {
         const failedStep = {
             v: 2, at: 900, type: 'step.end', id: 'a', kind: 'llm', node: 'a', name: 'A', error: 'x',

@@ -9,7 +9,8 @@ import { AttachmentRef } from '../models/attachment.models';
 import { AIVendor } from '../constants/vendors';
 import { SearchUserResponse } from '../models/user.models';
 import { parseServerDate } from '../utils/timeUtils';
-import { translatedActivity } from '../utils/serverMessage';
+import { ServerMessage, serverMessageText, translatedActivity } from '../utils/serverMessage';
+import i18n from '../i18n';
 
 export type ConversationRole = 'OWNER' | 'EDIT' | 'VIEW';
 
@@ -41,6 +42,8 @@ interface BackendResponse {
     costUsd?: number | null;
     /** Vendor's raw finish reason for the turn (end_turn / max_tokens / refusal / …) */
     stopReason?: string | null;
+    /** How the turn failed, when it did: the message its stream's error carried */
+    error?: ServerMessage | null;
     /** The turn's activity log (the "ac" events), as persisted with the message */
     activity?: ActivityEvent[] | null;
     webSources?: WebSource[] | null;
@@ -133,8 +136,9 @@ export async function getConversation(
             // for a durable run still generating — the latter must survive so the
             // client can render the loading card and reattach to its stream. A
             // reply with only a stop reason (stopped before any text, or a
-            // refusal) is kept too: its note is all that explains the empty card.
-            if (resp && (resp.text || resp.inFlight || resp.stopReason)) {
+            // refusal) or an error (a step that failed) is kept too: its note
+            // or error is all that explains the empty card.
+            if (resp && (resp.text || resp.inFlight || resp.stopReason || resp.error)) {
                 // Map backend vendor string to frontend Enum if possible, default to something safe or keep string
                 const vendor = (resp.aiVendor as AIVendor) || AIVendor.OPENAI;
 
@@ -155,6 +159,7 @@ export async function getConversation(
                     tokensReadFromCache: resp.tokensReadFromCache ?? null,
                     costUsd: resp.costUsd ?? null,
                     stopReason: resp.stopReason ?? null,
+                    ...(resp.error ? { error: serverMessageText(resp.error, i18n.t('errors.ai.generateTextStreamFailed')) } : {}),
                     // An in-flight placeholder's log continues over the reattach
                     // stream, which replays it from the start.
                     activity: resp.inFlight ? [] : (resp.activity ?? []).filter(isActivityEvent).map(translatedActivity),
