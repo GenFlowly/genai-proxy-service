@@ -62,6 +62,8 @@
     gap: 0.25rem;
     flex: 1;
     min-width: 0;
+    // Stacked on a phone, so a long command line ends in an ellipsis instead of running off
+    max-width: 100%;
 
     .connectorLabel {
         font-weight: 600;
@@ -75,6 +77,12 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+    }
+
+    .connectorTools {
+        font-size: 0.8125rem;
+        color: $color-text-muted;
+        overflow-wrap: anywhere;
     }
 }
 
@@ -96,7 +104,11 @@
 }
 
 .connectorActions {
-    display: flex;
+    // A PillButton's min-width is min(120px, 100%), which can't size a flex box around it:
+    // each button gets a column at least that wide instead.
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(120px, max-content);
     align-items: center;
     gap: 0.5rem;
     flex-shrink: 0;
@@ -183,6 +195,17 @@
     flex-direction: column;
     gap: 0.25rem;
     max-width: 24rem;
+}
+
+.textField {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+.linesInput {
+    font-family: monospace;
+    resize: vertical;
 }
 
 .chooserOptions {

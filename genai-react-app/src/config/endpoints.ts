@@ -100,6 +100,8 @@ export const endpoints = {
     connectorOpenApiImport: `${BASE}${API_PREFIX}/connectors/openapi/import`,
     connectorMcpDiscover: `${BASE}${API_PREFIX}/connectors/mcp/discover`,
     connectorMcpConnect: `${BASE}${API_PREFIX}/connectors/mcp/connect`,
+    localMcpServers: `${BASE}${API_PREFIX}/local-mcp-servers`,
+    localMcpServer: (id: string) => `${BASE}${API_PREFIX}/local-mcp-servers/${encodeURIComponent(id)}`,
     developerApiKeys: `${BASE}${API_PREFIX}/developer/api-keys`,
     developerApiKey: (keyId: string) => `${BASE}${API_PREFIX}/developer/api-keys/${keyId}`,
     attachments: `${BASE}${API_PREFIX}/attachments`,

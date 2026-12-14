@@ -13,7 +13,10 @@ import {
     MCP_AUTH_HEADERS,
     MCP_CREDENTIAL_KEY,
     McpDiscoveryResult,
+    SaveLocalMcpServerRequest,
     SpecPreviewResult,
+    addLocalMcpServer,
+    changeLocalMcpServer,
     connectMcpConnector,
     credentialKeysForOperations,
     disconnectConnector,
@@ -33,6 +36,30 @@ const AUTH_TYPE = 'api_key'
 const TOOLS_PATH = '/settings/tools'
 
 const isHttps = (url: string): boolean => url.trim().toLowerCase().startsWith('https://')
+
+/** One entry per non-empty line: arguments and secret names are typed one per line. */
+const linesOf = (text: string): string[] => text.split('\n').map(line => line.trim()).filter(Boolean)
+
+/** The first name listed twice, if any. */
+const repeatedName = (names: string[]): string | undefined => (
+    names.find((name, index) => names.indexOf(name) !== index)
+)
+
+/** A local server no Mac has started yet, so it has no tools to show. */
+const notStarted = (connector: Connector): boolean => (
+    connector.kind === 'local' && !connector.local?.toolsReportedAt
+)
+
+/** The tools a Mac reported for a local server, by name; empty for other kinds. */
+const reportedToolNames = (connector: Connector): string[] => (
+    connector.kind === 'local' ? (connector.local?.tools ?? []).map(tool => tool.name) : []
+)
+
+interface LocalFieldErrors {
+    name?: string
+    command?: string
+    secretNames?: string
+}
 
 /**
  * Connectors: one thing connected, many tools out of it. Both flows are two
@@ -78,6 +105,17 @@ export function ConnectorsSettings(): React.ReactElement {
     const [label, setLabel] = useState('')
     const [connecting, setConnecting] = useState(false)
 
+    // A server on the Mac: added here, started only by the Mac app. No secret
+    // value is ever typed on this page, only the names the Mac app asks for.
+    const [editingLocalId, setEditingLocalId] = useState<string | null>(null)
+    const [localName, setLocalName] = useState('')
+    const [localCommand, setLocalCommand] = useState('')
+    const [localArgs, setLocalArgs] = useState('')
+    const [localSecretNames, setLocalSecretNames] = useState('')
+    const [localFieldErrors, setLocalFieldErrors] = useState<LocalFieldErrors>({})
+    const [localError, setLocalError] = useState<string | null>(null)
+    const [savingLocal, setSavingLocal] = useState(false)
+
     const loadConnectors = useCallback(async () => {
         if (!isAuthenticated || !customerId) return
         try {
@@ -110,6 +148,13 @@ export function ConnectorsSettings(): React.ReactElement {
         setDiscovery(null)
         setDiscoverError(null)
         setLabel('')
+        setEditingLocalId(null)
+        setLocalName('')
+        setLocalCommand('')
+        setLocalArgs('')
+        setLocalSecretNames('')
+        setLocalFieldErrors({})
+        setLocalError(null)
     }
 
     const handleAddConnector = () => {
@@ -290,17 +335,72 @@ export function ConnectorsSettings(): React.ReactElement {
         }
     }
 
+    const handleEditLocal = (connector: Connector) => {
+        const server = connector.local
+        if (!server) return
+        resetFlow()
+        setChooserOpen(false)
+        setFlow('local')
+        setEditingLocalId(server.id)
+        setLocalName(server.name)
+        setLocalCommand(server.command)
+        setLocalArgs(server.args.join('\n'))
+        setLocalSecretNames(server.secretNames.join('\n'))
+    }
+
+    const validateLocal = (request: SaveLocalMcpServerRequest): boolean => {
+        const errors: LocalFieldErrors = {}
+        if (!request.name) errors.name = t('settingsPage.connectorsSettings.errorLocalNameRequired')
+        if (!request.command) errors.command = t('settingsPage.connectorsSettings.errorLocalCommandRequired')
+        const repeated = repeatedName(request.secretNames)
+        if (repeated) errors.secretNames = t('settingsPage.connectorsSettings.errorSecretNameRepeated', { name: repeated })
+        setLocalFieldErrors(errors)
+        return Object.keys(errors).length === 0
+    }
+
+    const handleSaveLocal = async () => {
+        if (!requireAuth()) return
+        const request: SaveLocalMcpServerRequest = {
+            name: localName.trim(),
+            command: localCommand.trim(),
+            args: linesOf(localArgs),
+            secretNames: linesOf(localSecretNames),
+        }
+        if (!validateLocal(request)) return
+        try {
+            setSavingLocal(true)
+            setLocalError(null)
+            const token = await getAccessTokenSilently()
+            if (editingLocalId) await changeLocalMcpServer(token, editingLocalId, request)
+            else await addLocalMcpServer(token, request)
+            showToast(editingLocalId
+                ? t('settingsPage.connectorsSettings.localSavedToast')
+                : t('settingsPage.connectorsSettings.localAddedToast'))
+            handleCloseFlow()
+            await loadConnectors()
+        } catch (error: any) {
+            console.error(error)
+            setLocalError(error.message || t('settingsPage.connectorsSettings.localSaveErrorToast'))
+        } finally {
+            setSavingLocal(false)
+        }
+    }
+
     const handleDisconnect = async (connector: Connector) => {
-        const confirmed = window.confirm(t('settingsPage.connectorsSettings.disconnectConfirm', {
-            label: connector.label,
-            count: connector.toolCount,
-        }))
+        const confirmed = window.confirm(connector.kind === 'local'
+            ? t('settingsPage.connectorsSettings.removeLocalConfirm', { label: connector.label })
+            : t('settingsPage.connectorsSettings.disconnectConfirm', {
+                label: connector.label,
+                count: connector.toolCount,
+            }))
         if (!confirmed) return
         try {
             setBusyConnectorId(connector.id)
             const token = await getAccessTokenSilently()
             await disconnectConnector(token, connector.id)
-            showToast(t('settingsPage.connectorsSettings.disconnectedToast'))
+            showToast(connector.kind === 'local'
+                ? t('settingsPage.connectorsSettings.removedLocalToast')
+                : t('settingsPage.connectorsSettings.disconnectedToast'))
             await loadConnectors()
         } catch (error: any) {
             console.error(error)
@@ -382,21 +482,44 @@ export function ConnectorsSettings(): React.ReactElement {
                                 <div className={styles.connectorInfo}>
                                     <span className={styles.connectorLabel}>{connector.label}</span>
                                     <span className={styles.connectorRef}>{connector.ref}</span>
+                                    {reportedToolNames(connector).length > 0 && (
+                                        <span
+                                            className={styles.connectorTools}
+                                            data-testid={`local-tools-${connector.id}`}
+                                        >
+                                            {reportedToolNames(connector).join(', ')}
+                                        </span>
+                                    )}
                                 </div>
                                 <div className={styles.connectorPills}>
                                     <span className={styles.pill}>
                                         {t(`settingsPage.connectorsSettings.kind_${connector.kind}`)}
                                     </span>
-                                    <span className={styles.pill}>
-                                        {t('settingsPage.connectorsSettings.toolCount', { count: connector.toolCount })}
+                                    <span className={styles.pill} data-testid={`connector-tools-${connector.id}`}>
+                                        {notStarted(connector)
+                                            ? t('settingsPage.connectorsSettings.notStartedYet')
+                                            : t('settingsPage.connectorsSettings.toolCount', { count: connector.toolCount })}
                                     </span>
                                 </div>
                                 <div className={styles.connectorActions}>
+                                    {connector.kind === 'local' && connector.local && (
+                                        <PillButton
+                                            onClick={() => handleEditLocal(connector)}
+                                            label={t('settingsPage.connectorsSettings.edit')}
+                                            variant="secondary"
+                                            disabled={busyConnectorId === connector.id}
+                                            data-testid={`edit-connector-${connector.id}`}
+                                        />
+                                    )}
                                     <PillButton
                                         onClick={() => handleDisconnect(connector)}
-                                        label={busyConnectorId === connector.id
-                                            ? t('settingsPage.connectorsSettings.disconnectingLabel')
-                                            : t('settingsPage.connectorsSettings.disconnect')}
+                                        label={connector.kind === 'local'
+                                            ? busyConnectorId === connector.id
+                                                ? t('settingsPage.connectorsSettings.removingLabel')
+                                                : t('settingsPage.connectorsSettings.remove')
+                                            : busyConnectorId === connector.id
+                                                ? t('settingsPage.connectorsSettings.disconnectingLabel')
+                                                : t('settingsPage.connectorsSettings.disconnect')}
                                         variant="danger"
                                         disabled={busyConnectorId === connector.id}
                                         data-testid={`disconnect-connector-${connector.id}`}
@@ -436,6 +559,19 @@ export function ConnectorsSettings(): React.ReactElement {
                             </span>
                             <span className={styles.chooserOptionHelp}>
                                 {t('settingsPage.connectorsSettings.chooseMcpHelp')}
+                            </span>
+                        </button>
+                        <button
+                            type="button"
+                            className={styles.chooserOption}
+                            onClick={() => handleChooseFlow('local')}
+                            data-testid="choose-local-server"
+                        >
+                            <span className={styles.chooserOptionTitle}>
+                                {t('settingsPage.connectorsSettings.chooseLocal')}
+                            </span>
+                            <span className={styles.chooserOptionHelp}>
+                                {t('settingsPage.connectorsSettings.chooseLocalHelp')}
                             </span>
                         </button>
                     </div>
@@ -693,6 +829,102 @@ export function ConnectorsSettings(): React.ReactElement {
                             variant="secondary"
                             disabled={discovering || connecting}
                             data-testid="cancel-connector-form"
+                        />
+                    </div>
+                </div>
+            )}
+
+            {flow === 'local' && (
+                <div className={styles.form} data-testid="local-connector-form">
+                    <h3 className={styles.formTitle}>
+                        {editingLocalId
+                            ? t('settingsPage.connectorsSettings.localEditTitle')
+                            : t('settingsPage.connectorsSettings.localTitle')}
+                    </h3>
+                    <p className={styles.approvalPinned} data-testid="local-note">
+                        {t('settingsPage.connectorsSettings.localNote')}
+                    </p>
+
+                    <section className={styles.section}>
+                        <InputTextWithHint
+                            hint={t('settingsPage.connectorsSettings.localNameHint')}
+                            value={localName}
+                            onChange={e => setLocalName(e.target.value)}
+                            placeholder={t('settingsPage.connectorsSettings.localNamePlaceholder')}
+                        />
+                        {localFieldErrors.name && (
+                            <p className={styles.fieldError} data-testid="local-name-error">{localFieldErrors.name}</p>
+                        )}
+
+                        <InputTextWithHint
+                            hint={t('settingsPage.connectorsSettings.localCommandHint')}
+                            value={localCommand}
+                            onChange={e => setLocalCommand(e.target.value)}
+                            placeholder={t('settingsPage.connectorsSettings.localCommandPlaceholder')}
+                        />
+                        {localFieldErrors.command
+                            ? <p className={styles.fieldError} data-testid="local-command-error">{localFieldErrors.command}</p>
+                            : <p className={styles.fieldHelp}>{t('settingsPage.connectorsSettings.localCommandHelp')}</p>}
+
+                        <label className={styles.textField}>
+                            <span className={styles.fieldLabel}>{t('settingsPage.connectorsSettings.localArgsHint')}</span>
+                            <textarea
+                                className={`${styles.cellInput} ${styles.linesInput}`}
+                                rows={3}
+                                value={localArgs}
+                                onChange={e => setLocalArgs(e.target.value)}
+                                placeholder={t('settingsPage.connectorsSettings.localArgsPlaceholder')}
+                                spellCheck={false}
+                                data-testid="local-args"
+                            />
+                        </label>
+                        <p className={styles.fieldHelp}>{t('settingsPage.connectorsSettings.localArgsHelp')}</p>
+
+                        <label className={styles.textField}>
+                            <span className={styles.fieldLabel}>{t('settingsPage.connectorsSettings.localSecretsHint')}</span>
+                            <textarea
+                                className={`${styles.cellInput} ${styles.linesInput}`}
+                                rows={2}
+                                value={localSecretNames}
+                                onChange={e => setLocalSecretNames(e.target.value)}
+                                placeholder={t('settingsPage.connectorsSettings.localSecretsPlaceholder')}
+                                spellCheck={false}
+                                autoCapitalize="characters"
+                                data-testid="local-secret-names"
+                            />
+                        </label>
+                        {localFieldErrors.secretNames
+                            ? <p className={styles.fieldError} data-testid="local-secrets-error">{localFieldErrors.secretNames}</p>
+                            : <p className={styles.fieldHelp}>{t('settingsPage.connectorsSettings.localSecretsHelp')}</p>}
+                    </section>
+
+                    {localError && (
+                        <div className={styles.errorPanel} data-testid="local-error">
+                            <p className={styles.errorPanelTitle}>
+                                {t('settingsPage.connectorsSettings.localSaveErrorTitle')}
+                            </p>
+                            <p className={styles.errorPanelDetail}>{localError}</p>
+                        </div>
+                    )}
+
+                    <div className={styles.formFooter}>
+                        <PillButton
+                            onClick={handleCloseFlow}
+                            label={t('settingsPage.connectorsSettings.cancel')}
+                            variant="secondary"
+                            disabled={savingLocal}
+                            data-testid="cancel-connector-form"
+                        />
+                        <PillButton
+                            onClick={handleSaveLocal}
+                            label={savingLocal
+                                ? t('settingsPage.connectorsSettings.savingLabel')
+                                : editingLocalId
+                                    ? t('settingsPage.connectorsSettings.saveLocal')
+                                    : t('settingsPage.connectorsSettings.addLocal')}
+                            icon={ICONS.SAVE_ICON}
+                            disabled={savingLocal}
+                            data-testid="save-local-server"
                         />
                     </div>
                 </div>
