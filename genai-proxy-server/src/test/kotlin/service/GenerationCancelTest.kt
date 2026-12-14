@@ -13,11 +13,17 @@ import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -97,8 +103,44 @@ class GenerationCancelTest {
         assertEquals(result.responseMessageId, reply.messageId)
         assertEquals("", reply.text)
         assertEquals("cancelled", reply.stopReason)
-        assertEquals("[$activityEvent]", reply.activityJson)
+        val log = Json.parseToJsonElement(reply.activityJson!!).jsonArray.map { it.jsonObject }
+        assertEquals(activityEvent, log[0].toString())
+        // The step it was stopped in ends there, as stopped
+        assertEquals(listOf("step.end", "n1:1", "true", "empty"), listOf("type", "id", "interrupted", "outcome").map { log[1][it]!!.jsonPrimitive.content })
         assertTrue(relayed.last().contains("\"cancelled\""), "terminal frame: ${relayed.last()}")
+    }
+
+    @Test
+    fun `a step still open when the run is stopped ends at the stop, so the turn's time is right`() = runBlocking {
+        val codingStart = """{"v":2,"at":120,"type":"step.start","id":"code:1","kind":"coding","node":"code","name":"Fix the build"}"""
+        every { runsClient.streamRun("run_1", any()) } returns flow {
+            emit(StreamChunk.Activity(codingStart))
+            stepRelayed.complete(Unit)
+            awaitCancellation()
+        }
+        coEvery { runsClient.cancelRun("run_1") } returns true
+        val result = orchestrator.processTextGenerateStreamRequest(
+            aiConfig, "", "", "fix it", "conv-1", null, "REACT_APP", cust, clientGenerationId = "gen-3"
+        )
+        val frames = async { result.flow.toList() }
+        withTimeout(5_000) { stepRelayed.await() }
+        // The Mac works on the job for a while; nothing is logged meanwhile.
+        delay(1_500)
+
+        assertTrue(withTimeout(1_000) { orchestrator.cancelGeneration(cust, "gen-3") })
+        withTimeout(5_000) { frames.await() }
+
+        val saved = mutableListOf<Message>()
+        coVerify { conversationService.addMessageInConversation(capture(saved)) }
+        val log = Json.parseToJsonElement(saved.single { it.role == "assistant" }.activityJson!!).jsonArray.map { it.jsonObject }
+        val end = log.last()
+        assertEquals("step.end", end["type"]!!.jsonPrimitive.content)
+        assertEquals("code:1", end["id"]!!.jsonPrimitive.content)
+        assertEquals("coding", end["kind"]!!.jsonPrimitive.content)
+        assertEquals(true, end["interrupted"]!!.jsonPrimitive.content.toBoolean())
+        val at = end["at"]!!.jsonPrimitive.long
+        assertTrue(at >= 120 + 1_500, "ended at the stop, about 1.6s in, not at the step's start: $at")
+        assertEquals(at - 120, end["duration_ms"]!!.jsonPrimitive.long)
     }
 
     @Test

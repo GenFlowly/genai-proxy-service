@@ -80,6 +80,12 @@ data class Message(
      */
     val stopReason: String? = null,
     /**
+     * Assistant messages: how the turn failed, when it did — the stream's error as JSON
+     * {"error","code","params","detail"}, the apps translating it by its code. A failed turn
+     * is saved even with no text, so a reload still says what happened. Null otherwise.
+     */
+    val errorJson: String? = null,
+    /**
      * The developer API key whose request produced this turn (user and
      * assistant message alike); null for turns from the apps. The usage
      * rollup attributes the turn's cost to this key.

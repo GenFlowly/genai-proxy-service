@@ -190,6 +190,9 @@ class ConversationService(
                                 costUsd = nextMsg.costUsd,
                                 reasoningCostUsd = nextMsg.reasoningCostUsd,
                                 stopReason = nextMsg.stopReason,
+                                error = nextMsg.errorJson?.let {
+                                    runCatching { webSourcesJsonParser.parseToJsonElement(it) }.getOrNull()
+                                },
                                 activity = nextMsg.activityJson?.let {
                                     runCatching { webSourcesJsonParser.parseToJsonElement(it) }.getOrNull()
                                 }?.let { if (viewerIsAuthor) it else MemoryRedaction.redactActivity(it) },

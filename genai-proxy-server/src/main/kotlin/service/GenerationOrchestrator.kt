@@ -2,6 +2,9 @@ package com.genflowly.service
 
 import com.genflowly.models.api.ResolvedCodingPreference
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import com.genflowly.messages.TurnMessage
 import com.genflowly.models.AIVendor
 import com.genflowly.models.api.InstructionResponse
@@ -691,6 +694,10 @@ class GenerationOrchestrator(
             var capturedGeneratedArtifactsJson: String? = null
             var capturedStopReason: String? = null
             val capturedActivity = mutableListOf<String>()
+            // How far the activity log's clock (ms since the turn started, on the
+            // retrieval server) is behind this one: the smallest gap seen, since
+            // each event can only arrive after its `at`.
+            var activityClockOffsetMs: Long? = null
             val capturedDetails = ActivityDetails()
             var success = false
             var cancelled = false
@@ -810,6 +817,7 @@ class GenerationOrchestrator(
                         is StreamChunk.RunRestarted -> {
                             sb.setLength(0)
                             capturedActivity.clear()
+                            activityClockOffsetMs = null
                             capturedDetails.clear()
                             capturedStopReason = null
                             capturedToolCallsJson = null
@@ -824,7 +832,13 @@ class GenerationOrchestrator(
                         // and after a content_reset any earlier round's reason is
                         // moot — so the final value is the turn's real stop reason.
                         is StreamChunk.StopReason -> capturedStopReason = chunk.reason
-                        is StreamChunk.Activity -> if (!chunk.liveOnly) capturedActivity.add(chunk.json)
+                        is StreamChunk.Activity -> {
+                            ActivityLog.atOf(chunk.json)?.let { at ->
+                                val offset = System.currentTimeMillis() - at
+                                activityClockOffsetMs = minOf(activityClockOffsetMs ?: offset, offset)
+                            }
+                            if (!chunk.liveOnly) capturedActivity.add(chunk.json)
+                        }
                         is StreamChunk.ActivityDetail -> capturedDetails.add(chunk.json)
                         is StreamChunk.ToolCalls -> capturedToolCallsJson = chunk.json
                         is StreamChunk.WebSources -> capturedWebSourcesJson = chunk.json
@@ -854,6 +868,10 @@ class GenerationOrchestrator(
                 // Explicit user cancel (cancelGeneration) — keep the partial text.
                 cancelled = true
                 capturedStopReason = STOP_REASON_CANCELLED
+                // Steps still open end now, so the turn's time is when it was stopped.
+                activityClockOffsetMs?.let { offset ->
+                    capturedActivity.addAll(ActivityLog.stoppedOpenSteps(capturedActivity, System.currentTimeMillis() - offset))
+                }
                 logger.info("Generation {} cancelled — persisting {} streamed char(s)", responseMessageId, sb.length)
             } catch (e: Exception) {
                 logger.error("Error during streaming", e)
@@ -912,16 +930,18 @@ class GenerationOrchestrator(
                         )
                     },
                     activityJson = ActivityLog.toPersistedJson(capturedActivity),
-                    stopReason = capturedStopReason
+                    stopReason = capturedStopReason,
+                    errorJson = capturedError?.let(::errorJsonOf),
                 )
-                // A stopped or interrupted reply is kept even with no text yet
-                // (stopped while thinking, or after a tool-call preamble was
-                // reset), so the vendor's card, its note and its activity log
-                // survive a reload.
-                if (!testRun && (cancelled || (success && (responseText.isNotEmpty() || capturedToolCallsJson != null || interrupted)))) {
+                // A stopped, interrupted or failed reply is kept even with no
+                // text (stopped while thinking, after a tool-call preamble was
+                // reset, or a step that failed), so the vendor's card, its note
+                // or error and its activity log survive a reload.
+                val answered = responseText.isNotEmpty() || capturedToolCallsJson != null || interrupted
+                if (!testRun && (cancelled || (success && (answered || capturedError != null)))) {
                     conversationService.addMessageInConversation(responseMessage)
                     saveActivityDetails(responseMessage, capturedDetails)
-                    if (success && !cancelled) recordProviderStats(customerId, agentId, durableRunId ?: responseMessageId, capturedActivity.toList())
+                    if (success && !cancelled && answered) recordProviderStats(customerId, agentId, durableRunId ?: responseMessageId, capturedActivity.toList())
                 }
                 // A test run's reply isn't saved, but its calls cost what a
                 // chat's do, so they count in usage all the same.
@@ -1083,6 +1103,14 @@ class GenerationOrchestrator(
 
     private val draftJson = Json { ignoreUnknownKeys = true }
 }
+
+/** A stream error as a saved reply keeps it: the message the apps translate by its code. */
+internal fun errorJsonOf(error: StreamChunk.Error): String = buildJsonObject {
+    put("error", error.message)
+    error.code?.let { put("code", it) }
+    if (error.params.isNotEmpty()) putJsonObject("params") { error.params.forEach { (key, value) -> put(key, value) } }
+    error.detail?.let { put("detail", it) }
+}.toString()
 
 /** Stop reason persisted on a reply the user stopped; the clients show a "you stopped" note. */
 private const val STOP_REASON_CANCELLED = "cancelled"

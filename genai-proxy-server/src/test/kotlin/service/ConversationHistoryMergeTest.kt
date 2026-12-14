@@ -236,4 +236,34 @@ class ConversationHistoryMergeTest {
         assertEquals(ShareRole.EDIT, result.role)
         assertEquals(1, result.promptAndResponseList.size)
     }
+
+    @Test
+    fun `a failed reply comes back with its error, even with no text`() = runTest {
+        stubConversation(listOf(
+            userMsg("u1", "fix the build", seq = 1),
+            assistantMsg("a1", "", seq = 2, AIVendor.OPENAI, "gpt-5.4-nano", prev = "u1").copy(
+                errorJson = """{"error":"The coding agent was stopped on the Mac.","code":"CODING_AGENT_STOPPED"}""",
+                activityJson = """[{"v":2,"at":100,"type":"step.start","id":"code:1","kind":"coding","node":"code","name":"Fix the build"}]""",
+            )
+        ))
+
+        val resp = service.getConversationHistory(conv, owner).promptAndResponseList.single().responses!!.single()
+
+        assertEquals("", resp.text)
+        assertEquals(
+            """{"error":"The coding agent was stopped on the Mac.","code":"CODING_AGENT_STOPPED"}""",
+            resp.error.toString(),
+        )
+        assertEquals(1, (resp.activity as kotlinx.serialization.json.JsonArray).size)
+    }
+
+    @Test
+    fun `a reply that didn't fail has no error`() = runTest {
+        stubConversation(listOf(
+            userMsg("u1", "hello", seq = 1),
+            assistantMsg("a1", "hi", seq = 2, AIVendor.OPENAI, "gpt-5.4-nano", prev = "u1")
+        ))
+
+        assertNull(service.getConversationHistory(conv, owner).promptAndResponseList.single().responses!!.single().error)
+    }
 }

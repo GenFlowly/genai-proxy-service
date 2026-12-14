@@ -105,4 +105,42 @@ class ActivityLogTest {
         assertFalse("memories" in out[0])
         assertEquals("""{"core":1,"recalled":0}""", out[0]["counts"].toString())
     }
+
+    @Test
+    fun `a stopped run's open steps end at the stop as interrupted, each with its kind's empty result`() {
+        val events = listOf(
+            """{"v":2,"at":0,"type":"turn.start"}""",
+            """{"v":2,"at":10,"type":"step.start","id":"m:1","kind":"memory","node":"m","name":"Memory"}""",
+            """{"v":2,"at":40,"type":"step.end","id":"m:1","kind":"memory","node":"m","name":"Memory","duration_ms":30}""",
+            """{"v":2,"at":50,"type":"step.start","id":"a:1","kind":"llm","node":"a","name":"Answer"}""",
+            """{"v":2,"at":60,"type":"step.start","id":"t:1","kind":"tools","node":"t","name":"Tools"}""",
+            """{"v":2,"at":70,"type":"step.start","id":"c:1","kind":"coding","node":"c","name":"Fix the build"}""",
+        )
+
+        val ends = ActivityLog.stoppedOpenSteps(events, at = 4_000).map { Json.parseToJsonElement(it).jsonObject }
+
+        assertEquals(listOf("a:1", "t:1", "c:1"), ends.map { it["id"]!!.jsonPrimitive.content })
+        ends.forEach {
+            assertEquals("step.end", it["type"]!!.jsonPrimitive.content)
+            assertEquals("4000", it["at"]!!.jsonPrimitive.content)
+            assertEquals("true", it["interrupted"]!!.jsonPrimitive.content)
+        }
+        assertEquals(listOf("3950", "3940", "3930"), ends.map { it["duration_ms"]!!.jsonPrimitive.content })
+        assertEquals("empty", ends[0]["outcome"]!!.jsonPrimitive.content)
+        assertEquals(JsonArray(emptyList()), ends[1]["calls"])
+        assertEquals(listOf("Answer", "Tools", "Fix the build"), ends.map { it["name"]!!.jsonPrimitive.content })
+        assertNull(ends[2]["outcome"])
+    }
+
+    @Test
+    fun `a run with every step ended adds nothing, and an event's at is read`() {
+        val events = listOf(
+            """{"v":2,"at":10,"type":"step.start","id":"a:1","kind":"llm","node":"a","name":"Answer"}""",
+            """{"v":2,"at":90,"type":"step.end","id":"a:1","kind":"llm","node":"a","name":"Answer","duration_ms":80}""",
+        )
+
+        assertTrue(ActivityLog.stoppedOpenSteps(events, at = 500).isEmpty())
+        assertEquals(90L, ActivityLog.atOf(events[1]))
+        assertNull(ActivityLog.atOf("not json"))
+    }
 }
