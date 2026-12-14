@@ -772,6 +772,8 @@ def _decided(decision: str, round_: int, note: str | None = None) -> dict:
     outcome = {"decision": decision, "round": round_, "max_rounds": 3, "question": "Send this email?", "shown": "Draft"}
     if note:
         outcome["note"] = note
+    if decision == "changes":
+        outcome["sent_back"] = "Draft"
     scratch = {f"approval:{APPROVAL}": outcome, "approval": outcome}
     if decision == "approve":
         scratch["approved"] = AP_DRAFT2 if round_ == 2 else AP_DRAFT1

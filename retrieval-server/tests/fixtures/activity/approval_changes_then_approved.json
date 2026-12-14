@@ -114,10 +114,11 @@
       "duration_ms": 0,
       "outcome": "changes",
       "round": 1,
-      "max_rounds": 3,
+      "maxRounds": 3,
       "question": "Send this email?",
       "shown": "Draft",
-      "note": "Suggest 10am on Thursday, and make it a bit shorter."
+      "note": "Suggest 10am on Thursday, and make it a bit shorter.",
+      "sent_back": "Draft"
     },
     {
       "v": 2,
@@ -212,7 +213,7 @@
       "duration_ms": 0,
       "outcome": "approved",
       "round": 2,
-      "max_rounds": 3,
+      "maxRounds": 3,
       "question": "Send this email?",
       "shown": "Draft"
     },

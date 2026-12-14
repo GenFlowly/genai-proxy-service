@@ -60,7 +60,8 @@ KIND_APPROVAL = "approval"
 STEP_KINDS = (KIND_MEMORY, KIND_LLM, KIND_TOOLS, KIND_INPUT, KIND_CODING, KIND_APPROVAL)
 
 # How an Approval step ended (graph.nodes.approval.OUTCOMES). Its step.end also
-# carries round, max_rounds, question, shown and, after Ask for changes, note.
+# carries round, maxRounds (as an llm step does), question, shown and, after Ask
+# for changes, note and sent_back (the name of the step that rewrites).
 # While it waits the run pauses, and the step ends `interrupted` with none of these.
 APPROVAL_OUTCOMES = ("approved", "changes", "rejected", "no_reply")
 

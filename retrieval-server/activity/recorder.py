@@ -839,12 +839,14 @@ def _approval_payload(output: dict) -> dict:
     fields = {
         "outcome": _APPROVAL_OUTCOMES.get(decided.get("decision"), "rejected"),
         "round": decided.get("round") or 1,
-        "max_rounds": decided.get("max_rounds") or 1,
+        "maxRounds": decided.get("max_rounds") or 1,
         "question": decided.get("question") or "",
         "shown": decided.get("shown") or "",
     }
     if decided.get("note"):
         fields["note"] = decided["note"]
+    if decided.get("sent_back"):
+        fields["sent_back"] = decided["sent_back"]
     return fields
 
 

@@ -138,6 +138,8 @@ class ApprovalStepTest(unittest.IsolatedAsyncioTestCase):
         [first] = await self._asked(app, cfg)
         await app.ainvoke(Command(resume=self._answer(first, "changes", "Suggest 10am, and shorter.")), cfg)
         [second] = await self._asked(app, cfg)
+        first_answer = (await app.aget_state(cfg)).values["scratch"]["approval"]
+        self.assertEqual((first_answer["decision"], first_answer["sent_back"]), (approvals.CHANGES, "Draft"))
 
         rewrite = self.model.calls[1]
         self.assertIsInstance(rewrite[-2], AIMessage)

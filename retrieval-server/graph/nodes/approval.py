@@ -60,7 +60,8 @@ def rounds_of(config: dict) -> int:
     return max(1, min(ROUNDS_LIMIT, rounds))
 
 
-EMPTY_SPEC = {"name": "Approval", "show": "", "show_name": "", "show_key": "", "send_back": None}
+EMPTY_SPEC = {"name": "Approval", "show": "", "show_name": "", "show_key": "", "send_back": None,
+              "send_back_name": ""}
 
 
 def specs(nodes: list[dict]) -> dict[str, dict]:
@@ -85,6 +86,7 @@ def specs(nodes: list[dict]) -> dict[str, dict]:
             "show_name": (shown or {}).get("name") or "",
             "show_key": show_key,
             "send_back": send_back,
+            "send_back_name": by_id[send_back].get("name") or "" if send_back else "",
         }
     return out
 
@@ -140,6 +142,8 @@ def node(node_id: str, spec: dict):
                    "question": question, "shown": spec["show_name"]}
         if answer.note:
             outcome["note"] = answer.note
+        if answer.decision == approvals.CHANGES:
+            outcome["sent_back"] = spec["send_back_name"]
         scratch = {result_key(node_id): outcome, "approval": outcome}
         if answer.decision == approvals.APPROVE:
             scratch["approved"] = content
