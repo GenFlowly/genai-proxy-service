@@ -44,9 +44,13 @@ test.describe('Signing in through the browser, CI mode', () => {
 
   const startSignIn = async (state: string, how: 'navigate' | 'window.open' = 'navigate') => {
     const url = signInUrl(server.url, port, state);
+    // Started just after evaluate returns: the app moves the window to the waiting page at once,
+    // and that navigation would otherwise end the page evaluate is still answering from.
     await launched!.window.evaluate(([target, mode]) => {
-      if (mode === 'navigate') window.location.href = target;
-      else window.open(target);
+      setTimeout(() => {
+        if (mode === 'navigate') window.location.href = target;
+        else window.open(target);
+      }, 0);
     }, [url, how] as const);
     return url;
   };
