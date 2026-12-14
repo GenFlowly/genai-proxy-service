@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { ConnectorsSettings } from './ConnectorsSettings'
 import { useAuth } from '../../../context/AuthContext'
 import { useToast } from '../../../context/ToastContext'
-import { storeToolCredentials } from '../../../services/customerToolsService'
+import { getToolCredentialStatuses, storeToolCredentials } from '../../../services/customerToolsService'
 import {
     addLocalMcpServer,
     changeLocalMcpServer,
@@ -21,6 +21,7 @@ jest.mock('../../../context/ToastContext')
 jest.mock('../../../services/customerToolsService', () => ({
     ...jest.requireActual('../../../services/customerToolsService'),
     storeToolCredentials: jest.fn(),
+    getToolCredentialStatuses: jest.fn(),
 }))
 // The network calls are mocked; the pure helpers stay real, because the key
 // names a credential is filed under are derived by them.
@@ -64,6 +65,7 @@ const mockDiscover = discoverMcpConnector as jest.Mock
 const mockConnect = connectMcpConnector as jest.Mock
 const mockDisconnect = disconnectConnector as jest.Mock
 const mockStoreCredentials = storeToolCredentials as jest.Mock
+const mockCredentialStatuses = getToolCredentialStatuses as jest.Mock
 const mockAddLocal = addLocalMcpServer as jest.Mock
 const mockChangeLocal = changeLocalMcpServer as jest.Mock
 
@@ -212,6 +214,7 @@ describe('ConnectorsSettings', () => {
         })
         mockList.mockResolvedValue({ connectors: [] })
         mockStoreCredentials.mockResolvedValue({})
+        mockCredentialStatuses.mockResolvedValue({ toolCredentialStatuses: [] })
     })
 
     test('renders the empty state', async () => {
@@ -446,6 +449,110 @@ describe('ConnectorsSettings', () => {
             expect(screen.getByTestId('discover-error')).toHaveTextContent('The server refused the connection.')
         })
         expect(screen.queryByTestId('mcp-approval')).not.toBeInTheDocument()
+    })
+
+    describe('a server that needs no key', () => {
+        const DEEPWIKI_URL = 'https://mcp.deepwiki.com/mcp'
+        const DEEPWIKI = { ...DISCOVERY, server_name: 'DeepWiki', tool_count: 1, tools: [DISCOVERY.tools[0]] }
+
+        test('with no key typed and none stored, it is asked and connected without one', async () => {
+            mockDiscover.mockResolvedValue(DEEPWIKI)
+            mockConnect.mockResolvedValue({ connector: NOTION_CONNECTOR, tool: { name: 'deepwiki' } })
+            render(<ConnectorsSettings />)
+            await waitFor(() => expect(screen.getByTestId('add-connector')).toBeInTheDocument())
+
+            await openServerFlow()
+            await userEvent.type(screen.getByPlaceholderText('https://mcp.example.com/mcp'), DEEPWIKI_URL)
+            await userEvent.click(screen.getByTestId('discover-mcp'))
+            await waitFor(() => expect(screen.getByTestId('mcp-approval')).toBeInTheDocument())
+
+            expect(mockStoreCredentials).not.toHaveBeenCalled()
+            expect(mockDiscover).toHaveBeenCalledWith('test-token', { serverUrl: DEEPWIKI_URL, credentialRef: '', headers: {} })
+
+            await userEvent.click(screen.getByTestId('approve-mcp'))
+            await waitFor(() => expect(mockConnect).toHaveBeenCalled())
+            const connectPayload = mockConnect.mock.calls[0][1]
+            expect(connectPayload.credentialRef).toBe('')
+            expect(connectPayload.headers).toEqual({})
+        })
+
+        test('a server that gives itself no name is shown by its host', async () => {
+            mockDiscover.mockResolvedValue({ ...DEEPWIKI, server_name: '' })
+            mockConnect.mockResolvedValue({ connector: NOTION_CONNECTOR, tool: { name: 'deepwiki' } })
+            render(<ConnectorsSettings />)
+            await waitFor(() => expect(screen.getByTestId('add-connector')).toBeInTheDocument())
+
+            await openServerFlow()
+            await userEvent.type(screen.getByPlaceholderText('https://mcp.example.com/mcp'), DEEPWIKI_URL)
+            await userEvent.click(screen.getByTestId('discover-mcp'))
+            await waitFor(() => expect(screen.getByTestId('mcp-approval')).toBeInTheDocument())
+
+            expect(screen.getByTestId('mcp-approval')).toHaveTextContent('mcp.deepwiki.com offers 1 tool.')
+            await userEvent.click(screen.getByTestId('approve-mcp'))
+            await waitFor(() => expect(mockConnect).toHaveBeenCalled())
+            expect(mockConnect.mock.calls[0][1].label).toBe('mcp.deepwiki.com')
+        })
+
+        test('with no key typed but one stored under the name, the stored key is used', async () => {
+            mockCredentialStatuses.mockResolvedValue({
+                toolCredentialStatuses: [{ toolType: 'NOTION', authType: 'api_key', connected: true }],
+            })
+            mockDiscover.mockResolvedValue(DISCOVERY)
+            mockConnect.mockResolvedValue({ connector: NOTION_CONNECTOR, tool: { name: 'notion' } })
+            render(<ConnectorsSettings />)
+            await waitFor(() => expect(screen.getByTestId('add-connector')).toBeInTheDocument())
+
+            await openServerFlow()
+            await userEvent.type(screen.getByPlaceholderText('https://mcp.example.com/mcp'), SERVER_URL)
+            await userEvent.click(screen.getByTestId('discover-mcp'))
+            await waitFor(() => expect(screen.getByTestId('mcp-approval')).toBeInTheDocument())
+
+            expect(mockStoreCredentials).not.toHaveBeenCalled()
+            expect(mockDiscover).toHaveBeenCalledWith('test-token', {
+                serverUrl: SERVER_URL,
+                credentialRef: 'NOTION',
+                headers: { Authorization: 'Bearer {{credential.token}}' },
+            })
+            await userEvent.click(screen.getByTestId('approve-mcp'))
+            await waitFor(() => expect(mockConnect).toHaveBeenCalled())
+            expect(mockConnect.mock.calls[0][1].credentialRef).toBe('NOTION')
+            expect(mockConnect.mock.calls[0][1].headers).toEqual({ Authorization: 'Bearer {{credential.token}}' })
+        })
+
+        test('a server that refuses to be asked without a key says to paste one', async () => {
+            mockDiscover.mockResolvedValue({
+                ok: false, server_name: '', tool_count: 0, tools: [],
+                error: 'Could not reach that MCP server, or it refused the credentials. Check the URL and the key.',
+                code: 'CONNECTOR_DISCOVER_UNREACHABLE',
+            })
+            render(<ConnectorsSettings />)
+            await waitFor(() => expect(screen.getByTestId('add-connector')).toBeInTheDocument())
+
+            await openServerFlow()
+            await userEvent.type(screen.getByPlaceholderText('https://mcp.example.com/mcp'), SERVER_URL)
+            await userEvent.click(screen.getByTestId('discover-mcp'))
+
+            await waitFor(() => expect(screen.getByTestId('discover-error')).toHaveTextContent(
+                'Could not reach that MCP server, or it refused the credentials. Check the URL and the key. '
+                + 'It was asked without a key. If it needs one, paste it in Key above and ask again.'
+            ))
+            expect(screen.getByTestId('connector-key')).toBeInTheDocument()
+        })
+
+        test('a refusal with a key typed says nothing about asking without one', async () => {
+            mockDiscover.mockResolvedValue({ ok: false, server_name: '', tool_count: 0, tools: [], error: 'Refused.' })
+            render(<ConnectorsSettings />)
+            await waitFor(() => expect(screen.getByTestId('add-connector')).toBeInTheDocument())
+
+            await openServerFlow()
+            await userEvent.type(screen.getByPlaceholderText('https://mcp.example.com/mcp'), SERVER_URL)
+            await userEvent.type(screen.getByTestId('connector-key'), SECRET)
+            await userEvent.click(screen.getByTestId('discover-mcp'))
+
+            await waitFor(() => expect(screen.getByTestId('discover-error')).toHaveTextContent('Refused.'))
+            expect(screen.getByTestId('discover-error')).not.toHaveTextContent('without a key')
+            expect(mockCredentialStatuses).not.toHaveBeenCalled()
+        })
     })
 
     test('refuses an address that is not https before anything leaves the browser', async () => {

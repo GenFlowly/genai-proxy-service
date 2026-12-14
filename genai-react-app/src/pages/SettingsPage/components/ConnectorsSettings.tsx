@@ -4,7 +4,7 @@ import { useAuth } from '../../../context/AuthContext'
 import { useToast } from '../../../context/ToastContext'
 import { InputTextWithHint, PillButton } from '@genflowly/component-library'
 import { ICONS } from '../../../constants/icons'
-import { storeToolCredentials } from '../../../services/customerToolsService'
+import { getToolCredentialStatuses, storeToolCredentials } from '../../../services/customerToolsService'
 import {
     Connector,
     ConnectorKind,
@@ -36,6 +36,15 @@ const AUTH_TYPE = 'api_key'
 const TOOLS_PATH = '/settings/tools'
 
 const isHttps = (url: string): boolean => url.trim().toLowerCase().startsWith('https://')
+
+/** The address's host, for a server that gives itself no name. */
+const hostOf = (address: string): string => {
+    try {
+        return new URL(address.trim()).host
+    } catch {
+        return address.trim()
+    }
+}
 
 /** One entry per non-empty line: arguments and secret names are typed one per line. */
 const linesOf = (text: string): string[] => text.split('\n').map(line => line.trim()).filter(Boolean)
@@ -104,6 +113,9 @@ export function ConnectorsSettings(): React.ReactElement {
     const [discovering, setDiscovering] = useState(false)
     const [label, setLabel] = useState('')
     const [connecting, setConnecting] = useState(false)
+    // Asked with no key: none was typed and none is stored under the name, so
+    // the connection is saved without one too
+    const [keyless, setKeyless] = useState(false)
 
     // A server on the Mac: added here, started only by the Mac app. No secret
     // value is ever typed on this page, only the names the Mac app asks for.
@@ -148,6 +160,7 @@ export function ConnectorsSettings(): React.ReactElement {
         setDiscovery(null)
         setDiscoverError(null)
         setLabel('')
+        setKeyless(false)
         setEditingLocalId(null)
         setLocalName('')
         setLocalCommand('')
@@ -274,6 +287,13 @@ export function ConnectorsSettings(): React.ReactElement {
         }
     }
 
+    /** Whether a key is already stored under this name, from an earlier connection. */
+    const hasStoredKey = async (token: string, ref: string): Promise<boolean> => {
+        if (!ref) return false
+        const { toolCredentialStatuses } = await getToolCredentialStatuses(token)
+        return toolCredentialStatuses.some(status => status.toolType === ref && status.connected)
+    }
+
     const handleDiscover = async () => {
         if (!requireAuth() || !validateUrl()) return
         const ref = effectiveCredentialRef()
@@ -284,6 +304,7 @@ export function ConnectorsSettings(): React.ReactElement {
             const token = await getAccessTokenSilently()
             // Stored first: the server is asked with the key in place, and the
             // request below names the key rather than carrying it
+            let withKey = false
             if (secret.trim()) {
                 await storeToolCredentials(token, {
                     toolType: ref,
@@ -291,18 +312,23 @@ export function ConnectorsSettings(): React.ReactElement {
                     credentials: { [MCP_CREDENTIAL_KEY]: secret.trim() },
                 })
                 setSecret('')
+                withKey = true
+            } else {
+                withKey = await hasStoredKey(token, ref)
             }
             const result = await discoverMcpConnector(token, {
                 serverUrl: url.trim(),
-                credentialRef: ref,
-                headers: MCP_AUTH_HEADERS,
+                credentialRef: withKey ? ref : '',
+                headers: withKey ? MCP_AUTH_HEADERS : {},
             })
             if (!result.ok) {
-                setDiscoverError(serverMessageText(result, t('settingsPage.connectorsSettings.discoverErrorToast')))
+                const text = serverMessageText(result, t('settingsPage.connectorsSettings.discoverErrorToast'))
+                setDiscoverError(withKey ? text : `${text} ${t('settingsPage.connectorsSettings.keylessFailedHint')}`)
                 return
             }
+            setKeyless(!withKey)
             setDiscovery(result)
-            setLabel(result.server_name)
+            setLabel(result.server_name || hostOf(url))
         } catch (error: any) {
             console.error(error)
             setDiscoverError(error.message || t('settingsPage.connectorsSettings.discoverErrorToast'))
@@ -319,9 +345,9 @@ export function ConnectorsSettings(): React.ReactElement {
             const token = await getAccessTokenSilently()
             await connectMcpConnector(token, {
                 serverUrl: url.trim(),
-                credentialRef: effectiveCredentialRef(),
-                label: label.trim() || discovery.server_name,
-                headers: MCP_AUTH_HEADERS,
+                credentialRef: keyless ? '' : effectiveCredentialRef(),
+                label: label.trim() || discovery.server_name || hostOf(url),
+                headers: keyless ? {} : MCP_AUTH_HEADERS,
                 tools: discovery.tools,
             })
             showToast(t('settingsPage.connectorsSettings.connectedToast', { count: discovery.tools.length }))
@@ -772,7 +798,7 @@ export function ConnectorsSettings(): React.ReactElement {
                             <p className={styles.approvalLead}>
                                 {t('settingsPage.connectorsSettings.approvalLead', {
                                     count: discovery.tools.length,
-                                    server: discovery.server_name,
+                                    server: discovery.server_name || hostOf(url),
                                 })}
                             </p>
                             <p className={styles.fieldHelp}>
@@ -800,7 +826,7 @@ export function ConnectorsSettings(): React.ReactElement {
                                 hint={t('settingsPage.connectorsSettings.approvalLabelHint')}
                                 value={label}
                                 onChange={e => setLabel(e.target.value)}
-                                placeholder={discovery.server_name}
+                                placeholder={discovery.server_name || hostOf(url)}
                             />
                             <p className={styles.fieldHelp}>
                                 {t('settingsPage.connectorsSettings.approvalLabelHelp')}
