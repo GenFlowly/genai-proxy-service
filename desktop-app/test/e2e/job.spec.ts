@@ -6,7 +6,10 @@ import os from 'os';
 import path from 'path';
 import { fixturePath } from '../fake-cli/fakeCli';
 import { contractJob, FakeServer } from '../fake-server/fakeServer';
-import { FAKE_CODEX_ENV, launchApp, LaunchedApp, LIVE, runnerState, screenshotOnFailure, windowTitled } from './app';
+import {
+  CLAIM_MS, closeApp, FAKE_CODEX_ENV, JOB_RUN_MS, JOB_TEST_MS, jobEnded, launchApp, LaunchedApp, LIVE, runDialog, runnerState,
+  runFoldersOf, screenshotOnFailure, sinceClaim, windowTitled,
+} from './app';
 
 interface JobProbe {
   __unbiaseRunner?: { job(): string | null; workspaces(): { name: string; folder: string }[] };
@@ -58,7 +61,7 @@ test.describe('Coding jobs, CI mode', () => {
 
   test.afterEach(async ({}, testInfo) => {
     await screenshotOnFailure(launched?.window, testInfo);
-    await launched?.app.close();
+    await closeApp(launched?.app);
     launched = undefined;
     await server.stop();
     fs.rmSync(repo, { recursive: true, force: true });
@@ -69,11 +72,11 @@ test.describe('Coding jobs, CI mode', () => {
   }
 
   test('a job runs end to end: folder, run dialog, the edit, events and result; the next run in the chat asks nothing', async () => {
-    test.setTimeout(90_000);
+    test.setTimeout(JOB_TEST_MS + JOB_RUN_MS);
     const first = server.queueJob(contractJob({ jobId: 'job_e2e_1', prompt: 'Add a line to README.md.', preferences: ASKING }, SETTINGS));
     launched = await launch('edit-files');
 
-    const dialog = await windowTitled(launched.app, 'Run Claude Code?');
+    const dialog = await runDialog(launched.app, first, 'Run Claude Code?');
     await expect(dialog.getByText('Site fixer')).toBeVisible();
     await expect(dialog.getByText('Fix the build')).toBeVisible();
     await expect(dialog.getByText(repo)).toBeVisible();
@@ -84,7 +87,7 @@ test.describe('Coding jobs, CI mode', () => {
     await keepScreenshot(dialog, 'run-dialog');
     await dialog.getByRole('button', { name: 'Run' }).click();
 
-    await expect.poll(() => first.status, { timeout: 20_000 }).toBe('finished');
+    await jobEnded(first, 'finished', Date.now());
     expect(first.events.map((e) => e.seq)).toEqual(first.events.map((_, i) => i + 1));
     expect(first.events.map((e) => e.type)).toEqual(expect.arrayContaining(['message', 'file_edit', 'usage', 'final']));
     expect(first.result).toMatchObject({
@@ -101,20 +104,20 @@ test.describe('Coding jobs, CI mode', () => {
     await expect.poll(async () => (await runnerState(launched!.app)).kind).toBe('connected');
 
     const second = server.queueJob(contractJob({ jobId: 'job_e2e_2', prompt: 'Add another line.', preferences: SAVED_FOR_CHAT }, SETTINGS));
-    await expect.poll(() => second.status, { timeout: 20_000 }).toBe('finished');
+    await jobEnded(second, 'finished');
     expect(launched.app.windows().length).toBe(1);
     const log = fs.readFileSync(path.join((await runnerState(launched.app)).logs, 'runner.log'), 'utf8');
     expect(log.match(/workspace folder chosen/g)).toHaveLength(1);
   });
 
   test("a Codex job runs on the same runner, from Codex's recorded output: run dialog, the edit, commands, events and result", async () => {
-    test.setTimeout(90_000);
+    test.setTimeout(JOB_TEST_MS);
     const job = server.queueJob(contractJob({ jobId: 'job_e2e_codex', prompt: 'Add a line to README.md, then run git status.', preferences: ASKING },
       { ...SETTINGS, agent: 'codex', model: 'gpt-5.6-sol low' }));
     server.localServers.push(FAKE_LOCAL);
     launched = await launchApp({ startUrl: `${server.url}/`, env: { ...FAKE_CODEX_ENV, FAKE_CLI_FIXTURE: fixturePath('codex', 'happy-path'), GENFLOWLY_TEST_FOLDER: repo } });
 
-    const dialog = await windowTitled(launched.app, 'Run Codex?');
+    const dialog = await runDialog(launched.app, job, 'Run Codex?');
     await expect(dialog.getByText('Add a line to README.md, then run git status.')).toBeVisible();
     // UA-233: Codex's commands run at Read only and at Edit files and run commands, and can read a
     // ticked local server's secrets at both; at Edit files it runs none.
@@ -132,7 +135,7 @@ test.describe('Coding jobs, CI mode', () => {
     await expect(exposed).toBeHidden();
     await dialog.getByRole('button', { name: 'Run' }).click();
 
-    await expect.poll(() => job.status, { timeout: 20_000 }).toBe('finished');
+    await jobEnded(job, 'finished', Date.now());
     const types = job.events.map((e) => e.type);
     expect(types).toEqual(expect.arrayContaining(['message', 'command', 'file_edit', 'usage', 'final']));
     expect(job.events.find((e) => e.type === 'command' && (e as { status?: string }).status === 'finished')).toMatchObject({ command: expect.stringContaining('git status'), exitCode: 0 });
@@ -145,23 +148,23 @@ test.describe('Coding jobs, CI mode', () => {
   });
 
   test('cancelling the run dialog fails the job with "run not approved", and nothing runs', async () => {
-    test.setTimeout(60_000);
+    test.setTimeout(JOB_TEST_MS);
     const job = server.queueJob(contractJob({ jobId: 'job_e2e_cancel', preferences: ASKING }, SETTINGS));
     launched = await launch('edit-files');
-    const dialog = await windowTitled(launched.app, 'Run Claude Code?');
+    const dialog = await runDialog(launched.app, job, 'Run Claude Code?');
     await dialog.getByRole('link', { name: 'Cancel' }).click();
-    await expect.poll(() => job.status, { timeout: 10_000 }).toBe('failed');
+    await jobEnded(job, 'failed', Date.now());
     expect(job.failure).toEqual({ code: 'CODING_AGENT_NOT_APPROVED', params: {} });
     expect(job.events).toEqual([]);
     expect(fs.readFileSync(path.join(repo, 'README.md'), 'utf8')).toBe('# Demo\n');
   });
 
   test('Stop from the server ends the CLI within about 2 s, and the job reads stopped', async () => {
-    test.setTimeout(60_000);
+    test.setTimeout(JOB_TEST_MS);
     const marker = `stop-marker-${Date.now()}`;
     const job = server.queueJob(contractJob({ jobId: 'job_e2e_stop', prompt: marker, preferences: SAVED_FOR_CHAT }, SETTINGS));
     launched = await launch('stopped');
-    await expect.poll(() => job.events.map((e) => `${e.type}:${e.status}`), { timeout: 15_000 }).toEqual(['command:started']);
+    await expect.poll(() => job.events.map((e) => `${e.type}:${e.status}`), { timeout: await sinceClaim(job) }).toEqual(['command:started']);
     expect((await runnerState(launched.app)).label).toBe('Running "Fix the build" in Claude Code');
     expect(processRunning(marker)).toBe(true);
     const held = () => server.runnerCalls().heartbeats.map((r) => (JSON.parse(r.body || '{}') as { jobId?: string | null }).jobId);
@@ -181,11 +184,11 @@ test.describe('Coding jobs, CI mode', () => {
   });
 
   test('quitting the app mid-job ends the CLI and reports the job as stopped', async () => {
-    test.setTimeout(60_000);
+    test.setTimeout(JOB_TEST_MS);
     const marker = `quit-marker-${Date.now()}`;
     const job = server.queueJob(contractJob({ jobId: 'job_e2e_quit', prompt: marker, preferences: SAVED_FOR_CHAT }, SETTINGS));
     launched = await launch('stopped');
-    await expect.poll(() => job.events.map((e) => `${e.type}:${e.status}`), { timeout: 15_000 }).toEqual(['command:started']);
+    await expect.poll(() => job.events.map((e) => `${e.type}:${e.status}`), { timeout: await sinceClaim(job) }).toEqual(['command:started']);
     expect(processRunning(marker)).toBe(true);
     await launched.app.close();
     launched = undefined;
@@ -195,10 +198,8 @@ test.describe('Coding jobs, CI mode', () => {
   });
 
   test("a job's MCP servers: a connector's call goes through the bridge, a local server's call runs with its secret, and nothing is left behind", async () => {
-    test.setTimeout(60_000);
+    test.setTimeout(JOB_TEST_MS);
     const secret = 'tok_E2E_5f4e3d2c';
-    const runFolders = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('unbiase-mcp-'));
-    const before = runFolders();
     const job = server.queueJob(contractJob({
       jobId: 'job_e2e_mcp',
       preferences: { ...SAVED_FOR_CHAT, mcpServers: [
@@ -210,7 +211,7 @@ test.describe('Coding jobs, CI mode', () => {
       FAKE_CLI_FIXTURE: fixturePath('claude-code', 'mcp'), GENFLOWLY_TEST_FOLDER: repo,
       GENFLOWLY_TEST_SECRETS: JSON.stringify({ 'lms_fake/FAKE_TOKEN': secret }),
     } });
-    await expect.poll(() => job.status, { timeout: 30_000 }).toBe('finished');
+    await jobEnded(job, 'finished');
 
     expect(job.mcpCalls).toEqual([{ connector: 'mcp-github', tool: 'search_code', arguments: { q: 'agentPath' } }]);
     const tools = job.events.filter((e) => e.type === 'tool');
@@ -222,7 +223,7 @@ test.describe('Coding jobs, CI mode', () => {
       { name: 'echo', description: 'Returns its text.' },
       { name: 'fail', description: 'Always fails.' },
     ] }]);
-    expect(runFolders()).toEqual(before);
+    expect(runFoldersOf(launched)).toEqual([]);
     const logs = fs.readFileSync(path.join((await runnerState(launched.app)).logs, 'runner.log'), 'utf8');
     expect(`${logs}${JSON.stringify(job.events)}${JSON.stringify(server.requests)}`).not.toContain(secret);
   });
@@ -235,7 +236,7 @@ test.describe('Coding jobs, CI mode', () => {
     const secret = 'typed-into-preferences';
     server.localServers.push(FAKE_LOCAL);
     launched = await launchApp({ startUrl: `${server.url}/`, env: { FAKE_CLI_FIXTURE: fixturePath('claude-code', 'happy-path'), GENFLOWLY_TEST_FOLDER: repo, GENFLOWLY_TEST_SECRETS: '{}' } });
-    await expect.poll(async () => (await runnerState(launched!.app)).kind, { timeout: 20_000 }).toBe('connected');
+    await expect.poll(async () => (await runnerState(launched!.app)).kind, { timeout: CLAIM_MS }).toBe('connected');
     const window = await openPreferences(launched.app);
     const local = () => window.getByTestId('local-servers').locator('tr[data-server="lms_fake"]');
     await expect(local().locator('[data-secret="FAKE_TOKEN"]')).toContainText('not set');
@@ -257,7 +258,7 @@ test.describe('Coding jobs, CI mode', () => {
   });
 
   test("the run dialog offers the account's MCP servers, none ticked; the ticked ones are this run's and are saved with the choice", async () => {
-    test.setTimeout(60_000);
+    test.setTimeout(JOB_TEST_MS);
     server.connectors.push({ id: 'mcp-github', kind: 'mcp', label: 'GitHub' }, { id: 'stripe', kind: 'openapi', label: 'Stripe' });
     server.localServers.push(FAKE_LOCAL);
     const job = server.queueJob(contractJob({ jobId: 'job_e2e_dialog_mcp', preferences: ASKING }, SETTINGS));
@@ -265,7 +266,7 @@ test.describe('Coding jobs, CI mode', () => {
       FAKE_CLI_FIXTURE: fixturePath('claude-code', 'mcp'), GENFLOWLY_TEST_FOLDER: repo,
       GENFLOWLY_TEST_SECRETS: JSON.stringify({ 'lms_fake/FAKE_TOKEN': 'tok_dialog_1' }),
     } });
-    const dialog = await windowTitled(launched.app, 'Run Claude Code?');
+    const dialog = await runDialog(launched.app, job, 'Run Claude Code?');
     const boxes = dialog.locator('input[name=server]');
     await expect(boxes).toHaveCount(2);
     for (const box of await boxes.all()) await expect(box).not.toBeChecked();
@@ -285,7 +286,7 @@ test.describe('Coding jobs, CI mode', () => {
     await expect(exposed).toBeHidden();
     await dialog.getByRole('button', { name: 'Run' }).click();
 
-    await expect.poll(() => job.status, { timeout: 30_000 }).toBe('finished');
+    await jobEnded(job, 'finished', Date.now());
     // In the dialog's order: by name.
     expect(job.start?.mcpServers).toEqual([{ kind: 'local', id: 'lms_fake' }, { kind: 'connector', id: 'mcp-github' }]);
     expect(job.mcpCalls).toEqual([{ connector: 'mcp-github', tool: 'search_code', arguments: { q: 'agentPath' } }]);
@@ -319,23 +320,24 @@ test.describe('Coding jobs, CI mode', () => {
   });
 
   test('a preference saved from the run dialog shows in the open Preferences window', async () => {
-    test.setTimeout(60_000);
+    test.setTimeout(JOB_TEST_MS);
     launched = await launch('edit-files');
     const window = await openPreferences(launched.app);
     await expect(window.getByTestId('coding-preferences')).toContainText('None saved yet.');
     const job = server.queueJob(contractJob({ jobId: 'job_e2e_remember', preferences: ASKING }, SETTINGS));
-    const dialog = await windowTitled(launched.app, 'Run Claude Code?');
+    const dialog = await runDialog(launched.app, job, 'Run Claude Code?');
     await dialog.getByRole('button', { name: 'Run' }).click();
+    const answeredAt = Date.now();
     await expect(window.getByTestId('coding-preferences').locator('tr[data-id="C1"] select')).toHaveValue('edit', { timeout: 10_000 });
-    await expect.poll(() => job.status, { timeout: 20_000 }).toBe('finished');
+    await jobEnded(job, 'finished', answeredAt);
   });
 
   test('clearing a preference in Preferences makes the next run ask', async () => {
-    test.setTimeout(60_000);
+    test.setTimeout(JOB_TEST_MS + JOB_RUN_MS);
     server.savePreference('chat', 'C1', 'edit', 'Fix the build');
     launched = await launch('edit-files');
     const first = server.queueJob(contractJob({ jobId: 'job_e2e_saved', preferences: ASKING }, SETTINGS));
-    await expect.poll(() => first.status, { timeout: 20_000 }).toBe('finished');
+    await jobEnded(first, 'finished');
     expect(launched.app.windows().some((w) => w.url().startsWith('data:') && w.url().includes('Run%20Claude%20Code'))).toBe(false);
 
     const window = await openPreferences(launched.app);
@@ -344,16 +346,16 @@ test.describe('Coding jobs, CI mode', () => {
     await expect(window.getByTestId('coding-preferences')).toContainText('None saved yet.');
 
     const next = server.queueJob(contractJob({ jobId: 'job_e2e_asks', preferences: ASKING }, SETTINGS));
-    const dialog = await windowTitled(launched.app, 'Run Claude Code?');
+    const dialog = await runDialog(launched.app, next, 'Run Claude Code?');
     await dialog.getByRole('link', { name: 'Cancel' }).click();
-    await expect.poll(() => next.status, { timeout: 10_000 }).toBe('failed');
+    await jobEnded(next, 'failed', Date.now());
   });
 
   test('Preferences lists the workspaces on this Mac, and forgets one', async () => {
-    test.setTimeout(60_000);
+    test.setTimeout(JOB_TEST_MS);
     const job = server.queueJob(contractJob({ jobId: 'job_e2e_ws', preferences: SAVED_FOR_CHAT }, SETTINGS));
     launched = await launch('edit-files');
-    await expect.poll(() => job.status, { timeout: 20_000 }).toBe('finished');
+    await jobEnded(job, 'finished');
     const window = await openPreferences(launched.app);
     const spaces = window.getByTestId('workspaces');
     await expect(spaces.getByText('demo', { exact: true })).toBeVisible();
