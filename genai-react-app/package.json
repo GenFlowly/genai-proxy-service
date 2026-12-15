@@ -27,6 +27,7 @@
   },
   "scripts": {
     "start": "react-scripts start",
+    "start:mac": "PORT=3500 BROWSER=none react-scripts start",
     "build": "react-scripts build",
     "test:watch": "react-scripts test --setupFilesAfterEnv '<rootDir>/src/test/setupTests.ts'",
     "test": "react-scripts test --watchAll=false --setupFilesAfterEnv '<rootDir>/src/test/setupTests.ts'",

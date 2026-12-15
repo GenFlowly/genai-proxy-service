@@ -8,7 +8,7 @@ The window shows the live web app, unchanged. The page gets no access to the Mac
 
 | Command | What it does |
 | --- | --- |
-| `npm start` | Builds and opens the app on http://localhost:3500, where the local web app runs for it (`PORT=3500`). |
+| `npm start` | Builds and opens the app on http://localhost:3500. Start the web app for it first with `npm run start:mac` in `genai-react-app/`; ports 3000–4999 are left for other work. |
 | `npm test` | Unit tests (Jest). `npm run test:coverage` adds coverage, with the thresholds in `jest.config.js`. |
 | `npm run lint` | ESLint. |
 | `npm run typecheck` | TypeScript, including the tests. |
