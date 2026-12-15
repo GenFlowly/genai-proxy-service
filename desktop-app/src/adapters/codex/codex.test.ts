@@ -269,6 +269,8 @@ describe('Codex: every recorded line', () => {
     expect(unwrapCommand("/bin/bash -lc 'echo '\\''hi'\\'''")).toBe("echo 'hi'");
     expect(unwrapCommand("/bin/zsh -lc 'a' 'b'")).toBe("/bin/zsh -lc 'a' 'b'");
     expect(unwrapCommand('git status')).toBe('git status');
+    expect(unwrapCommand(`/bin/zsh -lc "sed -n '1,240p' calc.py && echo \\"done\\" \\$HOME"`)).toBe(`sed -n '1,240p' calc.py && echo "done" $HOME`);
+    expect(unwrapCommand('/bin/zsh -lc "a" "b"')).toBe('/bin/zsh -lc "a" "b"');
   });
 
   it('names what a failed turn means', () => {

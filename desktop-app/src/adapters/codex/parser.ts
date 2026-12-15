@@ -20,13 +20,20 @@ const num = (value: unknown): number => (typeof value === 'number' ? value : 0);
 
 /**
  * The command as the person would type it: Codex reports each one wrapped in the login shell
- * (`/bin/zsh -lc 'git status'`), which only repeats itself in the thinking panel.
+ * (`/bin/zsh -lc 'git status'`, or in double quotes when the command has single quotes), which
+ * only repeats itself in the thinking panel. Anything that isn't one quoted string stays as it is.
  */
 export function unwrapCommand(command: string): string {
-  const match = /^(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh -l?c '([\s\S]*)'$/.exec(command);
-  // Inside the quotes, a quote is only ever written '\'' ; anything else isn't one quoted string.
-  if (!match || match[1].replace(/'\\''/g, '').includes("'")) return command;
-  return match[1].replace(/'\\''/g, "'");
+  const shell = /^(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh -l?c (['"])([\s\S]*)\1$/.exec(command);
+  if (!shell) return command;
+  const [, quote, inner] = shell;
+  if (quote === "'") {
+    // Inside single quotes, a quote is only ever written '\'' .
+    return inner.replace(/'\\''/g, '').includes("'") ? command : inner.replace(/'\\''/g, "'");
+  }
+  // Inside double quotes, only \" \\ \$ and \` are escapes; a bare " would end the string.
+  if (/(^|[^\\])(\\\\)*"/.test(inner)) return command;
+  return inner.replace(/\\(["\\$`])/g, '$1');
 }
 
 /** The text of an MCP tool's result or error. */
