@@ -32,17 +32,6 @@ struct MarkdownView: View {
                     MathBlockView(latex: latex, onBand: typography.reader)
                         .padding(.top, top)
                         .padding(.bottom, bottom)
-                case .image(_, let url, let alt, let top, let bottom):
-                    AsyncImage(url: url) { image in
-                        image.resizable().scaledToFit()
-                    } placeholder: {
-                        Text(alt)
-                            .webText(typography.paragraphSize, lineHeight: typography.paragraphSize * typography.lineHeight)
-                            .foregroundStyle(AppTheme.textPrimary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, top)
-                    .padding(.bottom, bottom)
                 }
             }
         }

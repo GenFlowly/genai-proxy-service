@@ -47,12 +47,11 @@ enum MarkdownSegment: Identifiable {
     case code(id: Int, language: String?, code: String, marginTop: CGFloat, marginBottom: CGFloat)
     case table(id: Int, MarkdownTable, marginTop: CGFloat, marginBottom: CGFloat)
     case math(id: Int, latex: String, marginTop: CGFloat, marginBottom: CGFloat)
-    case image(id: Int, url: URL, alt: String, marginTop: CGFloat, marginBottom: CGFloat)
 
     var id: Int {
         switch self {
         case .text(let id, _, _, _), .code(let id, _, _, _, _), .table(let id, _, _, _),
-             .math(let id, _, _, _), .image(let id, _, _, _, _):
+             .math(let id, _, _, _):
             return id
         }
     }
@@ -63,7 +62,6 @@ enum MarkdownSegment: Identifiable {
         case .code(let id, let language, let code, let top, let bottom): return .code(id: id + offset, language: language, code: code, marginTop: top, marginBottom: bottom)
         case .table(let id, let table, let top, let bottom): return .table(id: id + offset, table, marginTop: top, marginBottom: bottom)
         case .math(let id, let latex, let top, let bottom): return .math(id: id + offset, latex: latex, marginTop: top, marginBottom: bottom)
-        case .image(let id, let url, let alt, let top, let bottom): return .image(id: id + offset, url: url, alt: alt, marginTop: top, marginBottom: bottom)
         }
     }
 }
@@ -377,6 +375,36 @@ enum MarkdownParser {
         init(_ s: [MarkdownSegment]) { segments = s }
     }
 
+    /// What an image with no alt text shows as its link: where it is, without the query.
+    static func imageLinkText(_ url: URL) -> String {
+        let place = (url.host ?? "") + url.path
+        return place.isEmpty ? url.absoluteString : place
+    }
+
+    private static let unlabelledImage = try! NSRegularExpression(pattern: #"!\[\]\(<?([^)\s>]+)>?"#)
+
+    /// An image with no alt text has no characters to make a link of, so it gets its place as
+    /// its alt text. Code is left as written.
+    static func labellingImages(_ markdown: String) -> String {
+        guard markdown.contains("![]") else { return markdown }
+        var inFence = false
+        return markdown.components(separatedBy: "\n").map { line -> String in
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") { inFence.toggle(); return line }
+            guard !inFence, line.contains("![]") else { return line }
+            return line.components(separatedBy: "`").enumerated().map { index, part -> String in
+                guard index % 2 == 0 else { return part }
+                let text = part as NSString
+                var out = part
+                for match in unlabelledImage.matches(in: part, range: NSRange(location: 0, length: text.length)).reversed() {
+                    let address = text.substring(with: match.range(at: 1))
+                    let label = URL(string: address).map(imageLinkText) ?? address
+                    out = (out as NSString).replacingCharacters(in: NSRange(location: match.range.location + 2, length: 0), with: label)
+                }
+                return out
+            }.joined(separator: "`")
+        }.joined(separator: "\n")
+    }
+
     static func segments(for markdown: String, options: Options = Options()) -> [MarkdownSegment] {
         segments(for: markdown, options: options, mathLayout: nil)
     }
@@ -622,7 +650,8 @@ enum MarkdownParser {
     /// this one's first block collapses with. `mathLayout`: as in `segments(for:options:mathLayout:)`.
     static func build(_ raw: String, options: Options, afterBlockGap: CGFloat? = nil, mathLayout: Bool? = nil) -> [MarkdownSegment] {
         guard !raw.isEmpty else { return [] }
-        let (source, maths) = extractMath(raw)
+        let (mathless, maths) = extractMath(raw)
+        let source = labellingImages(mathless)
         let linesGrow = mathLayout ?? !maths.isEmpty
         let parseOptions = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: true,
@@ -769,7 +798,7 @@ enum MarkdownParser {
                 break
             }
 
-            // A paragraph holding only a fenced `$$` placeholder or a lone image is its own view.
+            // A paragraph holding only a fenced `$$` placeholder is its own view.
             let plain = String(leaf.runs.characters)
             if case .paragraph = leaf.kind {
                 if plain.hasPrefix(mathOpen + "D"), plain.hasSuffix(mathClose),
@@ -778,15 +807,6 @@ enum MarkdownParser {
                     pendingMargin = typography.blockGap
                     seenFirstBlock = true
                     emit { .math(id: nextId, latex: maths[index], marginTop: marginTop, marginBottom: 0) }
-                    i += 1
-                    continue
-                }
-                let runs = Array(leaf.runs.runs)
-                if runs.count == 1, let url = runs[0].imageURL {
-                    let marginTop = typography.trimsEdges && !seenFirstBlock ? 0 : max(pendingMargin, quoteMargin)
-                    pendingMargin = typography.blockGap
-                    seenFirstBlock = true
-                    emit { .image(id: nextId, url: url, alt: plain, marginTop: marginTop, marginBottom: 0) }
                     i += 1
                     continue
                 }
@@ -923,7 +943,6 @@ enum MarkdownParser {
         case .code(let id, let l, let c, let t, _): return .code(id: id, language: l, code: c, marginTop: t, marginBottom: margin)
         case .table(let id, let table, let t, _): return .table(id: id, table, marginTop: t, marginBottom: margin)
         case .math(let id, let l, let t, _): return .math(id: id, latex: l, marginTop: t, marginBottom: margin)
-        case .image(let id, let u, let a, let t, _): return .image(id: id, url: u, alt: a, marginTop: t, marginBottom: margin)
         case .text: return segment
         }
     }
@@ -1248,7 +1267,12 @@ enum MarkdownParser {
                 attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
                 attributes[.strikethroughColor] = base.color
             }
-            if let link = run.link {
+            // An image in a reply is never loaded: fetching it would tell its host that the
+            // reply was opened, and its address can carry what the model read. It's a link.
+            if run.link == nil, let image = run.imageURL {
+                if text.isEmpty { text = Self.imageLinkText(image) }
+            }
+            if let link = run.link ?? run.imageURL {
                 // The text view draws links with the string's own attributes (`linkTextAttributes`
                 // is empty), so a citation chip can differ from a link.
                 attributes[.link] = link

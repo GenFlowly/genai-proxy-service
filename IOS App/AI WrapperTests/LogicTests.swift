@@ -251,7 +251,6 @@ struct MarkdownSegmentTests {
             case .code: return "code"
             case .table: return "table"
             case .math: return "math"
-            case .image: return "image"
             }
         }
     }
@@ -266,6 +265,25 @@ struct MarkdownSegmentTests {
 
     @Test func displayMathIsItsOwnBlock() {
         #expect(kinds("$$\nE=mc^2\n$$") == ["math"])
+    }
+
+    @Test func anImageIsALinkThatNeverLoads() throws {
+        let segments = MarkdownParser.segments(for: "![Chart](https://example.com/p.png?data=secret)\n\nSee ![](https://x.test/a.png).")
+        #expect(segments.count == 1, "no image block, only text")
+        guard case .text(_, let text, _, _) = try #require(segments.first) else {
+            Issue.record("not text")
+            return
+        }
+        let links = (0..<text.length).compactMap { text.attribute(.link, at: $0, effectiveRange: nil) as? URL }
+        #expect(Set(links.map(\.absoluteString)) == ["https://example.com/p.png?data=secret", "https://x.test/a.png"])
+        #expect(text.string.contains("Chart"))
+        #expect(text.string.contains("x.test/a.png"), "an image without alt text shows where it is")
+        #expect(!text.string.contains("data=secret"))
+    }
+
+    @Test func anImageInCodeIsLeftAsWritten() {
+        #expect(MarkdownParser.labellingImages("`![](a.png)` and\n```\n![](b.png)\n```") == "`![](a.png)` and\n```\n![](b.png)\n```")
+        #expect(MarkdownParser.labellingImages("![](https://x.test/a.png?k=1)") == "![x.test/a.png](https://x.test/a.png?k=1)")
     }
 
     @Test func singleDollarIsCurrencyNotMath() {
@@ -360,8 +378,6 @@ struct MarkdownSegmentTests {
                     && table.header == table2.header && table.rows == table2.rows && table.labels == table2.labels, comment)
             case let (.math(id, latex, top, bottom), .math(id2, latex2, top2, bottom2)):
                 #expect(id == id2 && latex == latex2 && top == top2 && bottom == bottom2, comment)
-            case let (.image(id, url, alt, top, bottom), .image(id2, url2, alt2, top2, bottom2)):
-                #expect(id == id2 && url == url2 && alt == alt2 && top == top2 && bottom == bottom2, comment)
             default:
                 Issue.record("\(a) is not \(b): \(comment)")
             }
