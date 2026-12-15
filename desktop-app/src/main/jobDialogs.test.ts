@@ -47,6 +47,12 @@ describe('the run dialog', () => {
 });
 
 describe("the run dialog's MCP servers", () => {
+  it("says why the coding agent offers fewer levels, escaped, and says nothing when it doesn't", () => {
+    const page = html(approvalPage({ ...REQUEST, note: 'OpenCode <can\'t> run commands here.' }));
+    expect(page).toContain(`<p class="note">OpenCode &lt;can't&gt; run commands here.</p>`);
+    expect(html(approvalPage(REQUEST))).not.toContain('class="note"');
+  });
+
   it('lists the servers it may use, none ticked, saying which are on this Mac', () => {
     const page = html(approvalPage(WITH_SERVERS));
     expect(page).toContain('<h2>MCP servers it may use</h2>');

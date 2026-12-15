@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import { createClaudeCodeAdapter } from '../adapters/claude-code';
 import { createCodexAdapter } from '../adapters/codex';
+import { createOpenCodeAdapter } from '../adapters/opencode';
 import { AdapterRegistry } from '../adapters/registry';
 import { RunnerApi } from '../runner/api';
 import { JobLoop } from '../runner/jobLoop';
@@ -303,6 +304,7 @@ async function start(): Promise<void> {
   const adapters = new AdapterRegistry([
     createClaudeCodeAdapter({ isPackaged: app.isPackaged, passEnv }),
     createCodexAdapter({ isPackaged: app.isPackaged, passEnv }),
+    createOpenCodeAdapter({ isPackaged: app.isPackaged, passEnv }),
   ]);
   const { openPreferences } = startRunner(config, runnerId, adapters);
   Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate(app.getName(), opener, openPreferences)));

@@ -16,8 +16,11 @@ export interface ConformanceSpec {
   forbiddenFlags: string[];
   /** The version its version fixture reports. */
   version: string;
-  /** The arguments of the CLI's sign-in check, answered from the auth-signed-in/-out fixtures. */
-  signInArgs?: string;
+  /**
+   * The arguments of the CLI's sign-in check, answered from the auth-signed-in/-out fixtures; null
+   * when the CLI has no sign-in of its own, so it never reports one. Claude Code's auth status by default.
+   */
+  signInArgs?: string | null;
   /**
    * Where CLIs differ in what they report, as recorded. Left out, each is what Claude Code does: it
    * reports file reads, tries a command at Edit files (refused), ends a failing command's run with a
@@ -30,7 +33,10 @@ export interface ConformanceSpec {
     triesCommandAtEdit?: boolean;
     /** How a run whose command exits non-zero ends, and its last event. */
     failingCommand?: { result: Record<string, unknown>; lastEvent: Record<string, unknown> };
-    /** The exit code the killed command reports when the run is stopped, if the CLI prints one. */
+    /**
+     * The exit code the killed command reports when the run is stopped, if the CLI prints one (null
+     * when it prints nothing more once stopped).
+     */
     stoppedCommandExit?: number | null;
   };
 }
@@ -53,6 +59,8 @@ function alive(pid: number): boolean {
 
 /** Every adapter passes the same suite against its CLI's recorded fixtures (UA-121, UA-126, UA-127). */
 export function describeConformance(spec: ConformanceSpec): void {
+  const signInArgs = spec.signInArgs === undefined ? 'auth status' : spec.signInArgs;
+  const withSignIn = signInArgs !== null;
   describe(`${spec.agent}: adapter conformance`, () => {
     jest.setTimeout(30_000);
     let folder: string;
@@ -73,21 +81,23 @@ export function describeConformance(spec: ConformanceSpec): void {
     const answers = (auth: string) => {
       process.env.FAKE_CLI_ANSWERS = JSON.stringify({
         '--version': fixturePath(spec.agent, 'version'),
-        [spec.signInArgs ?? 'auth status']: fixturePath(spec.agent, auth),
+        ...(signInArgs !== null && { [signInArgs]: fixturePath(spec.agent, auth) }),
       });
     };
+    // The highest level the adapter runs: Edit files and run commands, unless it offers fewer.
+    const top = (spec.make().levels ?? PERMISSION_LEVELS).at(-1)!;
     const replay = async (scenario: string, options: Partial<StartOptions> = {}) => {
       process.env.FAKE_CLI_FIXTURE = fixturePath(spec.agent, scenario);
-      const run = await spec.make().start({ prompt: 'Add a line to README.md, then run git status.', folder, level: 'edit_and_run', ...options });
+      const run = await spec.make().start({ prompt: 'Add a line to README.md, then run git status.', folder, level: top, ...options });
       const events: AgentEvent[] = [];
       for await (const event of run.events) events.push(event);
       return { events, result: await run.result, run };
     };
     const kinds = (events: AgentEvent[]) => events.map((e) => (e.type === 'command' ? `command:${e.status}` : e.type));
 
-    it('check: installed, with its version, and signed in', async () => {
+    it(withSignIn ? 'check: installed, with its version, and signed in' : 'check: installed, with its version (it has no sign-in)', async () => {
       answers('auth-signed-in');
-      expect(await spec.make().check()).toEqual({ installed: true, version: spec.version, signedIn: true });
+      expect(await spec.make().check()).toEqual({ installed: true, version: spec.version, ...(withSignIn && { signedIn: true }) });
     });
 
     it('check: not installed, with what to do', async () => {
@@ -97,7 +107,7 @@ export function describeConformance(spec: ConformanceSpec): void {
       expect(check.problem!.message).toMatch(/isn't installed on this Mac\. Install it/);
     });
 
-    it('check: not signed in, with what to do', async () => {
+    (withSignIn ? it : it.skip)('check: not signed in, with what to do', async () => {
       answers('auth-signed-out');
       const check = await spec.make().check();
       expect(check).toMatchObject({ installed: true, version: spec.version, signedIn: false, problem: { code: 'CODING_AGENT_CLI_SIGNED_OUT' } });
@@ -145,8 +155,10 @@ export function describeConformance(spec: ConformanceSpec): void {
     });
 
     it('not signed in, and an unknown model: failed with their codes, at no cost', async () => {
-      const signedOut = await replay('not-signed-in');
-      expect(signedOut.result).toMatchObject({ status: 'failed', error: { code: 'CODING_AGENT_CLI_SIGNED_OUT' } });
+      if (withSignIn) {
+        const signedOut = await replay('not-signed-in');
+        expect(signedOut.result).toMatchObject({ status: 'failed', error: { code: 'CODING_AGENT_CLI_SIGNED_OUT' } });
+      }
       const unknown = await replay('unknown-model', { model: 'claude-nonexistent-9' });
       expect(unknown.result).toMatchObject({ status: 'failed', error: { code: 'CODING_AGENT_MODEL_UNKNOWN', params: { model: 'claude-nonexistent-9' } } });
       expect(unknown.result.usage?.costUsd ?? 0).toBe(0);
@@ -182,7 +194,7 @@ export function describeConformance(spec: ConformanceSpec): void {
 
     it('stopped partway: what the CLI prints on the way out still arrives, and the run says stopped', async () => {
       process.env.FAKE_CLI_FIXTURE = fixturePath(spec.agent, 'stopped');
-      const run = await spec.make().start({ prompt: 'p', folder, level: 'edit_and_run' });
+      const run = await spec.make().start({ prompt: 'p', folder, level: top });
       const events: AgentEvent[] = [];
       const reading = (async () => { for await (const e of run.events) events.push(e); })();
       await sleep(6_000);
@@ -190,9 +202,11 @@ export function describeConformance(spec: ConformanceSpec): void {
       await reading;
       const result: RunResult = await run.result;
       expect(result.status).toBe('stopped');
+      expect(events.some((e) => e.type === 'final')).toBe(false);
       const killed = spec.differences?.stoppedCommandExit === undefined ? 137 : spec.differences.stoppedCommandExit;
       if (killed !== null) expect(events.some((e) => e.type === 'command' && e.status === 'finished' && e.exitCode === killed)).toBe(true);
-      else expect(events.some((e) => e.type === 'command' && e.status === 'started')).toBe(true);
+      // A CLI that runs no commands at its top level (Adapter.levels) had none running to stop.
+      else if (top === 'edit_and_run') expect(events.some((e) => e.type === 'command' && e.status === 'started')).toBe(true);
     });
 
     it.each(PERMISSION_LEVELS)('the %s level gives exactly the recorded flags, and never a skip-everything flag', (level) => {

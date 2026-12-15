@@ -26,10 +26,12 @@ export interface ApprovalRequest {
   cli: string;
   folder: string;
   prompt: string;
-  /** The levels the step allows, lowest first. */
+  /** The levels the step allows and the coding agent can run, lowest first. */
   levels: PermissionLevel[];
   /** What a level lets this coding agent do, where it differs from the app's own wording. */
   levelDetails?: Partial<Record<PermissionLevel, string>>;
+  /** Why the coding agent offers fewer levels than the step allows. */
+  note?: string;
   suggested: PermissionLevel;
   remember: Remember[];
   /** The account's MCP servers the agent may be allowed; none ticked. */
@@ -86,10 +88,10 @@ interface Current {
   ending: Ending;
 }
 
-/** The levels up to the step's most, lowest first. */
-export function allowedLevels(max: PermissionLevel | null | undefined): PermissionLevel[] {
+/** The levels up to the step's most, and of those the ones the coding agent can run, lowest first. */
+export function allowedLevels(max: PermissionLevel | null | undefined, offered?: readonly PermissionLevel[]): PermissionLevel[] {
   const top = max && PERMISSION_LEVELS.includes(max) ? PERMISSION_LEVELS.indexOf(max) : PERMISSION_LEVELS.length - 1;
-  return PERMISSION_LEVELS.slice(0, top + 1);
+  return PERMISSION_LEVELS.slice(0, top + 1).filter((level) => !offered || offered.includes(level));
 }
 
 function stringParams(params: Record<string, unknown>): Record<string, string> {
@@ -301,7 +303,9 @@ export class JobLoop {
    */
   private async levelFor(job: Job, adapter: Adapter, folder: string):
     Promise<{ level: PermissionLevel; approval: object; servers?: Approval['servers'] } | null> {
-    const levels = allowedLevels(job.settings.maxLevel);
+    const stepLevels = allowedLevels(job.settings.maxLevel);
+    const levels = allowedLevels(job.settings.maxLevel, adapter.levels);
+    if (!levels.length) return null;
     const resolved = job.preferences?.level;
     if (resolved && PERMISSION_LEVELS.includes(resolved)) {
       const level = levels.includes(resolved) ? resolved : levels[levels.length - 1];
@@ -321,6 +325,7 @@ export class JobLoop {
       prompt: job.prompt.length > PROMPT_PREVIEW_CHARS ? `${job.prompt.slice(0, PROMPT_PREVIEW_CHARS)}…` : job.prompt,
       levels,
       ...(adapter.levelDetails && { levelDetails: adapter.levelDetails }),
+      ...(levels.length < stepLevels.length && adapter.levelsNote && { note: adapter.levelsNote }),
       suggested: levels.includes('edit') ? 'edit' : levels[levels.length - 1],
       remember,
       servers,
