@@ -19,6 +19,20 @@ export const COMMAND_DOMAINS = [
 export const CREDENTIAL_PATHS = ['.ssh', '.aws', '.config/gh', '.gnupg', '.netrc', '.docker', '.kube'];
 
 /**
+ * Folders in the home folder that hold the person's own files and data, which a command may not
+ * read either: documents, downloads and media, iCloud Drive, and the Mail, Messages, Safari,
+ * Contacts, Calendar and Photos data in Library. git, node, npm, python and pip read none of them
+ * (probed with the sandbox's denial log, UA-126). A workspace folder inside one stays usable: each
+ * adapter lets the folder itself through.
+ */
+export const PERSONAL_PATHS = [
+  'Documents', 'Desktop', 'Downloads', 'Pictures', 'Movies', 'Music',
+  'Library/Mobile Documents',
+  'Library/Mail', 'Library/Messages', 'Library/Safari',
+  'Library/Application Support/AddressBook', 'Library/Calendars', 'Library/Photos',
+];
+
+/**
  * The cache folder sandboxed commands share: package managers download into it instead of the
  * person's own caches, so nothing a command writes reaches their work outside our app.
  */

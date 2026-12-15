@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { cliEnv, startCli } from '../cliProcess';
-import { COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, CREDENTIAL_PATHS } from '../commandRules';
+import { COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, CREDENTIAL_PATHS, PERSONAL_PATHS } from '../commandRules';
 import { EventQueue } from '../queue';
 import { resolveCli } from '../shellPath';
 import { Adapter, AdapterErrorCode, AgentEvent, AgentRun, CheckResult, McpStdioServer, PermissionLevel, RunResult, StartOptions } from '../types';
@@ -38,20 +38,40 @@ export function toml(value: unknown): string {
   return String(value);
 }
 
-const deniedCredentials = (home: string) => Object.fromEntries(CREDENTIAL_PATHS.map((name) => [path.join(home, name), 'deny']));
+/** Saved credentials and personal folders, which no command reads at any level. */
+const deniedReads = (home: string) => Object.fromEntries([...CREDENTIAL_PATHS, ...PERSONAL_PATHS].map((name) => [path.join(home, name), 'deny']));
+
+function realPath(target: string): string {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return target;
+  }
+}
+
+/**
+ * The folder itself, with the level's access. Many people keep code in Documents or on the
+ * Desktop: in Codex's profiles a more specific path wins over a deny on a folder around it (probed),
+ * so the folder stays readable, and writable where the level writes, while the rest of that
+ * folder stays denied. If the folder is a denied folder itself, its own entry takes the deny's place.
+ */
+function folderEntries(folder: string, access: 'read' | 'write'): Record<string, string> {
+  return Object.fromEntries([...new Set([folder, realPath(folder)])].map((target) => [target, access]));
+}
 
 /**
  * The permission profile for each level, in Codex's own sandbox (macOS Seatbelt). Commands at Read
  * only can't write anywhere or connect anywhere; at Edit files there are no commands at all; at Edit
  * files and run commands they write only in the folder (not its .git), the run's own temporary
  * folder and the commands' cache folder, and connect only to COMMAND_DOMAINS through Codex's network
- * proxy. No level reads saved credentials. Never `:danger-full-access`. (Codex starts the job's MCP
- * servers outside this sandbox, as Claude Code does, so their relays reach the runner's sockets.)
+ * proxy. No level reads saved credentials or personal folders (other than the folder itself, which
+ * may be in one). Never `:danger-full-access`. (Codex starts the job's MCP servers outside this
+ * sandbox, as Claude Code does, so their relays reach the runner's sockets.)
  */
-export function permissionProfile(level: PermissionLevel, home: string): Record<string, unknown> {
-  const denied = deniedCredentials(home);
-  if (level === 'read') return { extends: ':read-only', filesystem: denied };
-  const filesystem = { ':slash_tmp': 'read', ...denied };
+export function permissionProfile(level: PermissionLevel, home: string, folder: string): Record<string, unknown> {
+  const denied = deniedReads(home);
+  if (level === 'read') return { extends: ':read-only', filesystem: { ...denied, ...folderEntries(folder, 'read') } };
+  const filesystem = { ':slash_tmp': 'read', ...denied, ...folderEntries(folder, 'write') };
   if (level === 'edit') return { extends: ':workspace', filesystem: { ...filesystem, ':tmpdir': 'read' } };
   return {
     extends: ':workspace',
@@ -74,9 +94,9 @@ export const LEVEL_FLAGS: Record<PermissionLevel, string[]> = {
 
 /** Each level in words, for the agent, so it answers within it instead of trying what it won't get. */
 export const LEVEL_NOTES: Record<PermissionLevel, string> = {
-  read: "In this run you can only read. Your commands run in a read-only sandbox: they can't change any file or connect anywhere. If the task needs an edit, say what you would change instead of trying.",
+  read: "In this run you can only read. Your commands run in a read-only sandbox: they can't change any file, connect anywhere, or read personal folders (such as Documents and Desktop, other than this folder) or saved credentials. If the task needs an edit, say what you would change instead of trying.",
   edit: "In this run you can edit files with apply_patch, but you can't run commands, so you can't list, read or test files with them. If the task needs a command, say which one instead of trying.",
-  edit_and_run: "In this run you can edit files and run commands. Commands run in a sandbox: they can change files only in this folder (not its .git folder) and their own temporary folder, connect only to package registries and GitHub, and can't read saved credentials such as SSH keys. If a command is blocked, say so instead of looking for a way around it.",
+  edit_and_run: "In this run you can edit files and run commands. Commands run in a sandbox: they can change files only in this folder (not its .git folder) and their own temporary folder, connect only to package registries and GitHub, and can't read personal folders (such as Documents and Desktop, other than this folder) or saved credentials such as SSH keys. If a command is blocked, say so instead of looking for a way around it.",
 };
 
 /**
@@ -84,7 +104,7 @@ export const LEVEL_NOTES: Record<PermissionLevel, string> = {
  * happens through commands, so at Edit files, with no commands, Codex edits without reading first.
  */
 export const LEVEL_DETAILS: Record<PermissionLevel, string> = {
-  read: "It reads files, in the folder and elsewhere on this Mac, and answers. Nothing is changed: its commands can't change files, connect anywhere or read saved credentials.",
+  read: "It reads files in the folder and elsewhere on this Mac, except personal and credential folders, and answers. Nothing is changed: its commands can't change files or connect anywhere.",
   edit: 'It edits files in the folder with patches. It runs no commands, so it can\'t read or test files first.',
   edit_and_run: 'It edits files and runs commands, such as tests. Commands can change files only in the folder (not its .git folder) and connect only to package registries and GitHub.',
 };
@@ -126,7 +146,7 @@ export function codexArgs(start: StartOptions, home = os.homedir()): string[] {
     '-c', 'agents.enabled=false',
     '-c', 'skills.include_instructions=false',
     '-c', `default_permissions=${toml(PROFILE)}`,
-    '-c', `permissions.${PROFILE}=${toml(permissionProfile(start.level, home))}`,
+    '-c', `permissions.${PROFILE}=${toml(permissionProfile(start.level, home, start.folder))}`,
     ...LEVEL_FLAGS[start.level],
     ...mcpOverride(start.mcp?.servers ?? []),
     '-c', `developer_instructions=${toml(LEVEL_NOTES[start.level])}`,

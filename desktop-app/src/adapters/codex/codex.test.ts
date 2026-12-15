@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import { describeConformance } from '../../../test/adapters/conformance';
 import { FAKE_CLI_ENV, FAKE_CLI_PATH, fixturePath, runFakeCli, SCENARIOS } from '../../../test/fake-cli/fakeCli';
-import { COMMAND_DOMAINS, commandCacheFolder, CREDENTIAL_PATHS } from '../commandRules';
+import { COMMAND_DOMAINS, commandCacheFolder, CREDENTIAL_PATHS, PERSONAL_PATHS } from '../commandRules';
 import type { AgentEvent } from '../types';
 import { codexArgs, createCodexAdapter, DISABLED_FEATURES, LEVEL_DETAILS, LEVEL_FLAGS, LEVEL_NOTES, modelAndEffort, permissionProfile, PROFILE, toml } from './index';
 import { CodexParser, errorCode, UnsupportedOutput, unwrapCommand } from './parser';
@@ -30,9 +30,9 @@ describeConformance({
 /** The flags as the spike recorded them (UA-116), written out so a change to LEVEL_FLAGS shows here. */
 function LEVEL_FLAGS_RECORDED() {
   return {
-    read: ['-c', `permissions.${PROFILE}=${toml(permissionProfile('read', os.homedir()))}`],
-    edit: ['-c', `permissions.${PROFILE}=${toml(permissionProfile('edit', os.homedir()))}`, '--disable', 'shell_tool', '--disable', 'unified_exec'],
-    edit_and_run: ['-c', `permissions.${PROFILE}=${toml(permissionProfile('edit_and_run', os.homedir()))}`, '-c', 'features.network_proxy=true'],
+    read: ['-c', `permissions.${PROFILE}=${toml(permissionProfile('read', os.homedir(), '/tmp'))}`],
+    edit: ['-c', `permissions.${PROFILE}=${toml(permissionProfile('edit', os.homedir(), '/tmp'))}`, '--disable', 'shell_tool', '--disable', 'unified_exec'],
+    edit_and_run: ['-c', `permissions.${PROFILE}=${toml(permissionProfile('edit_and_run', os.homedir(), '/tmp'))}`, '-c', 'features.network_proxy=true'],
   };
 }
 
@@ -80,9 +80,9 @@ describe('Codex: the command line', () => {
     for (const level of ['read', 'edit', 'edit_and_run'] as const) {
       expect(value(codexArgs({ prompt: 'p', folder: '/tmp', level }, home), 'developer_instructions')).toBe(JSON.stringify(LEVEL_NOTES[level]));
     }
-    expect(LEVEL_NOTES.read).toMatch(/can't change any file or connect anywhere/);
+    expect(LEVEL_NOTES.read).toMatch(/can't change any file, connect anywhere, or read personal folders.*or saved credentials/);
     expect(LEVEL_NOTES.edit).toMatch(/can't run commands/);
-    expect(LEVEL_NOTES.edit_and_run).toMatch(/only in this folder.*package registries and GitHub.*saved credentials/);
+    expect(LEVEL_NOTES.edit_and_run).toMatch(/only in this folder.*package registries and GitHub.*personal folders.*saved credentials/);
   });
 
   it('writes -c values as TOML: quoted strings, inline tables, arrays', () => {
@@ -92,22 +92,24 @@ describe('Codex: the command line', () => {
 
 describe('Codex: the permission mapping', () => {
   const home = '/Users/someone';
-  const credentials = Object.fromEntries(CREDENTIAL_PATHS.map((name) => [path.join(home, name), 'deny']));
+  // A folder that doesn't exist resolves to itself; the folder's own entry follows the denials.
+  const folder = '/Users/someone/code/site';
+  const denied = Object.fromEntries([...CREDENTIAL_PATHS, ...PERSONAL_PATHS].map((name) => [path.join(home, name), 'deny']));
 
-  it('Read only: the read-only sandbox, no network, no saved credentials', () => {
-    expect(permissionProfile('read', home)).toEqual({ extends: ':read-only', filesystem: credentials });
+  it('Read only: the read-only sandbox, no network, no saved credentials or personal folders; the folder readable', () => {
+    expect(permissionProfile('read', home, folder)).toEqual({ extends: ':read-only', filesystem: { ...denied, [folder]: 'read' } });
   });
 
   it('Edit files: no command tools at all, and patches only in the folder', () => {
-    expect(permissionProfile('edit', home)).toEqual({ extends: ':workspace', filesystem: { ':slash_tmp': 'read', ':tmpdir': 'read', ...credentials } });
+    expect(permissionProfile('edit', home, folder)).toEqual({ extends: ':workspace', filesystem: { ':slash_tmp': 'read', ...denied, [folder]: 'write', ':tmpdir': 'read' } });
     expect(LEVEL_FLAGS.edit).toEqual(['--disable', 'shell_tool', '--disable', 'unified_exec']);
   });
 
   it('Edit files and run commands: the folder, its own temporary folder and the cache; package registries and GitHub through the proxy', () => {
-    const profile = permissionProfile('edit_and_run', home);
+    const profile = permissionProfile('edit_and_run', home, folder);
     expect(profile).toEqual({
       extends: ':workspace',
-      filesystem: { ':slash_tmp': 'read', ...credentials, [commandCacheFolder(home)]: 'write' },
+      filesystem: { ':slash_tmp': 'read', ...denied, [folder]: 'write', [commandCacheFolder(home)]: 'write' },
       network: { enabled: true, domains: Object.fromEntries(COMMAND_DOMAINS.map((d) => [d, 'allow'])) },
     });
     expect(Object.values((profile.network as { domains: Record<string, string> }).domains)).not.toContain('deny');
@@ -116,9 +118,35 @@ describe('Codex: the permission mapping', () => {
     expect(LEVEL_FLAGS.edit_and_run).toEqual(['-c', 'features.network_proxy=true']);
   });
 
+  it.each(['read', 'edit', 'edit_and_run'] as const)('%s: a workspace inside ~/Documents stays usable, and the rest of Documents stays denied', (level) => {
+    const inDocuments = '/Users/someone/Documents/projects/site';
+    const filesystem = permissionProfile(level, home, inDocuments).filesystem as Record<string, string>;
+    expect(filesystem['/Users/someone/Documents']).toBe('deny');
+    expect(filesystem[inDocuments]).toBe(level === 'read' ? 'read' : 'write');
+  });
+
+  it('a workspace that is a personal folder itself takes the place of its deny', () => {
+    const filesystem = permissionProfile('edit', home, '/Users/someone/Desktop').filesystem as Record<string, string>;
+    expect(filesystem['/Users/someone/Desktop']).toBe('write');
+    expect(filesystem['/Users/someone/Documents']).toBe('deny');
+  });
+
+  it('names the folder as given and as it really is, when a link leads to it', () => {
+    const linked = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-link-'));
+    try {
+      const real = fs.realpathSync(linked);
+      fs.symlinkSync(real, path.join(real, 'here'));
+      const filesystem = permissionProfile('read', home, path.join(real, 'here')).filesystem as Record<string, string>;
+      expect(filesystem[path.join(real, 'here')]).toBe('read');
+      expect(filesystem[real]).toBe('read');
+    } finally {
+      fs.rmSync(linked, { recursive: true, force: true });
+    }
+  });
+
   it('the run dialog says what each level lets Codex do, as its sandbox was probed', () => {
     expect(createCodexAdapter({ isPackaged: true }).levelDetails).toBe(LEVEL_DETAILS);
-    expect(LEVEL_DETAILS.read).toMatch(/in the folder and elsewhere on this Mac.*Nothing is changed.*can't change files, connect anywhere or read saved credentials/);
+    expect(LEVEL_DETAILS.read).toBe("It reads files in the folder and elsewhere on this Mac, except personal and credential folders, and answers. Nothing is changed: its commands can't change files or connect anywhere.");
     expect(LEVEL_DETAILS.edit).toMatch(/with patches.*runs no commands, so it can't read or test files first/);
     expect(LEVEL_DETAILS.edit_and_run).toMatch(/only in the folder \(not its \.git folder\).*package registries and GitHub/);
   });
