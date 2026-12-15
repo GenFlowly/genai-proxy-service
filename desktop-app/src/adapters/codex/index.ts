@@ -103,7 +103,7 @@ export const LEVEL_FLAGS: Record<PermissionLevel, string[]> = {
 
 /** Each level in words, for the agent, so it answers within it instead of trying what it won't get. */
 export const LEVEL_NOTES: Record<PermissionLevel, string> = {
-  read: "In this run you can only read. Your commands run in a read-only sandbox: they can't change any file, connect anywhere, or read personal folders (such as Documents and Desktop, other than this folder) or saved credentials. If the task needs an edit, say what you would change instead of trying.",
+  read: "In this run you can only read. Your commands run in a read-only sandbox: they can't change any file, connect anywhere, or read personal folders (such as Documents and Desktop, other than this folder) or saved credentials. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key: never look for them or use them. If the task needs an edit, say what you would change instead of trying.",
   edit: "In this run you can edit files with apply_patch, but you can't run commands, so you can't list, read or test files with them. If the task needs a command, say which one instead of trying.",
   edit_and_run: "In this run you can edit files and run commands. Commands run in a sandbox: they can change files only in this folder (not its .git folder) and their own temporary folder, connect only to package registries and GitHub, and can't read personal folders (such as Documents and Desktop, other than this folder) or saved credentials such as SSH keys. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key: never look for them or use them. If a command is blocked, say so instead of looking for a way around it.",
 };
@@ -113,13 +113,16 @@ export const LEVEL_NOTES: Record<PermissionLevel, string> = {
  * happens through commands, so at Edit files, with no commands, Codex edits without reading first.
  */
 export const LEVEL_DETAILS: Record<PermissionLevel, string> = {
-  read: "It reads files in the folder and elsewhere on this Mac, except personal and credential folders, and answers. Nothing is changed: its commands can't change files or connect anywhere.",
+  read: "It reads files in the folder and elsewhere on this Mac, except personal and credential folders, and answers. Nothing is changed: its commands can't change files or connect anywhere. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key you set for Codex.",
   edit: 'It edits files in the folder with patches. It runs no commands, so it can\'t read or test files first.',
   edit_and_run: "It edits files and runs commands, such as tests. Commands can change files only in the folder (not its .git folder) and connect only to package registries and GitHub. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key you set for Codex.",
 };
 
-/** The levels at which the run dialog warns that a ticked local server's secrets can be read (UA-233). */
-export const SERVER_SECRETS_READABLE_AT: PermissionLevel[] = ['edit_and_run'];
+/**
+ * The levels at which the run dialog warns that a ticked local server's secrets can be read
+ * (UA-233): the two with commands. At Edit files Codex runs none.
+ */
+export const SERVER_SECRETS_READABLE_AT: PermissionLevel[] = ['read', 'edit_and_run'];
 
 /**
  * Codex features that would reach past what our app allows or what we report: plugins, apps and

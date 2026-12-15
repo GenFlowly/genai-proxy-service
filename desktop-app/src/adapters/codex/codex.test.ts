@@ -160,19 +160,20 @@ describe('Codex: the permission mapping', () => {
 
   it('the run dialog says what each level lets Codex do, as its sandbox was probed', () => {
     expect(createCodexAdapter({ isPackaged: true }).levelDetails).toBe(LEVEL_DETAILS);
-    expect(LEVEL_DETAILS.read).toBe("It reads files in the folder and elsewhere on this Mac, except personal and credential folders, and answers. Nothing is changed: its commands can't change files or connect anywhere.");
+    expect(LEVEL_DETAILS.read).toBe("It reads files in the folder and elsewhere on this Mac, except personal and credential folders, and answers. Nothing is changed: its commands can't change files or connect anywhere. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key you set for Codex.");
     expect(LEVEL_DETAILS.edit).toMatch(/with patches.*runs no commands, so it can't read or test files first/);
     expect(LEVEL_DETAILS.edit_and_run).toMatch(/only in the folder \(not its \.git folder\).*package registries and GitHub/);
   });
 
-  it('says at Edit files and run commands that commands can read what other programs were started with (UA-233)', () => {
+  it('says at the levels with commands that commands can read what other programs were started with (UA-233)', () => {
     expect(LEVEL_DETAILS.edit_and_run).toBe("It edits files and runs commands, such as tests. Commands can change files only in the folder (not its .git folder) and connect only to package registries and GitHub. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key you set for Codex.");
     expect(LEVEL_NOTES.edit_and_run).toMatch(/what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key: never look for them or use them\./);
-    for (const level of ['read', 'edit'] as const) {
-      expect(LEVEL_DETAILS[level]).not.toMatch(/started with/);
-      expect(LEVEL_NOTES[level]).not.toMatch(/started with/);
-    }
-    expect(createCodexAdapter({ isPackaged: true }).serverSecretsReadableAt).toEqual(['edit_and_run']);
+    // Read only has commands too; Edit files has none.
+    expect(LEVEL_DETAILS.read).toMatch(/ Commands can also read what other programs on this Mac were started with, .* an API key you set for Codex\.$/);
+    expect(LEVEL_NOTES.read).toMatch(/what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key: never look for them or use them\./);
+    expect(LEVEL_DETAILS.edit).not.toMatch(/started with/);
+    expect(LEVEL_NOTES.edit).not.toMatch(/started with/);
+    expect(createCodexAdapter({ isPackaged: true }).serverSecretsReadableAt).toEqual(['read', 'edit_and_run']);
   });
 
   it.each(['read', 'edit', 'edit_and_run'] as const)('%s: no setting that turns the sandbox or approvals off', (level) => {

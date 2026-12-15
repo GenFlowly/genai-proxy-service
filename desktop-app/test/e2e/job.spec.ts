@@ -111,11 +111,25 @@ test.describe('Coding jobs, CI mode', () => {
     test.setTimeout(90_000);
     const job = server.queueJob(contractJob({ jobId: 'job_e2e_codex', prompt: 'Add a line to README.md, then run git status.', preferences: ASKING },
       { ...SETTINGS, agent: 'codex', model: 'gpt-5.6-sol low' }));
+    server.localServers.push(FAKE_LOCAL);
     launched = await launchApp({ startUrl: `${server.url}/`, env: { ...FAKE_CODEX_ENV, FAKE_CLI_FIXTURE: fixturePath('codex', 'happy-path'), GENFLOWLY_TEST_FOLDER: repo } });
 
     const dialog = await windowTitled(launched.app, 'Run Codex?');
     await expect(dialog.getByText('Add a line to README.md, then run git status.')).toBeVisible();
+    // UA-233: Codex's commands run at Read only and at Edit files and run commands, and can read a
+    // ticked local server's secrets at both; at Edit files it runs none.
+    const exposed = dialog.locator('label:has(input[value="local:lms_fake"]) [data-testid="secrets-exposed"]');
+    await dialog.locator('input[name=server][value="local:lms_fake"]').check();
+    await expect(dialog.locator('input[name=level][value=edit]')).toBeChecked();
+    await expect(exposed).toBeHidden();
+    await dialog.locator('input[name=level][value=read]').check();
+    await expect(exposed).toBeVisible();
+    await expect(exposed).toHaveText("Its secrets can be read by this run's commands.");
+    await keepScreenshot(dialog, 'run-dialog-secrets-exposed-codex-read');
     await dialog.locator('input[name=level][value=edit_and_run]').check();
+    await expect(exposed).toBeVisible();
+    await dialog.locator('input[name=server][value="local:lms_fake"]').uncheck();
+    await expect(exposed).toBeHidden();
     await dialog.getByRole('button', { name: 'Run' }).click();
 
     await expect.poll(() => job.status, { timeout: 20_000 }).toBe('finished');
