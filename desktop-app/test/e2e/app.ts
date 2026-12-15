@@ -11,10 +11,12 @@ export const LIVE_PROFILE_DIR = path.join(os.homedir(), 'Library', 'Application 
 
 /**
  * CI mode never runs a real coding CLI: Claude Code is the fake CLI, answering its version and a
- * signed-in status from the recorded fixtures.
+ * signed-in status from the recorded fixtures. OpenCode isn't installed, whatever this Mac has,
+ * unless a test points it at the fake CLI.
  */
 export const FAKE_CLAUDE_CODE_ENV: Record<string, string> = {
   GENFLOWLY_CLI_PATH_CLAUDE_CODE: FAKE_CLI_PATH,
+  GENFLOWLY_CLI_PATH_OPENCODE: path.join(os.tmpdir(), 'no-opencode-in-ci-mode'),
   GENFLOWLY_CLI_PASS_ENV: FAKE_CLI_ENV.join(','),
   FAKE_CLI_ANSWERS: JSON.stringify({
     '--version': fixturePath('claude-code', 'version'),
