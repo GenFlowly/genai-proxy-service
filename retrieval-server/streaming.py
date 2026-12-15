@@ -7,7 +7,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 from dbos._error import DBOSMaxStepRetriesExceeded
 
 from activity import ActivityRecorder
-from activity.recorder import chunk_text, routes_of, stop_reason_of as _stop_reason_of
+from activity.recorder import routes_of, stop_reason_of as _stop_reason_of
 from activity.schema import TURN_COMPLETED, TURN_ERROR
 from encoding_library.observability import count
 from graph import messages
@@ -15,6 +15,7 @@ from graph.image_normalize import ImageNormalizationError
 from graph import approvals, for_each, parallel
 from graph.output_contract import StepOutputError
 from graph.knowledge_references import ReferenceTail
+from graph.reply_text import StreamedReplies
 from graph.state import RetrievalState, merge_by_model
 
 logger = logging.getLogger(__name__)
@@ -251,6 +252,8 @@ async def stream_events_dicts(
     last_written_answer = ""
     last_web_sources: list = []
     reference_tail = ReferenceTail()
+    # A phased reply streams only its final answer (graph.reply_text).
+    replies = StreamedReplies()
     by_model: dict = {}
     usage = {
         "input_tokens": 0,
@@ -382,6 +385,15 @@ async def stream_events_dicts(
                     # mixed turn the executor drops the caller-defined calls
                     # too (see tool_executor.py), so emit nothing.
                     has_builtin = any(c.get("name", "") in builtin_tool_names for c in raw_tool_calls)
+                    # A phased reply with no final answer held its text back:
+                    # it is the reply's text, unless content_reset follows.
+                    held = replies.end(event.get("run_id"))
+                    if held and not has_builtin:
+                        token_count += 1
+                        held = reference_tail.feed(held)
+                        if held:
+                            answer_parts.append(held)
+                            yield {"content": held}
                     if raw_tool_calls and not has_builtin:
                         tool_calls = [
                             {"id": c.get("id", ""), "name": c.get("name", ""), "args": c.get("args") or {}}
@@ -422,7 +434,7 @@ async def stream_events_dicts(
             if event_type == "on_chat_model_stream" and node in streaming_nodes and not structured_output:
                 # With tools bound, providers stream tool-call argument deltas as
                 # block lists — only the text reaches the content stream.
-                text = chunk_text(event["data"].get("chunk"))
+                text = replies.feed(event.get("run_id"), event["data"].get("chunk"))
                 if text:
                     token_count += 1
                     text = reference_tail.feed(text)
