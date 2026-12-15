@@ -6,7 +6,7 @@ import { APP_ORIGINS, AUTH0_ORIGIN, isBuildTarget, resolveConfig, SIGN_IN_ORIGIN
 
 describe('resolveConfig', () => {
   it.each([
-    ['local', 'http://localhost:3000'],
+    ['local', 'http://localhost:3500'],
     ['development', 'https://development.genflowly.com'],
     ['production', 'https://genflowly.com'],
   ] as const)('%s starts at %s', (target, url) => {
@@ -18,11 +18,11 @@ describe('resolveConfig', () => {
   it('allows the target origins and the sign-in pages, nothing else', () => {
     const config = resolveConfig({ target: 'production', isPackaged: true, env: {} });
     expect(config.allowedOrigins).toEqual([...APP_ORIGINS.production, ...SIGN_IN_ORIGINS]);
-    expect(config.allowedOrigins).not.toContain('http://localhost:3000');
+    expect(config.allowedOrigins).not.toContain('http://localhost:3500');
   });
 
   it.each([
-    ['local', 'http://localhost:3000'],
+    ['local', 'http://localhost:3500'],
     ['development', 'https://api-development.genflowly.com'],
     ['production', 'https://api.genflowly.com'],
   ] as const)("%s's API is at %s, as its web deploy's REACT_APP_BACKEND_URL", (target, origin) => {

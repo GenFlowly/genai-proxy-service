@@ -8,7 +8,7 @@ The window shows the live web app, unchanged. The page gets no access to the Mac
 
 | Command | What it does |
 | --- | --- |
-| `npm start` | Builds and opens the app on http://localhost:3000. |
+| `npm start` | Builds and opens the app on http://localhost:3500, where the local web app runs for it (`PORT=3500`). |
 | `npm test` | Unit tests (Jest). `npm run test:coverage` adds coverage, with the thresholds in `jest.config.js`. |
 | `npm run lint` | ESLint. |
 | `npm run typecheck` | TypeScript, including the tests. |
@@ -89,7 +89,7 @@ With the variable unset, the web app signs in inside the window, as before.
 **End-to-end tests** (`test/e2e/`) start the real app with Playwright, in one of two modes:
 
 - **CI mode** (default, and what CI runs). The window shows the fake server's stub page (`test/fake-server/`), and coding CLIs are replaced by the fake CLI (`test/fake-cli/`). No sign-in and no network.
-- **Live mode** (`npm run e2e:live`). The window shows http://localhost:3000 against the local stack, signed in. Run it before merging.
+- **Live mode** (`npm run e2e:live`). The window shows http://localhost:3500 against the local stack, signed in. Run it before merging.
 
 To make the live-mode profile, run `npm run e2e:profile`, sign in with the dev test account, and quit. The profile is kept in `~/Library/Application Support/Unbiase Code E2E`.
 
@@ -101,7 +101,7 @@ To make the live-mode profile, run `npm run e2e:profile`, sign in with the dev t
 
 Switches that work only in an unpackaged app:
 
-- `GENFLOWLY_API_ORIGIN` tells the runner where the web app calls our API, when the local web app runs with `REACT_APP_BACKEND_URL` pointing at the backend directly (for example `http://localhost:8083`) instead of through `:3000`.
+- `GENFLOWLY_API_ORIGIN` tells the runner where the web app calls our API, when the local web app runs with `REACT_APP_BACKEND_URL` pointing at the backend directly (for example `http://localhost:8083`) instead of through `:3500`.
 
 - `GENFLOWLY_TEST_START_URL` points the window at a test page, and allows only its origin.
 - `GENFLOWLY_USER_DATA_DIR` gives the run its own profile.
