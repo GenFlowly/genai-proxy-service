@@ -111,11 +111,25 @@ test.describe('Coding jobs, CI mode', () => {
     test.setTimeout(90_000);
     const job = server.queueJob(contractJob({ jobId: 'job_e2e_codex', prompt: 'Add a line to README.md, then run git status.', preferences: ASKING },
       { ...SETTINGS, agent: 'codex', model: 'gpt-5.6-sol low' }));
+    server.localServers.push(FAKE_LOCAL);
     launched = await launchApp({ startUrl: `${server.url}/`, env: { ...FAKE_CODEX_ENV, FAKE_CLI_FIXTURE: fixturePath('codex', 'happy-path'), GENFLOWLY_TEST_FOLDER: repo } });
 
     const dialog = await windowTitled(launched.app, 'Run Codex?');
     await expect(dialog.getByText('Add a line to README.md, then run git status.')).toBeVisible();
+    // UA-233: Codex's commands run at Read only and at Edit files and run commands, and can read a
+    // ticked local server's secrets at both; at Edit files it runs none.
+    const exposed = dialog.locator('label:has(input[value="local:lms_fake"]) [data-testid="secrets-exposed"]');
+    await dialog.locator('input[name=server][value="local:lms_fake"]').check();
+    await expect(dialog.locator('input[name=level][value=edit]')).toBeChecked();
+    await expect(exposed).toBeHidden();
+    await dialog.locator('input[name=level][value=read]').check();
+    await expect(exposed).toBeVisible();
+    await expect(exposed).toHaveText("Its secrets can be read by this run's commands.");
+    await keepScreenshot(dialog, 'run-dialog-secrets-exposed-codex-read');
     await dialog.locator('input[name=level][value=edit_and_run]').check();
+    await expect(exposed).toBeVisible();
+    await dialog.locator('input[name=server][value="local:lms_fake"]').uncheck();
+    await expect(exposed).toBeHidden();
     await dialog.getByRole('button', { name: 'Run' }).click();
 
     await expect.poll(() => job.status, { timeout: 20_000 }).toBe('finished');
@@ -215,7 +229,7 @@ test.describe('Coding jobs, CI mode', () => {
 
   const FAKE_LOCAL = { id: 'lms_fake', name: 'Fake local', command: process.execPath, args: [path.join(__dirname, '../fake-mcp/server.js')], secretNames: ['FAKE_TOKEN'] };
 
-  test("Preferences: a local server's secret goes into the Keychain only, and Test lists and reports its tools", async () => {
+  test("Preferences: a local server's secret is kept on this Mac only, and Test lists and reports its tools", async () => {
     test.setTimeout(60_000);
     // A plain phrase, not a key-shaped value: it only has to be found, or not, in what was sent.
     const secret = 'typed-into-preferences';
@@ -230,8 +244,8 @@ test.describe('Coding jobs, CI mode', () => {
     await local().getByRole('link', { name: 'Set…' }).click({ noWaitAfter: true });
     const dialog = await windowTitled(launched.app, 'FAKE_TOKEN for Fake local');
     await dialog.locator('#secret').fill(secret);
-    await dialog.getByRole('button', { name: 'Save in Keychain' }).click();
-    await expect(local().locator('[data-secret="FAKE_TOKEN"]')).toContainText('in the Keychain', { timeout: 10_000 });
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await expect(local().locator('[data-secret="FAKE_TOKEN"]')).toContainText('FAKE_TOKEN: set', { timeout: 10_000 });
     expect(await launched.app.evaluate(() => (globalThis as unknown as { __unbiaseRunner: { secret(s: string, n: string): Promise<string | null> } })
       .__unbiaseRunner.secret('lms_fake', 'FAKE_TOKEN'))).toBe(secret);
 
@@ -257,7 +271,18 @@ test.describe('Coding jobs, CI mode', () => {
     for (const box of await boxes.all()) await expect(box).not.toBeChecked();
     await keepScreenshot(dialog, 'run-dialog-servers');
     await dialog.locator('input[name=server][value="connector:mcp-github"]').check();
+    // UA-233: under the ticked local server, which has a secret, a line says the run's commands can
+    // read it, only while "Edit files and run commands" is chosen. It never stops the run.
+    const exposed = dialog.locator('label:has(input[value="local:lms_fake"]) [data-testid="secrets-exposed"]');
+    await dialog.locator('input[name=level][value=edit_and_run]').check();
+    await expect(exposed).toBeHidden();
     await dialog.locator('input[name=server][value="local:lms_fake"]').check();
+    await expect(exposed).toBeVisible();
+    await expect(exposed).toHaveText("Its secrets can be read by this run's commands.");
+    await expect(dialog.locator('[data-testid="secrets-exposed"]')).toHaveCount(1);
+    await keepScreenshot(dialog, 'run-dialog-secrets-exposed');
+    await dialog.locator('input[name=level][value=edit]').check();
+    await expect(exposed).toBeHidden();
     await dialog.getByRole('button', { name: 'Run' }).click();
 
     await expect.poll(() => job.status, { timeout: 30_000 }).toBe('finished');

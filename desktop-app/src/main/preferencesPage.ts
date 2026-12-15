@@ -8,7 +8,7 @@ import { dataPage, escapeAttribute, escapeText } from './page';
 /** Where the Preferences window's links and forms send their answers; the window catches them. */
 export const PREFERENCES_URL = 'https://preferences.unbiase.invalid/';
 
-/** A local MCP server in Preferences: its secrets in this Mac's Keychain (set or not) and its last Test. */
+/** A local MCP server in Preferences: its secrets on this Mac (set or not) and its last Test. */
 export interface LocalServerState {
   server: LocalServer;
   secrets: { name: string; set: boolean }[];
@@ -82,13 +82,13 @@ ${boxes ? `<fieldset>${boxes}</fieldset>` : '<p class="empty">This account has n
 }
 
 function localServersSection(locals: LocalServerState[]): string {
-  const intro = '<p class="empty">MCP servers that run on this Mac. Their secrets stay in this Mac\'s Keychain; Unbiase AI keeps only their names.</p>';
+  const intro = '<p class="empty">MCP servers that run on this Mac. Their secrets stay on this Mac, locked with a key in the Keychain that only Unbiase Code can use; Unbiase AI keeps only their names.</p>';
   if (!locals.length) return `${intro}<p class="empty">None yet. Add one in Unbiase AI, under Settings → Connectors.</p>`;
   const rows = locals.map(({ server, secrets, test }) => {
     const q = (extra = '') => `${PREFERENCES_URL}%s?server=${encodeURIComponent(server.id)}${extra}`;
     const secretRows = secrets.map(({ name, set }) => {
       const n = `&name=${encodeURIComponent(name)}`;
-      return `<li data-secret="${escapeAttribute(name)}">${escapeText(name)}: ${set ? 'in the Keychain' : '<strong>not set</strong>'}
+      return `<li data-secret="${escapeAttribute(name)}">${escapeText(name)}: ${set ? 'set' : '<strong>not set</strong>'}
 <a href="${escapeAttribute(q(n).replace('%s', 'secret'))}">${set ? 'Change…' : 'Set…'}</a>${set ? ` <a href="${escapeAttribute(q(n).replace('%s', 'forget-secret'))}">Remove</a>` : ''}</li>`;
     }).join('');
     const result = !test ? ''

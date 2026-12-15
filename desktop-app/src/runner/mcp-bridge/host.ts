@@ -100,8 +100,8 @@ interface Served {
  *
  * - A connector's tools are listed and called through our server (the MCP bridge), so its key and
  *   address never reach this Mac.
- * - A local server is started here, with its secrets from the Keychain in its own environment
- *   only, and the CLI's calls go to it.
+ * - A local server is started here, with the secrets kept for it (secrets.ts) in its own
+ *   environment only, and the CLI's calls go to it.
  */
 export class McpHost {
   readonly servers: McpStdioServer[] = [];

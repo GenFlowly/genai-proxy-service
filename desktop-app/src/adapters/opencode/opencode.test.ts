@@ -148,11 +148,11 @@ describe('OpenCode: the permission mapping', () => {
 
   it("sends the server and its commands to the network through the run's proxy, with the commands' caches and no ~/.npmrc", () => {
     const proxy = 'http://127.0.0.1:41001';
-    expect(networkEnv(proxy, '/run', '/Users/someone')).toEqual({
+    expect(networkEnv(proxy, '/Users/someone')).toEqual({
       HTTPS_PROXY: proxy, https_proxy: proxy, HTTP_PROXY: proxy, http_proxy: proxy, ALL_PROXY: proxy, all_proxy: proxy,
       ...commandCacheEnv('/Users/someone'),
-      npm_config_userconfig: '/run/npmrc',
     });
+    expect(commandCacheEnv('/Users/someone')).toMatchObject({ NPM_CONFIG_USERCONFIG: '/dev/null' });
   });
 });
 
@@ -228,7 +228,7 @@ if (process.argv[2] === 'serve') {
       'OPENCODE_CONFIG_DIR', 'OPENCODE_DISABLE_PROJECT_CONFIG', 'OPENCODE_DISABLE_CLAUDE_CODE', 'OPENCODE_DISABLE_AUTOUPDATE', 'OPENCODE_PASSWORD',
       // What macOS and node add of their own.
       '__CF_USER_TEXT_ENCODING'];
-    const network = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'npm_config_userconfig', ...Object.keys(commandCacheEnv('/x'))];
+    const network = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', ...Object.keys(commandCacheEnv('/x'))];
     expect(Object.keys(server).filter((name) => ![...basics, ...network, 'OPENCODE_CONFIG_CONTENT'].includes(name))).toEqual([]);
     expect(client.filter((name) => !basics.includes(name))).toEqual([]);
     // The server has our config and the proxy; the client neither, only the server's password.

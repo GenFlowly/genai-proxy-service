@@ -98,7 +98,7 @@ describe('McpHost', () => {
     expect(textOf(await cli.callTool({ name: 'search_code', arguments: { q: 'still up' } }))).toBe('3 results for still up');
   });
 
-  it('starts a local server with its secret from the Keychain, in its environment only, and reports its tools once', async () => {
+  it('starts a local server with its kept secret, in its environment only, and reports its tools once', async () => {
     const t = setup({ servers: [local] });
     await t.secrets.set('lms_1', 'FAKE_TOKEN', SECRET);
     host = await McpHost.start(t.options);
@@ -118,7 +118,7 @@ describe('McpHost', () => {
     expect(t.api.reportLocalTools).toHaveBeenCalledTimes(1);
   });
 
-  it('asks once for a missing secret and keeps it in the Keychain; a server whose secret isn\'t given is left out', async () => {
+  it('asks once for a missing secret and keeps it; a server whose secret isn\'t given is left out', async () => {
     const asked = setup({ servers: [local], askSecret: jest.fn(async () => SECRET) });
     host = await McpHost.start(asked.options);
     expect(asked.options.askSecret).toHaveBeenCalledWith({ server: 'Fake local', name: 'FAKE_TOKEN' });

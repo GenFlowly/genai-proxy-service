@@ -181,14 +181,13 @@ export function clientEnv(runDir: string): Record<string, string> {
 
 /**
  * Where the server and its commands go to reach the network: our proxy, the sandbox's only way
- * out. The package managers' caches are the commands' shared one, and npm reads an empty user
- * config instead of the person's ~/.npmrc (denied: it can hold their registry token).
+ * out. The package managers' settings are the commands' own (commandCacheEnv): their shared cache,
+ * and no ~/.npmrc (denied: it can hold the person's registry token).
  */
-export function networkEnv(proxyUrl: string, runDir: string, home: string): Record<string, string> {
+export function networkEnv(proxyUrl: string, home: string): Record<string, string> {
   return {
     HTTPS_PROXY: proxyUrl, https_proxy: proxyUrl, HTTP_PROXY: proxyUrl, http_proxy: proxyUrl, ALL_PROXY: proxyUrl, all_proxy: proxyUrl,
     ...commandCacheEnv(home),
-    npm_config_userconfig: path.join(runDir, 'npmrc'),
   };
 }
 
@@ -324,7 +323,6 @@ export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: 
         fs.writeFileSync(path.join(runDir, OWNER_FILE), String(process.pid), { mode: 0o600 });
         for (const dir of [...Object.values(runHome(runDir)), ...Object.values(runHome(path.join(runDir, CLIENT_FOLDER)))]) fs.mkdirSync(dir, { recursive: true });
         fs.mkdirSync(commandCacheFolder(home), { recursive: true });
-        fs.writeFileSync(path.join(runDir, 'npmrc'), '', { mode: 0o600 });
         const notesFile = path.join(runDir, 'level.md');
         fs.writeFileSync(notesFile, `${LEVEL_NOTES[start.level]}\n`, { mode: 0o600 });
         const linkedOutside = await linksOutside(start.folder);
@@ -350,7 +348,7 @@ export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: 
         const base = cliEnv(searchPath, passEnv);
         try {
           server = await startServer(SANDBOX_EXEC, ['-f', profile, file, 'serve', '--stdio', '--port', String(port)], {
-            cwd: start.folder, port, env: { ...base, ...runEnv(runDir, config), ...networkEnv(proxy.url, runDir, home), OPENCODE_PASSWORD: password },
+            cwd: start.folder, port, env: { ...base, ...runEnv(runDir, config), ...networkEnv(proxy.url, home), OPENCODE_PASSWORD: password },
           });
         } catch (error) {
           await cleanUp();

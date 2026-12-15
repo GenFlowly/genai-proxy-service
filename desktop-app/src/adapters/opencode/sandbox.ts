@@ -1,25 +1,27 @@
 import { execFile } from 'child_process';
 import fs from 'fs';
 import path from 'path';
-import { CREDENTIAL_PATHS, personalPaths, workspaceInPersonalFolder } from '../commandRules';
+import { appProfilesPrefix, credentialPaths as savedCredentials, personalPaths, workspaceInPersonalFolder } from '../commandRules';
 
 /** macOS's sandbox tool, which Claude Code's own sandbox is built on too. */
 export const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
 
 /**
- * Saved credentials OpenCode may not read: the app's list for every CLI (UA-163), plus OpenCode's
- * own data, state and config folders (the person's provider sign-ins, and the password of their
- * own OpenCode server, which runs outside any sandbox), the Keychain files and the package
- * managers' and git's token files.
+ * Saved credentials OpenCode may not read: the app's list for every CLI (UA-163, UA-234), which
+ * has OpenCode's own data, state and config folders (the person's provider sign-ins, and the
+ * password of their own OpenCode server, which runs outside any sandbox), plus PyPI's token file.
  */
 export function credentialPaths(home: string): string[] {
-  return [...CREDENTIAL_PATHS, '.local/share/opencode', '.local/state/opencode', '.config/opencode', 'Library/Keychains', '.npmrc', '.git-credentials', '.pypirc']
-    .map((name) => path.join(home, name));
+  return [...savedCredentials(home), path.join(home, '.pypirc')];
 }
 
-/** The app's own profiles (its window's sign-in among them): "Unbiase Code", "Unbiase Code E2E", an older "Unbiase AI" and the like. */
+/**
+ * The app's own profiles (its window's sign-in among them), as a regular expression: every folder
+ * beside the app's whose name starts with "Unbiase ", "Unbiase Code E2E" and an older "Unbiase AI"
+ * included.
+ */
 export function appProfiles(home: string): string {
-  return `^${regexQuote(path.join(home, 'Library', 'Application Support', 'Unbiase '))}`;
+  return `^${regexQuote(path.join(path.dirname(appProfilesPrefix(home)), 'Unbiase '))}`;
 }
 
 function realPath(target: string): string {

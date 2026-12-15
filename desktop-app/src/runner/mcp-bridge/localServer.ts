@@ -19,7 +19,7 @@ export function baseEnv(env: NodeJS.ProcessEnv): Record<string, string> {
 export type TestOutcome = { tools: string[]; reported: boolean } | { error: string };
 
 /**
- * Preferences' Test: starts the server with its secrets from the Keychain, lists its tools,
+ * Preferences' Test: starts the server with the secrets kept for it, lists its tools,
  * reports them to our app (Settings → Connectors shows them), and stops it. A missing secret is
  * said, never filled in.
  */
@@ -30,7 +30,7 @@ export async function testLocalServer(
   const env = baseEnv(options.env);
   for (const name of server.secretNames) {
     const value = await options.secrets.get(server.id, name);
-    if (value === null) return { error: `${name} isn't in the Keychain yet. Set it first.` };
+    if (value === null) return { error: `${name} isn't set yet. Set it first.` };
     env[name] = value;
   }
   let client: Client;

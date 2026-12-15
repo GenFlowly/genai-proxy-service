@@ -27,7 +27,7 @@ describe("Preferences' Test of a local MCP server", () => {
 
   it('says a missing secret is missing, and starts nothing', async () => {
     const t = setup();
-    expect(await testLocalServer(server, t.options)).toEqual({ error: "FAKE_TOKEN isn't in the Keychain yet. Set it first." });
+    expect(await testLocalServer(server, t.options)).toEqual({ error: "FAKE_TOKEN isn't set yet. Set it first." });
     expect(t.report).not.toHaveBeenCalled();
   });
 

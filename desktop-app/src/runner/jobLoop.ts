@@ -30,6 +30,8 @@ export interface ApprovalRequest {
   levels: PermissionLevel[];
   /** What a level lets this coding agent do, where it differs from the app's own wording. */
   levelDetails?: Partial<Record<PermissionLevel, string>>;
+  /** The levels at which a ticked local server's secrets can be read by the run's commands. */
+  serverSecretsReadableAt?: readonly PermissionLevel[];
   /** Why the coding agent offers fewer levels than the step allows. */
   note?: string;
   suggested: PermissionLevel;
@@ -325,6 +327,7 @@ export class JobLoop {
       prompt: job.prompt.length > PROMPT_PREVIEW_CHARS ? `${job.prompt.slice(0, PROMPT_PREVIEW_CHARS)}…` : job.prompt,
       levels,
       ...(adapter.levelDetails && { levelDetails: adapter.levelDetails }),
+      ...(adapter.serverSecretsReadableAt && { serverSecretsReadableAt: adapter.serverSecretsReadableAt }),
       ...(levels.length < stepLevels.length && adapter.levelsNote && { note: adapter.levelsNote }),
       suggested: levels.includes('edit') ? 'edit' : levels[levels.length - 1],
       remember,

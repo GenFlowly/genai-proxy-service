@@ -6,6 +6,8 @@ export interface McpServerOption {
   kind: 'connector' | 'local';
   id: string;
   name: string;
+  /** A local server that is started with secrets. */
+  hasSecrets?: boolean;
 }
 
 export type LocalServer = Extract<JobMcpServer, { kind: 'local' }>;
@@ -20,7 +22,7 @@ export function serverOptions(connectors: ApiReply, locals: ApiReply): McpServer
       .filter((c) => c.kind === 'mcp' && typeof c.id === 'string')
       .map((c) => ({ kind: 'connector' as const, id: c.id as string, name: typeof c.label === 'string' && c.label ? c.label : (c.id as string) }))
     : [];
-  return [...fromConnectors, ...localServers(locals).map((s) => ({ kind: 'local' as const, id: s.id, name: s.name }))]
+  return [...fromConnectors, ...localServers(locals).map((s) => ({ kind: 'local' as const, id: s.id, name: s.name, ...(s.secretNames.length > 0 && { hasSecrets: true }) }))]
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 

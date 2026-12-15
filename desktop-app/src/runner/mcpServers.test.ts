@@ -9,7 +9,7 @@ describe('the MCP servers a coding agent may be allowed', () => {
       ok({ servers: [{ id: 'lms_1', name: 'Browser', command: 'npx', args: ['pw'], secretNames: ['TOKEN'] }] }),
     );
     expect(options).toEqual([
-      { kind: 'local', id: 'lms_1', name: 'Browser' },
+      { kind: 'local', id: 'lms_1', name: 'Browser', hasSecrets: true },
       { kind: 'connector', id: 'deepwiki', name: 'mcp.deepwiki.com' },
     ]);
   });

@@ -3,9 +3,8 @@ import { fixturePath } from '../../../test/fake-cli/fakeCli';
 import { describeConformance } from '../../../test/adapters/conformance';
 import { FAKE_CLI_ENV } from '../../../test/fake-cli/fakeCli';
 import os from 'os';
-import path from 'path';
-import { CREDENTIAL_PATHS, PERSONAL_PATHS } from '../commandRules';
-import { COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, commandSandbox, createClaudeCodeAdapter, LEVEL_FLAGS, LEVEL_NOTES } from './index';
+import { appProfilesPrefix, credentialPaths, personalPaths } from '../commandRules';
+import { COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, commandSandbox, createClaudeCodeAdapter, LEVEL_DETAILS, LEVEL_FLAGS, LEVEL_NOTES, shellSnapshots } from './index';
 import { ClaudeCodeParser, UnsupportedOutput } from './parser';
 
 describeConformance({
@@ -42,6 +41,19 @@ describe('Claude Code: the command line', () => {
       ...LEVEL_FLAGS.edit, '--append-system-prompt', LEVEL_NOTES.edit, '--model', 'haiku', '--max-turns', '6', '--max-budget-usd', '0.5']);
   });
 
+  it('says at Edit files and run commands that commands can read what other programs were started with (UA-233)', () => {
+    const adapter = createClaudeCodeAdapter({ isPackaged: true });
+    // The run dialog: the app's own wording for the level, then the sentence.
+    expect(adapter.levelDetails).toBe(LEVEL_DETAILS);
+    expect(Object.keys(LEVEL_DETAILS)).toEqual(['edit_and_run']);
+    expect(LEVEL_DETAILS.edit_and_run).toBe("It edits files and runs commands, such as tests. Commands can change files only in the folder and connect only to package registries and GitHub. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key you set for Claude Code.");
+    // The agent: told, and told not to use them.
+    expect(LEVEL_NOTES.edit_and_run).toMatch(/what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key: never look for them or use them\./);
+    expect(LEVEL_NOTES.read).not.toMatch(/started with/);
+    // The dialog's line under a ticked local server with secrets, at that level only.
+    expect(adapter.serverSecretsReadableAt).toEqual(['edit_and_run']);
+  });
+
   it('tells the agent its level in words, so it answers within it', () => {
     expect(LEVEL_NOTES.read).toMatch(/can only read.*can't edit files or run commands/);
     expect(LEVEL_NOTES.edit).toMatch(/can't run commands/);
@@ -59,9 +71,9 @@ describe('Claude Code: the command line', () => {
     expect(settings.sandbox).toMatchObject({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false });
     expect(settings.sandbox.network.allowedDomains).toEqual(COMMAND_DOMAINS);
     expect(settings.sandbox.network.allowedDomains).not.toContain('*');
-    expect(settings.sandbox.filesystem.denyRead).toEqual([...CREDENTIAL_PATHS, ...PERSONAL_PATHS].map((name) => path.join(os.homedir(), name)));
-    // A folder outside the personal folders reopens nothing.
-    expect(settings.sandbox.filesystem.allowRead).toBeUndefined();
+    expect(settings.sandbox.filesystem.denyRead).toEqual([...credentialPaths(os.homedir()), `${appProfilesPrefix(os.homedir())}*`, ...personalPaths(os.homedir())]);
+    // A folder outside the personal folders reopens nothing but Claude Code's shell snapshots.
+    expect(settings.sandbox.filesystem.allowRead).toEqual([shellSnapshots(os.homedir())]);
     // The only place outside the folder it may write is its own cache folder.
     expect(settings.sandbox.filesystem.allowWrite).toEqual([commandCacheFolder(os.homedir())]);
     // It comes after the level's own flags, and the person's settings files stay unread.
@@ -69,21 +81,52 @@ describe('Claude Code: the command line', () => {
     expect(args[args.indexOf('--setting-sources') + 1]).toBe('');
   });
 
-  it('keeps a folder inside a personal folder readable, and only that folder', () => {
+  it("denies commands our app's profiles, the Keychain's files, other sign-ins and npm's and git's tokens (UA-234)", () => {
     const home = '/Users/someone';
-    const inDocuments = commandSandbox(home, '/Users/someone/Documents/projects/site').sandbox as { filesystem: Record<string, string[]> };
-    expect(inDocuments.filesystem.denyRead).toEqual(expect.arrayContaining(['/Users/someone/Documents', '/Users/someone/Desktop', '/Users/someone/.ssh']));
-    expect(inDocuments.filesystem.allowRead).toEqual(['/Users/someone/Documents/projects/site']);
-    const desktop = commandSandbox(home, '/Users/someone/Desktop').sandbox as { filesystem: Record<string, string[]> };
-    expect(desktop.filesystem.allowRead).toEqual(['/Users/someone/Desktop']);
-    // The home folder itself isn't in a personal folder: nothing inside it is reopened.
-    expect((commandSandbox(home, home).sandbox as { filesystem: Record<string, string[]> }).filesystem.allowRead).toBeUndefined();
+    const { denyRead, allowRead } = (commandSandbox(home, '/Users/someone/code/site', {}).sandbox as { filesystem: Record<string, string[]> }).filesystem;
+    expect(denyRead).toEqual(expect.arrayContaining([
+      // A glob: Claude Code's sandbox denies every folder whose name starts so, and what is inside.
+      '/Users/someone/Library/Application Support/Unbiase Code*',
+      '/Users/someone/Library/Keychains',
+      '/Users/someone/.claude', '/Users/someone/.codex', '/Users/someone/.config/gh',
+      '/Users/someone/.local/share/opencode', '/Users/someone/.local/state/opencode', '/Users/someone/.config/opencode',
+      '/Users/someone/.npmrc', '/Users/someone/.git-credentials',
+    ]));
+    // git's own settings stay readable.
+    expect(denyRead.some((target) => '/Users/someone/.gitconfig'.startsWith(target.replace(/\*$/, '')))).toBe(false);
+    // Of Claude Code's own folder, commands read only the shell snapshot every command sources first.
+    expect(allowRead).toEqual(['/Users/someone/.claude/shell-snapshots']);
   });
 
-  it("points the package managers' caches into the sandbox's own cache folder", () => {
-    const env = commandCacheEnv('/Users/someone');
-    expect(Object.keys(env)).toEqual(expect.arrayContaining(['npm_config_cache', 'YARN_CACHE_FOLDER', 'PIP_CACHE_DIR', 'GOCACHE', 'GOMODCACHE']));
-    for (const folder of Object.values(env)) expect(folder.startsWith(`${commandCacheFolder('/Users/someone')}/`)).toBe(true);
+  it("denies a sign-in folder the person moved with the CLIs' own variables, and reads the snapshots from there", () => {
+    const env = { CLAUDE_CONFIG_DIR: '/Users/someone/work/claude', CODEX_HOME: '/Users/someone/.codex-work' };
+    const { denyRead, allowRead } = (commandSandbox('/Users/someone', '/Users/someone/code/site', env).sandbox as { filesystem: Record<string, string[]> }).filesystem;
+    expect(denyRead).toEqual(expect.arrayContaining(['/Users/someone/work/claude', '/Users/someone/.codex-work', '/Users/someone/.claude', '/Users/someone/.codex']));
+    expect(allowRead).toEqual(['/Users/someone/work/claude/shell-snapshots']);
+    // Never the home folder itself, or a relative path.
+    const odd = (commandSandbox('/Users/someone', '/Users/someone/code/site', { CLAUDE_CONFIG_DIR: 'claude', CODEX_HOME: '/Users/someone' }).sandbox as { filesystem: Record<string, string[]> }).filesystem;
+    expect(odd.denyRead).not.toContain('/Users/someone');
+    expect(odd.denyRead).not.toContain('claude');
+    expect(odd.allowRead).toEqual(['/Users/someone/.claude/shell-snapshots']);
+  });
+
+  it('keeps a folder inside a personal folder readable, and only that folder', () => {
+    const home = '/Users/someone';
+    const inDocuments = commandSandbox(home, '/Users/someone/Documents/projects/site', {}).sandbox as { filesystem: Record<string, string[]> };
+    expect(inDocuments.filesystem.denyRead).toEqual(expect.arrayContaining(['/Users/someone/Documents', '/Users/someone/Desktop', '/Users/someone/.ssh']));
+    expect(inDocuments.filesystem.allowRead).toEqual(['/Users/someone/Documents/projects/site', '/Users/someone/.claude/shell-snapshots']);
+    const desktop = commandSandbox(home, '/Users/someone/Desktop', {}).sandbox as { filesystem: Record<string, string[]> };
+    expect(desktop.filesystem.allowRead).toEqual(['/Users/someone/Desktop', '/Users/someone/.claude/shell-snapshots']);
+    // The home folder itself isn't in a personal folder: nothing inside it is reopened.
+    expect((commandSandbox(home, home, {}).sandbox as { filesystem: Record<string, string[]> }).filesystem.allowRead).toEqual(['/Users/someone/.claude/shell-snapshots']);
+  });
+
+  it("points the package managers' caches into the sandbox's own cache folder, and npm at an empty settings file", () => {
+    const { NPM_CONFIG_USERCONFIG, ...caches } = commandCacheEnv('/Users/someone');
+    expect(Object.keys(caches)).toEqual(expect.arrayContaining(['npm_config_cache', 'YARN_CACHE_FOLDER', 'PIP_CACHE_DIR', 'GOCACHE', 'GOMODCACHE']));
+    for (const folder of Object.values(caches)) expect(folder.startsWith(`${commandCacheFolder('/Users/someone')}/`)).toBe(true);
+    // ~/.npmrc is denied; npm reads nothing in its place, and nothing a command writes there stays.
+    expect(NPM_CONFIG_USERCONFIG).toBe('/dev/null');
   });
 
   it('adds no sandbox at the levels without commands', () => {

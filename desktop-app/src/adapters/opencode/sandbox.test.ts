@@ -4,7 +4,7 @@ import http from 'http';
 import net from 'net';
 import os from 'os';
 import path from 'path';
-import { CREDENTIAL_PATHS, PERSONAL_PATHS } from '../commandRules';
+import { CREDENTIAL_PATHS, credentialPaths as savedCredentials, PERSONAL_PATHS } from '../commandRules';
 import { appProfiles, clientProfile, credentialPaths, gitPaths, inside, linksOutside, openCodeProfile, ProfileOptions, RUN_WRITABLE, SANDBOX_EXEC, SYSTEM_SERVICES } from './sandbox';
 
 const HOME = '/Users/someone';
@@ -23,12 +23,19 @@ describe("OpenCode's sandbox: the profile", () => {
     expect(RUN_WRITABLE).toEqual(['data', 'state', 'tmp', 'cache']);
   });
 
-  it("denies reading saved credentials, the app's list for every CLI plus OpenCode's own and the token files, and the app's own profiles", () => {
-    expect(credentialPaths(HOME)).toEqual([...CREDENTIAL_PATHS, '.local/share/opencode', '.local/state/opencode', '.config/opencode', 'Library/Keychains', '.npmrc', '.git-credentials', '.pypirc']
-      .map((name) => path.join(HOME, name)));
+  it("denies reading saved credentials, the app's list for every CLI (OpenCode's own sign-ins and server password included) plus PyPI's token, and the app's own profiles", () => {
+    expect(credentialPaths(HOME)).toEqual([...savedCredentials(HOME), path.join(HOME, '.pypirc')]);
+    expect(CREDENTIAL_PATHS).toEqual(expect.arrayContaining(['Library/Keychains', '.npmrc', '.git-credentials', '.local/share/opencode', '.local/state/opencode', '.config/opencode']));
     for (const target of credentialPaths(HOME)) expect(profile).toContain(`(subpath "${target}")`);
     expect(profile).toContain('(regex #"^/Users/someone/Library/Application Support/Unbiase ")');
     expect(appProfiles('/Users/a.b (c)')).toBe('^/Users/a\\.b \\(c\\)/Library/Application Support/Unbiase ');
+  });
+
+  it("denies reading our app's profiles, every folder whose name starts with theirs (UA-234)", () => {
+    expect(profile).toContain('(regex #"^/Users/someone/Library/Application Support/Unbiase ")');
+    // The path is matched literally: a character that means something in a pattern is escaped.
+    const odd = openCodeProfile(options({ folder: '/Users/a.b+c/repo', runDir: '/tmp/r', home: '/Users/a.b+c' }));
+    expect(odd).toContain(String.raw`(regex #"^/Users/a\.b\+c/Library/Application Support/Unbiase ")`);
   });
 
   it("denies reading the person's own folders, and opens none of them for a folder elsewhere", () => {
@@ -340,6 +347,40 @@ print(read())`;
     expect(fs.readFileSync(path.join(site, 'README.md'), 'utf8')).toBe('# site\nedited\n');
     // The first profile's folder isn't in a personal folder: the same decoy is denied there too.
     expect(inSandbox(`require('fs').readFileSync(${JSON.stringify(path.join(documents, 'decoy.txt'))})`).status).not.toBe(0);
+  });
+
+  it("reads none of our app's profiles, the Keychain's files, other CLIs' sign-ins or npm's tokens, even where a link leads", () => {
+    // A home whose path has characters that mean something in a pattern: the profile rule still matches.
+    const odd = path.join(root, 'home.v1+(x)');
+    const support = path.join(odd, 'Library', 'Application Support');
+    const decoys = [
+      path.join(support, 'Unbiase Code', 'Local Storage', 'leveldb', 'decoy.log'),
+      path.join(support, 'Unbiase Code E2E', 'mcp-secrets.json'),
+      path.join(odd, 'Library', 'Keychains', 'login.keychain-db'),
+      path.join(odd, '.claude', 'decoy.json'),
+      path.join(odd, '.codex', 'auth.json'),
+      path.join(odd, '.local', 'state', 'opencode', 'decoy.json'),
+      path.join(odd, '.git-credentials'),
+      path.join(odd, '.npmrcs', 'work'),
+    ];
+    for (const decoy of [...decoys, path.join(support, 'Other App', 'settings.json')]) {
+      fs.mkdirSync(path.dirname(decoy), { recursive: true });
+      fs.writeFileSync(decoy, 'decoy\n');
+    }
+    fs.symlinkSync(path.join(odd, '.npmrcs', 'work'), path.join(odd, '.npmrc'));
+    const oddRun = path.join(root, 'odd-run');
+    fs.mkdirSync(oddRun);
+    const oddProfile = path.join(oddRun, 'odd.sb');
+    fs.writeFileSync(oddProfile, openCodeProfile({ folder, runDir: oddRun, home: odd, ...base }));
+    const run = (script: string) => spawnSync(SANDBOX_EXEC, ['-f', oddProfile, process.execPath, '-e', script], { cwd: folder, encoding: 'utf8' });
+    for (const target of [...decoys, path.join(odd, '.npmrc')]) {
+      const read = run(`process.stdout.write(require('fs').readFileSync(${JSON.stringify(target)}, 'utf8'))`);
+      expect({ target, status: read.status, out: read.stdout }).toEqual({ target, status: 1, out: '' });
+    }
+    expect(run(`require('fs').readdirSync(${JSON.stringify(path.join(support, 'Unbiase Code E2E'))})`).status).not.toBe(0);
+    // Other apps' folders, and the folder of profiles itself, stay readable.
+    expect(run(`process.stdout.write(require('fs').readFileSync(${JSON.stringify(path.join(support, 'Other App', 'settings.json'))}, 'utf8'))`).stdout).toBe('decoy\n');
+    expect(run(`process.stdout.write(String(require('fs').readdirSync(${JSON.stringify(support)}).length))`).stdout).toBe('3');
   });
 
   it("reads no saved credential, not even through a link in the folder", () => {
