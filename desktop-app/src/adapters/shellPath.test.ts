@@ -3,6 +3,9 @@ import os from 'os';
 import path from 'path';
 import { commonBinFolders, findOnPath, loginShellPath, resolveCli } from './shellPath';
 
+/** These start a real login shell: on a busy Mac that can take more than Jest's 5 s default. */
+const LOGIN_SHELL_TEST_MS = 30_000;
+
 describe('finding a coding CLI', () => {
   let dir: string;
   const saved = { ...process.env };
@@ -28,7 +31,7 @@ describe('finding a coding CLI', () => {
     const found = (await loginShellPath()).split(':');
     expect(found).toEqual(expect.arrayContaining(['/opt/homebrew/bin', '/usr/local/bin', path.join(os.homedir(), '.local/bin')]));
     expect(commonBinFolders('/Users/dev')).toContain('/Users/dev/.claude/local');
-  });
+  }, LOGIN_SHELL_TEST_MS);
 
   it('an unpackaged app takes the CLI from GENFLOWLY_CLI_PATH_<AGENT>; a packaged one never does', async () => {
     const fakeCli = path.join(dir, 'b', 'claude');
@@ -37,5 +40,5 @@ describe('finding a coding CLI', () => {
     expect((await resolveCli('claude-code', 'no-such-binary', true)).file).toBeNull();
     process.env.GENFLOWLY_CLI_PATH_CLAUDE_CODE = path.join(dir, 'missing');
     expect((await resolveCli('claude-code', 'claude', false)).file).toBeNull();
-  });
+  }, LOGIN_SHELL_TEST_MS);
 });

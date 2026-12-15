@@ -6,6 +6,8 @@ module.exports = {
   testMatch: ['**/*.test.ts'],
   testPathIgnorePatterns: ['/node_modules/', '/dist/', '/test/e2e/'],
   moduleNameMapper: { '^electron$': '<rootDir>/test/mocks/electron.ts' },
+  // Every test that starts a login shell gets a clean one (test/cleanShell.ts).
+  setupFiles: ['<rootDir>/test/jestSetup.ts'],
   // main.ts only wires the modules together; the end-to-end suite covers it.
   collectCoverageFrom: ['src/**/*.ts', '!src/**/*.test.ts', '!src/main/main.ts'],
   // The runner and the adapters run coding agents on the person's Mac: 80% of their lines.

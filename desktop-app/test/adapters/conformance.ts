@@ -48,6 +48,18 @@ const CLAUDE_FAILING_COMMAND = {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** The recorded waits before a fixture's onStop step: from then on, a stop gets the CLI's way-out lines. */
+function waitsBeforeOnStop(fixture: string): number {
+  let ms = 0;
+  for (const line of fs.readFileSync(fixture, 'utf8').split('\n')) {
+    if (!line.trim() || line.trim().startsWith('//')) continue;
+    const step = JSON.parse(line) as { delayMs?: number; onStop?: unknown };
+    if (step.onStop) return ms;
+    ms += step.delayMs ?? 0;
+  }
+  throw new Error(`${fixture} has no onStop step`);
+}
+
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -86,6 +98,7 @@ export function describeConformance(spec: ConformanceSpec): void {
     };
     // The highest level the adapter runs: Edit files and run commands, unless it offers fewer.
     const top = (spec.make().levels ?? PERMISSION_LEVELS).at(-1)!;
+    const runsCommands = top === 'edit_and_run';
     const replay = async (scenario: string, options: Partial<StartOptions> = {}) => {
       process.env.FAKE_CLI_FIXTURE = fixturePath(spec.agent, scenario);
       const run = await spec.make().start({ prompt: 'Add a line to README.md, then run git status.', folder, level: top, ...options });
@@ -180,8 +193,10 @@ export function describeConformance(spec: ConformanceSpec): void {
       const run = await spec.make().start({ prompt: 'p', folder, level: 'read' });
       const iterator = run.events[Symbol.asyncIterator]();
       const pidFile = path.join(folder, 'child.pid');
-      for (let i = 0; i < 50 && !fs.existsSync(pidFile); i++) await sleep(100);
-      const childPid = Number(fs.readFileSync(pidFile, 'utf8'));
+      // The file exists a moment before the pid is in it.
+      const writtenPid = () => (fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8')) : 0);
+      while (!(writtenPid() > 0)) await sleep(100);
+      const childPid = writtenPid();
       expect(childPid).toBeGreaterThan(0);
       const started = Date.now();
       await run.stop();
@@ -197,7 +212,10 @@ export function describeConformance(spec: ConformanceSpec): void {
       const run = await spec.make().start({ prompt: 'p', folder, level: top });
       const events: AgentEvent[] = [];
       const reading = (async () => { for await (const e of run.events) events.push(e); })();
-      await sleep(6_000);
+      // The command has started, so the CLI is replaying: after the recording's waits it can give its way-out lines.
+      // A CLI that runs no commands at its top level (Adapter.levels) shows none to wait for.
+      if (runsCommands) while (!events.some((e) => e.type === 'command' && e.status === 'started')) await sleep(50);
+      await sleep(waitsBeforeOnStop(fixturePath(spec.agent, 'stopped')) + 1_000);
       await run.stop();
       await reading;
       const result: RunResult = await run.result;
@@ -205,8 +223,6 @@ export function describeConformance(spec: ConformanceSpec): void {
       expect(events.some((e) => e.type === 'final')).toBe(false);
       const killed = spec.differences?.stoppedCommandExit === undefined ? 137 : spec.differences.stoppedCommandExit;
       if (killed !== null) expect(events.some((e) => e.type === 'command' && e.status === 'finished' && e.exitCode === killed)).toBe(true);
-      // A CLI that runs no commands at its top level (Adapter.levels) had none running to stop.
-      else if (top === 'edit_and_run') expect(events.some((e) => e.type === 'command' && e.status === 'started')).toBe(true);
     });
 
     it.each(PERMISSION_LEVELS)('the %s level gives exactly the recorded flags, and never a skip-everything flag', (level) => {

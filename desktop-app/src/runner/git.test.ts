@@ -4,6 +4,9 @@ import os from 'os';
 import path from 'path';
 import { cutBytes, MAX_DIFF_BYTES, outcome, snapshot } from './git';
 
+// Most tests start git 16 to 25 times, a new process each: on a busy Mac that takes more than Jest's 5 s default.
+jest.setTimeout(30_000);
+
 describe('git before and after a run', () => {
   let folder: string;
   const run = (...args: string[]) => execFileSync('git', args, { cwd: folder }).toString().trim();

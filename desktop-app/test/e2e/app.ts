@@ -2,6 +2,7 @@ import { _electron as electron, ElectronApplication, expect, Page, TestInfo } fr
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { CLEAN_SHELL_ENV } from '../cleanShell';
 import { FAKE_CLI_ENV, FAKE_CLI_PATH, fixturePath } from '../fake-cli/fakeCli';
 
 export const APP_DIR = path.join(__dirname, '..', '..');
@@ -52,7 +53,7 @@ export async function launchApp(
   const env: Record<string, string> = {
     ...(process.env as Record<string, string>),
     GENFLOWLY_USER_DATA_DIR: userDataDir,
-    ...(options.startUrl && FAKE_CLAUDE_CODE_ENV),
+    ...(options.startUrl && { ...FAKE_CLAUDE_CODE_ENV, ...CLEAN_SHELL_ENV }),
     ...options.env,
   };
   delete env.ELECTRON_RUN_AS_NODE;
