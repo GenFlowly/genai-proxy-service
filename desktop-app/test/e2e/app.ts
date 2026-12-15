@@ -68,9 +68,9 @@ export async function launchApp(
 /**
  * How long the app may take to quit after a test. Idle it takes under 1 s. On a busy Mac, Electron's
  * exit waits for its GPU and utility processes to end and for macOS's analytics daemon to answer:
- * 10 to 30 s at load averages of 50 to 500, and 58 s and over 60 s once each at about 170.
+ * mostly 10 to 30 s at load averages of 50 to 500, but 50 to 80 s a few times.
  */
-export const QUIT_MS = 90_000;
+export const QUIT_MS = 120_000;
 /** How long Playwright may take to see a killed app gone. */
 const KILLED_MS = 10_000;
 
