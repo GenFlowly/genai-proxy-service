@@ -9,7 +9,7 @@ import { EventQueue } from '../queue';
 import { resolveCli } from '../shellPath';
 import { Adapter, AdapterErrorCode, AgentEvent, AgentRun, CheckResult, McpStdioServer, PermissionLevel, RunResult, StartOptions } from '../types';
 import { OpenCodeParser, UnsupportedOutput } from './parser';
-import { ProcessTracker } from './processTree';
+import { ProcessTracker, sharedList, trackEvery } from './processTree';
 import { RunProxy, startProxy } from './proxy';
 import { clientProfile, inside, linksOutside, openCodeProfile, SANDBOX_EXEC } from './sandbox';
 import { freePort, OpenCodeServer, startServer } from './server';
@@ -371,11 +371,12 @@ export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: 
     const parser = new OpenCodeParser(start.folder, start.mcp?.servers ?? []);
     const queue = new EventQueue<AgentEvent>();
     // Everything either started: the server's commands put themselves in process groups of their own.
-    const trackers = [cli.pid, server.pid].filter((pid): pid is number => pid !== undefined).map((pid) => new ProcessTracker(pid));
+    // One ps at a time, for both trackers, however long it takes.
+    const list = sharedList();
+    const trackers = [cli.pid, server.pid].filter((pid): pid is number => pid !== undefined).map((pid) => new ProcessTracker(pid, list.current, list.fresh));
     const scan = () => Promise.all(trackers.map((tracker) => tracker.scan()));
     const kill = () => Promise.all(trackers.map((tracker) => tracker.signal('SIGKILL').catch(() => 0)));
-    const tracking = setInterval(() => void scan(), TRACK_EVERY_MS);
-    tracking.unref();
+    const stopTracking = trackEvery(trackers, TRACK_EVERY_MS);
     let unsupported = false;
 
     /** Ends OpenCode, its server and everything they started, in whatever process group, within 2 s. */
@@ -389,7 +390,7 @@ export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: 
       try {
         return await pump();
       } finally {
-        clearInterval(tracking);
+        stopTracking();
         await scan();
         await server.end();
         // Whatever they left running ends with the run.
