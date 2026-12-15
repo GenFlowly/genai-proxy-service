@@ -37,7 +37,7 @@ export interface PreferencesSource {
   load(): Promise<PreferencesState>;
   save(scope: PreferenceScope, id: string, level: PermissionLevel, servers?: { kind: 'connector' | 'local'; id: string }[]): Promise<void>;
   clear(scope: PreferenceScope, id: string): Promise<void>;
-  /** A local server's secret, kept in this Mac's Keychain only. */
+  /** A local server's secret, kept on this Mac only, locked with the app's own key. */
   storeSecret(serverId: string, name: string, value: string): Promise<void>;
   forgetSecret(serverId: string, name: string): Promise<void>;
   /** Starts the local server with its secrets, lists and reports its tools, and stops it. */

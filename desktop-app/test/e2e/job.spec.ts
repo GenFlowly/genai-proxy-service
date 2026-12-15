@@ -215,7 +215,7 @@ test.describe('Coding jobs, CI mode', () => {
 
   const FAKE_LOCAL = { id: 'lms_fake', name: 'Fake local', command: process.execPath, args: [path.join(__dirname, '../fake-mcp/server.js')], secretNames: ['FAKE_TOKEN'] };
 
-  test("Preferences: a local server's secret goes into the Keychain only, and Test lists and reports its tools", async () => {
+  test("Preferences: a local server's secret is kept on this Mac only, and Test lists and reports its tools", async () => {
     test.setTimeout(60_000);
     // A plain phrase, not a key-shaped value: it only has to be found, or not, in what was sent.
     const secret = 'typed-into-preferences';
@@ -230,8 +230,8 @@ test.describe('Coding jobs, CI mode', () => {
     await local().getByRole('link', { name: 'Set…' }).click({ noWaitAfter: true });
     const dialog = await windowTitled(launched.app, 'FAKE_TOKEN for Fake local');
     await dialog.locator('#secret').fill(secret);
-    await dialog.getByRole('button', { name: 'Save in Keychain' }).click();
-    await expect(local().locator('[data-secret="FAKE_TOKEN"]')).toContainText('in the Keychain', { timeout: 10_000 });
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await expect(local().locator('[data-secret="FAKE_TOKEN"]')).toContainText('FAKE_TOKEN: set', { timeout: 10_000 });
     expect(await launched.app.evaluate(() => (globalThis as unknown as { __unbiaseRunner: { secret(s: string, n: string): Promise<string | null> } })
       .__unbiaseRunner.secret('lms_fake', 'FAKE_TOKEN'))).toBe(secret);
 

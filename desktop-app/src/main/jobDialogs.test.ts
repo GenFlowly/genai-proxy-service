@@ -78,7 +78,8 @@ describe('the secret page', () => {
 
   it("asks for the named secret, says where it's kept, and escapes the server's name", () => {
     expect(html).toContain('<strong>Browser &lt;dev&gt;</strong> needs <strong>GITHUB_TOKEN</strong>');
-    expect(html).toContain("this Mac's Keychain");
+    expect(html).toContain('on this Mac, locked with a key in the Keychain that only Unbiase Code can use');
+    expect(html).toContain('<button class="primary" type="submit">Save</button>');
     expect(html).toContain(`action="${SECRET_URL}save"`);
     expect(html).toContain(`href="${SECRET_URL}cancel"`);
   });

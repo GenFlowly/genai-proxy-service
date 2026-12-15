@@ -80,16 +80,17 @@ export function parseApproval(rawUrl: string, request: ApprovalRequest): Approva
 export const SECRET_URL = 'https://secret.unbiase.invalid/';
 
 /**
- * Asks for a local MCP server's secret, once: it goes into this Mac's Keychain. The field has no
- * name, so submitting puts nothing in the address; the app reads the field itself.
+ * Asks for a local MCP server's secret, once: it is kept on this Mac, locked with a key in the
+ * Keychain that only Unbiase Code can use. The field has no name, so submitting puts nothing in the
+ * address; the app reads the field itself.
  */
 export function secretPage(request: { server: string; name: string }, cancelLabel = 'Leave it out of this run'): string {
   const title = `${request.name} for ${request.server}`;
   return dataPage(page(title, `<h1>${escapeText(title)}</h1>
-<p>The local MCP server <strong>${escapeText(request.server)}</strong> needs <strong>${escapeText(request.name)}</strong> to start. Unbiase Code keeps it in this Mac's Keychain and gives it only to that server. It never leaves this Mac.</p>
+<p>The local MCP server <strong>${escapeText(request.server)}</strong> needs <strong>${escapeText(request.name)}</strong> to start. Unbiase Code keeps it on this Mac, locked with a key in the Keychain that only Unbiase Code can use, and gives it only to that server. It never leaves this Mac.</p>
 <form method="get" action="${SECRET_URL}save">
 <fieldset><label class="field">${escapeText(request.name)}<input id="secret" type="password" autocomplete="off" spellcheck="false" autofocus></label></fieldset>
-<footer><a class="button" href="${SECRET_URL}cancel">${escapeText(cancelLabel)}</a><button class="primary" type="submit">Save in Keychain</button></footer>
+<footer><a class="button" href="${SECRET_URL}cancel">${escapeText(cancelLabel)}</a><button class="primary" type="submit">Save</button></footer>
 </form>`, SECRET_URL));
 }
 
