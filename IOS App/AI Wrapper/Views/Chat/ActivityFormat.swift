@@ -198,6 +198,7 @@ extension AppTheme {
         case .memory: return primary
         case .plan: return accentAmber
         case .search: return accentViolet
+        case .coding: return accentFuchsia
         case .reason: return accentGreen
         case .answer: return accentTeal
         }
@@ -218,7 +219,24 @@ enum ReaderPart: String { case prompt, response }
 
 /// Wording for the thinking panel's steps (ThinkingStory.tsx, ToolCard.tsx, StepFields.tsx).
 extension ActivityFormat {
+    /// The coding CLIs the Mac app runs, by the names the agent editor shows (CODING_AGENTS).
+    private static let codingAgents: [String: String] = [
+        "claude-code": "Claude Code",
+        "codex": "Codex",
+        "opencode": "OpenCode",
+    ]
+
+    /// A coding CLI's name, as the editor shows it.
+    static func codingAgentName(_ agent: String?) -> String? {
+        guard let agent, !agent.isEmpty else { return nil }
+        return codingAgents[agent] ?? agent
+    }
+
     static func rowTitle(_ row: ThinkingRow) -> String {
+        if row.kind == "coding", let agent = codingAgentName(row.coding?.agent) {
+            guard let workspace = row.coding?.workspace, !workspace.isEmpty else { return agent }
+            return L("conversation.activity.coding.title", ["agent": agent, "workspace": workspace])
+        }
         var parts = [row.name]
         if let approval = row.approval, approval.round > 1 {
             parts.append(L("conversation.activity.steps.round", ["round": approval.round]))
@@ -278,6 +296,7 @@ extension ActivityFormat {
             if let approval = row.approval { return L("conversation.activity.approval.outcome.\(approval.outcome)") }
             return L(row.status == .stopped ? "conversation.activity.steps.youStopped" : "conversation.activity.approval.waiting")
         }
+        if row.kind == "coding", let coding = row.coding { return codingSummary(coding) }
         if row.status == .running, last.status != .running {
             let running = last.calls.filter { $0.view.status == .running }
             if row.rounds.count > 1, last.round != nil { parts.append(roundOf(last)) }
@@ -330,6 +349,76 @@ extension ActivityFormat {
         var line = parts.joined(separator: " · ")
         if let to = row.route?.to, !to.isEmpty { line += " → \(to)" }
         return line
+    }
+
+    /// The last part of a path: enough to name a file in a summary line.
+    private static func fileName(_ path: String?) -> String {
+        (path ?? "").split(separator: "/").last.map(String.init) ?? ""
+    }
+
+    /// A coding step's line: what it's doing now, or how it ended.
+    static func codingSummary(_ coding: ThinkingCoding) -> String {
+        switch coding.ending {
+        case .running:
+            let last = coding.events.last { $0.type != "usage" && $0.type != "final" }
+            if last?.type == "command", last?.status == "started" {
+                return L("conversation.activity.coding.running", ["command": last?.command ?? ""])
+            }
+            if last?.type == "file_edit" { return L("conversation.activity.coding.editing", ["file": fileName(last?.path)]) }
+            if last?.type == "file_read" { return L("conversation.activity.coding.reading", ["file": fileName(last?.path)]) }
+            return L("conversation.activity.coding.working")
+        case .stopped:
+            return L("conversation.activity.steps.stopped")
+        case .disconnected:
+            return L("conversation.activity.coding.disconnected")
+        case .timeLimit:
+            return L("conversation.activity.coding.timeLimit")
+        case .failed:
+            return codingError(coding)
+        case .finished:
+            let files = coding.filesChangedCount ?? coding.filesChanged.count
+            if files == 0 { return L("conversation.activity.coding.changedNothing") }
+            return L("conversation.activity.coding.changed", [
+                "count": files,
+                "added": coding.filesChanged.reduce(0) { $0 + $1.added },
+                "removed": coding.filesChanged.reduce(0) { $0 + $1.removed },
+            ])
+        }
+    }
+
+    /// A failed coding step's message: the log's error already reads in the app's words.
+    static func codingError(_ coding: ThinkingCoding) -> String {
+        coding.error ?? L("conversation.activity.steps.failed")
+    }
+
+    /// Who a CLI's usage is billed to: the person's own sign-in or API key, never us. OpenCode runs
+    /// only its free models, so no one is billed.
+    static func billedTo(_ agent: String?) -> String {
+        switch agent {
+        case "claude-code": return L("conversation.activity.coding.billedClaude")
+        case "codex": return L("conversation.activity.coding.billedCodex")
+        case "opencode": return L("conversation.activity.coding.billedOpenCode")
+        default: return L("conversation.activity.coding.billedOwn")
+        }
+    }
+
+    /// "18,200 tokens in · 950 out · $0.06": the input counts the cache reads and writes too.
+    static func codingUsage(_ usage: ActivityCodingUsage) -> String {
+        let tokensIn = (usage.inputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
+        func grouped(_ n: Int) -> String { NumberFormatter.localizedString(from: NSNumber(value: n), number: .decimal) }
+        var line = L("conversation.activity.coding.tokens", ["input": grouped(tokensIn), "output": grouped(usage.outputTokens ?? 0)])
+        if let cost = usage.costUsd {
+            line += " · $" + String(format: cost < 0.01 ? "%.4f" : "%.2f", cost)
+        }
+        return line
+    }
+
+    /// An MCP call's tool name reads mcp__<server>__<tool>.
+    static func mcpParts(_ tool: String?) -> (server: String, tool: String)? {
+        guard let tool, let regex = try? NSRegularExpression(pattern: "^mcp__(.+?)__(.+)$"),
+              let match = regex.firstMatch(in: tool, range: NSRange(tool.startIndex..., in: tool)),
+              let server = Range(match.range(at: 1), in: tool), let name = Range(match.range(at: 2), in: tool) else { return nil }
+        return (String(tool[server]), String(tool[name]))
     }
 
     /// A JSON value as `String(value)` writes it on the web.
@@ -460,12 +549,14 @@ extension AppTheme {
         case "MEMORY": return accentAmber
         case "TOOL_EXECUTOR": return danger
         case "HUMAN_INPUT", "APPROVAL": return accentTeal
+        case "CODING_AGENT": return accentFuchsia
         case "FOR_EACH": return primary
         case "PARALLEL", "LOOP", "ROUTE": return accentGreen
         default:
             switch kind {
             case "memory": return accentAmber
             case "input", "approval": return accentTeal
+            case "coding": return accentFuchsia
             default: return accentViolet
             }
         }
@@ -485,6 +576,7 @@ extension AppTheme {
         case .todos: return accentLime
         case .similarity: return accentCyan
         case .human: return accentTeal
+        case .coding: return accentFuchsia
         case .other: return textMuted
         case .failed: return danger
         }

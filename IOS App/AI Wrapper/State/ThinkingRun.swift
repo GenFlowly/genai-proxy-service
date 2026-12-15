@@ -10,7 +10,7 @@ import Foundation
 
 /// The lanes of the status bar: what one stretch of the run's time was spent on.
 enum ThinkingLane: String, CaseIterable {
-    case memory, reasoning, search, knowledge, subagent, files, documents, todos, similarity, human, other, failed
+    case memory, reasoning, search, knowledge, subagent, files, documents, todos, similarity, human, coding, other, failed
 }
 
 /// Which lane a tool's calls count in. A tool missing here is "other".
@@ -87,6 +87,37 @@ struct ThinkingRound: Equatable, Identifiable {
     var id: String { stepId }
 }
 
+/// How a coding agent's step ended, in the words the panel shows.
+enum ThinkingCodingEnding: Equatable {
+    case running, finished, failed, stopped, disconnected, timeLimit
+}
+
+/// The failure codes of a coding step that are endings of their own.
+private let codingEndings: [String: ThinkingCodingEnding] = [
+    "CODING_AGENT_STOPPED": .stopped,
+    "CODING_AGENT_DISCONNECTED": .disconnected,
+    "CODING_AGENT_TIME_LIMIT": .timeLimit,
+]
+
+/// What a coding agent did in its step: its events in order, and how it ended.
+struct ThinkingCoding: Equatable {
+    var agent: String?
+    var workspace: String?
+    var model: String?
+    var events: [ActivityCodingEvent]
+    var ending: ThinkingCodingEnding
+    /// The final answer, or its start (with its whole length in `answerChars`).
+    var answer: String?
+    var answerChars: Int?
+    var filesChanged: [ActivityFileChange]
+    var filesChangedCount: Int?
+    var usage: ActivityCodingUsage?
+    var exitStatus: Int?
+    /// Why it failed, in the app's wording (its code already translated).
+    var error: String?
+    var errorCode: String?
+}
+
 struct ThinkingReader: Equatable {
     var node: String
     var name: String
@@ -96,7 +127,7 @@ struct ThinkingRow: Equatable, Identifiable {
     /// The id of the row's first step.
     var id: String
     var node: String
-    /// llm | memory | input
+    /// llm | memory | input | approval | coding
     var kind: String
     var nodeType: String?
     var name: String
@@ -120,6 +151,8 @@ struct ThinkingRow: Equatable, Identifiable {
     var memoryTexts: (core: [String], recalled: [String])?
     /// An Approval step, once the person answered (or didn't in time).
     var approval: ThinkingApproval?
+    /// A Coding agent step: what its CLI did and how it ended.
+    var coding: ThinkingCoding?
 
     /// The final round: what the step ended with.
     var last: ThinkingRound { rounds[rounds.count - 1] }
@@ -133,7 +166,7 @@ struct ThinkingRow: Equatable, Identifiable {
             && lhs.readers == rhs.readers && lhs.route == rhs.route
             && lhs.memoryCore == rhs.memoryCore && lhs.memoryRecalled == rhs.memoryRecalled
             && lhs.memoryTexts?.core == rhs.memoryTexts?.core && lhs.memoryTexts?.recalled == rhs.memoryTexts?.recalled
-            && lhs.approval == rhs.approval
+            && lhs.approval == rhs.approval && lhs.coding == rhs.coding
     }
 }
 
@@ -204,6 +237,8 @@ private final class StepFacts {
     var calls: [(key: String, call: ActivityToolCall)] = []
     var prompt: ThinkingPrompt?
     var liveText: ThinkingText?
+    /// A coding step's events, by sequence number (a batch may be sent twice).
+    var coding: [Int: ActivityCodingEvent] = [:]
 
     init(id: String, kind: String, node: String, name: String, startAt: Int?) {
         self.id = id
@@ -224,7 +259,7 @@ private final class StepFacts {
 
     func status(turnOver: Bool, stopped: Bool) -> ActivityStepStatus {
         if let end {
-            if let error = end.error, !error.isEmpty { return .failed }
+            if let error = end.error, !error.isEmpty { return end.errorCode == "CODING_AGENT_STOPPED" ? .stopped : .failed }
             if end.interrupted { return stopped ? .stopped : .done }
             return .done
         }
@@ -321,6 +356,10 @@ func thinkingRun(
             planned = event.plannedSteps ?? []
         case .turnEnd:
             turnOver = true
+        case .stepCoding:
+            if let id = event.id, let step = byId[id] {
+                for e in event.codingEvents ?? [] { step.coding[e.seq] = e }
+            }
         case .stepBranch, .stepSources:
             break
         }
@@ -433,6 +472,7 @@ func thinkingRun(
             row.memoryTexts = (end.memoriesCore ?? [], end.memoriesRecalled ?? [])
         }
         row.approval = ThinkingApproval(end)
+        if step.kind == "coding" { row.coding = codingOf(step, status: status) }
         rows.append(row)
         rowOfStep[index] = rows.count - 1
         if step.kind == "llm" || end?.interrupted == true { openRows[key] = rows.count - 1 }
@@ -473,6 +513,37 @@ func thinkingRun(
         timeline: timelineOf(steps, rows: rows, rowOfStep: rowOfStep, viewsByStep: viewsByStep,
                              nowMs: nowMs, lastAt: lastAt, turnOver: turnOver),
         pending: pending
+    )
+}
+
+/// A coding step's events in order, and how it ended.
+private func codingOf(_ step: StepFacts, status: ActivityStepStatus) -> ThinkingCoding {
+    let start = step.start
+    let end = step.end
+    let events = step.coding.values.sorted { $0.seq < $1.seq }
+    let final = events.last { $0.type == "final" }
+    let ending: ThinkingCodingEnding
+    if let end, !(end.error ?? "").isEmpty {
+        ending = codingEndings[end.errorCode ?? ""] ?? .failed
+    } else if end != nil {
+        ending = .finished
+    } else {
+        ending = status == .running ? .running : status == .stopped ? .stopped : .failed
+    }
+    return ThinkingCoding(
+        agent: start?.agent ?? end?.agent,
+        workspace: start?.workspace,
+        model: start?.model,
+        events: events,
+        ending: ending,
+        answer: end?.response ?? final?.text,
+        answerChars: end?.responseChars,
+        filesChanged: end?.filesChanged ?? [],
+        filesChangedCount: end?.filesChangedCount,
+        usage: end?.usage,
+        exitStatus: end?.exitStatus,
+        error: end?.error.flatMap { $0.isEmpty ? nil : $0 },
+        errorCode: end?.errorCode
     )
 }
 
@@ -550,7 +621,8 @@ private func timelineOf(
             continue
         }
         let lane: ThinkingLane = failed ? .failed : step.kind == "memory" ? .memory
-            : (step.kind == "input" || step.kind == "approval") ? .human : .reasoning
+            : (step.kind == "input" || step.kind == "approval") ? .human
+            : step.kind == "coding" ? .coding : .reasoning
         let label = rowOfStep[index].flatMap { rows[$0].itemLabel }
         segments.append(ThinkingSegment(lane: lane, name: label.map { "\(step.name) · \($0)" } ?? step.name,
                                         startMs: Double(span.start), endMs: Double(span.end), running: running))

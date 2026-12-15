@@ -906,19 +906,268 @@ struct ThinkingResumedStepTests {
     }
 }
 
-/// A run with a Coding agent step (the Mac app's runner did the work). iOS has no coding row
-/// in v0: the step reads as a plain step, its runner events are skipped, and the chat opens
-/// with its answer.
+/// coding.test.tsx: a Coding agent step (the Mac app's runner did the work) is a row of its own: its
+/// title names the CLI and workspace, its line says what it changed, it opens to what the agent did,
+/// its answer, the files it changed and its usage, and its time counts as Coding, never Reasoning.
+private func codingLog(_ lines: [String]) -> [ActivityEvent] {
+    lines.compactMap { JSONValue.parse($0).flatMap(ActivityEvent.init(json:)) }
+}
+
+private func codingRow(_ events: [ActivityEvent], live: Bool = false, nowMs: Int? = nil,
+                       stopReason: String? = nil) throws -> ThinkingRow {
+    let view = reduceActivity(events, isLive: live, nowMs: nowMs, stopReason: stopReason)
+    let run = thinkingRun(events, view: view, isLive: live, nowMs: nowMs, stopReason: stopReason)
+    return try #require(run.rows.first { $0.kind == "coding" })
+}
+
+private func lineText(_ event: ActivityCodingEvent) -> String {
+    switch event.type {
+    case "command": return "$ \(event.command ?? "") [\(event.status ?? "finished")\(event.exitCode.map { " \($0)" } ?? "")]"
+    case "file_read", "file_edit", "message": return "\(event.type) \(event.path ?? event.text ?? "")"
+    default: return "\(event.type) \(event.tool ?? event.text ?? "")"
+    }
+}
+
 struct ActivityCodingStepTests {
-    @Test func aPastCodingRunOpensAsAPlainStep() throws {
+    @Test func theGoldenLogIsOneRowTitledForItsAgentAndWorkspaceWithItsDurationAndLane() throws {
         let fixture = try Fixture("coding_step")
-        #expect(fixture.events.allSatisfy { $0.type != .stepEnd || $0.kind != nil })
+        #expect(fixture.events.contains { $0.type == .stepCoding })
         let view = fixture.reduce()
+        let run = thinkingRun(fixture.events, view: view, isLive: false)
+        let coding = run.rows.filter { $0.kind == "coding" }
+        #expect(coding.count == 1)
+        let row = try #require(coding.first)
+        #expect(row.status == .done)
+        #expect(row.durationMs == 9800)
+        #expect(row.coding?.agent == "claude-code")
+        #expect(row.coding?.workspace == "website")
+        #expect(row.coding?.ending == .finished)
+        #expect(row.coding?.events.map(\.type) == ["message", "file_read", "file_edit", "command"])
+        #expect(run.timeline?.legend.map(\.lane).contains(.coding) == true)
+        #expect(view.phases.first { $0.id == .coding }?.ms == 9800)
+        #expect(!view.beats.contains { $0.id == "NODCODER001:1" })
         #expect(view.status == .done)
         #expect(view.totalMs == 13000)
-        let coding = try #require(view.beats.first { $0.id == "NODCODER001:1" })
-        #expect(coding.status == .done)
-        #expect(coding.durationMs == 9800)
         #expect(view.beats.last?.typeName == "answer")
+        #expect(collapsed(row) == "Claude Code in website · changed 1 file · +1 −1")
+        #expect(ActivityFormat.duration(row.durationMs) == "9.8s")
+        #expect(AppTheme.nodeColor(kind: row.kind, nodeType: row.nodeType) == AppTheme.accentFuchsia)
+    }
+
+    @Test func theGoldenLogOpensToWhatItDidItsAnswerFilesAndUsage() throws {
+        let fixture = try Fixture("coding_step")
+        let coding = try #require(try codingRow(fixture.events).coding)
+        #expect(StepCodingDetail.hasContent(coding))
+        #expect(StepCodingDetail.lines(coding).map(lineText) == [
+            "message Looking at the failing test.",
+            "file_read src/pricing.test.ts",
+            "file_edit src/pricing.test.ts",
+            "$ npm test [finished 0]",
+        ])
+        #expect(coding.answer == "The test still expected the old 'Pro' label. I changed it to 'Team'; all 214 tests pass.")
+        #expect(coding.filesChanged == [try #require(ActivityFileChange(json: JSONValue.parse(#"{"path":"src/pricing.test.ts","added":1,"removed":1}"#)!))])
+        #expect(ActivityFormat.codingUsage(try #require(coding.usage)) == "18,200 tokens in · 950 out · $0.06")
+        #expect(ActivityFormat.billedTo(coding.agent) == "Billed to your own Claude login or Anthropic API key, not to Unbiase AI.")
+    }
+
+    /// Real runs from the Mac app, one per CLI (UA-197): the collapsed line, the opened row and the
+    /// time bar read as the web's thinking panel showed them for the same chat.
+    @Test(arguments: [
+        ("coding_claude_code", "Claude Code in ua197claudecode2d48e4 · changed 1 file · +1 −1", "11s",
+         ["file_read calc.py", "file_edit calc.py", "$ python3 -B -c 'import calc; print(calc.add(2, 3))' [finished 0]"],
+         "I changed `add` in `calc.py`", "calc.py",
+         "35,539 tokens in · 494 out · $0.0029", "Billed to your own Claude login or Anthropic API key, not to Unbiase AI.", 11174),
+        ("coding_codex", "Codex in ua197codex1a52de · changed 1 file · +1 −1", "11s",
+         ["message I’ll make the single requested line replacement directly.", "file_edit greet.txt"],
+         "Updated `greet.txt` to `Hello, Unbiase`.", "greet.txt",
+         "13,958 tokens in · 132 out", "Billed to your own ChatGPT login or OpenAI API key, not to Unbiase AI.", 11453),
+        ("coding_opencode", "OpenCode in ua197opencode89a8a5 · changed 1 file · +1 −1", "16s",
+         ["file_read notes.md", "file_read notes.md", "file_edit notes.md"],
+         "Updated `notes.md`: changed `Status: draft` to `Status: done`.", "notes.md",
+         "5,038 tokens in · 308 out · $0.0000", "Not billed to you or to Unbiase AI: OpenCode runs only its free models.", 15907),
+    ])
+    func aRealRunOfEachCLIReadsAsTheWebShowsIt(name: String, line: String, time: String, did: [String], answer: String,
+                                              file: String, usage: String, billed: String, codingMs: Int) throws {
+        let fixture = try Fixture(name)
+        #expect(fixture.events.filter { $0.type == .stepCoding }.allSatisfy { !($0.codingEvents ?? []).isEmpty })
+        let view = fixture.reduce()
+        let run = thinkingRun(fixture.events, view: view, isLive: false)
+        #expect(run.rows.map(\.kind) == ["coding", "llm"])
+        let row = run.rows[0]
+        let coding = try #require(row.coding)
+        #expect(row.status == .done)
+        #expect(coding.ending == .finished)
+        #expect(collapsed(row) == line)
+        #expect(ActivityFormat.duration(row.durationMs) == time)
+        // Opened: never an empty space.
+        #expect(StepCodingDetail.hasContent(coding))
+        #expect(StepCodingDetail.lines(coding).map(lineText) == did)
+        #expect(coding.answer?.hasPrefix(answer) == true)
+        #expect(coding.filesChanged.map(\.path) == [file])
+        #expect(ActivityFormat.codingUsage(try #require(coding.usage)) == usage)
+        #expect(ActivityFormat.billedTo(coding.agent) == billed)
+        // The time bar: the coding step's time is Coding, the answer's Reasoning.
+        let timeline = try #require(run.timeline)
+        #expect(timeline.segments.map(\.lane) == [.coding, .reasoning])
+        #expect(timeline.legend.map(\.lane) == [.coding, .reasoning])
+        #expect(timeline.legend.first.map { Int($0.ms) } == codingMs)
+        #expect(timeline.legend.map { ActivityFormat.laneLabel($0.lane) } == ["Coding", "Reasoning"])
+        #expect(view.phases.first { $0.id == .coding }?.ms == codingMs)
+        #expect(!view.phases.contains { $0.id == .reason && $0.ms >= codingMs })
+        #expect(!view.beats.contains { $0.id == row.id })
+    }
+
+    private static let start = #"{"v":2,"at":0,"type":"step.start","id":"C:1","kind":"coding","node":"C","name":"Fix it","node_type":"CODING_AGENT","agent":"claude-code","workspace":"genai-proxy-service"}"#
+    private static let turnStart = #"{"v":2,"at":0,"type":"turn.start"}"#
+    private static let turnEnd = #"{"v":2,"at":6100,"type":"turn.end","outcome":"completed"}"#
+    private static let everything = [
+        #"{"seq":1,"type":"message","text":"Looking at the failing test."}"#,
+        #"{"seq":2,"type":"file_read","path":"src/pricing.test.ts"}"#,
+        #"{"seq":3,"type":"command","status":"started","command":"npm test"}"#,
+        #"{"seq":4,"type":"command","status":"finished","command":"npm test","exitCode":1,"text":"1 failing"}"#,
+        #"{"seq":5,"type":"file_edit","path":"src/pricing.test.ts"}"#,
+        #"{"seq":6,"type":"command","status":"refused","command":"rm -rf build","text":"not allowed at Edit files"}"#,
+        #"{"seq":7,"type":"command","command":"npm test","exitCode":0,"text":"214 passing"}"#,
+        #"{"seq":8,"type":"tool","tool":"mcp__linear__get_issue","status":"used","text":"UA-12: Pricing label"}"#,
+        #"{"seq":9,"type":"usage","text":"18200 tokens in, 950 out, $0.0600"}"#,
+        #"{"seq":10,"type":"final","text":"Changed the label to Team; all tests pass."}"#,
+    ]
+    private static func batch(_ events: ArraySlice<String>, at: Int = 500) -> String {
+        #"{"v":2,"at":\#(at),"type":"step.coding","id":"C:1","node":"C","events":[\#(events.joined(separator: ","))]}"#
+    }
+    private static func end(_ extra: String = "") -> String {
+        #"{"v":2,"at":6000,"type":"step.end","id":"C:1","kind":"coding","node":"C","name":"Fix it","duration_ms":6000,"agent":"claude-code"\#(extra.isEmpty ? "" : "," + extra)}"#
+    }
+    private static let finishedEnd = end(#""exit_status":0,"files_changed":[{"path":"src/pricing.test.ts","added":1,"removed":1},{"path":"src/plans.ts","added":4,"removed":0}],"usage":{"inputTokens":200,"cacheReadTokens":18000,"outputTokens":950,"costUsd":0.06},"response":"Changed the label to Team; all tests pass.""#)
+
+    @Test func showsEachThingItDidTheAnswerTheFilesChangedAndUsage() throws {
+        let row = try codingRow(codingLog([Self.turnStart, Self.start, Self.batch(Self.everything[...]), Self.finishedEnd, Self.turnEnd]))
+        let coding = try #require(row.coding)
+        let lines = StepCodingDetail.lines(coding)
+        // A started command is replaced by its finish.
+        #expect(lines.map(lineText) == [
+            "message Looking at the failing test.",
+            "file_read src/pricing.test.ts",
+            "$ npm test [finished 1]",
+            "file_edit src/pricing.test.ts",
+            "$ rm -rf build [refused]",
+            "$ npm test [finished 0]",
+            "tool mcp__linear__get_issue",
+        ])
+        let mcp = try #require(ActivityFormat.mcpParts(lines.last?.tool))
+        #expect(L("conversation.activity.coding.mcp", ["server": mcp.server, "tool": mcp.tool]) == "get_issue on linear")
+        #expect(L("conversation.activity.coding.exit", ["code": 1]) == "exit 1")
+        #expect(coding.answer == "Changed the label to Team; all tests pass.")
+        #expect(ActivityFormat.codingUsage(try #require(coding.usage)) == "18,200 tokens in · 950 out · $0.06")
+        #expect(ActivityFormat.rowSummary(row, nil) == "changed 2 files · +5 −1")
+        #expect(ActivityFormat.rowTitle(row) == "Claude Code in genai-proxy-service")
+    }
+
+    @Test(arguments: [
+        ("claude-code", "Claude Code", "Billed to your own Claude login or Anthropic API key, not to Unbiase AI."),
+        ("codex", "Codex", "Billed to your own ChatGPT login or OpenAI API key, not to Unbiase AI."),
+        ("opencode", "OpenCode", "Not billed to you or to Unbiase AI: OpenCode runs only its free models."),
+        ("aider", "aider", "Billed to your own account, not to Unbiase AI."),
+    ])
+    func saysWhoEachCLIsUsageIsBilledTo(agent: String, name: String, billed: String) throws {
+        let start = Self.start.replacingOccurrences(of: #""agent":"claude-code""#, with: #""agent":"\#(agent)""#)
+        let end = Self.end(#""usage":{"inputTokens":1,"outputTokens":1}"#).replacingOccurrences(of: #""agent":"claude-code""#, with: #""agent":"\#(agent)""#)
+        let row = try codingRow(codingLog([Self.turnStart, start, Self.batch([]), end]))
+        #expect(ActivityFormat.rowTitle(row) == "\(name) in genai-proxy-service")
+        #expect(ActivityFormat.billedTo(row.coding?.agent) == billed)
+        #expect(row.coding.map(StepCodingDetail.hasContent) == true)
+    }
+
+    @Test func runningTheRowTicksAndSaysWhatTheAgentIsDoingNow() throws {
+        let events = codingLog([Self.turnStart, Self.start, Self.batch(Self.everything[0..<3])])
+        let row = try codingRow(events, live: true, nowMs: 2000)
+        #expect(row.status == .running)
+        #expect(row.coding?.ending == .running)
+        #expect(ActivityFormat.rowSummary(row, nil) == "running npm test")
+        let lines = StepCodingDetail.lines(try #require(row.coding))
+        #expect(lines.last.map(lineText) == "$ npm test [started]")
+        #expect(L("conversation.activity.coding.commandRunning") == "running")
+        let view = reduceActivity(events, isLive: true, nowMs: 2000)
+        #expect(view.current == .tool(name: "Fix it"))
+        #expect(view.phases.first { $0.id == .coding }?.running == true)
+        let editing = codingLog([Self.turnStart, Self.start, Self.batch([#"{"seq":1,"type":"file_edit","path":"/Users/a/site/src/app.ts"}"#])])
+        #expect(ActivityFormat.rowSummary(try codingRow(editing, live: true, nowMs: 900), nil) == "editing app.ts")
+    }
+
+    @Test func aRowWithNothingToShowYetCantBeOpened() throws {
+        let row = try codingRow(codingLog([Self.turnStart, Self.start]), live: true, nowMs: 300)
+        #expect(ActivityFormat.rowSummary(row, nil) == "working")
+        #expect(StepCodingDetail.hasContent(try #require(row.coding)) == false)
+    }
+
+    @Test func finishedWithNoChange() throws {
+        let row = try codingRow(codingLog([Self.turnStart, Self.start, Self.batch([]), Self.end(#""exit_status":0,"files_changed":[]"#), Self.turnEnd]))
+        #expect(row.status == .done)
+        #expect(ActivityFormat.rowSummary(row, nil) == "changed no files")
+    }
+
+    @Test func failedWithItsMessageInTheAppsWords() throws {
+        let row = try codingRow(codingLog([Self.turnStart, Self.start, Self.end(#""error":"Claude Code isn't installed on this Mac.","error_code":"CODING_AGENT_CLI_MISSING","error_params":{"agent":"Claude Code"}"#)]))
+        #expect(row.status == .failed)
+        #expect(row.coding?.ending == .failed)
+        #expect(ActivityFormat.rowSummary(row, nil) == "Claude Code isn't installed on this Mac.")
+        #expect(row.coding.map(ActivityFormat.codingError) == "Claude Code isn't installed on this Mac.")
+        #expect(row.coding.map(StepCodingDetail.hasContent) == true)
+    }
+
+    @Test func stoppedOnTheMac() throws {
+        let row = try codingRow(codingLog([Self.turnStart, Self.start, Self.batch(Self.everything[0..<2]), Self.end(#""error":"The coding agent was stopped on the Mac.","error_code":"CODING_AGENT_STOPPED""#)]))
+        #expect(row.status == .stopped)
+        #expect(row.coding?.ending == .stopped)
+        #expect(ActivityFormat.rowSummary(row, nil) == "stopped")
+        #expect(L("conversation.activity.coding.stoppedNote") == "Stopped before it finished.")
+    }
+
+    @Test func stoppedByThePersonTheOpenStepReadsStopped() throws {
+        let row = try codingRow(codingLog([Self.turnStart, Self.start, Self.batch(Self.everything[0..<2])]), stopReason: "cancelled")
+        #expect(row.status == .stopped)
+        #expect(ActivityFormat.rowSummary(row, nil) == "stopped")
+    }
+
+    @Test func disconnectedAndTimeLimit() throws {
+        let gone = try codingRow(codingLog([Self.turnStart, Self.start, Self.end(#""error":"The Mac app stopped responding while the coding agent worked.","error_code":"CODING_AGENT_DISCONNECTED""#)]))
+        #expect(gone.status == .failed)
+        #expect(ActivityFormat.rowSummary(gone, nil) == "the Mac app disconnected")
+        #expect(gone.coding.map(ActivityFormat.codingError)?.hasPrefix("The Mac app stopped responding") == true)
+        let late = try codingRow(codingLog([Self.turnStart, Self.start, Self.end(#""error":"The coding agent didn't finish within its 20-minute time limit.","error_code":"CODING_AGENT_TIME_LIMIT","error_params":{"minutes":"20"}"#)]))
+        #expect(late.status == .failed)
+        #expect(ActivityFormat.rowSummary(late, nil) == "time limit reached")
+        #expect(late.coding.map(ActivityFormat.codingError)?.contains("20-minute time limit") == true)
+    }
+
+    @Test func theLastMessageWhenItIsTheAnswerShowsOnceAsTheAnswer() throws {
+        let answer = "Changed the label to Team; all tests pass."
+        let row = try codingRow(codingLog([Self.turnStart, Self.start,
+            Self.batch([#"{"seq":1,"type":"message","text":"Looking at it."}"#, #"{"seq":2,"type":"message","text":"\#(answer)"}"#, #"{"seq":3,"type":"final","text":"\#(answer)"}"#]),
+            Self.end(#""exit_status":0,"files_changed":[],"response":"\#(answer)""#)]))
+        let coding = try #require(row.coding)
+        #expect(StepCodingDetail.lines(coding).map(lineText) == ["message Looking at it."])
+        #expect(coding.answer == answer)
+    }
+
+    @Test func aBatchSentTwiceShowsEachEventOnce() throws {
+        let row = try codingRow(codingLog([Self.turnStart, Self.start, Self.batch(Self.everything[0..<2]), Self.batch(Self.everything[0..<2]), Self.finishedEnd]))
+        #expect(StepCodingDetail.lines(try #require(row.coding)).filter { $0.type == "file_read" }.count == 1)
+    }
+
+    @Test func hasItsCodingColourInBothThemesForItsLaneItsPhaseAndItsDot() {
+        func hex(_ color: UIColor, _ style: UIUserInterfaceStyle) -> String {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            color.resolvedColor(with: UITraitCollection(userInterfaceStyle: style)).getRed(&r, green: &g, blue: &b, alpha: &a)
+            return String(format: "#%02x%02x%02x", Int((r * 255).rounded()), Int((g * 255).rounded()), Int((b * 255).rounded()))
+        }
+        #expect(hex(AppTheme.UI.accentFuchsia, .light) == "#c2189f")
+        #expect(hex(AppTheme.UI.accentFuchsia, .dark) == "#ff6fdc")
+        #expect(AppTheme.lane(.coding) == AppTheme.accentFuchsia)
+        #expect(AppTheme.activityPhase(.coding) == AppTheme.accentFuchsia)
+        #expect(AppTheme.nodeColor(kind: "coding", nodeType: nil) == AppTheme.accentFuchsia)
+        #expect(L("conversation.activity.phase.coding") == "Coding")
+        #expect(L("conversation.activity.coding.changed", ["count": 1, "added": 1, "removed": 0]) == "changed 1 file · +1 −0")
+        #expect(L("conversation.activity.coding.moreFiles", ["count": 2]) == "and 2 more files")
     }
 }
