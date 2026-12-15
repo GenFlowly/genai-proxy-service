@@ -27,3 +27,15 @@ describe('a CLI environment', () => {
     }
   });
 });
+
+describe('a started CLI', () => {
+  it('tells its process id, which is also its process group', async () => {
+    const cli = startCli('/bin/sh', ['-c', 'echo "$$ $(ps -o pgid= -p $$)"'], { cwd: os.tmpdir(), env: cliEnv('/usr/bin:/bin', []) });
+    const lines: string[] = [];
+    for await (const line of cli.lines) lines.push(line);
+    await cli.exited;
+    const [pid, pgid] = lines[0].trim().split(/\s+/).map(Number);
+    expect(cli.pid).toBe(pid);
+    expect(pgid).toBe(pid);
+  });
+});

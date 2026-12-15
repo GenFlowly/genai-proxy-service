@@ -16,6 +16,19 @@ export interface ConformanceSpec {
   forbiddenFlags: string[];
   /** The version its version fixture reports. */
   version: string;
+  /**
+   * The arguments check() starts the CLI with, as the fake CLI matches them: for its version, and
+   * for whether it's signed in (null: the CLI has no sign-in of its own, so it never reports one).
+   * Claude Code's by default: --version and auth status.
+   */
+  checkArgs?: { version: string; signIn: string | null };
+  /** The reason a run that exits non-zero gives in its failure (Claude Code's error_max_turns by default). */
+  failedReason?: string;
+  /**
+   * The exit code the CLI reports, on its way out, for the command a Stop killed (Claude Code's 137
+   * by default), or null when it prints nothing more once stopped.
+   */
+  stoppedCommandExit?: number | null;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -31,6 +44,10 @@ function alive(pid: number): boolean {
 
 /** Every adapter passes the same suite against its CLI's recorded fixtures (UA-121, UA-126, UA-127). */
 export function describeConformance(spec: ConformanceSpec): void {
+  const checkArgs = spec.checkArgs ?? { version: '--version', signIn: 'auth status' };
+  const failedReason = spec.failedReason ?? 'error_max_turns';
+  const stoppedCommandExit = spec.stoppedCommandExit === undefined ? 137 : spec.stoppedCommandExit;
+  const withSignIn = checkArgs.signIn !== null;
   describe(`${spec.agent}: adapter conformance`, () => {
     jest.setTimeout(30_000);
     let folder: string;
@@ -50,8 +67,8 @@ export function describeConformance(spec: ConformanceSpec): void {
 
     const answers = (auth: string) => {
       process.env.FAKE_CLI_ANSWERS = JSON.stringify({
-        '--version': fixturePath(spec.agent, 'version'),
-        'auth status': fixturePath(spec.agent, auth),
+        [checkArgs.version]: fixturePath(spec.agent, 'version'),
+        ...(checkArgs.signIn !== null && { [checkArgs.signIn]: fixturePath(spec.agent, auth) }),
       });
     };
     const replay = async (scenario: string, options: Partial<StartOptions> = {}) => {
@@ -63,9 +80,9 @@ export function describeConformance(spec: ConformanceSpec): void {
     };
     const kinds = (events: AgentEvent[]) => events.map((e) => (e.type === 'command' ? `command:${e.status}` : e.type));
 
-    it('check: installed, with its version, and signed in', async () => {
+    it(withSignIn ? 'check: installed, with its version, and signed in' : 'check: installed, with its version (it has no sign-in)', async () => {
       answers('auth-signed-in');
-      expect(await spec.make().check()).toEqual({ installed: true, version: spec.version, signedIn: true });
+      expect(await spec.make().check()).toEqual({ installed: true, version: spec.version, ...(withSignIn && { signedIn: true }) });
     });
 
     it('check: not installed, with what to do', async () => {
@@ -75,7 +92,7 @@ export function describeConformance(spec: ConformanceSpec): void {
       expect(check.problem!.message).toMatch(/isn't installed on this Mac\. Install it/);
     });
 
-    it('check: not signed in, with what to do', async () => {
+    (withSignIn ? it : it.skip)('check: not signed in, with what to do', async () => {
       answers('auth-signed-out');
       const check = await spec.make().check();
       expect(check).toMatchObject({ installed: true, version: spec.version, signedIn: false, problem: { code: 'CODING_AGENT_CLI_SIGNED_OUT' } });
@@ -113,14 +130,16 @@ export function describeConformance(spec: ConformanceSpec): void {
 
     it('exit non-zero: a failed result with the exit status', async () => {
       const { events, result } = await replay('exit-nonzero');
-      expect(result).toMatchObject({ status: 'failed', exitCode: 1, error: { code: 'CODING_AGENT_FAILED', params: { exitCode: '1', reason: 'error_max_turns' } } });
+      expect(result).toMatchObject({ status: 'failed', exitCode: 1, error: { code: 'CODING_AGENT_FAILED', params: { exitCode: '1', reason: failedReason } } });
       expect(events.find((e) => e.type === 'command' && e.status === 'finished')).toMatchObject({ exitCode: expect.any(Number) });
       expect(events.at(-1)).toMatchObject({ type: 'final', isError: true });
     });
 
     it('not signed in, and an unknown model: failed with their codes, at no cost', async () => {
-      const signedOut = await replay('not-signed-in');
-      expect(signedOut.result).toMatchObject({ status: 'failed', error: { code: 'CODING_AGENT_CLI_SIGNED_OUT' } });
+      if (withSignIn) {
+        const signedOut = await replay('not-signed-in');
+        expect(signedOut.result).toMatchObject({ status: 'failed', error: { code: 'CODING_AGENT_CLI_SIGNED_OUT' } });
+      }
       const unknown = await replay('unknown-model', { model: 'claude-nonexistent-9' });
       expect(unknown.result).toMatchObject({ status: 'failed', error: { code: 'CODING_AGENT_MODEL_UNKNOWN', params: { model: 'claude-nonexistent-9' } } });
       expect(unknown.result.usage?.costUsd ?? 0).toBe(0);
@@ -164,7 +183,10 @@ export function describeConformance(spec: ConformanceSpec): void {
       await reading;
       const result: RunResult = await run.result;
       expect(result.status).toBe('stopped');
-      expect(events.some((e) => e.type === 'command' && e.status === 'finished' && e.exitCode === 137)).toBe(true);
+      expect(events.some((e) => e.type === 'final')).toBe(false);
+      if (stoppedCommandExit !== null) {
+        expect(events.some((e) => e.type === 'command' && e.status === 'finished' && e.exitCode === stoppedCommandExit)).toBe(true);
+      }
     });
 
     it.each(PERMISSION_LEVELS)('the %s level gives exactly the recorded flags, and never a skip-everything flag', (level) => {
