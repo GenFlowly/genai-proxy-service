@@ -229,8 +229,8 @@ final class ApprovalLiveUITests: XCTestCase {
             let reply = self.element(app, "run-request-text")
             XCTAssertTrue(reply.waitForExistence(timeout: 10))
             reply.tap()
-            reply.typeText(question.localizedCaseInsensitiveContains("fence")
-                ? "It is a 10 m wooden fence, already sanded." : "98103")
+            reply.typeText(question.localizedCaseInsensitiveContains("ZIP")
+                ? "98103" : "It is a 10 m wooden fence, already sanded.")
             self.element(app, "run-request-send").tap()
         }
         snap(app, "ask-done")
