@@ -71,9 +71,11 @@ export function describeConformance(spec: ConformanceSpec): void {
         ...(checkArgs.signIn !== null && { [checkArgs.signIn]: fixturePath(spec.agent, auth) }),
       });
     };
+    // The highest level the adapter runs: Edit files and run commands, unless it offers fewer.
+    const top = (spec.make().levels ?? PERMISSION_LEVELS).at(-1)!;
     const replay = async (scenario: string, options: Partial<StartOptions> = {}) => {
       process.env.FAKE_CLI_FIXTURE = fixturePath(spec.agent, scenario);
-      const run = await spec.make().start({ prompt: 'Add a line to README.md, then run git status.', folder, level: 'edit_and_run', ...options });
+      const run = await spec.make().start({ prompt: 'Add a line to README.md, then run git status.', folder, level: top, ...options });
       const events: AgentEvent[] = [];
       for await (const event of run.events) events.push(event);
       return { events, result: await run.result, run };
@@ -175,7 +177,7 @@ export function describeConformance(spec: ConformanceSpec): void {
 
     it('stopped partway: what the CLI prints on the way out still arrives, and the run says stopped', async () => {
       process.env.FAKE_CLI_FIXTURE = fixturePath(spec.agent, 'stopped');
-      const run = await spec.make().start({ prompt: 'p', folder, level: 'edit_and_run' });
+      const run = await spec.make().start({ prompt: 'p', folder, level: top });
       const events: AgentEvent[] = [];
       const reading = (async () => { for await (const e of run.events) events.push(e); })();
       await sleep(6_000);
