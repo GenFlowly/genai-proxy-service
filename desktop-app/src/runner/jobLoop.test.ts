@@ -10,9 +10,12 @@ import { Job } from './job';
 import { allowedLevels, Approval, ApprovalRequest, JobLoop, JobLoopOptions, McpRun } from './jobLoop';
 import { Workspaces } from './workspaces';
 
+// A job starts git about 16 times, a new process each: on a busy Mac one job takes more than 5 s.
+jest.setTimeout(30_000);
+
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-async function until(condition: () => boolean, ms = 5_000): Promise<void> {
+async function until(condition: () => boolean, ms = 20_000): Promise<void> {
   const end = Date.now() + ms;
   while (!condition()) {
     if (Date.now() > end) throw new Error('timed out waiting');

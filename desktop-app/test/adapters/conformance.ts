@@ -20,6 +20,18 @@ export interface ConformanceSpec {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** The recorded waits before a fixture's onStop step: from then on, a stop gets the CLI's way-out lines. */
+function waitsBeforeOnStop(fixture: string): number {
+  let ms = 0;
+  for (const line of fs.readFileSync(fixture, 'utf8').split('\n')) {
+    if (!line.trim() || line.trim().startsWith('//')) continue;
+    const step = JSON.parse(line) as { delayMs?: number; onStop?: unknown };
+    if (step.onStop) return ms;
+    ms += step.delayMs ?? 0;
+  }
+  throw new Error(`${fixture} has no onStop step`);
+}
+
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -142,8 +154,10 @@ export function describeConformance(spec: ConformanceSpec): void {
       const run = await spec.make().start({ prompt: 'p', folder, level: 'read' });
       const iterator = run.events[Symbol.asyncIterator]();
       const pidFile = path.join(folder, 'child.pid');
-      for (let i = 0; i < 50 && !fs.existsSync(pidFile); i++) await sleep(100);
-      const childPid = Number(fs.readFileSync(pidFile, 'utf8'));
+      // The file exists a moment before the pid is in it.
+      const writtenPid = () => (fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8')) : 0);
+      while (!(writtenPid() > 0)) await sleep(100);
+      const childPid = writtenPid();
       expect(childPid).toBeGreaterThan(0);
       const started = Date.now();
       await run.stop();
@@ -159,7 +173,9 @@ export function describeConformance(spec: ConformanceSpec): void {
       const run = await spec.make().start({ prompt: 'p', folder, level: 'edit_and_run' });
       const events: AgentEvent[] = [];
       const reading = (async () => { for await (const e of run.events) events.push(e); })();
-      await sleep(6_000);
+      // The command has started, so the CLI is replaying: after the recording's waits it can give its way-out lines.
+      while (!events.some((e) => e.type === 'command' && e.status === 'started')) await sleep(50);
+      await sleep(waitsBeforeOnStop(fixturePath(spec.agent, 'stopped')) + 1_000);
       await run.stop();
       await reading;
       const result: RunResult = await run.result;

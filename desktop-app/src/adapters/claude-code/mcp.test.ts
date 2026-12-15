@@ -39,6 +39,7 @@ describe('Claude Code: the job\'s MCP servers', () => {
     expect(args).toContain('--strict-mcp-config');
   });
 
+  // It replays 6 s of recorded output: the 30 s the conformance tests give their replays, for a busy Mac.
   it('writes the setup into the run\'s folder when it starts, and nothing else', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-run-'));
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'repo-'));
@@ -56,7 +57,7 @@ describe('Claude Code: the job\'s MCP servers', () => {
     } finally {
       process.env = saved;
     }
-  }, 20_000);
+  }, 30_000);
 });
 
 describe('Claude Code: MCP calls in its output', () => {
