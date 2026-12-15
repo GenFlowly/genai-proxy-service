@@ -1,10 +1,13 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import fs from 'fs';
+import { APP_ORIGINS } from '../../src/main/config';
 import { launchApp, LaunchedApp, LIVE, LIVE_PROFILE_DIR, runnerState, screenshotOnFailure, windowTitled } from './app';
 
+const WEB = APP_ORIGINS.local[0];
+
 /**
- * Live mode: the app shows localhost:3000 against the local stack, with the profile signed in
+ * Live mode: the app shows the local web app (APP_ORIGINS.local) against the local stack, with the profile signed in
  * once by hand (`npm run e2e:profile`). Run before merging; not in CI.
  */
 test.describe('Mac app shell, live mode', () => {
@@ -29,10 +32,10 @@ test.describe('Mac app shell, live mode', () => {
     launched = await launchApp({ userDataDir: LIVE_PROFILE_DIR });
     const { window } = launched;
     await expectSignedIn(window);
-    await window.goto('http://localhost:3000/chat');
+    await window.goto(`${WEB}/chat`);
     await expect(window.getByRole('button', { name: 'Generate' })).toBeVisible({ timeout: 30_000 });
     await expect(window.getByRole('textbox')).toBeVisible();
-    await window.goto('http://localhost:3000/agents');
+    await window.goto(`${WEB}/agents`);
     await expect(window.getByTestId('agents-grid')).toBeVisible({ timeout: 30_000 });
     await expect(window.getByTestId('agent-tile-step').first()).toBeVisible();
   });
@@ -75,7 +78,7 @@ routes:
       const nodes = async () => (await api('GET', `/agents/${agentId}`)).body.nodes as { nodeId: string; nodeType: string; name: string; config: string }[];
       const planId = (await nodes()).find((n) => n.name === 'Plan the fix')!.nodeId;
       const steps = 'agent-editor-steps';
-      await window.goto(`http://localhost:3000/agents/${agentId}`);
+      await window.goto(`${WEB}/agents/${agentId}`);
       await window.getByTestId(`${steps}-add-${planId}`).click();
       await window.getByTestId(`${steps}-add-${planId}-CODING_AGENT`).click();
       const field = (key: string) => window.getByTestId(`${steps}-settings-field-${key}`);
@@ -124,7 +127,7 @@ routes:
     await expectSignedIn(window);
     await expect.poll(async () => (await runnerState(app)).kind, { timeout: 30_000 }).toBe('connected');
     const name = `E2E local ${Date.now()}`;
-    await window.goto('http://localhost:3000/settings/connectors');
+    await window.goto(`${WEB}/settings/connectors`);
     await window.getByTestId('add-connector').click();
     await window.getByTestId('choose-local-server').click();
     const form = window.getByTestId('local-connector-form');
