@@ -73,6 +73,18 @@ describe('asking the login shell for its PATH', () => {
     }
     return false;
   };
+  /** A killed process stays in the table until the system reaps it; pgrep already leaves it out. */
+  const processGone = async (pid: number) => {
+    for (let i = 0; i < 50; i++) {
+      try {
+        process.kill(pid, 0);
+      } catch {
+        return true;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return false;
+  };
 
   it('a normal shell gives the PATH its startup files set, as the shell itself prints it', async () => {
     const env = shellWith('export PATH="/opt/ua211/bin:$PATH"\n');
@@ -95,7 +107,7 @@ describe('asking the login shell for its PATH', () => {
     expect(await askLoginShell('/bin/zsh', env, LIMIT_MS)).toBeNull();
     expect(Date.now() - started).toBeLessThan(LIMIT_MS + MARGIN_MS);
     expect(await groupGone(pidIn('shell.pid'))).toBe(true);
-    expect(() => process.kill(pidIn('child.pid'), 0)).toThrow();
+    expect(await processGone(pidIn('child.pid'))).toBe(true);
   }, LOGIN_SHELL_TEST_MS);
 
   it('what the startup files leave running ends with the shell, and its PATH still counts', async () => {
