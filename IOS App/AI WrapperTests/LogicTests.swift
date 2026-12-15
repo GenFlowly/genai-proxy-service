@@ -456,18 +456,20 @@ struct MarkdownSegmentTests {
     }
 
     @Test func blocksBeforeTheLastClosedOneComeBackAsTheSameObjects() throws {
-        let start = "Intro\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nStill writ"
-        let earlier = MarkdownParser.segments(for: start, options: Self.reply)
-        let later = MarkdownParser.segments(for: start + "ing this", options: Self.reply)
-        guard case .text(_, let intro, _, _) = try #require(earlier.first),
-              case .text(_, let introLater, _, _) = try #require(later.first),
-              case .table(_, let table, _, _) = earlier[1],
-              case .table(_, let tableLater, _, _) = later[1] else {
-            Issue.record("expected text, table, text")
-            return
+        try MarkdownParser.withOwnCache {
+            let start = "Intro\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nStill writ"
+            let earlier = MarkdownParser.segments(for: start, options: Self.reply)
+            let later = MarkdownParser.segments(for: start + "ing this", options: Self.reply)
+            guard case .text(_, let intro, _, _) = try #require(earlier.first),
+                  case .text(_, let introLater, _, _) = try #require(later.first),
+                  case .table(_, let table, _, _) = earlier[1],
+                  case .table(_, let tableLater, _, _) = later[1] else {
+                Issue.record("expected text, table, text")
+                return
+            }
+            #expect(intro === introLater)
+            #expect(table.rows[0][0] === tableLater.rows[0][0])
         }
-        #expect(intro === introLater)
-        #expect(table.rows[0][0] === tableLater.rows[0][0])
     }
 
     @Test func aStreamedReplyIsCutAfterItsLastClosedBlock() throws {
@@ -481,13 +483,15 @@ struct MarkdownSegmentTests {
     }
 
     @Test func aBlockParsedAgainEqualsTheOneOnScreen() throws {
-        let text = CitationText.linkify("- Roof [1]\n- Tank", sources: [WebSource(index: 1, title: "A", url: "https://a.test")])
-        MarkdownParser.clearCache()
-        guard case .text(_, let first, _, _) = try #require(MarkdownParser.segments(for: text, options: Self.reply).first) else { return }
-        MarkdownParser.clearCache()
-        guard case .text(_, let second, _, _) = try #require(MarkdownParser.segments(for: text, options: Self.reply).first) else { return }
-        #expect(first !== second)
-        #expect(first.isEqual(to: second))
+        try MarkdownParser.withOwnCache {
+            let text = CitationText.linkify("- Roof [1]\n- Tank", sources: [WebSource(index: 1, title: "A", url: "https://a.test")])
+            MarkdownParser.clearCache()
+            guard case .text(_, let first, _, _) = try #require(MarkdownParser.segments(for: text, options: Self.reply).first) else { return }
+            MarkdownParser.clearCache()
+            guard case .text(_, let second, _, _) = try #require(MarkdownParser.segments(for: text, options: Self.reply).first) else { return }
+            #expect(first !== second)
+            #expect(first.isEqual(to: second))
+        }
     }
 
     @Test func aStackedLabelShowsAFormulaAsItsSource() throws {
