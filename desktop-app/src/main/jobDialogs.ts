@@ -46,7 +46,7 @@ export function approvalPage(request: ApprovalRequest): string {
     ['Folder', request.folder],
   ].filter((fact): fact is string[] => !!fact);
   const levels = request.levels.map((level) => `<label><input type="radio" name="level" value="${level}"${level === request.suggested ? ' checked' : ''}>
-<span>${escapeText(LEVEL_LABELS[level].label)}<small>${escapeText(LEVEL_LABELS[level].detail)}</small></span></label>`).join('');
+<span>${escapeText(LEVEL_LABELS[level].label)}<small>${escapeText(request.levelDetails?.[level] ?? LEVEL_LABELS[level].detail)}</small></span></label>`).join('');
   const remember = request.remember.map((choice) => `<label><input type="radio" name="remember" value="${choice}"${choice === request.remember[0] ? ' checked' : ''}>
 <span>${escapeText(REMEMBER_LABELS[choice])}</span></label>`).join('');
   const servers = request.servers.map((server) => `<label><input type="checkbox" name="server" value="${escapeAttribute(`${server.kind}:${server.id}`)}">

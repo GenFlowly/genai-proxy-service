@@ -40,11 +40,12 @@ function job(overrides: Partial<Job> = {}, settings: Partial<Job['settings']> = 
 }
 
 /** An adapter whose run edits README.md, then finishes; or waits to be stopped when `hold` is set. */
-function fakeAdapter(behaviour: { check?: CheckResult; hold?: boolean; result?: Partial<RunResult> } = {}) {
+function fakeAdapter(behaviour: { check?: CheckResult; hold?: boolean; result?: Partial<RunResult>; levelDetails?: Adapter['levelDetails'] } = {}) {
   const starts: StartOptions[] = [];
   const runs: { stopped: boolean }[] = [];
   const adapter: Adapter = {
     id: 'fake', name: 'Fake Code',
+    ...(behaviour.levelDetails && { levelDetails: behaviour.levelDetails }),
     check: async () => behaviour.check ?? { installed: true, version: '1.0.0', signedIn: true },
     args: () => [],
     async start(options): Promise<AgentRun> {
@@ -300,6 +301,15 @@ describe('JobLoop', () => {
       expect(t.starts[0].level).toBe('edit_and_run');
       expect(t.saved).toEqual([]);
       expect(t.onPreferenceSaved).not.toHaveBeenCalled();
+    });
+
+    it("the dialog gets the coding agent's own wording for its levels, when it has some", async () => {
+      const t = setup([job({ preferences: { level: null, source: 'none', conversationId: 'C1', projectId: 'P1' } })],
+        { levelDetails: { edit: 'It edits with patches only.' } }, { approval: { level: 'edit', remember: 'run', servers: [] } });
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      expect(t.approvals[0].levelDetails).toEqual({ edit: 'It edits with patches only.' });
     });
 
     it('"remember for this chat" saves the level in our app', async () => {

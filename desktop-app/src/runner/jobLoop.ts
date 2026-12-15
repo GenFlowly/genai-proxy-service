@@ -28,6 +28,8 @@ export interface ApprovalRequest {
   prompt: string;
   /** The levels the step allows, lowest first. */
   levels: PermissionLevel[];
+  /** What a level lets this coding agent do, where it differs from the app's own wording. */
+  levelDetails?: Partial<Record<PermissionLevel, string>>;
   suggested: PermissionLevel;
   remember: Remember[];
   /** The account's MCP servers the agent may be allowed; none ticked. */
@@ -318,6 +320,7 @@ export class JobLoop {
       folder,
       prompt: job.prompt.length > PROMPT_PREVIEW_CHARS ? `${job.prompt.slice(0, PROMPT_PREVIEW_CHARS)}…` : job.prompt,
       levels,
+      ...(adapter.levelDetails && { levelDetails: adapter.levelDetails }),
       suggested: levels.includes('edit') ? 'edit' : levels[levels.length - 1],
       remember,
       servers,
