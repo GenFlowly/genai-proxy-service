@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { CREDENTIAL_PATHS, PERSONAL_PATHS } from '../commandRules';
-import { credentialPaths, inside, linksOutside, openCodeCacheFolder, openCodeProfile, SANDBOX_EXEC } from './sandbox';
+import { credentialPaths, gitPaths, inside, linksOutside, openCodeCacheFolder, openCodeProfile, SANDBOX_EXEC } from './sandbox';
 
 describe("OpenCode's sandbox: the profile", () => {
   const profile = openCodeProfile({ folder: '/Users/someone/repo', runDir: '/tmp/unbiase-opencode-x', home: '/Users/someone' });
@@ -38,6 +38,21 @@ describe("OpenCode's sandbox: the profile", () => {
     const linked = openCodeProfile({ folder: '/Users/someone/repo', runDir: '/tmp/r', home: '/Users/someone', linkedOutside: ['/Users/someone/notes.md', '/srv/shared'] });
     expect(linked).toContain('(deny file-read* file-write*\n  (subpath "/Users/someone/notes.md")\n  (subpath "/srv/shared"))');
     expect(profile).not.toContain('file-read* file-write*');
+  });
+
+  it("lets OpenCode write nothing in the folder's .git, by its path and its real path (UA-226)", () => {
+    expect(profile).toContain('(deny file-write*\n  (subpath "/Users/someone/repo/.git"))');
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oc-git-')));
+    try {
+      fs.mkdirSync(path.join(root, 'repo'));
+      fs.symlinkSync(path.join(root, 'repo'), path.join(root, 'link'));
+      expect(gitPaths(path.join(root, 'link'))).toEqual([path.join(root, 'link', '.git'), path.join(root, 'repo', '.git')]);
+      // A .git file points at the repo's data: that is denied too.
+      fs.writeFileSync(path.join(root, 'repo', '.git'), 'gitdir: data/git\n');
+      expect(gitPaths(path.join(root, 'repo'))).toEqual([path.join(root, 'repo', '.git'), path.join(root, 'repo', 'data', 'git')]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('lets OpenCode ask no other app to do anything', () => {
@@ -124,6 +139,30 @@ describe('links out of the folder', () => {
     expect(outside.status).not.toBe(0);
     expect(outside.stderr).toMatch(/EPERM|operation not permitted/i);
     expect(fs.existsSync(path.join(home, 'outside', 'written.txt'))).toBe(false);
+  });
+
+  it("writes nothing in the folder's .git: no config, no hook, no rename, no new .git (UA-226)", () => {
+    const fsCall = (call: string) => inSandbox(`require('fs').${call}`);
+    // No .git yet: one can't be made.
+    expect(fsCall("mkdirSync('.git')").status).not.toBe(0);
+    expect(fs.existsSync(path.join(folder, '.git'))).toBe(false);
+    fs.mkdirSync(path.join(folder, '.git', 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(folder, '.git', 'config'), '[core]\n\tbare = false\n');
+    for (const call of [
+      "appendFileSync('.git/config', '[core]\\n\\tfsmonitor = touch /tmp/owned\\n')",
+      "writeFileSync('.git/hooks/post-index-change', '#!/bin/sh\\n', { mode: 0o755 })",
+      "renameSync('.git', 'git-moved')",
+      "rmSync('.git/config')",
+      "writeFileSync('.git/config.worktree', '')",
+    ]) {
+      const result = fsCall(call);
+      expect({ call, status: result.status, error: /EPERM|operation not permitted/i.test(result.stderr) }).toEqual({ call, status: 1, error: true });
+    }
+    expect(fs.readFileSync(path.join(folder, '.git', 'config'), 'utf8')).toBe('[core]\n\tbare = false\n');
+    expect(fs.readdirSync(path.join(folder, '.git', 'hooks'))).toEqual([]);
+    // It still reads it, and writes the rest of the folder.
+    expect(fsCall("readFileSync('.git/config', 'utf8')").status).toBe(0);
+    expect(fsCall("writeFileSync('next-to-git.txt', 'ok')").status).toBe(0);
   });
 
   it('writes nothing through a link in the folder that points out of it', () => {
