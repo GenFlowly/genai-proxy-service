@@ -36,6 +36,8 @@ jest.mock('@genflowly/component-library', () => ({
         mockTryItProps = props;
         return <div data-testid="try-it">{props.replyBox}</div>;
     },
+    RunRequestDock: jest.requireActual('@genflowly/component-library').RunRequestDock,
+    runRequestOf: jest.requireActual('@genflowly/component-library').runRequestOf,
     TextContainer: ({ content }: { content: string }) => <div data-testid="answer">{content}</div>,
     appendActivity: (list: unknown[] | null, event: unknown) => [...(list ?? []), event],
     formatUsd: (usd: number) => `$${usd.toFixed(4)}`,
@@ -1242,9 +1244,9 @@ describe('GraphAgentEditorPage', () => {
         await tryIt('Weather?');
 
         const send = async (text: string) => {
-            fireEvent.change(screen.getByPlaceholderText('Type your reply…'), { target: { value: text } });
+            fireEvent.change(screen.getByTestId('run-request-text'), { target: { value: text } });
             await act(async () => {
-                fireEvent.click(screen.getByText('Send'));
+                fireEvent.click(screen.getByTestId('run-request-send'));
             });
         };
         await send('Paris');
@@ -1267,9 +1269,9 @@ describe('GraphAgentEditorPage', () => {
         (resumeRun as jest.Mock).mockResolvedValueOnce(false);
         await renderLoadedEditor();
         const { finished } = await tryIt('Weather?');
-        fireEvent.change(screen.getByPlaceholderText('Type your reply…'), { target: { value: 'Paris' } });
+        fireEvent.change(screen.getByTestId('run-request-text'), { target: { value: 'Paris' } });
         await act(async () => {
-            fireEvent.click(screen.getByText('Send'));
+            fireEvent.click(screen.getByTestId('run-request-send'));
         });
         await waitFor(() => expect(mockTryItProps.runs[0].error).toBeTruthy());
 
@@ -1278,7 +1280,7 @@ describe('GraphAgentEditorPage', () => {
         expect(mockTryItProps.runs[0].error).toBeUndefined();
     });
 
-    test('a run that waits for a reply shows the reply box, and the reply resumes it', async () => {
+    test('a run that waits for a reply asks in the question box\'s place, and the reply resumes it', async () => {
         let finish: () => void = () => {};
         (generateTextStream as jest.Mock).mockImplementation(
             (_token, _request, _onDelta, _onMetadata, _onActivity, _signal, _onWebSources, _onAttachments, onAwaitingInput, _onReset, _onStop, resume) =>
@@ -1293,14 +1295,40 @@ describe('GraphAgentEditorPage', () => {
         const { finished } = await tryIt('Weather tomorrow?');
 
         expect(screen.getByText('Which city do you mean?')).toBeInTheDocument();
-        fireEvent.change(screen.getByPlaceholderText('Type your reply…'), { target: { value: 'Paris' } });
-        fireEvent.click(screen.getByText('Send'));
+        fireEvent.change(screen.getByTestId('run-request-text'), { target: { value: 'Paris' } });
+        fireEvent.click(screen.getByTestId('run-request-send'));
 
         await waitFor(() => expect(resumeRun).toHaveBeenCalledWith(mockToken, 'test_CU1_abc', '', { reply: 'Paris' }));
-        expect(screen.queryByText('Which city do you mean?')).not.toBeInTheDocument();
+        await waitFor(() => expect(screen.queryByText('Which city do you mean?')).not.toBeInTheDocument());
         finish();
         await settle(finished);
         expect(mockTryItProps.runs[0].status).toBe('done');
+    });
+
+    test('an Approval step in Try it asks Approve, Ask for changes or Reject, and the decision names its round', async () => {
+        (generateTextStream as jest.Mock).mockImplementation(
+            (_token, _request, _onDelta, _onMetadata, _onActivity, _signal, _onWebSources, _onAttachments, onAwaitingInput, _onReset, _onStop, resume) =>
+                new Promise<void>(() => {
+                    resume.onRun('test_CU1_abc');
+                    onAwaitingInput({
+                        type: 'approval', request_id: 'NODA:1', run_id: 'test_CU1_abc', question: 'Send this email?',
+                        round: 1, max_rounds: 3, can_change: true, content: 'Hi Sam', shown_name: 'Draft',
+                    });
+                })
+        );
+        (resumeRun as jest.Mock).mockResolvedValue(true);
+        await renderLoadedEditor();
+        await tryIt('Draft an email');
+
+        expect(screen.getByTestId('run-request')).toHaveTextContent('Send this email?Round 1 of 3');
+        expect(screen.getByTestId('run-request-changes')).toBeInTheDocument();
+        await act(async () => {
+            fireEvent.click(screen.getByTestId('run-request-approve'));
+        });
+        await waitFor(() =>
+            expect(resumeRun).toHaveBeenCalledWith(mockToken, 'test_CU1_abc', '', { request_id: 'NODA:1', decision: 'approve' })
+        );
+        await waitFor(() => expect(screen.queryByTestId('run-request')).not.toBeInTheDocument());
     });
 
     test('a failed run says why on its run', async () => {

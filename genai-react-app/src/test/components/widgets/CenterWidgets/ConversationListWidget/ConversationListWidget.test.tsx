@@ -13,9 +13,6 @@ jest.mock('@genflowly/component-library', () => ({
     },
     ConversationWidget: () => <div data-testid="widget">{mockWidgetValue?.composer?.controls}</div>,
 }))
-jest.mock('../../../../../components/widgets/CenterWidgets/ConversationListWidget/RunHitlBanner', () => ({
-    RunHitlBanner: () => null,
-}))
 jest.mock('../../../../../components/widgets/CenterWidgets/ConversationListWidget/InstructionChip', () => ({
     __esModule: true,
     default: ({ onClick }: { onClick: () => void }) => <button data-testid="instruction-chip" onClick={onClick}>chip</button>,
@@ -31,9 +28,11 @@ jest.mock('../../../../../components/common/InstructionPickerModal/InstructionPi
 }))
 
 const mockConversation = jest.fn()
+const mockRunHitl: any = { awaitingInputs: {}, submitRunAnswer: jest.fn(), stopRun: jest.fn() }
 jest.mock('../../../../../context/ConversationContext', () => ({
     useConversation: () => mockConversation(),
     useConversationUI: () => ({ setEditorPrompt: jest.fn(), setActiveViewportItem: jest.fn() }),
+    useRunHitl: () => mockRunHitl,
 }))
 jest.mock('../../../../../context/AuthContext', () => ({
     useAuth: () => ({ isAuthenticated: true, aiVendorAPIKeyStatusList: [], getAccessTokenSilently: jest.fn() }),
@@ -89,6 +88,34 @@ describe('ConversationListWidget', () => {
         mockConversation.mockReturnValue({ conversationBlockList: [], conversationRole: 'VIEW' })
         renderWidget()
         expect(mockWidgetValue.composer.canCompose).toBe(false)
+    })
+
+    describe('a paused run\'s request', () => {
+        const request = { type: 'approval', question: 'Send this email?', request_id: 'NODA:1', run_id: 'run-1', round: 1, max_rounds: 3, can_change: true }
+        afterEach(() => { mockRunHitl.awaitingInputs = {} })
+
+        test('the owner gets it to answer and stop, with answers going to the run', () => {
+            mockRunHitl.awaitingInputs = { m1: request }
+            renderWidget()
+            expect(mockWidgetValue.runRequests.waiting).toEqual([
+                { messageId: 'm1', request, canAnswer: true, answererName: undefined, source: undefined },
+            ])
+            mockWidgetValue.runRequests.answer('m1', { request_id: 'NODA:1', decision: 'approve' })
+            expect(mockRunHitl.submitRunAnswer).toHaveBeenCalledWith('m1', { request_id: 'NODA:1', decision: 'approve' })
+            mockWidgetValue.runRequests.stop('m1')
+            expect(mockRunHitl.stopRun).toHaveBeenCalledWith('m1')
+        })
+
+        test('a viewer reads it, naming who asked, and can\'t answer or stop', () => {
+            mockConversation.mockReturnValue({
+                conversationBlockList: [{ conversationBlockId: 'b1', sender: { name: 'Steven' }, responseMessages: [] }],
+                conversationRole: 'VIEW',
+            })
+            mockRunHitl.awaitingInputs = { m1: request }
+            renderWidget()
+            expect(mockWidgetValue.runRequests.waiting[0]).toMatchObject({ canAnswer: false, answererName: 'Steven' })
+            expect(mockWidgetValue.runRequests.stop).toBeUndefined()
+        })
     })
 
     test('How it was inferred opens the run\'s page for the memory', () => {

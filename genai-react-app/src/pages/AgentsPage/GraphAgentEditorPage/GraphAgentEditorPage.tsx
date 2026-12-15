@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { AgentEditor, AgentTryIt, DEFAULT_NODE_TYPE_INFOS, Icon, TextContainer, formatDuration, formatUsd } from '@genflowly/component-library'
+import { AgentEditor, AgentTryIt, DEFAULT_NODE_TYPE_INFOS, Icon, RunRequestDock, TextContainer, formatDuration, formatUsd, runRequestOf } from '@genflowly/component-library'
 import type { CompareRun } from '@genflowly/component-library'
 import type {
     AgentGraph,
@@ -16,7 +16,6 @@ import Navbar from '../../../components/navbar/Navbar'
 import MobileHeader from '../../../components/widgets/MobileHeader/MobileHeader'
 import { useAuth } from '../../../context/AuthContext'
 import { useAI } from '../../../context/AIContext'
-import { RunReplyBox } from '../../../components/widgets/CenterWidgets/ConversationListWidget/RunReplyBox'
 import { AgentTestRun, useAgentTestRuns } from './useAgentTestRuns'
 import { formatServerDateTime } from '../../../utils/timeUtils'
 import { SavedTestRun } from '../../../services/agentTestRunsService'
@@ -932,9 +931,13 @@ export default function GraphAgentEditorPage() {
                                 onDeleteAll={deleteAllRuns}
                                 onCompare={startCompare}
                                 replyBox={shownRun?.awaiting ? (
-                                    <RunReplyBox
-                                        prompt={shownRun.awaiting.prompt}
-                                        onSend={testRuns.reply}
+                                    <RunRequestDock
+                                        key={`${shownRun.id}:${String(shownRun.awaiting.request_id ?? '')}`}
+                                        request={runRequestOf(shownRun.awaiting)}
+                                        canAnswer
+                                        onAnswer={testRuns.answer}
+                                        onStop={testRuns.stop}
+                                        showCall
                                     />
                                 ) : undefined}
                                 disabledReason={tryItDisabled}

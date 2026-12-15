@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { appendActivity } from '@genflowly/component-library'
-import type { ActivityEvent, TryItRun } from '@genflowly/component-library'
+import type { ActivityEvent, RunAnswer, TryItRun } from '@genflowly/component-library'
 import { AIConfig } from '../../../context/AIContext'
 import {
     AwaitingInput,
@@ -267,14 +267,22 @@ export function useAgentTestRuns(
         open.current.get(running.id)?.controller.abort()
     }, [runs, getToken])
 
-    const reply = useCallback(async (text: string) => {
+    // The shown run's answer: a decision or a typed reply. Its request clears
+    // once delivered, unless the stream has already brought the next one.
+    const answer = useCallback(async (value: RunAnswer) => {
         const waiting = runs.find(r => r.id === shownRunId && r.awaiting)
         const runId = waiting?.runId
-        if (!waiting || !runId) return
-        patch(waiting.id, () => ({ awaiting: null, error: undefined }))
-        const ok = await resumeRun(await getToken(), runId, '', { reply: text })
-        if (!ok) patch(waiting.id, () => ({ awaiting: waiting.awaiting, error: i18n.t('agentsPage.graphEditorPage.tryIt.replyFailed') }))
+        if (!waiting || !runId) return false
+        const ok = await resumeRun(await getToken(), runId, '', value)
+        if (!ok) {
+            patch(waiting.id, () => ({ error: i18n.t('agentsPage.graphEditorPage.tryIt.replyFailed') }))
+            return false
+        }
+        patch(waiting.id, r => r.awaiting?.request_id === waiting.awaiting?.request_id
+            ? { awaiting: null, error: undefined }
+            : {})
+        return true
     }, [runs, shownRunId, getToken, patch])
 
-    return { prompt, setPrompt, runs, shownRunId, showRun, run, stop, reply, deleteRun, deleteAll, loadRuns }
+    return { prompt, setPrompt, runs, shownRunId, showRun, run, stop, answer, deleteRun, deleteAll, loadRuns }
 }
