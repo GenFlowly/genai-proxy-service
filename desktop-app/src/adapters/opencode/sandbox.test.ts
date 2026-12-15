@@ -27,8 +27,8 @@ describe("OpenCode's sandbox: the profile", () => {
     expect(credentialPaths(HOME)).toEqual([...CREDENTIAL_PATHS, '.local/share/opencode', '.local/state/opencode', '.config/opencode', 'Library/Keychains', '.npmrc', '.git-credentials', '.pypirc']
       .map((name) => path.join(HOME, name)));
     for (const target of credentialPaths(HOME)) expect(profile).toContain(`(subpath "${target}")`);
-    expect(profile).toContain('(regex #"^/Users/someone/Library/Application Support/Unbiase Code")');
-    expect(appProfiles('/Users/a.b (c)')).toBe('^/Users/a\\.b \\(c\\)/Library/Application Support/Unbiase Code');
+    expect(profile).toContain('(regex #"^/Users/someone/Library/Application Support/Unbiase ")');
+    expect(appProfiles('/Users/a.b (c)')).toBe('^/Users/a\\.b \\(c\\)/Library/Application Support/Unbiase ');
   });
 
   it("denies reading the person's own folders, and opens none of them for a folder elsewhere", () => {

@@ -17,9 +17,9 @@ export function credentialPaths(home: string): string[] {
     .map((name) => path.join(home, name));
 }
 
-/** The app's own profiles (its window's sign-in among them): "Unbiase Code", "Unbiase Code E2E" and the like. */
+/** The app's own profiles (its window's sign-in among them): "Unbiase Code", "Unbiase Code E2E", an older "Unbiase AI" and the like. */
 export function appProfiles(home: string): string {
-  return `^${regexQuote(path.join(home, 'Library', 'Application Support', 'Unbiase Code'))}`;
+  return `^${regexQuote(path.join(home, 'Library', 'Application Support', 'Unbiase '))}`;
 }
 
 function realPath(target: string): string {
