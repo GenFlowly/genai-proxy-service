@@ -2,7 +2,8 @@ import fs from 'fs';
 import { fixturePath } from '../../../test/fake-cli/fakeCli';
 import { describeConformance } from '../../../test/adapters/conformance';
 import { FAKE_CLI_ENV } from '../../../test/fake-cli/fakeCli';
-import { createClaudeCodeAdapter, LEVEL_FLAGS, LEVEL_NOTES } from './index';
+import os from 'os';
+import { COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, commandSandbox, createClaudeCodeAdapter, LEVEL_FLAGS, LEVEL_NOTES } from './index';
 import { ClaudeCodeParser, UnsupportedOutput } from './parser';
 
 describeConformance({
@@ -42,10 +43,36 @@ describe('Claude Code: the command line', () => {
   it('tells the agent its level in words, so it answers within it', () => {
     expect(LEVEL_NOTES.read).toMatch(/can only read.*can't edit files or run commands/);
     expect(LEVEL_NOTES.edit).toMatch(/can't run commands/);
+    expect(LEVEL_NOTES.edit_and_run).toMatch(/sandbox.*only in this folder.*package registries and GitHub/);
     for (const level of ['read', 'edit', 'edit_and_run'] as const) {
       const args = adapter.args({ prompt: 'p', folder: '/tmp', level });
       expect(args[args.indexOf('--append-system-prompt') + 1]).toBe(LEVEL_NOTES[level]);
     }
+  });
+
+  it('runs every command in the sandbox at "Edit files and run commands", and none can leave it', () => {
+    const args = adapter.args({ prompt: 'p', folder: '/tmp', level: 'edit_and_run' });
+    const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
+    expect(settings).toEqual(commandSandbox(os.homedir()));
+    expect(settings.sandbox).toMatchObject({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false });
+    expect(settings.sandbox.network.allowedDomains).toEqual(COMMAND_DOMAINS);
+    expect(settings.sandbox.network.allowedDomains).not.toContain('*');
+    expect(settings.sandbox.filesystem.denyRead).toEqual(expect.arrayContaining([`${os.homedir()}/.ssh`, `${os.homedir()}/.aws`]));
+    // The only place outside the folder it may write is its own cache folder.
+    expect(settings.sandbox.filesystem.allowWrite).toEqual([commandCacheFolder(os.homedir())]);
+    // It comes after the level's own flags, and the person's settings files stay unread.
+    expect(args.indexOf('--settings')).toBeGreaterThan(args.indexOf('--allowedTools'));
+    expect(args[args.indexOf('--setting-sources') + 1]).toBe('');
+  });
+
+  it("points the package managers' caches into the sandbox's own cache folder", () => {
+    const env = commandCacheEnv('/Users/someone');
+    expect(Object.keys(env)).toEqual(expect.arrayContaining(['npm_config_cache', 'YARN_CACHE_FOLDER', 'PIP_CACHE_DIR', 'GOCACHE', 'GOMODCACHE']));
+    for (const folder of Object.values(env)) expect(folder.startsWith(`${commandCacheFolder('/Users/someone')}/`)).toBe(true);
+  });
+
+  it('adds no sandbox at the levels without commands', () => {
+    for (const level of ['read', 'edit'] as const) expect(adapter.args({ prompt: 'p', folder: '/tmp', level })).not.toContain('--settings');
   });
 
   it('passes no model when the step names none', () => {

@@ -9,7 +9,7 @@ export const APPROVE_URL = 'https://approve.unbiase.invalid/';
 export const LEVEL_LABELS: Record<PermissionLevel, { label: string; detail: string }> = {
   read: { label: 'Read only', detail: 'It reads the folder and answers. Nothing is changed.' },
   edit: { label: 'Edit files', detail: 'It reads and edits files. It runs no commands.' },
-  edit_and_run: { label: 'Edit files and run commands', detail: 'It edits files and runs commands, such as tests, in the folder.' },
+  edit_and_run: { label: 'Edit files and run commands', detail: 'It edits files and runs commands, such as tests. Commands can change files only in the folder and connect only to package registries and GitHub.' },
 };
 
 const REMEMBER_LABELS: Record<Remember, string> = { chat: 'For this chat', project: 'For this project', run: 'For this run only' };
