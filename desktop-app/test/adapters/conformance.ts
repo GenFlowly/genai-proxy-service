@@ -16,7 +16,29 @@ export interface ConformanceSpec {
   forbiddenFlags: string[];
   /** The version its version fixture reports. */
   version: string;
+  /** The arguments of the CLI's sign-in check, answered from the auth-signed-in/-out fixtures. */
+  signInArgs?: string;
+  /**
+   * Where CLIs differ in what they report, as recorded. Left out, each is what Claude Code does: it
+   * reports file reads, tries a command at Edit files (refused), ends a failing command's run with a
+   * failed result, and prints the killed command when stopped.
+   */
+  differences?: {
+    /** False when the CLI reads files only with commands, and so reports no file reads. */
+    reportsFileReads?: boolean;
+    /** False when the CLI has no command tool at Edit files, so not even a refused command shows. */
+    triesCommandAtEdit?: boolean;
+    /** How a run whose command exits non-zero ends, and its last event. */
+    failingCommand?: { result: Record<string, unknown>; lastEvent: Record<string, unknown> };
+    /** The exit code the killed command reports when the run is stopped, if the CLI prints one. */
+    stoppedCommandExit?: number | null;
+  };
 }
+
+const CLAUDE_FAILING_COMMAND = {
+  result: { status: 'failed', exitCode: 1, error: { code: 'CODING_AGENT_FAILED', params: { exitCode: '1', reason: 'error_max_turns' } } },
+  lastEvent: { type: 'final', isError: true },
+};
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -51,7 +73,7 @@ export function describeConformance(spec: ConformanceSpec): void {
     const answers = (auth: string) => {
       process.env.FAKE_CLI_ANSWERS = JSON.stringify({
         '--version': fixturePath(spec.agent, 'version'),
-        'auth status': fixturePath(spec.agent, auth),
+        [spec.signInArgs ?? 'auth status']: fixturePath(spec.agent, auth),
       });
     };
     const replay = async (scenario: string, options: Partial<StartOptions> = {}) => {
@@ -92,7 +114,8 @@ export function describeConformance(spec: ConformanceSpec): void {
     it('happy path: a command with its exit code, a file read, usage and the final answer, in order', async () => {
       const { events, result } = await replay('happy-path');
       const order = kinds(events);
-      for (const kind of ['file_read', 'command:started', 'command:finished', 'message', 'usage', 'final']) expect(order).toContain(kind);
+      const reads = spec.differences?.reportsFileReads === false ? [] : ['file_read'];
+      for (const kind of [...reads, 'command:started', 'command:finished', 'message', 'usage', 'final']) expect(order).toContain(kind);
       expect(order.indexOf('command:started')).toBeLessThan(order.indexOf('command:finished'));
       expect(order.slice(-2)).toEqual(['usage', 'final']);
       const finished = events.find((e) => e.type === 'command' && e.status === 'finished') as Extract<AgentEvent, { type: 'command'; status: 'finished' }>;
@@ -107,15 +130,18 @@ export function describeConformance(spec: ConformanceSpec): void {
       const { events, result } = await replay('edit-files', { level: 'edit' });
       expect(kinds(events)).toContain('file_edit');
       expect(events.filter((e) => e.type === 'command' && e.status === 'finished')).toEqual([]);
-      expect(events.find((e) => e.type === 'command')).toMatchObject({ status: expect.stringMatching(/started|refused/) });
+      if (spec.differences?.triesCommandAtEdit === false) expect(events.filter((e) => e.type === 'command')).toEqual([]);
+      else expect(events.find((e) => e.type === 'command')).toMatchObject({ status: expect.stringMatching(/started|refused/) });
       expect(result.status).toBe('finished');
     });
 
-    it('exit non-zero: a failed result with the exit status', async () => {
+    it('exit non-zero: the failing command with its exit status, and the run ends as the CLI ended it', async () => {
       const { events, result } = await replay('exit-nonzero');
-      expect(result).toMatchObject({ status: 'failed', exitCode: 1, error: { code: 'CODING_AGENT_FAILED', params: { exitCode: '1', reason: 'error_max_turns' } } });
+      const expected = spec.differences?.failingCommand ?? CLAUDE_FAILING_COMMAND;
+      expect(result).toMatchObject(expected.result);
       expect(events.find((e) => e.type === 'command' && e.status === 'finished')).toMatchObject({ exitCode: expect.any(Number) });
-      expect(events.at(-1)).toMatchObject({ type: 'final', isError: true });
+      expect(events.find((e) => e.type === 'command' && e.status === 'finished' && e.exitCode !== 0)).toBeDefined();
+      expect(events.at(-1)).toMatchObject(expected.lastEvent);
     });
 
     it('not signed in, and an unknown model: failed with their codes, at no cost', async () => {
@@ -164,7 +190,9 @@ export function describeConformance(spec: ConformanceSpec): void {
       await reading;
       const result: RunResult = await run.result;
       expect(result.status).toBe('stopped');
-      expect(events.some((e) => e.type === 'command' && e.status === 'finished' && e.exitCode === 137)).toBe(true);
+      const killed = spec.differences?.stoppedCommandExit === undefined ? 137 : spec.differences.stoppedCommandExit;
+      if (killed !== null) expect(events.some((e) => e.type === 'command' && e.status === 'finished' && e.exitCode === killed)).toBe(true);
+      else expect(events.some((e) => e.type === 'command' && e.status === 'started')).toBe(true);
     });
 
     it.each(PERMISSION_LEVELS)('the %s level gives exactly the recorded flags, and never a skip-everything flag', (level) => {
