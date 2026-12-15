@@ -3,10 +3,13 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { startCli, cliEnv } from '../cliProcess';
+import { COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, CREDENTIAL_PATHS, personalPaths, workspaceInPersonalFolder } from '../commandRules';
 import { EventQueue } from '../queue';
 import { resolveCli } from '../shellPath';
 import { Adapter, AdapterErrorCode, AgentEvent, AgentRun, CheckResult, McpStdioServer, PermissionLevel, RunResult, StartOptions } from '../types';
 import { ClaudeCodeParser, UnsupportedOutput } from './parser';
+
+export { COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder };
 
 const ID = 'claude-code';
 const NAME = 'Claude Code';
@@ -25,47 +28,16 @@ export const LEVEL_FLAGS: Record<PermissionLevel, string[]> = {
 /** Tools a level lets run without asking, before the job's MCP servers are added. */
 const LEVEL_ALLOWED: Record<PermissionLevel, string[]> = { read: [], edit: [], edit_and_run: ['Bash'] };
 
-/** Where a command may connect at "Edit files and run commands": package registries and GitHub (UA-163). */
-export const COMMAND_DOMAINS = [
-  'registry.npmjs.org', 'registry.yarnpkg.com',
-  'pypi.org', 'files.pythonhosted.org',
-  'crates.io', 'index.crates.io', 'static.crates.io',
-  'proxy.golang.org', 'sum.golang.org',
-  'rubygems.org',
-  'github.com', '*.github.com', '*.githubusercontent.com',
-];
-
-/**
- * The cache folder sandboxed commands share: package managers download into it instead of the
- * person's own caches, so nothing a command writes reaches their work outside our app.
- */
-export function commandCacheFolder(home: string): string {
-  return path.join(home, 'Library', 'Caches', 'Unbiase Code', 'commands');
-}
-
-/** The package managers' cache settings, pointed into commandCacheFolder. */
-export function commandCacheEnv(home: string): Record<string, string> {
-  const at = (name: string) => path.join(commandCacheFolder(home), name);
-  return {
-    npm_config_cache: at('npm'),
-    npm_config_store_dir: at('pnpm'),
-    YARN_CACHE_FOLDER: at('yarn'),
-    PIP_CACHE_DIR: at('pip'),
-    GOCACHE: at('go-build'),
-    GOMODCACHE: at('go-mod'),
-  };
-}
-
-/** Saved credentials in the home folder that a command may not read. */
-const CREDENTIAL_PATHS = ['.ssh', '.aws', '.config/gh', '.gnupg', '.netrc', '.docker', '.kube'];
-
 /**
  * At "Edit files and run commands" every command runs in Claude Code's macOS sandbox (UA-163): it
  * writes only in the folder, its own temporary folder and commandCacheFolder, connects only to
- * COMMAND_DOMAINS and reads no saved credentials. No command may leave the sandbox, and a sandbox that
- * can't start ends the run instead of running commands unsandboxed.
+ * COMMAND_DOMAINS and reads no saved credentials and no personal folders. A folder inside a personal
+ * folder (code in Documents) is read again with allowRead, which reopens a path inside a denied one.
+ * No command may leave the sandbox, and a sandbox that can't start ends the run instead of running
+ * commands unsandboxed.
  */
-export function commandSandbox(home: string): { sandbox: Record<string, unknown> } {
+export function commandSandbox(home: string, folder: string): { sandbox: Record<string, unknown> } {
+  const reopened = workspaceInPersonalFolder(folder, home);
   return {
     sandbox: {
       enabled: true,
@@ -75,7 +47,8 @@ export function commandSandbox(home: string): { sandbox: Record<string, unknown>
       network: { allowedDomains: COMMAND_DOMAINS },
       filesystem: {
         allowWrite: [commandCacheFolder(home)],
-        denyRead: CREDENTIAL_PATHS.map((name) => path.join(home, name)),
+        denyRead: [...CREDENTIAL_PATHS.map((name) => path.join(home, name)), ...personalPaths(home)],
+        ...(reopened.length && { allowRead: reopened }),
       },
     },
   };
@@ -97,7 +70,7 @@ export function mcpConfig(servers: McpStdioServer[]): { mcpServers: Record<strin
 export const LEVEL_NOTES: Record<PermissionLevel, string> = {
   read: "In this run you can only read and search files. You can't edit files or run commands. If the task needs either, say what you would do instead of trying.",
   edit: "In this run you can read and edit files, but you can't run commands. If the task needs a command, say which one instead of trying.",
-  edit_and_run: "In this run you can read and edit files and run commands. Commands run in a sandbox: they can change files only in this folder and their own temporary folder, connect only to package registries and GitHub, and can't read saved credentials such as SSH keys. If a command is blocked, say so instead of looking for a way around it.",
+  edit_and_run: "In this run you can read and edit files and run commands. Commands run in a sandbox: they can change files only in this folder and their own temporary folder, connect only to package registries and GitHub, and can't read personal folders (such as Documents and Desktop, other than this folder) or saved credentials such as SSH keys. If a command is blocked, say so instead of looking for a way around it.",
 };
 
 /**
@@ -160,7 +133,7 @@ export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?
     ...LEVEL_FLAGS[start.level],
     ...(allowed.length ? ['--allowedTools', allowed.join(',')] : []),
     ...(start.mcp && servers.length ? ['--mcp-config', path.join(start.mcp.dir, MCP_CONFIG_FILE)] : []),
-    ...(start.level === 'edit_and_run' ? ['--settings', JSON.stringify(commandSandbox(os.homedir()))] : []),
+    ...(start.level === 'edit_and_run' ? ['--settings', JSON.stringify(commandSandbox(os.homedir(), start.folder))] : []),
     '--append-system-prompt', LEVEL_NOTES[start.level],
     ...(start.model ? ['--model', start.model] : []),
     ...(start.maxTurns ? ['--max-turns', String(start.maxTurns)] : []),

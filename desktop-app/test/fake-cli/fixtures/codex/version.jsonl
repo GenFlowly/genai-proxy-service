@@ -1,0 +1,4 @@
+// `codex --version`, 2026-12-15.
+// Command: codex --version
+{"stdout":"codex-cli 0.177.4","delayMs":108}
+{"exit":0}

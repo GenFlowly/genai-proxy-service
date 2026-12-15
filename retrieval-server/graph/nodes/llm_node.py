@@ -17,6 +17,7 @@ from graph.ask_user_tool import ASK_USER_INSTRUCTION, ASK_USER_TOOL
 from graph.llm_factory import THINKING_LEVELS, get_llm, thinking_level_for_asking
 from graph.messages import CodedMessage
 from graph.model_capabilities import supports_structured_output
+from graph.reply_text import reply_text
 from graph.image_normalize import ImageLimits, ImageNormalizationError, limits_for_request, max_images_for_request
 from graph.s3_images import image_data_url
 from graph.state import RetrievalState
@@ -614,17 +615,6 @@ def is_round_line(text: str) -> bool:
     return bool(_ROUND_LINE_RE.match(text.removeprefix(_ROUND_NOTE)))
 
 
-def _text_of(content) -> str:
-    """Plain text of an AIMessage content (string or block list)."""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "".join(
-            b.get("text", "") if isinstance(b, dict) else str(b) for b in content
-        )
-    return str(content)
-
-
 def _subagent_listing(state: dict) -> str:
     """The 'available agent types' block appended to the system prompt when
     spawn_agent is bound — the model dispatches by reading these descriptions
@@ -760,7 +750,7 @@ async def _summarize_for_compaction(
     count("llm_request_total", status="ok", vendor=provider, model=model,
           source=state.get("request_source") or "conversation", operation="compaction")
     observe("llm_request_duration_seconds", time.perf_counter() - llm_start, vendor=provider)
-    return _text_of(response.content), _usage_of(response)
+    return reply_text(response.content), _usage_of(response)
 
 
 async def _compact_loop_messages(
@@ -1430,22 +1420,15 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
             )
         usage = filed_by_model(usage, state, provider, effective_model)
 
-        def _get_text(content) -> str:
-            if isinstance(content, str):
-                return content
-            elif isinstance(content, list):
-                return "".join(b.get("text", "") if isinstance(b, dict) else str(b) for b in content)
-            return str(content)
-
         if contract_schema is not None:
             def _value(reply, reply_parsed):
-                return output_contract.parse_json_reply(_get_text(reply.content)) if json_mode else reply_parsed
+                return output_contract.parse_json_reply(reply_text(reply.content)) if json_mode else reply_parsed
 
             final_schema = None if json_mode else contract_schema
             if contract_with_tools:
                 raw_calls = (getattr(response, "tool_calls", None) or []) if tools_bound else []
                 if raw_calls:
-                    result = {"usage": usage, **_trace_entry(agent_type, rendered_input, _get_text(response.content)),
+                    result = {"usage": usage, **_trace_entry(agent_type, rendered_input, reply_text(response.content)),
                               "tool_calls": [{"id": c.get("id", ""), "name": c.get("name", ""), "args": c.get("args") or {}}
                                              for c in raw_calls],
                               "tool_step": round_key}
@@ -1455,7 +1438,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                     return result
                 # Done with its tools: one more call, tools off, gives back the fields.
                 messages = messages + [
-                    AIMessage(content=_get_text(response.content) or "(no notes)"),
+                    AIMessage(content=reply_text(response.content) or "(no notes)"),
                     HumanMessage(content="Give back your result now, in the required format."),
                 ]
                 response, parsed, parsing_error = await _call(messages, schema=final_schema, bind=False)
@@ -1467,7 +1450,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                 # One retry, told exactly what was wrong; the failed reply is
                 # quoted as text so no unanswered tool call is replayed.
                 logger.warning("Node %s: output contract broken (%s) — retrying once", agent_type, found[:3])
-                given = json.dumps(value, ensure_ascii=False) if value is not None else _get_text(response.content)
+                given = json.dumps(value, ensure_ascii=False) if value is not None else reply_text(response.content)
                 retry = messages + [HumanMessage(
                     content=f"Your reply was:\n{given[:4000]}\n\n{output_contract.retry_instruction(found)}"
                 )]
@@ -1493,7 +1476,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
 
         if response_format == "json":
             try:
-                content = _get_text(response.content).strip()
+                content = reply_text(response.content).strip()
                 if content.startswith("```"):
                     content = re.sub(r"^```[a-z]*\n?", "", content)
                     content = re.sub(r"\n?```$", "", content).strip()
@@ -1506,13 +1489,13 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                 result.update(_trace_entry(agent_type, rendered_input, content))
                 return result
             except json.JSONDecodeError:
-                logger.error("Node %s: expected JSON, got: %s", agent_type, redact(_get_text(response.content), 200))
-                return {"usage": usage, **_trace_entry(agent_type, rendered_input, _get_text(response.content))}
+                logger.error("Node %s: expected JSON, got: %s", agent_type, redact(reply_text(response.content), 200))
+                return {"usage": usage, **_trace_entry(agent_type, rendered_input, reply_text(response.content))}
 
         if response_format == "json_indices":
             source = state.get(json_indices_source_key, [])
             try:
-                content = _get_text(response.content).strip()
+                content = reply_text(response.content).strip()
                 if content.startswith("```"):
                     content = re.sub(r"^```[a-z]*\n?", "", content)
                     content = re.sub(r"\n?```$", "", content).strip()
@@ -1521,9 +1504,9 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                 return {**_route_output(output_key, reordered), "usage": usage,
                         **_trace_entry(agent_type, rendered_input, content)}
             except (json.JSONDecodeError, TypeError, ValueError):
-                logger.error("Node %s: expected index array, got: %s — using original order", agent_type, redact(_get_text(response.content), 200))
+                logger.error("Node %s: expected index array, got: %s — using original order", agent_type, redact(reply_text(response.content), 200))
                 return {**_route_output(output_key, source), "usage": usage,
-                        **_trace_entry(agent_type, rendered_input, _get_text(response.content))}
+                        **_trace_entry(agent_type, rendered_input, reply_text(response.content))}
 
         # response_schema set == structured output was requested (structured_llm is
         # built inline on /retrieve, but not on the durable path where the step
@@ -1538,12 +1521,12 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                 "Node %s: structured output parse failed (%s) — returning raw text",
                 agent_type, parsing_error,
             )
-            return {**_route_output(output_key, _get_text(response.content)), "usage": usage,
-                    **_trace_entry(agent_type, rendered_input, _get_text(response.content))}
+            return {**_route_output(output_key, reply_text(response.content)), "usage": usage,
+                    **_trace_entry(agent_type, rendered_input, reply_text(response.content))}
 
         # response_format == "text"
-        result = {**_route_output(output_key, _get_text(response.content)), "usage": usage,
-                  **_trace_entry(agent_type, rendered_input, _get_text(response.content))}
+        result = {**_route_output(output_key, reply_text(response.content)), "usage": usage,
+                  **_trace_entry(agent_type, rendered_input, reply_text(response.content))}
         if round_no is not None:
             result["rounds"] = {round_key: round_no}
             result["trace"][0].update(round=round_no, max_rounds=rounds_cap)

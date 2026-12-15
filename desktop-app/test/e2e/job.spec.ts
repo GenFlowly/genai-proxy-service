@@ -6,7 +6,7 @@ import os from 'os';
 import path from 'path';
 import { fixturePath } from '../fake-cli/fakeCli';
 import { contractJob, FakeServer } from '../fake-server/fakeServer';
-import { launchApp, LaunchedApp, LIVE, runnerState, screenshotOnFailure, windowTitled } from './app';
+import { FAKE_CODEX_ENV, launchApp, LaunchedApp, LIVE, runnerState, screenshotOnFailure, windowTitled } from './app';
 
 interface JobProbe {
   __unbiaseRunner?: { job(): string | null; workspaces(): { name: string; folder: string }[] };
@@ -105,6 +105,29 @@ test.describe('Coding jobs, CI mode', () => {
     expect(launched.app.windows().length).toBe(1);
     const log = fs.readFileSync(path.join((await runnerState(launched.app)).logs, 'runner.log'), 'utf8');
     expect(log.match(/workspace folder chosen/g)).toHaveLength(1);
+  });
+
+  test("a Codex job runs on the same runner, from Codex's recorded output: run dialog, the edit, commands, events and result", async () => {
+    test.setTimeout(90_000);
+    const job = server.queueJob(contractJob({ jobId: 'job_e2e_codex', prompt: 'Add a line to README.md, then run git status.', preferences: ASKING },
+      { ...SETTINGS, agent: 'codex', model: 'gpt-5.6-sol low' }));
+    launched = await launchApp({ startUrl: `${server.url}/`, env: { ...FAKE_CODEX_ENV, FAKE_CLI_FIXTURE: fixturePath('codex', 'happy-path'), GENFLOWLY_TEST_FOLDER: repo } });
+
+    const dialog = await windowTitled(launched.app, 'Run Codex?');
+    await expect(dialog.getByText('Add a line to README.md, then run git status.')).toBeVisible();
+    await dialog.locator('input[name=level][value=edit_and_run]').check();
+    await dialog.getByRole('button', { name: 'Run' }).click();
+
+    await expect.poll(() => job.status, { timeout: 20_000 }).toBe('finished');
+    const types = job.events.map((e) => e.type);
+    expect(types).toEqual(expect.arrayContaining(['message', 'command', 'file_edit', 'usage', 'final']));
+    expect(job.events.find((e) => e.type === 'command' && (e as { status?: string }).status === 'finished')).toMatchObject({ command: expect.stringContaining('git status'), exitCode: 0 });
+    expect(job.start).toMatchObject({ folder: repo, agentVersion: '0.177.4', model: 'gpt-5.6-sol low', level: 'edit_and_run' });
+    expect(job.result).toMatchObject({ exitStatus: 0, filesChanged: [{ path: 'README.md', added: 2, removed: 0 }] });
+    expect(job.result!.diff).toContain('+Hello from the spike.');
+    expect(String(job.result!.finalAnswer)).toBe('Git status shows `README.md` is modified.');
+    // Only the job's folder was touched: the app's own folder is the fake CLI's cwd for its checks.
+    expect(execFileSync('git', ['status', '--porcelain', '--', 'README.md'], { cwd: path.join(__dirname, '..', '..') }).toString()).toBe('');
   });
 
   test('cancelling the run dialog fails the job with "run not approved", and nothing runs', async () => {

@@ -10,26 +10,25 @@ from graph.bounded_cache import BoundedCache
 logger = logging.getLogger(__name__)
 
 # Instructions table: PK=instructionId, SK=version (Number). Rows are immutable
-# once written — a pinned (id, version) never goes stale, so that cache has no
-# TTL, only an LRU bound. "Latest" is the highest version and changes on every
-# edit, so it gets a short TTL.
+# once written, and an instruction's Commit adds the next version's row. A
+# pinned (id, version) never goes stale, so its text is cached with only an
+# LRU bound. "Latest" follows the highest version: every run reads that version
+# number with a strongly consistent query (the row's key only), so the run
+# right after a Commit sees it, and takes the text from the (id, version) cache.
 _TABLE_NAME = "Instructions"
 _CONTENT_KEY = "instructions"
+_VERSION_KEY = "version"
 
-_LATEST_TTL_SECONDS = 60
 _PINNED_CACHE_MAX_SIZE = 512
 _LATEST_CACHE_MAX_SIZE = 256
 
 _dynamodb = None
 
-# Distinguishes a cached "instruction has no content" (None) from a cache miss.
-_MISSING = object()
-
 # (instruction_id, version) -> content.
 _pinned_cache = BoundedCache(_PINNED_CACHE_MAX_SIZE)
-# instruction_id -> content or None (missing instructions are negative-cached
-# for the TTL so a broken reference doesn't query DDB on every turn).
-_latest_cache = BoundedCache(_LATEST_CACHE_MAX_SIZE, ttl_seconds=_LATEST_TTL_SECONDS)
+# instruction_id -> the latest version last read: what a run uses when the
+# version can't be read (served stale rather than losing the instruction).
+_latest_cache = BoundedCache(_LATEST_CACHE_MAX_SIZE)
 
 
 def _get_dynamodb():
@@ -44,8 +43,8 @@ def get_instruction_text(instruction_id: str, version: Optional[int] = None) -> 
     """
     Resolve an instruction reference to its prompt text.
 
-    version=None follows the latest version (short-TTL cached); an int is a
-    pinned, immutable version (cached forever). Returns None when the
+    version=None follows the latest version (its number read on every call);
+    an int is a pinned, immutable version (cached forever). Returns None when the
     instruction cannot be resolved — callers fall back to the node's inline
     system_prompt or a hardcoded default.
     """
@@ -66,7 +65,8 @@ def _get_pinned(instruction_id: str, version: int) -> Optional[str]:
     if cached is not None:
         return cached
     table = _get_dynamodb().Table(_TABLE_NAME)
-    item = table.get_item(Key={"instructionId": instruction_id, "version": version}).get("Item")
+    # Consistent: a version just committed must be found by the run right after.
+    item = table.get_item(Key={"instructionId": instruction_id, "version": version}, ConsistentRead=True).get("Item")
     content = item.get(_CONTENT_KEY) if item else None
     if content is not None:
         _pinned_cache.set(cache_key, content)
@@ -75,26 +75,40 @@ def _get_pinned(instruction_id: str, version: int) -> Optional[str]:
     return content
 
 
-def _get_latest(instruction_id: str) -> Optional[str]:
-    cached = _latest_cache.get(instruction_id, _MISSING)
-    if cached is not _MISSING:
-        return cached
-    table = _get_dynamodb().Table(_TABLE_NAME)
-    response = table.query(
+def _latest_version(instruction_id: str) -> Optional[int]:
+    """The instruction's highest version, read strongly consistent; only the
+    key comes back, never the text."""
+    response = _get_dynamodb().Table(_TABLE_NAME).query(
         KeyConditionExpression=Key("instructionId").eq(instruction_id),
         ScanIndexForward=False,
         Limit=1,
+        ConsistentRead=True,
+        ProjectionExpression="#v",
+        ExpressionAttributeNames={"#v": _VERSION_KEY},
     )
     items = response.get("Items", [])
-    content = items[0].get(_CONTENT_KEY) if items else None
-    if content is None:
+    return int(items[0][_VERSION_KEY]) if items else None
+
+
+def _get_latest(instruction_id: str) -> Optional[str]:
+    try:
+        version = _latest_version(instruction_id)
+    except Exception:
+        version = _latest_cache.get(instruction_id)
+        if version is None:
+            raise
+        logger.exception("Failed to read the latest version of instruction %s — using v%d", instruction_id, version)
+        return _get_pinned(instruction_id, version)
+    if version is None:
         logger.warning("Instruction %s has no versions", instruction_id)
-    _latest_cache.set(instruction_id, content)
-    return content
+        _latest_cache.pop(instruction_id, None)
+        return None
+    _latest_cache.set(instruction_id, version)
+    return _get_pinned(instruction_id, version)
 
 
 def invalidate_instruction_cache(instruction_id: Optional[str] = None) -> None:
-    """Drop the latest-version cache (for one instruction, or all)."""
+    """Forget the latest version last read (for one instruction, or all)."""
     if instruction_id is None:
         _latest_cache.clear()
     else:

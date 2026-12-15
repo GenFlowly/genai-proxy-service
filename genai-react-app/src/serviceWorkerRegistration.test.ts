@@ -169,6 +169,59 @@ describe('serviceWorkerRegistration', () => {
         expect(errorSpy).toHaveBeenCalledWith('Service worker registration failed:', expect.any(Error))
     })
 
+    test('does nothing when navigator.serviceWorker.register() resolves without a registration', async () => {
+        process.env.NODE_ENV = 'production'
+        process.env.PUBLIC_URL = ''
+        const serviceWorker = setServiceWorkerMock({ register: jest.fn().mockResolvedValue(undefined) })
+        jest.spyOn(global, 'fetch').mockResolvedValue({
+            status: 200,
+            headers: { get: () => 'text/javascript' },
+        } as any)
+        const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+        const onSuccess = jest.fn()
+        const onUpdate = jest.fn()
+
+        register({ onSuccess, onUpdate })
+        window.dispatchEvent(new Event('load'))
+        await flushPromises()
+        await flushPromises()
+
+        expect(serviceWorker.register).toHaveBeenCalledWith('/service-worker.js')
+        expect(errorSpy).not.toHaveBeenCalled()
+        expect(onSuccess).not.toHaveBeenCalled()
+        expect(onUpdate).not.toHaveBeenCalled()
+    })
+
+    test('does nothing when the SW script 404s and navigator.serviceWorker.ready resolves without a registration', async () => {
+        process.env.NODE_ENV = 'production'
+        process.env.PUBLIC_URL = ''
+        setServiceWorkerMock({ ready: Promise.resolve(undefined as any) })
+        jest.spyOn(global, 'fetch').mockResolvedValue({ status: 404, headers: { get: () => null } } as any)
+        const unhandled = jest.fn()
+        process.on('unhandledRejection', unhandled)
+
+        try {
+            register()
+            window.dispatchEvent(new Event('load'))
+            await flushPromises()
+            await flushPromises()
+        } finally {
+            process.off('unhandledRejection', unhandled)
+        }
+
+        expect(unhandled).not.toHaveBeenCalled()
+    })
+
+    test('unregister() does nothing when navigator.serviceWorker.ready resolves without a registration', async () => {
+        setServiceWorkerMock({ ready: Promise.resolve(undefined as any) })
+        const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+
+        unregister()
+        await flushPromises()
+
+        expect(errorSpy).not.toHaveBeenCalled()
+    })
+
     test('unregister() unregisters the active registration', async () => {
         const unregisterMock = jest.fn()
         setServiceWorkerMock({ ready: Promise.resolve({ unregister: unregisterMock } as any) })

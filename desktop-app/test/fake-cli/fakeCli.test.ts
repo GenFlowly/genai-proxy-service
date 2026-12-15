@@ -58,9 +58,10 @@ describe('fake CLI', () => {
     );
     expect(isAlive(childPid)).toBe(true);
     process.kill(-child.pid!, 'SIGKILL');
-    await new Promise((r) => setTimeout(r, 300));
+    // A killed process still shows until the system reaps it: a moment, or seconds on a busy Mac.
+    for (let i = 0; i < 200 && isAlive(childPid); i++) await new Promise((r) => setTimeout(r, 100));
     expect(isAlive(childPid)).toBe(false);
-  });
+  }, 30_000);
 
   it('exits 64 without a fixture', async () => {
     const run = await new Promise<number | null>((resolve) => {

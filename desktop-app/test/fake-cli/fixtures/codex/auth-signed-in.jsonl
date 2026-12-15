@@ -1,0 +1,5 @@
+// `codex login status` signed in with an API key, 2026-12-15: on stderr, part of the key (masked here), exit 0.
+// Command: codex login status
+{"stderr":"API key configured - sk-proj-***xxxxx","delayMs":159}
+{"stderr":"Authentication is checked when you send a request.","delayMs":1}
+{"exit":0}

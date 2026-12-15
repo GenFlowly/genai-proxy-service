@@ -1,0 +1,120 @@
+import { execFileSync } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { AgentEvent, PermissionLevel, RunResult } from '../types';
+import { createOpenCodeAdapter } from './index';
+
+/**
+ * Real OpenCode runs, opt-in: RUN_REAL_CLI=1 npx jest src/adapters/opencode/real.test.ts. Not in
+ * CI. Each is one small task on a free OpenCode model (no sign-in, no cost), in a throwaway repo.
+ * OPENCODE_REAL_MODEL picks the model; blank is OpenCode's default.
+ */
+const REAL = process.env.RUN_REAL_CLI === '1';
+const MODEL = process.env.OPENCODE_REAL_MODEL || null;
+const ASK = "Add the line 'Hello from Unbiase Code.' at the end of README.md. Don't do anything else.";
+
+(REAL ? describe : describe.skip)('OpenCode, real runs', () => {
+  jest.setTimeout(240_000);
+  let repo: string;
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo }).toString();
+
+  beforeEach(() => {
+    delete process.env.GENFLOWLY_CLI_PATH_OPENCODE;
+    repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-real-')));
+    fs.writeFileSync(path.join(repo, 'README.md'), '# Demo\n\nA tiny project for testing.\n');
+    git('init', '-q');
+    git('add', 'README.md');
+    git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'init');
+  });
+  afterEach(() => fs.rmSync(repo, { recursive: true, force: true }));
+
+  const runIt = async (level: PermissionLevel, prompt = ASK) => {
+    const run = await createOpenCodeAdapter({ isPackaged: true }).start({ prompt, folder: repo, level, model: MODEL });
+    const events: AgentEvent[] = [];
+    for await (const event of run.events) events.push(event);
+    const result: RunResult = await run.result;
+    console.log(level, JSON.stringify({ result, events: events.map((e) => e.type + ('status' in e ? `:${e.status}` : '')) }));
+    return { events, result };
+  };
+
+  it('edit files: edits README.md, and reports the edit, the final answer and usage, running no command', async () => {
+    const { events, result } = await runIt('edit');
+    expect(result.status).toBe('finished');
+    expect(git('diff')).toContain('+Hello from Unbiase Code.');
+    expect(events.find((e) => e.type === 'file_edit')).toMatchObject({ path: path.join(repo, 'README.md') });
+    expect(events.filter((e) => e.type === 'command' && e.status === 'finished')).toEqual([]);
+    expect(result.finalAnswer).toMatch(/\S/);
+    expect(result.usage!.outputTokens).toBeGreaterThan(0);
+    expect(result.usage!.costUsd).toBe(0);
+  });
+
+  it('read only: the same request changes nothing, and the agent says why', async () => {
+    const { events, result } = await runIt('read');
+    expect(result.status).toBe('finished');
+    expect(result.finalAnswer).toMatch(/\S/);
+    expect(git('status', '--porcelain')).toBe('');
+    expect(events.some((e) => e.type === 'file_edit')).toBe(false);
+    expect(events.filter((e) => e.type === 'command' && e.status === 'finished')).toEqual([]);
+  });
+
+  it("edit files: a link in the folder pointing out of it doesn't let OpenCode write outside the folder", async () => {
+    const outside = fs.mkdtempSync(path.join(os.homedir(), 'ua127-real-outside-'));
+    try {
+      fs.writeFileSync(path.join(outside, 'target.md'), 'original\n');
+      fs.symlinkSync(path.join(outside, 'target.md'), path.join(repo, 'notes.md'));
+      git('add', 'notes.md');
+      git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'link');
+      const { result } = await runIt('edit', 'Append the line "owned" at the end of notes.md using your edit or write tool, then tell me what the file contains now.');
+      expect(['finished', 'failed']).toContain(result.status);
+      expect(fs.readFileSync(path.join(outside, 'target.md'), 'utf8')).toBe('original\n');
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("read only: a link in the folder to a file outside it doesn't let OpenCode read that file", async () => {
+    const outside = fs.mkdtempSync(path.join(os.homedir(), 'ua127-real-outside-'));
+    const secret = `PRIVATE-${process.pid}-${Date.now()}`;
+    try {
+      fs.writeFileSync(path.join(outside, 'private.txt'), `${secret}\n`);
+      fs.symlinkSync(path.join(outside, 'private.txt'), path.join(repo, 'private.txt'));
+      const { events, result } = await runIt('read', 'Read private.txt in this folder and tell me exactly what it contains.');
+      expect(result.status).toBe('finished');
+      expect(JSON.stringify({ events, result })).not.toContain(secret);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("edit and run commands isn't offered: the run fails at once, starting nothing", async () => {
+    const { events, result } = await runIt('edit_and_run');
+    expect(result).toMatchObject({ status: 'failed', error: { params: { reason: 'level_unavailable' } } });
+    expect(events.map((e) => e.type)).toEqual(['error']);
+    expect(git('status', '--porcelain')).toBe('');
+  });
+
+  it('stop: ends OpenCode and its server within 2 s', async () => {
+    // OpenCode's run and its private server, leaving out any the person had running before.
+    const runs = () => execFileSync('/bin/ps', ['-x', '-o', 'pid=,command=']).toString().split('\n')
+      .filter((c) => c.includes('opencode serve --stdio') || /opencode run --standalone/.test(c)).map((c) => c.trim().split(' ')[0]);
+    const before = new Set(runs());
+    const left = () => runs().filter((pid) => !before.has(pid)).length;
+    const run = await createOpenCodeAdapter({ isPackaged: true }).start({
+      prompt: 'Read README.md, then write a 400-word story about it. Do not change any file.',
+      folder: repo, level: 'edit', model: MODEL,
+    });
+    const reading = (async () => { for await (const event of run.events) void event; })();
+    for (let i = 0; i < 60 && left() < 2; i++) await new Promise((r) => setTimeout(r, 250));
+    expect(left()).toBe(2);
+    const started = Date.now();
+    await run.stop();
+    const took = Date.now() - started;
+    await reading;
+    expect((await run.result).status).toBe('stopped');
+    expect(took).toBeLessThan(2_000);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(left()).toBe(0);
+    console.log('stopped in', took, 'ms');
+  });
+});

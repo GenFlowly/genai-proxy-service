@@ -2,6 +2,7 @@ import { _electron as electron, ElectronApplication, expect, Page, TestInfo } fr
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { CLEAN_SHELL_ENV } from '../cleanShell';
 import { FAKE_CLI_ENV, FAKE_CLI_PATH, fixturePath } from '../fake-cli/fakeCli';
 
 export const APP_DIR = path.join(__dirname, '..', '..');
@@ -11,14 +12,30 @@ export const LIVE_PROFILE_DIR = path.join(os.homedir(), 'Library', 'Application 
 
 /**
  * CI mode never runs a real coding CLI: Claude Code is the fake CLI, answering its version and a
- * signed-in status from the recorded fixtures.
+ * signed-in status from the recorded fixtures. Codex and OpenCode aren't installed, whatever this
+ * Mac has (paths with nothing there), unless a test points one at the fake CLI.
  */
 export const FAKE_CLAUDE_CODE_ENV: Record<string, string> = {
   GENFLOWLY_CLI_PATH_CLAUDE_CODE: FAKE_CLI_PATH,
+  GENFLOWLY_CLI_PATH_CODEX: path.join(os.tmpdir(), 'no-codex-in-ci-mode'),
+  GENFLOWLY_CLI_PATH_OPENCODE: path.join(os.tmpdir(), 'no-opencode-in-ci-mode'),
   GENFLOWLY_CLI_PASS_ENV: FAKE_CLI_ENV.join(','),
   FAKE_CLI_ANSWERS: JSON.stringify({
     '--version': fixturePath('claude-code', 'version'),
     'auth status': fixturePath('claude-code', 'auth-signed-in'),
+  }),
+};
+
+/**
+ * Codex as the fake CLI instead, answering from its own recorded fixtures. Claude Code isn't
+ * installed then: the answers are Codex's, so Claude Code's checks would replay the job's fixture.
+ */
+export const FAKE_CODEX_ENV: Record<string, string> = {
+  GENFLOWLY_CLI_PATH_CODEX: FAKE_CLI_PATH,
+  GENFLOWLY_CLI_PATH_CLAUDE_CODE: path.join(os.tmpdir(), 'no-claude-code-in-this-test'),
+  FAKE_CLI_ANSWERS: JSON.stringify({
+    '--version': fixturePath('codex', 'version'),
+    'login status': fixturePath('codex', 'auth-signed-in'),
   }),
 };
 
@@ -36,7 +53,7 @@ export async function launchApp(
   const env: Record<string, string> = {
     ...(process.env as Record<string, string>),
     GENFLOWLY_USER_DATA_DIR: userDataDir,
-    ...(options.startUrl && FAKE_CLAUDE_CODE_ENV),
+    ...(options.startUrl && { ...FAKE_CLAUDE_CODE_ENV, ...CLEAN_SHELL_ENV }),
     ...options.env,
   };
   delete env.ELECTRON_RUN_AS_NODE;

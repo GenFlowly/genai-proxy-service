@@ -323,6 +323,10 @@
         "breadcrumbs": {
             "ariaLabel": "Breadcrumbs"
         },
+        "attachmentCard": {
+            "download": "Download {{filename}}",
+            "error": "Download failed — click to retry"
+        },
         "dateGroups": {
             "last7Days": "Last 7 days",
             "older": "Older",
@@ -488,6 +492,7 @@
             "noApiKeysSet": "No API keys set",
             "attachmentLimitReached": "You can attach at most {{max}} images per message",
             "attachmentUploadFailed": "Image upload failed. Please try again",
+            "attachmentProcessingBlocked": "Your browser's privacy settings block image resizing on this page, so this image can't be attached. PNG screenshots under 3 MB still work",
             "attachmentsUploading": "Images are still uploading",
             "attachmentFormatUnsupported": "{{name}} isn't a supported image format. Supported formats: {{formats}}",
             "attachmentFormatsUnsupported": "{{count}} files aren't in a supported image format ({{names}}). Supported formats: {{formats}}",
@@ -522,7 +527,8 @@
             "totalOutputTokens": "Output tokens in this conversation so far (this vendor)",
             "totalTokens": "Total tokens in this conversation so far (this vendor)",
             "regenerateHint": "Regenerate this response",
-            "followUpHint": "Ask a follow-up from this response"
+            "followUpHint": "Ask a follow-up from this response",
+            "askSourceSwitched": "Asking from {{vendor}}'s response now — the follow-up will continue from it"
         },
         "outline": {
             "title": "Outline",
@@ -864,8 +870,9 @@
                 "moreFiles_other": "and {{count}} more files",
                 "usage": "Usage",
                 "tokens": "{{input}} tokens in · {{output}} out",
-                "billedClaude": "Billed to your own Claude login, not to Unbiase AI.",
-                "billedChatGpt": "Billed to your own ChatGPT login, not to Unbiase AI.",
+                "billedClaude": "Billed to your own Claude login or Anthropic API key, not to Unbiase AI.",
+                "billedCodex": "Billed to your own ChatGPT login or OpenAI API key, not to Unbiase AI.",
+                "billedOpenCode": "Not billed to you or to Unbiase AI: OpenCode runs only its free models.",
                 "billedOwn": "Billed to your own account, not to Unbiase AI.",
                 "read": "Read",
                 "edited": "Edited",

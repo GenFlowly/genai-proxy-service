@@ -16,9 +16,67 @@ export interface ConformanceSpec {
   forbiddenFlags: string[];
   /** The version its version fixture reports. */
   version: string;
+  /**
+   * The arguments of the CLI's sign-in check, answered from the auth-signed-in/-out fixtures; null
+   * when the CLI has no sign-in of its own, so it never reports one. Claude Code's auth status by default.
+   */
+  signInArgs?: string | null;
+  /**
+   * Where CLIs differ in what they report, as recorded. Left out, each is what Claude Code does: it
+   * reports file reads, tries a command at Edit files (refused), ends a failing command's run with a
+   * failed result, and prints the killed command when stopped.
+   */
+  differences?: {
+    /** False when the CLI reads files only with commands, and so reports no file reads. */
+    reportsFileReads?: boolean;
+    /** False when the CLI has no command tool at Edit files, so not even a refused command shows. */
+    triesCommandAtEdit?: boolean;
+    /** How a run whose command exits non-zero ends, and its last event. */
+    failingCommand?: { result: Record<string, unknown>; lastEvent: Record<string, unknown> };
+    /**
+     * The exit code the killed command reports when the run is stopped, if the CLI prints one (null
+     * when it prints nothing more once stopped).
+     */
+    stoppedCommandExit?: number | null;
+  };
 }
 
+const CLAUDE_FAILING_COMMAND = {
+  result: { status: 'failed', exitCode: 1, error: { code: 'CODING_AGENT_FAILED', params: { exitCode: '1', reason: 'error_max_turns' } } },
+  lastEvent: { type: 'final', isError: true },
+};
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The recorded waits before a fixture's onStop step: from then on, a stop gets the CLI's way-out lines. */
+function waitsBeforeOnStop(fixture: string): number {
+  let ms = 0;
+  for (const line of fs.readFileSync(fixture, 'utf8').split('\n')) {
+    if (!line.trim() || line.trim().startsWith('//')) continue;
+    const step = JSON.parse(line) as { delayMs?: number; onStop?: unknown };
+    if (step.onStop) return ms;
+    ms += step.delayMs ?? 0;
+  }
+  throw new Error(`${fixture} has no onStop step`);
+}
+
+/**
+ * Where an unknown-output fixture's unknown line is: the recorded wait before it, and the wait from
+ * there to the fixture's next file edit. The unknown lines were added to a recording, so they're
+ * the first output lines with no recorded wait of their own.
+ */
+function unknownLinePlace(fixture: string): { waitBefore: number; waitToEdit: number } {
+  let ms = 0;
+  let unknownAt: number | null = null;
+  for (const line of fs.readFileSync(fixture, 'utf8').split('\n')) {
+    if (!line.trim() || line.trim().startsWith('//')) continue;
+    const step = JSON.parse(line) as { delayMs?: number; stdout?: string; write?: unknown };
+    ms += step.delayMs ?? 0;
+    if (unknownAt === null && step.stdout !== undefined && step.delayMs === undefined) unknownAt = ms;
+    if (unknownAt !== null && step.write) return { waitBefore: unknownAt, waitToEdit: ms - unknownAt };
+  }
+  throw new Error(`${fixture} has no added line followed by a file edit`);
+}
 
 function alive(pid: number): boolean {
   try {
@@ -31,6 +89,8 @@ function alive(pid: number): boolean {
 
 /** Every adapter passes the same suite against its CLI's recorded fixtures (UA-121, UA-126, UA-127). */
 export function describeConformance(spec: ConformanceSpec): void {
+  const signInArgs = spec.signInArgs === undefined ? 'auth status' : spec.signInArgs;
+  const withSignIn = signInArgs !== null;
   describe(`${spec.agent}: adapter conformance`, () => {
     jest.setTimeout(30_000);
     let folder: string;
@@ -51,21 +111,24 @@ export function describeConformance(spec: ConformanceSpec): void {
     const answers = (auth: string) => {
       process.env.FAKE_CLI_ANSWERS = JSON.stringify({
         '--version': fixturePath(spec.agent, 'version'),
-        'auth status': fixturePath(spec.agent, auth),
+        ...(signInArgs !== null && { [signInArgs]: fixturePath(spec.agent, auth) }),
       });
     };
+    // The highest level the adapter runs: Edit files and run commands, unless it offers fewer.
+    const top = (spec.make().levels ?? PERMISSION_LEVELS).at(-1)!;
+    const runsCommands = top === 'edit_and_run';
     const replay = async (scenario: string, options: Partial<StartOptions> = {}) => {
       process.env.FAKE_CLI_FIXTURE = fixturePath(spec.agent, scenario);
-      const run = await spec.make().start({ prompt: 'Add a line to README.md, then run git status.', folder, level: 'edit_and_run', ...options });
+      const run = await spec.make().start({ prompt: 'Add a line to README.md, then run git status.', folder, level: top, ...options });
       const events: AgentEvent[] = [];
       for await (const event of run.events) events.push(event);
       return { events, result: await run.result, run };
     };
     const kinds = (events: AgentEvent[]) => events.map((e) => (e.type === 'command' ? `command:${e.status}` : e.type));
 
-    it('check: installed, with its version, and signed in', async () => {
+    it(withSignIn ? 'check: installed, with its version, and signed in' : 'check: installed, with its version (it has no sign-in)', async () => {
       answers('auth-signed-in');
-      expect(await spec.make().check()).toEqual({ installed: true, version: spec.version, signedIn: true });
+      expect(await spec.make().check()).toEqual({ installed: true, version: spec.version, ...(withSignIn && { signedIn: true }) });
     });
 
     it('check: not installed, with what to do', async () => {
@@ -75,7 +138,7 @@ export function describeConformance(spec: ConformanceSpec): void {
       expect(check.problem!.message).toMatch(/isn't installed on this Mac\. Install it/);
     });
 
-    it('check: not signed in, with what to do', async () => {
+    (withSignIn ? it : it.skip)('check: not signed in, with what to do', async () => {
       answers('auth-signed-out');
       const check = await spec.make().check();
       expect(check).toMatchObject({ installed: true, version: spec.version, signedIn: false, problem: { code: 'CODING_AGENT_CLI_SIGNED_OUT' } });
@@ -92,7 +155,8 @@ export function describeConformance(spec: ConformanceSpec): void {
     it('happy path: a command with its exit code, a file read, usage and the final answer, in order', async () => {
       const { events, result } = await replay('happy-path');
       const order = kinds(events);
-      for (const kind of ['file_read', 'command:started', 'command:finished', 'message', 'usage', 'final']) expect(order).toContain(kind);
+      const reads = spec.differences?.reportsFileReads === false ? [] : ['file_read'];
+      for (const kind of [...reads, 'command:started', 'command:finished', 'message', 'usage', 'final']) expect(order).toContain(kind);
       expect(order.indexOf('command:started')).toBeLessThan(order.indexOf('command:finished'));
       expect(order.slice(-2)).toEqual(['usage', 'final']);
       const finished = events.find((e) => e.type === 'command' && e.status === 'finished') as Extract<AgentEvent, { type: 'command'; status: 'finished' }>;
@@ -107,32 +171,43 @@ export function describeConformance(spec: ConformanceSpec): void {
       const { events, result } = await replay('edit-files', { level: 'edit' });
       expect(kinds(events)).toContain('file_edit');
       expect(events.filter((e) => e.type === 'command' && e.status === 'finished')).toEqual([]);
-      expect(events.find((e) => e.type === 'command')).toMatchObject({ status: expect.stringMatching(/started|refused/) });
+      if (spec.differences?.triesCommandAtEdit === false) expect(events.filter((e) => e.type === 'command')).toEqual([]);
+      else expect(events.find((e) => e.type === 'command')).toMatchObject({ status: expect.stringMatching(/started|refused/) });
       expect(result.status).toBe('finished');
     });
 
-    it('exit non-zero: a failed result with the exit status', async () => {
+    it('exit non-zero: the failing command with its exit status, and the run ends as the CLI ended it', async () => {
       const { events, result } = await replay('exit-nonzero');
-      expect(result).toMatchObject({ status: 'failed', exitCode: 1, error: { code: 'CODING_AGENT_FAILED', params: { exitCode: '1', reason: 'error_max_turns' } } });
+      const expected = spec.differences?.failingCommand ?? CLAUDE_FAILING_COMMAND;
+      expect(result).toMatchObject(expected.result);
       expect(events.find((e) => e.type === 'command' && e.status === 'finished')).toMatchObject({ exitCode: expect.any(Number) });
-      expect(events.at(-1)).toMatchObject({ type: 'final', isError: true });
+      expect(events.find((e) => e.type === 'command' && e.status === 'finished' && e.exitCode !== 0)).toBeDefined();
+      expect(events.at(-1)).toMatchObject(expected.lastEvent);
     });
 
     it('not signed in, and an unknown model: failed with their codes, at no cost', async () => {
-      const signedOut = await replay('not-signed-in');
-      expect(signedOut.result).toMatchObject({ status: 'failed', error: { code: 'CODING_AGENT_CLI_SIGNED_OUT' } });
+      if (withSignIn) {
+        const signedOut = await replay('not-signed-in');
+        expect(signedOut.result).toMatchObject({ status: 'failed', error: { code: 'CODING_AGENT_CLI_SIGNED_OUT' } });
+      }
       const unknown = await replay('unknown-model', { model: 'claude-nonexistent-9' });
       expect(unknown.result).toMatchObject({ status: 'failed', error: { code: 'CODING_AGENT_MODEL_UNKNOWN', params: { model: 'claude-nonexistent-9' } } });
       expect(unknown.result.usage?.costUsd ?? 0).toBe(0);
     });
 
     it('unknown output: fails with the unsupported-version code and stops the CLI', async () => {
+      // Timed from the unknown line's place in the recording: the CLI is stopped there, before the
+      // recording's next step, a file edit seconds later, ever happens.
+      const place = unknownLinePlace(fixturePath(spec.agent, 'unknown-output'));
+      expect(place.waitToEdit).toBeGreaterThan(2_000);
+      const readme = fs.readFileSync(path.join(folder, 'README.md'), 'utf8');
       const started = Date.now();
       const { events, result } = await replay('unknown-output');
       expect(result).toMatchObject({ status: 'failed', error: { code: 'CODING_AGENT_UNSUPPORTED_VERSION' } });
       expect(events.at(-1)).toMatchObject({ type: 'error', code: 'CODING_AGENT_UNSUPPORTED_VERSION' });
       expect(events.some((e) => e.type === 'final')).toBe(false);
-      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(fs.readFileSync(path.join(folder, 'README.md'), 'utf8')).toBe(readme);
+      expect(Date.now() - started).toBeLessThan(place.waitBefore + 10_000);
     });
 
     it('stop: ends the CLI and the child it started within 2 s', async () => {
@@ -142,8 +217,10 @@ export function describeConformance(spec: ConformanceSpec): void {
       const run = await spec.make().start({ prompt: 'p', folder, level: 'read' });
       const iterator = run.events[Symbol.asyncIterator]();
       const pidFile = path.join(folder, 'child.pid');
-      for (let i = 0; i < 50 && !fs.existsSync(pidFile); i++) await sleep(100);
-      const childPid = Number(fs.readFileSync(pidFile, 'utf8'));
+      // The file exists a moment before the pid is in it.
+      const writtenPid = () => (fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8')) : 0);
+      while (!(writtenPid() > 0)) await sleep(100);
+      const childPid = writtenPid();
       expect(childPid).toBeGreaterThan(0);
       const started = Date.now();
       await run.stop();
@@ -156,15 +233,20 @@ export function describeConformance(spec: ConformanceSpec): void {
 
     it('stopped partway: what the CLI prints on the way out still arrives, and the run says stopped', async () => {
       process.env.FAKE_CLI_FIXTURE = fixturePath(spec.agent, 'stopped');
-      const run = await spec.make().start({ prompt: 'p', folder, level: 'edit_and_run' });
+      const run = await spec.make().start({ prompt: 'p', folder, level: top });
       const events: AgentEvent[] = [];
       const reading = (async () => { for await (const e of run.events) events.push(e); })();
-      await sleep(6_000);
+      // The command has started, so the CLI is replaying: after the recording's waits it can give its way-out lines.
+      // A CLI that runs no commands at its top level (Adapter.levels) shows none to wait for.
+      if (runsCommands) while (!events.some((e) => e.type === 'command' && e.status === 'started')) await sleep(50);
+      await sleep(waitsBeforeOnStop(fixturePath(spec.agent, 'stopped')) + 1_000);
       await run.stop();
       await reading;
       const result: RunResult = await run.result;
       expect(result.status).toBe('stopped');
-      expect(events.some((e) => e.type === 'command' && e.status === 'finished' && e.exitCode === 137)).toBe(true);
+      expect(events.some((e) => e.type === 'final')).toBe(false);
+      const killed = spec.differences?.stoppedCommandExit === undefined ? 137 : spec.differences.stoppedCommandExit;
+      if (killed !== null) expect(events.some((e) => e.type === 'command' && e.status === 'finished' && e.exitCode === killed)).toBe(true);
     });
 
     it.each(PERMISSION_LEVELS)('the %s level gives exactly the recorded flags, and never a skip-everything flag', (level) => {

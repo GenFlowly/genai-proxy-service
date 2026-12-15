@@ -7,7 +7,6 @@ Run with `python -m unittest tests.test_parallel`.
 """
 import asyncio
 import json
-import time
 import unittest
 from unittest.mock import patch
 
@@ -24,14 +23,26 @@ class _Crash(BaseException):
     """Stands in for the worker dying: not an Exception, so no branch catches it."""
 
 
-class _Steps:
-    """Each step answers with its name after `delays[name]` seconds; `fail`
-    names steps that raise, `crash_once` a step that kills the run the first time."""
+# How long a step waits to see another one start before it gives up.
+_WAIT_S = 10.0
 
-    def __init__(self, delays=None, fail=(), crash_once=None):
-        self.delays, self.fail, self.crash_once = delays or {}, set(fail), crash_once
+
+class _Steps:
+    """Each step answers with its name after `delays[name]` seconds; `waits`
+    maps a step to a step it waits to see start (up to _WAIT_S) before it ends,
+    `fail` names steps that raise, `crash_once` a step that kills the run the
+    first time."""
+
+    def __init__(self, delays=None, waits=None, fail=(), crash_once=None):
+        self.delays, self.waits = delays or {}, waits or {}
+        self.fail, self.crash_once = set(fail), crash_once
         self.calls = []
-        self.spans = {}  # name -> (start, end), monotonic
+        self.log = []  # ("start" | "end", name), in the order they happened
+        self.stuck = []  # (step, the step it waited for in vain)
+        self._started = {}  # name -> asyncio.Event
+
+    def started(self, name) -> asyncio.Event:
+        return self._started.setdefault(name, asyncio.Event())
 
     def build(self, *args, **kwargs):
         steps = self
@@ -42,9 +53,16 @@ class _Steps:
                 name = str(messages[0].content)
                 name = name if name in ("A1", "A2", "B", "B1", "B2") else "After"
                 steps.calls.append((name, str(messages[-1].content)))
-                start = time.monotonic()
+                steps.log.append(("start", name))
+                steps.started(name).set()
+                awaited = steps.waits.get(name)
+                if awaited:
+                    try:
+                        await asyncio.wait_for(steps.started(awaited).wait(), _WAIT_S)
+                    except asyncio.TimeoutError:
+                        steps.stuck.append((name, awaited))
                 await asyncio.sleep(steps.delays.get(name, 0))
-                steps.spans[name] = (start, time.monotonic())
+                steps.log.append(("end", name))
                 if name in steps.fail:
                     raise RuntimeError(f"{name} vendor down")
                 if name == steps.crash_once:
@@ -102,16 +120,17 @@ class ParallelTest(unittest.IsolatedAsyncioTestCase):
             return await graph.ainvoke(_state(configs), config={"recursion_limit": limit, **(config or {})})
 
     async def test_branches_run_at_the_same_time(self):
-        # Each branch takes 1 s (branch 1 as two 0.5 s steps): side by side ≈ 1 s,
-        # one step of each at a time 1.5 s, one after another 2 s.
-        steps = _Steps(delays={"A1": 0.5, "A2": 0.5, "B": 1.0})
+        # A1 can't end before B starts, and B can't end before A2 starts. Both
+        # happen only when the branches run side by side and B holds up only
+        # its own branch. One branch after the other, or one step of each at a
+        # time, leaves a step waiting in vain. No wall-clock limit, so a busy
+        # machine can't fail it.
+        steps = _Steps(waits={"A1": "B", "B": "A2"})
         await self._run(steps)
-        branch_spans = [steps.spans[name] for name in ("A1", "A2", "B")]
-        start = min(a for a, _ in branch_spans)
-        elapsed = max(b for _, b in branch_spans) - start
-        timeline = {name: (round(a - start, 2), round(b - start, 2)) for name, (a, b) in steps.spans.items()}
-        self.assertLess(elapsed, 1.4, timeline)
-        self.assertLess(steps.spans["A2"][0], steps.spans["B"][1], timeline)  # B holds up only its own branch
+        self.assertEqual(steps.stuck, [], steps.log)
+        at = steps.log.index
+        self.assertLess(at(("start", "B")), at(("end", "A1")), steps.log)
+        self.assertLess(at(("start", "A2")), at(("end", "B")), steps.log)  # B holds up only its own branch
         self.assertEqual([c[0] for c in steps.calls][-1], "After")
 
     async def test_the_step_after_the_join_sees_every_branchs_keys(self):
