@@ -1,7 +1,7 @@
 import { execFile } from 'child_process';
 import fs from 'fs';
 import path from 'path';
-import { commandSandbox } from '../claude-code';
+import { CREDENTIAL_PATHS } from '../commandRules';
 
 /** macOS's sandbox tool, which Claude Code's own sandbox is built on too. */
 export const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
@@ -12,12 +12,11 @@ export function openCodeCacheFolder(home: string): string {
 }
 
 /**
- * Saved credentials OpenCode may not read: Claude Code's list (UA-163), plus OpenCode's own data
- * folder, where it keeps the person's provider sign-ins.
+ * Saved credentials OpenCode may not read: the app's list for every CLI (UA-163), plus OpenCode's
+ * own data folder, where it keeps the person's provider sign-ins.
  */
 export function credentialPaths(home: string): string[] {
-  const claudeCode = commandSandbox(home).sandbox as { filesystem: { denyRead: string[] } };
-  return [...claudeCode.filesystem.denyRead, path.join(home, '.local', 'share', 'opencode')];
+  return [...CREDENTIAL_PATHS.map((name) => path.join(home, name)), path.join(home, '.local', 'share', 'opencode')];
 }
 
 function realPath(target: string): string {

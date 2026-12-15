@@ -2,6 +2,7 @@ import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { CREDENTIAL_PATHS } from '../commandRules';
 import { credentialPaths, inside, linksOutside, openCodeCacheFolder, openCodeProfile, SANDBOX_EXEC } from './sandbox';
 
 describe("OpenCode's sandbox: the profile", () => {
@@ -14,8 +15,9 @@ describe("OpenCode's sandbox: the profile", () => {
     expect(openCodeCacheFolder('/Users/someone')).toBe('/Users/someone/Library/Caches/Unbiase Code/opencode');
   });
 
-  it("denies reading saved credentials, Claude Code's list plus OpenCode's own sign-ins", () => {
+  it("denies reading saved credentials, the app's list for every CLI plus OpenCode's own sign-ins", () => {
     expect(credentialPaths('/Users/someone')).toEqual(expect.arrayContaining(['/Users/someone/.ssh', '/Users/someone/.aws', '/Users/someone/.kube', '/Users/someone/.local/share/opencode']));
+    expect(credentialPaths('/Users/someone')).toEqual([...CREDENTIAL_PATHS.map((name) => path.join('/Users/someone', name)), '/Users/someone/.local/share/opencode']);
     for (const target of credentialPaths('/Users/someone')) expect(profile).toContain(`(subpath "${target}")`);
   });
 
