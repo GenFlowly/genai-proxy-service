@@ -82,7 +82,15 @@ export function mcpConfig(servers: McpStdioServer[]): { mcpServers: Record<strin
 export const LEVEL_NOTES: Record<PermissionLevel, string> = {
   read: "In this run you can only read and search files. You can't edit files or run commands. If the task needs either, say what you would do instead of trying.",
   edit: "In this run you can read and edit files, but you can't run commands. If the task needs a command, say which one instead of trying.",
-  edit_and_run: "In this run you can read and edit files and run commands. Commands run in a sandbox: they can change files only in this folder and their own temporary folder, connect only to package registries and GitHub, and can't read personal folders (such as Documents and Desktop, other than this folder) or saved credentials such as SSH keys. If a command is blocked, say so instead of looking for a way around it.",
+  edit_and_run: "In this run you can read and edit files and run commands. Commands run in a sandbox: they can change files only in this folder and their own temporary folder, connect only to package registries and GitHub, and can't read personal folders (such as Documents and Desktop, other than this folder) or saved credentials such as SSH keys. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key: never look for them or use them. If a command is blocked, say so instead of looking for a way around it.",
+};
+
+/**
+ * What a level lets Claude Code do, for the run dialog, where it differs from the app's own wording.
+ * Its sandbox can't stop a command reading what other programs were started with (UA-233).
+ */
+export const LEVEL_DETAILS: Partial<Record<PermissionLevel, string>> = {
+  edit_and_run: "It edits files and runs commands, such as tests. Commands can change files only in the folder and connect only to package registries and GitHub. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key you set for Claude Code.",
 };
 
 /**
@@ -156,6 +164,7 @@ export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?
   return {
     id: ID,
     name: NAME,
+    levelDetails: LEVEL_DETAILS,
     args,
 
     async check(): Promise<CheckResult> {

@@ -165,6 +165,15 @@ describe('Codex: the permission mapping', () => {
     expect(LEVEL_DETAILS.edit_and_run).toMatch(/only in the folder \(not its \.git folder\).*package registries and GitHub/);
   });
 
+  it('says at Edit files and run commands that commands can read what other programs were started with (UA-233)', () => {
+    expect(LEVEL_DETAILS.edit_and_run).toBe("It edits files and runs commands, such as tests. Commands can change files only in the folder (not its .git folder) and connect only to package registries and GitHub. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key you set for Codex.");
+    expect(LEVEL_NOTES.edit_and_run).toMatch(/what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key: never look for them or use them\./);
+    for (const level of ['read', 'edit'] as const) {
+      expect(LEVEL_DETAILS[level]).not.toMatch(/started with/);
+      expect(LEVEL_NOTES[level]).not.toMatch(/started with/);
+    }
+  });
+
   it.each(['read', 'edit', 'edit_and_run'] as const)('%s: no setting that turns the sandbox or approvals off', (level) => {
     const args = codexArgs({ prompt: 'p', folder: '/tmp', level, model: 'gpt-5.6-sol' }, home).join(' ');
     for (const forbidden of FORBIDDEN) expect(args).not.toContain(forbidden);

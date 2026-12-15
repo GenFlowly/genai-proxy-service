@@ -4,7 +4,7 @@ import { describeConformance } from '../../../test/adapters/conformance';
 import { FAKE_CLI_ENV } from '../../../test/fake-cli/fakeCli';
 import os from 'os';
 import { appProfilesPrefix, credentialPaths, personalPaths } from '../commandRules';
-import { COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, commandSandbox, createClaudeCodeAdapter, LEVEL_FLAGS, LEVEL_NOTES, shellSnapshots } from './index';
+import { COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, commandSandbox, createClaudeCodeAdapter, LEVEL_DETAILS, LEVEL_FLAGS, LEVEL_NOTES, shellSnapshots } from './index';
 import { ClaudeCodeParser, UnsupportedOutput } from './parser';
 
 describeConformance({
@@ -39,6 +39,17 @@ describe('Claude Code: the command line', () => {
     expect(args).toEqual(['-p', 'Do it.', '--output-format', 'stream-json', '--verbose',
       '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence',
       ...LEVEL_FLAGS.edit, '--append-system-prompt', LEVEL_NOTES.edit, '--model', 'haiku', '--max-turns', '6', '--max-budget-usd', '0.5']);
+  });
+
+  it('says at Edit files and run commands that commands can read what other programs were started with (UA-233)', () => {
+    const adapter = createClaudeCodeAdapter({ isPackaged: true });
+    // The run dialog: the app's own wording for the level, then the sentence.
+    expect(adapter.levelDetails).toBe(LEVEL_DETAILS);
+    expect(Object.keys(LEVEL_DETAILS)).toEqual(['edit_and_run']);
+    expect(LEVEL_DETAILS.edit_and_run).toBe("It edits files and runs commands, such as tests. Commands can change files only in the folder and connect only to package registries and GitHub. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key you set for Claude Code.");
+    // The agent: told, and told not to use them.
+    expect(LEVEL_NOTES.edit_and_run).toMatch(/what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key: never look for them or use them\./);
+    expect(LEVEL_NOTES.read).not.toMatch(/started with/);
   });
 
   it('tells the agent its level in words, so it answers within it', () => {
