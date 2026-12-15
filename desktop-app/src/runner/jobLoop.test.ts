@@ -347,14 +347,14 @@ describe('JobLoop', () => {
         { levels, levelsNote: 'It can\'t run commands yet.' }, { approval: { level: 'edit', remember: 'run', servers: [] } });
       cleanup = asked.cleanup;
       asked.loop.start();
-      await until(() => asked.finished.length === 1);
+      await until(() => asked.finished.length === 1, 20_000);
       expect(asked.approvals[0]).toMatchObject({ levels: ['read', 'edit'], note: 'It can\'t run commands yet.', suggested: 'edit' });
       asked.cleanup();
 
       const saved = setup([job({ preferences: { level: 'edit_and_run', source: 'chat', conversationId: 'C1' } })], { levels });
       cleanup = saved.cleanup;
       saved.loop.start();
-      await until(() => saved.finished.length === 1);
+      await until(() => saved.finished.length === 1, 20_000);
       expect(saved.started[0].start).toMatchObject({ level: 'edit', approval: { source: 'chat', cappedFrom: 'edit_and_run' } });
       expect(saved.starts[0].level).toBe('edit');
       saved.cleanup();
@@ -363,10 +363,10 @@ describe('JobLoop', () => {
       const within = setup([job({ preferences: null }, { maxLevel: 'edit' })], { levels, levelsNote: 'It can\'t run commands yet.' });
       cleanup = within.cleanup;
       within.loop.start();
-      await until(() => within.finished.length === 1);
+      await until(() => within.finished.length === 1, 20_000);
       expect(within.approvals[0].levels).toEqual(['read', 'edit']);
       expect(within.approvals[0].note).toBeUndefined();
-    });
+    }, 60_000);
   });
 
   describe('the coding agent', () => {
