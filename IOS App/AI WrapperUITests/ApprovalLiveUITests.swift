@@ -5,8 +5,15 @@ import XCTest
 /// its agent on the device and is skipped without it: `TEST_RUNNER_APPR_EMAIL_AGENT` (Draft →
 /// Approval → Send),
 /// `TEST_RUNNER_APPR_SEARCH_AGENT` (web search flagged "Ask before using") and
-/// `TEST_RUNNER_APPR_ASK_AGENT` (a Human check, then a step with `ask_user`). Screenshots go to
-/// `TEST_RUNNER_APPR_OUT` when it is set.
+/// `TEST_RUNNER_APPR_ASK_AGENT` (a Human check, then a step with `ask_user`) and
+/// `TEST_RUNNER_APPR_TOOLS_AGENT` (web search and the `echo_check` HTTP tool, both flagged).
+/// Screenshots go to `TEST_RUNNER_APPR_OUT` when it is set.
+///
+/// Two tests need the stack set up for them and are skipped otherwise:
+/// `testNoReplyInTimeIsNotApproved` (`TEST_RUNNER_APPR_NO_REPLY=1`, with the retrieval server's
+/// `RUN_RESUME_TIMEOUT_SEC` short), and `testARestartWhileWaiting` (`TEST_RUNNER_APPR_RESTART`
+/// is `ask`, then, after the retrieval server is restarted, `answer` with the chat's id in
+/// `TEST_RUNNER_APPR_CONVERSATION`).
 final class ApprovalLiveUITests: XCTestCase {
 
     private var token: String { ProcessInfo.processInfo.environment["APPR_TOKEN"] ?? "" }
@@ -26,9 +33,10 @@ final class ApprovalLiveUITests: XCTestCase {
     }
 
     @MainActor
-    private func launch() -> XCUIApplication {
+    private func launch(conversationId: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-debugAccessToken", token, "-debugSelectedAgentId", agentId, "--ui-testing"]
+        if let conversationId { app.launchArguments += ["-conversationId", conversationId] }
         app.launch()
         return app
     }
@@ -120,10 +128,13 @@ final class ApprovalLiveUITests: XCTestCase {
 
     private let prompt = "Draft a short email to Sam Patel at Cedar Fence Co. asking to move the fence-painting quote visit from Tuesday to Thursday this week. Keep it friendly."
 
+    /// The request's model and its round or call, e.g. "OpenAI · Round 2 of 3".
     private func waitingMeta(_ app: XCUIApplication) -> String {
-        let meta = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", " of 3")).firstMatch
+        let meta = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", ".*(Round|Call) [0-9]+ of [0-9]+.*")).firstMatch
         return meta.exists ? meta.label : ""
     }
+
+    private var env: [String: String] { ProcessInfo.processInfo.environment }
 
     /// Answers the turn's requests one at a time as each takes the composer's place, until none
     /// comes for a while; then the composer is back. Returns how many were answered.
@@ -253,5 +264,115 @@ final class ApprovalLiveUITests: XCTestCase {
         XCTAssertFalse(app.textViews["composer-text"].exists)
         snap(app, "reopen-2-after")
         answer(app, "reopen") { app, _, _ in self.element(app, "run-request-reject").tap() }
+    }
+
+    /// The last round offers no changes: OpenAI's draft is sent back twice, and on round 3 only
+    /// Approve and Reject are offered. xAI's is rejected.
+    @MainActor
+    func testTheLastRoundOffersOnlyApproveAndReject() throws {
+        try useAgent("APPR_EMAIL_AGENT")
+        let app = launch()
+        openNewChat(app)
+        send(app, prompt)
+        var lastRoundSeen = false
+        answer(app, "limit") { app, _, meta in
+            guard meta.contains("OpenAI") else {
+                self.element(app, "run-request-reject").tap()
+                return
+            }
+            if meta.contains("Round 3 of 3") {
+                lastRoundSeen = true
+                XCTAssertFalse(self.element(app, "run-request-changes").exists, "no changes on the last round")
+                XCTAssertTrue(self.element(app, "run-request-approve").exists)
+                XCTAssertTrue(self.element(app, "run-request-reject").exists)
+                self.snap(app, "limit-last-round")
+                self.element(app, "run-request-approve").tap()
+            } else {
+                self.element(app, "run-request-changes").tap()
+                let note = self.element(app, "run-request-text")
+                XCTAssertTrue(note.waitForExistence(timeout: 10))
+                note.typeText("Shorter, please.")
+                self.element(app, "run-request-send").tap()
+            }
+        }
+        XCTAssertTrue(lastRoundSeen)
+        snap(app, "limit-done")
+    }
+
+    /// A flagged call that's rejected never runs, and the turn finishes.
+    @MainActor
+    func testAToolCallCanBeRejected() throws {
+        try useAgent("APPR_SEARCH_AGENT")
+        let app = launch()
+        openNewChat(app)
+        send(app, "What does a gallon of exterior solid-color stain cost at Home Depot right now? Search once.")
+        answer(app, "toolreject") { app, _, _ in
+            XCTAssertTrue(self.element(app, "run-request-tool-call").exists)
+            self.element(app, "run-request-reject").tap()
+        }
+        snap(app, "toolreject-done")
+    }
+
+    /// Two flagged calls to the HTTP tool in one step are asked one at a time, "Call 1 of 2"
+    /// then "Call 2 of 2", and the answer uses both results.
+    @MainActor
+    func testTwoFlaggedCallsAreAskedOneAtATime() throws {
+        try useAgent("APPR_TOOLS_AGENT")
+        let app = launch()
+        openNewChat(app)
+        send(app, "Call the echo_check tool twice in the same step, in parallel: once with the word alpha and once with the word beta. Then tell me both echoed words.")
+        var metas: [String] = []
+        answer(app, "twocalls", upTo: 8) { app, _, meta in
+            metas.append(meta)
+            XCTAssertTrue(self.element(app, "run-request-arg-word").exists, "the call's argument is shown")
+            self.element(app, "run-request-approve").tap()
+        }
+        XCTAssertTrue(metas.contains { $0.contains("Call 1 of 2") }, "\(metas)")
+        XCTAssertTrue(metas.contains { $0.contains("Call 2 of 2") }, "\(metas)")
+        let reply = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "beta")).firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 60), "the answer uses the calls' results")
+        snap(app, "twocalls-done")
+    }
+
+    /// With no answer before the run's time limit, the Approval isn't approved and the composer
+    /// comes back on its own.
+    @MainActor
+    func testNoReplyInTimeIsNotApproved() throws {
+        try XCTSkipIf(env["APPR_NO_REPLY"] != "1", "Needs TEST_RUNNER_APPR_NO_REPLY=1 and a short RUN_RESUME_TIMEOUT_SEC")
+        try useAgent("APPR_EMAIL_AGENT")
+        let app = launch()
+        openNewChat(app)
+        send(app, prompt)
+        XCTAssertTrue(dock(app).waitForExistence(timeout: 180))
+        snap(app, "noreply-1-waiting")
+        XCTAssertTrue(dock(app).waitForNonExistence(timeout: 180), "the requests go away without an answer")
+        XCTAssertTrue(app.textViews["composer-text"].waitForExistence(timeout: 30))
+        let decision = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "No reply in time")).firstMatch
+        XCTAssertTrue(decision.waitForExistence(timeout: 30), "the card says no reply came")
+        snap(app, "noreply-2-done")
+    }
+
+    /// Step `ask` leaves a request waiting; after the retrieval server restarts, step `answer`
+    /// opens that chat (by id: other sessions on the account make "the newest chat" unreliable),
+    /// finds the request again and approves it.
+    @MainActor
+    func testARestartWhileWaiting() throws {
+        let step = env["APPR_RESTART"] ?? ""
+        try XCTSkipIf(step != "ask" && step != "answer", "Needs TEST_RUNNER_APPR_RESTART=ask or answer")
+        try useAgent("APPR_EMAIL_AGENT")
+        let conversationId = env["APPR_CONVERSATION"] ?? ""
+        try XCTSkipIf(step == "answer" && conversationId.isEmpty, "Needs TEST_RUNNER_APPR_CONVERSATION")
+        let app = launch(conversationId: step == "answer" ? conversationId : nil)
+        if step == "ask" {
+            openNewChat(app)
+            send(app, prompt)
+            XCTAssertTrue(dock(app).waitForExistence(timeout: 180))
+            snap(app, "restart-1-waiting")
+            return
+        }
+        XCTAssertTrue(dock(app).waitForExistence(timeout: 120), "the request is back after the restart")
+        snap(app, "restart-2-back")
+        answer(app, "restart") { app, _, _ in self.element(app, "run-request-approve").tap() }
+        snap(app, "restart-3-done")
     }
 }
