@@ -1,7 +1,7 @@
 import { execFile } from 'child_process';
 import fs from 'fs';
 import path from 'path';
-import { CREDENTIAL_PATHS } from '../commandRules';
+import { CREDENTIAL_PATHS, personalPaths, workspaceInPersonalFolder } from '../commandRules';
 
 /** macOS's sandbox tool, which Claude Code's own sandbox is built on too. */
 export const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
@@ -34,13 +34,16 @@ const quote = (value: string) => JSON.stringify(value);
  * own file tools follow a symlink in the folder to wherever it points, past OpenCode's check for
  * paths outside the folder (UA-127, found live); the sandbox checks the real path. So OpenCode
  * writes only in the folder, its run's own folder (its config, data and temporary files) and our
- * cache folder for it; reads no saved credentials; and can't ask another app (Terminal, Finder) to
+ * cache folder for it; reads no saved credentials and no personal folders (the folder itself still
+ * reads when it is in one); and can't ask another app (Terminal, Finder) to
  * do anything. It reaches the network itself: its model is there, and no tool it has at these
  * levels can use it.
  */
 export function openCodeProfile(options: { folder: string; runDir: string; home: string; linkedOutside?: string[] }): string {
   const writable = [...new Set([options.folder, realPath(options.folder), options.runDir, realPath(options.runDir), openCodeCacheFolder(options.home)])];
   const linked = options.linkedOutside ?? [];
+  // A folder inside a personal folder (code in Documents) is read again: the last rule that matches wins.
+  const reopened = workspaceInPersonalFolder(options.folder, options.home);
   return `(version 1)
 (allow default)
 (deny file-write*
@@ -49,8 +52,8 @@ export function openCodeProfile(options: { folder: string; runDir: string; home:
     (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper")
     (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$") (regex #"^/dev/fd/"))))
 (deny file-read*
-  ${credentialPaths(options.home).map((target) => `(subpath ${quote(target)})`).join('\n  ')})
-${linked.length ? `(deny file-read* file-write*\n  ${linked.map((target) => `(subpath ${quote(target)})`).join('\n  ')})\n` : ''}(deny appleevent-send)
+  ${[...credentialPaths(options.home), ...personalPaths(options.home)].map((target) => `(subpath ${quote(target)})`).join('\n  ')})
+${reopened.length ? `(allow file-read*\n  ${reopened.map((target) => `(subpath ${quote(target)})`).join('\n  ')})\n` : ''}${linked.length ? `(deny file-read* file-write*\n  ${linked.map((target) => `(subpath ${quote(target)})`).join('\n  ')})\n` : ''}(deny appleevent-send)
 (deny lsopen)
 (deny mach-lookup
   (global-name "com.apple.coreservices.appleevents")

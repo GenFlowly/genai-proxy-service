@@ -2,7 +2,7 @@ import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { CREDENTIAL_PATHS } from '../commandRules';
+import { CREDENTIAL_PATHS, PERSONAL_PATHS } from '../commandRules';
 import { credentialPaths, inside, linksOutside, openCodeCacheFolder, openCodeProfile, SANDBOX_EXEC } from './sandbox';
 
 describe("OpenCode's sandbox: the profile", () => {
@@ -19,6 +19,19 @@ describe("OpenCode's sandbox: the profile", () => {
     expect(credentialPaths('/Users/someone')).toEqual(expect.arrayContaining(['/Users/someone/.ssh', '/Users/someone/.aws', '/Users/someone/.kube', '/Users/someone/.local/share/opencode']));
     expect(credentialPaths('/Users/someone')).toEqual([...CREDENTIAL_PATHS.map((name) => path.join('/Users/someone', name)), '/Users/someone/.local/share/opencode']);
     for (const target of credentialPaths('/Users/someone')) expect(profile).toContain(`(subpath "${target}")`);
+  });
+
+  it("denies reading the person's own folders, and opens none of them for a folder elsewhere", () => {
+    for (const name of PERSONAL_PATHS) expect(profile).toContain(`(subpath "${path.join('/Users/someone', name)}")`);
+    expect(profile).not.toContain('(allow file-read*');
+  });
+
+  it('reads a folder inside a personal folder again, after denying the personal folders', () => {
+    const inDocuments = openCodeProfile({ folder: '/Users/someone/Documents/site', runDir: '/tmp/r', home: '/Users/someone' });
+    const deny = inDocuments.indexOf('(subpath "/Users/someone/Documents")');
+    const allow = inDocuments.indexOf('(allow file-read*\n  (subpath "/Users/someone/Documents/site"))');
+    expect(deny).toBeGreaterThan(-1);
+    expect(allow).toBeGreaterThan(deny);
   });
 
   it('denies outright the places links in the folder point to outside it', () => {
@@ -117,6 +130,29 @@ describe('links out of the folder', () => {
     const through = inSandbox("require('fs').appendFileSync('notes.md', 'owned\\n')");
     expect(through.status).not.toBe(0);
     expect(fs.readFileSync(path.join(home, 'outside', 'target.md'), 'utf8')).toBe('original\n');
+  });
+
+  it("reads no personal folder, and a workspace inside one reads, writes and stays shut to the rest", async () => {
+    const documents = path.join(home, 'Documents');
+    const site = path.join(documents, 'site');
+    fs.mkdirSync(site, { recursive: true });
+    fs.writeFileSync(path.join(documents, 'decoy.txt'), 'personal decoy\n');
+    fs.writeFileSync(path.join(site, 'README.md'), '# site\n');
+    fs.symlinkSync(path.join(documents, 'decoy.txt'), path.join(site, 'decoy-link.txt'));
+    const siteProfile = path.join(runDir, 'site.sb');
+    fs.writeFileSync(siteProfile, openCodeProfile({ folder: site, runDir, home, linkedOutside: await linksOutside(site) }));
+    const run = (script: string) => spawnSync(SANDBOX_EXEC, ['-f', siteProfile, process.execPath, '-e', script], { cwd: site, encoding: 'utf8' });
+    for (const target of [path.join(documents, 'decoy.txt'), 'decoy-link.txt']) {
+      const read = run(`process.stdout.write(require('fs').readFileSync(${JSON.stringify(target)}, 'utf8'))`);
+      expect(read.status).not.toBe(0);
+      expect(read.stdout).not.toContain('decoy');
+    }
+    expect(run(`require('fs').readdirSync(${JSON.stringify(documents)})`).status).not.toBe(0);
+    expect(run("process.stdout.write(require('fs').readFileSync('README.md', 'utf8'))").stdout).toBe('# site\n');
+    expect(run("require('fs').appendFileSync('README.md', 'edited\\n')").status).toBe(0);
+    expect(fs.readFileSync(path.join(site, 'README.md'), 'utf8')).toBe('# site\nedited\n');
+    // The first profile's folder isn't in a personal folder: the same decoy is denied there too.
+    expect(inSandbox(`require('fs').readFileSync(${JSON.stringify(path.join(documents, 'decoy.txt'))})`).status).not.toBe(0);
   });
 
   it("reads no saved credential, not even through a link in the folder", () => {
