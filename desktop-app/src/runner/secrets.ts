@@ -12,11 +12,11 @@ export interface SecretStore {
   delete(serverId: string, name: string): Promise<void>;
 }
 
-/** What locks the secrets: Electron's safeStorage in the app. */
+/** What locks the secrets: Electron's safeStorage in the app, through its asynchronous calls. */
 export interface Encryptor {
-  isEncryptionAvailable(): boolean;
-  encryptString(plainText: string): Buffer;
-  decryptString(encrypted: Buffer): string;
+  isAsyncEncryptionAvailable(): Promise<boolean>;
+  encryptStringAsync(plainText: string): Promise<Buffer>;
+  decryptStringAsync(encrypted: Buffer): Promise<{ shouldReEncrypt: boolean; result: string }>;
 }
 
 /**
@@ -26,8 +26,8 @@ export interface Encryptor {
  */
 export function keychainOnly(encryptor: Encryptor, mockKeychain: boolean): Encryptor {
   if (!mockKeychain) return encryptor;
-  const refuse = (): never => { throw new Error('the Keychain key is not in use'); };
-  return { isEncryptionAvailable: () => false, encryptString: refuse, decryptString: refuse };
+  const refuse = async (): Promise<never> => { throw new Error('the Keychain key is not in use'); };
+  return { isAsyncEncryptionAvailable: async () => false, encryptStringAsync: refuse, decryptStringAsync: refuse };
 }
 
 const key = (serverId: string, name: string) => `${serverId}/${name}`;
@@ -47,18 +47,22 @@ export class EncryptedSecrets implements SecretStore {
 
   async get(serverId: string, name: string): Promise<string | null> {
     const locked = this.file.read()[key(serverId, name)];
-    if (typeof locked !== 'string' || !this.encryptor.isEncryptionAvailable()) return null;
+    if (typeof locked !== 'string' || !(await this.encryptor.isAsyncEncryptionAvailable())) return null;
+    let opened: { shouldReEncrypt: boolean; result: string };
     try {
-      return this.encryptor.decryptString(Buffer.from(locked, 'base64'));
+      opened = await this.encryptor.decryptStringAsync(Buffer.from(locked, 'base64'));
     } catch {
       // Locked with a key this Mac no longer has: as good as missing, so it is asked for again.
       return null;
     }
+    // safeStorage's key changed (rotated, or a stronger one): lock it again with the new one.
+    if (opened.shouldReEncrypt) await this.set(serverId, name, opened.result);
+    return opened.result;
   }
 
   async set(serverId: string, name: string, value: string): Promise<void> {
-    if (!this.encryptor.isEncryptionAvailable()) throw new Error(`Unbiase Code can't lock ${name} on this Mac`);
-    const locked = this.encryptor.encryptString(value).toString('base64');
+    if (!(await this.encryptor.isAsyncEncryptionAvailable())) throw new Error(`Unbiase Code can't lock ${name} on this Mac`);
+    const locked = (await this.encryptor.encryptStringAsync(value)).toString('base64');
     this.file.write({ ...this.file.read(), [key(serverId, name)]: locked });
   }
 

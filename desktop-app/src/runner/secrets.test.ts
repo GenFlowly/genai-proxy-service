@@ -3,16 +3,20 @@ import os from 'os';
 import path from 'path';
 import { after, EncryptedSecrets, Encryptor, keychainOnly, LEGACY_KEYCHAIN_SERVICE, LegacyKeychainSecrets, MemorySecrets, moveLegacySecrets, SecretStore } from './secrets';
 
-/** A stand-in for safeStorage: "locks" by reversing and tagging, and can be switched off or rekeyed. */
+/**
+ * A stand-in for safeStorage: "locks" by reversing and tagging with its key, and can be switched
+ * off, rekeyed (old data no longer opens) or rotated (old data opens and asks to be locked again).
+ */
 function fakeEncryptor() {
-  const state = { available: true, key: 'k1' };
+  const state = { available: true, key: 'k1', previous: null as string | null };
   const encryptor: Encryptor = {
-    isEncryptionAvailable: () => state.available,
-    encryptString: (plain) => Buffer.from(`${state.key}:${[...plain].reverse().join('')}`),
-    decryptString: (locked) => {
+    isAsyncEncryptionAvailable: async () => state.available,
+    encryptStringAsync: async (plain) => Buffer.from(`${state.key}:${[...plain].reverse().join('')}`),
+    decryptStringAsync: async (locked) => {
       const text = locked.toString();
-      if (!text.startsWith(`${state.key}:`)) throw new Error('Error while decrypting the ciphertext provided to safeStorage.decryptString.');
-      return [...text.slice(state.key.length + 1)].reverse().join('');
+      const used = [state.key, state.previous].find((k) => k !== null && text.startsWith(`${k}:`));
+      if (!used) throw new Error('Error while decrypting the ciphertext provided to safeStorage.decryptStringAsync.');
+      return { shouldReEncrypt: used !== state.key, result: [...text.slice(used.length + 1)].reverse().join('') };
     },
   };
   return { encryptor, state };
@@ -112,12 +116,24 @@ describe('EncryptedSecrets', () => {
     const { encryptor } = fakeEncryptor();
     expect(keychainOnly(encryptor, false)).toBe(encryptor);
     const mock = keychainOnly(encryptor, true);
-    expect(mock.isEncryptionAvailable()).toBe(false);
-    expect(() => mock.encryptString('v')).toThrow('the Keychain key is not in use');
-    expect(() => mock.decryptString(Buffer.from('x'))).toThrow('the Keychain key is not in use');
+    expect(await mock.isAsyncEncryptionAvailable()).toBe(false);
+    await expect(mock.encryptStringAsync('v')).rejects.toThrow('the Keychain key is not in use');
+    await expect(mock.decryptStringAsync(Buffer.from('x'))).rejects.toThrow('the Keychain key is not in use');
     const secrets = new EncryptedSecrets(file, mock);
     await expect(secrets.set('lms_1', 'TOKEN', 'v')).rejects.toThrow("can't lock TOKEN");
     expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it('locks a secret again when safeStorage says its key changed', async () => {
+    const { encryptor, state } = fakeEncryptor();
+    const secrets = new EncryptedSecrets(file, encryptor);
+    await secrets.set('lms_1', 'TOKEN', 'v');
+    state.previous = 'k1';
+    state.key = 'k2';
+    expect(await secrets.get('lms_1', 'TOKEN')).toBe('v');
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))['lms_1/TOKEN']).toBe(Buffer.from('k2:v').toString('base64'));
+    state.previous = null;
+    expect(await secrets.get('lms_1', 'TOKEN')).toBe('v');
   });
 
   it('reads an unreadable or damaged file as empty', async () => {
