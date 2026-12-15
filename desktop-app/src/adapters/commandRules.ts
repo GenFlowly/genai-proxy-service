@@ -1,3 +1,4 @@
+import fs from 'fs';
 import path from 'path';
 
 /**
@@ -31,6 +32,36 @@ export const PERSONAL_PATHS = [
   'Library/Mail', 'Library/Messages', 'Library/Safari',
   'Library/Application Support/AddressBook', 'Library/Calendars', 'Library/Photos',
 ];
+
+/** The personal folders, as full paths in this home folder. */
+export function personalPaths(home: string): string[] {
+  return PERSONAL_PATHS.map((name) => path.join(home, name));
+}
+
+function realPath(target: string): string {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return target;
+  }
+}
+
+/** Whether target is folder or inside it. */
+function within(target: string, folder: string): boolean {
+  const relative = path.relative(folder, target);
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+/**
+ * The workspace folder, by its path and its real path, when it is in a personal folder (or is
+ * one): the sandbox then lets it through, after denying the personal folders. Empty otherwise, so
+ * nothing around a folder elsewhere is ever opened up.
+ */
+export function workspaceInPersonalFolder(folder: string, home: string): string[] {
+  const names = [...new Set([folder, realPath(folder)])];
+  const denied = personalPaths(home).flatMap((target) => [target, realPath(target)]);
+  return names.some((name) => denied.some((target) => within(name, target))) ? names : [];
+}
 
 /**
  * The cache folder sandboxed commands share: package managers download into it instead of the
