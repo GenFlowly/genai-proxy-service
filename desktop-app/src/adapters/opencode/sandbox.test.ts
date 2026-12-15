@@ -2,7 +2,7 @@ import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { credentialPaths, openCodeCacheFolder, openCodeProfile, SANDBOX_EXEC } from './sandbox';
+import { credentialPaths, inside, linksOutside, openCodeCacheFolder, openCodeProfile, SANDBOX_EXEC } from './sandbox';
 
 describe("OpenCode's sandbox: the profile", () => {
   const profile = openCodeProfile({ folder: '/Users/someone/repo', runDir: '/tmp/unbiase-opencode-x', home: '/Users/someone' });
@@ -19,10 +19,46 @@ describe("OpenCode's sandbox: the profile", () => {
     for (const target of credentialPaths('/Users/someone')) expect(profile).toContain(`(subpath "${target}")`);
   });
 
+  it('denies outright the places links in the folder point to outside it', () => {
+    const linked = openCodeProfile({ folder: '/Users/someone/repo', runDir: '/tmp/r', home: '/Users/someone', linkedOutside: ['/Users/someone/notes.md', '/srv/shared'] });
+    expect(linked).toContain('(deny file-read* file-write*\n  (subpath "/Users/someone/notes.md")\n  (subpath "/srv/shared"))');
+    expect(profile).not.toContain('file-read* file-write*');
+  });
+
   it('lets OpenCode ask no other app to do anything', () => {
     expect(profile).toContain('(deny appleevent-send)');
     expect(profile).toContain('(deny lsopen)');
     expect(profile).toContain('(global-name "com.apple.coreservices.launchservicesd")');
+  });
+});
+
+describe('links out of the folder', () => {
+  let root: string;
+  beforeAll(() => {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oc-links-')));
+    const repo = path.join(root, 'repo');
+    fs.mkdirSync(path.join(repo, 'src', 'nested'), { recursive: true });
+    fs.mkdirSync(path.join(repo, '.git'));
+    fs.mkdirSync(path.join(root, 'shared'));
+    fs.writeFileSync(path.join(root, 'secret.txt'), 'x');
+    fs.writeFileSync(path.join(repo, 'src', 'a.ts'), 'x');
+    fs.symlinkSync(path.join(root, 'secret.txt'), path.join(repo, 'secret-link.txt'));
+    fs.symlinkSync('../../../shared', path.join(repo, 'src', 'nested', 'shared'));
+    fs.symlinkSync(path.join(root, 'not-there-yet.txt'), path.join(repo, 'dangling.txt'));
+    fs.symlinkSync('a.ts', path.join(repo, 'src', 'b.ts'));
+    fs.symlinkSync(path.join(root, 'secret.txt'), path.join(repo, '.git', 'skipped'));
+  });
+  afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  it('lists where they point, resolved, a link to nothing included; links inside the folder and in .git are left out', async () => {
+    expect(await linksOutside(path.join(root, 'repo'))).toEqual([path.join(root, 'not-there-yet.txt'), path.join(root, 'secret.txt'), path.join(root, 'shared')]);
+  });
+
+  it('knows a folder from what is around it', () => {
+    expect(inside('/a/b/c', '/a/b')).toBe(true);
+    expect(inside('/a/b', '/a/b')).toBe(true);
+    expect(inside('/a/bc', '/a/b')).toBe(false);
+    expect(inside('/a', '/a/b')).toBe(false);
   });
 });
 
@@ -44,8 +80,23 @@ describe("OpenCode's sandbox: the profile", () => {
     // A repo can carry links that point out of it.
     fs.symlinkSync(path.join(home, 'outside', 'target.md'), path.join(folder, 'notes.md'));
     fs.symlinkSync(path.join(home, '.kube', 'config'), path.join(folder, 'kube.txt'));
+    fs.writeFileSync(path.join(home, 'outside', 'private.txt'), 'private\n');
+    fs.symlinkSync(path.join(home, 'outside', 'private.txt'), path.join(folder, 'private.txt'));
     profile = path.join(runDir, 'opencode.sb');
     fs.writeFileSync(profile, openCodeProfile({ folder, runDir, home }));
+  });
+
+  it('reads nothing through a link that points out of the folder, once the run knows of it', async () => {
+    const linkedOutside = await linksOutside(folder);
+    expect(linkedOutside).toEqual(expect.arrayContaining([path.join(home, 'outside', 'private.txt'), path.join(home, 'outside', 'target.md')]));
+    const strict = path.join(runDir, 'strict.sb');
+    fs.writeFileSync(strict, openCodeProfile({ folder, runDir, home, linkedOutside }));
+    const read = spawnSync(SANDBOX_EXEC, ['-f', strict, process.execPath, '-e', "process.stdout.write(require('fs').readFileSync('private.txt', 'utf8'))"], { cwd: folder, encoding: 'utf8' });
+    expect(read.status).not.toBe(0);
+    expect(read.stdout).not.toContain('private');
+    // The file in the folder still reads.
+    fs.writeFileSync(path.join(folder, 'own.txt'), 'mine');
+    expect(spawnSync(SANDBOX_EXEC, ['-f', strict, process.execPath, '-e', "process.stdout.write(require('fs').readFileSync('own.txt', 'utf8'))"], { cwd: folder, encoding: 'utf8' }).stdout).toBe('mine');
   });
   afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 

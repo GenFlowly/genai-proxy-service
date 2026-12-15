@@ -223,6 +223,36 @@ describe('OpenCode: a run on the fake CLI', () => {
     expect(profile).toContain('(deny file-read*');
   });
 
+  it('a link in the folder to a folder around it: no run, and says why', async () => {
+    fs.symlinkSync('..', path.join(folder, 'up'));
+    process.env.GENFLOWLY_CLI_PATH_OPENCODE = FAKE_CLI_PATH;
+    const run = await createOpenCodeAdapter({ isPackaged: false, tempDir: temp }).start({ prompt: 'p', folder, level: 'read' });
+    const events: AgentEvent[] = [];
+    for await (const event of run.events) events.push(event);
+    expect(await run.result).toMatchObject({ status: 'failed', error: { code: 'CODING_AGENT_FAILED', params: { reason: 'link_outside' } } });
+    expect(events[0]).toMatchObject({ type: 'error', text: expect.stringMatching(/has a link to .*a folder around it/) });
+    expect(fs.readdirSync(temp)).toEqual([]);
+  });
+
+  it('a link in the folder to a file outside it: the sandbox denies that file', async () => {
+    const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-elsewhere-'));
+    fs.writeFileSync(path.join(elsewhere, 'private.txt'), 'private');
+    fs.symlinkSync(path.join(elsewhere, 'private.txt'), path.join(folder, 'private.txt'));
+    const wrapper = path.join(folder, 'copy-profile.sh');
+    fs.writeFileSync(wrapper, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    process.env.GENFLOWLY_CLI_PATH_OPENCODE = wrapper;
+    try {
+      const run = await createOpenCodeAdapter({ isPackaged: false, tempDir: temp }).start({ prompt: 'p', folder, level: 'read' });
+      const [runDir] = fs.readdirSync(temp);
+      const profile = fs.readFileSync(path.join(temp, runDir, 'opencode.sb'), 'utf8');
+      for await (const event of run.events) void event;
+      await run.result;
+      expect(profile).toContain(`(deny file-read* file-write*\n  (subpath ${JSON.stringify(fs.realpathSync(path.join(elsewhere, 'private.txt')))})`);
+    } finally {
+      fs.rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
   it("refuses Edit files and run commands, which OpenCode isn't offered, without starting it", async () => {
     process.env.GENFLOWLY_CLI_PATH_OPENCODE = path.join(folder, 'never-run');
     const run = await createOpenCodeAdapter({ isPackaged: false, tempDir: temp }).start({ prompt: 'p', folder, level: 'edit_and_run' });

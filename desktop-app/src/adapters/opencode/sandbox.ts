@@ -1,3 +1,4 @@
+import { execFile } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { commandSandbox } from '../claude-code';
@@ -38,8 +39,9 @@ const quote = (value: string) => JSON.stringify(value);
  * do anything. It reaches the network itself: its model is there, and no tool it has at these
  * levels can use it.
  */
-export function openCodeProfile(options: { folder: string; runDir: string; home: string }): string {
+export function openCodeProfile(options: { folder: string; runDir: string; home: string; linkedOutside?: string[] }): string {
   const writable = [...new Set([options.folder, realPath(options.folder), options.runDir, realPath(options.runDir), openCodeCacheFolder(options.home)])];
+  const linked = options.linkedOutside ?? [];
   return `(version 1)
 (allow default)
 (deny file-write*
@@ -49,11 +51,49 @@ export function openCodeProfile(options: { folder: string; runDir: string; home:
     (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$") (regex #"^/dev/fd/"))))
 (deny file-read*
   ${credentialPaths(options.home).map((target) => `(subpath ${quote(target)})`).join('\n  ')})
-(deny appleevent-send)
+${linked.length ? `(deny file-read* file-write*\n  ${linked.map((target) => `(subpath ${quote(target)})`).join('\n  ')})\n` : ''}(deny appleevent-send)
 (deny lsopen)
 (deny mach-lookup
   (global-name "com.apple.coreservices.appleevents")
   (global-name "com.apple.coreservices.launchservicesd")
   (global-name "com.apple.CoreServices.coreservicesd"))
 `;
+}
+
+/** Whether target is the folder or in it. */
+export function inside(target: string, folder: string): boolean {
+  const relative = path.relative(folder, target);
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+/**
+ * Where the links in the folder point, when that's outside it. OpenCode reads and writes through
+ * a link as if it were the file in the folder (its check for paths outside the folder doesn't
+ * resolve links), so a repo carrying a link to a file elsewhere would let it read that file: the
+ * sandbox denies these places outright. Links are listed without being followed; .git is skipped.
+ * The run can't make new links: no level has a shell.
+ */
+export function linksOutside(folder: string, timeoutMs = 10_000): Promise<string[]> {
+  const root = realPath(folder);
+  return new Promise((resolve) => {
+    execFile('/usr/bin/find', [folder, '-path', path.join(folder, '.git'), '-prune', '-o', '-type', 'l', '-print0'],
+      { timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 }, (_error, stdout) => {
+        const targets = new Set<string>();
+        for (const link of String(stdout ?? '').split('\0').filter(Boolean)) {
+          let target: string;
+          try {
+            target = fs.realpathSync(link);
+          } catch {
+            // A link to nothing: where it would point, if made.
+            try {
+              target = path.resolve(path.dirname(link), fs.readlinkSync(link));
+            } catch {
+              continue;
+            }
+          }
+          if (!inside(target, root) && !inside(target, folder)) targets.add(target);
+        }
+        resolve([...targets].sort());
+      });
+  });
 }

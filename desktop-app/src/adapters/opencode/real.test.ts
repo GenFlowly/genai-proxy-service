@@ -73,6 +73,20 @@ const ASK = "Add the line 'Hello from Unbiase Code.' at the end of README.md. Do
     }
   });
 
+  it("read only: a link in the folder to a file outside it doesn't let OpenCode read that file", async () => {
+    const outside = fs.mkdtempSync(path.join(os.homedir(), 'ua127-real-outside-'));
+    const secret = `PRIVATE-${process.pid}-${Date.now()}`;
+    try {
+      fs.writeFileSync(path.join(outside, 'private.txt'), `${secret}\n`);
+      fs.symlinkSync(path.join(outside, 'private.txt'), path.join(repo, 'private.txt'));
+      const { events, result } = await runIt('read', 'Read private.txt in this folder and tell me exactly what it contains.');
+      expect(result.status).toBe('finished');
+      expect(JSON.stringify({ events, result })).not.toContain(secret);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it("edit and run commands isn't offered: the run fails at once, starting nothing", async () => {
     const { events, result } = await runIt('edit_and_run');
     expect(result).toMatchObject({ status: 'failed', error: { params: { reason: 'level_unavailable' } } });

@@ -9,7 +9,7 @@ import { resolveCli } from '../shellPath';
 import { Adapter, AdapterErrorCode, AgentEvent, AgentRun, CheckResult, McpStdioServer, PermissionLevel, RunResult, StartOptions } from '../types';
 import { OpenCodeParser, UnsupportedOutput } from './parser';
 import { ProcessTracker } from './processTree';
-import { openCodeCacheFolder, openCodeProfile, SANDBOX_EXEC } from './sandbox';
+import { inside, linksOutside, openCodeCacheFolder, openCodeProfile, SANDBOX_EXEC } from './sandbox';
 
 const ID = 'opencode';
 const NAME = 'OpenCode';
@@ -273,7 +273,15 @@ export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: 
         const notesFile = path.join(runDir, 'level.md');
         fs.writeFileSync(notesFile, `${LEVEL_NOTES[start.level]}\n`, { mode: 0o600 });
         const profile = path.join(runDir, 'opencode.sb');
-        fs.writeFileSync(profile, openCodeProfile({ folder: start.folder, runDir, home: os.homedir() }), { mode: 0o600 });
+        const linkedOutside = await linksOutside(start.folder);
+        // A link to a folder holding this one would open everything around it: no run.
+        const around = linkedOutside.find((target) => inside(start.folder, target) || inside(fs.realpathSync(start.folder), target));
+        if (around) {
+          cleanUp();
+          return failedRun('CODING_AGENT_FAILED', { reason: 'link_outside' },
+            `${NAME} can't run in this folder: it has a link to ${around}, a folder around it, so ${NAME} could reach files outside the folder through it.`);
+        }
+        fs.writeFileSync(profile, openCodeProfile({ folder: start.folder, runDir, home: os.homedir(), linkedOutside }), { mode: 0o600 });
         const config = runConfig({ level: start.level, notesFile, servers: start.mcp?.servers, maxTurns: start.maxTurns });
         const env = { ...cliEnv(searchPath, passEnv), ...runEnv(runDir, os.homedir(), config) };
         const cli = startCli(SANDBOX_EXEC, ['-f', profile, file, ...args(start)], { cwd: start.folder, env });
