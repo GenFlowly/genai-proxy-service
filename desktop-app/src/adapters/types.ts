@@ -108,5 +108,10 @@ export interface Adapter {
   check(): Promise<CheckResult>;
   /** The command line for these options, for tests and the run's record. */
   args(options: StartOptions): string[];
+  /**
+   * What a level lets this CLI do, for the run dialog, where it differs from the app's own
+   * wording: each CLI's sandbox contains different things.
+   */
+  levelDetails?: Partial<Record<PermissionLevel, string>>;
   start(options: StartOptions): Promise<AgentRun>;
 }

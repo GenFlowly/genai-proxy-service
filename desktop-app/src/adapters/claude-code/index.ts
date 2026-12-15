@@ -3,10 +3,13 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { startCli, cliEnv } from '../cliProcess';
+import { COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, CREDENTIAL_PATHS } from '../commandRules';
 import { EventQueue } from '../queue';
 import { resolveCli } from '../shellPath';
 import { Adapter, AdapterErrorCode, AgentEvent, AgentRun, CheckResult, McpStdioServer, PermissionLevel, RunResult, StartOptions } from '../types';
 import { ClaudeCodeParser, UnsupportedOutput } from './parser';
+
+export { COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder };
 
 const ID = 'claude-code';
 const NAME = 'Claude Code';
@@ -24,40 +27,6 @@ export const LEVEL_FLAGS: Record<PermissionLevel, string[]> = {
 
 /** Tools a level lets run without asking, before the job's MCP servers are added. */
 const LEVEL_ALLOWED: Record<PermissionLevel, string[]> = { read: [], edit: [], edit_and_run: ['Bash'] };
-
-/** Where a command may connect at "Edit files and run commands": package registries and GitHub (UA-163). */
-export const COMMAND_DOMAINS = [
-  'registry.npmjs.org', 'registry.yarnpkg.com',
-  'pypi.org', 'files.pythonhosted.org',
-  'crates.io', 'index.crates.io', 'static.crates.io',
-  'proxy.golang.org', 'sum.golang.org',
-  'rubygems.org',
-  'github.com', '*.github.com', '*.githubusercontent.com',
-];
-
-/**
- * The cache folder sandboxed commands share: package managers download into it instead of the
- * person's own caches, so nothing a command writes reaches their work outside our app.
- */
-export function commandCacheFolder(home: string): string {
-  return path.join(home, 'Library', 'Caches', 'Unbiase Code', 'commands');
-}
-
-/** The package managers' cache settings, pointed into commandCacheFolder. */
-export function commandCacheEnv(home: string): Record<string, string> {
-  const at = (name: string) => path.join(commandCacheFolder(home), name);
-  return {
-    npm_config_cache: at('npm'),
-    npm_config_store_dir: at('pnpm'),
-    YARN_CACHE_FOLDER: at('yarn'),
-    PIP_CACHE_DIR: at('pip'),
-    GOCACHE: at('go-build'),
-    GOMODCACHE: at('go-mod'),
-  };
-}
-
-/** Saved credentials in the home folder that a command may not read. */
-const CREDENTIAL_PATHS = ['.ssh', '.aws', '.config/gh', '.gnupg', '.netrc', '.docker', '.kube'];
 
 /**
  * At "Edit files and run commands" every command runs in Claude Code's macOS sandbox (UA-163): it

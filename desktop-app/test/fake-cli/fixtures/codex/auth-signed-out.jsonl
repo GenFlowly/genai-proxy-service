@@ -1,0 +1,4 @@
+// `codex login status` with an empty CODEX_HOME, 2026-12-15: "Not logged in" on stderr, exit 1.
+// Command: codex login status
+{"stderr":"Not logged in","delayMs":27}
+{"exit":1}

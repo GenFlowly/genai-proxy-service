@@ -27,6 +27,16 @@ describe('the run dialog', () => {
     expect(page).toContain('content="default-src &#39;none&#39;; style-src &#39;unsafe-inline&#39;; form-action https://approve.unbiase.invalid/"');
   });
 
+  it("says what each level lets the coding agent do, in the CLI's own words where it gives them", () => {
+    const general = html(approvalPage({ ...REQUEST, levels: ['read', 'edit', 'edit_and_run'] }));
+    expect(general).toContain('It reads and edits files. It runs no commands.');
+    const own = html(approvalPage({ ...REQUEST, cli: 'Codex', levels: ['read', 'edit', 'edit_and_run'], levelDetails: { edit: 'It edits with <patches>.' } }));
+    expect(own).toContain('It edits with &lt;patches&gt;.');
+    expect(own).not.toContain('It reads and edits files. It runs no commands.');
+    // A level the CLI says nothing about keeps the app's own wording.
+    expect(own).toContain('It reads the folder and answers. Nothing is changed.');
+  });
+
   it('reads the answer, and refuses one the dialog did not offer', () => {
     expect(parseApproval(`${APPROVE_URL}run?level=edit&remember=chat`, REQUEST)).toEqual({ level: 'edit', remember: 'chat', servers: [] });
     expect(parseApproval(`${APPROVE_URL}run?level=edit_and_run&remember=chat`, REQUEST)).toBeNull();
