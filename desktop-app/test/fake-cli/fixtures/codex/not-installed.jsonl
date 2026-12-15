@@ -1,0 +1,4 @@
+// No such CLI, started through /usr/bin/env: exit 127. Spawned directly, Node fails with ENOENT before any output; both mean not installed.
+// Command: /usr/bin/env codex-not-installed exec --json "Say hi."
+{"stderr":"env: codex-not-installed: No such file or directory","delayMs":13}
+{"exit":127}

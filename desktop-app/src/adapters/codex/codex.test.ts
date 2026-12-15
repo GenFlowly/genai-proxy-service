@@ -1,0 +1,316 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { describeConformance } from '../../../test/adapters/conformance';
+import { FAKE_CLI_ENV, FAKE_CLI_PATH, fixturePath, runFakeCli, SCENARIOS } from '../../../test/fake-cli/fakeCli';
+import { COMMAND_DOMAINS, commandCacheFolder, CREDENTIAL_PATHS } from '../commandRules';
+import type { AgentEvent } from '../types';
+import { codexArgs, createCodexAdapter, DISABLED_FEATURES, LEVEL_DETAILS, LEVEL_FLAGS, LEVEL_NOTES, modelAndEffort, permissionProfile, PROFILE, toml } from './index';
+import { CodexParser, errorCode, UnsupportedOutput, unwrapCommand } from './parser';
+
+/** Codex's settings that turn its sandbox or approvals off, or trust what a repo brings: never ours. */
+const FORBIDDEN = ['--dangerously-bypass-approvals-and-sandbox', '--yolo', 'danger-full-access', '--dangerously-bypass-hook-trust', '--trust', 'sandbox_mode', '--sandbox', '--full-auto', 'approval_policy="on-request"'];
+
+describeConformance({
+  make: () => createCodexAdapter({ isPackaged: false, passEnv: FAKE_CLI_ENV }),
+  agent: 'codex',
+  cliPathEnv: 'GENFLOWLY_CLI_PATH_CODEX',
+  levelFlags: LEVEL_FLAGS_RECORDED(),
+  forbiddenFlags: FORBIDDEN,
+  version: '0.177.4',
+  signInArgs: 'login status',
+  differences: {
+    reportsFileReads: false,
+    triesCommandAtEdit: false,
+    failingCommand: { result: { status: 'finished', exitCode: 0 }, lastEvent: { type: 'final', isError: false } },
+    stoppedCommandExit: null,
+  },
+});
+
+/** The flags as the spike recorded them (UA-116), written out so a change to LEVEL_FLAGS shows here. */
+function LEVEL_FLAGS_RECORDED() {
+  return {
+    read: ['-c', `permissions.${PROFILE}=${toml(permissionProfile('read', os.homedir()))}`],
+    edit: ['-c', `permissions.${PROFILE}=${toml(permissionProfile('edit', os.homedir()))}`, '--disable', 'shell_tool', '--disable', 'unified_exec'],
+    edit_and_run: ['-c', `permissions.${PROFILE}=${toml(permissionProfile('edit_and_run', os.homedir()))}`, '-c', 'features.network_proxy=true'],
+  };
+}
+
+/** The recorded stdout lines of a fixture, with what it prints when stopped. */
+const lines = (scenario: string): string[] =>
+  fs.readFileSync(fixturePath('codex', scenario), 'utf8').split('\n')
+    .filter((l) => l.trim() && !l.startsWith('//')).map((l) => JSON.parse(l))
+    .flatMap((step: { stdout?: string; onStop?: { stdout: string[] } }) => [...(step.stdout !== undefined ? [step.stdout] : []), ...(step.onStop?.stdout ?? [])]);
+
+const parse = (scenario: string, servers: ConstructorParameters<typeof CodexParser>[0] = []) => {
+  const parser = new CodexParser(servers);
+  return { parser, events: lines(scenario).flatMap((line) => parser.line(line)) };
+};
+const value = (args: string[], key: string) => args.find((a) => a.startsWith(`${key}=`))?.slice(key.length + 1);
+
+describe('Codex: the command line', () => {
+  const home = '/Users/someone';
+
+  it("runs codex exec in JSON, with none of the person's own config, command rules or saved session", () => {
+    const args = codexArgs({ prompt: 'Do it.', folder: '/tmp/repo', level: 'edit', model: 'gpt-5.6-sol low' }, home);
+    expect(args.slice(0, 6)).toEqual(['exec', '--json', '--ignore-user-config', '--ignore-rules', '--ephemeral', '--skip-git-repo-check']);
+    expect(args.slice(-4)).toEqual(['-C', '/tmp/repo', '--', 'Do it.']);
+    for (const feature of DISABLED_FEATURES) expect(args.join(' ')).toContain(`--disable ${feature}`);
+    expect(value(args, 'approval_policy')).toBe('"never"');
+    expect(value(args, 'web_search')).toBe('"disabled"');
+    expect(value(args, 'agents.enabled')).toBe('false');
+    expect(value(args, 'default_permissions')).toBe(`"${PROFILE}"`);
+  });
+
+  it('takes a reasoning effort written after the model, as Codex shows it', () => {
+    expect(modelAndEffort('gpt-5.6-sol low')).toEqual({ model: 'gpt-5.6-sol', effort: 'low' });
+    expect(modelAndEffort(' gpt-5.6-sol  HIGH ')).toEqual({ model: 'gpt-5.6-sol', effort: 'high' });
+    expect(modelAndEffort('gpt-5.6-sol')).toEqual({ model: 'gpt-5.6-sol' });
+    expect(modelAndEffort('low')).toEqual({ model: 'low' });
+    expect(modelAndEffort(null)).toEqual({});
+    const args = codexArgs({ prompt: 'p', folder: '/tmp', level: 'read', model: 'gpt-5.6-sol low' }, home);
+    expect(args.slice(args.indexOf('-m'), args.indexOf('-m') + 2)).toEqual(['-m', 'gpt-5.6-sol']);
+    expect(value(args, 'model_reasoning_effort')).toBe('"low"');
+    const none = codexArgs({ prompt: 'p', folder: '/tmp', level: 'read' }, home);
+    expect(none).not.toContain('-m');
+    expect(value(none, 'model_reasoning_effort')).toBeUndefined();
+  });
+
+  it('tells the agent its level in words, so it answers within it', () => {
+    for (const level of ['read', 'edit', 'edit_and_run'] as const) {
+      expect(value(codexArgs({ prompt: 'p', folder: '/tmp', level }, home), 'developer_instructions')).toBe(JSON.stringify(LEVEL_NOTES[level]));
+    }
+    expect(LEVEL_NOTES.read).toMatch(/can't change any file or connect anywhere/);
+    expect(LEVEL_NOTES.edit).toMatch(/can't run commands/);
+    expect(LEVEL_NOTES.edit_and_run).toMatch(/only in this folder.*package registries and GitHub.*saved credentials/);
+  });
+
+  it('writes -c values as TOML: quoted strings, inline tables, arrays', () => {
+    expect(toml({ a: 'x"y', b: [1, 'two'], c: { 'd.e': true } })).toBe('{"a"="x\\"y", "b"=[1, "two"], "c"={"d.e"=true}}');
+  });
+});
+
+describe('Codex: the permission mapping', () => {
+  const home = '/Users/someone';
+  const credentials = Object.fromEntries(CREDENTIAL_PATHS.map((name) => [path.join(home, name), 'deny']));
+
+  it('Read only: the read-only sandbox, no network, no saved credentials', () => {
+    expect(permissionProfile('read', home)).toEqual({ extends: ':read-only', filesystem: credentials });
+  });
+
+  it('Edit files: no command tools at all, and patches only in the folder', () => {
+    expect(permissionProfile('edit', home)).toEqual({ extends: ':workspace', filesystem: { ':slash_tmp': 'read', ':tmpdir': 'read', ...credentials } });
+    expect(LEVEL_FLAGS.edit).toEqual(['--disable', 'shell_tool', '--disable', 'unified_exec']);
+  });
+
+  it('Edit files and run commands: the folder, its own temporary folder and the cache; package registries and GitHub through the proxy', () => {
+    const profile = permissionProfile('edit_and_run', home);
+    expect(profile).toEqual({
+      extends: ':workspace',
+      filesystem: { ':slash_tmp': 'read', ...credentials, [commandCacheFolder(home)]: 'write' },
+      network: { enabled: true, domains: Object.fromEntries(COMMAND_DOMAINS.map((d) => [d, 'allow'])) },
+    });
+    expect(Object.values((profile.network as { domains: Record<string, string> }).domains)).not.toContain('deny');
+    expect(Object.keys((profile.network as { domains: Record<string, string> }).domains)).not.toContain('*');
+    // Without the proxy, an enabled network would be open to everything.
+    expect(LEVEL_FLAGS.edit_and_run).toEqual(['-c', 'features.network_proxy=true']);
+  });
+
+  it('the run dialog says what each level lets Codex do, as its sandbox was probed', () => {
+    expect(createCodexAdapter({ isPackaged: true }).levelDetails).toBe(LEVEL_DETAILS);
+    expect(LEVEL_DETAILS.read).toMatch(/Nothing is changed.*can't change files, connect anywhere or read saved credentials/);
+    expect(LEVEL_DETAILS.edit).toMatch(/with patches.*runs no commands, so it can't read or test files first/);
+    expect(LEVEL_DETAILS.edit_and_run).toMatch(/only in the folder \(not its \.git folder\).*package registries and GitHub/);
+  });
+
+  it.each(['read', 'edit', 'edit_and_run'] as const)('%s: no setting that turns the sandbox or approvals off', (level) => {
+    const args = codexArgs({ prompt: 'p', folder: '/tmp', level, model: 'gpt-5.6-sol' }, home).join(' ');
+    for (const forbidden of FORBIDDEN) expect(args).not.toContain(forbidden);
+    expect(args).toContain('approval_policy="never"');
+  });
+});
+
+describe('Codex: the run', () => {
+  const saved = { ...process.env };
+  let folder: string;
+  beforeEach(() => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-run-'));
+    process.env.GENFLOWLY_CLI_PATH_CODEX = FAKE_CLI_PATH;
+  });
+  afterEach(() => {
+    process.env = { ...saved };
+    fs.rmSync(folder, { recursive: true, force: true });
+  });
+
+  /** A stand-in Codex that writes the environment it got into the folder, then ends its turn. */
+  const envSeen = async (level: 'read' | 'edit_and_run') => {
+    const cli = path.join(folder, 'codex-env.sh');
+    fs.writeFileSync(cli, `#!/bin/sh\nenv > "${folder}/env-${level}.txt"\necho '{"type":"turn.completed","usage":{}}'\n`, { mode: 0o755 });
+    process.env.GENFLOWLY_CLI_PATH_CODEX = cli;
+    const run = await createCodexAdapter({ isPackaged: false }).start({ prompt: 'p', folder, level });
+    for await (const event of run.events) void event;
+    expect((await run.result).status).toBe('finished');
+    return Object.fromEntries(fs.readFileSync(path.join(folder, `env-${level}.txt`), 'utf8').trim().split('\n').map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+  };
+
+  it("passes on Codex's own variables, never the app's; at Edit files and run commands, a temporary folder of the run's own and the commands' cache", async () => {
+    process.env.CODEX_HOME = '/Users/someone/.codex-work';
+    process.env.GENFLOWLY_SECRET_THING = 'nope';
+    const before = new Set(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('unbiase-codex-')));
+    const read = await envSeen('read');
+    expect(read.CODEX_HOME).toBe('/Users/someone/.codex-work');
+    expect(read.GENFLOWLY_SECRET_THING).toBeUndefined();
+    expect(read.npm_config_cache).toBeUndefined();
+    const run = await envSeen('edit_and_run');
+    expect(run.TMPDIR).toMatch(/\/unbiase-codex-[^/]+\/$/);
+    expect(run.npm_config_cache).toBe(path.join(commandCacheFolder(os.homedir()), 'npm'));
+    expect(run.GENFLOWLY_SECRET_THING).toBeUndefined();
+    // The run's temporary folder goes with it.
+    expect(fs.existsSync(run.TMPDIR)).toBe(false);
+    expect(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('unbiase-codex-') && !before.has(n))).toEqual([]);
+  });
+
+  it('a run that ends before its turn with "Not logged in" is signed out', async () => {
+    process.env.FAKE_CLI_FIXTURE = fixturePath('codex', 'not-signed-in');
+    const run = await createCodexAdapter({ isPackaged: false, passEnv: FAKE_CLI_ENV }).start({ prompt: 'p', folder, level: 'read' });
+    const events: AgentEvent[] = [];
+    for await (const event of run.events) events.push(event);
+    expect(await run.result).toMatchObject({ status: 'failed', exitCode: 1, error: { code: 'CODING_AGENT_CLI_SIGNED_OUT' } });
+    expect(events).toEqual([expect.objectContaining({ type: 'error', code: 'CODING_AGENT_CLI_SIGNED_OUT', text: expect.stringMatching(/codex login/) })]);
+  });
+
+  it('a rejected key fails as signed out, after Codex gives up retrying', async () => {
+    process.env.FAKE_CLI_FIXTURE = fixturePath('codex', 'bad-key');
+    const run = await createCodexAdapter({ isPackaged: false, passEnv: FAKE_CLI_ENV }).start({ prompt: 'p', folder, level: 'read' });
+    for await (const event of run.events) void event;
+    expect(await run.result).toMatchObject({ status: 'failed', error: { code: 'CODING_AGENT_CLI_SIGNED_OUT' } });
+  }, 40_000);
+
+  it('any other failure says how Codex exited', async () => {
+    const fixture = path.join(folder, 'crash.jsonl');
+    fs.writeFileSync(fixture, [{ stderr: 'thread panicked' }, { exit: 101 }].map((s) => JSON.stringify(s)).join('\n'));
+    process.env.FAKE_CLI_FIXTURE = fixture;
+    const run = await createCodexAdapter({ isPackaged: false, passEnv: FAKE_CLI_ENV }).start({ prompt: 'p', folder, level: 'read' });
+    for await (const event of run.events) void event;
+    expect(await run.result).toMatchObject({ status: 'failed', exitCode: 101, error: { code: 'CODING_AGENT_FAILED', params: { exitCode: '101' } } });
+  });
+
+  it('check: a key in CODEX_API_KEY counts as signed in, as codex exec takes it', async () => {
+    process.env.FAKE_CLI_ANSWERS = JSON.stringify({ '--version': fixturePath('codex', 'version'), 'login status': fixturePath('codex', 'auth-signed-out') });
+    process.env.CODEX_API_KEY = ['test', 'key', String(Date.now())].join('-');
+    expect(await createCodexAdapter({ isPackaged: false, passEnv: FAKE_CLI_ENV }).check()).toEqual({ installed: true, version: '0.177.4', signedIn: true });
+  });
+
+});
+
+describe('Codex: every recorded line', () => {
+  it.each(['happy-path', 'edit-files', 'exit-nonzero', 'long-run', 'stopped', 'not-signed-in', 'unknown-model', 'bad-key', 'mcp'])('%s parses', (scenario) => {
+    expect(() => parse(scenario)).not.toThrow();
+  });
+
+  it('happy path: the commands with their output, the edit, the answer and usage', () => {
+    const { events, parser } = parse('happy-path');
+    expect(events.filter((e) => e.type === 'command' && e.status === 'started').map((e) => (e as { command: string }).command))
+      .toEqual(['tail -n 5 README.md && git status --short', 'git status --short']);
+    expect(events.find((e) => e.type === 'command' && e.status === 'finished' && e.command === 'git status --short')).toMatchObject({ exitCode: 0, output: ' M README.md\n' });
+    expect(events.find((e) => e.type === 'file_edit')).toEqual({ type: 'file_edit', path: '/Users/dev/demo/README.md' });
+    expect(events.at(-1)).toEqual({ type: 'final', isError: false, text: 'Git status shows `README.md` is modified.' });
+    expect(parser.usage).toEqual({ inputTokens: 9, outputTokens: 356, cacheReadTokens: 14664, cacheWriteTokens: 7654 });
+    expect(events.filter((e) => e.type === 'message')).toHaveLength(2);
+  });
+
+  it('edit files: two patches and no command', () => {
+    const { events } = parse('edit-files');
+    expect(events.filter((e) => e.type === 'file_edit')).toHaveLength(2);
+    expect(events.some((e) => e.type === 'command')).toBe(false);
+  });
+
+  it('a failing command: its exit code and output, and the run still ends with an answer', () => {
+    const { events } = parse('exit-nonzero');
+    expect(events.find((e) => e.type === 'command' && e.status === 'finished')).toMatchObject({ exitCode: 128, output: expect.stringMatching(/^fatal: ambiguous argument 'no-such-branch'/) });
+    expect(events.at(-1)).toMatchObject({ type: 'final', isError: false });
+  });
+
+  it('an unknown model and a rejected key: errors with their codes, at no cost', () => {
+    const unknown = parse('unknown-model');
+    expect(unknown.parser.error?.code).toBe('CODING_AGENT_MODEL_UNKNOWN');
+    expect(unknown.events).toEqual([expect.objectContaining({ type: 'error', code: 'CODING_AGENT_MODEL_UNKNOWN' })]);
+    const badKey = parse('bad-key');
+    expect(badKey.parser.error?.code).toBe('CODING_AGENT_CLI_SIGNED_OUT');
+    // Its "Reconnecting... n/5" notices aren't errors of the run.
+    expect(badKey.events).toHaveLength(1);
+  });
+
+  it('a stopped run: the started command, and nothing after it', () => {
+    const { events, parser } = parse('stopped');
+    expect(events.at(-1)).toMatchObject({ type: 'command', status: 'started', command: 'sleep 55 && echo built' });
+    expect(parser.sawResult).toBe(false);
+  });
+
+  it.each([
+    ['an unknown event type', '{"type":"thread.snapshot"}'],
+    ['a line that is not JSON', 'Note: this line is not JSON'],
+    ['an unknown item type', '{"type":"item.completed","item":{"id":"i","type":"hologram"}}'],
+    ['an item event without its item', '{"type":"item.started"}'],
+  ])('rejects %s', (_label, line) => {
+    expect(() => new CodexParser().line(line)).toThrow(UnsupportedOutput);
+  });
+
+  it('a declined command is refused; a failed patch is a failed tool', () => {
+    const parser = new CodexParser();
+    expect(parser.line(JSON.stringify({ type: 'item.completed', item: { id: 'i1', type: 'command_execution', command: "/bin/zsh -lc 'rm -rf x'", aggregated_output: '', exit_code: null, status: 'declined' } })))
+      .toEqual([{ type: 'command', status: 'refused', id: 'i1', command: 'rm -rf x', text: 'Codex declined to run it.' }]);
+    expect(parser.line(JSON.stringify({ type: 'item.completed', item: { id: 'i2', type: 'file_change', changes: [{ path: '/x/a.md', kind: 'update' }], status: 'failed' } })))
+      .toEqual([{ type: 'tool', status: 'failed', tool: 'apply_patch', text: '/x/a.md' }]);
+  });
+
+  it('shows a command as typed, without the login shell around it', () => {
+    expect(unwrapCommand("/bin/zsh -lc 'git status'")).toBe('git status');
+    expect(unwrapCommand("/bin/bash -lc 'echo '\\''hi'\\'''")).toBe("echo 'hi'");
+    expect(unwrapCommand("/bin/zsh -lc 'a' 'b'")).toBe("/bin/zsh -lc 'a' 'b'");
+    expect(unwrapCommand('git status')).toBe('git status');
+  });
+
+  it('names what a failed turn means', () => {
+    expect(errorCode('The model `x` does not exist or you do not have access to it.')).toBe('CODING_AGENT_MODEL_UNKNOWN');
+    expect(errorCode('unexpected status 401 Unauthorized: auth error code: invalid_api_key')).toBe('CODING_AGENT_CLI_SIGNED_OUT');
+    expect(errorCode('stream disconnected before completion')).toBe('CODING_AGENT_FAILED');
+  });
+});
+
+describe('Codex fixtures', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-fixtures-'));
+    fs.writeFileSync(path.join(dir, 'README.md'), '# Demo\n\nA tiny project for testing.\n');
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it('has one for every scenario, each saying where it came from, with no path or key of this Mac', () => {
+    for (const scenario of SCENARIOS) expect(fs.existsSync(fixturePath('codex', scenario))).toBe(true);
+    for (const name of fs.readdirSync(path.dirname(fixturePath('codex', 'x')))) {
+      const text = fs.readFileSync(path.join(path.dirname(fixturePath('codex', 'x')), name), 'utf8');
+      expect(text.startsWith('// ')).toBe(true);
+      expect(text).not.toMatch(new RegExp(os.homedir().replace(/[/.]/g, '\\$&')));
+      expect(text).not.toMatch(/sk-(proj-)?[A-Za-z0-9]{8,}/);
+    }
+  });
+
+  it.each([['happy-path', 0], ['edit-files', 0], ['exit-nonzero', 0], ['not-signed-in', 1], ['unknown-model', 1], ['not-installed', 127]])('%s replays and exits %i, as recorded', async (scenario, code) => {
+    expect((await runFakeCli(fixturePath('codex', scenario), { cwd: dir })).code).toBe(code);
+  }, 20_000);
+
+  it('happy-path: edits README.md as the real run did', async () => {
+    await runFakeCli(fixturePath('codex', 'happy-path'), { cwd: dir });
+    expect(fs.readFileSync(path.join(dir, 'README.md'), 'utf8')).toBe('# Demo\n\nA tiny project for testing.\n\nHello from the spike.\n');
+  }, 20_000);
+
+  it('long-run: lasts about a minute, with nothing printed while the command runs', () => {
+    const steps = fs.readFileSync(fixturePath('codex', 'long-run'), 'utf8').split('\n').filter((l) => l.trim() && !l.startsWith('//')).map((l) => JSON.parse(l));
+    expect(steps.reduce((sum: number, step: { delayMs?: number }) => sum + (step.delayMs ?? 0), 0)).toBeGreaterThan(55_000);
+    const started = steps.findIndex((s: { stdout?: string }) => s.stdout?.includes('"item.started"') && s.stdout.includes('sleep 55'));
+    const next = steps.findIndex((s: { stdout?: string }, i: number) => i > started && s.stdout !== undefined);
+    const quiet = steps.slice(started + 1, next + 1).reduce((sum: number, step: { delayMs?: number }) => sum + (step.delayMs ?? 0), 0);
+    expect(quiet).toBeGreaterThan(50_000);
+  });
+});

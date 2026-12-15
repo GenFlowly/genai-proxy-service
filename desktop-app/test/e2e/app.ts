@@ -11,14 +11,24 @@ export const LIVE_PROFILE_DIR = path.join(os.homedir(), 'Library', 'Application 
 
 /**
  * CI mode never runs a real coding CLI: Claude Code is the fake CLI, answering its version and a
- * signed-in status from the recorded fixtures.
+ * signed-in status from the recorded fixtures, and Codex isn't installed (a path with nothing there).
  */
 export const FAKE_CLAUDE_CODE_ENV: Record<string, string> = {
   GENFLOWLY_CLI_PATH_CLAUDE_CODE: FAKE_CLI_PATH,
+  GENFLOWLY_CLI_PATH_CODEX: path.join(os.tmpdir(), 'no-codex-in-ci-mode'),
   GENFLOWLY_CLI_PASS_ENV: FAKE_CLI_ENV.join(','),
   FAKE_CLI_ANSWERS: JSON.stringify({
     '--version': fixturePath('claude-code', 'version'),
     'auth status': fixturePath('claude-code', 'auth-signed-in'),
+  }),
+};
+
+/** Codex as the fake CLI instead, answering from its own recorded fixtures. */
+export const FAKE_CODEX_ENV: Record<string, string> = {
+  GENFLOWLY_CLI_PATH_CODEX: FAKE_CLI_PATH,
+  FAKE_CLI_ANSWERS: JSON.stringify({
+    '--version': fixturePath('codex', 'version'),
+    'login status': fixturePath('codex', 'auth-signed-in'),
   }),
 };
 
