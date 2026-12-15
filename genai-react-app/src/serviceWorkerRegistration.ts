@@ -47,6 +47,10 @@ function registerValidSW(swUrl: string, config?: Config) {
     navigator.serviceWorker
         .register(swUrl)
         .then((registration) => {
+            // register() can resolve to nothing where navigator.serviceWorker
+            // is stubbed or non-standard. There's no worker to watch then, and
+            // setting onupdatefound would throw.
+            if (!registration) return
             registration.onupdatefound = () => {
                 const installingWorker = registration.installing
                 if (installingWorker == null) return
@@ -76,7 +80,7 @@ function checkValidServiceWorker(swUrl: string, config?: Config) {
             const contentType = response.headers.get('content-type')
             if (response.status === 404 || (contentType != null && contentType.indexOf('javascript') === -1)) {
                 navigator.serviceWorker.ready.then((registration) => {
-                    registration.unregister()
+                    registration?.unregister()
                 })
             } else {
                 registerValidSW(swUrl, config)
@@ -90,7 +94,7 @@ function checkValidServiceWorker(swUrl: string, config?: Config) {
 export function unregister() {
     if ('serviceWorker' in navigator) {
         navigator.serviceWorker.ready
-            .then((registration) => registration.unregister())
+            .then((registration) => registration?.unregister())
             .catch((error) => console.error(error.message))
     }
 }
