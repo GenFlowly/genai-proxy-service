@@ -143,6 +143,14 @@ private struct StepRowView: View {
         row.rounds.count > 1 || row.rounds.contains { !$0.calls.isEmpty || $0.outcome == "tool_calls" }
     }
 
+    /// A coding step with nothing to show yet (no event, answer or usage) can't be opened.
+    private var canOpen: Bool {
+        guard row.kind == "coding" else { return true }
+        return row.coding.map(StepCodingDetail.hasContent) ?? false
+    }
+
+    private var showing: Bool { open && canOpen }
+
     var body: some View {
         let color = AppTheme.nodeColor(kind: row.kind, nodeType: row.nodeType)
         HStack(alignment: .top, spacing: 10) {
@@ -155,12 +163,13 @@ private struct StepRowView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Button(action: onToggle) { head }
                     .buttonStyle(.plain)
+                    .disabled(!canOpen)
                     .accessibilityIdentifier("thinking-step-toggle")
                     .accessibilityAddTraits(.isHeader)
-                    .accessibilityValue(L(open ? "conversation.activity.header.hide" : "conversation.activity.header.show"))
-                if open { detail.accessibilityIdentifier("thinking-step-detail") }
+                    .accessibilityValue(canOpen ? L(showing ? "conversation.activity.header.hide" : "conversation.activity.header.show") : "")
+                if showing { detail.accessibilityIdentifier("thinking-step-detail") }
             }
-            .padding(.bottom, open ? 22 : 14)
+            .padding(.bottom, showing ? 22 : 14)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -174,15 +183,15 @@ private struct StepRowView: View {
     private var head: some View {
         let time = ActivityFormat.duration(row.durationMs)
         let title = Text(ActivityFormat.rowTitle(row) + " ")
-            .font(DSFont.roboto(open ? 16 : 15, open ? 600 : 500))
+            .font(DSFont.roboto(showing ? 16 : 15, showing ? 600 : 500))
             .foregroundColor(AppTheme.textPrimary)
         let summary = Text("· " + ActivityFormat.rowSummary(row, texts))
             .font(DSFont.roboto(14))
             .foregroundColor(AppTheme.textMuted)
         return HStack(alignment: .center, spacing: 8) {
             (title + summary)
-                .webText(open ? 16 : 15, lineHeight: 22)
-                .lineLimit(open ? nil : 1)
+                .webText(showing ? 16 : 15, lineHeight: 22)
+                .lineLimit(showing ? nil : 1)
                 .truncationMode(.tail)
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -194,7 +203,7 @@ private struct StepRowView: View {
                     .foregroundStyle(row.status == .running ? AppTheme.textPrimary : AppTheme.textMuted)
                     .fixedSize()
             }
-            Chevron(expanded: open)
+            if canOpen { Chevron(expanded: open) }
         }
         .frame(minHeight: 22)
         .contentShape(Rectangle())
@@ -206,6 +215,8 @@ private struct StepRowView: View {
                 StepMemoryDetail(row: row)
             } else if row.kind == "approval" {
                 StepApprovalDetail(row: row)
+            } else if row.kind == "coding", let coding = row.coding {
+                StepCodingDetail(coding: coding)
             } else {
                 PromptSection(row: row, texts: texts) { onReader(.prompt) }
                 if looped {
@@ -621,6 +632,222 @@ private struct StepApprovalDetail: View {
         } else {
             Muted(text: L("conversation.activity.approval.waitingDetail"))
         }
+    }
+}
+
+// MARK: - Coding
+
+/// A coding step opened (CodingDetail): what the agent did, how it ended when that wasn't a finish,
+/// its answer, the files it changed and its usage with who it's billed to.
+struct StepCodingDetail: View {
+    let coding: ThinkingCoding
+
+    /// What the agent did, as its lines show. The CLI says its answer as a last message, then reports
+    /// it: it shows once, as the answer. A command's start shows until its finish arrives.
+    static func lines(_ coding: ThinkingCoding) -> [ActivityCodingEvent] {
+        let answer = coding.answer?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let did = coding.events.filter { e in
+            e.type != "usage" && e.type != "final"
+                && !(e.type == "message" && !answer.isEmpty && e.text?.trimmingCharacters(in: .whitespacesAndNewlines) == answer)
+        }
+        return did.enumerated().filter { i, e in
+            !(e.type == "command" && e.status == "started"
+              && did[(i + 1)...].contains { $0.type == "command" && $0.status != "started" && $0.command == e.command })
+        }.map(\.element)
+    }
+
+    private static func answer(_ coding: ThinkingCoding) -> String? {
+        guard let answer = coding.answer, !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return answer
+    }
+
+    /// Something to show when opened: never an empty space.
+    static func hasContent(_ coding: ThinkingCoding) -> Bool {
+        !lines(coding).isEmpty || (coding.ending != .finished && coding.ending != .running)
+            || answer(coding) != nil || !coding.filesChanged.isEmpty || coding.usage != nil
+    }
+
+    var body: some View {
+        let lines = Self.lines(coding)
+        VStack(alignment: .leading, spacing: 16) {
+            if !lines.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    CodingLabel(text: L("conversation.activity.coding.did"))
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(lines, id: \.seq) { CodingEventLine(event: $0) }
+                    }
+                }
+            }
+            if coding.ending != .finished && coding.ending != .running {
+                Group {
+                    if coding.ending == .stopped {
+                        Muted(text: L("conversation.activity.coding.stoppedNote"))
+                    } else {
+                        ErrorBox(text: ActivityFormat.codingError(coding))
+                    }
+                }
+                .accessibilityIdentifier("coding-ending")
+            }
+            if let answer = Self.answer(coding) {
+                VStack(alignment: .leading, spacing: 6) {
+                    CodingLabel(text: L("conversation.activity.coding.answer"))
+                    PanelMarkdown(text: answer)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("coding-answer")
+            }
+            if !coding.filesChanged.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    CodingLabel(text: L("conversation.activity.coding.files"))
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(coding.filesChanged, id: \.path) { file in
+                            FlowLayout(spacing: 8, lineSpacing: 4, fillWhenWider: true) {
+                                Text(file.path).webText(sfMono: 13, lineHeight: 18).foregroundStyle(AppTheme.textPrimary)
+                                Text("+\(file.added)").webText(13).foregroundStyle(AppTheme.success)
+                                Text("−\(file.removed)").webText(13).foregroundStyle(AppTheme.danger)
+                            }
+                        }
+                    }
+                    if let count = coding.filesChangedCount, count > coding.filesChanged.count {
+                        Muted(text: L("conversation.activity.coding.moreFiles", ["count": count - coding.filesChanged.count]))
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("coding-files")
+            }
+            if let usage = coding.usage {
+                VStack(alignment: .leading, spacing: 6) {
+                    CodingLabel(text: L("conversation.activity.coding.usage"))
+                    Muted(text: ActivityFormat.codingUsage(usage), secondary: true)
+                    Muted(text: ActivityFormat.billedTo(coding.agent))
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("coding-usage")
+            }
+        }
+        .padding(.top, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("coding-detail")
+    }
+}
+
+/// `.label` with nothing beside it: the 12/16 line alone. (SectionLabel pads its text to its chips'
+/// 20pt height; a coding section's label has no chips.)
+private struct CodingLabel: View {
+    let text: String
+
+    var body: some View {
+        Text(text.uppercased())
+            .webText(12, 600, lineHeight: 16)
+            .kerning(0.72)
+            .foregroundStyle(AppTheme.textMuted)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// One thing a coding agent did, as a line of the step's detail.
+private struct CodingEventLine: View {
+    let event: ActivityCodingEvent
+
+    var body: some View {
+        switch event.type {
+        case "message":
+            if let text = event.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                PanelMarkdown(text: text).accessibilityIdentifier("coding-message")
+            }
+        case "command":
+            // A finished command may carry only its exit code.
+            let failed = event.status == "refused" || (event.status != "started" && (event.exitCode ?? 0) != 0)
+            let chip = event.status == "started" ? L("conversation.activity.coding.commandRunning")
+                : event.status == "refused" ? L("conversation.activity.coding.notAllowed")
+                : L("conversation.activity.coding.exit", ["code": event.exitCode ?? 0])
+            line(output: event.status != "started" ? event.text : nil) {
+                Text("$ " + (event.command ?? "")).webText(sfMono: 13, lineHeight: 18).foregroundStyle(AppTheme.textPrimary)
+                CodingChip(text: chip, failed: failed)
+            }
+            .accessibilityIdentifier("coding-command")
+        case "file_read", "file_edit":
+            line(output: nil) {
+                Text(L(event.type == "file_edit" ? "conversation.activity.coding.edited" : "conversation.activity.coding.read"))
+                    .webText(13, lineHeight: 18).foregroundStyle(AppTheme.textSecondary)
+                Text(event.path ?? "").webText(sfMono: 13, lineHeight: 18).foregroundStyle(AppTheme.textPrimary)
+            }
+            .accessibilityIdentifier(event.type == "file_edit" ? "coding-edit" : "coding-read")
+        case "tool":
+            let mcp = ActivityFormat.mcpParts(event.tool)
+            let failed = event.status == "failed" || event.status == "refused"
+            line(output: event.text) {
+                Text(mcp.map { L("conversation.activity.coding.mcp", ["server": $0.server, "tool": $0.tool]) } ?? event.tool ?? "")
+                    .webText(13, lineHeight: 18).foregroundStyle(AppTheme.textSecondary)
+                if failed {
+                    CodingChip(text: L(event.status == "refused" ? "conversation.activity.coding.notAllowed" : "conversation.activity.steps.failed"),
+                               failed: true)
+                }
+            }
+            .accessibilityIdentifier(mcp != nil ? "coding-mcp" : "coding-tool")
+        case "error":
+            if let text = event.text, !text.isEmpty {
+                ErrorBox(text: text).accessibilityIdentifier("coding-error-event")
+            }
+        default:
+            EmptyView()
+        }
+    }
+
+    /// `.codingLine`: its head (wrapping, 4 between rows and 8 between pieces), then its output.
+    private func line<Head: View>(output: String?, @ViewBuilder head: () -> Head) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            FlowLayout(spacing: 8, lineSpacing: 4, fillWhenWider: true) { head() }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let output = output?.trimmingCharacters(in: .whitespacesAndNewlines), !output.isEmpty {
+                CodingOutput(text: output)
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// `.codingChip`: a command's exit code, or why it didn't run.
+private struct CodingChip: View {
+    let text: String
+    let failed: Bool
+
+    var body: some View {
+        Text(text)
+            .webText(12, lineHeight: 18)
+            .foregroundStyle(failed ? AppTheme.danger : AppTheme.textSecondary)
+            .lineLimit(1)
+            .padding(.horizontal, 6)
+            .background(failed ? AppTheme.danger.opacity(0.12) : AppTheme.overlayHover)
+            .clipShape(Capsule())
+    }
+}
+
+/// `.codingOutput`: what a command or tool printed. On the web it sits in the response card, whose
+/// `pre` rule dresses it (14.4 mono, inset fill, a 1pt border, 16/24 padding, 6 corners, 24 below);
+/// its 7.5em cap is the whole box, border and padding included, and it scrolls past that.
+private struct CodingOutput: View {
+    let text: String
+    @State private var height: CGFloat = 0
+
+    var body: some View {
+        ScrollView(.vertical) {
+            Text(text)
+                .webText(sfMono: 14.4, lineHeight: 18)
+                .foregroundStyle(AppTheme.textSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 16)
+                .padding(.horizontal, 24)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: min(height, DSFont.scaledSize(14.4) * 7.5 - 2))
+        .padding(1)
+        .background(AppTheme.surfaceInset)
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AppTheme.border, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .padding(.bottom, 24)
     }
 }
 

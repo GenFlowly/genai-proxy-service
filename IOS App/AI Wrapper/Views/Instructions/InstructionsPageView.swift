@@ -319,6 +319,9 @@ struct FlowLayout: Layout {
     var spacing: CGFloat = 6
     /// Gap between rows; the item spacing when nil.
     var lineSpacing: CGFloat?
+    /// An item wider than the row takes the whole row, as a shrinking CSS flex item does, so the
+    /// next item starts a row of its own.
+    var fillWhenWider = false
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxWidth = proposal.width ?? .infinity
@@ -356,6 +359,7 @@ struct FlowLayout: Layout {
     private func fitted(_ subview: LayoutSubview, maxWidth: CGFloat) -> CGSize {
         let natural = subview.sizeThatFits(.unspecified)
         guard natural.width > maxWidth, maxWidth.isFinite else { return natural }
-        return subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+        let wrapped = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+        return fillWhenWider ? CGSize(width: maxWidth, height: wrapped.height) : wrapped
     }
 }

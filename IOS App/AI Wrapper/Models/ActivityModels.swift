@@ -30,7 +30,73 @@ enum ActivityEventType: String {
     case stepSources = "step.sources"
     /// A Route step chose its path.
     case stepRoute = "step.route"
+    /// A batch of a running coding step's events, as the Mac app's runner reported them.
+    case stepCoding = "step.coding"
     case turnEnd = "turn.end"
+}
+
+/// What a coding agent did, as the Mac app's runner reported it (retrieval-server
+/// activity/schema.py CODING_EVENT_FIELDS): a message, a command (started, finished with its exit
+/// code, or refused), a file read or edited, another tool (an MCP call is `mcp__<server>__<tool>`),
+/// an error, its usage, or its final answer.
+struct ActivityCodingEvent: Equatable {
+    var seq: Int
+    var at: String?
+    /// message | command | file_read | file_edit | tool | error | usage | final
+    var type: String
+    var text: String?
+    var command: String?
+    var exitCode: Int?
+    var durationMs: Int?
+    var path: String?
+    var tool: String?
+    /// command: started | finished | refused; tool: used | failed | refused.
+    var status: String?
+
+    init?(json: JSONValue) {
+        guard let seq = json["seq"]?.int, let type = json["type"]?.string else { return nil }
+        self.seq = seq
+        self.type = type
+        at = json["at"]?.string
+        text = json["text"]?.string
+        command = json["command"]?.string
+        exitCode = json["exitCode"]?.int
+        durationMs = json["durationMs"]?.int
+        path = json["path"]?.string
+        tool = json["tool"]?.string
+        status = json["status"]?.string
+    }
+}
+
+/// A file a coding agent changed, with its lines added and removed.
+struct ActivityFileChange: Equatable {
+    var path: String
+    var added: Int
+    var removed: Int
+
+    init?(json: JSONValue) {
+        guard let path = json["path"]?.string else { return nil }
+        self.path = path
+        added = json["added"]?.int ?? 0
+        removed = json["removed"]?.int ?? 0
+    }
+}
+
+/// What a coding agent's CLI used, as it reported it.
+struct ActivityCodingUsage: Equatable {
+    var inputTokens: Int?
+    var outputTokens: Int?
+    var cacheReadTokens: Int?
+    var cacheWriteTokens: Int?
+    var costUsd: Double?
+
+    init(json: JSONValue) {
+        inputTokens = json["inputTokens"]?.int
+        outputTokens = json["outputTokens"]?.int
+        cacheReadTokens = json["cacheReadTokens"]?.int
+        cacheWriteTokens = json["cacheWriteTokens"]?.int
+        costUsd = json["costUsd"]?.double
+    }
 }
 
 /// A citable source with the site icon and publish date when the tool had them.
@@ -279,6 +345,23 @@ struct ActivityEvent: Equatable {
     var cited: [Int]?
     /// step.end: why the step failed, in the app's wording.
     var error: String?
+    /// step.end: the failure's message code (a coding step's code says how it ended).
+    var errorCode: String?
+    /// coding, step.start: the CLI, the workspace it ran in, and the model it was told to use.
+    var agent: String?
+    var workspace: String?
+    var model: String?
+    /// step.coding: a batch of the runner's events, in sequence order.
+    var codingEvents: [ActivityCodingEvent]?
+    /// coding, step.end: how its CLI ended, what it changed, what it used, and its answer's start
+    /// (with the answer's whole length when that's longer).
+    var exitStatus: Int?
+    var filesChanged: [ActivityFileChange]?
+    /// All the files changed, when `filesChanged` holds only the first ones.
+    var filesChangedCount: Int?
+    var usage: ActivityCodingUsage?
+    var response: String?
+    var responseChars: Int?
 
     /// nil for anything that is not a v2 activity event.
     init?(json: JSONValue) {
@@ -357,5 +440,16 @@ struct ActivityEvent: Equatable {
         }
         cited = json["cited"]?.array?.compactMap(\.int)
         error = json["error"]?.string.map { _ in serverMessageText(ServerMessage(activity: json)) }
+        errorCode = json["error_code"]?.string
+        agent = json["agent"]?.string
+        workspace = json["workspace"]?.string
+        model = json["model"]?.string
+        codingEvents = type == .stepCoding ? (json["events"]?.array ?? []).compactMap(ActivityCodingEvent.init(json:)) : nil
+        exitStatus = json["exit_status"]?.int
+        filesChanged = json["files_changed"]?.array?.compactMap(ActivityFileChange.init(json:))
+        filesChangedCount = json["files_changed_count"]?.int
+        usage = json["usage"].flatMap { $0.pairs == nil ? nil : ActivityCodingUsage(json: $0) }
+        response = json["response"]?.string
+        responseChars = json["response_chars"]?.int
     }
 }

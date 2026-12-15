@@ -1,0 +1,219 @@
+{
+  "name": "coding_claude_code",
+  "description": "A real run from the Mac app (UA-197): a Coding agent step on Claude Code (haiku, Edit and run) fixed calc.py and ran one command, then an LLM step answered.",
+  "live": false,
+  "stop_reason": null,
+  "events": [
+    {
+      "v": 2,
+      "at": 0,
+      "type": "turn.start",
+      "steps": [
+        {
+          "kind": "coding",
+          "name": "Make the change",
+          "node": "NODCAEB29B53A74"
+        },
+        {
+          "kind": "llm",
+          "name": "Answer",
+          "node": "NOD286F0B677F01"
+        }
+      ]
+    },
+    {
+      "v": 2,
+      "at": 550,
+      "id": "NODCAEB29B53A74:1",
+      "kind": "coding",
+      "name": "Make the change",
+      "node": "NODCAEB29B53A74",
+      "type": "step.start",
+      "agent": "claude-code",
+      "model": "haiku",
+      "saves": "coding_result",
+      "node_type": "CODING_AGENT",
+      "workspace": "ua197claudecode2d48e4"
+    },
+    {
+      "v": 2,
+      "at": 5452,
+      "id": "NODCAEB29B53A74:1",
+      "node": "NODCAEB29B53A74",
+      "type": "step.coding",
+      "events": [
+        {
+          "at": "2026-12-15T20:14:12.396Z",
+          "seq": 1,
+          "path": "calc.py",
+          "type": "file_read"
+        }
+      ]
+    },
+    {
+      "v": 2,
+      "at": 6469,
+      "id": "NODCAEB29B53A74:1",
+      "node": "NODCAEB29B53A74",
+      "type": "step.coding",
+      "events": [
+        {
+          "at": "2026-12-15T20:14:13.493Z",
+          "seq": 2,
+          "path": "calc.py",
+          "type": "file_edit"
+        }
+      ]
+    },
+    {
+      "v": 2,
+      "at": 6988,
+      "id": "NODCAEB29B53A74:1",
+      "node": "NODCAEB29B53A74",
+      "type": "step.coding",
+      "events": [
+        {
+          "at": "2026-12-15T20:14:13.931Z",
+          "seq": 3,
+          "type": "command",
+          "status": "started",
+          "command": "python3 -B -c 'import calc; print(calc.add(2, 3))'"
+        }
+      ]
+    },
+    {
+      "v": 2,
+      "at": 8653,
+      "id": "NODCAEB29B53A74:1",
+      "node": "NODCAEB29B53A74",
+      "type": "step.coding",
+      "events": [
+        {
+          "at": "2026-12-15T20:14:15.292Z",
+          "seq": 4,
+          "text": "5",
+          "type": "command",
+          "status": "finished",
+          "command": "python3 -B -c 'import calc; print(calc.add(2, 3))'",
+          "exitCode": 0
+        }
+      ]
+    },
+    {
+      "v": 2,
+      "at": 9370,
+      "id": "NODCAEB29B53A74:1",
+      "node": "NODCAEB29B53A74",
+      "type": "step.coding",
+      "events": [
+        {
+          "at": "2026-12-15T20:14:16.350Z",
+          "seq": 5,
+          "text": "I changed `add` in `calc.py` from `return a - b` to `return a + b`, and nothing else.\n\nThe command `python3 -B -c 'import calc; print(calc.add(2, 3))'` printed `5`.",
+          "type": "message"
+        }
+      ]
+    },
+    {
+      "v": 2,
+      "at": 9761,
+      "id": "NODCAEB29B53A74:1",
+      "node": "NODCAEB29B53A74",
+      "type": "step.coding",
+      "events": [
+        {
+          "at": "2026-12-15T20:14:16.369Z",
+          "seq": 6,
+          "text": "35539 tokens in, 494 out, $0.0029",
+          "type": "usage"
+        },
+        {
+          "at": "2026-12-15T20:14:16.369Z",
+          "seq": 7,
+          "text": "I changed `add` in `calc.py` from `return a - b` to `return a + b`, and nothing else.\n\nThe command `python3 -B -c 'import calc; print(calc.add(2, 3))'` printed `5`.",
+          "type": "final",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "v": 2,
+      "at": 11724,
+      "id": "NODCAEB29B53A74:1",
+      "job": "job_715a9bad89df4d2b12c4ea0405d3c0c1",
+      "kind": "coding",
+      "name": "Make the change",
+      "node": "NODCAEB29B53A74",
+      "type": "step.end",
+      "agent": "claude-code",
+      "usage": {
+        "costUsd": 0.0029241600000000003,
+        "inputTokens": 6,
+        "outputTokens": 494,
+        "cacheReadTokens": 23316,
+        "cacheWriteTokens": 12217
+      },
+      "response": "I changed `add` in `calc.py` from `return a - b` to `return a + b`, and nothing else.\n\nThe command `python3 -B -c 'import calc; print(calc.add(2, 3))'` printed `5`.",
+      "duration_ms": 11174,
+      "exit_status": 0,
+      "files_changed": [
+        {
+          "path": "calc.py",
+          "added": 1,
+          "removed": 1
+        }
+      ],
+      "diff_truncated": false
+    },
+    {
+      "v": 2,
+      "at": 11727,
+      "id": "NOD286F0B677F01:1",
+      "kind": "llm",
+      "name": "Answer",
+      "node": "NOD286F0B677F01",
+      "type": "step.start",
+      "saves": "generated_response",
+      "node_type": "RESPONSE_GENERATOR"
+    },
+    {
+      "v": 2,
+      "at": 11919,
+      "id": "NOD286F0B677F01:1",
+      "type": "step.prompt",
+      "chars": 207,
+      "inputs": [
+        {
+          "key": "coding_result",
+          "from": "step",
+          "name": "Make the change",
+          "node": "NODCAEB29B53A74"
+        }
+      ],
+      "prompt": "Say in one or two sentences what was done: I changed `add` in `calc.py` from `return a - b` to `return a + b`, and nothing else.\n\nThe command `python3 -B -c 'import calc; print(calc.add(2, 3))'` printed `5`.",
+      "history": 0
+    },
+    {
+      "v": 2,
+      "at": 12744,
+      "id": "NOD286F0B677F01:1",
+      "kind": "llm",
+      "name": "Answer",
+      "node": "NOD286F0B677F01",
+      "type": "step.end",
+      "outcome": "answer",
+      "developer": {
+        "response_excerpt": "I updated `calc.py` by changing the `add` function to return `a + b` instead of `a - b`, and made no other modifications. Running `python3 -B -c 'import calc; print(calc.add(2, 3))'` then printed `5`."
+      },
+      "duration_ms": 1017
+    },
+    {
+      "v": 2,
+      "at": 12756,
+      "type": "turn.end",
+      "outcome": "completed",
+      "duration_ms": 12756
+    }
+  ],
+  "web_sources": []
+}
