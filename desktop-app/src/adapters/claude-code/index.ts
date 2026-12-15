@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { startCli, cliEnv } from '../cliProcess';
-import { COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, CREDENTIAL_PATHS, personalPaths, workspaceInPersonalFolder } from '../commandRules';
+import { appProfilesPrefix, COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, credentialPaths, personalPaths, workspaceInPersonalFolder } from '../commandRules';
 import { EventQueue } from '../queue';
 import { resolveCli } from '../shellPath';
 import { Adapter, AdapterErrorCode, AgentEvent, AgentRun, CheckResult, McpStdioServer, PermissionLevel, RunResult, StartOptions } from '../types';
@@ -31,13 +31,15 @@ const LEVEL_ALLOWED: Record<PermissionLevel, string[]> = { read: [], edit: [], e
 /**
  * At "Edit files and run commands" every command runs in Claude Code's macOS sandbox (UA-163): it
  * writes only in the folder, its own temporary folder and commandCacheFolder, connects only to
- * COMMAND_DOMAINS and reads no saved credentials and no personal folders. A folder inside a personal
+ * COMMAND_DOMAINS and reads no saved credentials, no personal folders and none of our app's profiles
+ * (a glob: Claude Code's sandbox matches it and everything inside). A folder inside a personal
  * folder (code in Documents) is read again with allowRead, which reopens a path inside a denied one.
  * No command may leave the sandbox, and a sandbox that can't start ends the run instead of running
- * commands unsandboxed.
+ * commands unsandboxed. Claude Code itself runs outside it, so its sign-in folder stays its own;
+ * commands read only its shell snapshots there (shellSnapshots).
  */
-export function commandSandbox(home: string, folder: string): { sandbox: Record<string, unknown> } {
-  const reopened = workspaceInPersonalFolder(folder, home);
+export function commandSandbox(home: string, folder: string, env: NodeJS.ProcessEnv = process.env): { sandbox: Record<string, unknown> } {
+  const reopened = [...workspaceInPersonalFolder(folder, home), shellSnapshots(home, env)];
   return {
     sandbox: {
       enabled: true,
@@ -47,11 +49,21 @@ export function commandSandbox(home: string, folder: string): { sandbox: Record<
       network: { allowedDomains: COMMAND_DOMAINS },
       filesystem: {
         allowWrite: [commandCacheFolder(home)],
-        denyRead: [...CREDENTIAL_PATHS.map((name) => path.join(home, name)), ...personalPaths(home)],
-        ...(reopened.length && { allowRead: reopened }),
+        denyRead: [...credentialPaths(home, env), `${appProfilesPrefix(home)}*`, ...personalPaths(home)],
+        allowRead: reopened,
       },
     },
   };
+}
+
+/**
+ * Where Claude Code keeps the snapshot of the person's shell (their PATH, functions such as nvm,
+ * aliases) that every command sources first, inside the sandbox. Its sign-in folder is denied, so
+ * this one folder in it is read again: without it, commands still run but lose those functions.
+ */
+export function shellSnapshots(home: string, env: NodeJS.ProcessEnv = process.env): string {
+  const configDir = env.CLAUDE_CONFIG_DIR && path.isAbsolute(env.CLAUDE_CONFIG_DIR) ? env.CLAUDE_CONFIG_DIR : path.join(home, '.claude');
+  return path.join(configDir, 'shell-snapshots');
 }
 
 /** The job's MCP setup, in Claude Code's --mcp-config format. */

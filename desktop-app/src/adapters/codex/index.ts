@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { cliEnv, startCli } from '../cliProcess';
-import { COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, CREDENTIAL_PATHS, PERSONAL_PATHS } from '../commandRules';
+import { appProfilesPrefix, COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, credentialPaths, personalPaths } from '../commandRules';
 import { EventQueue } from '../queue';
 import { resolveCli } from '../shellPath';
 import { Adapter, AdapterErrorCode, AgentEvent, AgentRun, CheckResult, McpStdioServer, PermissionLevel, RunResult, StartOptions } from '../types';
@@ -38,8 +38,17 @@ export function toml(value: unknown): string {
   return String(value);
 }
 
-/** Saved credentials and personal folders, which no command reads at any level. */
-const deniedReads = (home: string) => Object.fromEntries([...CREDENTIAL_PATHS, ...PERSONAL_PATHS].map((name) => [path.join(home, name), 'deny']));
+/**
+ * Saved credentials, our app's profiles and personal folders, which no command reads at any level.
+ * The profiles are globs, which Codex takes for denied reads only: one denies the folders
+ * themselves, the other ("/**" after it) what is inside them. Each alone leaves the other open
+ * (probed).
+ */
+const deniedReads = (home: string) => Object.fromEntries([
+  ...credentialPaths(home),
+  `${appProfilesPrefix(home)}*`, `${appProfilesPrefix(home)}*/**`,
+  ...personalPaths(home),
+].map((target) => [target, 'deny']));
 
 function realPath(target: string): string {
   try {

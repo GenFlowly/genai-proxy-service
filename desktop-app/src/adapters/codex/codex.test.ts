@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import { describeConformance } from '../../../test/adapters/conformance';
 import { FAKE_CLI_ENV, FAKE_CLI_PATH, fixturePath, runFakeCli, SCENARIOS } from '../../../test/fake-cli/fakeCli';
-import { COMMAND_DOMAINS, commandCacheFolder, CREDENTIAL_PATHS, PERSONAL_PATHS } from '../commandRules';
+import { appProfilesPrefix, COMMAND_DOMAINS, commandCacheFolder, credentialPaths, personalPaths } from '../commandRules';
 import type { AgentEvent } from '../types';
 import { codexArgs, createCodexAdapter, DISABLED_FEATURES, LEVEL_DETAILS, LEVEL_FLAGS, LEVEL_NOTES, modelAndEffort, permissionProfile, PROFILE, toml } from './index';
 import { CodexParser, errorCode, UnsupportedOutput, unwrapCommand } from './parser';
@@ -94,7 +94,21 @@ describe('Codex: the permission mapping', () => {
   const home = '/Users/someone';
   // A folder that doesn't exist resolves to itself; the folder's own entry follows the denials.
   const folder = '/Users/someone/code/site';
-  const denied = Object.fromEntries([...CREDENTIAL_PATHS, ...PERSONAL_PATHS].map((name) => [path.join(home, name), 'deny']));
+  const profiles = appProfilesPrefix(home);
+  const denied = Object.fromEntries([...credentialPaths(home), `${profiles}*`, `${profiles}*/**`, ...personalPaths(home)].map((target) => [target, 'deny']));
+
+  it.each(['read', 'edit', 'edit_and_run'] as const)("%s: denies our app's profiles, the Keychain's files, other sign-ins and npm's and git's tokens (UA-234)", (level) => {
+    const filesystem = permissionProfile(level, home, folder).filesystem as Record<string, string>;
+    // Two globs: the profile folders themselves, and what is inside them.
+    expect(filesystem['/Users/someone/Library/Application Support/Unbiase Code*']).toBe('deny');
+    expect(filesystem['/Users/someone/Library/Application Support/Unbiase Code*/**']).toBe('deny');
+    for (const name of ['Library/Keychains', '.claude', '.codex', '.config/gh', '.local/share/opencode', '.local/state/opencode', '.config/opencode', '.npmrc', '.git-credentials']) {
+      expect(filesystem[path.join(home, name)]).toBe('deny');
+    }
+    // Only denied reads are globs: Codex takes no other.
+    for (const [target, access] of Object.entries(filesystem)) if (target.includes('*')) expect(access).toBe('deny');
+    expect(filesystem[path.join(home, '.gitconfig')]).toBeUndefined();
+  });
 
   it('Read only: the read-only sandbox, no network, no saved credentials or personal folders; the folder readable', () => {
     expect(permissionProfile('read', home, folder)).toEqual({ extends: ':read-only', filesystem: { ...denied, [folder]: 'read' } });
@@ -192,6 +206,7 @@ describe('Codex: the run', () => {
     const run = await envSeen('edit_and_run');
     expect(run.TMPDIR).toMatch(/\/unbiase-codex-[^/]+\/$/);
     expect(run.npm_config_cache).toBe(path.join(commandCacheFolder(os.homedir()), 'npm'));
+    expect(run.NPM_CONFIG_USERCONFIG).toBe('/dev/null');
     expect(run.GENFLOWLY_SECRET_THING).toBeUndefined();
     // The run's temporary folder goes with it.
     expect(fs.existsSync(run.TMPDIR)).toBe(false);

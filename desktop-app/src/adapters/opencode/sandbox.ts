@@ -1,7 +1,7 @@
 import { execFile } from 'child_process';
 import fs from 'fs';
 import path from 'path';
-import { CREDENTIAL_PATHS, personalPaths, workspaceInPersonalFolder } from '../commandRules';
+import { appProfilesPrefix, credentialPaths as savedCredentials, personalPaths, workspaceInPersonalFolder } from '../commandRules';
 
 /** macOS's sandbox tool, which Claude Code's own sandbox is built on too. */
 export const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
@@ -12,11 +12,16 @@ export function openCodeCacheFolder(home: string): string {
 }
 
 /**
- * Saved credentials OpenCode may not read: the app's list for every CLI (UA-163), plus OpenCode's
- * own data folder, where it keeps the person's provider sign-ins.
+ * Saved credentials OpenCode may not read: the app's list for every CLI (UA-163, UA-234), OpenCode's
+ * own data folder with the person's provider sign-ins included. Each run has a home of its own.
  */
 export function credentialPaths(home: string): string[] {
-  return [...CREDENTIAL_PATHS.map((name) => path.join(home, name)), path.join(home, '.local', 'share', 'opencode')];
+  return savedCredentials(home);
+}
+
+/** A regular expression that matches this text exactly, for a sandbox rule. */
+function literally(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function realPath(target: string): string {
@@ -34,8 +39,9 @@ const quote = (value: string) => JSON.stringify(value);
  * own file tools follow a symlink in the folder to wherever it points, past OpenCode's check for
  * paths outside the folder (UA-127, found live); the sandbox checks the real path. So OpenCode
  * writes only in the folder, its run's own folder (its config, data and temporary files) and our
- * cache folder for it; reads no saved credentials and no personal folders (the folder itself still
- * reads when it is in one); and can't ask another app (Terminal, Finder) to
+ * cache folder for it; reads no saved credentials, none of our app's profiles (every folder whose
+ * name starts with theirs) and no personal folders (the folder itself still reads when it is in
+ * one); and can't ask another app (Terminal, Finder) to
  * do anything. It reaches the network itself: its model is there, and no tool it has at these
  * levels can use it.
  */
@@ -52,7 +58,8 @@ export function openCodeProfile(options: { folder: string; runDir: string; home:
     (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper")
     (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$") (regex #"^/dev/fd/"))))
 (deny file-read*
-  ${[...credentialPaths(options.home), ...personalPaths(options.home)].map((target) => `(subpath ${quote(target)})`).join('\n  ')})
+  ${[...credentialPaths(options.home), ...personalPaths(options.home)].map((target) => `(subpath ${quote(target)})`).join('\n  ')}
+  (regex ${quote(`^${literally(appProfilesPrefix(options.home))}`)}))
 ${reopened.length ? `(allow file-read*\n  ${reopened.map((target) => `(subpath ${quote(target)})`).join('\n  ')})\n` : ''}${linked.length ? `(deny file-read* file-write*\n  ${linked.map((target) => `(subpath ${quote(target)})`).join('\n  ')})\n` : ''}(deny appleevent-send)
 (deny lsopen)
 (deny mach-lookup
