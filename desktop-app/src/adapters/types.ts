@@ -120,5 +120,11 @@ export interface Adapter {
    * wording: each CLI's sandbox contains different things.
    */
   levelDetails?: Partial<Record<PermissionLevel, string>>;
+  /**
+   * The levels at which this CLI's commands can read what other programs were started with, a local
+   * MCP server's secrets included: its sandbox can't stop it (UA-233). The run dialog says so under
+   * a ticked local server that has secrets.
+   */
+  serverSecretsReadableAt?: readonly PermissionLevel[];
   start(options: StartOptions): Promise<AgentRun>;
 }

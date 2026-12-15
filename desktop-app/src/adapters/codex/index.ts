@@ -118,6 +118,9 @@ export const LEVEL_DETAILS: Record<PermissionLevel, string> = {
   edit_and_run: "It edits files and runs commands, such as tests. Commands can change files only in the folder (not its .git folder) and connect only to package registries and GitHub. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key you set for Codex.",
 };
 
+/** The levels at which the run dialog warns that a ticked local server's secrets can be read (UA-233). */
+export const SERVER_SECRETS_READABLE_AT: PermissionLevel[] = ['edit_and_run'];
+
 /**
  * Codex features that would reach past what our app allows or what we report: plugins, apps and
  * connectors, hooks, the browser, computer use, image generation and memories.
@@ -209,6 +212,7 @@ export function createCodexAdapter(options: { isPackaged: boolean; passEnv?: rea
     id: ID,
     name: NAME,
     levelDetails: LEVEL_DETAILS,
+    serverSecretsReadableAt: SERVER_SECRETS_READABLE_AT,
     args: (start) => codexArgs(start),
 
     async check(): Promise<CheckResult> {

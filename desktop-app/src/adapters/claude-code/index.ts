@@ -93,6 +93,9 @@ export const LEVEL_DETAILS: Partial<Record<PermissionLevel, string>> = {
   edit_and_run: "It edits files and runs commands, such as tests. Commands can change files only in the folder and connect only to package registries and GitHub. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key you set for Claude Code.",
 };
 
+/** The levels at which the run dialog warns that a ticked local server's secrets can be read (UA-233). */
+export const SERVER_SECRETS_READABLE_AT: PermissionLevel[] = ['edit_and_run'];
+
 /**
  * None of the person's own Claude Code settings or MCP servers: our app decides what it may do.
  * --strict-mcp-config keeps every MCP server but the job's out, even with none.
@@ -165,6 +168,7 @@ export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?
     id: ID,
     name: NAME,
     levelDetails: LEVEL_DETAILS,
+    serverSecretsReadableAt: SERVER_SECRETS_READABLE_AT,
     args,
 
     async check(): Promise<CheckResult> {

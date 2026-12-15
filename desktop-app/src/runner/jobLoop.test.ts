@@ -46,6 +46,7 @@ function job(overrides: Partial<Job> = {}, settings: Partial<Job['settings']> = 
 function fakeAdapter(behaviour: {
   check?: CheckResult; hold?: boolean; result?: Partial<RunResult>;
   levelDetails?: Adapter['levelDetails']; levels?: Adapter['levels']; levelsNote?: string;
+  serverSecretsReadableAt?: Adapter['serverSecretsReadableAt'];
 } = {}) {
   const starts: StartOptions[] = [];
   const runs: { stopped: boolean }[] = [];
@@ -54,6 +55,7 @@ function fakeAdapter(behaviour: {
     ...(behaviour.levelDetails && { levelDetails: behaviour.levelDetails }),
     ...(behaviour.levels && { levels: behaviour.levels }),
     ...(behaviour.levelsNote && { levelsNote: behaviour.levelsNote }),
+    ...(behaviour.serverSecretsReadableAt && { serverSecretsReadableAt: behaviour.serverSecretsReadableAt }),
     check: async () => behaviour.check ?? { installed: true, version: '1.0.0', signedIn: true },
     args: () => [],
     async start(options): Promise<AgentRun> {
@@ -318,6 +320,16 @@ describe('JobLoop', () => {
       t.loop.start();
       await until(() => t.finished.length === 1);
       expect(t.approvals[0].levelDetails).toEqual({ edit: 'It edits with patches only.' });
+      expect(t.approvals[0].serverSecretsReadableAt).toBeUndefined();
+    });
+
+    it("the dialog learns at which levels the coding agent's commands can read a local server's secrets (UA-233)", async () => {
+      const t = setup([job({ preferences: { level: null, source: 'none', conversationId: 'C1', projectId: 'P1' } })],
+        { serverSecretsReadableAt: ['edit_and_run'] }, { approval: { level: 'edit', remember: 'run', servers: [] } });
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      expect(t.approvals[0].serverSecretsReadableAt).toEqual(['edit_and_run']);
     });
 
     it('"remember for this chat" saves the level in our app', async () => {

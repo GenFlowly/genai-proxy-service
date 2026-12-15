@@ -257,7 +257,18 @@ test.describe('Coding jobs, CI mode', () => {
     for (const box of await boxes.all()) await expect(box).not.toBeChecked();
     await keepScreenshot(dialog, 'run-dialog-servers');
     await dialog.locator('input[name=server][value="connector:mcp-github"]').check();
+    // UA-233: under the ticked local server, which has a secret, a line says the run's commands can
+    // read it, only while "Edit files and run commands" is chosen. It never stops the run.
+    const exposed = dialog.locator('label:has(input[value="local:lms_fake"]) [data-testid="secrets-exposed"]');
+    await dialog.locator('input[name=level][value=edit_and_run]').check();
+    await expect(exposed).toBeHidden();
     await dialog.locator('input[name=server][value="local:lms_fake"]').check();
+    await expect(exposed).toBeVisible();
+    await expect(exposed).toHaveText("Its secrets can be read by this run's commands.");
+    await expect(dialog.locator('[data-testid="secrets-exposed"]')).toHaveCount(1);
+    await keepScreenshot(dialog, 'run-dialog-secrets-exposed');
+    await dialog.locator('input[name=level][value=edit]').check();
+    await expect(exposed).toBeHidden();
     await dialog.getByRole('button', { name: 'Run' }).click();
 
     await expect.poll(() => job.status, { timeout: 30_000 }).toBe('finished');

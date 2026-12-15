@@ -1,5 +1,5 @@
 import { ApprovalRequest } from '../runner/jobLoop';
-import { APPROVE_URL, approvalPage, parseApproval, SECRET_URL, secretPage } from './jobDialogs';
+import { APPROVE_URL, approvalPage, parseApproval, SECRET_URL, SECRETS_EXPOSED, secretPage } from './jobDialogs';
 
 const REQUEST: ApprovalRequest = {
   agentName: 'Site <fixer>', stepName: 'Fix the build', cli: 'Claude Code', folder: '/Users/a/site',
@@ -51,6 +51,34 @@ describe("the run dialog's MCP servers", () => {
     const page = html(approvalPage({ ...REQUEST, note: 'OpenCode <can\'t> run commands here.' }));
     expect(page).toContain(`<p class="note">OpenCode &lt;can't&gt; run commands here.</p>`);
     expect(html(approvalPage(REQUEST))).not.toContain('class="note"');
+  });
+
+  it("says under a local server with secrets that the run's commands can read them, while such a level is chosen (UA-233)", () => {
+    const request: ApprovalRequest = {
+      ...REQUEST, cli: 'Codex', levels: ['read', 'edit', 'edit_and_run'], serverSecretsReadableAt: ['edit_and_run'],
+      servers: [
+        { kind: 'connector', id: 'deepwiki', name: 'DeepWiki' },
+        { kind: 'local', id: 'lms_1', name: 'Browser', hasSecrets: true },
+        { kind: 'local', id: 'lms_2', name: 'Notes' },
+      ],
+    };
+    const page = html(approvalPage(request));
+    expect(SECRETS_EXPOSED).toBe("Its secrets can be read by this run's commands.");
+    // One line, under the local server that has secrets; not under a connector or a server without any.
+    expect(page.match(/data-testid="secrets-exposed"/g)).toHaveLength(1);
+    expect(page).toContain(`<span>Browser<small>On this Mac</small><small class="exposed" data-testid="secrets-exposed">${SECRETS_EXPOSED}</small></span>`);
+    expect(page).toContain('<span>Notes<small>On this Mac</small></span>');
+    // Only the levels whose commands can read it mark themselves; the stylesheet shows the line
+    // when one of them and the server are both ticked, and hides it otherwise. It never blocks the run.
+    expect(page).toContain('<input type="radio" name="level" value="edit_and_run" data-exposes>');
+    expect(page).not.toMatch(/value="(read|edit)"[^>]*data-exposes/);
+    expect(page).toContain('small.exposed{display:none;');
+    expect(page).toContain('form:has(input[name=level][data-exposes]:checked) label:has(input[name=server]:checked) small.exposed{display:block}');
+    expect(parseApproval(`${APPROVE_URL}run?level=edit_and_run&remember=chat&server=local:lms_1`, request)).toEqual({ level: 'edit_and_run', remember: 'chat', servers: [{ kind: 'local', id: 'lms_1' }] });
+    // A coding agent whose commands can't read it (OpenCode) shows no line, and no level marks itself.
+    const other = html(approvalPage({ ...request, cli: 'OpenCode', serverSecretsReadableAt: undefined }));
+    expect(other).not.toContain('data-testid="secrets-exposed"');
+    expect(other).not.toMatch(/name="level"[^>]*data-exposes/);
   });
 
   it('lists the servers it may use, none ticked, saying which are on this Mac', () => {

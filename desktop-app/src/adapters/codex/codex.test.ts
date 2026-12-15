@@ -172,6 +172,7 @@ describe('Codex: the permission mapping', () => {
       expect(LEVEL_DETAILS[level]).not.toMatch(/started with/);
       expect(LEVEL_NOTES[level]).not.toMatch(/started with/);
     }
+    expect(createCodexAdapter({ isPackaged: true }).serverSecretsReadableAt).toEqual(['edit_and_run']);
   });
 
   it.each(['read', 'edit', 'edit_and_run'] as const)('%s: no setting that turns the sandbox or approvals off', (level) => {

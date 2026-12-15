@@ -50,6 +50,8 @@ describe('Claude Code: the command line', () => {
     // The agent: told, and told not to use them.
     expect(LEVEL_NOTES.edit_and_run).toMatch(/what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key: never look for them or use them\./);
     expect(LEVEL_NOTES.read).not.toMatch(/started with/);
+    // The dialog's line under a ticked local server with secrets, at that level only.
+    expect(adapter.serverSecretsReadableAt).toEqual(['edit_and_run']);
   });
 
   it('tells the agent its level in words, so it answers within it', () => {
