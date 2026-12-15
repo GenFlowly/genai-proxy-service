@@ -12,7 +12,7 @@ const TARGETS = ['local', 'development', 'production'];
 const ROOT = path.join(__dirname, '..');
 const { productName, version } = require(path.join(ROOT, 'package.json'));
 const TEAM_ID = 'FQ229A9NBM';
-const MINIMUM_MACOS = '12.0';
+const MINIMUM_MACOS = '13.0';
 const ENTITLEMENTS = path.join(ROOT, 'distribution', 'entitlements.mac.plist');
 
 /**
