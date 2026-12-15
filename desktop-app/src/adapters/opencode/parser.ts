@@ -49,8 +49,6 @@ export class OpenCodeParser {
 
   /** The run's last step ended with "stop": OpenCode was done, not cut off. */
   sawStop = false;
-  /** Commands OpenCode ran (not those it refused). */
-  commandsRun = 0;
   error?: { code: AdapterErrorCode; type: string; text: string };
 
   constructor(private readonly folder: string, servers: McpStdioServer[] = []) {
@@ -182,7 +180,6 @@ export class OpenCodeParser {
       const command = str(input.command);
       if (refused) return [{ type: 'command', status: 'refused', id, command, text: excerpt(reason) }];
       const exitCode = typeof details.exit === 'number' ? details.exit : failed ? 1 : 0;
-      this.commandsRun++;
       return [
         { type: 'command', status: 'started', id, command },
         { type: 'command', status: 'finished', id, command, exitCode, output: excerpt(failed ? reason || output : output) },

@@ -5,7 +5,8 @@ import { describeConformance } from '../../../test/adapters/conformance';
 import { FAKE_CLI_ENV, FAKE_CLI_PATH, fixturePath } from '../../../test/fake-cli/fakeCli';
 import { LEVEL_NOTES } from '../claude-code';
 import { AgentEvent, PERMISSION_LEVELS } from '../types';
-import { createOpenCodeAdapter, FORBIDDEN_FLAGS, LEVEL_AGENTS, LEVEL_BLOCKED, LEVEL_FLAGS, LEVEL_TOOLS, RUN_FOLDER_PREFIX, runConfig, runEnv, SESSION_TITLE, sweepRunFolders } from './index';
+import { createOpenCodeAdapter, FORBIDDEN_FLAGS, LEVEL_AGENTS, LEVEL_BLOCKED, LEVEL_FLAGS, LEVEL_TOOLS, LEVELS, LEVELS_NOTE, RUN_FOLDER_PREFIX, runConfig, runEnv, SESSION_TITLE, sweepRunFolders } from './index';
+import { openCodeCacheFolder } from './sandbox';
 import { OpenCodeParser, UnsupportedOutput } from './parser';
 
 describeConformance({
@@ -38,7 +39,6 @@ const config = (level: (typeof PERMISSION_LEVELS)[number], extra: Partial<Parame
     permissions: { action: string; resource: string; effect: string }[];
     policies: { action: string; resource: string; effect: string }[];
     default_agent: string;
-    shell?: string;
     [key: string]: unknown;
   };
 
@@ -71,12 +71,20 @@ describe('OpenCode: the permission mapping', () => {
     expect(c.permissions).toEqual([{ action: '*', resource: '*', effect: 'deny' }]);
   });
 
-  it('gives the levels exactly these tools', () => {
+  it('gives the levels exactly these tools: none runs commands', () => {
     expect(LEVEL_TOOLS).toEqual({
       read: ['read', 'grep', 'glob'],
       edit: ['read', 'grep', 'glob', 'edit'],
-      edit_and_run: ['read', 'grep', 'glob', 'edit', 'shell'],
+      edit_and_run: ['read', 'grep', 'glob', 'edit'],
     });
+  });
+
+  it('offers Read only and Edit files, and says why not Edit files and run commands', () => {
+    const adapter = createOpenCodeAdapter({ isPackaged: true });
+    expect(adapter.levels).toEqual(['read', 'edit']);
+    expect(LEVELS).toEqual(['read', 'edit']);
+    expect(adapter.levelsNote).toBe(LEVELS_NOTE);
+    expect(LEVELS_NOTE).toMatch(/can't run commands/);
   });
 
   it.each(PERMISSION_LEVELS)('%s: policies block what the level must never do, and saved approvals', (level) => {
@@ -86,11 +94,11 @@ describe('OpenCode: the permission mapping', () => {
     ]);
     expect(LEVEL_BLOCKED.read).toEqual(['edit', 'shell', 'external_directory']);
     expect(LEVEL_BLOCKED.edit).toEqual(['shell', 'external_directory']);
-    expect(LEVEL_BLOCKED.edit_and_run).toEqual(['external_directory']);
+    expect(LEVEL_BLOCKED.edit_and_run).toEqual(['shell', 'external_directory']);
   });
 
   it.each(PERMISSION_LEVELS)('%s: never a setting that allows everything', (level) => {
-    const c = config(level, { servers: [{ name: 'fake-local', kind: 'local', command: 'node', args: [] }], shell: '/run/zsh' });
+    const c = config(level, { servers: [{ name: 'fake-local', kind: 'local', command: 'node', args: [] }] });
     const all = [...c.permissions, ...Object.values(c.agents).flatMap((a) => a.permissions)];
     expect(all.filter((r) => r.effect === 'allow' && (r.action === '*' || r.action.startsWith('*')))).toEqual([]);
     expect(all.some((r) => r.effect === 'ask')).toBe(false);
@@ -102,16 +110,19 @@ describe('OpenCode: the permission mapping', () => {
     expect(config('read')).toMatchObject({ formatter: false, lsp: false, share: 'disabled', autoupdate: false, instructions: ['/run/level.md'] });
   });
 
-  it('gives a sandboxed shell only where commands run, and the turn cap as the agent\'s steps', () => {
-    expect(config('edit_and_run', { shell: '/run/zsh' }).shell).toBe('/run/zsh');
-    expect(config('edit').shell).toBeUndefined();
+  it('sets no shell, and the turn cap as the agent\'s steps', () => {
+    expect(config('edit')).not.toHaveProperty('shell');
     expect(config('edit', { maxTurns: 6 }).agents['unbiase-edit'].steps).toBe(6);
   });
 
-  it("switches off the person's OpenCode config, the project's, Claude Code's files and updates; ours is the whole config", () => {
-    const env = runEnv('/run/config', { a: 1 });
+  it("gives OpenCode a home of the run's own: none of the person's config, data or sign-ins; the project's config, Claude Code's files and updates off; ours the whole config", () => {
+    const env = runEnv('/run', '/Users/someone', { a: 1 });
     expect(env).toEqual({
       OPENCODE_CONFIG_DIR: '/run/config',
+      XDG_DATA_HOME: '/run/data',
+      XDG_STATE_HOME: '/run/state',
+      XDG_CACHE_HOME: openCodeCacheFolder('/Users/someone'),
+      TMPDIR: '/run/tmp',
       OPENCODE_DISABLE_PROJECT_CONFIG: '1',
       OPENCODE_DISABLE_CLAUDE_CODE: '1',
       OPENCODE_DISABLE_AUTOUPDATE: '1',
@@ -197,18 +208,30 @@ describe('OpenCode: a run on the fake CLI', () => {
     }
   });
 
-  it('a command that went around the sandboxed shell fails the run, and says so', async () => {
-    // The happy path's lines without the fake CLI's run through the shell: as if OpenCode had
-    // fallen back to /bin/zsh.
-    const bypass = path.join(folder, 'bypass.jsonl');
-    fs.writeFileSync(bypass, fs.readFileSync(fixturePath('opencode', 'happy-path'), 'utf8').split('\n').filter((l) => !l.startsWith('{"shell"')).join('\n'));
-    process.env.FAKE_CLI_FIXTURE = bypass;
-    const run = await createOpenCodeAdapter({ isPackaged: false, passEnv: ['FAKE_CLI_FIXTURE'], tempDir: temp }).start({ prompt: 'p', folder, level: 'edit_and_run' });
+  it('runs OpenCode in the sandbox, with the profile in the run folder', async () => {
+    const wrapper = path.join(folder, 'wrap.sh');
+    // The CLI started is sandbox-exec; what it runs is the CLI: record both.
+    fs.writeFileSync(wrapper, `#!/bin/sh\nprintf '%s\\n' "$@" > "$PWD/argv.txt"\n`, { mode: 0o755 });
+    process.env.GENFLOWLY_CLI_PATH_OPENCODE = wrapper;
+    const run = await createOpenCodeAdapter({ isPackaged: false, tempDir: temp }).start({ prompt: 'p', folder, level: 'edit' });
+    const [runDir] = fs.readdirSync(temp);
+    const profile = fs.readFileSync(path.join(temp, runDir, 'opencode.sb'), 'utf8');
+    for await (const event of run.events) void event;
+    await run.result;
+    expect(fs.readFileSync(path.join(folder, 'argv.txt'), 'utf8').split('\n')[0]).toBe('run');
+    expect(profile).toContain(`(subpath ${JSON.stringify(folder)})`);
+    expect(profile).toContain('(deny file-read*');
+  });
+
+  it("refuses Edit files and run commands, which OpenCode isn't offered, without starting it", async () => {
+    process.env.GENFLOWLY_CLI_PATH_OPENCODE = path.join(folder, 'never-run');
+    const run = await createOpenCodeAdapter({ isPackaged: false, tempDir: temp }).start({ prompt: 'p', folder, level: 'edit_and_run' });
     const events: AgentEvent[] = [];
     for await (const event of run.events) events.push(event);
-    expect(await run.result).toMatchObject({ status: 'failed', error: { code: 'CODING_AGENT_FAILED', params: { reason: 'sandbox_bypassed' } } });
-    expect(events.at(-1)).toMatchObject({ type: 'error', text: expect.stringMatching(/outside the sandbox/) });
-  }, 30_000);
+    expect(await run.result).toMatchObject({ status: 'failed', error: { code: 'CODING_AGENT_FAILED', params: { reason: 'level_unavailable' } } });
+    expect(events).toEqual([{ type: 'error', code: 'CODING_AGENT_FAILED', text: LEVELS_NOTE }]);
+    expect(fs.readdirSync(temp)).toEqual([]);
+  });
 
   it("a leftover run folder is swept only once the app that made it is gone", () => {
     const mine = fs.mkdtempSync(path.join(temp, RUN_FOLDER_PREFIX));
@@ -278,12 +301,11 @@ describe('OpenCode: every recorded line', () => {
   });
 
   it('edit files: the edit, and each command the level refused, never started', () => {
-    const { events, parser } = parse('edit-files');
+    const { events } = parse('edit-files');
     expect(events.filter((e) => e.type === 'file_edit')).toEqual([{ type: 'file_edit', path: '/Users/dev/demo/README.md' }]);
     const commands = events.filter((e) => e.type === 'command');
     expect(commands.map((c) => (c as { status: string }).status)).toEqual(['refused', 'refused', 'refused']);
     expect(commands[1]).toMatchObject({ command: 'git status', text: 'Blocked by configuration policy' });
-    expect(parser.commandsRun).toBe(0);
   });
 
   it('a failing command keeps its exit code; a dropped connection is the run\'s error, retries carry nothing', () => {

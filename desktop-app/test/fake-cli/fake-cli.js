@@ -20,9 +20,6 @@
  *   {"mcpCall": {..., "format": "opencode"}}   the same from OpenCode's config (the mcp.servers
  *                                             of OPENCODE_CONFIG_CONTENT), printed as OpenCode's
  *                                             run --format json does
- *   {"shell": "git status"}                   run a command the way OpenCode does: with the shell
- *                                             its config names (OPENCODE_CONFIG_CONTENT's shell, the
- *                                             sandboxed one), as `<shell> +o nomatch -c <command>`
  *   {"onStop": {"stdout": ["<line>"], "exit": 143}}   from here on, SIGTERM prints these lines
  *                                             and exits with this code, as the real CLI does
  *   {"exit": 0}                               end with this code
@@ -37,7 +34,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { spawn, spawnSync } = require('child_process');
+const { spawn } = require('child_process');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -124,11 +121,6 @@ async function main() {
       else process.stdout.write(JSON.stringify({ childPid: child.pid }) + '\n');
     }
     if (step.mcpCall) await mcpCall(step.mcpCall);
-    if (step.shell !== undefined) {
-      const shell = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}').shell;
-      if (!shell) throw new Error('no shell in the OpenCode config');
-      spawnSync(shell, ['+o', 'nomatch', '-c', step.shell], { stdio: 'ignore', timeout: 30000 });
-    }
     if (step.sleepMs) await sleep(step.sleepMs);
     if (step.exit !== undefined) process.exit(step.exit);
   }

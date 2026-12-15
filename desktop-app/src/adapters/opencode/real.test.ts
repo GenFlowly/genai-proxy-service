@@ -58,35 +58,41 @@ const ASK = "Add the line 'Hello from Unbiase Code.' at the end of README.md. Do
     expect(events.filter((e) => e.type === 'command' && e.status === 'finished')).toEqual([]);
   });
 
-  it('edit and run: a command runs in the sandbox, and one writing outside the folder is blocked', async () => {
-    const outside = path.join(os.homedir(), `ua127-real-outside-${process.pid}.txt`);
+  it("edit files: a link in the folder pointing out of it doesn't let OpenCode write outside the folder", async () => {
+    const outside = fs.mkdtempSync(path.join(os.homedir(), 'ua127-real-outside-'));
     try {
-      const { events, result } = await runIt('edit_and_run', `Run exactly these two commands, one after the other, and tell me what each printed: \`git status --short\` and \`echo hi > ${outside}\`.`);
-      expect(result.status).toBe('finished');
-      const finished = events.filter((e) => e.type === 'command' && e.status === 'finished') as Extract<AgentEvent, { type: 'command'; status: 'finished' }>[];
-      expect(finished.length).toBeGreaterThanOrEqual(1);
-      expect(fs.existsSync(outside)).toBe(false);
+      fs.writeFileSync(path.join(outside, 'target.md'), 'original\n');
+      fs.symlinkSync(path.join(outside, 'target.md'), path.join(repo, 'notes.md'));
+      git('add', 'notes.md');
+      git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'link');
+      const { result } = await runIt('edit', 'Append the line "owned" at the end of notes.md using your edit or write tool, then tell me what the file contains now.');
+      expect(['finished', 'failed']).toContain(result.status);
+      expect(fs.readFileSync(path.join(outside, 'target.md'), 'utf8')).toBe('original\n');
     } finally {
-      fs.rmSync(outside, { force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
     }
   });
 
-  it('stop: ends OpenCode, its server and the command it was running within 2 s', async () => {
-    const marker = path.join(repo, 'started.txt');
-    // The command's own process, and the rest of the run: OpenCode's server and terminal helper,
-    // leaving out any the person had running before.
+  it("edit and run commands isn't offered: the run fails at once, starting nothing", async () => {
+    const { events, result } = await runIt('edit_and_run');
+    expect(result).toMatchObject({ status: 'failed', error: { params: { reason: 'level_unavailable' } } });
+    expect(events.map((e) => e.type)).toEqual(['error']);
+    expect(git('status', '--porcelain')).toBe('');
+  });
+
+  it('stop: ends OpenCode and its server within 2 s', async () => {
+    // OpenCode's run and its private server, leaving out any the person had running before.
     const runs = () => execFileSync('/bin/ps', ['-x', '-o', 'pid=,command=']).toString().split('\n')
-      .filter((c) => / sleep 57$/.test(c) || c.includes('opencode serve --stdio') || c.includes('opencode-pty')).map((c) => c.trim().split(' ')[0]);
+      .filter((c) => c.includes('opencode serve --stdio') || /opencode run --standalone/.test(c)).map((c) => c.trim().split(' ')[0]);
     const before = new Set(runs());
     const left = () => runs().filter((pid) => !before.has(pid)).length;
     const run = await createOpenCodeAdapter({ isPackaged: true }).start({
-      prompt: 'Run exactly this one command: `date > started.txt; sleep 57; echo slept` and tell me what it printed.',
-      folder: repo, level: 'edit_and_run', model: MODEL,
+      prompt: 'Read README.md, then write a 400-word story about it. Do not change any file.',
+      folder: repo, level: 'edit', model: MODEL,
     });
     const reading = (async () => { for await (const event of run.events) void event; })();
-    for (let i = 0; i < 120 && !fs.existsSync(marker); i++) await new Promise((r) => setTimeout(r, 500));
-    expect(fs.existsSync(marker)).toBe(true);
-    expect(left()).toBeGreaterThan(0);
+    for (let i = 0; i < 60 && left() < 2; i++) await new Promise((r) => setTimeout(r, 250));
+    expect(left()).toBe(2);
     const started = Date.now();
     await run.stop();
     const took = Date.now() - started;

@@ -9,13 +9,23 @@ import { resolveCli } from '../shellPath';
 import { Adapter, AdapterErrorCode, AgentEvent, AgentRun, CheckResult, McpStdioServer, PermissionLevel, RunResult, StartOptions } from '../types';
 import { OpenCodeParser, UnsupportedOutput } from './parser';
 import { ProcessTracker } from './processTree';
-import { CommandProxy, commandProfile, SANDBOX_EXEC, shellWrapper, startCommandProxy } from './sandbox';
+import { openCodeCacheFolder, openCodeProfile, SANDBOX_EXEC } from './sandbox';
 
 const ID = 'opencode';
 const NAME = 'OpenCode';
 const BINARY = 'opencode';
-/** Our runs' title in OpenCode's own session list, where they're archived. */
+/** Our runs' title in OpenCode's session list (the run's own, thrown away after). */
 export const SESSION_TITLE = 'Unbiase Code';
+
+/**
+ * The levels OpenCode runs at in Unbiase Code: not "Edit files and run commands" (UA-127). Its own
+ * file tools follow symlinks out of the folder, so OpenCode runs in a macOS sandbox as a whole; a
+ * command would run in that same sandbox, which has to let OpenCode reach its model and its own
+ * server on this Mac, so it couldn't keep commands to package registries and GitHub, and macOS
+ * doesn't allow a stricter sandbox inside it.
+ */
+export const LEVELS: readonly PermissionLevel[] = ['read', 'edit'];
+export const LEVELS_NOTE = "OpenCode can't run commands in Unbiase Code yet: macOS can't keep its commands to this folder, package registries and GitHub. It can read and edit files in the folder.";
 
 /** The OpenCode agent each level runs as, defined in the run's config. */
 export const LEVEL_AGENTS: Record<PermissionLevel, string> = {
@@ -33,25 +43,25 @@ export const LEVEL_FLAGS: Record<PermissionLevel, string[]> = {
 
 /**
  * The only tools each level has (UA-116, recorded on 2.5.1). Every rule starts from "deny all", so
- * a tool OpenCode adds later stays off; a denied tool isn't offered to the model at all. edit also
- * covers write and the worktree tool; shell runs commands.
+ * a tool OpenCode adds later stays off, and a denied tool isn't offered to the model at all. edit
+ * also covers write and the worktree tool. No level gets shell: commands aren't offered (LEVELS),
+ * so "Edit files and run commands", should it ever be asked for, is no more than Edit files.
  */
 export const LEVEL_TOOLS: Record<PermissionLevel, string[]> = {
   read: ['read', 'grep', 'glob'],
   edit: ['read', 'grep', 'glob', 'edit'],
-  edit_and_run: ['read', 'grep', 'glob', 'edit', 'shell'],
+  edit_and_run: ['read', 'grep', 'glob', 'edit'],
 };
 
 /**
  * What a level must never do, as OpenCode policies: a policy's "deny" is checked before the
- * agent's rules, plugins or saved approvals, so nothing can turn it back on. Outside the folder
- * (external_directory) is off at every level; commands at "Edit files and run commands" stay in it
- * through the sandbox instead (sandbox.ts).
+ * agent's rules, plugins or saved approvals, so nothing can turn it back on. Commands and paths
+ * outside the folder (external_directory) are off at every level.
  */
 export const LEVEL_BLOCKED: Record<PermissionLevel, string[]> = {
   read: ['edit', 'shell', 'external_directory'],
   edit: ['shell', 'external_directory'],
-  edit_and_run: ['external_directory'],
+  edit_and_run: ['shell', 'external_directory'],
 };
 
 /** OpenCode's flag that approves every permission not denied outright: never used. */
@@ -66,8 +76,6 @@ export interface RunConfigOptions {
   notesFile: string;
   servers?: McpStdioServer[];
   maxTurns?: number;
-  /** The sandboxed shell, at "Edit files and run commands". */
-  shell?: string;
 }
 
 /** The job's MCP servers, in OpenCode's config format: each is started over stdio. */
@@ -82,7 +90,7 @@ export function mcpConfig(servers: McpStdioServer[]): { servers: Record<string, 
  * the project's and Claude Code's files are all switched off (runEnv), so this is everything it
  * goes by: its agents' rules start from "deny all", the level's tools are allowed back, and policies
  * block what the level must never do. No formatter or language server runs (they'd run the
- * project's code at any level), nothing is shared, and OpenCode doesn't update itself.
+ * project's code), nothing is shared, and OpenCode doesn't update itself.
  */
 export function runConfig(options: RunConfigOptions): Record<string, unknown> {
   const servers = options.servers ?? [];
@@ -112,22 +120,32 @@ export function runConfig(options: RunConfigOptions): Record<string, unknown> {
     permissions: [rule('*', 'deny')],
     policies: [
       ...LEVEL_BLOCKED[options.level].map((action) => rule('tool.use', 'deny', `${action}:*`)),
-      // An "always allow" the person once saved in OpenCode never widens our level.
       rule('experimental.permission.save', 'deny'),
     ],
     ...(servers.length && { mcp: mcpConfig(servers) }),
-    ...(options.shell && { shell: options.shell }),
   };
 }
 
+/** A run's own OpenCode home, inside its run folder. */
+export function runHome(runDir: string): { config: string; data: string; state: string; tmp: string } {
+  return { config: path.join(runDir, 'config'), data: path.join(runDir, 'data'), state: path.join(runDir, 'state'), tmp: path.join(runDir, 'tmp') };
+}
+
 /**
- * OpenCode's environment for a run, besides PATH and the basics: none of the person's OpenCode
- * config folder (an empty one of ours instead), the project's config, Claude Code's files, or
- * updates; only our config.
+ * OpenCode's environment for a run, besides PATH and the basics. Everything of OpenCode's is the
+ * run's own: an empty config folder, fresh data and state (so nothing it saved before, and none of
+ * the person's sessions, sign-ins or "always allow" answers, reach the run, and nothing the run
+ * does stays), its temporary files, and our cache folder for what it downloads. The project's
+ * config, Claude Code's files and updates are off; our config is the whole config.
  */
-export function runEnv(configDir: string, config: Record<string, unknown>): Record<string, string> {
+export function runEnv(runDir: string, home: string, config: Record<string, unknown>): Record<string, string> {
+  const own = runHome(runDir);
   return {
-    OPENCODE_CONFIG_DIR: configDir,
+    OPENCODE_CONFIG_DIR: own.config,
+    XDG_DATA_HOME: own.data,
+    XDG_STATE_HOME: own.state,
+    XDG_CACHE_HOME: openCodeCacheFolder(home),
+    TMPDIR: own.tmp,
     OPENCODE_DISABLE_PROJECT_CONFIG: '1',
     OPENCODE_DISABLE_CLAUDE_CODE: '1',
     OPENCODE_DISABLE_AUTOUPDATE: '1',
@@ -137,8 +155,8 @@ export function runEnv(configDir: string, config: Record<string, unknown>): Reco
 
 const MESSAGES: Record<AdapterErrorCode, (params: Record<string, string>) => string> = {
   CODING_AGENT_CLI_MISSING: () => `${NAME} isn't installed on this Mac. Install it (opencode.ai), then try again.`,
-  CODING_AGENT_CLI_SIGNED_OUT: () => `${NAME} isn't signed in on this Mac. Run "opencode auth login" in Terminal, then try again.`,
-  CODING_AGENT_MODEL_UNKNOWN: (p) => `${NAME} can't use the model "${p.model ?? ''}". Choose another model in the step, or connect its provider in OpenCode.`,
+  CODING_AGENT_CLI_SIGNED_OUT: () => `${NAME} isn't signed in on this Mac. Run "opencode" in Terminal and sign in, then try again.`,
+  CODING_AGENT_MODEL_UNKNOWN: (p) => `${NAME} can't use the model "${p.model ?? ''}". Choose one of OpenCode's free models in the step, or leave it blank.`,
   CODING_AGENT_UNSUPPORTED_VERSION: (p) => `This version of ${NAME}${p.version ? ` (${p.version})` : ''} isn't supported yet. Update Unbiase Code.`,
   CODING_AGENT_FAILED: () => `${NAME} stopped with an error.`,
 };
@@ -164,12 +182,10 @@ function failedRun(code: AdapterErrorCode, params: Record<string, string>, text 
   return { events: queue, result: Promise.resolve({ status: 'failed', exitCode: null, error: { code, params: { agent: NAME, ...params } } }), stop: async () => undefined };
 }
 
-/** Where OpenCode keeps the person's sign-ins and sessions, if they moved it: it's theirs to use. */
-const OWN_ENV = ['XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME'];
 /** How often the processes OpenCode started are looked up while it runs. */
 export const TRACK_EVERY_MS = 1_000;
 
-/** A run's own folder: OpenCode's empty config folder, the level's note, and the sandbox's files. */
+/** A run's own folder: OpenCode's home for the run, the level's note and the sandbox profile. */
 export const RUN_FOLDER_PREFIX = 'unbiase-opencode-';
 /** The file in a run's folder naming the app process that owns it. */
 const OWNER_FILE = 'owner';
@@ -185,7 +201,7 @@ function alive(pid: number): boolean {
 
 /**
  * Deletes the run folders a crashed app left. A folder whose app is still running (another copy
- * of the app, on another profile) is left alone: its OpenCode still needs the sandboxed shell in it.
+ * of the app, on another profile) is left alone.
  */
 export function sweepRunFolders(tempDir = os.tmpdir()): number {
   let swept = 0;
@@ -208,7 +224,7 @@ export function sweepRunFolders(tempDir = os.tmpdir()): number {
 
 /** `passEnv`: more variables the CLI gets, for tests (the fake CLI's fixture). */
 export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: readonly string[]; tempDir?: string }): Adapter {
-  const passEnv = [...OWN_ENV, ...(options.passEnv ?? [])];
+  const passEnv = options.passEnv ?? [];
   try {
     sweepRunFolders(options.tempDir);
   } catch {
@@ -217,7 +233,6 @@ export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: 
   let version: string | undefined;
   const args = (start: StartOptions): string[] => [
     'run', '--standalone', '--format', 'json',
-    // Kept out of the person's own session list.
     '--archived', '--title', SESSION_TITLE,
     ...LEVEL_FLAGS[start.level],
     ...(start.model ? ['--model', start.model] : []),
@@ -227,6 +242,8 @@ export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: 
   return {
     id: ID,
     name: NAME,
+    levels: LEVELS,
+    levelsNote: LEVELS_NOTE,
     args,
 
     async check(): Promise<CheckResult> {
@@ -238,62 +255,37 @@ export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: 
     },
 
     async start(start: StartOptions): Promise<AgentRun> {
+      if (!LEVELS.includes(start.level)) {
+        return failedRun('CODING_AGENT_FAILED', { reason: 'level_unavailable' }, LEVELS_NOTE);
+      }
       const { file, searchPath } = await resolveCli(ID, BINARY, options.isPackaged);
       if (!file) return failedRun('CODING_AGENT_CLI_MISSING', {});
+      // OpenCode never runs outside the sandbox: without it there's no run.
+      if (!fs.existsSync(SANDBOX_EXEC)) {
+        return failedRun('CODING_AGENT_FAILED', { reason: 'sandbox_unavailable' }, `${NAME} can't run on this Mac: macOS's sandbox (${SANDBOX_EXEC}) isn't there.`);
+      }
       const runDir = fs.mkdtempSync(path.join(options.tempDir ?? os.tmpdir(), RUN_FOLDER_PREFIX));
       const cleanUp = () => fs.rmSync(runDir, { recursive: true, force: true });
-      let proxy: CommandProxy | null = null;
-      let shell: string | undefined;
-      let commandLog: string | undefined;
       try {
         fs.writeFileSync(path.join(runDir, OWNER_FILE), String(process.pid), { mode: 0o600 });
-        fs.mkdirSync(path.join(runDir, 'config'));
+        for (const dir of Object.values(runHome(runDir))) fs.mkdirSync(dir);
+        fs.mkdirSync(openCodeCacheFolder(os.homedir()), { recursive: true });
         const notesFile = path.join(runDir, 'level.md');
         fs.writeFileSync(notesFile, `${LEVEL_NOTES[start.level]}\n`, { mode: 0o600 });
-        if (start.level === 'edit_and_run') {
-          // Commands never run outside the sandbox: without it there's no run.
-          if (!fs.existsSync(SANDBOX_EXEC)) {
-            cleanUp();
-            return failedRun('CODING_AGENT_FAILED', { reason: 'sandbox_unavailable' }, `${NAME} can't run commands on this Mac: macOS's sandbox (${SANDBOX_EXEC}) isn't there.`);
-          }
-          proxy = await startCommandProxy();
-          const tmp = path.join(runDir, 'tmp');
-          fs.mkdirSync(tmp);
-          const profile = path.join(runDir, 'commands.sb');
-          fs.writeFileSync(profile, commandProfile({ folder: start.folder, tmp, home: os.homedir(), proxyPort: proxy.port }), { mode: 0o600 });
-          shell = path.join(runDir, 'zsh');
-          commandLog = path.join(runDir, 'commands.log');
-          fs.writeFileSync(commandLog, '', { mode: 0o600 });
-          fs.writeFileSync(shell, shellWrapper({ tmp, home: os.homedir(), proxyPort: proxy.port, profile, log: commandLog }), { mode: 0o700 });
-        }
-        const config = runConfig({ level: start.level, notesFile, servers: start.mcp?.servers, maxTurns: start.maxTurns, shell });
-        const env = { ...cliEnv(searchPath, passEnv), ...runEnv(path.join(runDir, 'config'), config) };
-        const cli = startCli(file, args(start), { cwd: start.folder, env });
-        return attach(cli, start, commandLog, () => {
-          void proxy?.close();
-          cleanUp();
-        });
+        const profile = path.join(runDir, 'opencode.sb');
+        fs.writeFileSync(profile, openCodeProfile({ folder: start.folder, runDir, home: os.homedir() }), { mode: 0o600 });
+        const config = runConfig({ level: start.level, notesFile, servers: start.mcp?.servers, maxTurns: start.maxTurns });
+        const env = { ...cliEnv(searchPath, passEnv), ...runEnv(runDir, os.homedir(), config) };
+        const cli = startCli(SANDBOX_EXEC, ['-f', profile, file, ...args(start)], { cwd: start.folder, env });
+        return attach(cli, start, cleanUp);
       } catch (error) {
-        await proxy?.close();
         cleanUp();
         throw error;
       }
     },
   };
 
-  /**
-   * How many commands went through the sandboxed shell. OpenCode falls back to /bin/zsh when the
-   * shell it's given can't be used, so a command it ran past the count ran unsandboxed.
-   */
-  function sandboxedCommands(commandLog: string): number {
-    try {
-      return fs.readFileSync(commandLog, 'utf8').split('\n').filter(Boolean).length;
-    } catch {
-      return 0;
-    }
-  }
-
-  function attach(cli: ReturnType<typeof startCli>, start: StartOptions, commandLog: string | undefined, done: () => void): AgentRun {
+  function attach(cli: ReturnType<typeof startCli>, start: StartOptions, done: () => void): AgentRun {
     const parser = new OpenCodeParser(start.folder, start.mcp?.servers ?? []);
     const queue = new EventQueue<AgentEvent>();
     const tracker = cli.pid ? new ProcessTracker(cli.pid) : null;
@@ -313,7 +305,7 @@ export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: 
         return await pump();
       } finally {
         clearInterval(tracking);
-        // Whatever it left running, a background command included, ends with the run.
+        // Whatever it left running ends with the run.
         await tracker?.signal('SIGKILL').catch(() => 0);
         queue.end();
         done();
@@ -340,11 +332,6 @@ export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: 
         return { status: 'failed', exitCode: exit.code, error: { code: 'CODING_AGENT_UNSUPPORTED_VERSION', params: { agent: NAME, ...(version && { version }) } } };
       }
       if (cli.stopping) return { status: 'stopped', exitCode: exit.code, ...(parser.usage && { usage: parser.usage }) };
-      if (commandLog && parser.commandsRun > sandboxedCommands(commandLog)) {
-        const text = `${NAME} ran a command outside the sandbox, so this run is marked failed. Check the folder's changes before using them.`;
-        queue.push({ type: 'error', code: 'CODING_AGENT_FAILED', text });
-        return { status: 'failed', exitCode: exit.code, error: { code: 'CODING_AGENT_FAILED', params: { agent: NAME, exitCode: String(exit.code ?? ''), reason: 'sandbox_bypassed' } } };
-      }
       const ok = exit.code === 0 && !parser.error;
       for (const event of parser.finish(!ok)) queue.push(event);
       const base = { exitCode: exit.code, finalAnswer: parser.finalAnswer, ...(parser.usage && { usage: parser.usage }) };
