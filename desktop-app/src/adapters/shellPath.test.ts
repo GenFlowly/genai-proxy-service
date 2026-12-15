@@ -2,7 +2,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { askLoginShell, commonBinFolders, findOnPath, loginShellPath, resolveCli, withUsualFolders } from './shellPath';
+import { askLoginShell, commonBinFolders, findOnPath, LOGIN_SHELL_LIMIT_MS, loginShellPath, resolveCli, withUsualFolders } from './shellPath';
 
 /** These start a real login shell: on a busy Mac that can take more than Jest's 5 s default. */
 const LOGIN_SHELL_TEST_MS = 30_000;
@@ -45,8 +45,12 @@ describe('finding a coding CLI', () => {
 });
 
 describe('asking the login shell for its PATH', () => {
-  /** A short limit for these tests; the app's is LOGIN_SHELL_LIMIT_MS. */
-  const LIMIT_MS = 1_000;
+  /**
+   * The app's limit. Its startup files must have run by then: they write the pids these tests
+   * check. Idle zsh gets there in 20 ms, but with test:coverage and the e2e suite running, 1 s once
+   * wasn't enough.
+   */
+  const LIMIT_MS = LOGIN_SHELL_LIMIT_MS;
   /** Room for ending the shell on a busy Mac: far less than the startup files would take. */
   const MARGIN_MS = 2_000;
   let zdotdir: string;
