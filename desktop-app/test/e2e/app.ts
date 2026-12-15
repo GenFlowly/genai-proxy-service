@@ -1,5 +1,5 @@
 import { _electron as electron, ElectronApplication, expect, Page, test, TestInfo } from '@playwright/test';
-import { execFileSync } from 'child_process';
+import { ChildProcess, execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -47,11 +47,21 @@ export interface LaunchedApp {
   userDataDir: string;
 }
 
+/**
+ * The test's launches, and the temp profiles launchApp made for them, for closeApp to clean up. The
+ * app's process is kept as launched: Playwright's handle to it is gone once the app is closed.
+ */
+const launches: { profile: string; app?: ElectronApplication; process?: ChildProcess }[] = [];
+const tempProfiles = new Set<string>();
+
 /** Starts the built app. In CI mode pass the fake server's page as startUrl. */
 export async function launchApp(
   options: { startUrl?: string; userDataDir?: string; env?: Record<string, string> } = {},
 ): Promise<LaunchedApp> {
   const userDataDir = options.userDataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-e2e-'));
+  if (!options.userDataDir) tempProfiles.add(userDataDir);
+  const launch: (typeof launches)[number] = { profile: userDataDir };
+  launches.push(launch);
   const env: Record<string, string> = {
     ...(process.env as Record<string, string>),
     GENFLOWLY_USER_DATA_DIR: userDataDir,
@@ -61,6 +71,8 @@ export async function launchApp(
   delete env.ELECTRON_RUN_AS_NODE;
   if (options.startUrl) env.GENFLOWLY_TEST_START_URL = options.startUrl;
   const app = await electron.launch({ args: [APP_DIR], env });
+  launch.app = app;
+  launch.process = app.process();
   const window = await app.firstWindow();
   return { app, window, userDataDir };
 }
@@ -87,14 +99,32 @@ function processesOf(pid: number): string {
     .filter((line) => line.trim().split(/\s+/)[2] === String(pid)).join('\n');
 }
 
+/** Whether a process has ended. */
+function exited(child: ChildProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
 /**
- * Quits the app after a test, in time of its own: the after-hook's limit grows by QUIT_MS, whatever
- * the test used. An app still running after QUIT_MS is killed with its process group, so the next
- * test starts clean, and the test fails: quitting is the app's to do.
+ * After a test: quits its app, and any other it launched and left running, then deletes what they
+ * left in the temp folder (see removeLeftovers), even when the test failed.
  */
 export async function closeApp(app: ElectronApplication | undefined): Promise<void> {
-  if (!app) return;
   const info = test.info();
+  try {
+    const running = launches.filter((launch) => launch.app && launch.process && !exited(launch.process)).map((launch) => launch.app!);
+    if (app && !launches.some((launch) => launch.app === app)) running.push(app);
+    for (const left of running) await quit(left, info);
+  } finally {
+    await removeLeftovers(info);
+  }
+}
+
+/**
+ * Quits the app in time of its own: the after-hook's limit grows by QUIT_MS, whatever the test
+ * used. An app still running after QUIT_MS is killed with its process group, so the next test
+ * starts clean, and the test fails: quitting is the app's to do.
+ */
+async function quit(app: ElectronApplication, info: TestInfo): Promise<void> {
   info.setTimeout(info.timeout + QUIT_MS + KILLED_MS);
   const started = Date.now();
   const closing = app.close();
@@ -113,6 +143,26 @@ export async function closeApp(app: ElectronApplication | undefined): Promise<vo
   }
   // Soft, so the rest of the after-hook still runs.
   expect.soft(tookMs, `the app quits within ${QUIT_MS / 1000} s`).toBeLessThan(QUIT_MS);
+}
+
+/**
+ * Deletes the temp profiles launchApp made for the test, and its apps' run folders, once the apps
+ * are gone. With E2E_KEEP_PROFILE set, a failed test's stay, named in an attachment, for a look.
+ * A profile given to launchApp, such as live mode's, is never deleted.
+ */
+async function removeLeftovers(info: TestInfo): Promise<void> {
+  const done = launches.splice(0);
+  const profiles = [...tempProfiles];
+  tempProfiles.clear();
+  const folders = [
+    ...done.flatMap((launch) => (launch.process ? runFolders(runnerIdOf(launch.profile), launch.process.pid) : [])).map((name) => path.join(os.tmpdir(), name)),
+    ...profiles,
+  ];
+  if (process.env.E2E_KEEP_PROFILE && (info.status !== info.expectedStatus || info.errors.length > 0)) {
+    await info.attach('kept folders.txt', { body: folders.join('\n'), contentType: 'text/plain' });
+    return;
+  }
+  for (const folder of folders) fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
 }
 
 interface OpenRecorder {
@@ -222,7 +272,22 @@ export async function runnerState(app: ElectronApplication): Promise<{ kind: str
  * beside the suite, makes folders of both kinds.
  */
 export function runFoldersOf(launched: LaunchedApp): string[] {
-  const { runnerId } = JSON.parse(fs.readFileSync(path.join(launched.userDataDir, 'runner.json'), 'utf8')) as { runnerId: string };
+  const runnerId = runnerIdOf(launched.userDataDir);
+  if (!runnerId) throw new Error(`no runner id in ${launched.userDataDir}`);
+  return runFolders(runnerId, launched.app.process().pid);
+}
+
+/** The runner id in a profile's runner.json, if the app got as far as writing it. */
+function runnerIdOf(userDataDir: string): string | null {
+  try {
+    return (JSON.parse(fs.readFileSync(path.join(userDataDir, 'runner.json'), 'utf8')) as { runnerId: string }).runnerId;
+  } catch {
+    return null;
+  }
+}
+
+/** The names of the run folders of this runner (MCP setups) and of the app with this pid (OpenCode homes). */
+function runFolders(runnerId: string | null, pid: number | undefined): string[] {
   const owner = (name: string) => {
     try {
       return fs.readFileSync(path.join(os.tmpdir(), name, 'owner'), 'utf8');
@@ -230,8 +295,8 @@ export function runFoldersOf(launched: LaunchedApp): string[] {
       return null;
     }
   };
-  return fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith(`unbiase-mcp-${runnerId.slice(0, 8)}-`)
-    || (name.startsWith('unbiase-opencode-') && owner(name) === String(launched.app.process().pid)));
+  return fs.readdirSync(os.tmpdir()).filter((name) => (runnerId !== null && name.startsWith(`unbiase-mcp-${runnerId.slice(0, 8)}-`))
+    || (pid !== undefined && name.startsWith('unbiase-opencode-') && owner(name) === String(pid)));
 }
 
 /** Every file under a folder that contains the text, for checking a secret never reached disk. */
