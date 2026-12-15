@@ -10,9 +10,12 @@ import { Job } from './job';
 import { allowedLevels, Approval, ApprovalRequest, JobLoop, JobLoopOptions, McpRun } from './jobLoop';
 import { Workspaces } from './workspaces';
 
+// A job starts git about 16 times, a new process each: on a busy Mac one job takes more than 5 s.
+jest.setTimeout(30_000);
+
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-async function until(condition: () => boolean, ms = 5_000): Promise<void> {
+async function until(condition: () => boolean, ms = 20_000): Promise<void> {
   const end = Date.now() + ms;
   while (!condition()) {
     if (Date.now() > end) throw new Error('timed out waiting');
@@ -40,11 +43,17 @@ function job(overrides: Partial<Job> = {}, settings: Partial<Job['settings']> = 
 }
 
 /** An adapter whose run edits README.md, then finishes; or waits to be stopped when `hold` is set. */
-function fakeAdapter(behaviour: { check?: CheckResult; hold?: boolean; result?: Partial<RunResult> } = {}) {
+function fakeAdapter(behaviour: {
+  check?: CheckResult; hold?: boolean; result?: Partial<RunResult>;
+  levelDetails?: Adapter['levelDetails']; levels?: Adapter['levels']; levelsNote?: string;
+} = {}) {
   const starts: StartOptions[] = [];
   const runs: { stopped: boolean }[] = [];
   const adapter: Adapter = {
     id: 'fake', name: 'Fake Code',
+    ...(behaviour.levelDetails && { levelDetails: behaviour.levelDetails }),
+    ...(behaviour.levels && { levels: behaviour.levels }),
+    ...(behaviour.levelsNote && { levelsNote: behaviour.levelsNote }),
     check: async () => behaviour.check ?? { installed: true, version: '1.0.0', signedIn: true },
     args: () => [],
     async start(options): Promise<AgentRun> {
@@ -302,6 +311,15 @@ describe('JobLoop', () => {
       expect(t.onPreferenceSaved).not.toHaveBeenCalled();
     });
 
+    it("the dialog gets the coding agent's own wording for its levels, when it has some", async () => {
+      const t = setup([job({ preferences: { level: null, source: 'none', conversationId: 'C1', projectId: 'P1' } })],
+        { levelDetails: { edit: 'It edits with patches only.' } }, { approval: { level: 'edit', remember: 'run', servers: [] } });
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      expect(t.approvals[0].levelDetails).toEqual({ edit: 'It edits with patches only.' });
+    });
+
     it('"remember for this chat" saves the level in our app', async () => {
       const t = setup([job({ preferences: { level: null, source: 'none', conversationId: 'C1', projectId: null } })],
         {}, { approval: { level: 'edit', remember: 'chat', servers: [] } });
@@ -335,7 +353,36 @@ describe('JobLoop', () => {
       expect(allowedLevels('read')).toEqual(['read']);
       expect(allowedLevels('edit')).toEqual(['read', 'edit']);
       expect(allowedLevels(null)).toEqual(['read', 'edit', 'edit_and_run']);
+      expect(allowedLevels(null, ['read', 'edit'])).toEqual(['read', 'edit']);
+      expect(allowedLevels('read', ['read', 'edit'])).toEqual(['read']);
     });
+
+    it("a coding agent that runs fewer levels: the dialog offers only those and says why; a saved level above them is capped", async () => {
+      const levels = ['read', 'edit'] as const;
+      const asked = setup([job({ preferences: { level: null, source: 'none', conversationId: 'C1', projectId: null } })],
+        { levels, levelsNote: 'It can\'t run commands yet.' }, { approval: { level: 'edit', remember: 'run', servers: [] } });
+      cleanup = asked.cleanup;
+      asked.loop.start();
+      await until(() => asked.finished.length === 1, 20_000);
+      expect(asked.approvals[0]).toMatchObject({ levels: ['read', 'edit'], note: 'It can\'t run commands yet.', suggested: 'edit' });
+      asked.cleanup();
+
+      const saved = setup([job({ preferences: { level: 'edit_and_run', source: 'chat', conversationId: 'C1' } })], { levels });
+      cleanup = saved.cleanup;
+      saved.loop.start();
+      await until(() => saved.finished.length === 1, 20_000);
+      expect(saved.started[0].start).toMatchObject({ level: 'edit', approval: { source: 'chat', cappedFrom: 'edit_and_run' } });
+      expect(saved.starts[0].level).toBe('edit');
+      saved.cleanup();
+
+      // A step whose most is already within them says nothing more.
+      const within = setup([job({ preferences: null }, { maxLevel: 'edit' })], { levels, levelsNote: 'It can\'t run commands yet.' });
+      cleanup = within.cleanup;
+      within.loop.start();
+      await until(() => within.finished.length === 1, 20_000);
+      expect(within.approvals[0].levels).toEqual(['read', 'edit']);
+      expect(within.approvals[0].note).toBeUndefined();
+    }, 60_000);
   });
 
   describe('the coding agent', () => {

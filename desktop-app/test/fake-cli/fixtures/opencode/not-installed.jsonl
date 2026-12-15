@@ -1,0 +1,4 @@
+// No such CLI, started through /usr/bin/env: exit 127. Spawned directly, Node fails with ENOENT before any output; both mean not installed.
+// Command: /usr/bin/env opencode-not-installed-here run --format json hi
+{"stderr":"env: opencode-not-installed-here: No such file or directory","delayMs":44}
+{"exit":127}

@@ -22,7 +22,7 @@ section+section{margin-top:22px;padding-top:6px;border-top:1px solid var(--line)
 dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0}dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}
 blockquote{margin:0;padding:8px 10px;background:var(--well);border:1px solid var(--line);border-radius:6px;white-space:pre-wrap;max-height:120px;overflow:auto;font-size:13px}
 fieldset{border:0;margin:0;padding:0}label{display:flex;gap:8px;align-items:flex-start;padding:4px 0}label small{display:block;color:var(--muted)}
-footer{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
+footer{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}p.note{color:var(--muted);font-size:12px;margin:6px 0 0}
 a.button,button{font:inherit;padding:5px 14px;border-radius:6px;border:1px solid var(--line);background:var(--well);color:var(--fg);text-decoration:none;cursor:default}
 button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
 table{width:100%;border-collapse:collapse}td{padding:8px 4px;border-top:1px solid var(--line);vertical-align:top}td.actions{white-space:nowrap;text-align:right}
@@ -46,7 +46,7 @@ export function approvalPage(request: ApprovalRequest): string {
     ['Folder', request.folder],
   ].filter((fact): fact is string[] => !!fact);
   const levels = request.levels.map((level) => `<label><input type="radio" name="level" value="${level}"${level === request.suggested ? ' checked' : ''}>
-<span>${escapeText(LEVEL_LABELS[level].label)}<small>${escapeText(LEVEL_LABELS[level].detail)}</small></span></label>`).join('');
+<span>${escapeText(LEVEL_LABELS[level].label)}<small>${escapeText(request.levelDetails?.[level] ?? LEVEL_LABELS[level].detail)}</small></span></label>`).join('');
   const remember = request.remember.map((choice) => `<label><input type="radio" name="remember" value="${choice}"${choice === request.remember[0] ? ' checked' : ''}>
 <span>${escapeText(REMEMBER_LABELS[choice])}</span></label>`).join('');
   const servers = request.servers.map((server) => `<label><input type="checkbox" name="server" value="${escapeAttribute(`${server.kind}:${server.id}`)}">
@@ -56,7 +56,7 @@ export function approvalPage(request: ApprovalRequest): string {
 <dl>${facts.map(([name, value]) => `<dt>${escapeText(name)}</dt><dd>${escapeText(value)}</dd>`).join('')}</dl>
 <h2>Prompt</h2><blockquote>${escapeText(request.prompt)}</blockquote>
 <form method="get" action="${APPROVE_URL}run">
-<h2>What it may do</h2><fieldset>${levels}</fieldset>
+<h2>What it may do</h2><fieldset>${levels}</fieldset>${request.note ? `<p class="note">${escapeText(request.note)}</p>` : ''}
 ${servers ? `<h2>MCP servers it may use</h2><fieldset>${servers}</fieldset>` : ''}
 <h2>Remember this choice</h2><fieldset>${remember}</fieldset>
 <footer><a class="button" href="${APPROVE_URL}cancel">Cancel</a><button class="primary" type="submit" autofocus>Run</button></footer>

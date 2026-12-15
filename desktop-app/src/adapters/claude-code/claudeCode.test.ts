@@ -3,6 +3,8 @@ import { fixturePath } from '../../../test/fake-cli/fakeCli';
 import { describeConformance } from '../../../test/adapters/conformance';
 import { FAKE_CLI_ENV } from '../../../test/fake-cli/fakeCli';
 import os from 'os';
+import path from 'path';
+import { CREDENTIAL_PATHS, PERSONAL_PATHS } from '../commandRules';
 import { COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, commandSandbox, createClaudeCodeAdapter, LEVEL_FLAGS, LEVEL_NOTES } from './index';
 import { ClaudeCodeParser, UnsupportedOutput } from './parser';
 
@@ -43,7 +45,7 @@ describe('Claude Code: the command line', () => {
   it('tells the agent its level in words, so it answers within it', () => {
     expect(LEVEL_NOTES.read).toMatch(/can only read.*can't edit files or run commands/);
     expect(LEVEL_NOTES.edit).toMatch(/can't run commands/);
-    expect(LEVEL_NOTES.edit_and_run).toMatch(/sandbox.*only in this folder.*package registries and GitHub/);
+    expect(LEVEL_NOTES.edit_and_run).toMatch(/sandbox.*only in this folder.*package registries and GitHub.*can't read personal folders \(such as Documents and Desktop, other than this folder\) or saved credentials/);
     for (const level of ['read', 'edit', 'edit_and_run'] as const) {
       const args = adapter.args({ prompt: 'p', folder: '/tmp', level });
       expect(args[args.indexOf('--append-system-prompt') + 1]).toBe(LEVEL_NOTES[level]);
@@ -53,16 +55,29 @@ describe('Claude Code: the command line', () => {
   it('runs every command in the sandbox at "Edit files and run commands", and none can leave it', () => {
     const args = adapter.args({ prompt: 'p', folder: '/tmp', level: 'edit_and_run' });
     const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
-    expect(settings).toEqual(commandSandbox(os.homedir()));
+    expect(settings).toEqual(commandSandbox(os.homedir(), '/tmp'));
     expect(settings.sandbox).toMatchObject({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false });
     expect(settings.sandbox.network.allowedDomains).toEqual(COMMAND_DOMAINS);
     expect(settings.sandbox.network.allowedDomains).not.toContain('*');
-    expect(settings.sandbox.filesystem.denyRead).toEqual(expect.arrayContaining([`${os.homedir()}/.ssh`, `${os.homedir()}/.aws`]));
+    expect(settings.sandbox.filesystem.denyRead).toEqual([...CREDENTIAL_PATHS, ...PERSONAL_PATHS].map((name) => path.join(os.homedir(), name)));
+    // A folder outside the personal folders reopens nothing.
+    expect(settings.sandbox.filesystem.allowRead).toBeUndefined();
     // The only place outside the folder it may write is its own cache folder.
     expect(settings.sandbox.filesystem.allowWrite).toEqual([commandCacheFolder(os.homedir())]);
     // It comes after the level's own flags, and the person's settings files stay unread.
     expect(args.indexOf('--settings')).toBeGreaterThan(args.indexOf('--allowedTools'));
     expect(args[args.indexOf('--setting-sources') + 1]).toBe('');
+  });
+
+  it('keeps a folder inside a personal folder readable, and only that folder', () => {
+    const home = '/Users/someone';
+    const inDocuments = commandSandbox(home, '/Users/someone/Documents/projects/site').sandbox as { filesystem: Record<string, string[]> };
+    expect(inDocuments.filesystem.denyRead).toEqual(expect.arrayContaining(['/Users/someone/Documents', '/Users/someone/Desktop', '/Users/someone/.ssh']));
+    expect(inDocuments.filesystem.allowRead).toEqual(['/Users/someone/Documents/projects/site']);
+    const desktop = commandSandbox(home, '/Users/someone/Desktop').sandbox as { filesystem: Record<string, string[]> };
+    expect(desktop.filesystem.allowRead).toEqual(['/Users/someone/Desktop']);
+    // The home folder itself isn't in a personal folder: nothing inside it is reopened.
+    expect((commandSandbox(home, home).sandbox as { filesystem: Record<string, string[]> }).filesystem.allowRead).toBeUndefined();
   });
 
   it("points the package managers' caches into the sandbox's own cache folder", () => {

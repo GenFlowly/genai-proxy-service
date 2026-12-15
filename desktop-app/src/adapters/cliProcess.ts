@@ -11,6 +11,8 @@ export interface CliExit {
 }
 
 export interface CliProcess {
+  /** The CLI's process id, undefined if it never started. Its process group has the same id. */
+  readonly pid: number | undefined;
   /** stdout, a line at a time. */
   lines: AsyncIterable<string>;
   /** The end of what it wrote to stderr, for a failure's details. */
@@ -66,6 +68,7 @@ export function startCli(file: string, args: string[], options: { cwd: string; e
     });
   });
   return {
+    pid: child.pid,
     lines: readline.createInterface({ input: child.stdout!, crlfDelay: Infinity }),
     stderr: () => stderr,
     exited,

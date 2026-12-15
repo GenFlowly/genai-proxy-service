@@ -105,8 +105,20 @@ export interface Adapter {
   id: string;
   /** For people: "Claude Code". */
   name: string;
+  /**
+   * The levels it can run, lowest first; all of them when absent. A step or a saved preference
+   * above them is capped to its top level, and the run dialog says why (levelsNote).
+   */
+  levels?: readonly PermissionLevel[];
+  /** Why it offers fewer levels, said in the run dialog. */
+  levelsNote?: string;
   check(): Promise<CheckResult>;
   /** The command line for these options, for tests and the run's record. */
   args(options: StartOptions): string[];
+  /**
+   * What a level lets this CLI do, for the run dialog, where it differs from the app's own
+   * wording: each CLI's sandbox contains different things.
+   */
+  levelDetails?: Partial<Record<PermissionLevel, string>>;
   start(options: StartOptions): Promise<AgentRun>;
 }
