@@ -17,6 +17,7 @@ from typing import Callable, Optional
 
 from activity import schema
 from graph import route as route_step
+from graph.reply_text import StreamedReplies
 
 # Bounds each developer excerpt; the persisted log shares a 400 KB DynamoDB item.
 _DEVELOPER_TEXT_LIMIT = 1500
@@ -403,6 +404,7 @@ class ActivityRecorder:
         self._memories_block = ""
         self._last_prompt: dict[str, str] = {}         # _place_key -> the last step.prompt's text
         self._last_detail: dict[str, dict] = {}        # _place_key -> the last step.detail's system, prompt
+        self._replies = StreamedReplies()             # a phased reply's answer text, as it streams
 
     # ----- clock -------------------------------------------------------------
 
@@ -512,18 +514,21 @@ class ActivityRecorder:
                 out.append(prompt)
         elif event_type == "on_chat_model_stream":
             chunk = (event.get("data") or {}).get("chunk")
+            answer = self._replies.feed(event.get("run_id"), chunk)
             progress = self._first_token(node, chunk, parents)
             if progress:
                 out.append(progress)
             calling = self._first_call(node, chunk, parents)
             if calling:
                 out.append(calling)
-            writing = self._writing(node, chunk, parents)
+            writing = self._writing(node, answer, parents)
             if writing:
                 out.append(writing)
-            text = self._text(node, chunk, parents)
+            text = self._text(node, answer, parents)
             if text:
                 out.append(text)
+        elif event_type == "on_chat_model_end":
+            self._replies.end(event.get("run_id"))
         elif event_type == "on_custom_event" and event.get("name") == schema.CALL_FINISHED_EVENT:
             call = self._call_finished(node, event.get("data"), parents)
             if call:
@@ -699,24 +704,25 @@ class ActivityRecorder:
         step.calling = True
         return schema.step_calling(self._at(), step.id)
 
-    def _writing(self, node: str, chunk, parents: Optional[list] = None) -> Optional[dict]:
+    def _writing(self, node: str, text: str, parents: Optional[list] = None) -> Optional[dict]:
+        """step.writing once the answer text a step streams is longer than a
+        tool-call preamble. A phased reply's commentary never counts."""
         if node not in self._streaming or self._structured:
             return None
         step = self._latest_open(node, parents)
         if step is None or step.calling or step.writing:
             return None
-        step.text_chars += len(chunk_text(chunk))
+        step.text_chars += len(text)
         if step.text_chars <= schema.PREAMBLE_MAX_CHARS:
             return None
         step.writing = True
         return schema.step_writing(self._at(), step.id)
 
-    def _text(self, node: str, chunk, parents: Optional[list] = None) -> Optional[dict]:
-        """A snapshot of what a running llm step has written, for a step whose
-        text doesn't stream to the message; at most one per _TEXT_INTERVAL_S."""
+    def _text(self, node: str, text: str, parents: Optional[list] = None) -> Optional[dict]:
+        """A snapshot of the answer a running llm step has written, for a step
+        whose text doesn't stream to the message; at most one per _TEXT_INTERVAL_S."""
         if node in self._streaming and not self._structured:
             return None
-        text = chunk_text(chunk)
         step = self._latest_open(node, parents)
         if not text or step is None or step.kind != schema.KIND_LLM:
             return None
