@@ -84,7 +84,7 @@ export const LEVEL_NOTES: Record<PermissionLevel, string> = {
  * happens through commands, so at Edit files, with no commands, Codex edits without reading first.
  */
 export const LEVEL_DETAILS: Record<PermissionLevel, string> = {
-  read: "It reads files and answers. Nothing is changed: its commands can't change files, connect anywhere or read saved credentials.",
+  read: "It reads files, in the folder and elsewhere on this Mac, and answers. Nothing is changed: its commands can't change files, connect anywhere or read saved credentials.",
   edit: 'It edits files in the folder with patches. It runs no commands, so it can\'t read or test files first.',
   edit_and_run: 'It edits files and runs commands, such as tests. Commands can change files only in the folder (not its .git folder) and connect only to package registries and GitHub.',
 };

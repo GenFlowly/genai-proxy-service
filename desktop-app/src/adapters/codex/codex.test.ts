@@ -118,7 +118,7 @@ describe('Codex: the permission mapping', () => {
 
   it('the run dialog says what each level lets Codex do, as its sandbox was probed', () => {
     expect(createCodexAdapter({ isPackaged: true }).levelDetails).toBe(LEVEL_DETAILS);
-    expect(LEVEL_DETAILS.read).toMatch(/Nothing is changed.*can't change files, connect anywhere or read saved credentials/);
+    expect(LEVEL_DETAILS.read).toMatch(/in the folder and elsewhere on this Mac.*Nothing is changed.*can't change files, connect anywhere or read saved credentials/);
     expect(LEVEL_DETAILS.edit).toMatch(/with patches.*runs no commands, so it can't read or test files first/);
     expect(LEVEL_DETAILS.edit_and_run).toMatch(/only in the folder \(not its \.git folder\).*package registries and GitHub/);
   });
