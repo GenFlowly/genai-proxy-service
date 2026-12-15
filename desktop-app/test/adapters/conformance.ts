@@ -60,6 +60,24 @@ function waitsBeforeOnStop(fixture: string): number {
   throw new Error(`${fixture} has no onStop step`);
 }
 
+/**
+ * Where an unknown-output fixture's unknown line is: the recorded wait before it, and the wait from
+ * there to the fixture's next file edit. The unknown lines were added to a recording, so they're
+ * the first output lines with no recorded wait of their own.
+ */
+function unknownLinePlace(fixture: string): { waitBefore: number; waitToEdit: number } {
+  let ms = 0;
+  let unknownAt: number | null = null;
+  for (const line of fs.readFileSync(fixture, 'utf8').split('\n')) {
+    if (!line.trim() || line.trim().startsWith('//')) continue;
+    const step = JSON.parse(line) as { delayMs?: number; stdout?: string; write?: unknown };
+    ms += step.delayMs ?? 0;
+    if (unknownAt === null && step.stdout !== undefined && step.delayMs === undefined) unknownAt = ms;
+    if (unknownAt !== null && step.write) return { waitBefore: unknownAt, waitToEdit: ms - unknownAt };
+  }
+  throw new Error(`${fixture} has no added line followed by a file edit`);
+}
+
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -178,12 +196,18 @@ export function describeConformance(spec: ConformanceSpec): void {
     });
 
     it('unknown output: fails with the unsupported-version code and stops the CLI', async () => {
+      // Timed from the unknown line's place in the recording: the CLI is stopped there, before the
+      // recording's next step, a file edit seconds later, ever happens.
+      const place = unknownLinePlace(fixturePath(spec.agent, 'unknown-output'));
+      expect(place.waitToEdit).toBeGreaterThan(2_000);
+      const readme = fs.readFileSync(path.join(folder, 'README.md'), 'utf8');
       const started = Date.now();
       const { events, result } = await replay('unknown-output');
       expect(result).toMatchObject({ status: 'failed', error: { code: 'CODING_AGENT_UNSUPPORTED_VERSION' } });
       expect(events.at(-1)).toMatchObject({ type: 'error', code: 'CODING_AGENT_UNSUPPORTED_VERSION' });
       expect(events.some((e) => e.type === 'final')).toBe(false);
-      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(fs.readFileSync(path.join(folder, 'README.md'), 'utf8')).toBe(readme);
+      expect(Date.now() - started).toBeLessThan(place.waitBefore + 10_000);
     });
 
     it('stop: ends the CLI and the child it started within 2 s', async () => {
