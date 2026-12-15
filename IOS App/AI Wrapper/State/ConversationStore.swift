@@ -1042,6 +1042,10 @@ final class ConversationStore: ObservableObject {
         }
 
         replyText.flush(everywhere: true)
+        // The run's stream is over: nothing is waiting on the person any more, even when no
+        // one answered (the run moved on without a reply).
+        awaitingInputs.removeValue(forKey: currentMessageId)
+        awaitingInputs.removeValue(forKey: placeholderMessageId)
 
         // Post-stream: fetch final token usage + cost (not embedded in the stream).
         let finalConversationId = explicitConversationId ?? conversationId

@@ -103,6 +103,28 @@ describe('ConversationContext durable-run HITL', () => {
         await waitFor(() => expect(getByTestId('await-count')).toHaveTextContent('0'));
     });
 
+    test('a request no one answered clears when the stream ends (the run moved on without a reply)', async () => {
+        const { generateTextStream } = require('../../services/generateTextStreamService');
+        let endStream: () => void = () => {};
+        generateTextStream.mockImplementation((...args: any[]) => {
+            const onMetadata = args[3];
+            const onAwaitingInput = args[8];
+            onMetadata?.({ conversationId: 'c1', messageId: 'm1', responseMessageId: 'rm1' });
+            onAwaitingInput?.({ type: 'approval', question: 'Send this email?', run_id: 'run-1', request_id: 'APPR:1' });
+            return new Promise<void>(resolve => { endStream = resolve; });
+        });
+
+        const { getByTestId } = render(
+            <MemoryRouter><ConversationProvider><HitlTester /></ConversationProvider></MemoryRouter>
+        );
+
+        await act(async () => { getByTestId('stream-btn').click(); });
+        await waitFor(() => expect(getByTestId('await-count')).toHaveTextContent('1'));
+
+        await act(async () => { endStream(); });
+        await waitFor(() => expect(getByTestId('await-count')).toHaveTextContent('0'));
+    });
+
     test('an Approval decision names its request, and a failed send keeps the request open', async () => {
         const { generateTextStream } = require('../../services/generateTextStreamService');
         generateTextStream.mockImplementation((...args: any[]) => {

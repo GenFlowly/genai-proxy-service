@@ -1320,6 +1320,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                     }
                 }
 
+                // The run's stream is over: nothing is waiting on the person any more,
+                // even when no one answered (the run moved on without a reply).
+                setAwaitingInputs(prev => withoutRequest(withoutRequest(prev, currentMsgId), msgId))
+
                 const finalConversationId = explicitConversationId || conversationIdRef.current
 
                 if (currentMsgId && finalConversationId) {
