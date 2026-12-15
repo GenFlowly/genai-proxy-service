@@ -391,10 +391,9 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
     own_tools_step = tool_step is not None and step_config.get("tools") is not None
     answering_step = tool_step is None or step_config.get("output_key") == "generated_response"
     # "Ask before using": the tools whose calls the person approves first, as
-    # the step that owns this tool list flags them (graph.approvals).
-    ask_before = set(config.get("ask_before") or [])
-    if own_tools_step:
-        ask_before |= set(step_config.get("ask_before") or [])
+    # this Tools step or the calling step flags them (graph.approvals). A flag
+    # on a step without its own list still counts: the gate fails closed.
+    ask_before = set(config.get("ask_before") or []) | set(step_config.get("ask_before") or [])
     ask_before.discard(ASK_USER_TOOL)
     search_counter_key = f"web_search_calls:{tool_step}" if own_tools_step else "web_search_calls"
 

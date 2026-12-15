@@ -3,6 +3,7 @@ package com.genflowly.models.retrieval
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -41,6 +42,15 @@ class HitlContractTest {
             val frame = json.parseToJsonElement((chunk as StreamChunk.AwaitingInput).toNdjsonFrame()!!).jsonObject
             assertEquals("ai", frame["t"].toString().trim('"'), name)
             assertEquals(request, frame["v"], name)
+        }
+    }
+
+    @Test
+    fun `a log line names the request, never the draft, arguments or question it shows`() {
+        for ((name, request) in requests) {
+            val chunk = parseRetrievalEvent(JsonObject(mapOf("awaiting_input" to request))) as StreamChunk.AwaitingInput
+            val field = { key: String -> request[key]?.jsonPrimitive?.content }
+            assertEquals("type=${field("type")} request_id=${field("request_id")}", chunk.logSummary(), name)
         }
     }
 }

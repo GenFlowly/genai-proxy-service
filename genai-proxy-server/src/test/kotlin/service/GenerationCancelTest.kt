@@ -26,6 +26,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -141,6 +142,25 @@ class GenerationCancelTest {
         val at = end["at"]!!.jsonPrimitive.long
         assertTrue(at >= 120 + 1_500, "ended at the stop, about 1.6s in, not at the step's start: $at")
         assertEquals(at - 120, end["duration_ms"]!!.jsonPrimitive.long)
+    }
+
+    @Test
+    fun `Stop from another account leaves the run going`() = runBlocking {
+        coEvery { runsClient.cancelRun("run_1") } returns true
+        val result = orchestrator.processTextGenerateStreamRequest(
+            aiConfig, "", "", "hi", "conv-1", null, "REACT_APP", cust, clientGenerationId = "gen-3"
+        )
+        val frames = async { result.flow.toList() }
+        withTimeout(5_000) { stepRelayed.await() }
+
+        assertFalse(orchestrator.cancelGeneration("cust-2", "gen-3"))
+        assertFalse(orchestrator.cancelGeneration("cust-2", result.responseMessageId))
+        coVerify(exactly = 0) { runsClient.cancelRun(any()) }
+        assertTrue(frames.isActive)
+
+        assertTrue(orchestrator.cancelGeneration(cust, "gen-3"))
+        withTimeout(5_000) { frames.await() }
+        coVerify(timeout = 5_000) { runsClient.cancelRun("run_1") }
     }
 
     @Test

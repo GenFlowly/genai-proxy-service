@@ -858,7 +858,7 @@ class GenerationOrchestrator(
                             )
                         }
                         is StreamChunk.AwaitingInput ->
-                            logger.info("Generation {} awaiting input: {}", responseMessageId, chunk.json)
+                            logger.info("Generation {} awaiting input: {}", responseMessageId, chunk.logSummary())
                         is StreamChunk.RunStarted, is StreamChunk.Position, is StreamChunk.KeepAlive -> {}
                     }
                     framer.frame(chunk)?.let { emit(it) }

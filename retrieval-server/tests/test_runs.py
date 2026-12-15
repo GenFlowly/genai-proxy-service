@@ -10,10 +10,12 @@ read from the checkpointed final state. Run with:
 """
 import asyncio
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import run_events
 import runs
+from graph import approvals
 from models import RunRequest
 
 
@@ -112,6 +114,107 @@ class LateReplyTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(dropped, 2)
         self.assertEqual(recv.await_args_list[-1].kwargs, {"topic": runs._RESUME_TOPIC, "timeout_seconds": 0})
+
+
+class _ApprovalGraph(_FakeGraph):
+    """Pauses once on an Approval step's request, then ends on whatever resumes it."""
+    request = {"type": "approval", "request_id": "APPR:1", "node": "APPR", "content": "Draft 1",
+               "round": 1, "max_rounds": 3, "can_change": True}
+
+    def __init__(self):
+        super().__init__()
+        self.inputs: list = []
+
+    async def astream_events(self, state, config=None, version=None):
+        self.inputs.append(state)
+        async for event in super().astream_events(state, config, version):
+            yield event
+
+    async def aget_state(self, config):
+        snap = _FakeSnap()
+        snap.interrupts = [SimpleNamespace(value=self.request)] if len(self.inputs) == 1 else []
+        return snap
+
+
+class ApprovalWaitTest(unittest.IsolatedAsyncioTestCase):
+    async def _run(self, graph, recv, status=None):
+        from dbos import DBOS
+
+        published = []
+
+        async def workflow_status(run_id):
+            return status
+
+        async def fake_publish(run_id, event, terminal=False):
+            published.append(event)
+            return len(published)
+
+        async def no_events(run_id):
+            return 0
+
+        def resolve(*args, **kwargs):
+            return graph, {"n": "RESPONSE_GENERATOR"}, {"n": "Gen"}, {"n": {}}, {"n"}, 10
+
+        with patch.object(runs, "_resolve_durable_graph", resolve), \
+             patch.object(runs.durable_runtime, "get_checkpointer", lambda: object()), \
+             patch.object(run_events, "publish", fake_publish), \
+             patch.object(run_events, "latest_seq", no_events), \
+             patch.object(DBOS, "recv_async", recv), \
+             patch.object(DBOS, "get_workflow_status_async", workflow_status):
+            await runs._run_agent_graph("run_x", dict(_RUN_INPUT))
+        return published
+
+    async def test_an_answer_waiting_before_the_ask_is_dropped_and_no_reply_is_not_approved(self):
+        graph = _ApprovalGraph()
+        waiting = [{"request_id": "APPR:1", "decision": "approve"}]
+
+        async def recv(topic, timeout_seconds):
+            if timeout_seconds == 0:
+                return waiting.pop() if waiting else None
+            return None
+
+        published = await self._run(graph, recv)
+
+        self.assertIn({"awaiting_input": {**_ApprovalGraph.request, "run_id": "run_x"}}, published)
+        self.assertEqual(len(graph.inputs), 2)
+        self.assertEqual(graph.inputs[1].resume, approvals.NO_REPLY_ANSWER)
+
+    async def test_an_answer_that_arrives_after_stop_resumes_nothing(self):
+        from dbos._error import DBOSWorkflowCancelledError
+
+        graph = _ApprovalGraph()
+
+        async def recv(topic, timeout_seconds):
+            if timeout_seconds == 0:
+                return None
+            runs.signal_cancel("run_x")
+            return {"request_id": "APPR:1", "decision": "approve"}
+
+        with self.assertRaises(DBOSWorkflowCancelledError):
+            await self._run(graph, recv)
+        self.assertEqual(len(graph.inputs), 1, "the cancelled run was never resumed")
+
+    async def test_an_answer_after_stop_reached_another_machine_resumes_nothing(self):
+        from dbos._error import DBOSWorkflowCancelledError
+
+        graph = _ApprovalGraph()
+
+        async def recv(topic, timeout_seconds):
+            return None if timeout_seconds == 0 else {"request_id": "APPR:1", "decision": "approve"}
+
+        with self.assertRaises(DBOSWorkflowCancelledError):
+            await self._run(graph, recv, status=SimpleNamespace(status="CANCELLED"))
+        self.assertEqual(len(graph.inputs), 1, "the cancelled run was never resumed")
+
+    async def test_an_answer_to_a_run_still_going_resumes_it(self):
+        graph = _ApprovalGraph()
+
+        async def recv(topic, timeout_seconds):
+            return None if timeout_seconds == 0 else {"request_id": "APPR:1", "decision": "approve"}
+
+        await self._run(graph, recv, status=SimpleNamespace(status="PENDING"))
+        self.assertEqual(len(graph.inputs), 2)
+        self.assertEqual(graph.inputs[1].resume, {"request_id": "APPR:1", "decision": "approve"})
 
 
 class RunAgentGraphTest(unittest.IsolatedAsyncioTestCase):

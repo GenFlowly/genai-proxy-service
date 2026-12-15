@@ -236,6 +236,21 @@ async def _recovery_slot(run_id: str, stop: asyncio.Event):
             _recovering -= 1
 
 
+async def _cancelled(run_id: str, stop: asyncio.Event) -> bool:
+    """Stopped in this process, or cancelled through another machine (its stop
+    signal can't reach this one, and a cancel doesn't wake a waiting recv)."""
+    if stop.is_set():
+        return True
+    from dbos import DBOS, WorkflowStatusString
+
+    try:
+        status = await DBOS.get_workflow_status_async(run_id)
+    except Exception:
+        logger.warning("agent_run run_id=%s: couldn't read the run's status after an answer", run_id, exc_info=True)
+        return False
+    return status is not None and status.status == WorkflowStatusString.CANCELLED.value
+
+
 def signal_cancel(run_id: str) -> bool:
     """Stop a cancelled run that executes in this process at its next event.
     False when it runs elsewhere; DBOS's preemptible LLM step stops it there."""
@@ -374,6 +389,10 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
             count("agent_run_awaiting_input_total")
 
             value = await DBOS.recv_async(topic=_RESUME_TOPIC, timeout_seconds=_RESUME_TIMEOUT_SEC)
+            # A cancel doesn't wake a waiting recv, so an answer sent after Stop
+            # still arrives here; it must not resume the run.
+            if await _cancelled(run_id, stop):
+                raise DBOSWorkflowCancelledError(f"Workflow {run_id} is cancelled.")
             if value is None:
                 value = _unanswered(_ai)
             if value is None:

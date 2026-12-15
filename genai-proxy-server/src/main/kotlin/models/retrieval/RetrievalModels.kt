@@ -6,6 +6,7 @@ import com.genflowly.models.AIVendor
 import com.genflowly.models.ModelCatalogEntry
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -140,7 +141,14 @@ sealed class StreamChunk {
      * payload: {"type","node","prompt",...}. Deliver the response via the runs
      * client's resume(). Only emitted on the durable /runs reattach stream.
      */
-    data class AwaitingInput(val json: String) : StreamChunk()
+    data class AwaitingInput(val json: String) : StreamChunk() {
+        /** For logs: the request's kind and id, never what it shows the person (a draft, a call's arguments, a question). */
+        fun logSummary(): String {
+            val request = runCatching { Json.parseToJsonElement(json) as? JsonObject }.getOrNull()
+            fun field(key: String) = (request?.get(key) as? JsonPrimitive)?.contentOrNull
+            return "type=${field("type")} request_id=${field("request_id")}"
+        }
+    }
 
     /**
      * Opens a durable run's stream for this client: the run to reattach to
