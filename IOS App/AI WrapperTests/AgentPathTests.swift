@@ -5,7 +5,7 @@ import Foundation
 /// The agents list's reading of an agent: steps in plain words, tool loops, folding.
 struct AgentPathTests {
     private static let nodeTypeCodes = [
-        "GENERATION", "RESPONSE_GENERATOR", "TOOL_EXECUTOR", "MEMORY", "HUMAN_INPUT",
+        "GENERATION", "RESPONSE_GENERATOR", "TOOL_EXECUTOR", "MEMORY", "HUMAN_INPUT", "APPROVAL",
         "QUERY_ANALYZER", "QUERY_REWRITER", "RESULT_RANKER", "FOR_EACH", "LOOP", "PARALLEL", "ROUTE",
     ]
 
@@ -82,6 +82,23 @@ struct AgentPathTests {
             entry: "classify"
         ))
         #expect(titles(path) == ["Classify", "+1 step", "Human check", "Billing answer"])
+    }
+
+    @Test func anApprovalStepGoesOnThroughApprovedAndNamesItself() {
+        let path = AgentPath(agent: Self.agent(
+            nodes: [
+                ("draft", "GENERATION", "Draft", ["output_key": "draft"]),
+                ("approval", "APPROVAL", "Approval", ["show": "draft", "send_back": "draft"]),
+                ("send", "GENERATION", "Send", [:]),
+            ],
+            plain: [("draft", "approval"), ("send", AgentPath.endId)],
+            conditional: [["from": "approval", "condition_key": "", "condition_type": "approval",
+                           "routes": ["approved": "send", "changes": "draft", "not_approved": AgentPath.endId]]],
+            entry: "draft"
+        ))
+        #expect(titles(path) == ["Draft", "Approval", "Send"])
+        #expect(path.chips[1].line == "Approval")
+        #expect(path.chips[1].kind == .human)
     }
 
     @Test func loopAndParallelChipsSayWhatTheyAre() {

@@ -118,6 +118,8 @@ struct ThinkingRow: Equatable, Identifiable {
     var memoryRecalled: Int?
     /// The memories' texts, for the turn's author only.
     var memoryTexts: (core: [String], recalled: [String])?
+    /// An Approval step, once the person answered (or didn't in time).
+    var approval: ThinkingApproval?
 
     /// The final round: what the step ended with.
     var last: ThinkingRound { rounds[rounds.count - 1] }
@@ -131,6 +133,30 @@ struct ThinkingRow: Equatable, Identifiable {
             && lhs.readers == rhs.readers && lhs.route == rhs.route
             && lhs.memoryCore == rhs.memoryCore && lhs.memoryRecalled == rhs.memoryRecalled
             && lhs.memoryTexts?.core == rhs.memoryTexts?.core && lhs.memoryTexts?.recalled == rhs.memoryTexts?.recalled
+            && lhs.approval == rhs.approval
+    }
+}
+
+/// How an Approval step ended: the person's decision (approved | changes | rejected |
+/// no_reply), its round, what was asked and shown, and the note and the step a change went to.
+struct ThinkingApproval: Equatable {
+    var outcome: String
+    var round: Int
+    var maxRounds: Int?
+    var question: String
+    var shown: String
+    var note: String?
+    var sentBack: String?
+
+    init?(_ end: ActivityEvent?) {
+        guard let end, end.kind == "approval", !end.interrupted, let outcome = end.outcome else { return nil }
+        self.outcome = outcome
+        round = end.round ?? 1
+        maxRounds = end.maxRounds
+        question = end.question ?? ""
+        shown = end.shown ?? ""
+        note = end.note
+        sentBack = end.sentBack
     }
 }
 
@@ -375,6 +401,7 @@ func thinkingRun(
                 rows[open].durationMs = (rows[open].durationMs ?? 0) + (round.durationMs ?? 0)
             }
             if let route = end?.route { rows[open].route = route }
+            if let approval = ThinkingApproval(end) { rows[open].approval = approval }
             rowOfStep[index] = open
             continue
         }
@@ -405,6 +432,7 @@ func thinkingRun(
         if isMemory, let end, end.memoriesCore != nil || end.memoriesRecalled != nil {
             row.memoryTexts = (end.memoriesCore ?? [], end.memoriesRecalled ?? [])
         }
+        row.approval = ThinkingApproval(end)
         rows.append(row)
         rowOfStep[index] = rows.count - 1
         if step.kind == "llm" || end?.interrupted == true { openRows[key] = rows.count - 1 }
@@ -521,7 +549,8 @@ private func timelineOf(
             }
             continue
         }
-        let lane: ThinkingLane = failed ? .failed : step.kind == "memory" ? .memory : step.kind == "input" ? .human : .reasoning
+        let lane: ThinkingLane = failed ? .failed : step.kind == "memory" ? .memory
+            : (step.kind == "input" || step.kind == "approval") ? .human : .reasoning
         let label = rowOfStep[index].flatMap { rows[$0].itemLabel }
         segments.append(ThinkingSegment(lane: lane, name: label.map { "\(step.name) · \($0)" } ?? step.name,
                                         startMs: Double(span.start), endMs: Double(span.end), running: running))

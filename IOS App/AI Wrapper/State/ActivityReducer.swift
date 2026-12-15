@@ -42,6 +42,8 @@ struct ActivityCallView: Equatable, Identifiable {
     var error: String?
     var sources: [ActivitySourceView]
     var hasDetails: Bool
+    /// The person was asked first and didn't approve it: it never ran.
+    var declined = false
 
     var id: String { key }
 }
@@ -153,6 +155,8 @@ struct ActivityView: Equatable {
     var knowledge: [ActivitySourceView] = []
     var developer: [ActivityDeveloperEntry]
     var current: ActivityCurrent?
+    /// The live run is paused, waiting for the person's answer.
+    var waiting = false
     /// The answer is streaming, so the agent is done thinking (live only).
     var answering = false
     var rounds: ActivityRounds?
@@ -370,7 +374,8 @@ func reduceActivity(
                                                   cited: isCited(source.index), stepId: step.id,
                                                   callSeq: seq, query: query)
                     },
-                    hasDetails: call.hasDetails
+                    hasDetails: call.hasDetails,
+                    declined: call.asked?.declined ?? false
                 )
             }
         }
@@ -476,7 +481,7 @@ func reduceActivity(
             beats.append(ActivityBeat(id: step.id, status: st, durationMs: duration,
                                       kind: .memory(core: core, recalled: recalled,
                                                     textsCore: end?.memoriesCore, textsRecalled: end?.memoriesRecalled)))
-        case "input":
+        case "input", "approval":
             beats.append(ActivityBeat(id: step.id, status: st, durationMs: duration,
                                       kind: .input(interrupted: end?.interrupted ?? false)))
         case "tools":
@@ -491,9 +496,9 @@ func reduceActivity(
                 continue
             }
             for call in calls {
-                // The backend's budget counts every search it dispatched; skipped and
-                // denied calls never reached the provider.
-                if searchTools.contains(call.name), call.status != .skipped, call.status != .denied {
+                // The backend's budget counts every search it dispatched; skipped, denied
+                // and declined calls never reached the provider.
+                if searchTools.contains(call.name), call.status != .skipped, call.status != .denied, !call.declined {
                     searchesUsed += 1
                 }
                 for source in call.sources where foundSources[source.source.index] == nil {
@@ -630,6 +635,7 @@ func reduceActivity(
         knowledge: knowledge,
         developer: developer,
         current: status == .live ? currentOf(steps, stepStatus: stepStatus, callsOf: callsOf) : nil,
+        waiting: status == .live && isWaitingOnPerson(events),
         answering: status == .live && isAnswering(steps, finalAnswer: finalAnswer),
         rounds: rounds
     )
@@ -668,7 +674,7 @@ private func phasesOf(
             sawTools = true
             ms[.search, default: 0] += duration
             if live { running = .search }
-        case "input":
+        case "input", "approval":
             ms[.setup, default: 0] += duration
         default:
             let first = step.firstTokenMs
@@ -698,6 +704,22 @@ private func phasesOf(
         .map { ActivityPhase(id: $0, ms: ms[$0] ?? 0, running: running == $0) }
 }
 
+/// The run is paused on the person: its last step ended interrupted, and none is open.
+func isWaitingOnPerson(_ events: [ActivityEvent]) -> Bool {
+    var open = Set<String>()
+    var lastInterrupted = false
+    for event in events {
+        if event.type == .stepStart, let id = event.id {
+            open.insert(id)
+            lastInterrupted = false
+        } else if event.type == .stepEnd {
+            if let id = event.id { open.remove(id) }
+            lastInterrupted = event.interrupted
+        }
+    }
+    return lastInterrupted && open.isEmpty
+}
+
 private func currentOf(
     _ steps: [StepRecord],
     stepStatus: (StepRecord) -> ActivityStepStatus,
@@ -706,7 +728,7 @@ private func currentOf(
     guard let open = steps.last(where: { stepStatus($0) == .running }) else { return nil }
     switch open.kind {
     case "memory": return .memory
-    case "input": return .input
+    case "input", "approval": return .input
     case "tools":
         let calls = callsOf(open)
         let next = calls.first { $0.status == .running } ?? calls.first

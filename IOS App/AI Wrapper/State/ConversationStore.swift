@@ -373,6 +373,8 @@ final class ConversationStore: ObservableObject {
                 self.generationIds.removeValue(forKey: key)
                 self.headersReceived.remove(key)
             }
+            // The run's stream is over: nothing is waiting on the person any more.
+            self.awaitingInputs.removeValue(forKey: messageId)
             // A chat no longer on screen isn't written into. Stop froze the card already;
             // it only has to stop loading.
             let onScreen = self.streamSession == session
@@ -470,14 +472,47 @@ final class ConversationStore: ObservableObject {
         Task { try? await ConversationHistoryService.markConversationRead(token: token, conversationId: id) }
     }
 
-    /// Delivers a reply to the durable run generating [messageId]; the run resumes from
-    /// its checkpoint and the still-open stream delivers what follows.
-    func submitRunReply(messageId: String, reply: String) async {
-        guard let pending = awaitingInputs[messageId], let runId = pending.runId else { return }
+    /// Delivers the person's answer (a decision, or a typed reply) to the durable run generating
+    /// [messageId]; the run resumes from its checkpoint and the still-open stream delivers what
+    /// follows. False when it wasn't delivered: the request stays open to try again.
+    @discardableResult
+    func submitRunAnswer(messageId: String, answer: [String: String]) async -> Bool {
+        guard let pending = awaitingInputs[messageId], let runId = pending.runId else { return false }
         let token = (try? await auth?.getAccessTokenSilently()) ?? ""
+        let ok = await StreamRecoveryService.resumeRun(token: token, runId: runId, conversationId: conversationId, answer: answer)
+        guard ok else {
+            toasts?.showToast(L("conversation.approval.notSent"))
+            return false
+        }
+        // Clear only the request answered: the stream may already carry the next one.
+        if awaitingInputs[messageId]?.requestId == pending.requestId {
+            awaitingInputs.removeValue(forKey: messageId)
+        }
+        return true
+    }
+
+    /// A turn answered by more than one model names the model each request is for.
+    func turnHasSeveralReplies(_ messageId: String) -> Bool {
+        blocks.first { $0.responseMessages.contains { $0.messageId == messageId } }.map { $0.responseMessages.count > 1 } ?? false
+    }
+
+    /// Stops the run generating [messageId].
+    func stopRun(messageId: String) {
+        guard let block = blocks.first(where: { $0.responseMessages.contains { $0.messageId == messageId } }),
+              let message = block.responseMessages.first(where: { $0.messageId == messageId }) else { return }
+        stopGenerating(blockId: block.conversationBlockId, vendor: message.aiVendor)
+        // Stop ends the wait: the composer comes back at once.
         awaitingInputs.removeValue(forKey: messageId)
-        let ok = await StreamRecoveryService.resumeRun(token: token, runId: runId, conversationId: conversationId, reply: ["reply": reply])
-        if !ok { toasts?.showToast(L("conversation.runHitl.replyFailed")) }
+    }
+
+    /// The requests paused runs wait on, in the order their replies appear: the composer shows
+    /// the first.
+    var waitingRequests: [(messageId: String, request: AwaitingInput, vendor: AIVendor)] {
+        blocks.flatMap { block in
+            block.responseMessages.compactMap { message in
+                awaitingInputs[message.messageId].map { (message.messageId, $0, message.aiVendor) }
+            }
+        }
     }
 
     /// Leaving the conversation stops this client listening, never the replies: they keep

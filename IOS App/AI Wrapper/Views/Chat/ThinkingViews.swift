@@ -204,6 +204,8 @@ private struct StepRowView: View {
         VStack(alignment: .leading, spacing: 16) {
             if row.kind == "memory" {
                 StepMemoryDetail(row: row)
+            } else if row.kind == "approval" {
+                StepApprovalDetail(row: row)
             } else {
                 PromptSection(row: row, texts: texts) { onReader(.prompt) }
                 if looped {
@@ -584,6 +586,44 @@ private struct StepMemoryDetail: View {
     }
 }
 
+/// What an Approval step asked, whose response it showed, and the person's answer.
+private struct StepApprovalDetail: View {
+    let row: ThinkingRow
+
+    var body: some View {
+        if let approval = row.approval {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 6) {
+                    SectionLabel(text: L("conversation.activity.approval.asked"))
+                    Prose(text: approval.question)
+                    if !approval.shown.isEmpty {
+                        Muted(text: approval.round > 1
+                              ? L("conversation.activity.approval.showedRound", ["name": approval.shown, "round": approval.round])
+                              : L("conversation.activity.approval.showed", ["name": approval.shown]))
+                    }
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    SectionLabel(text: L("conversation.activity.approval.yourAnswer"))
+                    Prose(text: L("conversation.activity.approval.answer.\(approval.outcome)"))
+                    if let note = approval.note {
+                        Prose(text: "“\(note)”").accessibilityIdentifier("activity-approval-note")
+                    }
+                    if approval.outcome == "changes", let sentBack = approval.sentBack {
+                        Muted(text: L("conversation.activity.approval.sentBack", ["name": sentBack]))
+                    }
+                    if approval.outcome == "approved" {
+                        Muted(text: L("conversation.activity.approval.passedOn"))
+                    }
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("activity-approval-detail")
+        } else {
+            Muted(text: L("conversation.activity.approval.waitingDetail"))
+        }
+    }
+}
+
 // MARK: - Answered
 
 private struct AnsweredRow: View {
@@ -697,6 +737,10 @@ struct ToolCardView: View {
             } else {
                 cardBody
             }
+            if let note = call.raw?.asked?.note {
+                Text("“\(note)”").webText(13, lineHeight: 18).foregroundStyle(AppTheme.textMuted)
+                    .accessibilityIdentifier("tool-card-asked-note")
+            }
         }
         .padding(.leading, 14 + 2)
         .padding(.trailing, 14)
@@ -809,6 +853,9 @@ enum ToolCardFormat {
         case .running: return L("conversation.activity.call.running")
         case .stopped: return L("conversation.activity.call.stopped")
         default: break
+        }
+        if let asked = call.raw?.asked {
+            return L("conversation.activity.call.askedYou", ["answer": L("conversation.activity.call.asked.\(asked.decision)")])
         }
         let results = (view.resultCount ?? 0) > 0 ? L("conversation.activity.call.results", ["count": view.resultCount ?? 0]) : nil
         switch view.name {

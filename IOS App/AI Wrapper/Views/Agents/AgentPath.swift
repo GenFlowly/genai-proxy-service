@@ -117,8 +117,10 @@ extension AgentPath {
             if let plain = graph.edges.first(where: { $0.from == id }) {
                 cursor = plain.to
             } else if let route = graph.conditional_edges.first(where: { $0.from == id }) {
-                cursor = route.condition_type == "tool_route"
-                    ? route.routes["none"]
+                // An Approval step goes on through Approved; Not approved and its way back to
+                // the step it sends back to are side paths.
+                cursor = route.condition_type == "tool_route" ? route.routes["none"]
+                    : route.condition_type == "approval" ? route.routes["approved"]
                     : Self.mainRoute(route.routes)
             } else {
                 cursor = nil
@@ -229,6 +231,9 @@ extension AgentPath {
         case "HUMAN_INPUT":
             kind = .human
             line = L("agentsPage.agentTile.humanCheck")
+        case "APPROVAL":
+            kind = .human
+            line = L("agentsPage.agentTile.approval")
         case "TOOL_EXECUTOR":
             kind = .tools
             line = L("agentsPage.agentTile.tools")

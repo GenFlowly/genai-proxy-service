@@ -166,6 +166,8 @@ struct ActivityToolCall: Equatable {
     var details: JSONValue?
     /// Files the call made (a document's filename).
     var artifacts: [JSONValue]
+    /// The call waited for the person's answer first; only an approved one ran.
+    var asked: ActivityToolAsked?
 
     init?(json: JSONValue) {
         guard let name = json["name"]?.string, let mode = json["mode"]?.string else { return nil }
@@ -183,7 +185,19 @@ struct ActivityToolCall: Equatable {
         sources = json["sources"]?.array?.compactMap(ActivitySource.init(json:)) ?? []
         error = json["error"]?.string
         hasDetails = !(json["details"]?.pairs ?? []).isEmpty
+        if let decision = json["asked"]?["decision"]?.string {
+            asked = ActivityToolAsked(decision: decision, note: json["asked"]?["note"]?.string)
+        }
     }
+}
+
+/// What the person answered a call to a tool flagged "Ask before using":
+/// approve | changes | reject | no_reply, and the note sent with Ask for changes.
+struct ActivityToolAsked: Equatable {
+    var decision: String
+    var note: String?
+
+    var declined: Bool { decision != "approve" }
 }
 
 struct ActivityEvent: Equatable {
@@ -242,9 +256,15 @@ struct ActivityEvent: Equatable {
     var developerResponse: String?
     /// The output's whole length when `developerResponse` is cut.
     var developerResponseChars: Int?
-    /// llm, a step that calls tools: its 1-based round and the round cap.
+    /// llm, a step that calls tools; approval: its 1-based round and the round cap.
     var round: Int?
     var maxRounds: Int?
+    /// approval: what the person was asked, whose response they read, their note, and the
+    /// step a change went back to.
+    var question: String?
+    var shown: String?
+    var note: String?
+    var sentBack: String?
     /// llm, a step that routes by a value.
     var route: ActivityRoute?
     /// tools
@@ -290,6 +310,10 @@ struct ActivityEvent: Equatable {
         developerResponseChars = json["developer"]?["response_chars"]?.int
         round = json["round"]?.int
         maxRounds = json["maxRounds"]?.int
+        question = json["question"]?.string
+        shown = json["shown"]?.string
+        note = json["note"]?.string
+        sentBack = json["sent_back"]?.string
         if let route = json["route"], let value = route["value"]?.string, let to = route["to"]?.string {
             self.route = ActivityRoute(key: route["key"]?.string, value: value, to: to)
         }

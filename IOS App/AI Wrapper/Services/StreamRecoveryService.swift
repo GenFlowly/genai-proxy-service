@@ -53,10 +53,10 @@ enum StreamRecoveryService {
 
     /// Deliver a human reply to a durable run paused on an in-graph interrupt().
     @discardableResult
-    static func resumeRun(token: String, runId: String, conversationId: String, reply: [String: String]) async -> Bool {
+    static func resumeRun(token: String, runId: String, conversationId: String, answer: [String: String]) async -> Bool {
         do {
             let (data, _) = try await APIClient.request(
-                Endpoints.resumeRun(runId, conversationId: conversationId), method: .post, token: token, body: reply, retries: 0
+                Endpoints.resumeRun(runId, conversationId: conversationId), method: .post, token: token, body: answer, retries: 0
             )
             let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             return (body?["resumed"] as? Bool) ?? true

@@ -84,7 +84,11 @@ struct ActivityPanel: View {
 
     var body: some View {
         Group {
-            if isLive {
+            // The clock stands still while the run waits on the person: that wait isn't the
+            // agent's time.
+            if isLive, isWaitingOnPerson(events) {
+                content(now: lastAt)
+            } else if isLive {
                 SwiftUI.TimelineView(.periodic(from: .now, by: 0.25)) { context in
                     content(now: anchor.at + Int(context.date.timeIntervalSince(anchor.date) * 1000))
                 }

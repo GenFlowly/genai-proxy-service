@@ -168,7 +168,7 @@ enum ActivityFormat {
         case .live:
             if !time.isEmpty { summary.append(time) }
             if let now = currentLabel(view.current) { summary.append(now) }
-            return (L("conversation.activity.header.thinking"), summary)
+            return (L(view.waiting ? "conversation.activity.header.waiting" : "conversation.activity.header.thinking"), summary)
         case .failed:
             title = time.isEmpty ? L("conversation.activity.header.failed") : L("conversation.activity.header.failedAfter", ["time": time])
         case .stopped:
@@ -220,6 +220,9 @@ enum ReaderPart: String { case prompt, response }
 extension ActivityFormat {
     static func rowTitle(_ row: ThinkingRow) -> String {
         var parts = [row.name]
+        if let approval = row.approval, approval.round > 1 {
+            parts.append(L("conversation.activity.steps.round", ["round": approval.round]))
+        }
         if let label = row.itemLabel { parts.append(label) }
         if let pass = row.pass {
             parts.append(pass.of.map { L("conversation.activity.steps.pass", ["n": pass.n, "of": $0]) }
@@ -270,6 +273,10 @@ extension ActivityFormat {
         }
         if row.kind == "input" {
             return L(row.status == .running ? "conversation.activity.steps.waiting" : "conversation.activity.steps.asked")
+        }
+        if row.kind == "approval" {
+            if let approval = row.approval { return L("conversation.activity.approval.outcome.\(approval.outcome)") }
+            return L(row.status == .stopped ? "conversation.activity.steps.youStopped" : "conversation.activity.approval.waiting")
         }
         if row.status == .running, last.status != .running {
             let running = last.calls.filter { $0.view.status == .running }
@@ -452,13 +459,13 @@ extension AppTheme {
         case "GENERATION", "QUERY_ANALYZER", "QUERY_REWRITER", "RESULT_RANKER", "RESPONSE_GENERATOR": return accentViolet
         case "MEMORY": return accentAmber
         case "TOOL_EXECUTOR": return danger
-        case "HUMAN_INPUT": return accentTeal
+        case "HUMAN_INPUT", "APPROVAL": return accentTeal
         case "FOR_EACH": return primary
         case "PARALLEL", "LOOP", "ROUTE": return accentGreen
         default:
             switch kind {
             case "memory": return accentAmber
-            case "input": return accentTeal
+            case "input", "approval": return accentTeal
             default: return accentViolet
             }
         }

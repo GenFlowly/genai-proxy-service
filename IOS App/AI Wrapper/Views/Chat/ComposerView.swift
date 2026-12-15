@@ -529,6 +529,7 @@ struct ComposerTextView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> ComposerUITextView {
         let view = ComposerUITextView(usingTextLayoutManager: false)
+        view.accessibilityIdentifier = "composer-text"
         view.delegate = context.coordinator
         view.backgroundColor = .clear
         view.textContainerInset = textInsets
