@@ -23,9 +23,13 @@ export const FAKE_CLAUDE_CODE_ENV: Record<string, string> = {
   }),
 };
 
-/** Codex as the fake CLI instead, answering from its own recorded fixtures. */
+/**
+ * Codex as the fake CLI instead, answering from its own recorded fixtures. Claude Code isn't
+ * installed then: the answers are Codex's, so Claude Code's checks would replay the job's fixture.
+ */
 export const FAKE_CODEX_ENV: Record<string, string> = {
   GENFLOWLY_CLI_PATH_CODEX: FAKE_CLI_PATH,
+  GENFLOWLY_CLI_PATH_CLAUDE_CODE: path.join(os.tmpdir(), 'no-claude-code-in-this-test'),
   FAKE_CLI_ANSWERS: JSON.stringify({
     '--version': fixturePath('codex', 'version'),
     'login status': fixturePath('codex', 'auth-signed-in'),

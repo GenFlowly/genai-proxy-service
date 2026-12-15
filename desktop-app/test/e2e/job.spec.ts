@@ -126,6 +126,8 @@ test.describe('Coding jobs, CI mode', () => {
     expect(job.result).toMatchObject({ exitStatus: 0, filesChanged: [{ path: 'README.md', added: 2, removed: 0 }] });
     expect(job.result!.diff).toContain('+Hello from the spike.');
     expect(String(job.result!.finalAnswer)).toBe('Git status shows `README.md` is modified.');
+    // Only the job's folder was touched: the app's own folder is the fake CLI's cwd for its checks.
+    expect(execFileSync('git', ['status', '--porcelain', '--', 'README.md'], { cwd: path.join(__dirname, '..', '..') }).toString()).toBe('');
   });
 
   test('cancelling the run dialog fails the job with "run not approved", and nothing runs', async () => {
