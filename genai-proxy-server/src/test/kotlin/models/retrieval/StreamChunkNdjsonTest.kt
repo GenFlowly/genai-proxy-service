@@ -70,6 +70,14 @@ class StreamChunkNdjsonTest {
     }
 
     @Test
+    fun `a keep-alive is a bare space, skipped by clients, even after a position`() {
+        assertEquals(" ", StreamChunk.KeepAlive.toNdjsonFrame())
+        val framer = NdjsonFramer()
+        framer.frame(StreamChunk.Position(7))
+        assertEquals(" ", framer.frame(StreamChunk.KeepAlive))
+    }
+
+    @Test
     fun `position carries no frame of its own`() {
         assertNull(StreamChunk.Position(9).toNdjsonFrame())
     }
@@ -82,6 +90,40 @@ class StreamChunkNdjsonTest {
         assertEquals("{\"t\":\"c\",\"v\":\"a\",\"s\":5}\n", framer.frame(StreamChunk.Content("a")))
         assertEquals("{\"t\":\"sr\",\"v\":\"interrupted\",\"s\":5}\n", framer.frame(StreamChunk.StopReason("interrupted")))
         assertEquals("{\"t\":\"done\",\"status\":\"ok\",\"s\":5}\n", framer.done("ok"))
+    }
+
+    @Test
+    fun `an error frame carries the code, params and detail the apps translate by`() {
+        val error = StreamChunk.Error.of(
+            com.genflowly.messages.TurnMessage.TURN_RETRIEVAL_SERVER_ERROR, "retrieval_server_error",
+            mapOf("status" to "502"), detail = "upstream",
+        )
+        assertEquals(
+            "{\"t\":\"err\",\"v\":\"Retrieval server returned 502: upstream\"," +
+                "\"c\":\"TURN_RETRIEVAL_SERVER_ERROR\",\"p\":{\"status\":\"502\"},\"d\":\"upstream\"}\n",
+            error.toNdjsonFrame(),
+        )
+        assertEquals(
+            "{\"t\":\"done\",\"status\":\"error\",\"m\":\"Retrieval server returned 502: upstream\"," +
+                "\"c\":\"TURN_RETRIEVAL_SERVER_ERROR\",\"p\":{\"status\":\"502\"},\"d\":\"upstream\"}\n",
+            NdjsonFramer().done("error", error),
+        )
+    }
+
+    @Test
+    fun `a step detail never reaches a client, live or on reattach`() {
+        val detail = StreamChunk.ActivityDetail("{\"v\":2,\"at\":0,\"type\":\"step.detail\",\"id\":\"N:1\",\"prompt\":\"Q\"}")
+        val framer = NdjsonFramer()
+        framer.frame(StreamChunk.Position(7))
+
+        assertNull(detail.toNdjsonFrame())
+        assertNull(framer.frame(detail))
+    }
+
+    @Test
+    fun `a step's running text is relayed like any activity event`() {
+        val event = "{\"v\":2,\"at\":0,\"type\":\"step.text\",\"id\":\"N:1\",\"text\":\"so far\",\"chars\":6}"
+        assertEquals("{\"t\":\"ac\",\"v\":$event}\n", StreamChunk.Activity(event, liveOnly = true).toNdjsonFrame())
     }
 
     @Test

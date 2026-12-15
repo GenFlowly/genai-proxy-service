@@ -138,6 +138,15 @@ class DefinitionValidationTests(unittest.TestCase):
             HttpTool(record)
         self.assertIn("nope", str(ctx.exception))
 
+    def test_a_definition_error_carries_a_code_and_keeps_its_text(self):
+        record = _record()
+        record["request"]["method"] = "TRACE"
+        with self.assertRaises(ToolDefinitionError) as ctx:
+            HttpTool(record)
+        self.assertEqual(str(ctx.exception), "Tool 'create_issue' uses method 'TRACE', which is not allowed")
+        self.assertEqual(ctx.exception.code, "TOOL_DEFINITION_METHOD_NOT_ALLOWED")
+        self.assertEqual(ctx.exception.params, {"method": "TRACE", "name": "create_issue"})
+
     def test_max_chars_is_clamped(self):
         low = HttpTool(_record(responseTransform={"mode": "text", "maxChars": 1}))
         high = HttpTool(_record(responseTransform={"mode": "text", "maxChars": 10**9}))
@@ -277,7 +286,7 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_refused_destination_is_reported_not_raised(self):
         tool = HttpTool(_record())
-        error = http_tool.safe_client.UnsafeRequestError("resolves to a non-public address")
+        error = http_tool.safe_client.UnsafeRequestError("UNSAFE_REQUEST_HOST_NOT_PUBLIC", host="api.example.com")
         with patch.object(http_tool.safe_client, "request", AsyncMock(side_effect=error)):
             result = await tool.run({"title": "x"}, _ctx({"TRACKER": {"api_key": "k"}}))
 

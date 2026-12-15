@@ -1,0 +1,117 @@
+# Unbiase Code
+
+The Mac app: our web app in a window, plus a runner that runs coding agent steps (Claude Code, Codex, OpenCode) on this Mac. The design is on the Linear initiative [Electron App Meta Harness](https://linear.app/unbiaseai/initiative/electron-app-meta-harness-fc1065be803c/overview).
+
+The window shows the live web app, unchanged. The page gets no access to the Mac: no Node, no preload, context isolation and the sandbox on. Everything Mac-specific lives in the main process.
+
+## Scripts
+
+| Command | What it does |
+| --- | --- |
+| `npm start` | Builds and opens the app on http://localhost:3000. |
+| `npm test` | Unit tests (Jest). `npm run test:coverage` adds coverage, with the thresholds in `jest.config.js`. |
+| `npm run lint` | ESLint. |
+| `npm run typecheck` | TypeScript, including the tests. |
+| `npm run e2e` | End-to-end tests in CI mode (Playwright for Electron). |
+| `npm run e2e:live` | End-to-end tests in live mode. |
+| `npm run e2e:profile` | Opens the app with the live-mode profile, to sign in once. |
+| `npm run package` | An unsigned app in `out/development/` that shows https://development.genflowly.com. |
+| `npm run package:release` | The same for https://genflowly.com, in `out/production/`. |
+| `npm run release` | The release: a universal app, signed, notarized and stapled, in `out/release/Unbiase Code.dmg`. See Releasing. |
+| `npm run release:check` | The same build unsigned, with the checks that don't need a signature (CI runs it). |
+
+## The runner
+
+The runner takes coding jobs for this Mac. It lives in the main process (`src/runner/`).
+
+- **Sign-in:** it uses the window's session. It keeps the latest bearer token the page sends to our API, in memory only (`TokenCapture`). Our API's 401, or signing out through Auth0, signs it out.
+- **Connection:** it registers once signed in, then sends a heartbeat every 15 s. When the server can't be reached it retries after 1, 2, 4… up to 60 s, with no restart (`Runner`).
+- **Menu bar:** the logo shows whether it's signed out, connected, offline or running a job. Its menu has Show Unbiase Code and Open Logs Folder.
+- **Log:** `~/Library/Logs/Unbiase Code/runner.log` records what it did. It never contains a token, a prompt or a file's contents; every line is scrubbed of tokens anyway.
+
+## Coding jobs
+
+The runner takes one job at a time (`src/runner/jobLoop.ts`).
+
+- **The folder:** the first time a workspace name comes up, it asks which folder on this Mac it is, then remembers. Folders are kept in `workspaces.json` in the app's user data folder, and the menu bar's **Workspaces…** window changes or forgets them.
+- **The level:** the job carries the permission level our app resolved for the chat, project or agent, capped at the step's most. With none, the run dialog asks, and an answer remembered "for this chat" or "for this project" is saved in our app, not on the Mac. Cancel fails the step with "run not approved".
+- **The run:** the coding agent runs in the folder with only PATH, the system basics and its own variables, never the app's. Its events go to the server in numbered batches that survive a dropped connection.
+- **The result:** the final answer, files changed, exit status, usage, the git details from before and after, and `git diff` against where the run started, capped at 2 MB.
+- **Ending a job early:**
+  - Stop reaches the runner on its heartbeat, which comes every second while a job runs. The CLI then ends within about 2 s.
+  - Quitting ends the CLI and reports the job as stopped.
+  - A job a crash cut off is reported as disconnected on the next launch (`current-job.json`).
+- **Dialogs:** they're local pages with no Node and no preload, and their answers come back as navigations the main process catches. For end-to-end tests, `GENFLOWLY_TEST_FOLDER` answers the native folder picker in an unpackaged app.
+
+## Adapters
+
+An adapter runs one coding CLI headless and turns what it prints into our events (`src/adapters/types.ts`):
+* the interface: `check`, `start` and `stop`;
+* the events: messages, commands with their exit codes, files read and edited, other tools, errors, usage and the final answer.
+
+Nothing in it is any one CLI's.
+
+- **Claude Code** (`src/adapters/claude-code/`):
+  - The adapter passes every setting as a flag, so the person's own Claude Code settings and MCP servers can't widen what our app allows.
+  - Each permission level sets `--tools`, which decides which tools exist at all, and states the level in words. It never uses bypassPermissions.
+  - Output it doesn't know fails the run as an unsupported version; it never guesses.
+- **Finding the CLI:** the adapter reads the login shell's PATH once, because an app opened from the Dock doesn't get it.
+- **Stop:** the CLI runs in a process group of its own, so stopping it ends everything it started within 2 s. When a run ends, anything it left running goes too.
+- **Tests:**
+  - Every adapter passes `test/adapters/conformance.ts`, which runs against its CLI's recorded fixtures in `test/fake-cli/fixtures/<agent>/`.
+  - Real runs are opt-in and never in CI: `RUN_REAL_CLI=1 npx jest src/adapters/claude-code/real.test.ts`. Each is one small task on Haiku, capped at 4 turns and $0.05.
+
+## Releasing
+
+Unbiase Code ships outside the Mac App Store, as a DMG signed with our Developer ID and notarized by Apple. The App Store's sandbox would stop the coding CLIs it runs from reaching their own files and tools.
+
+- **Manifest:** `scripts/package.js` (`packagerOptions`). It sets the bundle ID `com.unbiase.code`, the category Developer Tools, macOS 12 or later, the copyright, and `ITSAppUsesNonExemptEncryption` false (HTTPS only).
+- **Entitlements:** `distribution/entitlements.mac.plist`. It has JIT only, under the hardened runtime, and no sandbox.
+- **Locally:** `npm run release`. It signs with the keychain's "Developer ID Application" identity for team FQ229A9NBM, and notarizes with an App Store Connect API key from `APPLE_API_KEY` (the .p8 path), `APPLE_API_KEY_ID` and `APPLE_API_ISSUER`. It then checks the build as Gatekeeper will: the signature, the hardened runtime, `spctl`, and the stapled tickets on the app and the DMG.
+- **CI:** the "Desktop app release" workflow, run by hand. It signs and notarizes from repository secrets and keeps the DMG as an artifact.
+- **Icon:** `python3 scripts/make_icon.py` remakes `assets/icon.icns` and `assets/icon.png` from the iOS app's icon.
+
+## Signing in
+
+Sign-in goes through the default browser, because macOS gives passkeys, Touch ID and Face ID only to real browsers; inside the window a passkey prompt would hang.
+
+1. In the Mac app, the web app asks Auth0 to return to `http://127.0.0.1:47103/callback` (`REACT_APP_DESKTOP_SIGNIN_CALLBACK`, see `genai-react-app/src/utils/desktopApp.ts`). That address must be in the Auth0 application's Allowed Callback URLs.
+2. The Mac app sees the sign-in start (`src/main/browserSignIn.ts`), opens it in the default browser, and shows "Finish signing in in your browser".
+3. After the sign-in, Auth0 sends the browser to the return page, which the Mac app serves on 127.0.0.1 while a sign-in is waiting. It takes only the `state` it opened.
+4. The window loads the web app with the code, and the web app finishes the sign-in. It holds the PKCE secret, so the code is useless to anyone else.
+
+With the variable unset, the web app signs in inside the window, as before.
+
+## Tests
+
+**Unit tests** (`src/**/*.test.ts`, `test/**/*.test.ts`) never start Electron. Code takes the Electron pieces it needs as parameters, so tests pass fakes.
+
+**End-to-end tests** (`test/e2e/`) start the real app with Playwright, in one of two modes:
+
+- **CI mode** (default, and what CI runs). The window shows the fake server's stub page (`test/fake-server/`), and coding CLIs are replaced by the fake CLI (`test/fake-cli/`). No sign-in and no network.
+- **Live mode** (`npm run e2e:live`). The window shows http://localhost:3000 against the local stack, signed in. Run it before merging.
+
+To make the live-mode profile, run `npm run e2e:profile`, sign in with the dev test account, and quit. The profile is kept in `~/Library/Application Support/Unbiase Code E2E`.
+
+### Test doubles
+
+- **Fake server** (`test/fake-server/fakeServer.ts`): every request is recorded for assertions. It serves the stub page, and can fail the nth call with a status, drop a connection, or delay.
+- **Fake CLI** (`test/fake-cli/fake-cli.js`): replays a fixture of JSON Lines steps (print, write a file, start a child, sleep, exit). Fixtures live in `test/fake-cli/fixtures/<agent>/<scenario>.jsonl`, recorded from the real CLIs.
+- **Outside links**: `recordExternalOpens` in `test/e2e/app.ts` replaces `shell.openExternal` in the app's main process, so tests see links instead of opening a browser.
+
+Switches that work only in an unpackaged app:
+
+- `GENFLOWLY_API_ORIGIN` tells the runner where the web app calls our API, when the local web app runs with `REACT_APP_BACKEND_URL` pointing at the backend directly (for example `http://localhost:8083`) instead of through `:3000`.
+
+- `GENFLOWLY_TEST_START_URL` points the window at a test page, and allows only its origin.
+- `GENFLOWLY_USER_DATA_DIR` gives the run its own profile.
+
+## Layout
+
+```
+src/main/      the main process: window, security, user agent, runner id, menus
+test/e2e/      Playwright tests and helpers
+test/fake-server/, test/fake-cli/   the test doubles
+scripts/       packaging
+assets/        the app icon (made from the web app's logo)
+```

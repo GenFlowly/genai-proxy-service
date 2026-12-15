@@ -3,18 +3,20 @@ import { useNavigate } from 'react-router'
 import {
     ConversationWidget,
     ConversationWidgetProvider,
-    ConversationWidgetContextValue
+    ConversationWidgetContextValue,
+    ConversationWidgetRunRequests,
+    runRequestOf,
 } from '@genflowly/component-library'
-import { useConversation, useConversationUI } from '../../../../context/ConversationContext'
+import { useConversation, useConversationUI, useRunHitl } from '../../../../context/ConversationContext'
 import { useAuth } from '../../../../context/AuthContext'
 import { useAI } from '../../../../context/AIContext'
 import { useLayout } from '../../../../context/LayoutContext'
 import { useToast } from '../../../../context/ToastContext'
 import { uploadAttachment, getAttachmentViewUrl } from '../../../../services/attachmentService'
 import { getLearnedFacts, deleteMemoryFact } from '../../../../services/learnedFactsService'
+import { getActivityDetail } from '../../../../services/activityDetailService'
 import { useVendorDisplayNames } from '../../../../hooks/useVendorDisplayNames'
 import InstructionPickerModal from '../../../common/InstructionPickerModal/InstructionPickerModal'
-import { RunHitlBanner } from './RunHitlBanner'
 import NewChatProjectHint from './NewChatProjectHint'
 import InstructionChip from './InstructionChip'
 import { memoryPath, memoryInferencePath } from '../../../../pages/MemoryPage/memoryPaths'
@@ -43,6 +45,7 @@ export default function ConversationListWidget() {
     const getVendorDisplayName = useVendorDisplayNames()
     const [isPickerOpen, setPickerOpen] = useState(false)
     const canCompose = conversation.conversationRole !== 'VIEW'
+    const { awaitingInputs, submitRunAnswer, stopRun } = useRunHitl()
     const navigate = useNavigate()
 
     const memoryNavigation = useMemo(() => ({
@@ -56,6 +59,29 @@ export default function ConversationListWidget() {
         controls: <InstructionChip onClick={() => setPickerOpen(true)} />,
         canCompose,
     }), [canCompose])
+
+    // A paused run's request takes the composer's place. The owner and editors
+    // answer it; a viewer reads who it waits for (the person who asked).
+    // A turn answered by more than one model names the model each request is for.
+    const asker = conversation.conversationBlockList.find(b => b.sender)?.sender?.name ?? undefined
+    const blocks = conversation.conversationBlockList
+    const runRequests = useMemo<ConversationWidgetRunRequests>(() => ({
+        waiting: Object.entries(awaitingInputs).map(([messageId, payload]) => {
+            const block = blocks.find(b => b.responseMessages.some(m => m.messageId === messageId))
+            const vendor = block && block.responseMessages.length > 1
+                ? block.responseMessages.find(m => m.messageId === messageId)?.aiVendor
+                : undefined
+            return {
+                messageId,
+                request: runRequestOf(payload),
+                canAnswer: canCompose,
+                answererName: asker,
+                source: vendor ? getVendorDisplayName(vendor) : undefined,
+            }
+        }),
+        answer: submitRunAnswer,
+        stop: canCompose ? stopRun : undefined,
+    }), [awaitingInputs, submitRunAnswer, stopRun, canCompose, asker, blocks, getVendorDisplayName])
 
     const value = useMemo<ConversationWidgetContextValue>(() => ({
         conversation,
@@ -74,12 +100,14 @@ export default function ConversationListWidget() {
             getAttachmentViewUrl,
             getLearnedFacts,
             deleteMemoryFact,
+            getActivityDetail,
             getVendorDisplayName,
             ...memoryNavigation,
         },
         layout: { isLeftSidebarExpanded: isChatSidebarExpanded, isRightSidebarExpanded: isAiDockExpanded },
         showToast,
         composer,
+        runRequests,
     }), [
         conversation,
         conversationUI,
@@ -96,13 +124,13 @@ export default function ConversationListWidget() {
         isAiDockExpanded,
         showToast,
         composer,
+        runRequests,
     ])
 
     return (
         <>
             <ConversationWidgetProvider value={value}>
                 <ConversationWidget />
-                <RunHitlBanner />
                 <NewChatProjectHint />
             </ConversationWidgetProvider>
             <InstructionPickerModal

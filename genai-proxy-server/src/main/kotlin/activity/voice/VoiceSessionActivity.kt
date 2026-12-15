@@ -1,6 +1,10 @@
 package com.genflowly.activity.voice
 
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.ServerMessage
+import com.genflowly.messages.VoiceMessage
+import com.genflowly.messages.errorResponse
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.VoiceSessionService
 import com.genflowly.utils.authenticatedAzp
@@ -165,29 +169,33 @@ fun Route.registerVoiceSessionRoutes(
             webSocket {
                 val clientSession = this
 
-                suspend fun reject(message: String) {
-                    logger.warn("Voice session rejected: {}", message)
+                suspend fun reject(message: ServerMessage, params: Map<String, String> = emptyMap(), detail: String? = null) {
+                    val body = errorResponse(message, params, detail)
+                    logger.warn("Voice session rejected: {}", body.error)
                     clientSession.send(Frame.Text(buildJsonObject {
                         put("type", "error")
-                        put("message", message)
+                        put("message", body.error)
+                        put("code", body.code)
+                        body.params?.let { values -> put("params", buildJsonObject { values.forEach { (key, value) -> put(key, value) } }) }
+                        body.detail?.let { put("detail", it) }
                     }.toString()))
-                    clientSession.close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, message.take(120)))
+                    clientSession.close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, body.error.take(120)))
                 }
 
                 val customerId = clientSession.call.getAuthenticatedCustomerId(customerProfileService)
-                    ?: return@webSocket reject("Customer profile not found")
+                    ?: return@webSocket reject(GeneralMessage.CUSTOMER_PROFILE_NOT_FOUND)
 
                 val sub = clientSession.call.authenticatedSub()
                 if (sub != null && !customerProfileService.hasAiDataConsent(sub, clientSession.call.authenticatedAzp())) {
-                    return@webSocket reject("Agree to how your data is shared in the app to continue.")
+                    return@webSocket reject(VoiceMessage.VOICE_AI_DATA_CONSENT_REQUIRED)
                 }
 
                 val initText = (clientSession.incoming.receiveCatching().getOrNull() as? Frame.Text)
                     ?.readText()
-                    ?: return@webSocket reject("Expected a session.init text frame")
+                    ?: return@webSocket reject(VoiceMessage.VOICE_INIT_NOT_TEXT)
 
                 val session = when (val result = voiceSessionService.initSession(customerId, initText)) {
-                    is VoiceSessionService.SessionInitResult.Rejected -> return@webSocket reject(result.message)
+                    is VoiceSessionService.SessionInitResult.Rejected -> return@webSocket reject(result.message, result.params, result.detail)
                     is VoiceSessionService.SessionInitResult.Ready -> result.session
                 }
 

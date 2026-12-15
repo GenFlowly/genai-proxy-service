@@ -1,0 +1,378 @@
+import { Adapter, AgentRun, CheckResult, McpStdioServer, PERMISSION_LEVELS, PermissionLevel, RunResult } from '../adapters/types';
+import { RunnerApi, Unreachable } from './api';
+import { EventSender, inFolder, JobEnded } from './events';
+import { GitSnapshot, outcome, snapshot } from './git';
+import { isJob, Job, JobMcpServer } from './job';
+import { JsonFile } from './jsonFile';
+import { LogFields } from './log';
+import { McpServerOption } from './mcpServers';
+import { folderExists, Workspaces } from './workspaces';
+
+/** How long one long poll for the next job waits on the server (its most is 25 s). */
+export const NEXT_JOB_WAIT_SEC = 25;
+/** Waits between polls after the server couldn't be reached or answered with an error. */
+export const POLL_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
+/** How much of the Prompt the run dialog shows. */
+export const PROMPT_PREVIEW_CHARS = 400;
+/** How long quitting waits for a job to stop and be reported. */
+export const QUIT_WAIT_MS = 3_000;
+
+export type Remember = 'chat' | 'project' | 'run';
+
+export interface ApprovalRequest {
+  agentName: string | null;
+  stepName: string | null;
+  /** The coding agent: Claude Code, Codex or OpenCode. */
+  cli: string;
+  folder: string;
+  prompt: string;
+  /** The levels the step allows, lowest first. */
+  levels: PermissionLevel[];
+  suggested: PermissionLevel;
+  remember: Remember[];
+  /** The account's MCP servers the agent may be allowed; none ticked. */
+  servers: McpServerOption[];
+}
+
+export interface Approval {
+  level: PermissionLevel;
+  remember: Remember;
+  /** The servers ticked, of those offered. */
+  servers: { kind: 'connector' | 'local'; id: string }[];
+}
+
+/** The native dialogs a job may need. Each resolves null when the person cancels. */
+export interface JobDialogs {
+  chooseFolder(request: { workspace: string; agentName: string | null; stepName: string | null }): Promise<string | null>;
+  approve(request: ApprovalRequest): Promise<Approval | null>;
+}
+
+/** A job's MCP servers, offered to its CLI for the run (mcp-bridge/host.ts). */
+export interface McpRun {
+  dir: string;
+  servers: McpStdioServer[];
+  /** Local servers left out of the run, and why. */
+  skipped: { name: string; reason: string }[];
+  close(): Promise<void>;
+}
+
+export interface JobLoopOptions {
+  api: Pick<RunnerApi, 'nextJob' | 'sendEvents' | 'finish' | 'fail' | 'savePreference' | 'startJob'>;
+  runnerId: string;
+  adapters: { get(id: string): Adapter | undefined; check(id: string, fresh?: boolean): Promise<CheckResult> };
+  workspaces: Workspaces;
+  dialogs: JobDialogs;
+  /** Where the running job's id is kept, so the next launch can report a job a crash cut off. */
+  currentJobPath: string;
+  log: (event: string, fields?: LogFields) => void;
+  onJob?: (job: { job: Job; cli: string } | null) => void;
+  /** Sets up the job's MCP servers before its CLI starts; closed when the run ends. */
+  mcp?: (job: Job) => Promise<McpRun>;
+  /** The account's MCP servers the run dialog offers, when nothing is saved. */
+  serverOptions?: () => Promise<McpServerOption[]>;
+  /** After the run dialog's choice is saved in our app, so an open Preferences window can show it. */
+  onPreferenceSaved?: () => void;
+  sleep?: (ms: number) => Promise<void>;
+  waitSec?: number;
+}
+
+type Ending = 'server' | 'quit' | null;
+
+interface Current {
+  job: Job;
+  run: AgentRun | null;
+  ending: Ending;
+}
+
+/** The levels up to the step's most, lowest first. */
+export function allowedLevels(max: PermissionLevel | null | undefined): PermissionLevel[] {
+  const top = max && PERMISSION_LEVELS.includes(max) ? PERMISSION_LEVELS.indexOf(max) : PERMISSION_LEVELS.length - 1;
+  return PERMISSION_LEVELS.slice(0, top + 1);
+}
+
+function stringParams(params: Record<string, unknown>): Record<string, string> {
+  return Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => [k, String(v)]));
+}
+
+/**
+ * The runner's jobs, one at a time: it long-polls for the next one, finds the workspace's folder
+ * (asking the first time), gets the permission level (asking when our app has none), runs the
+ * coding agent there, streams its events, and reports the result with the git details and the
+ * diff. A second job waits in the server's queue until this one ends.
+ */
+export class JobLoop {
+  private active = false;
+  private generation = 0;
+  private attempt = 0;
+  private current: Current | null = null;
+  private readonly marker: JsonFile<{ jobId?: string }>;
+  private readonly sleep: (ms: number) => Promise<void>;
+
+  constructor(private readonly options: JobLoopOptions) {
+    this.marker = new JsonFile(options.currentJobPath, () => ({}));
+    this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  }
+
+  get running(): Job | null {
+    return this.current?.job ?? null;
+  }
+
+  /** Starts taking jobs, after reporting one the last session left running. */
+  start(): void {
+    if (this.active) return;
+    this.active = true;
+    const generation = ++this.generation;
+    void this.recover().then(() => this.poll(generation));
+  }
+
+  /** Stops taking new jobs; a job already running carries on. */
+  pause(): void {
+    this.active = false;
+    this.generation++;
+  }
+
+  /** The server stopped these jobs (from the heartbeat): the CLI ends within 2 s. */
+  stopJobs(jobIds: string[]): void {
+    const current = this.current;
+    if (!current || !jobIds.includes(current.job.jobId) || current.ending) return;
+    this.options.log('job stopped by the server', { jobId: current.job.jobId });
+    current.ending = 'server';
+    void current.run?.stop();
+  }
+
+  /** Quitting: stops the CLI and reports the job as stopped, waiting at most QUIT_WAIT_MS. */
+  async quit(): Promise<void> {
+    this.pause();
+    const current = this.current;
+    if (!current) return;
+    if (!current.ending) current.ending = 'quit';
+    const report = (async () => {
+      await current.run?.stop();
+      if (current.ending === 'quit') await this.fail(current.job, 'CODING_AGENT_STOPPED', {});
+    })();
+    await Promise.race([report, this.sleep(QUIT_WAIT_MS)]);
+  }
+
+  private async recover(): Promise<void> {
+    const { jobId } = this.marker.read();
+    if (!jobId) return;
+    this.options.log('reporting a job the last session left running', { jobId });
+    try {
+      await this.options.api.fail(this.options.runnerId, jobId, 'CODING_AGENT_DISCONNECTED', {});
+    } catch {
+      // The server can't be reached: the step's time limit ends that job.
+    }
+    this.marker.remove();
+  }
+
+  private async poll(generation: number): Promise<void> {
+    while (this.active && generation === this.generation) {
+      let reply;
+      try {
+        reply = await this.options.api.nextJob(this.options.runnerId, this.options.waitSec ?? NEXT_JOB_WAIT_SEC);
+      } catch (error) {
+        if (!(error instanceof Unreachable)) this.options.log('job poll error', { message: String((error as Error).message) });
+        await this.backoff();
+        continue;
+      }
+      if (generation !== this.generation) return;
+      if (reply.status === 200 && isJob(reply.body)) {
+        this.attempt = 0;
+        await this.runJob(reply.body);
+      } else if (reply.status === 204) {
+        this.attempt = 0;
+      } else {
+        this.options.log(`job poll: ${reply.status}`);
+        await this.backoff();
+      }
+    }
+  }
+
+  private async backoff(): Promise<void> {
+    await this.sleep(POLL_BACKOFF_MS[Math.min(this.attempt++, POLL_BACKOFF_MS.length - 1)]);
+  }
+
+  private async runJob(job: Job): Promise<void> {
+    const current: Current = { job, run: null, ending: null };
+    this.current = current;
+    this.marker.write({ jobId: job.jobId });
+    this.options.log('job started', { jobId: job.jobId, agent: job.settings.agent });
+    try {
+      await this.execute(current);
+    } catch (error) {
+      this.options.log('job error', { jobId: job.jobId, message: String((error as Error).message) });
+      await this.fail(job, 'CODING_AGENT_FAILED', {});
+    } finally {
+      this.marker.remove();
+      this.current = null;
+      this.options.onJob?.(null);
+      this.options.log('job ended', { jobId: job.jobId });
+    }
+  }
+
+  private async execute(current: Current): Promise<void> {
+    const { job } = current;
+    const { settings } = job;
+    const adapter = this.options.adapters.get(settings.agent);
+    if (!adapter) return this.fail(job, 'CODING_AGENT_CLI_MISSING', { agent: settings.agent });
+    this.options.onJob?.({ job, cli: adapter.name });
+    const check = await this.options.adapters.check(adapter.id, true);
+    if (!check.installed) return this.fail(job, 'CODING_AGENT_CLI_MISSING', { agent: adapter.name });
+    if (check.signedIn === false) return this.fail(job, 'CODING_AGENT_CLI_SIGNED_OUT', { agent: adapter.name });
+
+    const folder = await this.folderFor(job);
+    if (!folder) return this.fail(job, 'CODING_AGENT_WORKSPACE_MISSING', { workspace: settings.workspace });
+    if (current.ending) return;
+
+    const approved = await this.levelFor(job, adapter, folder);
+    if (current.ending) return;
+    if (!approved) return this.fail(job, 'CODING_AGENT_NOT_APPROVED', {});
+    const { level, approval } = approved;
+    const ticked = approved.servers ?? [];
+    try {
+      const started = await this.options.api.startJob(this.options.runnerId, job.jobId, {
+        folder,
+        agentVersion: check.version,
+        model: settings.model ?? undefined,
+        level,
+        approval,
+        ...(ticked.length && { mcpServers: ticked }),
+      });
+      // The servers ticked in the run dialog, as our app checked them, are this run's.
+      const allowed = (started.body as { mcpServers?: JobMcpServer[] } | null)?.mcpServers;
+      if (ticked.length && started.status === 200 && Array.isArray(allowed)) {
+        job.preferences = { level, source: 'dialog', ...job.preferences, mcpServers: allowed };
+      } else if (ticked.length) {
+        this.options.log('mcp servers not allowed', { jobId: job.jobId, status: started.status });
+      }
+    } catch {
+      this.options.log('job start not recorded', { jobId: job.jobId });
+    }
+
+    const before = await snapshot(folder);
+    const sender = new EventSender({ send: (events) => this.options.api.sendEvents(this.options.runnerId, job.jobId, events) });
+    const ended = (error: unknown) => {
+      if (!(error instanceof JobEnded) || current.ending) return;
+      current.ending = 'server';
+      void current.run?.stop();
+    };
+    const mcp = await this.mcpFor(job);
+    let result;
+    try {
+      for (const left of mcp?.skipped ?? []) {
+        sender.push({ type: 'message', text: `The MCP server ${left.name} is left out of this run: ${left.reason}.` });
+      }
+      const run = await adapter.start({
+        prompt: job.prompt, folder, model: settings.model ?? undefined, level,
+        ...(mcp && { mcp: { dir: mcp.dir, servers: mcp.servers } }),
+      });
+      current.run = run;
+      if (current.ending) await run.stop();
+      for await (const event of run.events) {
+        sender.push(inFolder(event, folder));
+        sender.flush().catch(ended);
+      }
+      result = await run.result;
+    } finally {
+      // The CLI's MCP setup, the sockets and the local servers go with the run, however it ended.
+      await mcp?.close().catch(() => this.options.log('mcp close failed', { jobId: job.jobId }));
+    }
+    await sender.flush().catch(ended);
+    await this.report(current, result, folder, before);
+  }
+
+  /** The workspace's folder on this Mac: asked for the first time, then remembered. */
+  private async folderFor(job: Job): Promise<string | null> {
+    const { workspace } = job.settings;
+    const known = this.options.workspaces.folder(workspace);
+    if (known) return folderExists(known) ? known : null;
+    const chosen = await this.options.dialogs.chooseFolder({ workspace, agentName: job.settings.agentName ?? null, stepName: job.settings.stepName ?? null });
+    if (!chosen || !folderExists(chosen)) return null;
+    this.options.workspaces.set(workspace, chosen);
+    this.options.log('workspace folder chosen', { workspace });
+    return chosen;
+  }
+
+  /**
+   * The level our app resolved, kept within the step's most; with none, the person picks one, and
+   * a remembered answer is saved in our app.
+   */
+  private async levelFor(job: Job, adapter: Adapter, folder: string):
+    Promise<{ level: PermissionLevel; approval: object; servers?: Approval['servers'] } | null> {
+    const levels = allowedLevels(job.settings.maxLevel);
+    const resolved = job.preferences?.level;
+    if (resolved && PERMISSION_LEVELS.includes(resolved)) {
+      const level = levels.includes(resolved) ? resolved : levels[levels.length - 1];
+      return { level, approval: { source: job.preferences?.source ?? 'saved', ...(level !== resolved && { cappedFrom: resolved }) } };
+    }
+    const remember: Remember[] = [
+      ...(job.preferences?.conversationId ? (['chat'] as const) : []),
+      ...(job.preferences?.projectId ? (['project'] as const) : []),
+      'run',
+    ];
+    const servers = await (this.options.serverOptions?.() ?? Promise.resolve([])).catch((): McpServerOption[] => []);
+    const answer = await this.options.dialogs.approve({
+      agentName: job.settings.agentName ?? null,
+      stepName: job.settings.stepName ?? null,
+      cli: adapter.name,
+      folder,
+      prompt: job.prompt.length > PROMPT_PREVIEW_CHARS ? `${job.prompt.slice(0, PROMPT_PREVIEW_CHARS)}…` : job.prompt,
+      levels,
+      suggested: levels.includes('edit') ? 'edit' : levels[levels.length - 1],
+      remember,
+      servers,
+    });
+    if (!answer || !levels.includes(answer.level)) return null;
+    const id = answer.remember === 'chat' ? job.preferences?.conversationId : answer.remember === 'project' ? job.preferences?.projectId : null;
+    if (id && answer.remember !== 'run') {
+      try {
+        const saved = await this.options.api.savePreference(answer.remember, id, answer.level, answer.servers);
+        this.options.log('preference saved', { scope: answer.remember, status: saved.status });
+        if (saved.status >= 200 && saved.status < 300) this.options.onPreferenceSaved?.();
+      } catch {
+        this.options.log('preference not saved', { scope: answer.remember });
+      }
+    }
+    return { level: answer.level, approval: { source: 'dialog', remember: answer.remember }, servers: answer.servers };
+  }
+
+  /** The job's MCP servers for its run, or null: none allowed, or they couldn't be set up. */
+  private async mcpFor(job: Job): Promise<McpRun | null> {
+    if (!job.preferences?.mcpServers?.length || !this.options.mcp) return null;
+    try {
+      return await this.options.mcp(job);
+    } catch (error) {
+      this.options.log('mcp setup failed', { jobId: job.jobId, message: String((error as Error).message) });
+      return null;
+    }
+  }
+
+  private async report(current: Current, result: RunResult, folder: string, before: GitSnapshot): Promise<void> {
+    const { job } = current;
+    if (current.ending === 'server') return;
+    if (current.ending === 'quit' || result.status === 'stopped') {
+      if (current.ending !== 'quit') await this.fail(job, 'CODING_AGENT_STOPPED', {});
+      return;
+    }
+    if (result.status === 'failed') {
+      return this.fail(job, result.error?.code ?? 'CODING_AGENT_FAILED', stringParams(result.error?.params ?? {}));
+    }
+    const git = await outcome(folder, before);
+    const reply = await this.options.api.finish(this.options.runnerId, job.jobId, {
+      finalAnswer: result.finalAnswer ?? '',
+      exitStatus: result.exitCode,
+      ...git,
+      ...(result.usage && { usage: result.usage }),
+    }).catch((error: Error) => ({ status: 0, body: error.message }));
+    this.options.log('job finished', { jobId: job.jobId, status: reply.status, files: git.filesChanged.length });
+  }
+
+  private async fail(job: Job, code: string, params: Record<string, string>): Promise<void> {
+    this.options.log('job failed', { jobId: job.jobId, code });
+    try {
+      await this.options.api.fail(this.options.runnerId, job.jobId, code, params);
+    } catch {
+      // The server can't be reached: the step's time limit ends the job.
+    }
+  }
+}

@@ -1,6 +1,10 @@
 package com.genflowly.activity.customer
 
 import com.genflowly.Routes
+import com.genflowly.messages.ConnectorMessage
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ConnectMcpConnectorRequest
 import com.genflowly.models.api.ConnectMcpConnectorResponse
 import com.genflowly.models.api.DeleteConnectorResponse
@@ -81,7 +85,7 @@ fun Route.registerConnectorsRoutes(
             try {
                 call.respond(connectorsService.previewOpenApi(customerId, request))
             } catch (e: IllegalArgumentException) {
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "${e.message}"))
+                call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             }
         }
 
@@ -117,7 +121,7 @@ fun Route.registerConnectorsRoutes(
                 call.respond(connectorsService.importOpenApi(customerId, request))
             } catch (e: IllegalArgumentException) {
                 logger.info("Rejected connector import for customerId={}: {}", customerId, e.message)
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "${e.message}"))
+                call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             }
         }
 
@@ -150,7 +154,7 @@ fun Route.registerConnectorsRoutes(
             try {
                 call.respond(connectorsService.discoverMcp(customerId, request))
             } catch (e: IllegalArgumentException) {
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "${e.message}"))
+                call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             }
         }
 
@@ -185,7 +189,7 @@ fun Route.registerConnectorsRoutes(
                 call.respond(connectorsService.connectMcp(customerId, request))
             } catch (e: IllegalArgumentException) {
                 logger.info("Rejected MCP connect for customerId={}: {}", customerId, e.message)
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "${e.message}"))
+                call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             }
         }
 
@@ -216,12 +220,12 @@ fun Route.registerConnectorsRoutes(
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
             val id = call.parameters["id"]
-                ?: return@delete call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Missing id"))
+                ?: return@delete call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "id")
             logger.info("Disconnecting connector for customerId={} id={}", customerId, id)
             try {
                 call.respond(connectorsService.deleteConnector(customerId, id))
             } catch (e: IllegalStateException) {
-                call.respond(HttpStatusCode.NotFound, ErrorResponse(error = "${e.message}"))
+                call.respondError(HttpStatusCode.NotFound, e, ConnectorMessage.CONNECTOR_NOT_FOUND, "id" to id)
             }
         }
     }

@@ -53,6 +53,19 @@ class ActivityLogTest {
     }
 
     @Test
+    fun `step prompt texts go with the developer excerpts, their sources stay`() {
+        val stepPrompt = """{"v":2,"at":2,"type":"step.prompt","id":"g:1","prompt":"${"p".repeat(1500)}","chars":1500,"inputs":[{"key":"original_query","from":"question"}],"history":0}"""
+        val events = listOf(memoryEnd, stepPrompt, toolsEnd(3))
+        val full = events.joinToString(",", "[", "]").length
+        val out = parsed(ActivityLog.toPersistedJson(events, maxChars = full - 100))
+        val prompt = out.first { it["type"]?.jsonPrimitive?.content == "step.prompt" }
+        assertFalse("prompt" in prompt)
+        assertEquals("1500", prompt["chars"]?.jsonPrimitive?.content)
+        assertEquals(1, prompt["inputs"]!!.jsonArray.size)
+        assertTrue("result_excerpt" in call(out))
+    }
+
+    @Test
     fun `then result excerpts, then sources beyond ten, then long arguments`() {
         val events = listOf(llmEnd, toolsEnd(40, argChars = 2000))
         val withoutDeveloper = JsonArray(parsed(events.joinToString(",", "[", "]")).map { JsonObject(it - "developer") }).toString().length
@@ -74,9 +87,60 @@ class ActivityLogTest {
     }
 
     @Test
+    fun `a coding agent's event texts go before memory texts, what it did stays`() {
+        val coding = """{"v":2,"at":null,"type":"step.coding","id":"c:1","node":"c","events":[{"seq":1,"type":"message","text":"${"x".repeat(2000)}"},{"seq":2,"type":"command","command":"npm test","exitCode":0,"text":"${"y".repeat(2000)}","text_chars":9000}]}"""
+        val events = listOf(memoryEnd, toolsEnd(3, argChars = 10), coding)
+        val full = events.joinToString(",", "[", "]").length
+        val out = parsed(ActivityLog.toPersistedJson(events, maxChars = full - 3000))
+        val kept = out.first { it["type"]?.jsonPrimitive?.content == "step.coding" }["events"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(listOf("message", "command"), kept.map { it["type"]!!.jsonPrimitive.content })
+        assertFalse(kept.any { "text" in it || "text_chars" in it })
+        assertEquals("npm test", kept[1]["command"]!!.jsonPrimitive.content)
+        assertTrue("memories" in out[0])
+    }
+
+    @Test
     fun `memory texts are the last resort and their counts stay`() {
         val out = parsed(ActivityLog.toPersistedJson(listOf(memoryEnd, toolsEnd(2)), maxChars = 300))
         assertFalse("memories" in out[0])
         assertEquals("""{"core":1,"recalled":0}""", out[0]["counts"].toString())
+    }
+
+    @Test
+    fun `a stopped run's open steps end at the stop as interrupted, each with its kind's empty result`() {
+        val events = listOf(
+            """{"v":2,"at":0,"type":"turn.start"}""",
+            """{"v":2,"at":10,"type":"step.start","id":"m:1","kind":"memory","node":"m","name":"Memory"}""",
+            """{"v":2,"at":40,"type":"step.end","id":"m:1","kind":"memory","node":"m","name":"Memory","duration_ms":30}""",
+            """{"v":2,"at":50,"type":"step.start","id":"a:1","kind":"llm","node":"a","name":"Answer"}""",
+            """{"v":2,"at":60,"type":"step.start","id":"t:1","kind":"tools","node":"t","name":"Tools"}""",
+            """{"v":2,"at":70,"type":"step.start","id":"c:1","kind":"coding","node":"c","name":"Fix the build"}""",
+        )
+
+        val ends = ActivityLog.stoppedOpenSteps(events, at = 4_000).map { Json.parseToJsonElement(it).jsonObject }
+
+        assertEquals(listOf("a:1", "t:1", "c:1"), ends.map { it["id"]!!.jsonPrimitive.content })
+        ends.forEach {
+            assertEquals("step.end", it["type"]!!.jsonPrimitive.content)
+            assertEquals("4000", it["at"]!!.jsonPrimitive.content)
+            assertEquals("true", it["interrupted"]!!.jsonPrimitive.content)
+        }
+        assertEquals(listOf("3950", "3940", "3930"), ends.map { it["duration_ms"]!!.jsonPrimitive.content })
+        assertEquals("empty", ends[0]["outcome"]!!.jsonPrimitive.content)
+        assertEquals(JsonArray(emptyList()), ends[1]["calls"])
+        assertEquals(listOf("Answer", "Tools", "Fix the build"), ends.map { it["name"]!!.jsonPrimitive.content })
+        assertNull(ends[2]["outcome"])
+    }
+
+    @Test
+    fun `a run with every step ended adds nothing, and an event's at is read`() {
+        val events = listOf(
+            """{"v":2,"at":10,"type":"step.start","id":"a:1","kind":"llm","node":"a","name":"Answer"}""",
+            """{"v":2,"at":90,"type":"step.end","id":"a:1","kind":"llm","node":"a","name":"Answer","duration_ms":80}""",
+        )
+
+        assertTrue(ActivityLog.stoppedOpenSteps(events, at = 500).isEmpty())
+        assertEquals(90L, ActivityLog.atOf(events[1]))
+        assertNull(ActivityLog.atOf("not json"))
     }
 }

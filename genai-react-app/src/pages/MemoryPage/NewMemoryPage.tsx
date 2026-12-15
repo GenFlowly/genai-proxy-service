@@ -7,7 +7,7 @@ import MobileHeader from '../../components/widgets/MobileHeader/MobileHeader'
 import { useAuth } from '../../context/AuthContext'
 import { useLayout } from '../../context/LayoutContext'
 import { useToast } from '../../context/ToastContext'
-import { usePageTitle } from '../../hooks/usePageTitle'
+import { useDocumentTitle } from '../../hooks/useDocumentTitle'
 import { useResponsiveBreakpoints } from '../../hooks/useResponsiveBreakpoints'
 import { useProjects } from '../../hooks/queries/useMemories'
 import { MemoryKind, scopeFromParam, scopeToParam } from '../../models/memory.models'
@@ -30,11 +30,11 @@ export default function NewMemoryPage(): React.ReactElement {
     const { setLeftSidebarExpanded, setRightSidebarExpanded } = useLayout()
     const { getAccessTokenSilently } = useAuth()
     const { showToast } = useToast()
-    usePageTitle()
 
     const projectsQuery = useProjects()
     const projects = useMemo(() => projectsQuery.data ?? [], [projectsQuery.data])
     const names = useMemo(() => projectNames(projects), [projects])
+    useDocumentTitle([t('memoryPage.newMemory.title'), scopeTitle(start, names), t('memoryPage.title')])
     const [where, setWhere] = useState(start.type === 'project' ? start.projectId : PROFILE)
     const [kind, setKind] = useState<MemoryKind>(start.type === 'profile' ? start.kind : 'CORE')
     const [text, setText] = useState('')
@@ -72,7 +72,6 @@ export default function NewMemoryPage(): React.ReactElement {
                     <Navbar />
                     <div className={pageHeaderStyles.header}>
                         <Breadcrumbs
-                            variant="onHeader"
                             items={[
                                 { label: t('memoryPage.title'), onClick: () => navigate('/memory') },
                                 { label: scopeTitle(start, names), onClick: () => navigate(listPath) },

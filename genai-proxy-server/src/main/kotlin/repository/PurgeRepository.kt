@@ -2,6 +2,7 @@ package com.genflowly.repository
 
 import com.genflowly.DynamoDBConstants
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
+import com.genflowly.models.api.CodingScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -85,6 +86,13 @@ class PurgeRepository(
             val named = item[TOOL_RESULTS_JSON]?.s()?.let { json -> FILE_KEY.findAll(json).map { it.value }.toList() }.orEmpty()
             attached + named
         }
+
+    /** The customers who wrote the conversation's messages: its owner and any share recipient who took part. */
+    suspend fun messageAuthorIds(conversationId: String): Set<String> =
+        query(
+            DynamoDBConstants.MESSAGE_TABLE, DynamoDBConstants.CONVERSATION_ID_KEY, conversationId,
+            listOf(CUSTOMER_ID_KEY), indexName = null
+        ).mapNotNullTo(mutableSetOf()) { it[CUSTOMER_ID_KEY]?.s() }
 
     /** Each of the customer's conversations, with the conversation it was forked from (null if none). */
     suspend fun conversationParents(customerId: String): Map<String, String?> =
@@ -277,6 +285,13 @@ class PurgeRepository(
             )
         )
 
+    /** Deletes the conversation's coding preference. Returns true when there was one. */
+    suspend fun deleteCodingPreferenceOfConversation(customerId: String, conversationId: String): Boolean =
+        deleteKeys(
+            DynamoDBConstants.CODING_PREFERENCES_TABLE,
+            listOf(mapOf(CUSTOMER_ID_KEY to s(customerId), DynamoDBConstants.CODING_PREFERENCE_SCOPE_KEY to s(CodingScope.CHAT.key(conversationId))))
+        ) > 0
+
     /** Deletes the note's row. Returns true when there was one. */
     suspend fun deleteNoteRow(customerId: String, noteKey: String): Boolean =
         deleteKeys(
@@ -387,6 +402,13 @@ class PurgeRepository(
     /** Deletes every item in the customer's partition of [table], whose sort key is [sortKey] (null: none). */
     suspend fun deleteCustomerPartition(customerId: String, table: String, sortKey: String?): Int =
         deletePartition(table, CUSTOMER_ID_KEY, customerId, sortKey)
+
+    /** Every provider stats row of [customerId]'s agents: the table's partition key holds the customerId. */
+    suspend fun deleteProviderStats(customerId: String): Int =
+        deletePartition(
+            DynamoDBConstants.AGENT_PROVIDER_STATS_TABLE, DynamoDBConstants.PROVIDER_STATS_AGENT_KEY, customerId,
+            DynamoDBConstants.PROVIDER_STATS_RECORD_KEY,
+        )
 
     /** Customer ids of every profile under the login [sub], one per app. */
     suspend fun customerIdsForSub(sub: String): List<String> =

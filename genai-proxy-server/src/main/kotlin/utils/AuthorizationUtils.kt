@@ -1,5 +1,7 @@
 package com.genflowly.utils
 
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondMessage
 import io.ktor.server.application.*
 import io.ktor.server.auth.*
 import io.ktor.server.auth.jwt.*
@@ -68,13 +70,7 @@ suspend fun ApplicationCall.ensureAiDataConsent(
 ): Boolean {
     val sub = authenticatedSub() ?: return true
     if (customerProfileService.hasAiDataConsent(sub, authenticatedAzp())) return true
-    respond(
-        AI_DATA_CONSENT_REQUIRED_STATUS,
-        mapOf(
-            "error" to "Reload the app and agree to how your data is shared to continue.",
-            "code" to "AI_DATA_CONSENT_REQUIRED"
-        )
-    )
+    respondMessage(AI_DATA_CONSENT_REQUIRED_STATUS, GeneralMessage.AI_DATA_CONSENT_REQUIRED)
     return false
 }
 
@@ -90,7 +86,7 @@ suspend fun ApplicationCall.requireAuthenticatedCustomerId(
     val customerId = getAuthenticatedCustomerId(customerProfileService)
     
     if (customerId == null) {
-        respond(HttpStatusCode.Forbidden, mapOf("error" to "Customer profile not found"))
+        respondMessage(HttpStatusCode.Forbidden, GeneralMessage.CUSTOMER_PROFILE_NOT_FOUND)
         error("Customer not found for authenticated user")
     }
     

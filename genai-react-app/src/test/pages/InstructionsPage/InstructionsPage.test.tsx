@@ -37,6 +37,7 @@ describe('InstructionsPage', () => {
         );
 
         expect(screen.getByText('Instructions Hub')).toBeInTheDocument();
+        expect(document.title).toBe('Instructions | Unbiase AI');
         expect(screen.getByText('No instructions found. Create one to get started!')).toBeInTheDocument();
     });
 

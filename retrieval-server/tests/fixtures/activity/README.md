@@ -8,15 +8,25 @@ REGENERATE_ACTIVITY_FIXTURES=1 .venv/bin/python -m unittest tests.test_activity_
 
 File shape: `{name, description, live, stop_reason, events: [activity events], web_sources: [final cited sources]}`. `live` true means the turn is still streaming; `stop_reason` "cancelled" means the user stopped it.
 
+`events` is the log as the proxy relays it live: the recorder's events without `step.detail`, which the proxy keeps for the message's author and never sends to clients. `step.text` is live only: a persisted log never has it.
+
 | file | what it covers |
 |---|---|
-| `completed_six_searches.json` | design 6 done boards: memory, two search rounds of three, the answer; 22 s, 31 sources, 6 cited |
+| `completed_six_searches.json` | design 6 done boards: memory, two search rounds of three, the answer; 22 s, 31 sources, 6 cited. `turn.start.steps`; the first round's `step.prompt` (question and memories, 2 earlier messages) and no prompt excerpt on its end; later rounds send no `step.prompt` and keep the excerpt |
 | `live_mid_turn.json` | design 6 live board: the same turn at 14.3 s, second round running with one call finished |
 | `denied_searches.json` | soft budget 3 and hard cap 5: `run`, `note`, `skip` and `exhausted` calls across three rounds |
 | `error_turn.json` | one failing call, then the next model round fails; `turn.end` outcome `error` with an open llm step |
 | `subagent_call.json` | a `spawn_agent` call with `details`; the child graph's own events never become steps |
 | `memory_only.json` | no tools: memory, then the answer |
 | `stopped_turn.json` | stopped during the first search round; no `turn.end`, an open tools step with two of three calls finished |
+| `round_cap_loop.json` | a tool loop capped at 4 rounds: llm `step.end` carries `round` and `maxRounds`; two knowledge searches, two web searches, the last round answers; one `step.prompt` (the round line after the prompt is not the prompt) |
+| `for_each_branches.json` | a For each over two vendors (inner steps carry `forEach`, `branch`, `label`; one `step.branch` per finished branch), then Report, then the Reviewer's `step.end` with `route`. `step.start` `node_type`, `fields` (output contract) and `saves`; a `step.prompt` per branch with `item` inputs; Report's `answers` input names the For each's first inner step; throttled `step.text` of a branch that doesn't stream |
+| `route_step.json` | the Reviewer, then a Route step: no `step.start` / `step.end` of its own, one `step.route` with the chosen `path`, the node id it goes `to` ("End" for the end) and its `to_name`, then Revise, whose `issues` input names the Reviewer |
+| `approval_changes_then_approved.json` | Draft, then an Approval step (kind `approval`). While it waits the run pauses: the step ends `interrupted`, and the wait isn't the agent's time. Answered, the step runs again and ends with `outcome` (`approved`, `changes`, `rejected`, `no_reply`), `round`, `maxRounds`, `question`, `shown` and, for changes, `note` and `sent_back`. Ask for changes runs Draft again: its `step.prompt` is the person's note ("Please change this: …") with `history` 2 (the first prompt and draft 1); round 2 is approved |
+| `approval_rejected.json` | Draft, then an Approval step the person rejects in round 1 |
+| `approval_no_reply.json` | Draft, then an Approval step nobody answers: after the run's wait limit it ends `no_reply` |
+| `approval_stopped_while_waiting.json` | Stop pressed while the Approval step waits: its `interrupted` end, no `turn.end` (`stop_reason` "cancelled") |
+| `tool_approval_mixed.json` | A Web search flagged "Ask before using". Round 1's two calls are asked one at a time before either runs: the Tools step ends `interrupted` once per question. Every gated call carries `asked` (`decision`: approve, changes, reject or no_reply, and `note`), live in `step.call` and in its tools `step.end`; one the person didn't approve never ran, so its `result_count` is null and its excerpt is what the model was told. Round 2's rewritten call is approved and runs |
 
 ## Where each design 6 element comes from
 

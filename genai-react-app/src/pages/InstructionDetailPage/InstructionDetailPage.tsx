@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { Icon, InputTextWithHint, PillButton, ReaderFriendlyTextContainer, TextEditor, pageHeaderStyles } from '@genflowly/component-library'
+import { Icon, PillButton, ReaderFriendlyTextContainer, pageHeaderStyles } from '@genflowly/component-library'
 import {
     ConversationList,
     DetailColumns,
@@ -9,7 +9,6 @@ import {
     DetailShell,
     MoreMenu,
     SideCard,
-    Timeline,
     UsageStats,
     detailStyles as styles,
 } from '../../components/DetailPage/DetailParts'
@@ -23,7 +22,6 @@ import { useInstructionSharedUsers, useInstructionUsage } from '../../hooks/quer
 import { InstructionResponse } from '../../models/instruction.models'
 import { SearchUserResponse } from '../../models/user.models'
 import {
-    createInstruction,
     deleteInstruction,
     getInstructionSharedUsers,
     shareInstruction,
@@ -31,7 +29,9 @@ import {
 } from '../../services/instructionService'
 import { ModerationError } from '../../services/moderationService'
 import { formatServerDateOnly, formatServerTime } from '../../utils/timeUtils'
-import { instructionHistory, instructionPath, roleLabel, usageSummary, useInstructionPage } from './instructionDetail'
+import VersionHistory from '../../components/VersionHistory/VersionHistory'
+import InstructionDraftEditor from './InstructionDraftEditor'
+import { instructionPath, roleLabel, usageSummary, useInstructionPage } from './instructionDetail'
 
 // Longer instructions are clipped on a phone, with a button to show the rest.
 const CLIP_CHARS = 600
@@ -78,7 +78,7 @@ export default function InstructionDetailPage(): React.ReactElement {
     const { isNarrow } = useResponsiveBreakpoints()
     const { getAccessTokenSilently } = useAuth()
     const { showToast } = useToast()
-    const { instructionId, versions, latest, shown, older, role, notFound, loading, canShare, refreshInstructions } = useInstructionPage()
+    const { instructionId, latest, shown, older, role, notFound, loading, canShare, refreshInstructions } = useInstructionPage()
     const canEdit = role !== 'VIEW'
     const usageQuery = useInstructionUsage(instructionId, !!latest)
     const sharesQuery = useInstructionSharedUsers(instructionId, !!latest && canEdit)
@@ -90,9 +90,10 @@ export default function InstructionDetailPage(): React.ReactElement {
     })
 
     const [editing, setEditing] = useState(false)
-    const [name, setName] = useState('')
-    const [text, setText] = useState('')
-    const [saving, setSaving] = useState(false)
+    // A new key reopens the editor on the draft (after a restore).
+    const [editorKey, setEditorKey] = useState(0)
+    // A new key reloads the history once the editor closes.
+    const [historyKey, setHistoryKey] = useState(0)
     const [shareOpen, setShareOpen] = useState(false)
     const [showFull, setShowFull] = useState(false)
 
@@ -100,10 +101,6 @@ export default function InstructionDetailPage(): React.ReactElement {
         setEditing(false)
         setShowFull(false)
     }, [instructionId])
-
-    useEffect(() => {
-        document.title = latest?.name ? `${latest.name} | Instructions` : 'Instructions'
-    }, [latest?.name])
 
     const latestPath = instructionPath(instructionId)
     const nextVersion = (latest?.version ?? 0) + 1
@@ -114,31 +111,28 @@ export default function InstructionDetailPage(): React.ReactElement {
             navigate(instructionPath(instructionId, '/edit', older ? { version: String(shown.version) } : {}))
             return
         }
-        setName(shown.name)
-        setText(shown.instruction)
         setEditing(true)
     }
 
-    const save = async () => {
-        if (!text.trim()) return
-        setSaving(true)
-        try {
-            const created = await createInstruction(await getAccessTokenSilently(), {
-                instruction: text,
-                instructionName: name || undefined,
-                existingInstructionId: instructionId,
-            })
-            showToast(t('instructionDetail.page.saved', { version: created.version }))
-            setEditing(false)
-            refreshInstructions()
-            if (created.id !== instructionId) navigate(instructionPath(created.id), { replace: true })
-            else if (older) navigate(latestPath, { replace: true })
-        } catch (error) {
-            console.error('Failed to save instruction', error)
-            showToast(error instanceof ModerationError ? t('moderation.saveRefusedByFilter') : t('instructionDetail.instructionDetailPage.saveFailedAlert'))
-        } finally {
-            setSaving(false)
+    const openDraft = () => {
+        if (isNarrow) {
+            navigate(instructionPath(instructionId, '/edit'))
+            return
         }
+        setEditorKey(key => key + 1)
+        setEditing(true)
+    }
+
+    const closeEditor = () => {
+        setEditing(false)
+        setHistoryKey(key => key + 1)
+    }
+
+    const committed = (version: number) => {
+        showToast(t('versionDraft.committed', { version }))
+        closeEditor()
+        refreshInstructions()
+        if (older) navigate(latestPath, { replace: true })
     }
 
     const remove = async () => {
@@ -176,31 +170,21 @@ export default function InstructionDetailPage(): React.ReactElement {
             ? t('instructionDetail.page.onlyYou')
             : isPublic ? t('instructionDetail.page.everyone') : t('instructionDetail.page.youAndOthers', { count: people.length })
     const usage = usageQuery.data
-    const history = instructionHistory(versions, instructionId)
     const long = (shown?.instruction.length ?? 0) > CLIP_CHARS
     const clipped = isNarrow && long && !showFull
 
     const textCard = shown && (
         <section className={styles.card} aria-label={t('instructionDetail.page.title')} data-testid="instruction-card">
-            {editing ? (
-                <>
-                    <InputTextWithHint
-                        hint={t('instructionDetail.instructionDetailPage.nameHint')}
-                        placeholder={t('instructionDetail.instructionDetailPage.namePlaceholder')}
-                        value={name}
-                        onChange={(event: React.ChangeEvent<HTMLInputElement>) => setName(event.target.value)}
-                    />
-                    <TextEditor id="instruction-inline-editor" value={text} onChange={setText} disableCache height="360px" fullWidth />
-                    <div className={styles.desktopActions}>
-                        <PillButton variant="secondary" label={t('instructionDetail.page.cancel')} onClick={() => setEditing(false)} disabled={saving} />
-                        <PillButton
-                            label={saving ? t('instructionDetail.instructionDetailPage.savingLabel') : t('instructionDetail.page.save', { next: nextVersion })}
-                            onClick={save}
-                            disabled={saving || !text.trim()}
-                            data-testid="instruction-save"
-                        />
-                    </div>
-                </>
+            {editing && latest ? (
+                <InstructionDraftEditor
+                    key={editorKey}
+                    instruction={latest}
+                    restoreFrom={older ? shown : undefined}
+                    narrow={false}
+                    onClose={closeEditor}
+                    onCommitted={committed}
+                    onStale={refreshInstructions}
+                />
             ) : (
                 <>
                     <InstructionHead instruction={shown} />
@@ -333,11 +317,14 @@ export default function InstructionDetailPage(): React.ReactElement {
                             {textCard}
                             <section aria-label={t('instructionDetail.page.versions')} className={styles.field}>
                                 <h2 className={styles.sectionTitle}>{t('instructionDetail.page.versions')}</h2>
-                                <Timeline
-                                    entries={history}
-                                    label={t('instructionDetail.page.versions')}
-                                    untitled=""
-                                    deleted=""
+                                <VersionHistory
+                                    key={`${latest.version}:${historyKey}`}
+                                    type="instructions"
+                                    entityId={instructionId}
+                                    editable={canEdit}
+                                    onRestored={openDraft}
+                                    onOpenDraft={openDraft}
+                                    viewPath={version => instructionPath(instructionId, '', { version: String(version) })}
                                 />
                             </section>
                         </>

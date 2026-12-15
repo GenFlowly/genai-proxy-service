@@ -1,0 +1,257 @@
+{
+  "events": [
+    {
+      "v": 2,
+      "at": 0,
+      "type": "turn.start"
+    },
+    {
+      "v": 2,
+      "at": 290,
+      "id": "NOD7EAECD10ABE2:1",
+      "kind": "memory",
+      "name": "Memory",
+      "node": "NOD7EAECD10ABE2",
+      "type": "step.start",
+      "node_type": "MEMORY"
+    },
+    {
+      "v": 2,
+      "at": 670,
+      "id": "NOD7EAECD10ABE2:1",
+      "kind": "memory",
+      "name": "Memory",
+      "node": "NOD7EAECD10ABE2",
+      "type": "step.end",
+      "counts": {
+        "core": 7,
+        "recalled": 0
+      },
+      "memories": {
+        "core": [
+          "Prefers the assistant to ask which neighborhood they are starting from before planning trips or planning their day.",
+          "Lives in Tucson.",
+          "Is a high school physics teacher in Tucson.",
+          "Wants car restoration advice to start with safety-critical checks, then list OEM part numbers, then tools with imperial sizes, then new/used cost ranges in USD, then ordered steps with time estimates.",
+          "Is vegetarian.",
+          "Goes for a run every morning before work.",
+          "Is 34 years old."
+        ],
+        "recalled": []
+      },
+      "duration_ms": 380
+    },
+    {
+      "v": 2,
+      "at": 714,
+      "id": "NODF271C9B20016:1",
+      "kind": "llm",
+      "name": "Agent",
+      "node": "NODF271C9B20016",
+      "type": "step.start",
+      "node_type": "RESPONSE_GENERATOR",
+      "saves": "generated_response"
+    },
+    {
+      "v": 2,
+      "at": 714,
+      "type": "step.prompt",
+      "id": "NODF271C9B20016:1",
+      "prompt": "Using web search, find out when the James Webb Space Telescope launched, from where, and how far from Earth it operates. Answer in three short sentences and cite your sources.",
+      "chars": 175,
+      "inputs": [
+        {
+          "key": "original_query",
+          "from": "question"
+        }
+      ],
+      "history": 0
+    },
+    {
+      "v": 2,
+      "at": 2293,
+      "id": "NODF271C9B20016:1",
+      "type": "step.progress",
+      "first_token_ms": 1579
+    },
+    {
+      "v": 2,
+      "at": 3362,
+      "id": "NODF271C9B20016:1",
+      "type": "step.calling"
+    },
+    {
+      "v": 2,
+      "at": 3420,
+      "id": "NODF271C9B20016:1",
+      "kind": "llm",
+      "name": "Agent",
+      "node": "NODF271C9B20016",
+      "type": "step.end",
+      "round": 1,
+      "outcome": "tool_calls",
+      "maxRounds": 40,
+      "reasoning": "Let me quickly look up the official launch date, launch site, and JWST operational orbit distance to ensure accuracy.",
+      "tool_calls": [
+        {
+          "id": "call_bb9660c419674905a2c5ff7003a5e298",
+          "args": {
+            "days": 30,
+            "query": "James Webb Space Telescope launched when where launch site rocket and operates how far from Earth L2 distance",
+            "topic": "general",
+            "purpose": "Confirm JWST launch date, launch location (cosmodrome/rocket), and distance/orbit (L2) from Earth from reliable sources.",
+            "search_depth": "basic",
+            "exclude_domains": [],
+            "include_domains": []
+          },
+          "name": "web_search"
+        }
+      ],
+      "duration_ms": 2706,
+      "first_token_ms": 1579
+    },
+    {
+      "v": 2,
+      "at": 3460,
+      "id": "NODDD570F71DA3F:1",
+      "kind": "tools",
+      "name": "Tools",
+      "node": "NODDD570F71DA3F",
+      "type": "step.start",
+      "node_type": "TOOL_EXECUTOR"
+    },
+    {
+      "v": 2,
+      "at": 6059,
+      "id": "NODDD570F71DA3F:1",
+      "call": {
+        "id": "call_bb9660c419674905a2c5ff7003a5e298",
+        "seq": 1,
+        "mode": "run",
+        "name": "web_search",
+        "step": "NODF271C9B20016",
+        "duration_ms": 2121,
+        "result_count": 5
+      },
+      "type": "step.call"
+    },
+    {
+      "v": 2,
+      "at": 6081,
+      "id": "NODDD570F71DA3F:1",
+      "kind": "tools",
+      "name": "Tools",
+      "node": "NODDD570F71DA3F",
+      "type": "step.end",
+      "calls": [
+        {
+          "id": "call_bb9660c419674905a2c5ff7003a5e298",
+          "seq": 1,
+          "args": {
+            "days": 30,
+            "query": "James Webb Space Telescope launched when where launch site rocket and operates how far from Earth L2 distance",
+            "topic": "general",
+            "purpose": "Confirm JWST launch date, launch location (cosmodrome/rocket), and distance/orbit (L2) from Earth from reliable sources.",
+            "search_depth": "basic",
+            "exclude_domains": [],
+            "include_domains": []
+          },
+          "mode": "run",
+          "name": "web_search",
+          "step": "NODF271C9B20016",
+          "error": null,
+          "sources": [
+            {
+              "url": "https://www.theglobalstatistics.com/james-webb-space-telescope-statistics",
+              "index": 1,
+              "title": "James Webb Space Telescope Statistics 2026 | Discoveries & Facts – The Global Statistics",
+              "favicon": "https://www.theglobalstatistics.com/wp-content/uploads/2021/02/tgs-siteimage-150x150.png"
+            },
+            {
+              "url": "https://supernovatribune.com/missions/james-webb-space-telescope",
+              "index": 2,
+              "title": "James Webb Space Telescope (JWST): Facts and Discoveries",
+              "favicon": "https://supernovatribune.com/assets/favicon.svg"
+            },
+            {
+              "url": "https://en.wikipedia.org//wiki/James_Webb_Space_Telescope",
+              "index": 3,
+              "title": "James Webb Space Telescope - Wikipedia",
+              "favicon": "https://en.wikipedia.org/static/favicon/wikipedia.ico"
+            },
+            {
+              "url": "https://en.wikipedia.org/wiki/Webb_Space_Telescope",
+              "index": 4,
+              "title": "James Webb Space Telescope - Wikipedia",
+              "favicon": "https://en.wikipedia.org/static/favicon/wikipedia.ico"
+            },
+            {
+              "url": "https://en.wikipedia.org/wiki/James_Webb_Space_Telescope",
+              "index": 5,
+              "title": "James Webb Space Telescope",
+              "favicon": "https://en.wikipedia.org/static/favicon/wikipedia.ico"
+            }
+          ],
+          "artifacts": [],
+          "duration_ms": 2121,
+          "result_count": 5,
+          "result_excerpt": "Web search results for 'James Webb Space Telescope launched when where launch site rocket and operates how far from Earth L2 distance' (topic: general). Base your answer on the sources below, preferri"
+        }
+      ],
+      "budget": {
+        "max": 5,
+        "used": 1
+      },
+      "duration_ms": 2621
+    },
+    {
+      "v": 2,
+      "at": 6152,
+      "id": "NODF271C9B20016:2",
+      "kind": "llm",
+      "name": "Agent",
+      "node": "NODF271C9B20016",
+      "type": "step.start",
+      "node_type": "RESPONSE_GENERATOR",
+      "saves": "generated_response"
+    },
+    {
+      "v": 2,
+      "at": 7082,
+      "id": "NODF271C9B20016:2",
+      "type": "step.progress",
+      "first_token_ms": 929
+    },
+    {
+      "v": 2,
+      "at": 8993,
+      "id": "NODF271C9B20016:2",
+      "type": "step.writing"
+    },
+    {
+      "v": 2,
+      "at": 9708,
+      "id": "NODF271C9B20016:2",
+      "kind": "llm",
+      "name": "Agent",
+      "node": "NODF271C9B20016",
+      "type": "step.end",
+      "round": 2,
+      "outcome": "answer",
+      "developer": {
+        "prompt_excerpt": "Using web search, find out when the James Webb Space Telescope launched, from where, and how far from Earth it operates. Answer in three short sentences and cite your sources."
+      },
+      "maxRounds": 40,
+      "duration_ms": 3555,
+      "first_token_ms": 929
+    },
+    {
+      "v": 2,
+      "at": 9926,
+      "type": "turn.end",
+      "cited": [3],
+      "outcome": "completed",
+      "duration_ms": 9926
+    }
+  ]
+}

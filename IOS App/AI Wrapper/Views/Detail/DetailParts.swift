@@ -374,6 +374,8 @@ struct TimelineEntryItem: Identifiable {
     var view: (label: String, action: () -> Void)?
     /// "How it was inferred" for a change an extraction run made.
     var inference: (label: String, action: () -> Void)?
+    /// Controls under the entry (a version's Compare and Restore).
+    var extra: AnyView?
 }
 
 /// A vertical history, newest first.
@@ -489,7 +491,9 @@ struct TimelineView: View {
                     .frame(minHeight: 40)
                 }
                 .buttonStyle(WebPressStyle())
+                .accessibilityIdentifier("timeline-view-\(entry.id)")
             }
+            if let extra = entry.extra { extra }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

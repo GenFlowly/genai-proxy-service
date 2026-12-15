@@ -10,10 +10,12 @@ read from the checkpointed final state. Run with:
 """
 import asyncio
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import run_events
 import runs
+from graph import approvals
 from models import RunRequest
 
 
@@ -50,11 +52,11 @@ class _FakeGraph:
         return _FakeSnap()
 
 
-def _fake_resolve(customer_id, graph_id, checkpointer):
+def _fake_resolve(customer_id, graph_id, checkpointer, snapshot=None):
     return _FakeGraph(), {"n": "RESPONSE_GENERATOR"}, {"n": "Gen"}, {"n": {}}, {"n"}, 10
 
 
-def _fake_resolve_boom(customer_id, graph_id, checkpointer):
+def _fake_resolve_boom(customer_id, graph_id, checkpointer, snapshot=None):
     return _FakeGraph(boom=True), {"n": "RESPONSE_GENERATOR"}, {"n": "Gen"}, {"n": {}}, {"n"}, 10
 
 
@@ -68,8 +70,15 @@ class _CancelledGraph(_FakeGraph):
         raise DBOSWorkflowCancelledError("Workflow run_x is cancelled. Aborting preemptible step.")
 
 
-def _fake_resolve_cancelled(customer_id, graph_id, checkpointer):
+def _fake_resolve_cancelled(customer_id, graph_id, checkpointer, snapshot=None):
     return _CancelledGraph(), {"n": "RESPONSE_GENERATOR"}, {"n": "Gen"}, {"n": {}}, {"n"}, 10
+
+
+def _fake_resolve_needs_keys(customer_id, graph_id, checkpointer, snapshot=None):
+    config = {"items": [{"vendor": "openai", "model": "gpt-5.4-nano"}, {"vendor": "xai", "model": "grok-4.3"}],
+              "steps": ["n"], "saves": "answers", "minKeyedVendors": 2}
+    return (_FakeGraph(), {"F": "FOR_EACH", "n": "RESPONSE_GENERATOR"}, {"F": "Compare", "n": "Gen"},
+            {"F": config, "n": {}}, {"n"}, 10)
 
 
 _RUN_INPUT = {
@@ -93,6 +102,119 @@ class RunRequestTest(unittest.TestCase):
         self.assertEqual(rr.llm_credentials, {})
         self.assertEqual(rr.raw_data.query_data, "hi")
         self.assertEqual(rr.llm_provider, "anthropic")
+
+
+class LateReplyTest(unittest.IsolatedAsyncioTestCase):
+    async def test_replies_waiting_before_a_question_are_dropped_not_taken_as_its_answer(self):
+        from dbos import DBOS
+
+        recv = AsyncMock(side_effect=[{"reply": "late"}, {"reply": "later"}, None])
+        with patch.object(DBOS, "recv_async", recv):
+            dropped = await runs._drain_replies()
+
+        self.assertEqual(dropped, 2)
+        self.assertEqual(recv.await_args_list[-1].kwargs, {"topic": runs._RESUME_TOPIC, "timeout_seconds": 0})
+
+
+class _ApprovalGraph(_FakeGraph):
+    """Pauses once on an Approval step's request, then ends on whatever resumes it."""
+    request = {"type": "approval", "request_id": "APPR:1", "node": "APPR", "content": "Draft 1",
+               "round": 1, "max_rounds": 3, "can_change": True}
+
+    def __init__(self):
+        super().__init__()
+        self.inputs: list = []
+
+    async def astream_events(self, state, config=None, version=None):
+        self.inputs.append(state)
+        async for event in super().astream_events(state, config, version):
+            yield event
+
+    async def aget_state(self, config):
+        snap = _FakeSnap()
+        snap.interrupts = [SimpleNamespace(value=self.request)] if len(self.inputs) == 1 else []
+        return snap
+
+
+class ApprovalWaitTest(unittest.IsolatedAsyncioTestCase):
+    async def _run(self, graph, recv, status=None):
+        from dbos import DBOS
+
+        published = []
+
+        async def workflow_status(run_id):
+            return status
+
+        async def fake_publish(run_id, event, terminal=False):
+            published.append(event)
+            return len(published)
+
+        async def no_events(run_id):
+            return 0
+
+        def resolve(*args, **kwargs):
+            return graph, {"n": "RESPONSE_GENERATOR"}, {"n": "Gen"}, {"n": {}}, {"n"}, 10
+
+        with patch.object(runs, "_resolve_durable_graph", resolve), \
+             patch.object(runs.durable_runtime, "get_checkpointer", lambda: object()), \
+             patch.object(run_events, "publish", fake_publish), \
+             patch.object(run_events, "latest_seq", no_events), \
+             patch.object(DBOS, "recv_async", recv), \
+             patch.object(DBOS, "get_workflow_status_async", workflow_status):
+            await runs._run_agent_graph("run_x", dict(_RUN_INPUT))
+        return published
+
+    async def test_an_answer_waiting_before_the_ask_is_dropped_and_no_reply_is_not_approved(self):
+        graph = _ApprovalGraph()
+        waiting = [{"request_id": "APPR:1", "decision": "approve"}]
+
+        async def recv(topic, timeout_seconds):
+            if timeout_seconds == 0:
+                return waiting.pop() if waiting else None
+            return None
+
+        published = await self._run(graph, recv)
+
+        self.assertIn({"awaiting_input": {**_ApprovalGraph.request, "run_id": "run_x"}}, published)
+        self.assertEqual(len(graph.inputs), 2)
+        self.assertEqual(graph.inputs[1].resume, approvals.NO_REPLY_ANSWER)
+
+    async def test_an_answer_that_arrives_after_stop_resumes_nothing(self):
+        from dbos._error import DBOSWorkflowCancelledError
+
+        graph = _ApprovalGraph()
+
+        async def recv(topic, timeout_seconds):
+            if timeout_seconds == 0:
+                return None
+            runs.signal_cancel("run_x")
+            return {"request_id": "APPR:1", "decision": "approve"}
+
+        with self.assertRaises(DBOSWorkflowCancelledError):
+            await self._run(graph, recv)
+        self.assertEqual(len(graph.inputs), 1, "the cancelled run was never resumed")
+
+    async def test_an_answer_after_stop_reached_another_machine_resumes_nothing(self):
+        from dbos._error import DBOSWorkflowCancelledError
+
+        graph = _ApprovalGraph()
+
+        async def recv(topic, timeout_seconds):
+            return None if timeout_seconds == 0 else {"request_id": "APPR:1", "decision": "approve"}
+
+        with self.assertRaises(DBOSWorkflowCancelledError):
+            await self._run(graph, recv, status=SimpleNamespace(status="CANCELLED"))
+        self.assertEqual(len(graph.inputs), 1, "the cancelled run was never resumed")
+
+    async def test_an_answer_to_a_run_still_going_resumes_it(self):
+        graph = _ApprovalGraph()
+
+        async def recv(topic, timeout_seconds):
+            return None if timeout_seconds == 0 else {"request_id": "APPR:1", "decision": "approve"}
+
+        await self._run(graph, recv, status=SimpleNamespace(status="PENDING"))
+        self.assertEqual(len(graph.inputs), 2)
+        self.assertEqual(graph.inputs[1].resume, {"request_id": "APPR:1", "decision": "approve"})
 
 
 class RunAgentGraphTest(unittest.IsolatedAsyncioTestCase):
@@ -178,6 +300,35 @@ class RunAgentGraphTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(terminals[0]["status"], "error")
         self.assertTrue(summary["error"])
 
+    async def test_a_failed_runs_open_step_and_terminal_event_carry_the_errors_code(self):
+        summary, published = await self._run(_fake_resolve_boom)
+
+        ended = [ev["activity"] for _, ev, _ in published if ev.get("activity", {}).get("type") == "step.end"]
+        self.assertEqual(len(ended), 1)
+        self.assertEqual(ended[0]["error_code"], "TURN_RATE_LIMIT")
+        self.assertEqual(ended[0]["error_params"], {"provider": "anthropic"})
+        self.assertEqual(ended[0]["error_detail"], "rate limit exceeded")
+        self.assertEqual(ended[0]["error"], "Rate limit or quota exceeded (anthropic): rate limit exceeded")
+        terminal = next(ev for _, ev, term in published if term)
+        self.assertEqual((terminal["code"], terminal["params"]), ("TURN_RATE_LIMIT", {"provider": "anthropic"}))
+
+    async def test_a_test_run_short_of_vendor_keys_stops_with_a_coded_error_before_any_call(self):
+        with patch("graph.for_each.resolve_credentials",
+                   side_effect=lambda customer, provider: {"openai_api_key": "k"} if provider == "openai" else {}):
+            summary, published = await self._run(_fake_resolve_needs_keys)
+
+        self.assertFalse(any("content" in ev for _, ev, _ in published))
+        error = next(ev for _, ev, term in published if not term and "error" in ev)
+        self.assertEqual(error["error_type"], "agent_needs_keys")
+        self.assertEqual(error["code"], "FOR_EACH_NEEDS_KEYS")
+        self.assertEqual(error["params"], {"step": "Compare", "needed": "2", "count": "1", "keyed": "OpenAI",
+                                           "missing": "xAI"})
+        self.assertEqual(error["error"], "Step 'Compare' needs answers from at least 2 vendors with a key; this "
+                                         "account has 1: OpenAI. Add a key for xAI in Settings, or change the "
+                                         "step's vendors.")
+        self.assertEqual((summary["error"], summary["code"]), (error["error"], "FOR_EACH_NEEDS_KEYS"))
+        terminal = next(ev for _, ev, term in published if term)
+        self.assertEqual((terminal["status"], terminal["code"]), ("error", "FOR_EACH_NEEDS_KEYS"))
 
     async def test_cancelled_run_publishes_no_terminal_and_counts_cancelled(self):
         from dbos._error import DBOSWorkflowCancelledError
@@ -229,7 +380,7 @@ class _SlowGraph(_FakeGraph):
             type(self).inside -= 1
 
 
-def _slow_resolve(customer_id, graph_id, checkpointer):
+def _slow_resolve(customer_id, graph_id, checkpointer, snapshot=None):
     return _SlowGraph(), {"n": "RESPONSE_GENERATOR"}, {"n": "Gen"}, {"n": {}}, {"n"}, 10
 
 
@@ -374,6 +525,7 @@ class StreamRouteClockTest(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(runs_route, "_require_ready", lambda: None), \
              patch.object(run_events, "elapsed_ms", fake_elapsed), \
+             patch.object(run_events, "awaiting_input", AsyncMock(return_value=False)), \
              patch.object(run_events, "read_since", fake_read_since):
             response = await runs_route.stream_run("run_x", _ConnectedRequest(), from_seq=3)
             return [chunk async for chunk in response.body_iterator]
@@ -392,3 +544,36 @@ class StreamRouteClockTest(unittest.IsolatedAsyncioTestCase):
         lines = await self._lines(RuntimeError("pool closed"))
         self.assertEqual(lines[0], 'data: {"clock_ms": null}\n\n')
         self.assertTrue(lines[1].startswith("id: 7\n"))
+
+
+class DraftSnapshotTests(unittest.TestCase):
+    """A test run of a draft builds the agent it's given, not graph_id's published one."""
+
+    def test_a_snapshot_is_built_as_it_is_without_loading_or_caching(self):
+        snapshot = {
+            "graph": {"graphId": "GRP1", "entryPoint": "new-1",
+                      "edges": '{"edges":[{"from":"new-1","to":"__end__"}]}', "maxIterations": 3},
+            "nodes": [{"nodeId": "new-1", "nodeType": "RESPONSE_GENERATOR", "name": "Writer",
+                       "config": '{"output_key":"generated_response","is_streaming":true}'}],
+        }
+        built = object()
+        with patch.object(runs, "get_graph_and_nodes_by_id") as load, \
+             patch.object(runs, "get_or_build_durable_graph") as cached, \
+             patch.object(runs, "build_durable_graph_for_customer", return_value=(built, 3)) as build, \
+             patch.object(runs, "attach_helpers"):
+            graph, types, names, configs, streaming, max_iterations = runs._resolve_durable_graph(
+                "cust-1", "GRP1", checkpointer=object(), snapshot=snapshot)
+        load.assert_not_called()
+        cached.assert_not_called()
+        self.assertIs(build.call_args.args[0], snapshot["graph"])
+        self.assertIs(graph, built)
+        self.assertEqual((types, names, streaming, max_iterations),
+                         ({"new-1": "RESPONSE_GENERATOR"}, {"new-1": "Writer"}, {"new-1"}, 3))
+        self.assertEqual(configs["new-1"]["output_key"], "generated_response")
+
+    def test_run_request_carries_the_snapshot(self):
+        req = RunRequest.model_validate({
+            "customer_id": "c", "client": "REACT_APP", "data_type": "text", "raw_data": {"query_data": "q"},
+            "graph_snapshot": {"graph": {"graphId": "G"}, "nodes": []},
+        })
+        self.assertEqual(req.graph_snapshot, {"graph": {"graphId": "G"}, "nodes": []})

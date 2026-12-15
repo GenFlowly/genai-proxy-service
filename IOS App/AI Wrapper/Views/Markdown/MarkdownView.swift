@@ -16,7 +16,7 @@ struct MarkdownView: View {
             ForEach(segments) { segment in
                 switch segment {
                 case .text(_, let attributed, let marginTop, let marginBottom):
-                    MarkdownTextView(attributedText: attributed, onSelectionChange: onSelectionChange)
+                    MarkdownTextView(attributedText: attributed, onSelectionChange: onSelectionChange).equatable()
                         .padding(.horizontal, -MarkdownParser.hangingInset)
                         .padding(.top, marginTop)
                         .padding(.bottom, marginBottom)
@@ -32,17 +32,6 @@ struct MarkdownView: View {
                     MathBlockView(latex: latex, onBand: typography.reader)
                         .padding(.top, top)
                         .padding(.bottom, bottom)
-                case .image(_, let url, let alt, let top, let bottom):
-                    AsyncImage(url: url) { image in
-                        image.resizable().scaledToFit()
-                    } placeholder: {
-                        Text(alt)
-                            .webText(typography.paragraphSize, lineHeight: typography.paragraphSize * typography.lineHeight)
-                            .foregroundStyle(AppTheme.textPrimary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, top)
-                    .padding(.bottom, bottom)
                 }
             }
         }
@@ -204,11 +193,11 @@ struct MarkdownTableView: View {
         let labelWidth = hasLabel ? cells * 0.38 : 0
         return HStack(alignment: .top, spacing: spacing) {
             if hasLabel {
-                MarkdownTextView(attributedText: label, onSelectionChange: onSelectionChange)
+                MarkdownTextView(attributedText: label, onSelectionChange: onSelectionChange).equatable()
                     .padding(.trailing, table.paddingX)
                     .frame(width: labelWidth, alignment: .leading)
             }
-            MarkdownTextView(attributedText: value, onSelectionChange: onSelectionChange)
+            MarkdownTextView(attributedText: value, onSelectionChange: onSelectionChange).equatable()
                 .frame(width: cells - labelWidth, alignment: .leading)
         }
         .padding(.horizontal, table.paddingX + spacing)
@@ -250,7 +239,7 @@ struct MarkdownTableView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .bottom, spacing: 0) {
                 ForEach(0..<table.columnCount, id: \.self) { column in
-                    MarkdownTextView(attributedText: row[column], onSelectionChange: onSelectionChange)
+                    MarkdownTextView(attributedText: row[column], onSelectionChange: onSelectionChange).equatable()
                         .padding(.horizontal, table.paddingX)
                         .padding(.vertical, table.paddingY)
                         .frame(width: widths[column], alignment: .leading)
@@ -275,7 +264,7 @@ struct MarkdownTableView: View {
     private func gridRow(_ row: [NSAttributedString], widths: [CGFloat], isHeader: Bool) -> some View {
         HStack(spacing: 0) {
             ForEach(0..<table.columnCount, id: \.self) { column in
-                MarkdownTextView(attributedText: row[column], onSelectionChange: onSelectionChange)
+                MarkdownTextView(attributedText: row[column], onSelectionChange: onSelectionChange).equatable()
                     .padding(.horizontal, MarkdownTable.cellPaddingX + MarkdownTable.collapsedBorder / 2)
                     .padding(.vertical, MarkdownTable.cellPaddingY + MarkdownTable.collapsedBorder / 2)
                     .frame(width: widths[column], alignment: .leading)

@@ -22,6 +22,8 @@ import re
 from typing import Any
 from urllib.parse import quote
 
+from graph_tools.messages import CodedMessage
+
 # {{ns.key}} with optional inner whitespace. Keys are conservative on purpose:
 # anything outside this alphabet is a malformed template, not a lookup.
 _PLACEHOLDER = re.compile(r"\{\{\s*(args|credential)\.([A-Za-z0-9_]+)\s*\}\}")
@@ -32,9 +34,10 @@ _PLACEHOLDER = re.compile(r"\{\{\s*(args|credential)\.([A-Za-z0-9_]+)\s*\}\}")
 _ANY_OPEN = re.compile(r"\{\{")
 
 
-class TemplateError(ValueError):
+class TemplateError(CodedMessage, ValueError):
     """A template could not be rendered. Surfaced to the model as tool output,
-    never raised past the executor."""
+    never raised past the executor. str(e) is a readable sentence, and `code`
+    and `params` name it for the apps (graph_tools/messages.py)."""
 
 
 def placeholders(template: str) -> set[tuple[str, str]]:
@@ -54,11 +57,11 @@ def _lookup(namespace: str, key: str, args: dict, credentials: dict) -> Any:
     source = args if namespace == "args" else credentials
     if key not in source:
         # Deliberately does not say which credential keys exist.
-        where = "call arguments" if namespace == "args" else "stored credentials"
-        raise TemplateError(f"'{namespace}.{key}' is not present in the {where}")
+        code = "TEMPLATE_ARGUMENT_MISSING" if namespace == "args" else "TEMPLATE_CREDENTIAL_MISSING"
+        raise TemplateError(code, name=f"{namespace}.{key}")
     value = source[key]
     if value is None:
-        raise TemplateError(f"'{namespace}.{key}' is empty")
+        raise TemplateError("TEMPLATE_VALUE_EMPTY", name=f"{namespace}.{key}")
     return value
 
 
@@ -85,7 +88,7 @@ def render(
     if template is None:
         return ""
     if not isinstance(template, str):
-        raise TemplateError(f"Expected a string template, got {type(template).__name__}")
+        raise TemplateError("TEMPLATE_NOT_A_STRING", type=type(template).__name__)
 
     def replace(match: re.Match) -> str:
         raw = _stringify(_lookup(match.group(1), match.group(2), args, credentials))
@@ -96,10 +99,7 @@ def render(
         # Either a malformed placeholder, an unknown namespace, or a value that
         # itself contained '{{'. None of those may reach the wire: the first two
         # are author errors and the third would be a second substitution pass.
-        raise TemplateError(
-            "Template still contains an unresolved placeholder after rendering — "
-            "check for a malformed {{...}} or a value containing '{{'"
-        )
+        raise TemplateError("TEMPLATE_UNRESOLVED_PLACEHOLDER", example="{{...}}", opener="{{")
     return rendered
 
 
@@ -118,9 +118,9 @@ def render_mapping(
     out: dict[str, str] = {}
     for key, value in mapping.items():
         if not isinstance(key, str):
-            raise TemplateError("Header and query names must be strings")
+            raise TemplateError("TEMPLATE_NAME_NOT_A_STRING")
         if has_placeholder(key):
-            raise TemplateError(f"'{key}' is not a valid name — names cannot be templated")
+            raise TemplateError("TEMPLATE_NAME_TEMPLATED", name=key)
         out[key] = render(value, args, credentials)
     return out
 
@@ -144,9 +144,9 @@ def render_body(body: Any, args: dict, credentials: dict) -> Any:
         rendered = {}
         for key, value in body.items():
             if not isinstance(key, str):
-                raise TemplateError("JSON body keys must be strings")
+                raise TemplateError("TEMPLATE_BODY_KEY_NOT_A_STRING")
             if has_placeholder(key):
-                raise TemplateError(f"'{key}' is not a valid body key — keys cannot be templated")
+                raise TemplateError("TEMPLATE_BODY_KEY_TEMPLATED", key=key)
             rendered[key] = render_body(value, args, credentials)
         return rendered
     if isinstance(body, list):

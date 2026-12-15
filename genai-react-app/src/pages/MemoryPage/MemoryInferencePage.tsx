@@ -3,7 +3,6 @@ import { useNavigate, useParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { MemoryInference } from '@genflowly/component-library'
 import { DetailShell, detailStyles as styles } from '../../components/DetailPage/DetailParts'
-import { usePageTitle } from '../../hooks/usePageTitle'
 import { useResponsiveBreakpoints } from '../../hooks/useResponsiveBreakpoints'
 import { useMemoryInference } from '../../hooks/queries/useMemories'
 import { useVendorDisplayNames } from '../../hooks/useVendorDisplayNames'
@@ -22,7 +21,6 @@ export default function MemoryInferencePage(): React.ReactElement {
     const inferenceQuery = useMemoryInference(memoryId, runId)
     const vendorName = useVendorDisplayNames()
     const [deleting, setDeleting] = useState(false)
-    usePageTitle()
     const detailPath = memoryId ? memorySubPath(memoryId, '', scope) : '/memory'
     const inference = inferenceQuery.data
     const notFound = inferenceQuery.isError && (inferenceQuery.error as { status?: number })?.status === 404
@@ -32,6 +30,7 @@ export default function MemoryInferencePage(): React.ReactElement {
             narrow={isNarrow}
             title={t('memoryInference.title')}
             subtitle={inference?.memory.text ?? memory?.text}
+            titleParts={[t('memoryInference.title'), inference?.memory.text ?? memory?.text, t('memoryPage.title')]}
             breadcrumbs={[
                 { label: t('memoryPage.title'), onClick: () => navigate('/memory') },
                 { label: t('memoryPage.page.title'), onClick: () => navigate(detailPath) },

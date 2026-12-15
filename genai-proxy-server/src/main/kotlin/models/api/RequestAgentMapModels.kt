@@ -51,7 +51,9 @@ data class CustomerRequestAgentStatus(
      * override: the SYSTEM-mapped agent's name, or null when the action runs
      * on the bundled built-in prompts.
      */
-    val platformAgentName: String? = null
+    val platformAgentName: String? = null,
+    /** That SYSTEM-mapped agent's graphId, null with [platformAgentName]. */
+    val platformGraphId: String? = null,
 )
 
 @Serializable

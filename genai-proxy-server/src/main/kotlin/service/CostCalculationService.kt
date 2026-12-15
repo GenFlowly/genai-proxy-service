@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import com.genflowly.models.AIVendor
+import com.genflowly.models.retrieval.ModelUsage
 import com.genflowly.observability.Metrics
 import com.genflowly.observability.metricVendor
 import mu.KotlinLogging
@@ -107,6 +108,64 @@ class CostCalculationService(
             "vendor" to vendor.metricVendor(), "model" to model,
         )
         return rounded
+    }
+
+    /**
+     * A turn's cost when part of it ran on other models ([byModel]: a helper, a
+     * For each vendor, a step with its own model): each part at its model's
+     * rates, the rest at the turn's. Null when any part has no catalog pricing.
+     */
+    suspend fun computeTurnCostUsd(
+        vendor: AIVendor,
+        model: String,
+        usage: TokenUsageBreakdown,
+        byModel: List<ModelUsage>,
+    ): Double? {
+        if (byModel.isEmpty()) return computeCostUsd(vendor, model, usage)
+        val parts = byModel.map { part ->
+            (AIVendor.of(part.vendor) to part.model) to TokenUsageBreakdown(
+                inputTokens = part.inputTokens,
+                outputTokens = part.outputTokens,
+                cacheReadTokens = part.tokensReadFromCache,
+                tokensWrittenToCache = part.tokensWrittenToCache,
+            )
+        }
+        fun rest(total: Int?, bucket: (TokenUsageBreakdown) -> Int?) =
+            ((total ?: 0) - parts.sumOf { bucket(it.second) ?: 0 }).coerceAtLeast(0)
+        val own = TokenUsageBreakdown(
+            inputTokens = rest(usage.inputTokens) { it.inputTokens },
+            outputTokens = rest(usage.outputTokens) { it.outputTokens },
+            cacheReadTokens = rest(usage.cacheReadTokens) { it.cacheReadTokens },
+            tokensWrittenToCache = rest(usage.tokensWrittenToCache) { it.tokensWrittenToCache },
+        )
+        var total = 0.0
+        for ((owner, breakdown) in listOf((vendor to model) to own) + parts) {
+            if ((breakdown.inputTokens ?: 0) == 0 && (breakdown.outputTokens ?: 0) == 0) continue
+            total += computeCostUsd(owner.first, owner.second, breakdown) ?: return null
+        }
+        return (total * 1e10).roundToLong() / 1e10
+    }
+
+    /**
+     * [computeReasoningCostUsd] for a turn with parts on other models, each at its
+     * model's output rate. Like [computeTurnCostUsd], null when a part with
+     * reasoning tokens has no pricing: never a partial sum.
+     */
+    suspend fun computeTurnReasoningCostUsd(
+        vendor: AIVendor,
+        model: String,
+        reasoningTokens: Int?,
+        byModel: List<ModelUsage>,
+    ): Double? {
+        if (byModel.isEmpty()) return computeReasoningCostUsd(vendor, model, reasoningTokens)
+        val own = ((reasoningTokens ?: 0) - byModel.sumOf { it.reasoningTokens }).coerceAtLeast(0)
+        val parts = listOf((vendor to model) to own) + byModel.map { (AIVendor.of(it.vendor) to it.model) to it.reasoningTokens }
+        var total = 0.0
+        for ((owner, tokens) in parts) {
+            if (tokens == 0) continue
+            total += computeReasoningCostUsd(owner.first, owner.second, tokens) ?: return null
+        }
+        return if (parts.all { it.second == 0 }) null else (total * 1e10).roundToLong() / 1e10
     }
 
     /**

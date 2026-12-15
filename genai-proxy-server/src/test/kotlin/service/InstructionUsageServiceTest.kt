@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import com.genflowly.activity.instruction.registerGetInstructionUsageRoutes
+import com.genflowly.messages.ConversationMessage
 import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.models.api.InstructionResponse
 import com.genflowly.models.api.InstructionUsageResponse
@@ -72,7 +73,7 @@ class InstructionUsageServiceTest {
             InstructionConversationUse("C-gone", "2026-11-02T00:00:00Z"),
             InstructionConversationUse("C-here", "2026-11-01T00:00:00Z"),
         )
-        coEvery { conversations.getConversationTitle("C-gone", "CU-1") } throws ConversationAccessDeniedException("gone")
+        coEvery { conversations.getConversationTitle("C-gone", "CU-1") } throws ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
         coEvery { conversations.getConversationTitle("C-here", "CU-1") } returns "Here"
 
         val usage = service.getUsage("CU-1", "INS-1")
@@ -132,7 +133,7 @@ class InstructionUsageServiceTest {
         install(Authentication) { bearer("auth0") { authenticate { ApiKeyPrincipal("CU-1") } } }
         routing { registerGetInstructionUsageRoutes(usageService, mockk(relaxed = true)) }
         coEvery { usageService.getUsage("CU-1", "INS-1") } returns InstructionUsageResponse(4, "t", emptyList())
-        coEvery { usageService.getUsage("CU-1", "INS-none") } throws InstructionNotFoundException("INS-none")
+        coEvery { usageService.getUsage("CU-1", "INS-none") } throws InstructionNotFoundException()
 
         val ok = client.get("/api/v1/instruction/INS-1/usage") { bearerAuth("token") }
         val missing = client.get("/api/v1/instruction/INS-none/usage") { bearerAuth("token") }

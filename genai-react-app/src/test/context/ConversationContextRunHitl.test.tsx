@@ -47,14 +47,16 @@ jest.mock('../../services/createConversationTitleService');
 
 const HitlTester = () => {
     const conv = useConversation();
-    const { awaitingInputs, submitRunReply } = useRunHitl();
+    const { awaitingInputs, submitRunAnswer, stopRun } = useRunHitl();
     const keys = Object.keys(awaitingInputs);
     return (
         <div>
             <div data-testid="await-count">{keys.length}</div>
             <div data-testid="await-prompt">{keys[0] ? String((awaitingInputs[keys[0]] as any).prompt) : ''}</div>
             <button data-testid="stream-btn" onClick={() => conv.generateResponsesStream('conv-default')}>stream</button>
-            <button data-testid="reply-btn" onClick={() => { if (keys[0]) submitRunReply(keys[0], 'yes'); }}>reply</button>
+            <button data-testid="reply-btn" onClick={() => { if (keys[0]) submitRunAnswer(keys[0], { request_id: (awaitingInputs[keys[0]] as any).request_id, reply: 'yes' }); }}>reply</button>
+            <button data-testid="stop-run-btn" onClick={() => { if (keys[0]) stopRun(keys[0]); }}>stop</button>
+            <button data-testid="approve-btn" onClick={() => { if (keys[0]) submitRunAnswer(keys[0], { request_id: (awaitingInputs[keys[0]] as any).request_id, decision: 'approve' }); }}>approve</button>
         </div>
     );
 };
@@ -78,7 +80,7 @@ describe('ConversationContext durable-run HITL', () => {
             const onMetadata = args[3];
             const onAwaitingInput = args[8];
             onMetadata?.({ conversationId: 'c1', messageId: 'm1', responseMessageId: 'rm1' });
-            onAwaitingInput?.({ type: 'human_input', prompt: 'Approve?', run_id: 'run-1' });
+            onAwaitingInput?.({ type: 'human_input', prompt: 'Approve?', run_id: 'run-1', request_id: 'NODH' });
             // The run is paused awaiting input — the live stream stays open.
             return new Promise(() => { /* never resolves */ });
         });
@@ -95,8 +97,53 @@ describe('ConversationContext durable-run HITL', () => {
 
         await act(async () => { getByTestId('reply-btn').click(); });
         await waitFor(() =>
-            expect(resumeRun).toHaveBeenCalledWith('token', 'run-1', expect.any(String), { reply: 'yes' })
+            expect(resumeRun).toHaveBeenCalledWith('token', 'run-1', expect.any(String), { request_id: 'NODH', reply: 'yes' })
         );
+        // Delivered: the request clears, and the composer comes back.
+        await waitFor(() => expect(getByTestId('await-count')).toHaveTextContent('0'));
+    });
+
+    test('a request no one answered clears when the stream ends (the run moved on without a reply)', async () => {
+        const { generateTextStream } = require('../../services/generateTextStreamService');
+        let endStream: () => void = () => {};
+        generateTextStream.mockImplementation((...args: any[]) => {
+            const onMetadata = args[3];
+            const onAwaitingInput = args[8];
+            onMetadata?.({ conversationId: 'c1', messageId: 'm1', responseMessageId: 'rm1' });
+            onAwaitingInput?.({ type: 'approval', question: 'Send this email?', run_id: 'run-1', request_id: 'APPR:1' });
+            return new Promise<void>(resolve => { endStream = resolve; });
+        });
+
+        const { getByTestId } = render(
+            <MemoryRouter><ConversationProvider><HitlTester /></ConversationProvider></MemoryRouter>
+        );
+
+        await act(async () => { getByTestId('stream-btn').click(); });
+        await waitFor(() => expect(getByTestId('await-count')).toHaveTextContent('1'));
+
+        await act(async () => { endStream(); });
+        await waitFor(() => expect(getByTestId('await-count')).toHaveTextContent('0'));
+    });
+
+    test('an Approval decision names its request, and a failed send keeps the request open', async () => {
+        const { generateTextStream } = require('../../services/generateTextStreamService');
+        generateTextStream.mockImplementation((...args: any[]) => {
+            args[3]?.({ conversationId: 'c1', messageId: 'm1', responseMessageId: 'rm1' });
+            args[8]?.({ type: 'approval', question: 'Send this email?', request_id: 'NODA:1', run_id: 'run-1' });
+            return new Promise(() => {});
+        });
+        const { resumeRun } = require('../../services/resumeRunService');
+        resumeRun.mockResolvedValue(false);
+        const { getByTestId } = render(
+            <MemoryRouter><ConversationProvider><HitlTester /></ConversationProvider></MemoryRouter>
+        );
+        await act(async () => { getByTestId('stream-btn').click(); });
+        await waitFor(() => expect(getByTestId('await-count')).toHaveTextContent('1'));
+        await act(async () => { getByTestId('approve-btn').click(); });
+        await waitFor(() =>
+            expect(resumeRun).toHaveBeenCalledWith('token', 'run-1', expect.any(String), { request_id: 'NODA:1', decision: 'approve' })
+        );
+        expect(getByTestId('await-count')).toHaveTextContent('1');
     });
 
     test('reattaches to a pending run on conversation load', async () => {
@@ -271,7 +318,7 @@ describe('ConversationContext durable-run HITL', () => {
         expect(reattachRun).not.toHaveBeenCalled();
     });
 
-    test('reattach applies activity / web-source / attachment / awaiting-input frames', async () => {
+    test('reattach applies activity / web-source / attachment / awaiting-input frames; the request clears when its stream ends', async () => {
         const { getConversation } = require('../../services/conversationService');
         getConversation.mockResolvedValue({
             conversationId: 'c1',
@@ -285,8 +332,10 @@ describe('ConversationContext durable-run HITL', () => {
             cb.onWebSources?.([{ index: 1, title: 't', url: 'u' }]);
             cb.onGeneratedAttachments?.([{ attachmentId: 'x', s3Key: 'k', mediaType: 'application/pdf' }]);
             cb.onAwaitingInput?.({ prompt: 'P' });
-            return Promise.resolve();
+            // A paused run's stream stays open while it waits.
+            return new Promise<void>(resolve => { endStream = resolve; });
         });
+        let endStream: () => void = () => {};
 
         const Comp = () => {
             const c = useConversation();
@@ -303,13 +352,31 @@ describe('ConversationContext durable-run HITL', () => {
         await act(async () => { getByTestId('l').click(); });
         await waitFor(() => expect(getByTestId('txt')).toHaveTextContent('a'));
         await waitFor(() => expect(getByTestId('aw')).toHaveTextContent('1'));
+        await act(async () => { endStream(); });
+        await waitFor(() => expect(getByTestId('aw')).toHaveTextContent('0'));
     });
 
-    test('submitRunReply no-ops without a run id, and toasts when resume fails', async () => {
+    test('Stop ends the wait: the request clears at once', async () => {
+        const { generateTextStream } = require('../../services/generateTextStreamService');
+        generateTextStream.mockImplementation((...args: any[]) => {
+            args[3]?.({ conversationId: 'c1', messageId: 'm1', responseMessageId: 'rm1' });
+            args[8]?.({ type: 'approval', question: 'Send this email?', request_id: 'NODA:1', run_id: 'run-1' });
+            return new Promise(() => {});
+        });
+        const { getByTestId } = render(
+            <MemoryRouter><ConversationProvider><HitlTester /></ConversationProvider></MemoryRouter>
+        );
+        await act(async () => { getByTestId('stream-btn').click(); });
+        await waitFor(() => expect(getByTestId('await-count')).toHaveTextContent('1'));
+        await act(async () => { getByTestId('stop-run-btn').click(); });
+        await waitFor(() => expect(getByTestId('await-count')).toHaveTextContent('0'));
+    });
+
+    test('submitRunAnswer no-ops without a run id, and keeps the request when resume fails', async () => {
         const { generateTextStream } = require('../../services/generateTextStreamService');
         const { resumeRun } = require('../../services/resumeRunService');
 
-        // Case 1: awaiting frame WITHOUT a run_id -> submitRunReply returns early.
+        // Case 1: awaiting frame WITHOUT a run_id -> submitRunAnswer returns early.
         generateTextStream.mockImplementation((...args: any[]) => {
             args[3]?.({ conversationId: 'c1', responseMessageId: 'rm1' });
             args[8]?.({ prompt: 'need input' }); // no run_id
@@ -324,7 +391,7 @@ describe('ConversationContext durable-run HITL', () => {
         expect(resumeRun).not.toHaveBeenCalled();
         unmount();
 
-        // Case 2: run_id present but resume returns false -> reply still clears + no throw.
+        // Case 2: run_id present but resume returns false -> the request stays, no throw.
         jest.clearAllMocks();
         generateTextStream.mockImplementation((...args: any[]) => {
             args[3]?.({ conversationId: 'c2', responseMessageId: 'rm2' });
@@ -337,6 +404,7 @@ describe('ConversationContext durable-run HITL', () => {
         await waitFor(() => expect(two.getByTestId('await-count')).toHaveTextContent('1'));
         await act(async () => { two.getByTestId('reply-btn').click(); });
         await waitFor(() => expect(resumeRun).toHaveBeenCalledWith('token', 'run-2', expect.any(String), { reply: 'yes' }));
+        expect(two.getByTestId('await-count')).toHaveTextContent('1');
     });
 
     test('generateResponsesStream keeps partial text on a mid-stream failure', async () => {

@@ -173,6 +173,10 @@ struct AI_WrapperApp: App {
                         router.isAppMenuOpen = false
                         router.isRightSidebarOpen = true
                     }
+                    if CommandLine.arguments.contains("--mock-agents") {
+                        ai.agents = AgentFixtures.all
+                        router.navigate(.agents)
+                    }
                     if CommandLine.arguments.contains("--mock-conversation") {
                         router.navigate(.chat)
                         conversation.conversationTitle = "Sorting algorithms compared"

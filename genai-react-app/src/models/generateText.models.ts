@@ -49,6 +49,11 @@ export interface GenerateTextStreamRequest {
      * Memory learns once per turn, from all of them, after the last one.
      */
     turnResponseCount?: number
+    /**
+     * Try it in the agent editor: run [agentId] on the prompt without a
+     * conversation, memory or usage. Needs agentId and no conversationId.
+     */
+    testRun?: boolean
 }
 
 export interface GenerateTextResponse {

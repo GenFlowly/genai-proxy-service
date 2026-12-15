@@ -33,3 +33,8 @@ fun generateProjectId(): String {
     val uuid = UUID.randomUUID().toString().replace("-", "").take(12).uppercase()
     return "PRJ$uuid"
 }
+
+fun generateHelperId(): String {
+    val uuid = UUID.randomUUID().toString().replace("-", "").take(12).uppercase()
+    return "HLP$uuid"
+}

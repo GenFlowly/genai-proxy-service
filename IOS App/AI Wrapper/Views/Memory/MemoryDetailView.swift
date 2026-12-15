@@ -24,43 +24,39 @@ extension MemoryLabels {
         return L("memoryPage.page.usageSummary", ["count": memory.hitCount, "date": dateOnly(last)])
     }
 
-    /// A memory's changes as a timeline, newest first.
-    static func history(_ changes: [MemoryChange], memory: CustomerMemory, store: MemoriesStore, onView: @escaping (Int) -> Void, onInference: ((String) -> Void)? = nil) -> [TimelineEntryItem] {
-        changes.map { change in
-            var facts: [TimelineFact] = []
-            if change.type == "LEGACY" {
-                facts.append(TimelineFact(label: L("memoryPage.changes.note"), value: .text(L("memoryPage.changes.legacyNote", ["date": dateOnly(change.createdAt)]))))
-            }
-            if change.noteKey != nil { facts.append(TimelineFact(label: L("memoryPage.changes.note"), value: .text(L("memoryPage.changes.fromNote")))) }
-            if let youSaid = change.youSaid { facts.append(TimelineFact(label: L("memoryPage.changes.youSaid"), value: .text("“\(youSaid)”"))) }
-            if let reason = change.reason { facts.append(TimelineFact(label: L("memoryPage.page.why"), value: .text(reason))) }
-            if let previous = change.previousText, let text = change.text {
-                facts.append(TimelineFact(label: L("memoryPage.page.change"), value: .diff(before: previous, after: text, short: false)))
-            } else if let text = change.text, change.type != "LEGACY" {
-                facts.append(TimelineFact(label: L("memoryPage.page.savedAs"), value: .text(text)))
-            }
-            let current = change.version != nil && change.version == memory.version
-            var entry = TimelineEntryItem(
-                id: change.changeId,
-                title: changeTitle(change),
-                badge: change.version.map { "v\($0)" } ?? (change.type == "LEGACY" ? nil : L("memoryPage.changes.noVersion")),
-                current: current,
-                date: date(change.createdAt),
-                facts: facts
-            )
-            if let id = change.conversationId {
-                entry.conversation = (id: id, title: change.conversationTitle, available: change.conversationAvailable != false)
-            }
-            if change.version == nil, change.from != nil || change.to != nil {
-                entry.move = (from: placements(change.from, store: store), to: placements(change.to, store: store))
-            }
-            if let version = change.version, !current {
-                entry.view = (label: L("memoryPage.page.viewVersion", ["version": version]), action: { onView(version) })
-            }
-            if let runId = change.runId, let onInference {
-                entry.inference = (label: L("conversation.learnedMemory.howInferred"), action: { onInference(runId) })
-            }
-            return entry
+    /// What a memory's version shows beyond the shared history: what made the change (the
+    /// chat, your words, why), how the text changed, where it moved, and how it was inferred.
+    static func versionParts(_ change: MemoryChange, store: MemoriesStore, onInference: ((String) -> Void)? = nil) -> VersionParts {
+        var facts: [TimelineFact] = []
+        if change.type == "LEGACY" {
+            facts.append(TimelineFact(label: L("memoryPage.changes.note"), value: .text(L("memoryPage.changes.legacyNote", ["date": dateOnly(change.createdAt)]))))
+        }
+        if change.noteKey != nil { facts.append(TimelineFact(label: L("memoryPage.changes.note"), value: .text(L("memoryPage.changes.fromNote")))) }
+        if let youSaid = change.youSaid { facts.append(TimelineFact(label: L("memoryPage.changes.youSaid"), value: .text("“\(youSaid)”"))) }
+        if let reason = change.reason { facts.append(TimelineFact(label: L("memoryPage.page.why"), value: .text(reason))) }
+        if let previous = change.previousText, let text = change.text {
+            facts.append(TimelineFact(label: L("memoryPage.page.change"), value: .diff(before: previous, after: text, short: false)))
+        } else if let text = change.text, change.type != "LEGACY" {
+            facts.append(TimelineFact(label: L("memoryPage.page.savedAs"), value: .text(text)))
+        }
+        var parts = VersionParts(title: changeTitle(change), facts: facts)
+        if let id = change.conversationId {
+            parts.conversation = (id: id, title: change.conversationTitle, available: change.conversationAvailable != false)
+        }
+        if change.from?.isEmpty == false || change.to?.isEmpty == false {
+            parts.move = (from: placements(change.from, store: store), to: placements(change.to, store: store))
+        }
+        if let runId = change.runId, let onInference {
+            parts.inference = (label: L("conversation.learnedMemory.howInferred"), action: { onInference(runId) })
+        }
+        return parts
+    }
+
+    /// The memory parts of each version in the shared history, from the memory's detail.
+    static func describeVersions(_ changes: [MemoryChange], store: MemoriesStore, onInference: ((String) -> Void)? = nil) -> (VersionSummary) -> VersionParts {
+        let byVersion = Dictionary(changes.compactMap { change in change.version.map { ($0, change) } }, uniquingKeysWith: { first, _ in first })
+        return { summary in
+            byVersion[summary.version].map { versionParts($0, store: store, onInference: onInference) } ?? VersionParts()
         }
     }
 
@@ -129,7 +125,7 @@ private struct DetailStateView: View {
 
 /// One memory: its text with one Edit action, then rows for where it applies, how it
 /// was used and its history, each opening its own page. `version` shows an older version,
-/// which Restore saves as a new one.
+/// which Restore puts into your draft.
 struct MemoryDetailView: View {
     @EnvironmentObject var auth: AuthStore
     @EnvironmentObject var router: AppRouter
@@ -244,10 +240,11 @@ struct MemoryDetailView: View {
     }
 }
 
-// MARK: - Edit (MemoryEditPage.tsx)
+// MARK: - Edit (MemoryEditPage.tsx, MemoryDraftEditor.tsx)
 
-/// A memory's editor on its own page. `version` starts from an older version, so saving
-/// restores it. Every save is a new version.
+/// A memory's editor on its own page: every edit saves your draft a moment later, and
+/// Commit (with an optional message) makes it the next version, the one replies use.
+/// `version` restores an older version into the draft.
 struct MemoryEditView: View {
     @EnvironmentObject var auth: AuthStore
     @EnvironmentObject var router: AppRouter
@@ -257,17 +254,18 @@ struct MemoryEditView: View {
     var version: Int?
 
     @StateObject private var loader = MemoryDetailLoader()
-    @State private var draft: String?
-    @State private var saving = false
+    @StateObject private var draft: VersionedDraft<MemorySnapshot>
+
+    init(memoryId: String, version: Int? = nil) {
+        self.memoryId = memoryId
+        self.version = version
+        _draft = StateObject(wrappedValue: VersionedDraft(type: "memories", id: memoryId, same: MemorySnapshot.same))
+    }
 
     private var memory: CustomerMemory? { loader.detail?.memory }
-    private var latest: Int { memory?.version ?? 1 }
-    private var from: MemoryChange? { loader.detail?.versions.first { $0.version == version && version != latest } }
-    private var text: String { draft ?? from?.text ?? memory?.text ?? "" }
-    private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var canSave: Bool {
-        guard let memory else { return false }
-        return !trimmed.isEmpty && trimmed.count <= maxMemoryChars && trimmed != memory.text
+
+    private static func trimmed(_ snapshot: MemorySnapshot) -> String {
+        snapshot.text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     var body: some View {
@@ -275,48 +273,53 @@ struct MemoryEditView: View {
             title: L("memoryPage.page.editTitle"),
             subtitle: MemoryLabels.scopeTitle(router.memoryScope, store: memories),
             backLabel: L("memoryPage.page.back"),
-            onLeading: { router.navigate(.memoryDetail(memoryId)) },
-            actions: memory == nil ? nil : AnyView(
-                HStack(spacing: 12) {
-                    PillButton(label: L("memoryPage.page.cancel"), style: .secondary, disabled: saving, fullWidth: true) {
-                        router.navigate(.memoryDetail(memoryId))
-                    }
-                    PillButton(
-                        label: saving ? L("memoryPage.detail.saving") : L("memoryPage.detail.save", ["next": latest + 1]),
-                        disabled: !canSave || saving,
-                        fullWidth: true
-                    ) { Task { await save() } }
-                    .accessibilityIdentifier("memory-save")
-                }
-            )
+            onLeading: back,
+            actions: draft.snapshot.map { snapshot in
+                let text = Self.trimmed(snapshot)
+                return AnyView(VersionDraftActions(
+                    draft: draft,
+                    testId: "memory-draft",
+                    invalid: text.isEmpty || text.count > maxMemoryChars,
+                    onBack: back,
+                    onCommitted: committed
+                ))
+            }
         ) {
-            if let memory {
-                if let from, let fromVersion = from.version {
-                    DetailBanner(text: L("memoryPage.page.editingOlder", ["version": fromVersion, "next": latest + 1]))
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    WebFieldLabel(L("memoryPage.detail.textLabel"), color: AppTheme.textMuted, weight: 600)
-                    DetailTextField(text: Binding(get: { text }, set: { draft = String($0.prefix(maxMemoryChars)) }))
+            if let memory, let snapshot = draft.snapshot {
+                VersionDraftFields(draft: draft, testId: "memory-draft") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        WebFieldLabel(L("memoryPage.detail.textLabel"), color: AppTheme.textMuted, weight: 600)
+                        // Reads the draft as it is now: a value from the last render would undo keystrokes typed since.
+                        DetailTextField(text: Binding(
+                            get: { draft.snapshot?.text ?? "" },
+                            set: { text in
+                                guard let current = draft.snapshot else { return }
+                                draft.update(MemorySnapshot(text: String(text.prefix(maxMemoryChars)), placements: current.placements))
+                            }
+                        ))
                         .accessibilityIdentifier("memory-text")
-                    HStack {
-                        Text(L("memoryPage.page.kept"))
-                        Spacer()
-                        Text("\(text.count) / \(maxMemoryChars)").monospacedDigit()
+                        HStack {
+                            Text(L("memoryPage.page.kept"))
+                            Spacer()
+                            Text("\(snapshot.text.count) / \(maxMemoryChars)").monospacedDigit()
+                        }
+                        .webText(12.5)
+                        .foregroundStyle(AppTheme.textMuted)
+                        .padding(.horizontal, 4)
                     }
-                    .webText(12.5)
-                    .foregroundStyle(AppTheme.textMuted)
-                    .padding(.horizontal, 4)
-                }
-                if canSave {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(L("memoryPage.page.yourChange")).webText(13, 600).foregroundStyle(AppTheme.textMuted)
-                        DiffText(before: memory.text, after: trimmed, size: 15)
+                    let text = Self.trimmed(snapshot)
+                    if !text.isEmpty && text != memory.text {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(L("memoryPage.page.yourChange")).webText(13, 600).foregroundStyle(AppTheme.textMuted)
+                            DiffText(before: memory.text, after: text, size: 15)
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(AppTheme.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(AppTheme.border, lineWidth: 1))
+                        .accessibilityIdentifier("memory-change-preview")
                     }
-                    .padding(14)
-                    .background(AppTheme.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
-                    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(AppTheme.border, lineWidth: 1))
-                    .accessibilityIdentifier("memory-change-preview")
                 }
             } else if loader.loadError != nil {
                 DetailStateView(text: L("memoryPage.detail.loadFailed"))
@@ -326,30 +329,39 @@ struct MemoryEditView: View {
         }
         .task(id: memoryId) {
             await loader.load(memoryId, auth: auth, memories: memories)
-            if let memory = loader.detail?.memory, router.memoryScope.placement(of: memory) == nil { router.memoryScope = .of(memory) }
+            guard let memory = loader.detail?.memory else { return }
+            if router.memoryScope.placement(of: memory) == nil { router.memoryScope = .of(memory) }
+            guard draft.snapshot == nil else { return }
+            let (auth, memories, loader, memoryId) = (auth, memories, loader, memoryId)
+            draft.onStale = { Task { await loader.load(memoryId, auth: auth, memories: memories) } }
+            await draft.load(published: MemorySnapshot(memory), version: memory.version, restoreFrom: version) {
+                try await auth.getAccessTokenSilently()
+            }
+        }
+        .onChange(of: loader.detail?.memory) { _, memory in
+            if let memory { draft.setPublished(MemorySnapshot(memory), version: memory.version) }
+        }
+        .onDisappear { draft.leave() }
+    }
+
+    private func committed(_ version: Int) {
+        toasts.showToast(L("versionDraft.committed", ["version": version]))
+        Task {
+            await memories.reload(memoryId)
+            router.navigate(.memoryDetail(memoryId))
         }
     }
 
-    private func save() async {
-        guard let memory, canSave else { return }
-        saving = true
-        defer { saving = false }
-        do {
-            let updated = try await memories.edit(memory, text: trimmed)
-            toasts.showToast(L("memoryPage.detail.saved", ["version": updated.version]))
-            router.navigate(.memoryDetail(memoryId))
-        } catch let error as APIError where error.status == 409 {
-            toasts.showToast(L("memoryPage.detail.conflict"))
-            await loader.load(memoryId, auth: auth, memories: memories)
-        } catch {
-            toasts.showToast(L("memoryPage.detail.saveFailed"))
-        }
+    private func back() {
+        draft.leave()
+        router.navigate(.memoryDetail(memoryId))
     }
 }
 
 // MARK: - History (MemoryHistoryPage.tsx)
 
-/// A memory's history on its own page: every change, with what caused it.
+/// A memory's history on its own page: every change with what caused it; compare any two,
+/// restore one into your draft.
 struct MemoryHistoryView: View {
     @EnvironmentObject var auth: AuthStore
     @EnvironmentObject var router: AppRouter
@@ -367,15 +379,17 @@ struct MemoryHistoryView: View {
             onLeading: { router.navigate(.memoryDetail(memoryId)) }
         ) {
             if let detail = loader.detail {
-                DetailIntro(text: L("memoryPage.page.historyIntro"))
-                TimelineView(
-                    entries: MemoryLabels.history(detail.changes, memory: detail.memory, store: memories, onView: { version in
-                        router.navigate(.memoryDetail(memoryId, version: version))
-                    }, onInference: { runId in
+                VersionHistoryView(
+                    type: "memories",
+                    entityId: memoryId,
+                    editable: true,
+                    onRestored: { _ in router.navigate(.memoryEdit(memoryId)) },
+                    onOpenDraft: { router.navigate(.memoryEdit(memoryId)) },
+                    onView: { router.navigate(.memoryDetail(memoryId, version: $0)) },
+                    describe: MemoryLabels.describeVersions(detail.changes, store: memories) { runId in
                         router.navigate(.memoryInference(memoryId, runId: runId))
-                    }),
-                    untitled: L("memoryPage.changes.untitledConversation"),
-                    deleted: L("memoryPage.changes.deletedConversation"),
+                    },
+                    conversationLabels: (L("memoryPage.changes.untitledConversation"), L("memoryPage.changes.deletedConversation")),
                     onOpenConversation: { id in
                         router.navigate(.chat)
                         Task { await conversation.loadConversation(id) }

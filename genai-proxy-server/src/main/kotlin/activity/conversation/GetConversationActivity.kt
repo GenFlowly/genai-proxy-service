@@ -1,6 +1,9 @@
 package com.genflowly.activity.conversation
 
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.GetConversationResponse
 import io.github.smiley4.ktoropenapi.get
@@ -58,7 +61,7 @@ fun Route.registerGetConversationRoutes(
 
                 // TODO think about it
                 if (conversationId.isNullOrBlank()) {
-                    call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Missing conversationId"))
+                    call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "conversationId")
                     return@get
                 }
 
@@ -68,17 +71,14 @@ fun Route.registerGetConversationRoutes(
                 call.respond(response)
 
             } catch (e: ConversationAccessDeniedException) {
-                call.respond(HttpStatusCode.Forbidden, mapOf("error" to "Access denied"))
+                call.respondMessage(HttpStatusCode.Forbidden, GeneralMessage.ACCESS_DENIED)
             } catch (e: Exception) {
                 logger.error(
                     "Unexpected error in Get Conversation controller: {}",
                     e.message,
                     e
                 )
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    mapOf("error" to "Internal server error: ${e.message}")
-                )
+                call.respondInternalError(e)
             }
         }
     }

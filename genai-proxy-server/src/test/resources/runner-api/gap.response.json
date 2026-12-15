@@ -1,0 +1,5 @@
+{
+  "error": "Coding job 'job_5b1d0c7e2a6f4e0f9d3c8b7a6e5f4d3c' is missing events: send them again from event 3.",
+  "code": "DESKTOP_EVENTS_GAP",
+  "params": { "jobId": "job_5b1d0c7e2a6f4e0f9d3c8b7a6e5f4d3c", "expectedSeq": "3" }
+}

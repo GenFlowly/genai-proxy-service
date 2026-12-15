@@ -1,9 +1,31 @@
 import logging
+import re
 from typing import Optional
 
 from langchain_core.language_models import BaseChatModel
 
+from graph.model_capabilities import MAX_TEMPERATURE, supports_temperature
+
 logger = logging.getLogger(__name__)
+
+# (provider, model) pairs already logged as dropping a step's temperature.
+_temperature_dropped: set[tuple[str, str]] = set()
+
+
+def _temperature_kwargs(provider: str, model: Optional[str], temperature: Optional[float], thinking_on: bool) -> dict:
+    """{"temperature": t} when the call can take it, else {} (logged once per
+    model). Anthropic only accepts its default temperature while thinking, and
+    a value above the provider's maximum is clamped to it."""
+    if temperature is None:
+        return {}
+    if supports_temperature(provider, model) and not thinking_on:
+        return {"temperature": min(temperature, MAX_TEMPERATURE.get(provider, temperature))}
+    key = (provider, model or "")
+    if key not in _temperature_dropped:
+        _temperature_dropped.add(key)
+        reason = "thinking is on" if thinking_on else "the model takes only its default"
+        logger.info("LLM factory: temperature %s left out for %s/%s (%s)", temperature, provider, model, reason)
+    return {}
 
 _DEFAULTS = {
     "anthropic": "claude-sonnet-4-6",
@@ -64,6 +86,19 @@ THINKING_LEVELS = ("none", "low", "medium", "high")
 # gpt-5-family concept; the o-series only accepts low/medium/high.
 _OPENAI_REASONING_PREFIXES = ("gpt-5", "o1", "o3", "o4")
 
+# gpt-5.1 and later: no reasoning is effort "none" ("minimal" is a 400), and
+# it is also what they do when no effort is sent. gpt-5 itself takes "minimal".
+_OPENAI_EFFORT_NONE_MODELS = re.compile(r"gpt-5\.\d")
+
+
+def thinking_level_for_asking(provider: str, model: Optional[str]) -> Optional[str]:
+    """The thinking level a step that can ask the person (ask_user) runs at
+    when it sets none. Without reasoning, gpt-5.1 and later ask their question
+    in the reply, which ends the run, instead of calling the tool."""
+    if provider == "openai" and _OPENAI_EFFORT_NONE_MODELS.match(model or ""):
+        return "low"
+    return None
+
 
 def get_llm(
     provider: str,
@@ -73,6 +108,7 @@ def get_llm(
     betas: Optional[list[str]] = None,
     thinking: bool = False,
     thinking_level: Optional[str] = None,
+    temperature: Optional[float] = None,
 ) -> BaseChatModel:
     resolved_model = model or _DEFAULTS.get(provider)
     logger.info("LLM factory: provider=%s model=%s max_tokens=%d betas=%s", provider, resolved_model, max_tokens, betas)
@@ -96,6 +132,7 @@ def get_llm(
             kwargs["thinking"] = {"type": "adaptive"}
             if thinking_level in ("low", "medium", "high"):
                 kwargs["effort"] = thinking_level
+        kwargs.update(_temperature_kwargs(provider, resolved_model, temperature, "thinking" in kwargs))
         return ChatAnthropic(
             model=resolved_model,
             api_key=key,
@@ -127,7 +164,9 @@ def get_llm(
             kwargs["include"] = ["reasoning.encrypted_content"]
         if thinking_level and (resolved_model or "").startswith(_OPENAI_REASONING_PREFIXES):
             if thinking_level == "none":
-                if (resolved_model or "").startswith("gpt-5"):
+                if _OPENAI_EFFORT_NONE_MODELS.match(resolved_model or ""):
+                    kwargs["reasoning_effort"] = "none"
+                elif (resolved_model or "").startswith("gpt-5"):
                     kwargs["reasoning_effort"] = "minimal"
                 else:
                     # o-series has no minimal/none — leave the vendor default
@@ -137,6 +176,7 @@ def get_llm(
                     )
             else:
                 kwargs["reasoning_effort"] = thinking_level
+        kwargs.update(_temperature_kwargs(provider, resolved_model, temperature, False))
         return ChatOpenAI(
             model=resolved_model,
             api_key=key,
@@ -171,6 +211,7 @@ def get_llm(
                 logger.info(
                     "LLM factory: thinking_level unsupported on %s — ignored", model_id
                 )
+        kwargs.update(_temperature_kwargs(provider, resolved_model, temperature, False))
         return ChatGoogleGenerativeAI(
             model=resolved_model,
             google_api_key=key,
@@ -197,6 +238,7 @@ def get_llm(
                 max_tokens=max_tokens,
                 max_retries=_MAX_RETRIES,
                 **{key_kwarg: key},
+                **_temperature_kwargs(provider, resolved_model, temperature, False),
             )
         except Exception as e:
             # A native package that fails to import or construct must not take
@@ -205,7 +247,7 @@ def get_llm(
                 "LLM factory: native %s (%s.%s) unavailable (%s); falling back to LiteLLM",
                 provider, module_name, class_name, e,
             )
-            return _litellm_llm(provider, credentials, resolved_model, max_tokens)
+            return _litellm_llm(provider, credentials, resolved_model, max_tokens, temperature)
 
     else:
         # Long-tail BYOK providers: one normalized client over each vendor's
@@ -215,7 +257,7 @@ def get_llm(
                 "LLM factory: thinking_level not supported for provider %s — ignored",
                 provider,
             )
-        return _litellm_llm(provider, credentials, resolved_model, max_tokens)
+        return _litellm_llm(provider, credentials, resolved_model, max_tokens, temperature)
 
 
 def _litellm_llm(
@@ -223,6 +265,7 @@ def _litellm_llm(
     credentials: dict,
     model: Optional[str],
     max_tokens: int,
+    temperature: Optional[float] = None,
 ) -> BaseChatModel:
     from langchain_litellm import ChatLiteLLM
 
@@ -237,4 +280,5 @@ def _litellm_llm(
         api_key=key,
         max_tokens=max_tokens,
         max_retries=_MAX_RETRIES,
+        **_temperature_kwargs(provider, model, temperature, False),
     )

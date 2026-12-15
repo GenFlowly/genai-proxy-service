@@ -4,8 +4,10 @@ import userEvent from '@testing-library/user-event'
 import { ConnectorsSettings } from './ConnectorsSettings'
 import { useAuth } from '../../../context/AuthContext'
 import { useToast } from '../../../context/ToastContext'
-import { storeToolCredentials } from '../../../services/customerToolsService'
+import { getToolCredentialStatuses, storeToolCredentials } from '../../../services/customerToolsService'
 import {
+    addLocalMcpServer,
+    changeLocalMcpServer,
     connectMcpConnector,
     disconnectConnector,
     discoverMcpConnector,
@@ -19,6 +21,7 @@ jest.mock('../../../context/ToastContext')
 jest.mock('../../../services/customerToolsService', () => ({
     ...jest.requireActual('../../../services/customerToolsService'),
     storeToolCredentials: jest.fn(),
+    getToolCredentialStatuses: jest.fn(),
 }))
 // The network calls are mocked; the pure helpers stay real, because the key
 // names a credential is filed under are derived by them.
@@ -30,6 +33,8 @@ jest.mock('../../../services/connectorsService', () => ({
     discoverMcpConnector: jest.fn(),
     connectMcpConnector: jest.fn(),
     disconnectConnector: jest.fn(),
+    addLocalMcpServer: jest.fn(),
+    changeLocalMcpServer: jest.fn(),
 }))
 // Render library inputs/buttons as native elements so the flow is inspectable
 jest.mock('@genflowly/component-library', () => ({
@@ -60,6 +65,9 @@ const mockDiscover = discoverMcpConnector as jest.Mock
 const mockConnect = connectMcpConnector as jest.Mock
 const mockDisconnect = disconnectConnector as jest.Mock
 const mockStoreCredentials = storeToolCredentials as jest.Mock
+const mockCredentialStatuses = getToolCredentialStatuses as jest.Mock
+const mockAddLocal = addLocalMcpServer as jest.Mock
+const mockChangeLocal = changeLocalMcpServer as jest.Mock
 
 const SECRET = 'sk-live-super-secret'
 
@@ -84,6 +92,46 @@ const NOTION_CONNECTOR = {
     toolCount: 7,
     credentialRef: 'NOTION',
     connectedAt: '2026-03-02T10:00:00Z',
+}
+
+const PLAYWRIGHT_SERVER = {
+    id: 'lms_playwright',
+    name: 'Playwright',
+    command: 'npx',
+    args: ['-y', '@playwright/mcp@latest'],
+    secretNames: [],
+    tools: [{ name: 'browser_navigate' }, { name: 'browser_click' }],
+    toolsReportedAt: '2026-12-13T10:00:00Z',
+}
+
+const PLAYWRIGHT_CONNECTOR = {
+    id: 'lms_playwright',
+    kind: 'local',
+    label: 'Playwright',
+    ref: 'npx -y @playwright/mcp@latest',
+    toolCount: 2,
+    credentialRef: '',
+    connectedAt: '2026-12-12T10:00:00Z',
+    local: PLAYWRIGHT_SERVER,
+}
+
+const GITHUB_CONNECTOR = {
+    id: 'lms_github',
+    kind: 'local',
+    label: 'GitHub',
+    ref: 'github-mcp-server stdio',
+    toolCount: 0,
+    credentialRef: '',
+    connectedAt: '2026-12-12T11:00:00Z',
+    local: {
+        id: 'lms_github',
+        name: 'GitHub',
+        command: 'github-mcp-server',
+        args: ['stdio'],
+        secretNames: ['GITHUB_TOKEN'],
+        tools: [],
+        toolsReportedAt: null,
+    },
 }
 
 /** One ready-to-save operation, as the preview hands them over. */
@@ -138,6 +186,19 @@ const openServerFlow = async () => {
     await userEvent.click(screen.getByTestId('choose-mcp-server'))
 }
 
+const openLocalFlow = async () => {
+    await userEvent.click(screen.getByTestId('add-connector'))
+    await userEvent.click(screen.getByTestId('choose-local-server'))
+}
+
+/** The add form, filled in: the library inputs are found by their hints. */
+const fillLocalForm = async (fields: { name?: string, command?: string, args?: string, secretNames?: string }) => {
+    if (fields.name) await userEvent.type(screen.getByLabelText('Name'), fields.name)
+    if (fields.command) await userEvent.type(screen.getByLabelText('Command'), fields.command)
+    if (fields.args) await userEvent.type(screen.getByTestId('local-args'), fields.args)
+    if (fields.secretNames) await userEvent.type(screen.getByTestId('local-secret-names'), fields.secretNames)
+}
+
 describe('ConnectorsSettings', () => {
     const mockShowToast = jest.fn()
     const mockGetAccessTokenSilently = jest.fn()
@@ -153,6 +214,7 @@ describe('ConnectorsSettings', () => {
         })
         mockList.mockResolvedValue({ connectors: [] })
         mockStoreCredentials.mockResolvedValue({})
+        mockCredentialStatuses.mockResolvedValue({ toolCredentialStatuses: [] })
     })
 
     test('renders the empty state', async () => {
@@ -389,6 +451,110 @@ describe('ConnectorsSettings', () => {
         expect(screen.queryByTestId('mcp-approval')).not.toBeInTheDocument()
     })
 
+    describe('a server that needs no key', () => {
+        const DEEPWIKI_URL = 'https://mcp.deepwiki.com/mcp'
+        const DEEPWIKI = { ...DISCOVERY, server_name: 'DeepWiki', tool_count: 1, tools: [DISCOVERY.tools[0]] }
+
+        test('with no key typed and none stored, it is asked and connected without one', async () => {
+            mockDiscover.mockResolvedValue(DEEPWIKI)
+            mockConnect.mockResolvedValue({ connector: NOTION_CONNECTOR, tool: { name: 'deepwiki' } })
+            render(<ConnectorsSettings />)
+            await waitFor(() => expect(screen.getByTestId('add-connector')).toBeInTheDocument())
+
+            await openServerFlow()
+            await userEvent.type(screen.getByPlaceholderText('https://mcp.example.com/mcp'), DEEPWIKI_URL)
+            await userEvent.click(screen.getByTestId('discover-mcp'))
+            await waitFor(() => expect(screen.getByTestId('mcp-approval')).toBeInTheDocument())
+
+            expect(mockStoreCredentials).not.toHaveBeenCalled()
+            expect(mockDiscover).toHaveBeenCalledWith('test-token', { serverUrl: DEEPWIKI_URL, credentialRef: '', headers: {} })
+
+            await userEvent.click(screen.getByTestId('approve-mcp'))
+            await waitFor(() => expect(mockConnect).toHaveBeenCalled())
+            const connectPayload = mockConnect.mock.calls[0][1]
+            expect(connectPayload.credentialRef).toBe('')
+            expect(connectPayload.headers).toEqual({})
+        })
+
+        test('a server that gives itself no name is shown by its host', async () => {
+            mockDiscover.mockResolvedValue({ ...DEEPWIKI, server_name: '' })
+            mockConnect.mockResolvedValue({ connector: NOTION_CONNECTOR, tool: { name: 'deepwiki' } })
+            render(<ConnectorsSettings />)
+            await waitFor(() => expect(screen.getByTestId('add-connector')).toBeInTheDocument())
+
+            await openServerFlow()
+            await userEvent.type(screen.getByPlaceholderText('https://mcp.example.com/mcp'), DEEPWIKI_URL)
+            await userEvent.click(screen.getByTestId('discover-mcp'))
+            await waitFor(() => expect(screen.getByTestId('mcp-approval')).toBeInTheDocument())
+
+            expect(screen.getByTestId('mcp-approval')).toHaveTextContent('mcp.deepwiki.com offers 1 tool.')
+            await userEvent.click(screen.getByTestId('approve-mcp'))
+            await waitFor(() => expect(mockConnect).toHaveBeenCalled())
+            expect(mockConnect.mock.calls[0][1].label).toBe('mcp.deepwiki.com')
+        })
+
+        test('with no key typed but one stored under the name, the stored key is used', async () => {
+            mockCredentialStatuses.mockResolvedValue({
+                toolCredentialStatuses: [{ toolType: 'NOTION', authType: 'api_key', connected: true }],
+            })
+            mockDiscover.mockResolvedValue(DISCOVERY)
+            mockConnect.mockResolvedValue({ connector: NOTION_CONNECTOR, tool: { name: 'notion' } })
+            render(<ConnectorsSettings />)
+            await waitFor(() => expect(screen.getByTestId('add-connector')).toBeInTheDocument())
+
+            await openServerFlow()
+            await userEvent.type(screen.getByPlaceholderText('https://mcp.example.com/mcp'), SERVER_URL)
+            await userEvent.click(screen.getByTestId('discover-mcp'))
+            await waitFor(() => expect(screen.getByTestId('mcp-approval')).toBeInTheDocument())
+
+            expect(mockStoreCredentials).not.toHaveBeenCalled()
+            expect(mockDiscover).toHaveBeenCalledWith('test-token', {
+                serverUrl: SERVER_URL,
+                credentialRef: 'NOTION',
+                headers: { Authorization: 'Bearer {{credential.token}}' },
+            })
+            await userEvent.click(screen.getByTestId('approve-mcp'))
+            await waitFor(() => expect(mockConnect).toHaveBeenCalled())
+            expect(mockConnect.mock.calls[0][1].credentialRef).toBe('NOTION')
+            expect(mockConnect.mock.calls[0][1].headers).toEqual({ Authorization: 'Bearer {{credential.token}}' })
+        })
+
+        test('a server that refuses to be asked without a key says to paste one', async () => {
+            mockDiscover.mockResolvedValue({
+                ok: false, server_name: '', tool_count: 0, tools: [],
+                error: 'Could not reach that MCP server, or it refused the credentials. Check the URL and the key.',
+                code: 'CONNECTOR_DISCOVER_UNREACHABLE',
+            })
+            render(<ConnectorsSettings />)
+            await waitFor(() => expect(screen.getByTestId('add-connector')).toBeInTheDocument())
+
+            await openServerFlow()
+            await userEvent.type(screen.getByPlaceholderText('https://mcp.example.com/mcp'), SERVER_URL)
+            await userEvent.click(screen.getByTestId('discover-mcp'))
+
+            await waitFor(() => expect(screen.getByTestId('discover-error')).toHaveTextContent(
+                'Could not reach that MCP server, or it refused the credentials. Check the URL and the key. '
+                + 'It was asked without a key. If it needs one, paste it in Key above and ask again.'
+            ))
+            expect(screen.getByTestId('connector-key')).toBeInTheDocument()
+        })
+
+        test('a refusal with a key typed says nothing about asking without one', async () => {
+            mockDiscover.mockResolvedValue({ ok: false, server_name: '', tool_count: 0, tools: [], error: 'Refused.' })
+            render(<ConnectorsSettings />)
+            await waitFor(() => expect(screen.getByTestId('add-connector')).toBeInTheDocument())
+
+            await openServerFlow()
+            await userEvent.type(screen.getByPlaceholderText('https://mcp.example.com/mcp'), SERVER_URL)
+            await userEvent.type(screen.getByTestId('connector-key'), SECRET)
+            await userEvent.click(screen.getByTestId('discover-mcp'))
+
+            await waitFor(() => expect(screen.getByTestId('discover-error')).toHaveTextContent('Refused.'))
+            expect(screen.getByTestId('discover-error')).not.toHaveTextContent('without a key')
+            expect(mockCredentialStatuses).not.toHaveBeenCalled()
+        })
+    })
+
     test('refuses an address that is not https before anything leaves the browser', async () => {
         render(<ConnectorsSettings />)
         await waitFor(() => expect(screen.getByTestId('add-connector')).toBeInTheDocument())
@@ -456,4 +622,194 @@ describe('ConnectorsSettings', () => {
         })
         confirmSpy.mockRestore()
     })
+
+    describe('servers that run on the Mac', () => {
+        test('lists one a Mac has started with its tools, and one none has as not started yet', async () => {
+            mockList.mockResolvedValue({ connectors: [PLAYWRIGHT_CONNECTOR, GITHUB_CONNECTOR] })
+
+            render(<ConnectorsSettings />)
+            await waitFor(() => expect(screen.getByTestId('connector-row-lms_playwright')).toBeInTheDocument())
+
+            const started = within(screen.getByTestId('connector-row-lms_playwright'))
+            expect(started.getByText('Runs on your Mac')).toBeInTheDocument()
+            expect(started.getByText('npx -y @playwright/mcp@latest')).toBeInTheDocument()
+            expect(started.getByTestId('local-tools-lms_playwright')).toHaveTextContent('browser_navigate, browser_click')
+            expect(started.getByTestId('connector-tools-lms_playwright')).toHaveTextContent('2 tools')
+
+            const waiting = within(screen.getByTestId('connector-row-lms_github'))
+            expect(waiting.getByText('Runs on your Mac')).toBeInTheDocument()
+            expect(waiting.getByTestId('connector-tools-lms_github')).toHaveTextContent('Not started on a Mac yet')
+            expect(waiting.queryByTestId('local-tools-lms_github')).not.toBeInTheDocument()
+        })
+
+        test('the remote kinds keep their tool count and have no edit', async () => {
+            mockList.mockResolvedValue({ connectors: [NOTION_CONNECTOR, PLAYWRIGHT_CONNECTOR] })
+
+            render(<ConnectorsSettings />)
+            await waitFor(() => expect(screen.getByTestId('connector-row-notion')).toBeInTheDocument())
+
+            expect(screen.getByTestId('connector-tools-notion')).toHaveTextContent('7 tools')
+            expect(screen.queryByTestId('edit-connector-notion')).not.toBeInTheDocument()
+            expect(screen.getByTestId('disconnect-connector-notion')).toHaveTextContent('Disconnect')
+            expect(screen.getByTestId('edit-connector-lms_playwright')).toBeInTheDocument()
+            expect(screen.getByTestId('disconnect-connector-lms_playwright')).toHaveTextContent('Remove')
+        })
+
+        test('the form says where they run, and has no field for a secret value', async () => {
+            render(<ConnectorsSettings />)
+            await waitFor(() => expect(screen.getByText('Nothing connected yet.')).toBeInTheDocument())
+            await openLocalFlow()
+
+            const form = screen.getByTestId('local-connector-form')
+            expect(within(form).getByTestId('local-note')).toHaveTextContent(
+                'These servers run only in coding agent steps, started by the Mac app on your Mac.'
+            )
+            expect(form.querySelectorAll('input[type="password"]')).toHaveLength(0)
+            expect(document.querySelectorAll('input[type="password"]')).toHaveLength(0)
+        })
+
+        test('name and command are required', async () => {
+            render(<ConnectorsSettings />)
+            await waitFor(() => expect(screen.getByText('Nothing connected yet.')).toBeInTheDocument())
+            await openLocalFlow()
+
+            await userEvent.click(screen.getByTestId('save-local-server'))
+
+            expect(screen.getByTestId('local-name-error')).toHaveTextContent('Give it a name.')
+            expect(screen.getByTestId('local-command-error')).toHaveTextContent('Enter the command that starts it.')
+            expect(mockAddLocal).not.toHaveBeenCalled()
+        })
+
+        test('a secret name listed twice is refused before anything is sent', async () => {
+            render(<ConnectorsSettings />)
+            await waitFor(() => expect(screen.getByText('Nothing connected yet.')).toBeInTheDocument())
+            await openLocalFlow()
+            await fillLocalForm({ name: 'GitHub', command: 'github-mcp-server', secretNames: 'GITHUB_TOKEN{enter}GITHUB_TOKEN' })
+
+            await userEvent.click(screen.getByTestId('save-local-server'))
+
+            expect(screen.getByTestId('local-secrets-error')).toHaveTextContent('GITHUB_TOKEN is listed twice.')
+            expect(mockAddLocal).not.toHaveBeenCalled()
+        })
+
+        test('adding sends the name, command, arguments and secret names, then lists it', async () => {
+            mockAddLocal.mockResolvedValue(GITHUB_CONNECTOR.local)
+            render(<ConnectorsSettings />)
+            await waitFor(() => expect(screen.getByText('Nothing connected yet.')).toBeInTheDocument())
+            await openLocalFlow()
+            await fillLocalForm({
+                name: ' GitHub ',
+                command: 'github-mcp-server',
+                args: 'stdio{enter}{enter}--read-only',
+                secretNames: 'GITHUB_TOKEN{enter}GITHUB_HOST',
+            })
+            mockList.mockResolvedValue({ connectors: [GITHUB_CONNECTOR] })
+
+            await userEvent.click(screen.getByTestId('save-local-server'))
+
+            await waitFor(() => expect(mockAddLocal).toHaveBeenCalledWith('test-token', {
+                name: 'GitHub',
+                command: 'github-mcp-server',
+                args: ['stdio', '--read-only'],
+                secretNames: ['GITHUB_TOKEN', 'GITHUB_HOST'],
+            }))
+            expect(mockChangeLocal).not.toHaveBeenCalled()
+            expect(mockShowToast).toHaveBeenCalledWith('Added.')
+            await waitFor(() => expect(screen.getByTestId('connector-row-lms_github')).toBeInTheDocument())
+            expect(screen.queryByTestId('local-connector-form')).not.toBeInTheDocument()
+        })
+
+        test('editing starts from the saved server and sends its id', async () => {
+            mockList.mockResolvedValue({ connectors: [GITHUB_CONNECTOR] })
+            mockChangeLocal.mockResolvedValue(GITHUB_CONNECTOR.local)
+            render(<ConnectorsSettings />)
+            await waitFor(() => expect(screen.getByTestId('edit-connector-lms_github')).toBeInTheDocument())
+
+            await userEvent.click(screen.getByTestId('edit-connector-lms_github'))
+
+            expect(screen.getByText('Change a server that runs on your Mac')).toBeInTheDocument()
+            expect(screen.getByLabelText('Name')).toHaveValue('GitHub')
+            expect(screen.getByLabelText('Command')).toHaveValue('github-mcp-server')
+            expect(screen.getByTestId('local-args')).toHaveValue('stdio')
+            expect(screen.getByTestId('local-secret-names')).toHaveValue('GITHUB_TOKEN')
+
+            await userEvent.type(screen.getByTestId('local-args'), '{enter}--read-only')
+            await userEvent.click(screen.getByTestId('save-local-server'))
+
+            await waitFor(() => expect(mockChangeLocal).toHaveBeenCalledWith('test-token', 'lms_github', {
+                name: 'GitHub',
+                command: 'github-mcp-server',
+                args: ['stdio', '--read-only'],
+                secretNames: ['GITHUB_TOKEN'],
+            }))
+            expect(mockAddLocal).not.toHaveBeenCalled()
+            expect(mockShowToast).toHaveBeenCalledWith('Saved.')
+        })
+
+        test("the server's refusal shows in the form, in its own words", async () => {
+            mockAddLocal.mockRejectedValue(new Error("You already have a local MCP server named 'GitHub'."))
+            render(<ConnectorsSettings />)
+            await waitFor(() => expect(screen.getByText('Nothing connected yet.')).toBeInTheDocument())
+            await openLocalFlow()
+            await fillLocalForm({ name: 'GitHub', command: 'github-mcp-server' })
+
+            await userEvent.click(screen.getByTestId('save-local-server'))
+
+            const error = await screen.findByTestId('local-error')
+            expect(error).toHaveTextContent('The server could not be saved')
+            expect(error).toHaveTextContent("You already have a local MCP server named 'GitHub'.")
+            expect(screen.getByTestId('local-connector-form')).toBeInTheDocument()
+        })
+
+        test('removing asks first, then removes it', async () => {
+            mockList.mockResolvedValue({ connectors: [GITHUB_CONNECTOR] })
+            mockDisconnect.mockResolvedValue(undefined)
+            const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(true)
+            render(<ConnectorsSettings />)
+            await waitFor(() => expect(screen.getByTestId('disconnect-connector-lms_github')).toBeInTheDocument())
+
+            await userEvent.click(screen.getByTestId('disconnect-connector-lms_github'))
+
+            expect(confirmSpy).toHaveBeenCalledWith(
+                'Remove "GitHub"? Coding agent steps stop using it, and it comes out of every coding preference that allows it.'
+            )
+            await waitFor(() => {
+                expect(mockDisconnect).toHaveBeenCalledWith('test-token', 'lms_github')
+                expect(mockShowToast).toHaveBeenCalledWith('Removed.')
+            })
+            confirmSpy.mockRestore()
+        })
+
+        test('declining the question removes nothing', async () => {
+            mockList.mockResolvedValue({ connectors: [GITHUB_CONNECTOR] })
+            const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(false)
+            render(<ConnectorsSettings />)
+            await waitFor(() => expect(screen.getByTestId('disconnect-connector-lms_github')).toBeInTheDocument())
+
+            await userEvent.click(screen.getByTestId('disconnect-connector-lms_github'))
+
+            expect(mockDisconnect).not.toHaveBeenCalled()
+            confirmSpy.mockRestore()
+        })
+
+        test('the page is the same in a browser and inside the Mac app', async () => {
+            mockList.mockResolvedValue({ connectors: [NOTION_CONNECTOR, PLAYWRIGHT_CONNECTOR, GITHUB_CONNECTOR] })
+            const renderWith = async (userAgent: string) => {
+                const spy = jest.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(userAgent)
+                const { container, unmount } = render(<ConnectorsSettings />)
+                await waitFor(() => expect(screen.getByTestId('connector-row-lms_github')).toBeInTheDocument())
+                await openLocalFlow()
+                const html = container.innerHTML
+                unmount()
+                spy.mockRestore()
+                return html
+            }
+
+            const browser = await renderWith('Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Safari/605.1.15')
+            const macApp = await renderWith('Mozilla/5.0 (Macintosh) GenflowlyDesktop/0.1.0 runner/run_1')
+
+            expect(macApp).toBe(browser)
+        })
+    })
 })
+

@@ -1,0 +1,7 @@
+{
+  "folder": "/Users/dev/workplace/genai-proxy-service",
+  "agentVersion": "2.1.309",
+  "model": "haiku",
+  "level": "edit",
+  "approval": { "source": "dialog", "remember": "chat" }
+}

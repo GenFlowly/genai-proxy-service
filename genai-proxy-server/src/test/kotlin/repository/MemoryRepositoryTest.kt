@@ -13,6 +13,14 @@ import mu.KotlinLogging
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.CancellationReason
+import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
+import software.amazon.awssdk.services.dynamodb.model.DeleteItemResponse
+import software.amazon.awssdk.services.dynamodb.model.Put
+import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
+import software.amazon.awssdk.services.dynamodb.model.PutItemResponse
+import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
+import software.amazon.awssdk.services.dynamodb.model.UpdateItemResponse
+import software.amazon.awssdk.services.dynamodb.paginators.QueryIterable
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemResponse
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
@@ -27,15 +35,15 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Every memory change is one transaction: the memory row and an immutable
- * change-log row. Writes are conditioned so a stale read can't overwrite a
- * newer change, and a memory stored before versions existed gets its
- * version 1 written once, with its first recorded change.
+ * Every memory change is one transaction: the memory row and its next
+ * version in EntityVersions. Writes are conditioned on the version read, so a
+ * stale read can't overwrite a newer change, and a memory from before
+ * versions has its change log moved into versions the first time it changes.
  */
 class MemoryRepositoryTest {
 
     private val client = mockk<DynamoDbClient>()
-    private val repo = MemoryRepository(client, KotlinLogging.logger {})
+    private val repo = MemoryRepository(client, KotlinLogging.logger {}, EntityVersionRepository(client, KotlinLogging.logger {}))
     private val transaction = slot<TransactWriteItemsRequest>()
 
     private fun acceptTransactions() {
@@ -48,32 +56,41 @@ class MemoryRepositoryTest {
         memoryId = "MEM#u1", text = "Prefers short answers.", kind = MemoryKind.CORE,
         sourceType = MemorySourceType.CONVERSATION, sourceId = "CONV1", createdAt = "2026-09-19T16:44:00Z",
         updatedAt = "t", placements = listOf(MemoryPlacement(null, MemoryKind.CORE)),
-        version = version, tracked = true, rev = rev
+        version = version, tracked = true, versioned = true, rev = rev
     )
 
-    private fun legacy() = tracked().copy(version = 1, tracked = false, rev = 0)
+    private fun details(put: Put) = put.item()["details"]!!.m().mapValues { it.value.s() }
 
     @Test
-    fun `creating a memory writes it and its first change together`() = runTest {
+    fun `creating a memory writes it and its version 1 together, with what it was learned from`() = runTest {
         acceptTransactions()
 
         val memory = repo.createMemory(
             "CU1", "Report is due Dec 12.", listOf(MemoryPlacement("PRJa", MemoryKind.EPISODIC)), "project",
             MemorySourceType.CONVERSATION, "CONV1",
-            MemoryChangeCause(MemoryChangeType.LEARNED, MemorySourceType.CONVERSATION, "CONV1", "M2", reason = "States the deadline")
+            MemoryChangeCause(MemoryChangeType.LEARNED, MemorySourceType.CONVERSATION, "CONV1", "M2", reason = "States the deadline", runId = "RUN1")
         )
 
-        val (row, change) = transaction.captured.transactItems().map { it.put() }
+        val (row, version) = transaction.captured.transactItems().map { it.put() }
         assertEquals("attribute_not_exists(memoryId)", row.conditionExpression())
         assertEquals(mapOf("PRJa" to s("EPISODIC")), row.item()["placements"]!!.m())
         assertEquals("1", row.item()["version"]!!.n())
-        assertEquals("EPISODIC", row.item()["kind"]!!.s())
-        assertTrue(change.item()["memoryId"]!!.s().startsWith("MEMCHG#${memory.memoryId.removePrefix("MEM#")}#"))
-        assertEquals("LEARNED", change.item()["changeType"]!!.s())
-        assertEquals("1", change.item()["version"]!!.n())
-        assertEquals("M2", change.item()["messageId"]!!.s())
-        assertEquals("States the deadline", change.item()["reason"]!!.s())
-        assertEquals("attribute_not_exists(memoryId)", change.conditionExpression())
+        assertEquals("VERSIONS", row.item()["history"]!!.s())
+        assertEquals("EntityVersions", version.tableName())
+        assertEquals("MEMORY#${memory.memoryId}", version.item()["entityKey"]!!.s())
+        assertEquals("V#0000000001", version.item()["versionKey"]!!.s())
+        assertEquals("LEARNED" to "System", version.item()["reason"]!!.s() to version.item()["authorId"]!!.s())
+        assertEquals(
+            mapOf(
+                "change" to "LEARNED", "sourceType" to "CONVERSATION", "conversationId" to "CONV1",
+                "messageId" to "M2", "why" to "States the deadline", "runId" to "RUN1",
+            ),
+            details(version),
+        )
+        assertEquals(
+            MemorySnapshot("Report is due Dec 12.", listOf(MemoryPlacement("PRJa", MemoryKind.EPISODIC))),
+            MemorySnapshot.decode(version.item()["snapshot"]!!.s()),
+        )
     }
 
     @Test
@@ -82,33 +99,48 @@ class MemoryRepositoryTest {
 
         assertTrue(repo.updateMemoryText("CU1", tracked(version = 2), "Prefers concise answers.", MemoryChangeCause(MemoryChangeType.EDITED_BY_YOU)))
 
-        val items = transaction.captured.transactItems()
-        assertEquals(2, items.size)
-        val update = items[0].update()
-        assertEquals("#version = :base", update.conditionExpression())
-        assertEquals("2", update.expressionAttributeValues()[":base"]!!.n())
-        assertEquals("3", update.expressionAttributeValues()[":nv"]!!.n())
-        val change = items[1].put().item()
-        assertEquals("3", change["version"]!!.n())
-        assertEquals("Prefers concise answers.", change["text"]!!.s())
-        assertEquals("Prefers short answers.", change["previousText"]!!.s())
+        val (update, version) = transaction.captured.transactItems()
+        assertEquals("#version = :base AND #history = :versions", update.update().conditionExpression())
+        assertEquals("2" to "3", update.update().expressionAttributeValues()[":base"]!!.n() to update.update().expressionAttributeValues()[":nv"]!!.n())
+        assertEquals("Prefers concise answers.", update.update().expressionAttributeValues()[":text"]!!.s())
+        assertEquals("V#0000000003", version.put().item()["versionKey"]!!.s())
+        assertEquals("COMMITTED" to "CU1", version.put().item()["reason"]!!.s() to version.put().item()["authorId"]!!.s())
+        assertEquals("Prefers concise answers.", MemorySnapshot.decode(version.put().item()["snapshot"]!!.s())!!.text)
     }
 
     @Test
-    fun `the first change to an old memory records its starting text as version 1, once`() = runTest {
+    fun `the first change to an old memory moves its change log into versions, then changes it`() = runTest {
         acceptTransactions()
+        val puts = mutableListOf<PutItemRequest>()
+        val deletes = mutableListOf<DeleteItemRequest>()
+        every { client.queryPaginator(any<QueryRequest>()) } answers { QueryIterable(client, firstArg()) }
+        every { client.query(any<QueryRequest>()) } returns QueryResponse.builder().items(
+            mapOf(
+                "memoryId" to s("MEMCHG#u1#2026-09-19T16:44:00Z#a"), "changeType" to s("LEARNED"), "createdAt" to s("2026-09-19T16:44:00Z"),
+                "version" to AttributeValue.builder().n("1").build(), "text" to s("Likes long answers."), "conversationId" to s("CONV1"),
+            ),
+            mapOf(
+                "memoryId" to s("MEMCHG#u1#2026-10-01T00:00:00Z#b"), "changeType" to s("EDITED_BY_YOU"), "createdAt" to s("2026-10-01T00:00:00Z"),
+                "version" to AttributeValue.builder().n("2").build(), "text" to s("Prefers short answers."), "previousText" to s("Likes long answers."),
+            ),
+        ).build()
+        every { client.putItem(capture(puts)) } returns PutItemResponse.builder().build()
+        every { client.updateItem(any<UpdateItemRequest>()) } returns UpdateItemResponse.builder().build()
+        every { client.deleteItem(capture(deletes)) } returns DeleteItemResponse.builder().build()
 
-        assertTrue(repo.updateMemoryText("CU1", legacy(), "Prefers concise answers.", MemoryChangeCause(MemoryChangeType.EDITED_BY_YOU)))
+        assertTrue(
+            repo.updateMemoryText(
+                "CU1", tracked().copy(versioned = false), "Prefers concise answers.", MemoryChangeCause(MemoryChangeType.EDITED_BY_YOU)
+            )
+        )
 
-        val (baseline, update, change) = transaction.captured.transactItems()
-        val base = baseline.put().item()
-        assertEquals("MEMCHG#u1#2026-09-19T16:44:00Z#base", base["memoryId"]!!.s())
-        assertEquals("LEGACY", base["changeType"]!!.s())
-        assertEquals("1", base["version"]!!.n())
-        assertEquals("Prefers short answers.", base["text"]!!.s())
-        assertEquals("CONV1", base["conversationId"]!!.s())
-        assertEquals("attribute_exists(memoryId) AND attribute_not_exists(#version)", update.update().conditionExpression())
-        assertEquals("2", change.put().item()["version"]!!.n())
+        assertEquals(listOf("V#0000000001", "V#0000000002"), puts.map { it.item()["versionKey"]!!.s() })
+        assertEquals(listOf("LEARNED", "COMMITTED"), puts.map { it.item()["reason"]!!.s() })
+        assertEquals("Likes long answers.", MemorySnapshot.decode(puts[0].item()["snapshot"]!!.s())!!.text)
+        assertEquals(listOf("MEMCHG#u1#2026-09-19T16:44:00Z#a", "MEMCHG#u1#2026-10-01T00:00:00Z#b"), deletes.map { it.key()["memoryId"]!!.s() })
+        val (update, version) = transaction.captured.transactItems()
+        assertEquals("2", update.update().expressionAttributeValues()[":base"]!!.n())
+        assertEquals("V#0000000003", version.put().item()["versionKey"]!!.s())
     }
 
     @Test
@@ -122,27 +154,26 @@ class MemoryRepositoryTest {
     }
 
     @Test
-    fun `moving checks the write counter and logs from and to without a version`() = runTest {
+    fun `moving is a version that records where it moved from and to`() = runTest {
         acceptTransactions()
 
         assertTrue(
             repo.setPlacements(
-                "CU1", tracked(rev = 5), listOf(MemoryPlacement("PRJb", MemoryKind.CORE)),
+                "CU1", tracked(version = 2), listOf(MemoryPlacement("PRJb", MemoryKind.CORE)),
                 MemoryChangeCause(MemoryChangeType.MOVED),
                 from = listOf(MemoryPlacement(null, MemoryKind.CORE)), to = listOf(MemoryPlacement("PRJb", MemoryKind.CORE))
             )
         )
 
-        val (update, change) = transaction.captured.transactItems()
-        assertEquals("attribute_exists(memoryId) AND #rev = :rev", update.update().conditionExpression())
-        assertEquals("5", update.update().expressionAttributeValues()[":rev"]!!.n())
-        assertEquals("6", update.update().expressionAttributeValues()[":nrev"]!!.n())
+        val (update, version) = transaction.captured.transactItems()
+        assertEquals("#version = :base AND #history = :versions", update.update().conditionExpression())
+        assertEquals("3", update.update().expressionAttributeValues()[":nv"]!!.n())
         assertEquals(mapOf("PRJb" to s("CORE")), update.update().expressionAttributeValues()[":p"]!!.m())
-        val item = change.put().item()
-        assertEquals("MOVED", item["changeType"]!!.s())
-        assertNull(item["version"])
-        assertEquals(mapOf("PROFILE" to s("CORE")), item["fromPlacements"]!!.m())
-        assertEquals(mapOf("PRJb" to s("CORE")), item["toPlacements"]!!.m())
+        assertEquals("MOVED", version.put().item()["reason"]!!.s())
+        assertEquals(
+            listOf("[{\"projectId\":null,\"kind\":\"CORE\"}]", "[{\"projectId\":\"PRJb\",\"kind\":\"CORE\"}]"),
+            listOf(details(version.put())["from"], details(version.put())["to"]),
+        )
     }
 
     @Test

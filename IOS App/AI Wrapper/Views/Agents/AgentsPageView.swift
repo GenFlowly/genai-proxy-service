@@ -43,47 +43,109 @@ extension AgentCategory {
     }
 }
 
-/// AgentsPage on a phone: the cards only, under the transparent MobileHeader with
-/// the categories in its hamburger. Agents are created and changed on a desktop.
+/// AgentsPage on a phone: loop tiles under the transparent MobileHeader, with the categories
+/// in its hamburger. Tapping a tile opens its steps; the header's three dots open the picked
+/// agent's details and the desktop link. Agents are created and changed on a desktop.
 struct AgentsPageView: View {
     @EnvironmentObject var auth: AuthStore
     @EnvironmentObject var router: AppRouter
     @EnvironmentObject var ai: AIStore
+    @EnvironmentObject var toasts: ToastCenter
 
     @State private var isLoading = true
+    @State private var expandedIds: Set<String> = []
+    @State private var selectedId: String?
+    @State private var isDetailsOpen = false
 
     private var defaultId: String? {
         Agent.effectiveDefaultId(ai.agents, selectedAgentId: ai.selectedAgentId)
     }
 
+    private var categoryAgents: [Agent] {
+        ai.agents.filter { $0.resolvedCategory == router.agentsCategory }
+    }
+
     private var visibleAgents: [Agent] {
-        ai.agents.filter { $0.resolvedCategory == router.agentsCategory && (router.agentsOwnership == .all || $0.isSystem != true) }
+        categoryAgents.filter(router.agentsOwnership.includes)
+    }
+
+    /// The agent the details sheet shows: the last tile tapped, else the first one listed.
+    private var detailsAgent: Agent? {
+        visibleAgents.first { $0.graphId == selectedId } ?? visibleAgents.first
+    }
+
+    private var showsAgents: Bool {
+        #if DEBUG
+        if CommandLine.arguments.contains("--mock-agents") { return true }
+        #endif
+        return auth.isAuthenticated
+    }
+
+    private func createdBy(_ agent: Agent) -> String {
+        if agent.isSystem == true { return L("agentsPage.agentTile.createdBySystem") }
+        guard let name = auth.customerName, !name.isEmpty else { return L("agentsPage.agentTile.createdByYou") }
+        return name
     }
 
     var body: some View {
-        PageScaffold(title: L("agentsPage.agentsPage.title")) {
-            if !auth.isAuthenticated {
-                LoginRequiredView()
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        content
-                            .padding(.horizontal, 20)
-                            .padding(.top, mobileHeaderHeight + 16)
-                            .padding(.bottom, 20)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .onChange(of: router.revealAgentId, initial: true) { _, id in
-                        guard let id else { return }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                            withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(Self.revealAnchor(id), anchor: .top) }
-                            router.revealAgentId = nil
-                        }
-                    }
+        ZStack(alignment: .top) {
+            Group {
+                if !showsAgents {
+                    LoginRequiredView()
+                } else {
+                    list
                 }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            MobileHeader(
+                title: L("agentsPage.agentsPage.title"),
+                trailingAction: detailsAgent == nil ? nil : MobileHeaderTrailingAction(
+                    icon: "more-vertical",
+                    label: L("agentsPage.detailsSheet.openAriaLabel"),
+                    identifier: "agents-details-button",
+                    action: { isDetailsOpen = true }
+                ),
+                onMenuClick: router.openPageMenu
+            ) {
+                Text(L("agentsPage.agentsPage.headerSubtitle", [
+                    "category": L(router.agentsCategory.labelKey), "n": categoryAgents.count,
+                ]))
+            }
+        }
+        .statusBarBand()
+        .background(AppTheme.background)
+        .sheet(isPresented: $isDetailsOpen) {
+            if let agent = detailsAgent {
+                AgentDetailsSheet(
+                    agent: agent,
+                    path: AgentPath(agent: agent),
+                    createdBy: createdBy(agent),
+                    onUseInChat: agent.resolvedCategory == .conversation ? { useInChat(agent) } : nil,
+                    onClose: { isDetailsOpen = false }
+                )
             }
         }
         .task { await load() }
+    }
+
+    private var list: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                content
+                    .padding(.top, mobileHeaderHeight + 8)
+                    .padding(.bottom, 24)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .onChange(of: router.revealAgentId, initial: true) { _, id in
+                guard let id else { return }
+                expandedIds.insert(id)
+                selectedId = id
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(Self.revealAnchor(id), anchor: .top) }
+                    router.revealAgentId = nil
+                }
+            }
+        }
     }
 
     private static func revealAnchor(_ id: String) -> String { "agent-\(id)" }
@@ -114,23 +176,30 @@ struct AgentsPageView: View {
         } else if ai.agents.isEmpty {
             emptyState(L("agentsPage.agentsPage.emptyTitle"), L("agentsPage.agentsPage.emptySubtitle"))
         } else {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 8) {
                     AgentFilterChip(label: L("agentsPage.filters.allAgents"), value: .all)
                     AgentFilterChip(label: L("agentsPage.filters.createdByMe"), value: .mine)
+                    AgentFilterChip(label: L("agentsPage.filters.templates"), value: .templates)
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 4)
                 if visibleAgents.isEmpty {
                     emptyState(L("agentsPage.agentsPage.noMatchesTitle"), L("agentsPage.agentsPage.noMatchesSubtitle"))
                 } else {
-                    LazyVStack(spacing: 24) {
+                    LazyVStack(spacing: 12) {
                         ForEach(visibleAgents) { agent in
-                            AgentCardView(
+                            AgentTileView(
                                 agent: agent,
+                                path: AgentPath(agent: agent),
+                                createdBy: createdBy(agent),
                                 isEffectiveDefault: agent.graphId == defaultId,
-                                reveal: router.revealAgentId == agent.graphId,
-                                onOpen: { router.navigate(.editAgent(agent)) }
+                                isSelected: agent.graphId == selectedId,
+                                isExpanded: expandedIds.contains(agent.graphId),
+                                onToggle: { toggle(agent.graphId) }
                             )
-                            // Lands the card below the overlay header
+                            // Lands the tile below the overlay header
                             .background(alignment: .top) {
                                 Color.clear
                                     .frame(height: 1)
@@ -139,8 +208,31 @@ struct AgentsPageView: View {
                             }
                         }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
                 }
             }
+        }
+    }
+
+    private func toggle(_ id: String) {
+        withAnimation(.easeOut(duration: 0.2)) {
+            if expandedIds.contains(id) {
+                expandedIds.remove(id)
+            } else {
+                expandedIds.insert(id)
+            }
+            selectedId = id
+        }
+    }
+
+    private func useInChat(_ agent: Agent) {
+        isDetailsOpen = false
+        Task {
+            guard let token = try? await auth.getAccessTokenSilently() else { return }
+            ai.selectAgent(id: agent.graphId, token: token) { toasts.showToast(L("sidebar.agentPickerWidget.failedToSave")) }
+            auth.mergePreferences(preferredAgentId: agent.graphId)
+            router.navigate(.chat)
         }
     }
 
@@ -215,7 +307,7 @@ struct AgentsMenuContent: View {
 
     private var visibleAgents: [Agent] {
         ai.agents.filter { agent in
-            (router.agentsOwnership == .all || agent.isSystem != true) && (normalizedQuery.isEmpty
+            router.agentsOwnership.includes(agent) && (normalizedQuery.isEmpty
                 ? agent.resolvedCategory == router.agentsCategory
                 : agent.name.lowercased().contains(normalizedQuery))
         }
@@ -437,150 +529,6 @@ struct AgentDefaultBadge: View {
             .background(AppTheme.primarySubtle)
             .clipShape(Capsule())
             .overlay(Capsule().strokeBorder(AppTheme.primary, lineWidth: 1))
-    }
-}
-
-// MARK: - AgentCard
-
-struct AgentCardView: View {
-    let agent: Agent
-    let isEffectiveDefault: Bool
-    /// Picked in the mobile menu: opens the details.
-    var reveal = false
-    let onOpen: () -> Void
-
-    @State private var expanded = false
-
-    private var isSystem: Bool { agent.isSystem == true }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            header
-            pipeline
-            detailsToggle
-            if expanded { details }
-        }
-        .onChange(of: reveal, initial: true) { _, reveal in
-            if reveal { expanded = true }
-        }
-        .padding(25)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppTheme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: DSRadius.xl))
-        .overlay(
-            RoundedRectangle(cornerRadius: DSRadius.xl)
-                .strokeBorder(isEffectiveDefault ? AppTheme.primary : AppTheme.border, lineWidth: 1)
-        )
-        .overlay {
-            // `box-shadow: 0 0 0 1px`: a second line outside the border.
-            if isEffectiveDefault {
-                RoundedRectangle(cornerRadius: DSRadius.xl + 1)
-                    .strokeBorder(AppTheme.primary, lineWidth: 1)
-                    .padding(-1)
-            }
-        }
-        .shadow(color: AppTheme.shadowSmall, radius: 1, y: 1)
-        .contentShape(RoundedRectangle(cornerRadius: DSRadius.xl))
-        .onTapGesture(perform: onOpen)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(L(isSystem ? "agentsPage.agentCard.viewAriaLabel" : "agentsPage.agentCard.editAriaLabel", ["name": agent.name]))
-    }
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                EmojiIcon(text: "🤖", size: 32, advance: 32, lineHeight: 32)
-                VStack(alignment: .leading, spacing: 3.2) {
-                    Text(agent.name)
-                        .webText(17, 700, lineHeight: 22.1)
-                        .foregroundStyle(AppTheme.textPrimary)
-                    Text(L("agentsPage.agentCard.meta", ["count": agent.nodes.count, "maxIterations": agent.maxIterations]))
-                        .webText(13)
-                        .foregroundStyle(AppTheme.textMuted)
-                        .frame(minHeight: 18.75)
-                }
-            }
-            if isEffectiveDefault || isSystem {
-                HStack(spacing: 8) {
-                    if isEffectiveDefault { AgentDefaultBadge() }
-                    if isSystem { AgentSystemBadge() }
-                }
-            }
-        }
-    }
-
-    private var pipeline: some View {
-        VStack(spacing: 6) {
-            ForEach(Array(agent.nodes.enumerated()), id: \.element.nodeId) { index, node in
-                let meta = NodeTypeMeta.meta(for: node.nodeType)
-                HStack(spacing: 10) {
-                    NodeIconTile(meta: meta)
-                    WebTruncatedLine(node.name)
-                        .webText(14, 600)
-                        .foregroundStyle(AppTheme.textPrimary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding(.horizontal, 13)
-                .padding(.vertical, 9)
-                .background(AppTheme.surfaceInset)
-                .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
-                .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
-                if index < agent.nodes.count - 1 {
-                    Text("→")
-                        .webText(14, lineHeight: 14)
-                        .foregroundStyle(AppTheme.textMuted)
-                        .frame(maxWidth: .infinity)
-                        .padding(.leading, 14)
-                }
-            }
-        }
-    }
-
-    private var detailsToggle: some View {
-        Button { expanded.toggle() } label: {
-            Text(expanded ? L("agentsPage.agentCard.hideDetails") : L("agentsPage.agentCard.showDetails"))
-                .webText(arial: 13)
-                .foregroundStyle(AppTheme.textMuted)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(WebPressStyle())
-        .accessibilityAddTraits(expanded ? .isSelected : [])
-    }
-
-    private var details: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            detailRow(L("agentsPage.agentCard.graphId"), agent.graphId, mono: true)
-            detailRow(L("agentsPage.agentCard.entryPoint"), agent.entryPoint, mono: true)
-            if let created = ServerDate.parse(agent.createdAt) {
-                detailRow(L("agentsPage.agentCard.created"), ServerDate.dateTime(created))
-            }
-            if let updated = ServerDate.parse(agent.updatedAt) {
-                detailRow(L("agentsPage.agentCard.lastUpdated"), ServerDate.dateTime(updated))
-            }
-        }
-        .padding(15)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AppTheme.surfaceInset)
-        .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
-        .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
-        // Taps here select/copy ids and must not open the agent.
-        .contentShape(Rectangle())
-        .onTapGesture {}
-    }
-
-    private func detailRow(_ label: String, _ value: String, mono: Bool = false) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Text(label)
-                .webText(13, 600)
-                .foregroundStyle(AppTheme.textMuted)
-                .frame(minWidth: 96, alignment: .leading)
-            Text(verbatim: value)
-                .font(mono ? DSFont.mono(13) : DSFont.roboto(13))
-                .foregroundStyle(AppTheme.textPrimary)
-                .textSelection(.enabled)
-        }
     }
 }
 

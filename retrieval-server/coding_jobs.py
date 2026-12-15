@@ -1,0 +1,595 @@
+"""
+Coding jobs: a Coding agent step's work, handed to the Mac app that started its run.
+
+A Mac app's runner registers and sends a heartbeat. When a run reaches a Coding agent
+step, the step creates a job for that run's runner and pauses (graph/nodes/coding_agent);
+the runner claims the job with a long poll, sends the CLI's events in numbered batches,
+and finishes or fails it. Finishing or failing sends the result to the paused run over
+the same DBOS channel /runs/{id}/resume uses, which resumes it.
+
+The tables live in the run database next to run_events and share its pool. Events
+themselves are kept by the proxy in DynamoDB (the audit record); here a job only keeps
+the last sequence number it accepted, which is what makes a resent batch harmless and
+a batch with a gap refused.
+
+Every call is scoped by customer_id and, for a runner's own calls, by runner_id: a job
+or runner of another account or Mac is simply not found.
+"""
+import asyncio
+import logging
+import uuid
+from typing import Awaitable, Callable, Optional
+
+from psycopg.types.json import Json
+
+logger = logging.getLogger(__name__)
+
+RUNNERS_TABLE = "coding_runners"
+JOBS_TABLE = "coding_jobs"
+
+# A runner without a heartbeat for this long is offline, and its jobs fail.
+OFFLINE_AFTER_SEC = 120
+# How often the sweep looks for jobs whose runner went offline.
+SWEEP_INTERVAL_SEC = 30
+# How often a waiting runner's long poll looks for a new job.
+_CLAIM_POLL_SEC = 0.5
+# A stopped or failed job is reported to its runner's heartbeats for this long.
+_STOP_NOTICE_SEC = 600
+# A job handed out this long ago, with no event yet, that its runner says it doesn't hold was
+# lost on the way (the app quit while its long poll was open): it goes back in the queue.
+LOST_HANDOFF_SEC = 30
+_NOT_SENT = object()
+
+QUEUED, RUNNING, FINISHED, FAILED, STOPPED = "queued", "running", "finished", "failed", "stopped"
+ENDED = frozenset({FINISHED, FAILED, STOPPED})
+_ALLOWED = {
+    QUEUED: {RUNNING, FAILED, STOPPED},
+    RUNNING: {FINISHED, FAILED, STOPPED},
+}
+
+DISCONNECTED_CODE = "CODING_AGENT_DISCONNECTED"
+
+# What a coding agent may do, from least to most (the proxy's CodingLevel).
+LEVELS = ("read", "edit", "edit_and_run")
+
+# One statement per call: the pooler connections use prepared statements, which hold only one.
+_CREATE_STATEMENTS = (
+    f"""
+    CREATE TABLE IF NOT EXISTS {RUNNERS_TABLE} (
+        customer_id    TEXT        NOT NULL,
+        runner_id      TEXT        NOT NULL,
+        device_name    TEXT,
+        app_version    TEXT,
+        adapters       JSONB       NOT NULL DEFAULT '[]'::jsonb,
+        registered_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+        last_heartbeat TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (customer_id, runner_id)
+    )
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS {JOBS_TABLE} (
+        job_id       TEXT        PRIMARY KEY,
+        customer_id  TEXT        NOT NULL,
+        run_id       TEXT        NOT NULL,
+        node_id      TEXT        NOT NULL,
+        runner_id    TEXT        NOT NULL,
+        status       TEXT        NOT NULL,
+        settings     JSONB       NOT NULL DEFAULT '{{}}'::jsonb,
+        prompt       TEXT        NOT NULL DEFAULT '',
+        preferences  JSONB,
+        result       JSONB,
+        error_code   TEXT,
+        error_params JSONB,
+        last_seq     BIGINT      NOT NULL DEFAULT 0,
+        created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+        started_at   TIMESTAMPTZ,
+        ended_at     TIMESTAMPTZ
+    )
+    """,
+    f"""
+    CREATE INDEX IF NOT EXISTS {JOBS_TABLE}_runner_status ON {JOBS_TABLE} (customer_id, runner_id, status)
+    """,
+    f"""
+    CREATE INDEX IF NOT EXISTS {JOBS_TABLE}_status ON {JOBS_TABLE} (status)
+    """,
+    # A chat turn sent to several models starts one run per model; a coding step does its work
+    # once per turn: the turn, step and pass key at most one job (UA-172).
+    f"""
+    ALTER TABLE {JOBS_TABLE} ADD COLUMN IF NOT EXISTS turn_key TEXT
+    """,
+    f"""
+    CREATE UNIQUE INDEX IF NOT EXISTS {JOBS_TABLE}_turn_key ON {JOBS_TABLE} (customer_id, turn_key) WHERE turn_key IS NOT NULL
+    """,
+)
+
+_pool = None
+# Sends a message to a paused run: (run_id, message). DBOS.send_async in production.
+_notify_run: Optional[Callable[[str, dict], Awaitable[None]]] = None
+# Adds a batch's new events to the run, so the thinking panel shows them live. The Coding
+# agent step registers it (graph/nodes/coding_agent), since it owns the step's activity.
+_event_listener: Optional[Callable[[dict, list[dict]], Awaitable[None]]] = None
+
+
+def set_event_listener(listener: Optional[Callable[[dict, list[dict]], Awaitable[None]]]) -> None:
+    global _event_listener
+    _event_listener = listener
+
+
+async def publish_events(job: dict, events: list[dict]) -> None:
+    if events and _event_listener is not None:
+        try:
+            await _event_listener(job, events)
+        except Exception:
+            # The events are already kept (the proxy wrote them first); the live view can lag.
+            logger.exception("Could not add job %s's events to run %s", job.get("jobId"), job.get("runId"))
+
+
+class JobNotFound(Exception):
+    """No such job for this account and runner."""
+
+
+class TurnTaken(Exception):
+    """Another run of the same chat turn (another model) already has this step's job."""
+
+
+class JobNotRunning(Exception):
+    """The job has already ended, or was never claimed."""
+
+    def __init__(self, status: str):
+        super().__init__(f"job is {status}")
+        self.status = status
+
+
+class EventGap(Exception):
+    """A batch skipped sequence numbers. The runner resends from expected_seq."""
+
+    def __init__(self, expected_seq: int):
+        super().__init__(f"expected event {expected_seq}")
+        self.expected_seq = expected_seq
+
+
+class InvalidTransition(Exception):
+    def __init__(self, current: str, target: str):
+        super().__init__(f"a {current} job can't become {target}")
+        self.current = current
+        self.target = target
+
+
+def can_move(current: str, target: str) -> bool:
+    return target in _ALLOWED.get(current, set())
+
+
+async def setup(pool, notify_run: Optional[Callable[[str, dict], Awaitable[None]]] = None) -> None:
+    """Create the tables and remember the pool; called once at startup, after run_events."""
+    global _pool, _notify_run
+    _pool = pool
+    _notify_run = notify_run or _dbos_send
+    async with pool.connection() as conn:
+        for statement in _CREATE_STATEMENTS:
+            await conn.execute(statement)
+    logger.info("coding job tables ready")
+
+
+async def _dbos_send(run_id: str, message: dict) -> None:
+    from dbos import DBOS
+
+    await DBOS.send_async(run_id, message, topic="resume")
+
+
+def runner_view(row: dict) -> dict:
+    return {
+        "runnerId": row["runner_id"],
+        "deviceName": row.get("device_name"),
+        "appVersion": row.get("app_version"),
+        "adapters": row.get("adapters") or [],
+        "lastHeartbeat": _iso(row.get("last_heartbeat")),
+    }
+
+
+def job_view(row: dict) -> dict:
+    """A job as the runner sees it. The proxy passes this object through unchanged."""
+    return {
+        "jobId": row["job_id"],
+        "runId": row["run_id"],
+        "nodeId": row["node_id"],
+        "status": row["status"],
+        "settings": row.get("settings") or {},
+        "prompt": row.get("prompt") or "",
+        "preferences": row.get("preferences"),
+        "lastSeq": int(row.get("last_seq") or 0),
+        "createdAt": _iso(row.get("created_at")),
+        "startedAt": _iso(row.get("started_at")),
+        "endedAt": _iso(row.get("ended_at")),
+        "errorCode": row.get("error_code"),
+    }
+
+
+def _iso(value) -> Optional[str]:
+    return value.isoformat() if value is not None and hasattr(value, "isoformat") else value
+
+
+async def register_runner(customer_id: str, runner_id: str, device_name: Optional[str],
+                          app_version: Optional[str], adapters: list) -> dict:
+    async with _pool.connection() as conn:
+        cur = await conn.execute(
+            f"""
+            INSERT INTO {RUNNERS_TABLE} (customer_id, runner_id, device_name, app_version, adapters)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (customer_id, runner_id) DO UPDATE SET
+                device_name = EXCLUDED.device_name,
+                app_version = EXCLUDED.app_version,
+                adapters = EXCLUDED.adapters,
+                last_heartbeat = now()
+            RETURNING *
+            """,
+            (customer_id, runner_id, device_name, app_version, Json(adapters or [])),
+        )
+        return runner_view(await cur.fetchone())
+
+
+async def heartbeat(customer_id: str, runner_id: str, adapters: Optional[list] = None,
+                    holding=_NOT_SENT) -> Optional[dict]:
+    """Marks the runner online. Returns None for a runner that never registered, else
+    the jobs it should stop: its jobs that were stopped or failed while it ran them.
+
+    `holding` is the job the runner has (None for none), when the runner says. A job it was
+    handed over LOST_HANDOFF_SEC ago that it doesn't have and that sent no event never reached
+    it, so it is queued again for the runner's next poll."""
+    async with _pool.connection() as conn:
+        if adapters is None:
+            cur = await conn.execute(
+                f"UPDATE {RUNNERS_TABLE} SET last_heartbeat = now() WHERE customer_id = %s AND runner_id = %s RETURNING runner_id",
+                (customer_id, runner_id),
+            )
+        else:
+            cur = await conn.execute(
+                f"UPDATE {RUNNERS_TABLE} SET last_heartbeat = now(), adapters = %s"
+                " WHERE customer_id = %s AND runner_id = %s RETURNING runner_id",
+                (Json(adapters), customer_id, runner_id),
+            )
+        if await cur.fetchone() is None:
+            return None
+        if holding is not _NOT_SENT:
+            cur = await conn.execute(
+                f"""
+                UPDATE {JOBS_TABLE} SET status = %s, started_at = NULL
+                WHERE customer_id = %s AND runner_id = %s AND status = %s AND last_seq = 0
+                  AND started_at < now() - make_interval(secs => %s) AND job_id IS DISTINCT FROM %s
+                RETURNING job_id
+                """,
+                (QUEUED, customer_id, runner_id, RUNNING, LOST_HANDOFF_SEC, holding),
+            )
+            for row in await cur.fetchall():
+                logger.info("Runner %s never got job %s: queued it again", runner_id, row["job_id"])
+        cur = await conn.execute(
+            f"""
+            SELECT job_id FROM {JOBS_TABLE}
+            WHERE customer_id = %s AND runner_id = %s AND status IN (%s, %s)
+              AND started_at IS NOT NULL AND ended_at > now() - make_interval(secs => %s)
+            ORDER BY ended_at
+            """,
+            (customer_id, runner_id, STOPPED, FAILED, _STOP_NOTICE_SEC),
+        )
+        return {"stopJobIds": [row["job_id"] for row in await cur.fetchall()]}
+
+
+async def is_registered(customer_id: str, runner_id: str) -> bool:
+    """True when this account registered the runner. Runner ids are per account, so another
+    account's runner is not registered here."""
+    async with _pool.connection() as conn:
+        cur = await conn.execute(
+            f"SELECT 1 AS found FROM {RUNNERS_TABLE} WHERE customer_id = %s AND runner_id = %s",
+            (customer_id, runner_id),
+        )
+        return await cur.fetchone() is not None
+
+
+async def is_online(customer_id: str, runner_id: Optional[str]) -> bool:
+    if not runner_id:
+        return False
+    async with _pool.connection() as conn:
+        cur = await conn.execute(
+            f"""
+            SELECT 1 AS online FROM {RUNNERS_TABLE}
+            WHERE customer_id = %s AND runner_id = %s
+              AND last_heartbeat > now() - make_interval(secs => %s)
+            """,
+            (customer_id, runner_id, OFFLINE_AFTER_SEC),
+        )
+        return await cur.fetchone() is not None
+
+
+async def create_job(customer_id: str, run_id: str, node_id: str, runner_id: str, settings: dict,
+                     prompt: str, preferences: Optional[dict] = None, job_id: Optional[str] = None,
+                     turn_key: Optional[str] = None) -> dict:
+    """A queued job for the run's runner. A durable run replays its node after a crash, so
+    the node passes a job_id derived from the run and step: creating it twice is harmless.
+    `turn_key` names the chat turn, step and pass; when another run (another model) already holds
+    it, nothing is created and TurnTaken is raised."""
+    job_id = job_id or f"job_{uuid.uuid4().hex}"
+    async with _pool.connection() as conn:
+        cur = await conn.execute(
+            f"""
+            INSERT INTO {JOBS_TABLE} (job_id, customer_id, run_id, node_id, runner_id, status, settings, prompt, preferences, turn_key)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT DO NOTHING
+            """,
+            (job_id, customer_id, run_id, node_id, runner_id, QUEUED, Json(settings or {}), prompt, Json(preferences), turn_key),
+        )
+        cur = await conn.execute(f"SELECT * FROM {JOBS_TABLE} WHERE job_id = %s", (job_id,))
+        row = await cur.fetchone()
+    if row is None:
+        raise TurnTaken(turn_key or "")
+    return job_view(row)
+
+
+async def claim_next_job(customer_id: str, runner_id: str) -> Optional[dict]:
+    """The runner's oldest queued job, now running; None when there is none."""
+    async with _pool.connection() as conn:
+        cur = await conn.execute(
+            f"""
+            UPDATE {JOBS_TABLE} SET status = %s, started_at = now()
+            WHERE job_id = (
+                SELECT job_id FROM {JOBS_TABLE}
+                WHERE customer_id = %s AND runner_id = %s AND status = %s
+                ORDER BY created_at
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+            )
+            RETURNING *
+            """,
+            (RUNNING, customer_id, runner_id, QUEUED),
+        )
+        row = await cur.fetchone()
+        return job_view(row) if row else None
+
+
+async def wait_for_job(customer_id: str, runner_id: str, wait_sec: float,
+                       poll_sec: float = _CLAIM_POLL_SEC) -> Optional[dict]:
+    """Long poll: claims a job as soon as one is queued, or gives up after wait_sec."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + max(0.0, wait_sec)
+    while True:
+        job = await claim_next_job(customer_id, runner_id)
+        if job is not None:
+            return job
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return None
+        await asyncio.sleep(min(poll_sec, remaining))
+
+
+async def get_job(customer_id: str, job_id: str, runner_id: Optional[str] = None) -> Optional[dict]:
+    async with _pool.connection() as conn:
+        if runner_id is None:
+            cur = await conn.execute(
+                f"SELECT * FROM {JOBS_TABLE} WHERE job_id = %s AND customer_id = %s", (job_id, customer_id))
+        else:
+            cur = await conn.execute(
+                f"SELECT * FROM {JOBS_TABLE} WHERE job_id = %s AND customer_id = %s AND runner_id = %s",
+                (job_id, customer_id, runner_id),
+            )
+        row = await cur.fetchone()
+        return row
+
+
+async def allow_servers(customer_id: str, runner_id: str, job_id: str, servers: list[dict]) -> dict:
+    """The MCP servers the person ticked in the Mac app's run dialog, for this run: only for a
+    running job that had nothing saved (the dialog asked). The proxy has checked each server is
+    the account's. Returns the job as the runner sees it."""
+    async with _pool.connection() as conn:
+        cur = await conn.execute(
+            f"""
+            UPDATE {JOBS_TABLE}
+            SET preferences = jsonb_set(COALESCE(preferences, '{{}}'::jsonb), '{{mcpServers}}', %s::jsonb)
+            WHERE job_id = %s AND customer_id = %s AND runner_id = %s AND status = %s
+              AND COALESCE(preferences->>'source', 'none') = 'none'
+            RETURNING *
+            """,
+            (Json(servers), job_id, customer_id, runner_id, RUNNING),
+        )
+        row = await cur.fetchone()
+        if row is not None:
+            return job_view(row)
+        current = await get_job(customer_id, job_id, runner_id)
+        if current is None:
+            raise JobNotFound(job_id)
+        if current["status"] != RUNNING:
+            raise JobNotRunning(current["status"])
+        raise ServersAlreadySaved()
+
+
+class ServersAlreadySaved(Exception):
+    """The job's servers came from a saved preference; the run dialog didn't choose them."""
+
+
+def capped_preference(preference: Optional[dict], max_level: Optional[str]) -> dict:
+    """The level a job carries: the run's coding preference (resolved by the proxy from the
+    chat, its project, or the agent of a Try it run), capped by the step's maximum. A capped
+    level says it came from the step. With no level the Mac app asks, offering no more than
+    the maximum. The ids say where the Mac app saves its answer. mcpServers are the servers the
+    coding agent may use, as the proxy resolved them."""
+    preference = preference or {}
+    level = preference.get("level") if preference.get("level") in LEVELS else None
+    source = preference.get("source") if level else "none"
+    if level and max_level in LEVELS and LEVELS.index(level) > LEVELS.index(max_level):
+        level, source = max_level, "step"
+    return {
+        "level": level,
+        "source": source,
+        "conversationId": preference.get("conversationId"),
+        "projectId": preference.get("projectId"),
+        "agentId": preference.get("agentId"),
+        "mcpServers": [server for server in preference.get("mcpServers") or [] if isinstance(server, dict)],
+    }
+
+
+def new_events(last_seq: int, events: list[dict]) -> list[dict]:
+    """The events of a batch not yet accepted, in order. Raises EventGap when the batch
+    starts past the next expected number or skips one: the runner resends from there."""
+    fresh = sorted((e for e in events if int(e["seq"]) > last_seq), key=lambda e: int(e["seq"]))
+    expected = last_seq + 1
+    for event in fresh:
+        if int(event["seq"]) != expected:
+            raise EventGap(expected)
+        expected += 1
+    return fresh
+
+
+async def accept_events(customer_id: str, runner_id: str, job_id: str, events: list[dict]) -> tuple[dict, list[dict]]:
+    """Records a batch. Returns the job (with its new last_seq) and the events it had not
+    seen, for the caller to add to the run. A resent batch returns no new events."""
+    row = await get_job(customer_id, job_id, runner_id)
+    if row is None:
+        raise JobNotFound(job_id)
+    if row["status"] != RUNNING:
+        raise JobNotRunning(row["status"])
+    fresh = new_events(int(row["last_seq"]), events)
+    if not fresh:
+        return job_view(row), []
+    new_last = int(fresh[-1]["seq"])
+    async with _pool.connection() as conn:
+        cur = await conn.execute(
+            f"""
+            UPDATE {JOBS_TABLE} SET last_seq = %s
+            WHERE job_id = %s AND customer_id = %s AND runner_id = %s AND last_seq = %s AND status = %s
+            RETURNING *
+            """,
+            (new_last, job_id, customer_id, runner_id, int(row["last_seq"]), RUNNING),
+        )
+        updated = await cur.fetchone()
+    if updated is None:
+        # Another request moved the job on first: answer from its state now.
+        current = await get_job(customer_id, job_id, runner_id)
+        if current is None:
+            raise JobNotFound(job_id)
+        if current["status"] != RUNNING:
+            raise JobNotRunning(current["status"])
+        return await accept_events(customer_id, runner_id, job_id, events)
+    return job_view(updated), fresh
+
+
+def without_nul(value):
+    """The value with every NUL character in its text replaced by U+FFFD. Postgres can't store
+    NUL in text or jsonb, and a CLI's output (a binary file, a command's bytes) may carry one."""
+    if isinstance(value, str):
+        return value.replace("\x00", "\ufffd")
+    if isinstance(value, dict):
+        return {without_nul(k): without_nul(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [without_nul(v) for v in value]
+    return value
+
+
+async def _end(customer_id: str, job_id: str, target: str, runner_id: Optional[str],
+               result: Optional[dict] = None, code: Optional[str] = None,
+               params: Optional[dict] = None) -> dict:
+    row = await get_job(customer_id, job_id, runner_id)
+    if row is None:
+        raise JobNotFound(job_id)
+    if not can_move(row["status"], target):
+        raise InvalidTransition(row["status"], target)
+    async with _pool.connection() as conn:
+        cur = await conn.execute(
+            f"""
+            UPDATE {JOBS_TABLE}
+            SET status = %s, result = %s, error_code = %s, error_params = %s, ended_at = now()
+            WHERE job_id = %s AND customer_id = %s AND status = %s
+            RETURNING *
+            """,
+            (target, Json(result), code, Json(params), job_id, customer_id, row["status"]),
+        )
+        updated = await cur.fetchone()
+    if updated is None:
+        current = await get_job(customer_id, job_id)
+        raise InvalidTransition(current["status"] if current else "missing", target)
+    return updated
+
+
+async def finish_job(customer_id: str, runner_id: str, job_id: str, result: dict) -> dict:
+    """The CLI finished: keep the result and resume the run with it."""
+    result = without_nul(result)
+    row = await _end(customer_id, job_id, FINISHED, runner_id, result=result)
+    await _notify(row, {"coding_job": job_id, "status": FINISHED, "result": result})
+    return job_view(row)
+
+
+async def fail_job(customer_id: str, job_id: str, code: str, params: Optional[dict] = None,
+                   runner_id: Optional[str] = None) -> dict:
+    """The job could not run or broke off: resume the run with the failure."""
+    params = without_nul(params)
+    row = await _end(customer_id, job_id, FAILED, runner_id, code=code, params=params)
+    await _notify(row, {"coding_job": job_id, "status": FAILED, "code": code, "params": params or {}})
+    return job_view(row)
+
+
+async def stop_job(customer_id: str, job_id: str) -> Optional[dict]:
+    """The run stopped waiting (time limit, Stop): the runner learns from its next heartbeat.
+    Nothing is sent to the run, which is the one stopping. Ended jobs stay as they are."""
+    try:
+        return job_view(await _end(customer_id, job_id, STOPPED, None))
+    except (JobNotFound, InvalidTransition):
+        return None
+
+
+async def stop_run_jobs(run_id: str) -> list[str]:
+    """The run was stopped: its jobs not yet ended stop, and each runner learns from its
+    next heartbeat. Returns the stopped jobs' ids."""
+    async with _pool.connection() as conn:
+        cur = await conn.execute(
+            f"""
+            UPDATE {JOBS_TABLE} SET status = %s, ended_at = now()
+            WHERE run_id = %s AND status IN (%s, %s)
+            RETURNING job_id
+            """,
+            (STOPPED, run_id, QUEUED, RUNNING),
+        )
+        return [row["job_id"] for row in await cur.fetchall()]
+
+
+async def _notify(row: dict, message: dict) -> None:
+    try:
+        await _notify_run(row["run_id"], message)
+    except Exception:
+        # The run may already be gone (cancelled, swept); the job's state is what counts.
+        logger.exception("Could not tell run %s about job %s", row["run_id"], row["job_id"])
+
+
+async def sweep_disconnected() -> int:
+    """Fails the queued and running jobs whose runner went offline. Returns how many."""
+    async with _pool.connection() as conn:
+        cur = await conn.execute(
+            f"""
+            SELECT j.customer_id, j.job_id FROM {JOBS_TABLE} j
+            LEFT JOIN {RUNNERS_TABLE} r ON r.customer_id = j.customer_id AND r.runner_id = j.runner_id
+            WHERE j.status IN (%s, %s)
+              AND j.created_at < now() - make_interval(secs => %s)
+              AND (r.last_heartbeat IS NULL OR r.last_heartbeat < now() - make_interval(secs => %s))
+            """,
+            (QUEUED, RUNNING, OFFLINE_AFTER_SEC, OFFLINE_AFTER_SEC),
+        )
+        rows = await cur.fetchall()
+    failed = 0
+    for row in rows:
+        try:
+            await fail_job(row["customer_id"], row["job_id"], DISCONNECTED_CODE)
+            failed += 1
+        except (JobNotFound, InvalidTransition):
+            continue
+    if failed:
+        logger.info("Failed %d coding job(s) whose Mac app disconnected", failed)
+    return failed
+
+
+async def sweep_loop() -> None:
+    while True:
+        try:
+            await sweep_disconnected()
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            logger.exception("Coding job sweep failed")
+        try:
+            await asyncio.sleep(SWEEP_INTERVAL_SEC)
+        except asyncio.CancelledError:
+            break

@@ -26,6 +26,10 @@ export function startSentry(): void {
         integrations: [
             Sentry.reactRouterBrowserTracingIntegration({ useLocation, useNavigationType, createRoutesFromChildren, matchRoutes }),
             Sentry.httpClientIntegration(),
+            // Every console.error in the app and the component library, such
+            // as a failed attachment upload, becomes an event; errors nothing
+            // catches are reported by the default integrations.
+            Sentry.captureConsoleIntegration({ levels: ['error'] }),
         ],
         tracesSampleRate: 1,
         // Request bodies hold prompts; query strings hold search terms and signed S3 links.

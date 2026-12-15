@@ -60,6 +60,8 @@ jobs:
           REACT_APP_AUTH0_AUDIENCE: ${{ secrets.AUTH0_API_AUDIENCE }}
           REACT_APP_SUPPORT_API_URL: ${{ steps.support-api.outputs.url }}
           REACT_APP_BACKEND_URL: "https://api-development.genflowly.com"
+          # The Mac app's sign-in return page (genai-react-app/src/utils/desktopApp.ts).
+          REACT_APP_DESKTOP_SIGNIN_CALLBACK: "http://127.0.0.1:47103/callback"
         working-directory: genai-react-app
         run: |
           npm install

@@ -76,6 +76,8 @@ _PUBLIC_TABLES = (
     "checkpoint_blobs",
     "checkpoint_writes",
     "run_events",
+    "coding_runners",
+    "coding_jobs",
 )
 
 _dbos_constructed = False  # DBOS() instance exists -> workflows may register/decorate
@@ -83,6 +85,7 @@ _ready = False             # checkpointer setup + DBOS.launch() succeeded -> run
 _checkpointer = None
 _pool = None
 _cleanup_task = None       # background run cleanup loop
+_coding_sweep_task = None  # fails coding jobs whose Mac app went offline
 _queue_list_cache: dict = {}
 
 
@@ -196,10 +199,22 @@ def _quiet_cancelled_run_errors() -> None:
 _construct_dbos()
 
 
+async def _publish_coding_events(job: dict, events: list[dict]) -> None:
+    """A coding job's new events go into its run's open Coding agent step, live."""
+    import run_events
+    from activity import schema
+
+    step_id = (job.get("settings") or {}).get("activityStepId")
+    if step_id:
+        # Stamped with the run's own clock, so a step that never ends (Stop) still shows how long it ran.
+        at = await run_events.elapsed_ms(job["runId"])
+        await run_events.publish(job["runId"], {"activity": schema.step_coding(at, step_id, job["nodeId"], events)})
+
+
 async def startup() -> None:
     """FastAPI startup hook. Fail-safe: on any error durable runs stay disabled
     and the server continues serving /retrieve normally."""
-    global _ready, _checkpointer, _pool, _cleanup_task
+    global _ready, _checkpointer, _pool, _cleanup_task, _coding_sweep_task
     if not _dbos_constructed:
         logger.info("Durable runs disabled (DATABASE_URL unset or DBOS init failed)")
         return
@@ -226,12 +241,17 @@ async def startup() -> None:
         # Reattach events table (poll-based stream channel) shares this pool.
         import run_events
         await run_events.setup(_pool)
+        # Coding jobs (Mac app runners) share it too.
+        import coding_jobs
+        await coding_jobs.setup(_pool)
+        coding_jobs.set_event_listener(_publish_coding_events)
         await _enable_row_level_security()
 
         DBOS.launch()  # runs migrations + recovers any interrupted workflows
         await _delete_unused_queues()
 
         _cleanup_task = asyncio.create_task(_cleanup_loop())
+        _coding_sweep_task = asyncio.create_task(coding_jobs.sweep_loop())
 
         _ready = True
         logger.info("Durable runs ENABLED (checkpointer ready, DBOS launched)")
@@ -315,10 +335,12 @@ async def _cleanup_loop() -> None:
 
 
 async def shutdown() -> None:
-    global _cleanup_task
-    if _cleanup_task is not None:
-        _cleanup_task.cancel()
-        _cleanup_task = None
+    global _cleanup_task, _coding_sweep_task
+    for task in (_cleanup_task, _coding_sweep_task):
+        if task is not None:
+            task.cancel()
+    _cleanup_task = None
+    _coding_sweep_task = None
     try:
         if _dbos_constructed:
             from dbos import DBOS

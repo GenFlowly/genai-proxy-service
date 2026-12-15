@@ -1,5 +1,8 @@
 package com.genflowly.service
 
+import com.genflowly.messages.GenerationMessage
+import com.genflowly.messages.invalidInput
+import com.genflowly.messages.requireInput
 import com.genflowly.models.AIVendor
 import com.genflowly.models.AttachmentRef
 import com.genflowly.models.AttachmentKind
@@ -38,34 +41,42 @@ class GenerationRequestValidator(
      */
     suspend fun validateAttachments(attachments: List<AttachmentRef>, customerId: String) {
         if (attachments.isEmpty()) return
-        require(attachments.size <= MAX_ATTACHMENTS_PER_MESSAGE) {
-            "At most $MAX_ATTACHMENTS_PER_MESSAGE attachments are allowed per message"
-        }
+        requireInput(
+            attachments.size <= MAX_ATTACHMENTS_PER_MESSAGE,
+            GenerationMessage.GENERATION_TOO_MANY_ATTACHMENTS,
+            "max" to MAX_ATTACHMENTS_PER_MESSAGE
+        )
         val pdfCount = attachments.count { attachmentKind(it.mediaType) == AttachmentKind.PDF }
-        require(pdfCount <= MAX_PDFS_PER_MESSAGE) {
-            "At most $MAX_PDFS_PER_MESSAGE PDFs are allowed per message"
-        }
+        requireInput(pdfCount <= MAX_PDFS_PER_MESSAGE, GenerationMessage.GENERATION_TOO_MANY_PDFS, "max" to MAX_PDFS_PER_MESSAGE)
         val ownedPrefix = "customers/$customerId/"
         for (attachment in attachments) {
-            require(attachment.s3Key.startsWith(ownedPrefix)) {
-                "Attachment ${attachment.attachmentId} does not belong to the authenticated customer"
-            }
+            requireInput(
+                attachment.s3Key.startsWith(ownedPrefix),
+                GenerationMessage.GENERATION_ATTACHMENT_NOT_OWNED,
+                "attachmentId" to attachment.attachmentId
+            )
             val kind = attachmentKind(attachment.mediaType)
-            require(kind in ACCEPTED_ATTACHMENT_KINDS) {
-                "Attachment ${attachment.attachmentId} has an unsupported type (mediaType " +
-                    "'${attachment.mediaType.take(100)}'); only images and PDFs can be attached"
-            }
+            requireInput(
+                kind in ACCEPTED_ATTACHMENT_KINDS,
+                GenerationMessage.GENERATION_ATTACHMENT_TYPE_UNSUPPORTED,
+                "attachmentId" to attachment.attachmentId,
+                "mediaType" to attachment.mediaType.take(100)
+            )
             val info = s3Provider.head(attachment.s3Key)
-                ?: throw IllegalArgumentException("Attachment ${attachment.attachmentId} has not been uploaded")
+                ?: invalidInput(GenerationMessage.GENERATION_ATTACHMENT_NOT_UPLOADED, "attachmentId" to attachment.attachmentId)
             if (kind == AttachmentKind.PDF) {
-                require(info.contentType == PDF_MEDIA_TYPE) {
-                    "Attachment ${attachment.attachmentId} is not stored as a PDF " +
-                        "(content type '${info.contentType?.take(100)}')"
-                }
-                require(info.sizeBytes <= MAX_PDF_SIZE_BYTES) {
-                    "PDF ${attachment.attachmentId} exceeds the " +
-                        "${MAX_PDF_SIZE_BYTES / (1024 * 1024)} MB limit"
-                }
+                requireInput(
+                    info.contentType == PDF_MEDIA_TYPE,
+                    GenerationMessage.GENERATION_ATTACHMENT_NOT_PDF,
+                    "attachmentId" to attachment.attachmentId,
+                    "contentType" to info.contentType?.take(100)
+                )
+                requireInput(
+                    info.sizeBytes <= MAX_PDF_SIZE_BYTES,
+                    GenerationMessage.GENERATION_PDF_TOO_LARGE,
+                    "attachmentId" to attachment.attachmentId,
+                    "maxMb" to MAX_PDF_SIZE_BYTES / (1024 * 1024)
+                )
             }
         }
     }
@@ -82,20 +93,18 @@ class GenerationRequestValidator(
     ) {
         val nativeTypes = tools.mapNotNull { it.type }.filter { it != "function" }
         if (nativeTypes.isNotEmpty()) {
-            require(vendors.all { it == AIVendor.CLAUDE }) {
-                "Native tool types $nativeTypes are supported on Claude only — use function tools for other vendors"
-            }
+            requireInput(
+                vendors.all { it == AIVendor.CLAUDE },
+                GenerationMessage.GENERATION_NATIVE_TOOLS_CLAUDE_ONLY,
+                "types" to nativeTypes
+            )
         }
         val ownedPrefix = "customers/$customerId/"
         for (result in toolResults) {
             for (img in result.images) {
-                require(img.data != null || img.s3Key != null) {
-                    "Tool result image must provide either data or s3Key"
-                }
+                requireInput(img.data != null || img.s3Key != null, GenerationMessage.GENERATION_TOOL_RESULT_IMAGE_EMPTY)
                 img.s3Key?.let {
-                    require(it.startsWith(ownedPrefix)) {
-                        "Tool result image s3Key does not belong to the authenticated customer"
-                    }
+                    requireInput(it.startsWith(ownedPrefix), GenerationMessage.GENERATION_TOOL_RESULT_IMAGE_NOT_OWNED)
                 }
             }
         }

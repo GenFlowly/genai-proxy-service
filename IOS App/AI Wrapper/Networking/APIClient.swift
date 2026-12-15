@@ -76,8 +76,9 @@ enum APIClient {
                     attempt += 1
                     continue
                 }
-                let message = String(data: data, encoding: .utf8) ?? ""
-                throw APIError(status: http.statusCode, message: "Request failed: \(http.statusCode) \(message)", body: data)
+                let shown = serverMessageText(ServerMessage(body: data))
+                let message = shown.isEmpty ? "Request failed: \(http.statusCode) \(String(data: data, encoding: .utf8) ?? "")" : shown
+                throw APIError(status: http.statusCode, message: message, body: data)
             } catch let error as APIError {
                 throw error
             } catch is CancellationError {

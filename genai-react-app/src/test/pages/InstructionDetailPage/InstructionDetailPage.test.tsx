@@ -15,6 +15,7 @@ import { swipeFromLeftEdge } from '../../utils/edgeSwipe'
 import { useAuth } from '../../../context/AuthContext'
 import * as instructionService from '../../../services/instructionService'
 import * as moderationService from '../../../services/moderationService'
+import * as versioningService from '../../../services/versioningService'
 import { InstructionResponse, InstructionUsageResponse } from '../../../models/instruction.models'
 
 jest.mock('../../../components/navbar/Navbar', () => () => <div data-testid="navbar" />)
@@ -123,7 +124,27 @@ beforeEach(() => {
     jest.spyOn(instructionService, 'shareInstruction').mockResolvedValue(undefined)
     jest.spyOn(instructionService, 'unshareInstruction').mockResolvedValue(undefined)
     jest.spyOn(window, 'confirm').mockReturnValue(true)
+    jest.spyOn(versioningService, 'getDraft').mockResolvedValue({ publishedVersion: 2, draft: null })
+    jest.spyOn(versioningService, 'saveDraft').mockImplementation(async (_t, _k, _id, req: any) => ({
+        publishedVersion: 2, draft: { baseVersion: req.baseVersion, rev: (req.rev ?? 0) + 1, updatedAt: 'now' },
+    }))
+    jest.spyOn(versioningService, 'commitDraft').mockResolvedValue({ version: 3 })
+    jest.spyOn(versioningService, 'discardDraft').mockResolvedValue({ publishedVersion: 2, draft: null })
+    jest.spyOn(versioningService, 'restoreVersion').mockImplementation(async (_t, _k, _id, req: any) => ({
+        publishedVersion: 2,
+        draft: { baseVersion: 2, rev: (req.rev ?? 0) + 1, updatedAt: 'now', restoredFrom: req.version },
+        snapshot: { name: V1.name, instruction: V1.instruction },
+    }) as any)
+    jest.spyOn(versioningService, 'getVersionHistory').mockResolvedValue({
+        type: 'instructions', entityId: 'INS-1', publishedVersion: 2, nextBefore: null, draft: null,
+        versions: [
+            { version: 2, createdAt: V2.createdAt!, authorId: 'CU1', authorName: 'nkrt', reason: 'COMMITTED', message: 'Sharper' },
+            { version: 1, createdAt: V1.createdAt!, authorId: 'CU1', authorName: 'nkrt', reason: 'BASELINE' },
+        ],
+    })
 })
+
+const DRAFT = { publishedVersion: 2, draft: { baseVersion: 2, rev: 4, updatedAt: 'now' }, snapshot: { name: V2.name, instruction: 'My draft text.' } }
 
 describe('InstructionDetailPage', () => {
     test('desktop: the instruction, who it is shared with, your usage and its versions', async () => {
@@ -131,6 +152,7 @@ describe('InstructionDetailPage', () => {
 
         const card = screen.getByTestId('instruction-card')
         expect(within(card).getByRole('heading', { name: 'Early-Stage AI VC' })).toBeInTheDocument()
+        expect(document.title).toBe('Early-Stage AI VC | Instructions | Unbiase AI')
         expect(within(card).getByText('Analysis')).toBeInTheDocument()
         expect(within(card).getByText('#startups')).toBeInTheDocument()
         expect(within(card).getByTestId('markdown')).toHaveTextContent('Your expertise lies in what will fail.')
@@ -147,56 +169,74 @@ describe('InstructionDetailPage', () => {
         expect(within(usage).getByRole('link', { name: /Startup Pitch Review/ })).toHaveAttribute('href', '/chat/CONV1')
         expect(within(usage).getByRole('link', { name: 'See all usage' })).toHaveAttribute('href', '/instructions/INS-1/usage')
 
-        const timeline = screen.getByTestId('detail-timeline')
-        const edited = within(timeline).getByTestId('timeline-v2')
-        expect(within(edited).getByText('Edited')).toBeInTheDocument()
-        expect(within(edited).getByText('AI').tagName).toBe('INS')
-        expect(within(edited).queryByRole('link', { name: /View version/ })).not.toBeInTheDocument()
-        const created = within(timeline).getByTestId('timeline-v1')
-        expect(within(created).getByText('Created')).toBeInTheDocument()
-        expect(within(created).getByRole('link', { name: /View version 1/ })).toHaveAttribute('href', '/instructions/INS-1?version=1')
+        const latest = await screen.findByTestId('timeline-v2')
+        expect(latest).toHaveTextContent('Committed')
+        expect(latest).toHaveTextContent('Sharper')
+        expect(within(latest).queryByRole('link', { name: /View v/ })).not.toBeInTheDocument()
+        const first = screen.getByTestId('timeline-v1')
+        expect(first).toHaveTextContent('Before history was kept')
+        expect(within(first).getByRole('link', { name: 'View v1' })).toHaveAttribute('href', '/instructions/INS-1?version=1')
     })
 
-    test('desktop: Edit opens the editor in place and saves the next version', async () => {
+    test('desktop: Edit opens your draft in place; Commit makes it the next version', async () => {
         renderAt('/instructions/INS-1')
 
         await userEvent.click(screen.getByTestId('instruction-edit'))
-        const text = screen.getByTestId('text-editor')
+        const text = await screen.findByTestId('instruction-draft-text')
         expect(text).toHaveValue(V2.instruction)
+        expect(screen.getByTestId('instruction-draft-status')).toHaveTextContent('v2')
+        expect(screen.getByTestId('instruction-draft-commit')).toBeDisabled()
         await userEvent.type(text, ' Be brief.')
-        await userEvent.click(screen.getByTestId('instruction-save'))
+        expect(screen.getByTestId('instruction-draft-status')).toHaveTextContent('Draft · changes since v2')
+        await userEvent.type(screen.getByTestId('instruction-draft-message'), 'Shorter')
+        await userEvent.click(screen.getByTestId('instruction-draft-commit'))
 
-        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Saved as version 3'))
-        expect(instructionService.createInstruction).toHaveBeenCalledWith('tok', {
-            instruction: `${V2.instruction} Be brief.`,
-            instructionName: 'Early-Stage AI VC',
-            existingInstructionId: 'INS-1',
+        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Committed as v3'))
+        expect(versioningService.saveDraft).toHaveBeenLastCalledWith('tok', 'instructions', 'INS-1', {
+            baseVersion: 2, rev: null, snapshot: { name: 'Early-Stage AI VC', instruction: `${V2.instruction} Be brief.` },
         })
+        expect(versioningService.commitDraft).toHaveBeenCalledWith('tok', 'instructions', 'INS-1', { rev: 1, message: 'Shorter' })
+        expect(instructionService.createInstruction).not.toHaveBeenCalled()
         expect(mockRefresh).toHaveBeenCalled()
-        // The toast and the editor closing share a tick, but the close renders after it
-        await waitFor(() => expect(screen.queryByTestId('text-editor')).not.toBeInTheDocument())
+        await waitFor(() => expect(screen.queryByTestId('instruction-draft-text')).not.toBeInTheDocument())
+        expect(versioningService.getVersionHistory).toHaveBeenCalledTimes(2)
     })
 
-    test('a failed save says so and keeps the editor', async () => {
-        ;(instructionService.createInstruction as jest.Mock).mockRejectedValueOnce(new Error('500'))
+    test('an edit saves your draft a moment later', async () => {
+        renderAt('/instructions/INS-1')
+        await userEvent.click(screen.getByTestId('instruction-edit'))
+
+        await userEvent.type(await screen.findByTestId('instruction-draft-text'), '!')
+
+        await waitFor(() => expect(versioningService.saveDraft).toHaveBeenCalledTimes(1), { timeout: 3000 })
+        await waitFor(() => expect(screen.getByTestId('instruction-draft-status')).toHaveTextContent('Draft saved'))
+    })
+
+    test('a refused commit says why and keeps the editor', async () => {
+        ;(versioningService.commitDraft as jest.Mock).mockRejectedValueOnce(
+            new versioningService.VersioningError('v3 was committed after your draft started from v2. Restore v3 or discard your draft to continue.', 409),
+        )
         renderAt('/instructions/INS-1')
 
         await userEvent.click(screen.getByTestId('instruction-edit'))
-        await userEvent.click(screen.getByTestId('instruction-save'))
+        await userEvent.type(await screen.findByTestId('instruction-draft-text'), ' Be brief.')
+        await userEvent.click(screen.getByTestId('instruction-draft-commit'))
 
-        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Failed to save instruction'))
-        expect(screen.getByTestId('text-editor')).toBeInTheDocument()
+        expect(await screen.findByRole('alert')).toHaveTextContent('v3 was committed after your draft started from v2.')
+        expect(screen.getByTestId('instruction-draft-text')).toBeInTheDocument()
     })
 
-    test('an older version shows a banner, and Restore saves its text as the next version', async () => {
+    test('an older version shows a banner, and Restore puts it into your draft to commit', async () => {
         renderAt('/instructions/INS-1?version=1')
 
         expect(screen.getByTestId('instruction-older')).toHaveTextContent('This is version 1. Chats use the latest, version 2.')
         expect(screen.getByTestId('markdown')).toHaveTextContent(V1.instruction)
         await userEvent.click(screen.getByRole('button', { name: 'Restore as version 3' }))
-        expect(screen.getByTestId('text-editor')).toHaveValue(V1.instruction)
-        await userEvent.click(screen.getByTestId('instruction-save'))
+        expect(await screen.findByTestId('instruction-draft-text')).toHaveValue(V1.instruction)
+        expect(versioningService.restoreVersion).toHaveBeenCalledWith('tok', 'instructions', 'INS-1', { version: 1, rev: null })
+        await userEvent.click(screen.getByTestId('instruction-draft-commit'))
 
+        await waitFor(() => expect(versioningService.commitDraft).toHaveBeenCalledWith('tok', 'instructions', 'INS-1', { rev: 1 }))
         await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/instructions\/INS-1$/))
     })
 
@@ -297,13 +337,15 @@ describe('InstructionDetailPage', () => {
         await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith(message))
     })
 
-    test('saving a listed word into a shared instruction says why', async () => {
-        ;(instructionService.createInstruction as jest.Mock).mockRejectedValueOnce(new moderationService.ModerationError('no', 'CONTENT_BLOCKED'))
-        jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    test('committing a listed word into a shared instruction says why', async () => {
+        ;(versioningService.commitDraft as jest.Mock).mockRejectedValueOnce(
+            new versioningService.VersioningError("Can't save this. It's shared with other people and contains language that breaks our content rules.", 422, 'CONTENT_BLOCKED'),
+        )
         renderAt('/instructions/INS-1')
         await userEvent.click(await screen.findByTestId('instruction-edit'))
-        await userEvent.click(screen.getByTestId('instruction-save'))
-        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith("Can't save this. It's shared with other people and contains language that breaks our content rules."))
+        await userEvent.type(await screen.findByTestId('instruction-draft-text'), ' badword')
+        await userEvent.click(screen.getByTestId('instruction-draft-commit'))
+        expect(await screen.findByRole('alert')).toHaveTextContent('breaks our content rules')
     })
 
     test('an instruction you cannot see says so, and a signed-out visitor is sent to sign in', () => {
@@ -378,28 +420,47 @@ describe('InstructionEditPage', () => {
         })
     })
 
-    test('editing starts from an older version when asked, and saves the next version', async () => {
-        renderAt('/instructions/INS-1/edit?version=1')
-
-        expect(screen.getByTestId('instruction-edit-text')).toHaveValue(V1.instruction)
-        expect(screen.getByText('Editing from version 1. Saving makes it version 3.')).toBeInTheDocument()
-        await userEvent.click(screen.getByTestId('instruction-save'))
-
-        await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/instructions\/INS-1$/))
-        expect(instructionService.createInstruction).toHaveBeenCalledWith('tok', {
-            instruction: V1.instruction, instructionName: 'Early-Stage VC', existingInstructionId: 'INS-1',
-        })
-    })
-
-    test('a failed save says so; Cancel goes back', async () => {
-        ;(instructionService.createInstruction as jest.Mock).mockRejectedValueOnce(new Error('500'))
+    test('your saved draft opens; Discard drops it after asking', async () => {
+        ;(versioningService.getDraft as jest.Mock).mockResolvedValue(DRAFT)
         renderAt('/instructions/INS-1/edit')
 
-        await userEvent.click(screen.getByTestId('instruction-save'))
-        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Failed to save instruction'))
-        await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+        expect(await screen.findByTestId('instruction-draft-text')).toHaveValue('My draft text.')
+        expect(screen.getByTestId('instruction-draft-status')).toHaveTextContent('Draft · changes since v2')
+        await userEvent.click(screen.getByTestId('instruction-draft-discard'))
+        await userEvent.click(screen.getByTestId('instruction-draft-discard-confirm'))
 
+        await waitFor(() => expect(screen.getByTestId('instruction-draft-text')).toHaveValue(V2.instruction))
+        expect(versioningService.discardDraft).toHaveBeenCalledWith('tok', 'instructions', 'INS-1', 4)
+    })
+
+    test('a draft from before the latest version says so', async () => {
+        ;(versioningService.getDraft as jest.Mock).mockResolvedValue({ ...DRAFT, draft: { ...DRAFT.draft, baseVersion: 1 } })
+        renderAt('/instructions/INS-1/edit')
+
+        expect(await screen.findByRole('alert')).toHaveTextContent('v2 was committed after your draft started from v1. Restore v2 or discard your draft to continue.')
+        expect(screen.getByTestId('instruction-draft-status')).toHaveTextContent('Draft · changes since v1')
+    })
+
+    test('restoring an older version asks before it replaces your draft', async () => {
+        ;(versioningService.getDraft as jest.Mock).mockResolvedValue(DRAFT)
+        renderAt('/instructions/INS-1/edit?version=1')
+
+        expect(await screen.findByTestId('instruction-draft-replace')).toHaveTextContent('You have a draft. Replace it with v1?')
+        expect(screen.getByTestId('instruction-draft-text')).toHaveValue('My draft text.')
+        await userEvent.click(screen.getByRole('button', { name: 'Replace' }))
+
+        await waitFor(() => expect(screen.getByTestId('instruction-draft-text')).toHaveValue(V1.instruction))
+        expect(versioningService.restoreVersion).toHaveBeenCalledWith('tok', 'instructions', 'INS-1', { version: 1, rev: 4 })
+    })
+
+    test('a phone commit goes back to the instruction; Back keeps the draft', async () => {
+        mockBreakpoints.mockReturnValue(phone)
+        renderAt('/instructions/INS-1/edit')
+
+        await userEvent.type(await screen.findByTestId('instruction-draft-text'), ' Be brief.')
+        await userEvent.click(screen.getByRole('button', { name: 'Back' }))
         expect(screen.getByTestId('location')).toHaveTextContent(/^\/instructions\/INS-1$/)
+        await waitFor(() => expect(versioningService.saveDraft).toHaveBeenCalledTimes(1))
     })
 
     test('view-only access goes back to the instruction', () => {
@@ -418,13 +479,13 @@ describe('InstructionEditPage', () => {
 })
 
 describe('InstructionHistoryPage', () => {
-    test('every version, newest first, with a link back', () => {
+    test('every version, newest first, each older one with a link to view it, and a link back', async () => {
         mockBreakpoints.mockReturnValue(phone)
         renderAt('/instructions/INS-1/history')
 
-        const timeline = screen.getByTestId('detail-timeline')
-        expect(within(timeline).getAllByRole('listitem')).toHaveLength(2)
-        expect(within(timeline).getByTestId('timeline-v1')).toHaveTextContent(V1.instruction)
+        expect(await screen.findByTestId('timeline-v2')).toHaveTextContent('v2 · published')
+        expect(within(screen.getByTestId('timeline-v1')).getByRole('link', { name: 'View v1' })).toHaveAttribute('href', '/instructions/INS-1?version=1')
+        expect(versioningService.getVersionHistory).toHaveBeenCalledWith('tok', 'instructions', 'INS-1', null, 50)
         expect(screen.getByTestId('detail-back')).toHaveAttribute('href', '/instructions/INS-1')
     })
 })

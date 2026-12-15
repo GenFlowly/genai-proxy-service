@@ -200,11 +200,12 @@ class EnableRowLevelSecurityTest(unittest.IsolatedAsyncioTestCase):
 
     def test_covers_every_table_startup_creates(self):
         from langgraph.checkpoint.postgres.base import BasePostgresSaver
+        import coding_jobs
         import run_events
 
         created = {run_events.TABLE}
-        for migration in BasePostgresSaver.MIGRATIONS:
-            created.update(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", migration))
+        for statement in (*BasePostgresSaver.MIGRATIONS, *coding_jobs._CREATE_STATEMENTS):
+            created.update(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", statement))
         self.assertEqual(created, set(durable_runtime._PUBLIC_TABLES))
 
 

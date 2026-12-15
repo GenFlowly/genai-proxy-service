@@ -1,0 +1,520 @@
+{
+  "name": "round_cap_loop",
+  "description": "A tool loop capped at 4 rounds: two knowledge searches, two web searches, then the last round answers without tools.",
+  "live": false,
+  "stop_reason": null,
+  "events": [
+    {
+      "v": 2,
+      "at": 0,
+      "type": "turn.start",
+      "steps": [
+        {
+          "node": "NODMEMORY01",
+          "name": "Memory",
+          "kind": "memory"
+        },
+        {
+          "node": "NODAGENT001",
+          "name": "Agent",
+          "kind": "llm"
+        }
+      ]
+    },
+    {
+      "v": 2,
+      "at": 0,
+      "type": "step.start",
+      "id": "NODMEMORY01:1",
+      "kind": "memory",
+      "node": "NODMEMORY01",
+      "name": "Memory",
+      "node_type": "MEMORY"
+    },
+    {
+      "v": 2,
+      "at": 100,
+      "type": "step.end",
+      "id": "NODMEMORY01:1",
+      "kind": "memory",
+      "node": "NODMEMORY01",
+      "name": "Memory",
+      "duration_ms": 100,
+      "counts": {
+        "core": 14,
+        "recalled": 2
+      },
+      "memories": {
+        "core": [
+          "Works as a software engineer.",
+          "Prefers free and open-source tools.",
+          "Asked not to treat past topics as a chosen direction.",
+          "Wants claims backed by measured data, not inference.",
+          "Prefers short answers with the evidence linked.",
+          "Is exploring ideas for a small software business.",
+          "Has no interest in consumer social apps.",
+          "Prefers bootstrapping over raising venture money.",
+          "Can build web and iOS apps alone.",
+          "Has limited time on weekday evenings.",
+          "Prefers markets where buyers already pay for software.",
+          "Distrusts vendor-funded market reports.",
+          "Likes comparisons laid out as tables.",
+          "Writes in US English."
+        ],
+        "recalled": [
+          "Rejected three earlier wedge ideas for lacking buyer data.",
+          "Asked last week which industries underuse their software budgets."
+        ]
+      }
+    },
+    {
+      "v": 2,
+      "at": 100,
+      "type": "step.start",
+      "id": "NODAGENT001:1",
+      "kind": "llm",
+      "node": "NODAGENT001",
+      "name": "Agent",
+      "node_type": "RESPONSE_GENERATOR",
+      "saves": "generated_response"
+    },
+    {
+      "v": 2,
+      "at": 100,
+      "type": "step.prompt",
+      "id": "NODAGENT001:1",
+      "prompt": "Compare the 2026 Mars rover missions and their launch dates.",
+      "chars": 60,
+      "inputs": [
+        {
+          "key": "original_query",
+          "from": "question"
+        },
+        {
+          "key": "memories",
+          "from": "memory"
+        }
+      ],
+      "history": 0
+    },
+    {
+      "v": 2,
+      "at": 600,
+      "type": "step.calling",
+      "id": "NODAGENT001:1"
+    },
+    {
+      "v": 2,
+      "at": 700,
+      "type": "step.end",
+      "id": "NODAGENT001:1",
+      "kind": "llm",
+      "node": "NODAGENT001",
+      "name": "Agent",
+      "duration_ms": 600,
+      "outcome": "tool_calls",
+      "tool_calls": [
+        {
+          "id": "call_l11",
+          "name": "search_knowledge_base",
+          "args": {
+            "query": "Mars rover missions"
+          }
+        }
+      ],
+      "round": 1,
+      "maxRounds": 4
+    },
+    {
+      "v": 2,
+      "at": 700,
+      "type": "step.start",
+      "id": "NODTOOLS001:1",
+      "kind": "tools",
+      "node": "NODTOOLS001",
+      "name": "Tools",
+      "node_type": "TOOL_EXECUTOR"
+    },
+    {
+      "v": 2,
+      "at": 1200,
+      "type": "step.call",
+      "id": "NODTOOLS001:1",
+      "call": {
+        "id": "call_l11",
+        "seq": 1,
+        "name": "search_knowledge_base",
+        "mode": "run",
+        "duration_ms": 500,
+        "result_count": 2
+      }
+    },
+    {
+      "v": 2,
+      "at": 1200,
+      "type": "step.end",
+      "id": "NODTOOLS001:1",
+      "kind": "tools",
+      "node": "NODTOOLS001",
+      "name": "Tools",
+      "duration_ms": 500,
+      "calls": [
+        {
+          "id": "call_l11",
+          "seq": 1,
+          "name": "search_knowledge_base",
+          "args": {
+            "query": "Mars rover missions"
+          },
+          "mode": "run",
+          "duration_ms": 500,
+          "result_count": 2,
+          "result_excerpt": "2 notes about Mars missions.",
+          "sources": [
+            {
+              "index": 1,
+              "title": "Mars missions overview",
+              "url": "https://notes.example.com/mars-missions",
+              "favicon": "https://notes.example.com/favicon.ico"
+            },
+            {
+              "index": 2,
+              "title": "Rover program notes",
+              "url": "https://notes.example.com/rover-program",
+              "favicon": "https://notes.example.com/favicon.ico"
+            }
+          ],
+          "artifacts": [],
+          "error": null
+        }
+      ]
+    },
+    {
+      "v": 2,
+      "at": 1200,
+      "type": "step.start",
+      "id": "NODAGENT001:2",
+      "kind": "llm",
+      "node": "NODAGENT001",
+      "name": "Agent",
+      "node_type": "RESPONSE_GENERATOR",
+      "saves": "generated_response"
+    },
+    {
+      "v": 2,
+      "at": 1700,
+      "type": "step.progress",
+      "id": "NODAGENT001:2",
+      "first_token_ms": 500
+    },
+    {
+      "v": 2,
+      "at": 1800,
+      "type": "step.calling",
+      "id": "NODAGENT001:2"
+    },
+    {
+      "v": 2,
+      "at": 1900,
+      "type": "step.end",
+      "id": "NODAGENT001:2",
+      "kind": "llm",
+      "node": "NODAGENT001",
+      "name": "Agent",
+      "duration_ms": 700,
+      "outcome": "tool_calls",
+      "tool_calls": [
+        {
+          "id": "call_l21",
+          "name": "search_knowledge_base",
+          "args": {
+            "query": "Mars rover launch schedule 2026"
+          }
+        }
+      ],
+      "reasoning": "The notes name the missions but not their dates; searching the schedule instead.",
+      "round": 2,
+      "maxRounds": 4,
+      "developer": {
+        "prompt_excerpt": "Compare the 2026 Mars rover missions and their launch dates."
+      },
+      "first_token_ms": 500
+    },
+    {
+      "v": 2,
+      "at": 1900,
+      "type": "step.start",
+      "id": "NODTOOLS001:2",
+      "kind": "tools",
+      "node": "NODTOOLS001",
+      "name": "Tools",
+      "node_type": "TOOL_EXECUTOR"
+    },
+    {
+      "v": 2,
+      "at": 2500,
+      "type": "step.call",
+      "id": "NODTOOLS001:2",
+      "call": {
+        "id": "call_l21",
+        "seq": 1,
+        "name": "search_knowledge_base",
+        "mode": "run",
+        "duration_ms": 600,
+        "result_count": 1
+      }
+    },
+    {
+      "v": 2,
+      "at": 2500,
+      "type": "step.end",
+      "id": "NODTOOLS001:2",
+      "kind": "tools",
+      "node": "NODTOOLS001",
+      "name": "Tools",
+      "duration_ms": 600,
+      "calls": [
+        {
+          "id": "call_l21",
+          "seq": 1,
+          "name": "search_knowledge_base",
+          "args": {
+            "query": "Mars rover launch schedule 2026"
+          },
+          "mode": "run",
+          "duration_ms": 600,
+          "result_count": 1,
+          "result_excerpt": "1 note about the 2026 schedule.",
+          "sources": [
+            {
+              "index": 3,
+              "title": "Launch schedule 2026",
+              "url": "https://notes.example.com/launch-schedule-2026",
+              "favicon": "https://notes.example.com/favicon.ico"
+            }
+          ],
+          "artifacts": [],
+          "error": null
+        }
+      ]
+    },
+    {
+      "v": 2,
+      "at": 2500,
+      "type": "step.start",
+      "id": "NODAGENT001:3",
+      "kind": "llm",
+      "node": "NODAGENT001",
+      "name": "Agent",
+      "node_type": "RESPONSE_GENERATOR",
+      "saves": "generated_response"
+    },
+    {
+      "v": 2,
+      "at": 3300,
+      "type": "step.calling",
+      "id": "NODAGENT001:3"
+    },
+    {
+      "v": 2,
+      "at": 3400,
+      "type": "step.end",
+      "id": "NODAGENT001:3",
+      "kind": "llm",
+      "node": "NODAGENT001",
+      "name": "Agent",
+      "duration_ms": 900,
+      "outcome": "tool_calls",
+      "tool_calls": [
+        {
+          "id": "call_l31",
+          "name": "web_search",
+          "args": {
+            "purpose": "Find this year's launch windows.",
+            "query": "2026 Mars rover launch window"
+          }
+        },
+        {
+          "id": "call_l32",
+          "name": "web_search",
+          "args": {
+            "purpose": "Check the European rover's date.",
+            "query": "Rosalind Franklin rover launch date"
+          }
+        }
+      ],
+      "round": 3,
+      "maxRounds": 4,
+      "developer": {
+        "prompt_excerpt": "Compare the 2026 Mars rover missions and their launch dates."
+      }
+    },
+    {
+      "v": 2,
+      "at": 3400,
+      "type": "step.start",
+      "id": "NODTOOLS001:3",
+      "kind": "tools",
+      "node": "NODTOOLS001",
+      "name": "Tools",
+      "node_type": "TOOL_EXECUTOR"
+    },
+    {
+      "v": 2,
+      "at": 4600,
+      "type": "step.call",
+      "id": "NODTOOLS001:3",
+      "call": {
+        "id": "call_l31",
+        "seq": 1,
+        "name": "web_search",
+        "mode": "run",
+        "duration_ms": 1200,
+        "result_count": 1
+      }
+    },
+    {
+      "v": 2,
+      "at": 4900,
+      "type": "step.call",
+      "id": "NODTOOLS001:3",
+      "call": {
+        "id": "call_l32",
+        "seq": 2,
+        "name": "web_search",
+        "mode": "run",
+        "duration_ms": 1500,
+        "result_count": 2
+      }
+    },
+    {
+      "v": 2,
+      "at": 4900,
+      "type": "step.end",
+      "id": "NODTOOLS001:3",
+      "kind": "tools",
+      "node": "NODTOOLS001",
+      "name": "Tools",
+      "duration_ms": 1500,
+      "calls": [
+        {
+          "id": "call_l31",
+          "seq": 1,
+          "name": "web_search",
+          "args": {
+            "purpose": "Find this year's launch windows.",
+            "query": "2026 Mars rover launch window"
+          },
+          "mode": "run",
+          "duration_ms": 1200,
+          "result_count": 1,
+          "result_excerpt": "Web search results for '2026 Mars rover launch window'.",
+          "sources": [
+            {
+              "index": 4,
+              "title": "Mars launch windows",
+              "url": "https://www.planetary.org/articles/mars-launch-windows",
+              "favicon": "https://www.planetary.org/favicon.ico",
+              "published_date": "2026-02-11"
+            }
+          ],
+          "artifacts": [],
+          "error": null
+        },
+        {
+          "id": "call_l32",
+          "seq": 2,
+          "name": "web_search",
+          "args": {
+            "purpose": "Check the European rover's date.",
+            "query": "Rosalind Franklin rover launch date"
+          },
+          "mode": "run",
+          "duration_ms": 1500,
+          "result_count": 2,
+          "result_excerpt": "Web search results for 'Rosalind Franklin rover launch date'.",
+          "sources": [
+            {
+              "index": 5,
+              "title": "Rosalind Franklin rover",
+              "url": "https://www.esa.int/rosalind-franklin",
+              "favicon": "https://www.esa.int/favicon.ico",
+              "published_date": "2026-05-20"
+            },
+            {
+              "index": 6,
+              "title": "ExoMars timeline",
+              "url": "https://en.wikipedia.org/wiki/ExoMars",
+              "favicon": "https://en.wikipedia.org/favicon.ico"
+            }
+          ],
+          "artifacts": [],
+          "error": null
+        }
+      ],
+      "budget": {
+        "used": 2,
+        "max": 6
+      }
+    },
+    {
+      "v": 2,
+      "at": 4900,
+      "type": "step.start",
+      "id": "NODAGENT001:4",
+      "kind": "llm",
+      "node": "NODAGENT001",
+      "name": "Agent",
+      "node_type": "RESPONSE_GENERATOR",
+      "saves": "generated_response"
+    },
+    {
+      "v": 2,
+      "at": 5800,
+      "type": "step.progress",
+      "id": "NODAGENT001:4",
+      "first_token_ms": 900
+    },
+    {
+      "v": 2,
+      "at": 6900,
+      "type": "step.end",
+      "id": "NODAGENT001:4",
+      "kind": "llm",
+      "node": "NODAGENT001",
+      "name": "Agent",
+      "duration_ms": 2000,
+      "outcome": "answer",
+      "round": 4,
+      "maxRounds": 4,
+      "developer": {
+        "prompt_excerpt": "Compare the 2026 Mars rover missions and their launch dates."
+      },
+      "first_token_ms": 900
+    },
+    {
+      "v": 2,
+      "at": 7000,
+      "type": "turn.end",
+      "duration_ms": 7000,
+      "outcome": "completed",
+      "cited": [4, 5]
+    }
+  ],
+  "web_sources": [
+    {
+      "index": 4,
+      "title": "Mars launch windows",
+      "url": "https://www.planetary.org/articles/mars-launch-windows",
+      "favicon": "https://www.planetary.org/favicon.ico",
+      "published_date": "2026-02-11"
+    },
+    {
+      "index": 5,
+      "title": "Rosalind Franklin rover",
+      "url": "https://www.esa.int/rosalind-franklin",
+      "favicon": "https://www.esa.int/favicon.ico",
+      "published_date": "2026-05-20"
+    }
+  ]
+}

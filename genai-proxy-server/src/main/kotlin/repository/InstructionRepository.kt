@@ -18,8 +18,10 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.Put
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 
 /**
@@ -37,7 +39,7 @@ class InstructionRepository(
     private val instructionCache = ConcurrentHashMap<String, com.genflowly.models.Instruction>()
     private val INSTRUCTION_CACHE_MAX = 10_000
 
-    suspend fun getLatestInstructionVersion(id: String): Int? =
+    suspend fun getLatestInstructionVersion(id: String, consistent: Boolean = false): Int? =
         withContext(Dispatchers.IO) {
             // Guard: DynamoDB rejects an empty string as a key value. A blank id
             // means "no instruction selected" — treat as not-found, don't query.
@@ -51,6 +53,7 @@ class InstructionRepository(
                 )
                 .scanIndexForward(false) // Reverse order (descending version)
                 .limit(1)
+                .consistentRead(consistent)
                 .build()
 
             val response = dynamoDbClient.query(request)
@@ -58,7 +61,7 @@ class InstructionRepository(
             item[INSTRUCTION_VERSION_KEY]?.n()?.toInt()
         }
 
-    suspend fun getInstruction(instructionId: String, version: Int): com.genflowly.models.Instruction? =
+    suspend fun getInstruction(instructionId: String, version: Int, consistent: Boolean = false): com.genflowly.models.Instruction? =
         withContext(Dispatchers.IO) {
             // Guard: DynamoDB rejects an empty string as a key attribute value.
             // A blank instructionId means "no instruction selected" — treat as
@@ -77,6 +80,7 @@ class InstructionRepository(
             val request = GetItemRequest.builder()
                 .tableName(INSTRUCTION_TABLE)
                 .key(key)
+                .consistentRead(consistent)
                 .build()
 
             val response = dynamoDbClient.getItem(request)
@@ -92,31 +96,51 @@ class InstructionRepository(
             }
         }
 
+    /** Every version of [id], oldest first, read consistently. */
+    suspend fun listInstructionVersions(id: String): List<com.genflowly.models.Instruction> =
+        withContext(Dispatchers.IO) {
+            if (id.isBlank()) return@withContext emptyList()
+            dynamoDbClient.queryPaginator(
+                QueryRequest.builder()
+                    .tableName(INSTRUCTION_TABLE)
+                    .keyConditionExpression("$INSTRUCTION_ID_KEY = :id")
+                    .expressionAttributeValues(mapOf(":id" to AttributeValue.builder().s(id).build()))
+                    .consistentRead(true)
+                    .build()
+            ).items().mapNotNull(::itemToInstruction)
+        }
+
+    /** The write that adds [instruction] as a new version; refused when that version exists. */
+    fun instructionPut(instruction: com.genflowly.models.Instruction): TransactWriteItem =
+        TransactWriteItem.builder().put(
+            Put.builder()
+                .tableName(INSTRUCTION_TABLE)
+                .item(instructionItem(instruction))
+                .conditionExpression("attribute_not_exists(#id)")
+                .expressionAttributeNames(mapOf("#id" to INSTRUCTION_ID_KEY))
+                .build()
+        ).build()
+
+    private fun instructionItem(instruction: com.genflowly.models.Instruction): Map<String, AttributeValue> {
+        val itemMap = mutableMapOf(
+            INSTRUCTION_ID_KEY to AttributeValue.builder().s(instruction.id).build(),
+            INSTRUCTION_CREATOR_KEY to AttributeValue.builder().s(instruction.creator).build(),
+            INSTRUCTION_NAME_KEY to AttributeValue.builder().s(instruction.name).build(),
+            INSTRUCTION_CONTENT_KEY to AttributeValue.builder().s(instruction.instructions).build(),
+            INSTRUCTION_VERSION_KEY to AttributeValue.builder().n(instruction.version.toString()).build()
+        )
+        instruction.icon?.let { itemMap[DynamoDBConstants.INSTRUCTION_ICON_KEY] = AttributeValue.builder().s(it).build() }
+        instruction.color?.let { itemMap[DynamoDBConstants.INSTRUCTION_COLOR_KEY] = AttributeValue.builder().s(it).build() }
+        instruction.category?.let { itemMap[DynamoDBConstants.INSTRUCTION_CATEGORY_KEY] = AttributeValue.builder().s(it).build() }
+        if (!instruction.tags.isNullOrEmpty()) {
+            itemMap[DynamoDBConstants.INSTRUCTION_TAGS_KEY] = AttributeValue.builder().l(instruction.tags.map { AttributeValue.builder().s(it).build() }).build()
+        }
+        return withTimestamps(itemMap)
+    }
+
     suspend fun saveInstruction(instruction: com.genflowly.models.Instruction) = withContext(Dispatchers.IO) {
         try {
-            val itemMap = mutableMapOf(
-                INSTRUCTION_ID_KEY to AttributeValue.builder().s(instruction.id).build(),
-                INSTRUCTION_CREATOR_KEY to AttributeValue.builder().s(instruction.creator).build(),
-                INSTRUCTION_NAME_KEY to AttributeValue.builder().s(instruction.name).build(),
-                INSTRUCTION_CONTENT_KEY to AttributeValue.builder().s(instruction.instructions).build(),
-                INSTRUCTION_VERSION_KEY to AttributeValue.builder().n(instruction.version.toString()).build()
-            )
-
-            instruction.icon?.let {
-                itemMap[DynamoDBConstants.INSTRUCTION_ICON_KEY] = AttributeValue.builder().s(it).build()
-            }
-            instruction.color?.let {
-                itemMap[DynamoDBConstants.INSTRUCTION_COLOR_KEY] = AttributeValue.builder().s(it).build()
-            }
-            instruction.category?.let {
-                itemMap[DynamoDBConstants.INSTRUCTION_CATEGORY_KEY] = AttributeValue.builder().s(it).build()
-            }
-            if (!instruction.tags.isNullOrEmpty()) {
-                val tagList = instruction.tags.map { AttributeValue.builder().s(it).build() }
-                itemMap[DynamoDBConstants.INSTRUCTION_TAGS_KEY] = AttributeValue.builder().l(tagList).build()
-            }
-
-            val item = withTimestamps(itemMap)
+            val item = instructionItem(instruction)
 
             val putReq = PutItemRequest.builder()
                 .tableName(INSTRUCTION_TABLE)

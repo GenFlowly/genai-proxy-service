@@ -2,7 +2,11 @@ package com.genflowly.activity.admin
 
 import com.genflowly.Routes
 import com.genflowly.config.AppConfig
-import com.genflowly.models.api.ErrorResponse
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.ReportMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ReportStatus
 import com.genflowly.models.api.ResolveContentReportRequest
 import com.genflowly.models.api.StatusResponse
@@ -41,12 +45,12 @@ fun Route.registerContentReportsAdminRoutes(
                 val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: DEFAULT_PAGE_SIZE
                 call.respond(contentReportService.listReports(status, limit, call.request.queryParameters["cursor"]))
             } catch (e: IllegalArgumentException) {
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = e.message ?: "Invalid request"))
+                call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             } catch (e: IllegalStateException) {
                 // requireAdminCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to list content reports", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondInternalError(e)
             }
         }
 
@@ -59,18 +63,18 @@ fun Route.registerContentReportsAdminRoutes(
                 contentReportService.resolveReport(adminId, entityId, reporter, request)
                 call.respond(StatusResponse("success"))
             } catch (e: ReportNotFoundException) {
-                call.respond(HttpStatusCode.NotFound, ErrorResponse(error = e.message.orEmpty()))
+                call.respondError(HttpStatusCode.NotFound, e, ReportMessage.REPORT_NOT_FOUND)
             } catch (e: ReportAlreadyResolvedException) {
-                call.respond(HttpStatusCode.Conflict, ErrorResponse(error = e.message.orEmpty()))
+                call.respondError(HttpStatusCode.Conflict, e, ReportMessage.REPORT_ALREADY_RESOLVED)
             } catch (e: SerializationException) {
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Invalid request format"))
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             } catch (e: BadRequestException) {
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Invalid request format"))
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             } catch (e: IllegalStateException) {
                 // requireAdminCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to resolve a content report", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondInternalError(e)
             }
         }
     }

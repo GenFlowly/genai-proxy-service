@@ -1,9 +1,13 @@
 package com.genflowly.service
 
+import com.genflowly.messages.HasServerMessage
+import com.genflowly.messages.ServerMessage
 import java.text.Normalizer
 import java.util.Locale
 
-class ContentBlockedException(message: String) : Exception(message)
+class ContentBlockedException(override val serverMessage: ServerMessage) : Exception(serverMessage.english), HasServerMessage {
+    override val params = emptyMap<String, String>()
+}
 
 /**
  * Word-list check on content about to become visible to someone else. Text is

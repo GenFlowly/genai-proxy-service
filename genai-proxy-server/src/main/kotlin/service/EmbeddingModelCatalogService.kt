@@ -2,6 +2,8 @@ package com.genflowly.service
 
 import com.genflowly.DynamoDBConstants.AI_VENDOR_KEY
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
+import com.genflowly.messages.KeyMessage
+import com.genflowly.messages.invalidInput
 import com.genflowly.models.EmbeddingVendor
 import com.genflowly.providers.KMSProvider
 import com.genflowly.providers.RetrievalServerClient
@@ -235,22 +237,20 @@ class EmbeddingModelCatalogService(
     suspend fun assertModelSupported(customerId: String, modelName: String?) {
         if (modelName.isNullOrBlank()) return
         val vendor = vendorForModel(modelName)
-            ?: throw IllegalArgumentException("Unknown embedding model '$modelName'")
+            ?: invalidInput(KeyMessage.KEY_EMBEDDING_MODEL_UNKNOWN, "model" to modelName)
         val key = decryptedKeyFor(customerId, vendor)
-            ?: throw IllegalArgumentException(
-                "No ${vendor.name} embedding key is configured — add the key before selecting a $vendor model"
-            )
+            ?: invalidInput(KeyMessage.KEY_EMBEDDING_KEY_MISSING, "vendor" to vendor.name)
         val valid = when (val catalog = getCatalog(customerId, vendor, key)) {
             is EmbeddingCatalog.Models -> catalog.models
-            EmbeddingCatalog.KeyCannotEmbed -> throw IllegalArgumentException(
-                "Your ${vendor.name} key cannot run embeddings — update the key's permissions or save a different key"
-            )
+            EmbeddingCatalog.KeyCannotEmbed -> invalidInput(KeyMessage.KEY_EMBEDDING_KEY_CANNOT_EMBED, "vendor" to vendor.name)
             EmbeddingCatalog.Undetermined -> return // undetermined -> don't block
         }
         if (modelName !in valid) {
-            throw IllegalArgumentException(
-                "Embedding model '$modelName' is not supported by your ${vendor.name} key. " +
-                    "Supported: ${valid.joinToString(", ")}"
+            invalidInput(
+                KeyMessage.KEY_EMBEDDING_MODEL_UNSUPPORTED,
+                "model" to modelName,
+                "vendor" to vendor.name,
+                "supported" to valid.joinToString(", ")
             )
         }
     }

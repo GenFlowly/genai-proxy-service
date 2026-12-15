@@ -22,6 +22,8 @@ dependencies {
     implementation("io.ktor:ktor-server-netty")
     implementation("io.ktor:ktor-server-core")
     implementation("io.ktor:ktor-server-config-yaml")
+    // Agent specs (YAML import/export with line numbers)
+    implementation("org.yaml:snakeyaml:2.3")
     testImplementation("io.ktor:ktor-server-test-host")
     testImplementation(kotlin("test"))
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")

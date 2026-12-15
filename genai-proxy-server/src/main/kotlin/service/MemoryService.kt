@@ -1,6 +1,10 @@
 package com.genflowly.service
 
 import com.genflowly.di.AppScope
+import com.genflowly.messages.HasServerMessage
+import com.genflowly.messages.MemoryMessage
+import com.genflowly.messages.ServerMessage
+import com.genflowly.messages.params
 import com.genflowly.models.api.CopyMemoryRequest
 import com.genflowly.models.api.CreateMemoryRequest
 import com.genflowly.models.api.CustomerMemory
@@ -19,7 +23,9 @@ import com.genflowly.models.api.isProfile
 import com.genflowly.observability.Metrics
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.MemoryChangeCause
+import com.genflowly.repository.MemoryHistory
 import com.genflowly.repository.MemoryRepository
+import com.genflowly.repository.MemorySnapshot
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.PurgeRepository
 import kotlinx.coroutines.CancellationException
@@ -29,13 +35,22 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import org.slf4j.LoggerFactory
 
-class MemoryNotFoundException(memoryId: String) : Exception("Memory $memoryId not found")
+class MemoryNotFoundException : Exception(MemoryMessage.MEMORY_NOT_FOUND.english), HasServerMessage {
+    override val serverMessage = MemoryMessage.MEMORY_NOT_FOUND
+    override val params = emptyMap<String, String>()
+}
 
 /** The memory changed since the caller read it; reload and try again. */
-class MemoryConflictException(message: String) : Exception(message)
+class MemoryConflictException(
+    override val serverMessage: ServerMessage,
+    override val params: Map<String, String> = emptyMap(),
+) : Exception(serverMessage.text(params)), HasServerMessage
 
 /** The request doesn't make sense for this memory (wrong place, already there, bad text). */
-class MemoryRequestException(message: String) : Exception(message)
+class MemoryRequestException(
+    override val serverMessage: ServerMessage,
+    override val params: Map<String, String> = emptyMap(),
+) : Exception(serverMessage.text(params)), HasServerMessage
 
 /** The customer's memory switches, resolved: true means the customer allows it. */
 data class MemorySettings(
@@ -95,7 +110,11 @@ class MemoryService(
         GetMemoriesResponse(memories = memoryRepository.getMemories(customerId).sortedByDescending { it.updatedAt })
 
     suspend fun getMemory(customerId: String, memoryId: String): CustomerMemory =
-        memoryRepository.getMemory(customerId, memoryId) ?: throw MemoryNotFoundException(memoryId)
+        memoryRepository.getMemory(customerId, memoryId) ?: throw MemoryNotFoundException()
+
+    /** The memory with its history in the versioning system (moved there now if it wasn't). */
+    suspend fun versionedMemory(customerId: String, memoryId: String): CustomerMemory =
+        memoryRepository.ensureVersioned(customerId, getMemory(customerId, memoryId)) ?: throw MemoryNotFoundException()
 
     /** A memory the customer wrote: version 1, applying in Profile or one project. */
     suspend fun createMemory(customerId: String, request: CreateMemoryRequest): CustomerMemory {
@@ -117,10 +136,10 @@ class MemoryService(
 
     /** Saves the customer's text as a new version; earlier versions are never changed. */
     suspend fun editMemory(customerId: String, memoryId: String, request: EditMemoryRequest): CustomerMemory {
-        val memory = getMemory(customerId, memoryId)
+        val memory = versionedMemory(customerId, memoryId)
         val text = validText(request.text)
         if (request.baseVersion != memory.version) {
-            throw MemoryConflictException("Version ${memory.version} was saved after the one you edited")
+            throw MemoryConflictException(MemoryMessage.MEMORY_VERSION_CONFLICT, params("version" to memory.version))
         }
         if (text == memory.text) return memory
         if (!memoryRepository.updateMemoryText(customerId, memory, text, MemoryChangeCause(MemoryChangeType.EDITED_BY_YOU))) {
@@ -141,7 +160,7 @@ class MemoryService(
         val memory = getMemory(customerId, memoryId)
         val current = memory.placements
         val from = current.firstOrNull { it.projectId == request.fromProjectId }
-            ?: throw MemoryRequestException("The memory doesn't apply there")
+            ?: throw MemoryRequestException(MemoryMessage.MEMORY_NOT_APPLIED_THERE)
         request.toProjectId?.let { requireProject(customerId, it) }
         val target = MemoryPlacement(request.toProjectId, request.kind)
         val next = when {
@@ -149,7 +168,7 @@ class MemoryService(
             from.projectId == null -> listOf(target)
             else -> current.filter { it.projectId != from.projectId && it.projectId != target.projectId } + target
         }
-        if (next.toSet() == current.toSet()) throw MemoryRequestException("The memory already applies there")
+        if (next.toSet() == current.toSet()) throw MemoryRequestException(MemoryMessage.MEMORY_ALREADY_APPLIED_THERE)
         val moved = if (target.projectId == null) current else listOf(from)
         if (!memoryRepository.setPlacements(
                 customerId, memory, next, MemoryChangeCause(MemoryChangeType.MOVED), from = moved, to = listOf(target)
@@ -167,11 +186,11 @@ class MemoryService(
      */
     suspend fun copyMemory(customerId: String, memoryId: String, request: CopyMemoryRequest): CustomerMemory {
         val memory = getMemory(customerId, memoryId)
-        if (memory.isProfile()) throw MemoryRequestException("Profile memories already apply in every project")
+        if (memory.isProfile()) throw MemoryRequestException(MemoryMessage.MEMORY_PROFILE_ALREADY_EVERYWHERE)
         val from = memory.placements.firstOrNull { it.projectId == request.fromProjectId }
-            ?: throw MemoryRequestException("The memory doesn't apply there")
+            ?: throw MemoryRequestException(MemoryMessage.MEMORY_NOT_APPLIED_THERE)
         if (memory.placements.any { it.projectId == request.toProjectId }) {
-            throw MemoryRequestException("The memory already applies in that project")
+            throw MemoryRequestException(MemoryMessage.MEMORY_ALREADY_IN_PROJECT)
         }
         requireProject(customerId, request.toProjectId)
         val target = MemoryPlacement(request.toProjectId, request.kind)
@@ -201,7 +220,7 @@ class MemoryService(
         val memory = getMemory(customerId, memoryId)
         if (projectId != null) {
             val placement = memory.placements.firstOrNull { it.projectId == projectId }
-                ?: throw MemoryRequestException("The memory doesn't apply in that project")
+                ?: throw MemoryRequestException(MemoryMessage.MEMORY_NOT_IN_PROJECT)
             if (memory.placements.size > 1) {
                 if (!memoryRepository.setPlacements(
                         customerId, memory, memory.placements - placement,
@@ -237,7 +256,10 @@ class MemoryService(
             } catch (e: Exception) {
                 logger.error("Error deleting memory history for $customerId", e)
             }
-            memoryIds.forEach { memoryVectorService.delete(customerId, it) }
+            memoryIds.forEach {
+                memoryVectorService.delete(customerId, it)
+                memoryRepository.deleteVersions(it)
+            }
         }
         logger.info("Deleted {} memories for customer {}", memoryIds.size, customerId)
         return memoryIds.size
@@ -267,9 +289,10 @@ class MemoryService(
      * disappear with the conversation.
      */
     suspend fun getMemoryDetail(customerId: String, memoryId: String): MemoryDetailResponse {
-        val memory = getMemory(customerId, memoryId)
-        val stored = memoryRepository.getChanges(customerId, memoryId)
-        val changes = if (memory.tracked) stored else listOf(legacyBaseline(memory)) + stored
+        val memory = versionedMemory(customerId, memoryId)
+        val rows = memoryRepository.versionsOf(memoryId)
+        val texts = rows.associate { it.version to MemorySnapshot.decode(it.snapshot)?.text }
+        val changes = MemoryHistory.changesOf(rows)
         val conversations = conversationInfo(customerId, changes.mapNotNull { it.conversationId })
         val enriched = coroutineScope {
             changes.map { change ->
@@ -285,7 +308,7 @@ class MemoryService(
         }.reversed()
         return MemoryDetailResponse(
             memory = memory,
-            versions = enriched.filter { it.version != null }.sortedByDescending { it.version },
+            versions = enriched.map { it.copy(text = texts[it.version] ?: it.text) }.sortedByDescending { it.version },
             changes = enriched,
         )
     }
@@ -298,9 +321,9 @@ class MemoryService(
      */
     suspend fun getInference(customerId: String, memoryId: String, runId: String): MemoryInferenceResponse {
         val memory = getMemory(customerId, memoryId)
-        val run = memoryRepository.getRun(customerId, runId) ?: throw MemoryNotFoundException(memoryId)
-        val change = memoryRepository.getChanges(customerId, memoryId).lastOrNull { it.runId == runId }
-        if (change == null && run.operations.none { it.memoryId == memoryId }) throw MemoryNotFoundException(memoryId)
+        val run = memoryRepository.getRun(customerId, runId) ?: throw MemoryNotFoundException()
+        val change = MemoryHistory.changesOf(memoryRepository.versionsOf(memoryId)).lastOrNull { it.runId == runId }
+        if (change == null && run.operations.none { it.memoryId == memoryId }) throw MemoryNotFoundException()
         val existing = memoryRepository.getMemories(customerId).map { it.memoryId }.toSet()
         val operations = run.operations.map { op ->
             if (op.op != "DELETE" && op.memoryId != null && op.memoryId !in existing) {
@@ -360,9 +383,9 @@ class MemoryService(
     }
 
     private suspend fun deleteEverywhere(customerId: String, memoryId: String) {
-        // The conversations that learned it and the runs that wrote it, read before its change log goes
+        // The conversations that learned it and the runs that wrote it, read before its history goes
         val changes = try {
-            memoryRepository.getChanges(customerId, memoryId)
+            MemoryHistory.changesOf(memoryRepository.versionsOf(memoryId)) + memoryRepository.getChanges(customerId, memoryId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -370,7 +393,7 @@ class MemoryService(
         }
         val conversationIds = changes.mapNotNull { it.conversationId }.distinct()
         val runIds = changes.mapNotNull { it.runId }.distinct()
-        if (!memoryRepository.deleteMemory(customerId, memoryId)) throw MemoryNotFoundException(memoryId)
+        if (!memoryRepository.deleteMemory(customerId, memoryId)) throw MemoryNotFoundException()
         // Off the request path, like the history purge: the replies that listed
         // it stop showing it
         appScope.launch {
@@ -404,7 +427,41 @@ class MemoryService(
                 logger.error("Error deleting history of memory $memoryId", e)
             }
             memoryVectorService.delete(customerId, memoryId)
+            memoryRepository.deleteVersions(memoryId)
         }
+    }
+
+    /** Re-encodes the memory for search after its text changed. */
+    fun reindex(customerId: String, memoryId: String) {
+        appScope.launch {
+            memoryRepository.getMemory(customerId, memoryId)?.let { memoryVectorService.encode(customerId, it) }
+        }
+    }
+
+    /** Where [placements] apply, in words: "Profile · core", "Project Launch · episodic". */
+    suspend fun placementLabels(customerId: String, placements: List<MemoryPlacement>): String =
+        placements.map { placement ->
+            val where = placement.projectId?.let { id -> "Project ${projectRepository.getProject(customerId, id)?.name ?: id}" } ?: "Profile"
+            "$where · ${placement.kind.name.lowercase()}"
+        }.joinToString("\n")
+
+    /**
+     * Moves every memory's old change log into its versions, for memories
+     * nobody has opened since versions began. Dry run unless [apply].
+     */
+    suspend fun migrateHistory(apply: Boolean): MemoryHistoryMigrationReport {
+        val pending = memoryRepository.scanUnversioned()
+        var moved = 0
+        if (apply) pending.forEach { (customerId, memory) ->
+            if (memoryRepository.ensureVersioned(customerId, memory) != null) moved++
+        }
+        logger.info("Memory history migration (apply={}): {} memories pending, {} moved", apply, pending.size, moved)
+        return MemoryHistoryMigrationReport(
+            pending = pending.size,
+            customers = pending.map { it.first }.distinct().size,
+            moved = moved,
+            applied = apply,
+        )
     }
 
     /** Runs outlive a memory because they explain its siblings, so they keep only that it existed. */
@@ -419,18 +476,18 @@ class MemoryService(
 
     /** Why a conditional write was refused: the memory is gone, or it changed. */
     private suspend fun refusal(customerId: String, memoryId: String): Exception =
-        if (memoryRepository.getMemory(customerId, memoryId) == null) MemoryNotFoundException(memoryId)
-        else MemoryConflictException("The memory changed while you were editing it")
+        if (memoryRepository.getMemory(customerId, memoryId) == null) MemoryNotFoundException()
+        else MemoryConflictException(MemoryMessage.MEMORY_CHANGED_WHILE_EDITING)
 
-    private suspend fun requireProject(customerId: String, projectId: String) {
+    internal suspend fun requireProject(customerId: String, projectId: String) {
         projectRepository.getProject(customerId, projectId)
-            ?: throw MemoryRequestException("Project $projectId not found")
+            ?: throw MemoryRequestException(MemoryMessage.MEMORY_PROJECT_NOT_FOUND, params("projectId" to projectId))
     }
 
-    private fun validText(text: String): String {
+    internal fun validText(text: String): String {
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) throw MemoryRequestException("A memory needs some text")
-        if (trimmed.length > MAX_TEXT_CHARS) throw MemoryRequestException("A memory is at most $MAX_TEXT_CHARS characters")
+        if (trimmed.isEmpty()) throw MemoryRequestException(MemoryMessage.MEMORY_TEXT_BLANK)
+        if (trimmed.length > MAX_TEXT_CHARS) throw MemoryRequestException(MemoryMessage.MEMORY_TEXT_TOO_LONG, params("max" to MAX_TEXT_CHARS))
         return trimmed
     }
 
@@ -469,24 +526,22 @@ class MemoryService(
         return if (text.length <= MAX_QUOTE_CHARS) text else text.take(MAX_QUOTE_CHARS).trimEnd() + "…"
     }
 
-    private fun legacyBaseline(memory: CustomerMemory) = MemoryChange(
-        changeId = LEGACY_CHANGE_ID,
-        type = MemoryChangeType.LEGACY,
-        createdAt = memory.createdAt,
-        version = 1,
-        text = memory.text,
-        sourceType = memory.sourceType,
-        conversationId = memory.sourceId.takeIf { memory.sourceType == MemorySourceType.CONVERSATION },
-        noteKey = memory.sourceId.takeIf { memory.sourceType == MemorySourceType.NOTE },
-    )
-
     companion object {
         const val MAX_TEXT_CHARS = 500
         const val MAX_QUOTE_CHARS = 280
         const val MAX_USAGE_PAGE = 50
-        const val LEGACY_CHANGE_ID = "legacy"
     }
 }
+
+@kotlinx.serialization.Serializable
+data class MemoryHistoryMigrationReport(
+    /** Memories whose history wasn't in versions yet. */
+    val pending: Int,
+    val customers: Int,
+    /** Memories moved by this run (0 on a dry run). */
+    val moved: Int,
+    val applied: Boolean,
+)
 
 /**
  * A message as a one-paragraph quote: markdown marks, code fences, links and

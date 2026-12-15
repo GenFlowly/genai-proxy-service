@@ -1,7 +1,10 @@
 package com.genflowly.activity.admin
 
 import com.genflowly.Routes
-import com.genflowly.models.api.ErrorResponse
+import com.genflowly.messages.AdminMessage
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.config.AppConfig
 import com.genflowly.service.AIModelsService
 import com.genflowly.service.CustomerProfileService
@@ -52,10 +55,7 @@ fun Route.registerSystemVendorApiKeysRoutes(
                 // requireAdminCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to refresh model catalog", e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    ErrorResponse(error = "Internal server error")
-                )
+                call.respondInternalError(e)
             }
         }
 
@@ -67,9 +67,8 @@ fun Route.registerSystemVendorApiKeysRoutes(
                 val aiVendor = try {
                     com.genflowly.models.AIVendor.valueOf(request.aiVendor)
                 } catch (e: IllegalArgumentException) {
-                    return@post call.respond(
-                        HttpStatusCode.BadRequest,
-                        ErrorResponse(error = "Unknown AI vendor: ${request.aiVendor}")
+                    return@post call.respondMessage(
+                        HttpStatusCode.BadRequest, AdminMessage.ADMIN_AI_VENDOR_UNKNOWN, "vendor" to request.aiVendor
                     )
                 }
 
@@ -83,15 +82,12 @@ fun Route.registerSystemVendorApiKeysRoutes(
                 )
                 call.respond(StoreSystemVendorApiKeyResponse(apiKeyStatus = apiKeyStatus))
             } catch (e: SerializationException) {
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Invalid request format"))
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             } catch (e: IllegalStateException) {
                 // requireAdminCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to store system API key", e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    ErrorResponse(error = "Internal server error")
-                )
+                call.respondInternalError(e)
             }
         }
 
@@ -104,10 +100,7 @@ fun Route.registerSystemVendorApiKeysRoutes(
                 // requireAdminCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to list system API key statuses", e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    ErrorResponse(error = "Internal server error")
-                )
+                call.respondInternalError(e)
             }
         }
 
@@ -115,24 +108,21 @@ fun Route.registerSystemVendorApiKeysRoutes(
             try {
                 call.requireAdminCustomerId(customerProfileService, appConfig)
                 val vendorParam = call.request.queryParameters["aiVendor"]
-                    ?: return@get call.respond(
-                        HttpStatusCode.BadRequest,
-                        ErrorResponse(error = "Missing aiVendor")
+                    ?: return@get call.respondMessage(
+                        HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "aiVendor"
                     )
 
                 val aiVendor = try {
                     com.genflowly.models.AIVendor.valueOf(vendorParam)
                 } catch (e: IllegalArgumentException) {
-                    return@get call.respond(
-                        HttpStatusCode.BadRequest,
-                        ErrorResponse(error = "Unknown AI vendor: $vendorParam")
+                    return@get call.respondMessage(
+                        HttpStatusCode.BadRequest, AdminMessage.ADMIN_AI_VENDOR_UNKNOWN, "vendor" to vendorParam
                     )
                 }
 
                 val apiKey = systemApiKeyService.getSystemApiKeyForVendor(aiVendor)
-                    ?: return@get call.respond(
-                        HttpStatusCode.NotFound,
-                        ErrorResponse(error = "No system API key stored for vendor $vendorParam")
+                    ?: return@get call.respondMessage(
+                        HttpStatusCode.NotFound, AdminMessage.ADMIN_SYSTEM_API_KEY_NOT_FOUND, "vendor" to vendorParam
                     )
 
                 val modelList = aiModelsService.getModelsWithApiKey(aiVendor, apiKey)
@@ -146,10 +136,7 @@ fun Route.registerSystemVendorApiKeysRoutes(
                 // requireAdminCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to list models for system API key", e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    ErrorResponse(error = "Internal server error")
-                )
+                call.respondInternalError(e)
             }
         }
 
@@ -161,23 +148,16 @@ fun Route.registerSystemVendorApiKeysRoutes(
                 val aiVendor = try {
                     com.genflowly.models.AIVendor.valueOf(request.aiVendor)
                 } catch (e: IllegalArgumentException) {
-                    return@post call.respond(
-                        HttpStatusCode.BadRequest,
-                        ErrorResponse(error = "Unknown AI vendor: ${request.aiVendor}")
+                    return@post call.respondMessage(
+                        HttpStatusCode.BadRequest, AdminMessage.ADMIN_AI_VENDOR_UNKNOWN, "vendor" to request.aiVendor
                     )
                 }
 
                 if (request.model.isBlank()) {
-                    return@post call.respond(
-                        HttpStatusCode.BadRequest,
-                        ErrorResponse(error = "Model must not be blank")
-                    )
+                    return@post call.respondMessage(HttpStatusCode.BadRequest, AdminMessage.ADMIN_MODEL_BLANK)
                 }
                 if (request.priority < 1) {
-                    return@post call.respond(
-                        HttpStatusCode.BadRequest,
-                        ErrorResponse(error = "Priority must be >= 1")
-                    )
+                    return@post call.respondMessage(HttpStatusCode.BadRequest, AdminMessage.ADMIN_PRIORITY_TOO_LOW)
                 }
 
                 logger.info(
@@ -187,22 +167,18 @@ fun Route.registerSystemVendorApiKeysRoutes(
                 try {
                     systemApiKeyService.updateSystemVendorConfig(aiVendor.name, request.model, request.priority)
                 } catch (e: software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException) {
-                    return@post call.respond(
-                        HttpStatusCode.Conflict,
-                        ErrorResponse(error = "No system API key stored for vendor ${aiVendor.name}")
+                    return@post call.respondMessage(
+                        HttpStatusCode.Conflict, AdminMessage.ADMIN_SYSTEM_API_KEY_NOT_FOUND, "vendor" to aiVendor.name
                     )
                 }
                 call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
             } catch (e: SerializationException) {
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Invalid request format"))
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             } catch (e: IllegalStateException) {
                 // requireAdminCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to store system vendor config", e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    ErrorResponse(error = "Internal server error")
-                )
+                call.respondInternalError(e)
             }
         }
 
@@ -210,17 +186,15 @@ fun Route.registerSystemVendorApiKeysRoutes(
             try {
                 val customerId = call.requireAdminCustomerId(customerProfileService, appConfig)
                 val vendorParam = call.parameters["aiVendor"]
-                    ?: return@delete call.respond(
-                        HttpStatusCode.BadRequest,
-                        ErrorResponse(error = "Missing aiVendor")
+                    ?: return@delete call.respondMessage(
+                        HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "aiVendor"
                     )
 
                 val aiVendor = try {
                     com.genflowly.models.AIVendor.valueOf(vendorParam)
                 } catch (e: IllegalArgumentException) {
-                    return@delete call.respond(
-                        HttpStatusCode.BadRequest,
-                        ErrorResponse(error = "Unknown AI vendor: $vendorParam")
+                    return@delete call.respondMessage(
+                        HttpStatusCode.BadRequest, AdminMessage.ADMIN_AI_VENDOR_UNKNOWN, "vendor" to vendorParam
                     )
                 }
 
@@ -231,10 +205,7 @@ fun Route.registerSystemVendorApiKeysRoutes(
                 // requireAdminCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to delete system API key", e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    ErrorResponse(error = "Internal server error")
-                )
+                call.respondInternalError(e)
             }
         }
     }

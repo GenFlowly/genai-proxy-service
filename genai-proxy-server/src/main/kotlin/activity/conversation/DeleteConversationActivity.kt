@@ -1,6 +1,10 @@
 package com.genflowly.activity.conversation
 
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.StatusResponse
 import com.genflowly.service.ConversationManagementService
@@ -55,9 +59,10 @@ fun Route.registerDeleteConversationRoutes(
                 val conversationId = call.parameters["conversationId"]
 
                 if (conversationId.isNullOrBlank()) {
-                    return@delete call.respond(
+                    return@delete call.respondMessage(
                         HttpStatusCode.BadRequest,
-                        mapOf("error" to "Missing conversationId")
+                        GeneralMessage.MISSING_PARAMETER,
+                        "name" to "conversationId"
                     )
                 }
 
@@ -69,13 +74,10 @@ fun Route.registerDeleteConversationRoutes(
                 call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
             } catch (e: SecurityException) {
                 logger.warn("Unauthorized conversation delete attempt: {}", e.message)
-                call.respond(HttpStatusCode.Forbidden, mapOf("error" to (e.message ?: "Forbidden")))
+                call.respondError(HttpStatusCode.Forbidden, e, GeneralMessage.FORBIDDEN)
             } catch (e: Exception) {
                 logger.error("Unexpected error in Delete Conversation controller: {}", e.message, e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    mapOf("error" to "Internal server error: ${e.message}")
-                )
+                call.respondInternalError(e)
             }
         }
     }

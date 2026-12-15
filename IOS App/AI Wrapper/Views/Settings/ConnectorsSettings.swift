@@ -512,7 +512,7 @@ struct ConnectorsSettingsView: View {
             if result["ok"]?.boolean == true {
                 preview = result
             } else {
-                previewError = result["error"]?.string ?? L("settingsPage.connectorsSettings.previewErrorToast")
+                previewError = serverMessageText(ServerMessage(json: result), fallback: L("settingsPage.connectorsSettings.previewErrorToast"))
             }
         } catch {
             previewError = error.localizedDescription
@@ -569,7 +569,7 @@ struct ConnectorsSettingsView: View {
                 discovery = result
                 label = result["server_name"]?.string ?? ""
             } else {
-                discoverError = result["error"]?.string ?? L("settingsPage.connectorsSettings.discoverErrorToast")
+                discoverError = serverMessageText(ServerMessage(json: result), fallback: L("settingsPage.connectorsSettings.discoverErrorToast"))
             }
         } catch {
             discoverError = error.localizedDescription

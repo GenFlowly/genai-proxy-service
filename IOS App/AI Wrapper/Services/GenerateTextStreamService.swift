@@ -22,10 +22,112 @@ struct StreamMetadata {
     var instructionId: String?
 }
 
-/// Human-in-the-loop request from a durable run paused on an in-graph interrupt().
+/// What a run paused on an in-graph interrupt() asks the person (the `ai` frame): an
+/// Approval step's decision, a flagged tool call's, or a typed reply (ask_user, an old Human
+/// check). Every request names the id its answer carries (RunRequest in the web library).
 struct AwaitingInput: Equatable {
+    enum Kind: String {
+        case approval
+        case toolApproval = "tool_approval"
+        case askUser = "ask_user"
+        case humanInput = "human_input"
+    }
+
+    /// One argument of a tool call, as the person reads it.
+    struct ToolArg: Equatable {
+        let key: String
+        let value: String
+    }
+
+    var kind: Kind = .humanInput
+    var requestId: String?
     var prompt: String?
     var runId: String?
+    /// An Approval step: its question, the step whose response it shows, its round and cap,
+    /// and whether Ask for changes is on offer.
+    var question: String?
+    var shownName: String?
+    /// The shown step's response, exactly as it wrote it.
+    var content: String?
+    var round: Int?
+    var maxRounds: Int?
+    var canChange = false
+    /// A flagged tool call: the tool, its name in the apps, its exact arguments, and which
+    /// call of how many in its round.
+    var tool: String?
+    var label: String?
+    var args: [ToolArg] = []
+    var index: Int?
+    var count: Int?
+
+    var isDecision: Bool { kind == .approval || kind == .toolApproval }
+
+    /// The longest note the server takes; a longer one counts as Reject.
+    static let noteMaxChars = 2000
+
+    init(prompt: String? = nil, runId: String? = nil) {
+        self.prompt = prompt
+        self.runId = runId
+    }
+
+    init(frame v: [String: Any]) {
+        kind = Kind(rawValue: v["type"] as? String ?? "") ?? .humanInput
+        requestId = v["request_id"] as? String
+        prompt = v["prompt"] as? String
+        runId = (v["run_id"] as? String) ?? (v["runId"] as? String)
+        question = v["question"] as? String
+        shownName = v["shown_name"] as? String
+        content = v["content"] as? String
+        round = v["round"] as? Int
+        maxRounds = v["max_rounds"] as? Int
+        canChange = v["can_change"] as? Bool ?? false
+        tool = v["tool"] as? String
+        label = v["label"] as? String
+        index = v["index"] as? Int
+        count = v["count"] as? Int
+        args = Self.toolArgs(v["args"] as? [String: Any] ?? [:])
+    }
+
+    /// Known arguments first, in the order a search reads; the reason last.
+    static let argOrder = ["query", "include_domains", "exclude_domains", "days", "topic", "search_depth"]
+
+    static func toolArgs(_ args: [String: Any]) -> [ToolArg] {
+        func rank(_ key: String) -> Int {
+            if key == "purpose" { return 1000 }
+            return argOrder.firstIndex(of: key) ?? 500
+        }
+        return args.compactMap { key, value -> ToolArg? in
+            let text: String
+            switch value {
+            case let s as String: text = s
+            case let list as [Any]: text = list.map { "\($0)" }.joined(separator: ", ")
+            case is NSNull: return nil
+            case let object as [String: Any]:
+                let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+                text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            default: text = "\(value)"
+            }
+            return text.isEmpty ? nil : ToolArg(key: key, value: text)
+        }
+        .sorted { (rank($0.key), $0.key) < (rank($1.key), $1.key) }
+    }
+
+    /// The answer body: a decision (a note with Ask for changes), naming the request.
+    func decision(_ decision: String, note: String? = nil) -> [String: String] {
+        var body = ["decision": decision]
+        if let requestId { body["request_id"] = requestId }
+        if decision == "changes", let note = note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+            body["note"] = note
+        }
+        return body
+    }
+
+    /// The answer body for a typed reply, naming the request.
+    func reply(_ text: String) -> [String: String] {
+        var body = ["reply": text]
+        if let requestId { body["request_id"] = requestId }
+        return body
+    }
 }
 
 /// Handlers for the NDJSON frames — one place for the frame vocabulary.
@@ -89,14 +191,18 @@ enum GenerateTextStreamService {
             }
         case "ai":
             if let v = msg["v"] as? [String: Any] {
-                cb.onAwaitingInput(AwaitingInput(prompt: v["prompt"] as? String, runId: (v["run_id"] as? String) ?? (v["runId"] as? String)))
+                cb.onAwaitingInput(AwaitingInput(frame: v))
             }
         case "err":
-            throw StreamGenerationError(message: (msg["v"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? L("conversation.response.generationFailedDefault"))
+            throw StreamGenerationError(message: serverMessageText(
+                ServerMessage(frame: msg, textField: "v"), fallback: L("conversation.response.generationFailedDefault")
+            ))
         case "done":
             if (msg["status"] as? String) == "cancelled" { cb.onStopReason(StopReasonNote.cancelled) }
             if (msg["status"] as? String) == "error" {
-                throw StreamGenerationError(message: (msg["m"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? L("conversation.response.generationFailedDefault"))
+                throw StreamGenerationError(message: serverMessageText(
+                    ServerMessage(frame: msg, textField: "m"), fallback: L("conversation.response.generationFailedDefault")
+                ))
             }
             if let seq { cb.onSeq(seq) }
             return true

@@ -5,6 +5,7 @@ import java.time.Duration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import mu.KLogger
+import software.amazon.awssdk.core.sync.RequestBody
 import software.amazon.awssdk.services.s3.S3Client
 import software.amazon.awssdk.services.s3.model.Delete
 import software.amazon.awssdk.services.s3.model.DeleteObjectsRequest
@@ -75,6 +76,26 @@ class S3Provider(
         } catch (e: Exception) {
             logger.error(e) { "Failed to head S3 object $key" }
             throw e
+        }
+    }
+
+    /** Stores [text] at [key]. */
+    suspend fun putText(key: String, text: String, contentType: String = "application/json") = withContext(Dispatchers.IO) {
+        requireBucket()
+        s3Client.putObject(
+            PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType).build(),
+            RequestBody.fromString(text),
+        )
+        Unit
+    }
+
+    /** The text at [key], or null when there is none. */
+    suspend fun getText(key: String): String? = withContext(Dispatchers.IO) {
+        requireBucket()
+        try {
+            s3Client.getObjectAsBytes(GetObjectRequest.builder().bucket(bucket).key(key).build()).asUtf8String()
+        } catch (e: NoSuchKeyException) {
+            null
         }
     }
 

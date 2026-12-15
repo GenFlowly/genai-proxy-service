@@ -2,8 +2,13 @@ package com.genflowly.activity.admin
 
 import com.genflowly.Routes
 import com.genflowly.config.AppConfig
+import com.genflowly.messages.AdminMessage
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.RequestType
-import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.PutRequestAgentMapRequest
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.RequestAgentMapAdminService
@@ -42,7 +47,7 @@ fun Route.registerRequestAgentMapRoutes(
                 // requireAdminCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to list request-agent map entries", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondInternalError(e)
             }
         }
 
@@ -55,19 +60,16 @@ fun Route.registerRequestAgentMapRoutes(
                 try {
                     requestAgentMapAdminService.putMapEntry(requestType, request, customerId)
                 } catch (e: IllegalArgumentException) {
-                    return@put call.respond(
-                        HttpStatusCode.BadRequest,
-                        ErrorResponse(error = "Invalid mapping: ${e.message}")
-                    )
+                    return@put call.respondError(HttpStatusCode.BadRequest, e, AgentMessage.AGENT_MAPPING_INVALID)
                 }
                 call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
             } catch (e: SerializationException) {
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Invalid request format"))
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             } catch (e: IllegalStateException) {
                 // requireAdminCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to save request-agent map entry", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondInternalError(e)
             }
         }
 
@@ -82,12 +84,12 @@ fun Route.registerRequestAgentMapRoutes(
                 requestAgentMapAdminService.disableMapEntry(requestType, customerId)
                 call.respond(HttpStatusCode.NoContent)
             } catch (e: IllegalArgumentException) {
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = e.message ?: "No mapping to disable"))
+                call.respondError(HttpStatusCode.BadRequest, e, AdminMessage.ADMIN_NO_MAPPING_TO_DISABLE)
             } catch (e: IllegalStateException) {
                 // requireAdminCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to disable request-agent map entry", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondInternalError(e)
             }
         }
     }
@@ -97,15 +99,17 @@ fun Route.registerRequestAgentMapRoutes(
 private suspend fun io.ktor.server.application.ApplicationCall.parseRequestType(): RequestType? {
     val param = parameters["requestType"]
         ?: run {
-            respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Missing requestType"))
+            respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "requestType")
             return null
         }
     return try {
         RequestType.valueOf(param)
     } catch (e: IllegalArgumentException) {
-        respond(
+        respondMessage(
             HttpStatusCode.BadRequest,
-            ErrorResponse(error = "Unknown requestType: $param. Valid: ${RequestType.entries.joinToString()}")
+            AdminMessage.ADMIN_REQUEST_TYPE_UNKNOWN,
+            "requestType" to param,
+            "validTypes" to RequestType.entries.joinToString()
         )
         null
     }

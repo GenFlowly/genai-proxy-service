@@ -1,0 +1,14 @@
+{
+  "tools": [
+    {
+      "connector": "mcp-github",
+      "name": "search_code",
+      "description": "Search code across GitHub repositories.",
+      "inputSchema": { "type": "object", "properties": { "q": { "type": "string" } } },
+      "server": "GitHub"
+    }
+  ],
+  "unavailable": [
+    { "connector": "mcp-linear", "code": "CODING_MCP_CONNECTOR_NOT_ACTIVE", "server": "Linear" }
+  ]
+}

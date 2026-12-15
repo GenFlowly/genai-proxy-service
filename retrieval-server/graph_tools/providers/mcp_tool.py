@@ -29,7 +29,10 @@ We already have our own tool contract, so the adapter would only add a layer —
 and it currently pins `mcp<2.0.0` while the SDK is on 2.x, where the transport
 entry point was renamed. Depending on the SDK we actually use keeps us current.
 """
+import asyncio
+import json
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 from graph_tools.base import GraphTool, ToolContext, ToolResult
@@ -49,6 +52,28 @@ MAX_RESULT_CHARS = 16000
 # The separator between a record's name and a server-side tool name. Underscore
 # keeps the result inside the [a-z0-9_] alphabet every vendor accepts.
 NAME_SEPARATOR = "_"
+
+
+@dataclass
+class McpCallOutcome:
+    """What one call to the server came to, before anyone words it.
+
+    code is None when the server answered (is_error says whether its answer was
+    an error); otherwise the call never got an answer and code says why:
+    MCP_NOT_CONNECTED, MCP_REQUEST_INVALID, MCP_URL_REFUSED, MCP_TIMEOUT or
+    MCP_UNREACHABLE. text is the answer, or the detail of a refusal.
+    """
+    text: str = ""
+    code: str | None = None
+    is_error: bool = False
+
+
+def _is_timeout(error: BaseException) -> bool:
+    if isinstance(error, (asyncio.TimeoutError, TimeoutError)):
+        return True
+    if "timeout" in type(error).__name__.lower():
+        return True
+    return "timed out" in str(getattr(getattr(error, "error", None), "message", "") or error).lower()
 
 
 def _flatten_content(content: Any) -> str:
@@ -98,16 +123,38 @@ class McpTool(GraphTool):
 
     async def run(self, args: dict, context: ToolContext) -> ToolResult:
         credentials = context.secrets(self.credential_ref) if self.credential_ref else {}
-        if self.credential_ref and not credentials:
+        outcome = await self.call(args, credentials, customer_id=context.customer_id)
+        if outcome.code == "MCP_NOT_CONNECTED":
             return ToolResult(content=(
                 f"'{self.name}' is not connected yet — no credentials are stored for it. "
                 "Tell the user to connect it in Settings, then try again."
             ))
+        if outcome.code == "MCP_REQUEST_INVALID":
+            return ToolResult(content=f"Could not build the request for '{self.name}': {outcome.text}")
+        if outcome.code == "MCP_URL_REFUSED":
+            return ToolResult(content=f"'{self.name}' could not be called: {outcome.text}")
+        if outcome.code:
+            return ToolResult(content=(
+                f"'{self.name}' failed to reach its server. Try again, or answer "
+                "without it and say the call did not go through."
+            ))
+        if outcome.is_error:
+            return ToolResult(content=f"'{self.name}' reported an error: {outcome.text[:2000]}")
+        text = outcome.text
+        if len(text) > MAX_RESULT_CHARS:
+            text = text[:MAX_RESULT_CHARS] + "\n\n[truncated]"
+        return ToolResult(content=text or "The call succeeded but returned no content.")
+
+    async def call(self, args: dict, credentials: dict | None, customer_id: str = "") -> McpCallOutcome:
+        """One call to the server with the customer's stored credentials, within this
+        tool's timeout. The result's text is whole: callers cap it for their reader."""
+        if self.credential_ref and not credentials:
+            return McpCallOutcome(code="MCP_NOT_CONNECTED")
 
         try:
             headers = render_mapping(self.header_templates, args or {}, credentials or {})
         except TemplateError as e:
-            return ToolResult(content=f"Could not build the request for '{self.name}': {e}")
+            return McpCallOutcome(code="MCP_REQUEST_INVALID", text=str(e))
 
         # Same destination rules as the HTTP tier: https, and never an address
         # on our own network.
@@ -115,37 +162,30 @@ class McpTool(GraphTool):
             validate_url(self.url)
         except UnsafeRequestError as e:
             logger.warning("McpTool %s: refused — %s", self.name, e)
-            return ToolResult(content=f"'{self.name}' could not be called: {e}")
+            return McpCallOutcome(code="MCP_URL_REFUSED", text=str(e))
 
         logger.info(
             "McpTool %s: customer=%s calling %s on %s",
-            self.name, context.customer_id, self.remote_name, self.url,
+            self.name, customer_id, self.remote_name, self.url,
         )
         try:
-            result = await self._call(headers, args or {})
+            result = await asyncio.wait_for(self._call(headers, args or {}), timeout=self.timeout)
         except Exception as e:
             # An upstream error can quote the credential back at us.
             logger.error(
                 "McpTool %s: failed — %s",
                 self.name, redact(e, (credentials or {}).values()),
             )
-            return ToolResult(content=(
-                f"'{self.name}' failed to reach its server. Try again, or answer "
-                "without it and say the call did not go through."
-            ))
+            return McpCallOutcome(code="MCP_TIMEOUT" if _is_timeout(e) else "MCP_UNREACHABLE")
 
         text = _flatten_content(getattr(result, "content", None))
         if getattr(result, "is_error", False):
-            return ToolResult(content=f"'{self.name}' reported an error: {text[:2000]}")
+            return McpCallOutcome(text=text, is_error=True)
         if not text:
             structured = getattr(result, "structured_content", None)
             if structured:
-                import json
-
                 text = json.dumps(structured, indent=2, default=str)
-        if len(text) > MAX_RESULT_CHARS:
-            text = text[:MAX_RESULT_CHARS] + "\n\n[truncated]"
-        return ToolResult(content=text or "The call succeeded but returned no content.")
+        return McpCallOutcome(text=text)
 
     async def _call(self, headers: dict, args: dict):
         """One request-scoped connection.
@@ -191,20 +231,16 @@ def mcp_tools_from_record(record: dict) -> dict[str, GraphTool]:
     """
     record_name = (record.get("name") or "").strip()
     if not record_name:
-        raise ToolDefinitionError("name is required")
+        raise ToolDefinitionError("TOOL_DEFINITION_NAME_REQUIRED")
 
     request = as_dict(record.get("request"), "request")
     url = (request.get("url") or "").strip()
     if not url:
-        raise ToolDefinitionError(f"MCP tool '{record_name}' has no server url")
+        raise ToolDefinitionError("TOOL_DEFINITION_MCP_URL_MISSING", name=record_name)
     if not url.startswith("https://"):
-        raise ToolDefinitionError(
-            f"MCP tool '{record_name}' must use an https server url"
-        )
+        raise ToolDefinitionError("TOOL_DEFINITION_MCP_URL_NOT_HTTPS", name=record_name)
     if has_placeholder(url):
-        raise ToolDefinitionError(
-            f"MCP tool '{record_name}' may not template its server url"
-        )
+        raise ToolDefinitionError("TOOL_DEFINITION_MCP_URL_TEMPLATED", name=record_name)
 
     headers = request.get("headers") or {}
     credential_ref = (record.get("credentialRef") or "").strip() or None
@@ -216,14 +252,10 @@ def mcp_tools_from_record(record: dict) -> dict[str, GraphTool]:
 
     discovered = record.get("discoveredTools")
     if isinstance(discovered, str):
-        import json
-
         try:
             discovered = json.loads(discovered)
         except json.JSONDecodeError as e:
-            raise ToolDefinitionError(
-                f"MCP tool '{record_name}' has a malformed discoveredTools manifest"
-            ) from e
+            raise ToolDefinitionError("TOOL_DEFINITION_MCP_MANIFEST_MALFORMED", name=record_name) from e
     if not discovered:
         logger.warning(
             "MCP record '%s' has no pinned manifest — connect and approve it before use",
@@ -231,9 +263,7 @@ def mcp_tools_from_record(record: dict) -> dict[str, GraphTool]:
         )
         return {}
     if not isinstance(discovered, list):
-        raise ToolDefinitionError(
-            f"MCP tool '{record_name}' discoveredTools must be a list"
-        )
+        raise ToolDefinitionError("TOOL_DEFINITION_MCP_MANIFEST_NOT_A_LIST", name=record_name)
 
     built: dict[str, GraphTool] = {}
     for entry in discovered:
@@ -244,8 +274,6 @@ def mcp_tools_from_record(record: dict) -> dict[str, GraphTool]:
             continue
         schema = entry.get("inputSchema") or entry.get("input_schema") or {}
         if isinstance(schema, str):
-            import json
-
             try:
                 schema = json.loads(schema)
             except json.JSONDecodeError:

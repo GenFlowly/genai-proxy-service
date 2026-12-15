@@ -27,6 +27,9 @@ data class CustomerMemory(
      * starts at the current text, as version 1.
      */
     val tracked: Boolean = false,
+    /** Its history is in the versioning system, every change a version. */
+    @kotlinx.serialization.Transient
+    val versioned: Boolean = false,
     val hitCount: Long = 0,
     val lastUsedAt: String? = null,
     /** Write counter for optimistic concurrency; never sent to clients. */

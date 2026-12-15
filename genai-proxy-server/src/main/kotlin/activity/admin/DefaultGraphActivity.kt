@@ -2,8 +2,12 @@ package com.genflowly.activity.admin
 
 import com.genflowly.Routes
 import com.genflowly.config.AppConfig
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.CreateGraphAgentRequest
-import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.UpdateAgentRequest
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.GraphService
@@ -39,10 +43,7 @@ fun Route.registerDefaultGraphRoutes(
                 call.requireAdminCustomerId(customerProfileService, appConfig)
                 val agent = graphService.getSystemDefaultAgentOrNull()
                 if (agent == null) {
-                    call.respond(
-                        HttpStatusCode.NotFound,
-                        ErrorResponse(error = "No System default graph is published yet.")
-                    )
+                    call.respondMessage(HttpStatusCode.NotFound, AgentMessage.AGENT_SYSTEM_DEFAULT_NOT_PUBLISHED)
                 } else {
                     call.respond(agent)
                 }
@@ -50,7 +51,7 @@ fun Route.registerDefaultGraphRoutes(
                 // requireAdminCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to get System default graph", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondInternalError(e)
             }
         }
 
@@ -62,15 +63,15 @@ fun Route.registerDefaultGraphRoutes(
                     logger.info("Admin {} publishing the System default graph", customerId)
                     call.respond(graphService.publishSystemDefaultGraph(req))
                 } catch (e: IllegalArgumentException) {
-                    call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "${e.message}"))
+                    call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
                 }
             } catch (e: SerializationException) {
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Invalid request format"))
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             } catch (e: IllegalStateException) {
                 // requireAdminCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to publish System default graph", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondInternalError(e)
             }
         }
 
@@ -82,18 +83,18 @@ fun Route.registerDefaultGraphRoutes(
                     logger.info("Admin {} updating the System default graph", customerId)
                     call.respond(graphService.updateSystemDefaultGraph(req))
                 } catch (e: IllegalArgumentException) {
-                    call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "${e.message}"))
+                    call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
                 } catch (e: IllegalStateException) {
                     // Thrown by the service only: no System graph published yet.
-                    call.respond(HttpStatusCode.NotFound, ErrorResponse(error = "${e.message}"))
+                    call.respondError(HttpStatusCode.NotFound, e, AgentMessage.AGENT_SYSTEM_DEFAULT_NOT_PUBLISHED)
                 }
             } catch (e: SerializationException) {
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Invalid request format"))
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             } catch (e: IllegalStateException) {
                 // requireAdminCustomerId already responded (403)
             } catch (e: Exception) {
                 logger.error("Failed to update System default graph", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondInternalError(e)
             }
         }
     }

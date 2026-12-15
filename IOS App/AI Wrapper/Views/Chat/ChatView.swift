@@ -533,11 +533,27 @@ struct ConversationBlockView: View {
                 ResolvedRequestView(block: block)
             } else {
                 let isLastBlock = conversation.blocks.last?.conversationBlockId == block.conversationBlockId
-                ComposerView(blockId: block.conversationBlockId, isLastBlock: isLastBlock)
-                    .modifier(StickyViewportBottom(isActive: isLastBlock))
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                        if isLastBlock { onTrailingEditorHeight(height) }
+                // A paused run's request takes the composer's place until it's answered or the
+                // run is stopped; then the composer comes back.
+                Group {
+                    if isLastBlock, let pending = conversation.waitingRequests.first {
+                        RunRequestDockView(
+                            request: pending.request,
+                            source: conversation.turnHasSeveralReplies(pending.messageId) ? pending.vendor.displayName : nil,
+                            onAnswer: { await conversation.submitRunAnswer(messageId: pending.messageId, answer: $0) },
+                            onStop: { conversation.stopRun(messageId: pending.messageId) }
+                        )
+                        // Two models' runs can wait on the same step and round: the identity
+                        // names the message too, so each request gets a fresh dock.
+                        .id("\(pending.messageId):\(pending.request.requestId ?? "")")
+                    } else {
+                        ComposerView(blockId: block.conversationBlockId, isLastBlock: isLastBlock)
                     }
+                }
+                .modifier(StickyViewportBottom(isActive: isLastBlock))
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    if isLastBlock { onTrailingEditorHeight(height) }
+                }
             }
 
             if block.status == .resolved || !block.responseMessages.isEmpty {
@@ -549,7 +565,15 @@ struct ConversationBlockView: View {
                     }
             }
 
-            RunHitlBanner(block: block)
+            // A viewer has no composer for a request to take the place of: it reads who the run
+            // waits for under the last turn.
+            if conversation.conversationRole == .view,
+               conversation.blocks.last?.conversationBlockId == block.conversationBlockId,
+               let pending = conversation.waitingRequests.first {
+                RunRequestDockView(request: pending.request, canAnswer: false,
+                                   answererName: block.sender?.name, onAnswer: { _ in false })
+                    .padding(.top, 12)
+            }
         }
     }
 }
@@ -626,68 +650,6 @@ struct ResolvedRequestView: View {
         .padding(.top, 16)
         .padding(.horizontal, ReaderFriendlyMarkdownView.readingInset)
         .frame(maxWidth: .infinity)
-    }
-}
-
-// MARK: - Human in the loop (RunHitlBanner.tsx)
-
-struct RunHitlBanner: View {
-    @EnvironmentObject var conversation: ConversationStore
-    let block: ConversationBlock
-    @State private var drafts: [String: String] = [:]
-
-    private var entries: [(String, AwaitingInput)] {
-        block.responseMessages.compactMap { message in
-            conversation.awaitingInputs[message.messageId].map { (message.messageId, $0) }
-        }
-    }
-
-    var body: some View {
-        if !entries.isEmpty {
-            VStack(spacing: 8) {
-                ForEach(entries, id: \.0) { messageId, payload in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(payload.prompt ?? L("conversation.runHitl.defaultPrompt"))
-                            .webText(16, 500)
-                            .foregroundStyle(AppTheme.textPrimary)
-                        HStack(spacing: 8) {
-                            TextField("", text: binding(messageId), prompt: Text(L("conversation.runHitl.replyPlaceholder")).foregroundStyle(AppTheme.textMuted))
-                                .webText(13.33)
-                                .foregroundStyle(AppTheme.textPrimary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 6)
-                                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AppTheme.border, lineWidth: 1))
-                                .onSubmit { send(messageId) }
-                            Button(L("conversation.runHitl.send")) { send(messageId) }
-                                .disabled((drafts[messageId] ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
-                                .webText(arial: 13.33)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 6)
-                                .background(AppTheme.surfaceInset)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                        }
-                    }
-                    .padding(12)
-                    .background(AppTheme.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.border, lineWidth: 1))
-                    .accessibilityLabel(L("conversation.runHitl.ariaLabel"))
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-        }
-    }
-
-    private func binding(_ id: String) -> Binding<String> {
-        Binding(get: { drafts[id] ?? "" }, set: { drafts[id] = $0 })
-    }
-
-    private func send(_ id: String) {
-        let text = (drafts[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        drafts[id] = ""
-        Task { await conversation.submitRunReply(messageId: id, reply: text) }
     }
 }
 

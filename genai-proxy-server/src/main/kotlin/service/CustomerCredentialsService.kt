@@ -3,6 +3,8 @@ package com.genflowly.service
 import com.genflowly.models.AIVendor
 import com.genflowly.models.toProviderString
 import com.genflowly.di.AppScope
+import com.genflowly.messages.KeyMessage
+import com.genflowly.messages.requireInput
 import com.genflowly.models.api.GetToolCredentialStatusListResponse
 import com.genflowly.models.api.StoreToolCredentialsResponse
 import com.genflowly.models.api.ToolCredentialStatus
@@ -371,7 +373,11 @@ class CustomerCredentialsService(
      * removal would strand stored embedding-model preferences and collections.
      */
     suspend fun deleteEmbeddingKey(customerId: String, vendor: com.genflowly.models.EmbeddingVendor) {
-        require(!vendor.embeds) { "Only the ${com.genflowly.models.EmbeddingVendor.HUGGINGFACE.name} token can be deleted" }
+        requireInput(
+            !vendor.embeds,
+            KeyMessage.KEY_EMBEDDING_KEY_NOT_DELETABLE,
+            "vendor" to com.genflowly.models.EmbeddingVendor.HUGGINGFACE.name
+        )
         customerCredentialsRepository.deleteCustomerApiKey(customerId, vendor.name)
         customerEntitlementService.refresh(customerId)
     }
@@ -419,9 +425,7 @@ class CustomerCredentialsService(
         credentials: Map<String, String>?,
         settings: Map<String, String>? = null,
     ): StoreToolCredentialsResponse {
-        require(!credentials.isNullOrEmpty() || settings != null) {
-            "Provide credentials and/or settings"
-        }
+        requireInput(!credentials.isNullOrEmpty() || settings != null, KeyMessage.KEY_TOOL_CREDENTIALS_EMPTY)
         settings?.let { validateToolSettings(it) }
         val encrypted = credentials?.takeIf { it.isNotEmpty() }
             ?.let { kmsProvider.encrypt(Json.encodeToString(it)) }
@@ -453,9 +457,11 @@ class CustomerCredentialsService(
     private fun validateToolSettings(settings: Map<String, String>) {
         settings[MAX_SEARCHES_SETTING]?.let { raw ->
             val n = raw.toIntOrNull()
-            require(n != null && n in 1..20) {
-                "$MAX_SEARCHES_SETTING must be an integer between 1 and 20"
-            }
+            requireInput(
+                n != null && n in 1..20,
+                KeyMessage.KEY_TOOL_SETTING_OUT_OF_RANGE,
+                "setting" to MAX_SEARCHES_SETTING
+            )
         }
     }
 

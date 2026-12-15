@@ -1,0 +1,13 @@
+{
+  "id": "lms_3f2a9c",
+  "name": "Browser",
+  "command": "npx",
+  "args": ["@playwright/mcp@latest"],
+  "secretNames": ["BROWSER_PROFILE_TOKEN"],
+  "tools": [
+    { "name": "browser_navigate", "description": "Open a URL" }
+  ],
+  "toolsReportedAt": "2026-12-12T10:05:00Z",
+  "createdAt": "2026-12-12T10:00:00Z",
+  "updatedAt": "2026-12-12T10:00:00Z"
+}

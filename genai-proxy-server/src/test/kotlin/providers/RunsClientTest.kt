@@ -19,15 +19,19 @@ import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.writeStringUtf8
 import io.mockk.mockk
 import io.mockk.verify
+import kotlin.test.assertEquals
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import mu.KLogger
 import mu.KotlinLogging
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -101,6 +105,61 @@ class RunsClientTest {
         assertTrue(body.contains("\"llm_provider\":\"anthropic\""))
         assertTrue(body.contains("\"graph_id\":\"GRAPH1\""))
         assertTrue(body.contains("\"query_data\":\"hello\""))
+    }
+
+    @Test
+    fun `startRun tells the retrieval server a test run is one`() = runTest {
+        val (runs, captured) = client {
+            respond(
+                content = """{"run_id":"test_c_1"}""",
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, "application/json")
+            )
+        }
+
+        runs.startRun(customerId = "c", client = "x", query = "q", llmProvider = "openai", llmModel = "m", testRun = true)
+
+        assertTrue((captured.single().body as TextContent).text.contains("\"test_run\":true"))
+    }
+
+    @Test
+    fun `startRun passes the Mac app's runner id, and none without one`() = runTest {
+        val (runs, captured) = client {
+            respond(
+                content = """{"run_id":"r"}""",
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, "application/json")
+            )
+        }
+
+        runs.startRun(customerId = "c", client = "x", query = "q", llmProvider = "openai", llmModel = "m",
+            runnerId = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f")
+        runs.startRun(customerId = "c", client = "x", query = "q", llmProvider = "openai", llmModel = "m")
+
+        assertTrue((captured[0].body as TextContent).text.contains("\"runner_id\":\"7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f\""))
+        assertTrue(!(captured[1].body as TextContent).text.contains("7f1c2d3e"))
+    }
+
+    @Test
+    fun `startRun passes the Mac app run's coding preference`() = runTest {
+        val (runs, captured) = client {
+            respond(
+                content = """{"run_id":"r"}""",
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, "application/json")
+            )
+        }
+
+        runs.startRun(customerId = "c", client = "x", query = "q", llmProvider = "openai", llmModel = "m",
+            runnerId = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+            codingPreference = com.genflowly.models.api.ResolvedCodingPreference("edit", "chat", conversationId = "C1", projectId = "P1"))
+        runs.startRun(customerId = "c", client = "x", query = "q", llmProvider = "openai", llmModel = "m")
+
+        val sent = kotlinx.serialization.json.Json.parseToJsonElement((captured[0].body as TextContent).text).jsonObject["coding_preference"]!!.jsonObject
+        assertEquals("edit", sent["level"]!!.jsonPrimitive.content)
+        assertEquals("chat", sent["source"]!!.jsonPrimitive.content)
+        assertEquals("C1", sent["conversationId"]!!.jsonPrimitive.content)
+        assertTrue(!(captured[1].body as TextContent).text.contains("coding_preference\":{"))
     }
 
     @Test
@@ -215,6 +274,55 @@ class RunsClientTest {
     }
 
     @Test
+    fun `a run whose answer step streams no tokens is given its answer at the end`() = runBlocking {
+        val (runs, _) = client {
+            sse(buildString {
+                append("id: 1\ndata: {\"activity\":{\"v\":2,\"at\":0,\"type\":\"turn.start\"}}\n\n")
+                append("id: 2\ndata: {\"status\":\"completed\",\"run_id\":\"run_abc\",\"generated_response\":\"The report\"}\n\n")
+                append("data: [DONE]\n\n")
+            })
+        }
+
+        val chunks = runs.streamRun("run_abc").toList().relayed()
+
+        assertTrue(chunks[0] is StreamChunk.Activity)
+        assertEquals(StreamChunk.Content("The report"), chunks[1])
+        assertEquals(2, chunks.size)
+    }
+
+    @Test
+    fun `a run whose only text was a reset preamble is given its answer at the end`() = runBlocking {
+        val (runs, _) = client {
+            sse(buildString {
+                append("id: 1\ndata: {\"content\":\"Let me check.\"}\n\n")
+                append("id: 2\ndata: {\"content_reset\":true}\n\n")
+                append("id: 3\ndata: {\"status\":\"completed\",\"run_id\":\"run_abc\",\"generated_response\":\"The report\"}\n\n")
+                append("data: [DONE]\n\n")
+            })
+        }
+
+        val chunks = runs.streamRun("run_abc").toList().relayed()
+
+        assertEquals(StreamChunk.Content("The report"), chunks.last())
+    }
+
+    @Test
+    fun `a streamed answer, a reattach and a failed run get no answer at the end`() = runBlocking {
+        val terminal = "data: {\"status\":\"completed\",\"run_id\":\"run_abc\",\"generated_response\":\"The report\"}\n\n"
+        val streamed = "id: 1\ndata: {\"content\":\"The report\"}\n\nid: 2\n$terminal" + "data: [DONE]\n\n"
+        val reattached = "id: 9\n$terminal" + "data: [DONE]\n\n"
+        val failed = "id: 1\ndata: {\"status\":\"error\",\"run_id\":\"run_abc\",\"generated_response\":\"Half a draft\",\"error\":\"boom\"}\n\ndata: [DONE]\n\n"
+        val (a, _) = client { sse(streamed) }
+        val (b, _) = client { sse(reattached) }
+        val (c, _) = client { sse(failed) }
+
+        assertEquals(listOf(StreamChunk.Content("The report")),
+            a.streamRun("run_abc").toList().relayed().filterIsInstance<StreamChunk.Content>())
+        assertTrue(b.streamRun("run_abc", fromSeq = 8).toList().relayed().none { it is StreamChunk.Content })
+        assertTrue(c.streamRun("run_abc").toList().relayed().none { it is StreamChunk.Content })
+    }
+
+    @Test
     fun `an unreachable run ends interrupted once the reconnect window passes`() = runBlocking {
         val (runs, captured) = client(reconnectWindowMillis = 50L) {
             respondError(HttpStatusCode.ServiceUnavailable)
@@ -224,6 +332,25 @@ class RunsClientTest {
 
         assertTrue(streamRequests(captured).size > 1, "retried before giving up")
         assertEquals(listOf(StreamChunk.StopReason(STOP_REASON_INTERRUPTED)), chunks)
+    }
+
+    @Test
+    fun `a quiet run's keep-alives reach the client and keep its reconnect window open`() = runBlocking {
+        var calls = 0
+        val (runs, captured) = client(reconnectWindowMillis = 50L) { req ->
+            calls++
+            when (calls) {
+                1 -> sse("id: 1\ndata: {\"content\":\"Hi\"}\n\n")
+                // Longer than the window after the last event, but the run is alive.
+                2 -> { delay(120); sse(": keepalive\n\n") }
+                else -> sse("id: 2\ndata: {\"status\":\"completed\",\"run_id\":\"run_abc\"}\n\ndata: [DONE]\n\n")
+            }
+        }
+
+        val chunks = runs.streamRun("run_abc").toList().relayed()
+
+        assertEquals(listOf("0", "1", "1"), streamRequests(captured).map { it.url.parameters["from_seq"] })
+        assertEquals(listOf(StreamChunk.Content("Hi"), StreamChunk.KeepAlive), chunks)
     }
 
     @Test

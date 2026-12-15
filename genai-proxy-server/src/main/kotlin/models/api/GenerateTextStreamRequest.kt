@@ -73,4 +73,13 @@ data class GenerateTextStreamRequest(
      * otherwise have no id to cancel with.
      */
     val generationId: String? = null,
+
+    /**
+     * Try it in the agent editor: run [agentId] like a chat turn, streaming
+     * the answer and the activity log, but save no conversation or message,
+     * learn nothing, index nothing, title nothing and count no usage. Needs
+     * [agentId]; can't continue a conversation. Vendor calls still use (and
+     * bill) the customer's keys.
+     */
+    val testRun: Boolean = false,
 )

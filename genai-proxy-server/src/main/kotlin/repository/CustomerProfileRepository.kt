@@ -1,6 +1,8 @@
 package com.genflowly.repository
 
 import com.genflowly.DynamoDBConstants
+import com.genflowly.messages.AccountMessage
+import com.genflowly.messages.invalidInput
 import com.genflowly.utils.LogSanitize
 import com.genflowly.DynamoDBConstants.CLIENT_SORT_KEY
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
@@ -202,7 +204,7 @@ class CustomerProfileRepository(
         try {
             dynamoDbClient.putItem(putUsernameReq)
         } catch (e: ConditionalCheckFailedException) {
-            throw IllegalArgumentException("Username is already taken")
+            invalidInput(AccountMessage.ACCOUNT_USERNAME_TAKEN)
         }
 
         // Update profile

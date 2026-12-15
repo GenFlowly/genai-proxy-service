@@ -1,6 +1,11 @@
 package com.genflowly.activity.agent
 
 import com.genflowly.Routes
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.RequestType
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.GetCustomerRequestAgentsResponse
@@ -24,13 +29,15 @@ private val logger = LoggerFactory.getLogger("CustomerRequestAgentsActivity")
 
 private suspend fun ApplicationCall.parseRequestTypeOrRespond(): RequestType? {
     val raw = parameters["requestType"] ?: run {
-        respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Missing requestType"))
+        respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "requestType")
         return null
     }
     return runCatching { RequestType.valueOf(raw) }.getOrElse {
-        respond(
+        respondMessage(
             HttpStatusCode.BadRequest,
-            ErrorResponse(error = "Unknown requestType '$raw' — one of ${RequestType.entries.map { it.name }}")
+            AgentMessage.AGENT_REQUEST_TYPE_UNKNOWN,
+            "requestType" to raw,
+            "validTypes" to RequestType.entries.joinToString { it.name }
         )
         null
     }
@@ -59,7 +66,7 @@ fun Route.registerCustomerRequestAgentRoutes(
                 call.respond(customerRequestAgentMapService.listEntries(customerId))
             } catch (e: Exception) {
                 logger.error("Failed to list customer request-agent entries", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondInternalError(e)
             }
         }
 
@@ -82,17 +89,14 @@ fun Route.registerCustomerRequestAgentRoutes(
                 try {
                     customerRequestAgentMapService.putEntry(customerId, requestType, request)
                 } catch (e: IllegalArgumentException) {
-                    return@put call.respond(
-                        HttpStatusCode.BadRequest,
-                        ErrorResponse(error = "Invalid mapping: ${e.message}")
-                    )
+                    return@put call.respondError(HttpStatusCode.BadRequest, e, AgentMessage.AGENT_MAPPING_INVALID)
                 }
                 call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
             } catch (e: SerializationException) {
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Invalid request format"))
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             } catch (e: Exception) {
                 logger.error("Failed to save customer request-agent entry", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondInternalError(e)
             }
         }
 
@@ -113,7 +117,7 @@ fun Route.registerCustomerRequestAgentRoutes(
                 call.respond(HttpStatusCode.NoContent)
             } catch (e: Exception) {
                 logger.error("Failed to delete customer request-agent entry", e)
-                call.respond(HttpStatusCode.InternalServerError, ErrorResponse(error = "Internal server error"))
+                call.respondInternalError(e)
             }
         }
     }

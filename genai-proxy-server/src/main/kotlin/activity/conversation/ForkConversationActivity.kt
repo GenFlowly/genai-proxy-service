@@ -1,6 +1,10 @@
 package com.genflowly.activity.conversation
 
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.ForkConversationResponse
 import com.genflowly.service.ConversationAccessDeniedException
@@ -64,9 +68,10 @@ fun Route.registerForkConversationRoutes(
                 val messageId = call.request.queryParameters["messageId"]
 
                 if (conversationId.isNullOrBlank() || messageId.isNullOrBlank()) {
-                    return@post call.respond(
+                    return@post call.respondMessage(
                         HttpStatusCode.BadRequest,
-                        mapOf("error" to "Missing conversationId or messageId")
+                        GeneralMessage.MISSING_PARAMETER,
+                        "name" to "conversationId, messageId"
                     )
                 }
 
@@ -79,15 +84,12 @@ fun Route.registerForkConversationRoutes(
 
                 call.respond(HttpStatusCode.OK, response)
             } catch (e: ConversationAccessDeniedException) {
-                call.respond(HttpStatusCode.Forbidden, mapOf("error" to "Access denied"))
+                call.respondMessage(HttpStatusCode.Forbidden, GeneralMessage.ACCESS_DENIED)
             } catch (e: IllegalArgumentException) {
-                call.respond(HttpStatusCode.BadRequest, mapOf("error" to (e.message ?: "Invalid request")))
+                call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             } catch (e: Exception) {
                 logger.error("Unexpected error in Fork Conversation controller: {}", e.message, e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    mapOf("error" to "Internal server error: ${e.message}")
-                )
+                call.respondInternalError(e)
             }
         }
     }

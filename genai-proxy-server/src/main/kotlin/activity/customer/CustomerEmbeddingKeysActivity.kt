@@ -1,11 +1,14 @@
 package com.genflowly.activity.customer
 
 import com.genflowly.Routes
+import com.genflowly.messages.KeyMessage
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.EmbeddingVendor
 import com.genflowly.models.GetCustomerEmbeddingKeysResponse
 import com.genflowly.models.GetEmbeddingModelsResponse
 import com.genflowly.models.StoreCustomerEmbeddingKeyRequest
 import com.genflowly.models.StoreCustomerEmbeddingKeyResponse
+import com.genflowly.models.api.ErrorResponse
 import com.genflowly.service.CustomerCredentialsService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.utils.requireAuthenticatedCustomerId
@@ -111,18 +114,19 @@ fun Route.registerEmbeddingKeyRoutes(
                 }
                 code(HttpStatusCode.BadRequest) {
                     description = "Unknown or non-deletable vendor"
-                    body<String>()
+                    body<ErrorResponse>()
                 }
             }
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
             val vendor = call.parameters["vendor"]
                 ?.let { name -> EmbeddingVendor.entries.firstOrNull { it.name == name } }
-                ?: return@delete call.respond(HttpStatusCode.BadRequest, "Unknown vendor")
+                ?: return@delete call.respondMessage(HttpStatusCode.BadRequest, KeyMessage.KEY_EMBEDDING_VENDOR_UNKNOWN)
             if (vendor.embeds) {
-                return@delete call.respond(
+                return@delete call.respondMessage(
                     HttpStatusCode.BadRequest,
-                    "Only the ${EmbeddingVendor.HUGGINGFACE.name} token can be deleted"
+                    KeyMessage.KEY_EMBEDDING_KEY_NOT_DELETABLE,
+                    "vendor" to EmbeddingVendor.HUGGINGFACE.name
                 )
             }
             logger.info("Deleting {} credential for customerId {}", vendor, customerId)

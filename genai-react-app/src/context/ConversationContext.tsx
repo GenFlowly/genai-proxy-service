@@ -20,7 +20,7 @@ import {
     Message,
     WebSource,
 } from '../models/conversation.models'
-import { ActivityEvent, appendActivity } from '@genflowly/component-library'
+import { ActivityEvent, appendActivity, RunAnswer } from '@genflowly/component-library'
 import { customerKey, StorageSuffix } from '../utils/storageKeys'
 import { AttachmentRef } from '../models/attachment.models'
 import { createConversationTitle } from '../services/createConversationTitleService'
@@ -54,6 +54,13 @@ const markStopped = (m: Message): Message => ({
 const savedActivity = (saved: Message, current: Message) =>
     saved.activity?.length ? saved.activity : current.activity
 
+const withoutRequest = (prev: Record<string, AwaitingInput>, messageId: string) => {
+    if (!(messageId in prev)) return prev
+    const next = { ...prev }
+    delete next[messageId]
+    return next
+}
+
 /**
  * Human-in-the-loop state for durable runs paused on an in-graph interrupt().
  * Kept in a small app-owned context because the main conversation value is typed
@@ -62,8 +69,14 @@ const savedActivity = (saved: Message, current: Message) =>
 export interface RunHitlContextValue {
     /** messageId -> the run's pending input request ({prompt, run_id, node, ...}). */
     awaitingInputs: Record<string, AwaitingInput>
-    /** Deliver a reply to the durable run generating [messageId]; resumes it. */
-    submitRunReply: (messageId: string, reply: string) => Promise<void>
+    /**
+     * Deliver an answer (a decision, or a typed reply) to the durable run
+     * generating [messageId]; resumes it. False when it wasn't delivered, and
+     * the request stays open to try again.
+     */
+    submitRunAnswer: (messageId: string, answer: RunAnswer) => Promise<boolean>
+    /** Stop the run generating [messageId]. */
+    stopRun: (messageId: string) => void
 }
 const RunHitlContext = createContext<RunHitlContextValue | undefined>(undefined)
 export const useRunHitl = (): RunHitlContextValue => {
@@ -460,9 +473,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                     markConversationRead(token, data.conversationId).catch(e => console.warn('Mark read failed', e))
                 }
 
-                // Restore the page title from the saved conversation title
                 if (data.title) {
-                    document.title = data.title
                     setConversationTitle(data.title)
                 } else {
                     setConversationTitle(null)
@@ -508,6 +519,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                         let runFailed = false
                         let stopped = false
                         const finish = async () => {
+                            // The run's stream is over: nothing is waiting on the person any more.
+                            setAwaitingInputs(prev => withoutRequest(prev, targetId))
                             if (abortControllers.current.get(streamKey) === controller) {
                                 abortControllers.current.delete(streamKey)
                                 generationIds.current.delete(streamKey)
@@ -620,14 +633,14 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         }
     }, [isSessionAuthenticated, getAccessTokenSilently, showToast, navigate, setSelectedInstructionId, loginWithRedirect, replyEnded])
 
-    // Deliver a human/client reply to the durable run generating [messageId]. The
+    // Deliver the person's answer to the durable run generating [messageId]. The
     // run resumes from its checkpoint; the still-open stream delivers what follows.
-    const submitRunReply = useCallback(async (messageId: string, reply: string) => {
+    const submitRunAnswer = useCallback(async (messageId: string, answer: RunAnswer) => {
         const pending = awaitingInputs[messageId]
         const runId = (pending?.run_id ?? (pending as any)?.runId) as string | undefined
         if (!runId) {
             console.warn('No run id for awaiting message', messageId)
-            return
+            return false
         }
         let token = ''
         try {
@@ -635,15 +648,30 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         } catch (e) {
             console.warn('Could not get access token', e)
         }
-        // Optimistically clear the prompt; the open stream delivers the continuation.
+        const ok = await resumeRunApi(token, runId, conversationIdRef.current, answer)
+        if (!ok) {
+            showToast(i18n.t('conversation.approval.notSent'))
+            return false
+        }
+        // Clear only the request answered: the stream may already carry the next one.
         setAwaitingInputs(prev => {
+            if (prev[messageId]?.request_id !== pending?.request_id) return prev
             const next = { ...prev }
             delete next[messageId]
             return next
         })
-        const ok = await resumeRunApi(token, runId, conversationIdRef.current, { reply })
-        if (!ok) showToast('Failed to send your reply — please try again')
+        return true
     }, [awaitingInputs, getAccessTokenSilently, showToast])
+
+    const stopRun = useCallback((messageId: string) => {
+        const block = conversationBlockList.find(b =>
+            b.responseMessages.some(m => m.messageId === messageId))
+        const message = block?.responseMessages.find(m => m.messageId === messageId)
+        if (!block || !message) return
+        stopGenerating(block.conversationBlockId, message.aiVendor)
+        // Stop ends the wait: the composer comes back at once.
+        setAwaitingInputs(prev => withoutRequest(prev, messageId))
+    }, [conversationBlockList, stopGenerating])
 
     /**
      * Fork the loaded conversation at [messageId]: the backend copies every
@@ -1292,6 +1320,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                     }
                 }
 
+                // The run's stream is over: nothing is waiting on the person any more,
+                // even when no one answered (the run moved on without a reply).
+                setAwaitingInputs(prev => withoutRequest(withoutRequest(prev, currentMsgId), msgId))
+
                 const finalConversationId = explicitConversationId || conversationIdRef.current
 
                 if (currentMsgId && finalConversationId) {
@@ -1408,7 +1440,6 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                         instructionName: instruction?.name
                     }).then(res => {
                         if (res.title && onScreen()) {
-                            document.title = res.title
                             setConversationTitle(res.title)
                         }
                     }).catch(err => console.warn("Background title generation failed", err))
@@ -1580,8 +1611,9 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
 
     const hitlValue = useMemo<RunHitlContextValue>(() => ({
         awaitingInputs,
-        submitRunReply,
-    }), [awaitingInputs, submitRunReply])
+        submitRunAnswer,
+        stopRun,
+    }), [awaitingInputs, submitRunAnswer, stopRun])
 
     return (
         <ConversationContext.Provider value={value}>

@@ -1,0 +1,5 @@
+{
+  "connector": "mcp-github",
+  "tool": "search_code",
+  "arguments": { "q": "agentPath" }
+}

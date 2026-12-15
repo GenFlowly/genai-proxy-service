@@ -3,6 +3,7 @@ import { endpoints } from '../config/endpoints'
 import { AIConfig } from '../context/AIContext'
 import { fetchWithRetry } from "../utils/apiUtils";
 import { mergeAiPreferences } from '../stores/aiPreferencesStore'
+import { serverMessageText } from '../utils/serverMessage'
 
 export interface SaveAIConfigPreferencesRequest {
     aiConfigPreferences: {
@@ -53,7 +54,7 @@ export async function saveAIConfigPreferences(
         let lockedModel: string | undefined
         try {
             const body = await response.json()
-            serverError = body?.error
+            serverError = serverMessageText(body) || undefined
             lockedModel = body?.embeddingModel
         } catch {
             // No / invalid JSON body — fall back to the status line below.

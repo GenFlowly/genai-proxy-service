@@ -84,6 +84,19 @@ class MaskingTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertNotIn(SECRET, repr(out))
 
+    async def test_an_unreachable_destination_keeps_the_exception_text_as_the_detail(self):
+        with _creds(), patch.object(
+            tools_route.safe_client, "request",
+            AsyncMock(side_effect=RuntimeError("connection reset")),
+        ):
+            out = await dry_run(DryRunRequest(customer_id="c1", tool=_tool(), args={"q": "x"}))
+
+        self.assertFalse(out.ok)
+        self.assertEqual(out.error, "Could not reach https://api.example.com: connection reset")
+        self.assertEqual(out.code, "DRY_RUN_UNREACHABLE")
+        self.assertEqual(out.params, {"origin": "https://api.example.com"})
+        self.assertEqual(out.detail, "connection reset")
+
 
 class ThreePanelTests(unittest.IsolatedAsyncioTestCase):
     """The three things a dry run must show, each catching a different mistake."""
@@ -117,7 +130,9 @@ class ThreePanelTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(out.ok)
         self.assertEqual(out.response.status_code, 401)
         self.assertIn("bad token", out.response.body)
-        self.assertIn("401", out.error)
+        self.assertEqual(out.error, "Upstream returned HTTP 401")
+        self.assertEqual(out.code, "DRY_RUN_HTTP_STATUS")
+        self.assertEqual(out.params, {"status": "401"})
 
 
 class FailureTests(unittest.IsolatedAsyncioTestCase):
@@ -126,7 +141,9 @@ class FailureTests(unittest.IsolatedAsyncioTestCase):
             out = await dry_run(DryRunRequest(customer_id="c1", tool=_tool(description=""), args={}))
 
         self.assertFalse(out.ok)
-        self.assertIsNotNone(out.error)
+        self.assertEqual(out.error, "Tool 'search_tracker' has no description")
+        self.assertEqual(out.code, "TOOL_DEFINITION_NO_DESCRIPTION")
+        self.assertEqual(out.params, {"name": "search_tracker"})
         self.assertIsNone(out.request)
 
     async def test_a_templated_host_is_rejected(self):
@@ -143,7 +160,12 @@ class FailureTests(unittest.IsolatedAsyncioTestCase):
             out = await dry_run(DryRunRequest(customer_id="c1", tool=_tool(), args={"q": "x"}))
 
         self.assertFalse(out.ok)
-        self.assertIn("Connect the tool's key", out.error)
+        self.assertEqual(
+            out.error,
+            "No credentials are stored for 'TRACKER'. Connect the tool's key first, then run this again.",
+        )
+        self.assertEqual(out.code, "DRY_RUN_NO_CREDENTIALS")
+        self.assertEqual(out.params, {"credentialRef": "TRACKER"})
 
     async def test_a_missing_argument_is_reported_with_the_request_absent(self):
         with _creds():
@@ -155,13 +177,15 @@ class FailureTests(unittest.IsolatedAsyncioTestCase):
     async def test_an_unsafe_destination_is_refused_but_still_shows_the_request(self):
         with _creds(), patch.object(
             tools_route.safe_client, "request",
-            AsyncMock(side_effect=UnsafeRequestError("resolves to a non-public address")),
+            AsyncMock(side_effect=UnsafeRequestError("UNSAFE_REQUEST_HOST_NOT_PUBLIC", host="api.example.com")),
         ):
             out = await dry_run(DryRunRequest(customer_id="c1", tool=_tool(), args={"q": "x"}))
 
         self.assertFalse(out.ok)
         self.assertIsNotNone(out.request)
         self.assertIn("non-public", out.error)
+        self.assertEqual(out.code, "UNSAFE_REQUEST_HOST_NOT_PUBLIC")
+        self.assertEqual(out.params, {"host": "api.example.com"})
 
     async def test_a_tool_without_a_credential_ref_needs_no_credentials(self):
         tool = _tool(credentialRef="")
@@ -234,6 +258,7 @@ class McpDryRunTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(out.ok)
         self.assertIsNone(out.error)
+        self.assertIsNone(out.code)
         self.assertIn("search", out.model_sees)
 
     async def test_the_connection_is_echoed_with_the_credential_masked(self):
@@ -252,6 +277,8 @@ class McpDryRunTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(out.ok)
         self.assertIn("no longer offered", out.error)
+        self.assertEqual(out.code, "DRY_RUN_MCP_TOOLS_CHANGED_MISSING_ADDED")
+        self.assertEqual(out.params, {"missing": "search", "added": "other"})
 
     async def test_a_reworded_description_is_reported(self):
         # The one that matters most: a description is text placed straight into
@@ -270,7 +297,13 @@ class McpDryRunTests(unittest.IsolatedAsyncioTestCase):
             out = await dry_run(DryRunRequest(customer_id="c1", tool=self._record()))
 
         self.assertTrue(out.ok)
-        self.assertIn("newly offered", out.error)
+        self.assertEqual(
+            out.error,
+            "The server's tools have changed since you approved them (newly offered (not approved): create). "
+            "Re-connect it to approve the current list.",
+        )
+        self.assertEqual(out.code, "DRY_RUN_MCP_TOOLS_CHANGED_ADDED")
+        self.assertEqual(out.params, {"added": "create"})
 
     async def test_an_unreachable_server_fails_with_advice(self):
         import routes.connectors as connectors_module
@@ -292,6 +325,7 @@ class McpDryRunTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(out.ok)
         self.assertIn("approve", out.error)
+        self.assertEqual(out.code, "DRY_RUN_MCP_NOT_APPROVED")
 
     async def test_missing_credentials_say_to_connect_the_key_first(self):
         a, b, c = self._patches(self._live(("search", "Search pages.")), creds={})
@@ -300,6 +334,8 @@ class McpDryRunTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(out.ok)
         self.assertIn("Connect the key", out.error)
+        self.assertEqual(out.code, "DRY_RUN_MCP_NO_CREDENTIALS")
+        self.assertEqual(out.params, {"credentialRef": "NOTION"})
 
     async def test_an_unsafe_server_address_is_refused_before_connecting(self):
         import routes.connectors as connectors_module
@@ -307,7 +343,7 @@ class McpDryRunTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(tools_route, "resolve_tool_credentials",
                           return_value={"NOTION": {"token": SECRET}}), \
                 patch.object(tools_route.safe_client, "validate_url",
-                             side_effect=UnsafeRequestError("non-public address")), \
+                             side_effect=UnsafeRequestError("UNSAFE_REQUEST_HOST_NOT_PUBLIC", host="h")), \
                 patch.object(connectors_module, "_list_mcp_tools", AsyncMock()) as listed:
             out = await dry_run(DryRunRequest(customer_id="c1", tool=self._record()))
 

@@ -4,6 +4,7 @@ import com.genflowly.ResponseHeaders
 import com.genflowly.Routes
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.utils.bearerToken
+import com.genflowly.utils.desktopRunnerId
 import com.genflowly.utils.developerApiKeyId
 import com.genflowly.utils.ensureAiDataConsent
 import com.genflowly.utils.requireAuthenticatedCustomerId
@@ -92,10 +93,10 @@ fun Route.registerGenerateTextStreamRoutes(
 
                 logger.info(
                     "Received GenerateTextStream request from customerId {} — client={} conversationId={} " +
-                            "agentic={} vendor={} tools={} toolResults={} attachments={} agentId={}",
+                            "agentic={} vendor={} tools={} toolResults={} attachments={} agentId={} testRun={}",
                     customerId, request.client, request.conversationId, request.agentic,
                     request.aiConfig.aiVendor, request.tools.size,
-                    request.toolResults.size, request.prompt.attachments.size, request.agentId
+                    request.toolResults.size, request.prompt.attachments.size, request.agentId, request.testRun
                 )
                 if (logContent) {
                     logger.info("GenerateTextStream request payload: {}", request)
@@ -125,7 +126,9 @@ fun Route.registerGenerateTextStreamRoutes(
                     request.projectId,
                     request.regenerateMessageId,
                     request.generationId,
-                    developerKeyId = call.developerApiKeyId()
+                    developerKeyId = call.developerApiKeyId(),
+                    testRun = request.testRun,
+                    runnerId = desktopRunnerId(call.request.headers[HttpHeaders.UserAgent]),
                 )
 
                 call.response.header(ResponseHeaders.CONVERSATION_ID, streamResult.conversationId)
@@ -171,7 +174,7 @@ fun Route.registerGenerateTextStreamRoutes(
                     clientDisconnected = true
                 }
 
-                exchangeSideEffects.launchAsync(
+                if (!request.testRun) exchangeSideEffects.launchAsync(
                     customerId = customerId,
                     conversationId = streamResult.conversationId,
                     client = request.client,

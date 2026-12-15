@@ -46,6 +46,28 @@ _LEGACY_PROVIDER_TO_VENDOR = {
 }
 
 
+_VENDOR_TO_PROVIDER = {v: k for k, v in _LEGACY_PROVIDER_TO_VENDOR.items()}
+
+# How each provider is named to people (tool errors, the activity log).
+_PROVIDER_LABELS = {
+    "openai": "OpenAI", "anthropic": "Anthropic", "gemini": "Google", "xai": "xAI",
+    "mistral": "Mistral", "groq": "Groq", "deepseek": "DeepSeek", "cohere": "Cohere",
+    "perplexity": "Perplexity", "together_ai": "Together AI", "fireworks_ai": "Fireworks AI",
+    "moonshot": "Moonshot",
+}
+
+
+def provider_for_vendor(vendor: str) -> str:
+    """The llm_provider id for a vendor named either way: the proxy's stored
+    name (OPENAI, CLAUDE, GEMINI, xai, …) or a provider id (openai, anthropic, …)."""
+    v = (vendor or "").strip()
+    return _VENDOR_TO_PROVIDER.get(v.upper(), v.lower())
+
+
+def provider_label(provider: str) -> str:
+    return _PROVIDER_LABELS.get(provider, provider)
+
+
 def stored_vendor_key(provider: str) -> str:
     """Map an LLM provider id (as carried in llm_provider) to its stored
     CustomerVendorApiKeys sort key."""
@@ -158,6 +180,9 @@ def credentials_for(state) -> dict:
     written to a checkpoint, while /retrieve is untouched.
     """
     creds = state.get("llm_credentials")
-    if creds:
+    provider = state["llm_provider"]
+    # Request-supplied credentials cover the request's own vendor only; a
+    # helper on another vendor resolves that vendor's key here.
+    if creds and f"{provider}_api_key" in creds:
         return creds
-    return resolve_credentials(state["customer_id"], state["llm_provider"])
+    return resolve_credentials(state["customer_id"], provider)

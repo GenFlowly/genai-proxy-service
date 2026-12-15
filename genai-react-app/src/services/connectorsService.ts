@@ -14,7 +14,39 @@ import {
 // over CustomerTools rows that the server derives by grouping them, so
 // everything here reads or writes those same rows.
 
-export type ConnectorKind = 'openapi' | 'mcp'
+export type ConnectorKind = 'openapi' | 'mcp' | 'local'
+
+/** A tool a local MCP server offers, as a Mac found it when it last started the server. */
+export interface LocalMcpTool {
+    name: string
+    description?: string | null
+}
+
+/**
+ * An MCP server that runs on the person's Mac, started by the Mac app with
+ * `command` and `args`. `secretNames` are the environment variables it needs;
+ * their values stay in that Mac's Keychain and are never sent here.
+ */
+export interface LocalMcpServer {
+    id: string
+    name: string
+    command: string
+    args: string[]
+    secretNames: string[]
+    tools: LocalMcpTool[]
+    /** When a Mac last reported the tools; null until one has started it */
+    toolsReportedAt?: string | null
+    createdAt?: string
+    updatedAt?: string
+}
+
+export interface SaveLocalMcpServerRequest {
+    name: string
+    command: string
+    args: string[]
+    /** Names only, like GITHUB_TOKEN. Never a value. */
+    secretNames: string[]
+}
 
 /** One connected thing, as the server groups the rows it produced. */
 export interface Connector {
@@ -28,6 +60,8 @@ export interface Connector {
     /** Key into the customer's stored credentials, or "" */
     credentialRef: string
     connectedAt?: string | null
+    /** For kind "local": the server on the Mac, as this page edits it */
+    local?: LocalMcpServer | null
 }
 
 export interface ListConnectorsResponse {
@@ -67,6 +101,10 @@ export interface SpecPreviewResult {
     operations: SpecOperation[]
     skipped: SkippedOperation[]
     error?: string | null
+    /** `error`'s code, params and detail: the app translates by them (utils/serverMessage). */
+    code?: string | null
+    params?: Record<string, string> | null
+    detail?: string | null
 }
 
 /** One tool an MCP server says it offers, exactly as it described it. */
@@ -83,6 +121,10 @@ export interface McpDiscoveryResult {
     tool_count: number
     tools: DiscoveredTool[]
     error?: string | null
+    /** `error`'s code, params and detail: the app translates by them (utils/serverMessage). */
+    code?: string | null
+    params?: Record<string, string> | null
+    detail?: string | null
 }
 
 export interface PreviewSpecConnectorRequest {
@@ -320,4 +362,49 @@ export async function disconnectConnector(token: string, id: string): Promise<vo
     if (!response.ok) {
         throw await errorFrom(response, 'Disconnect failed')
     }
+}
+
+/** Adds a server that runs on the person's Mac. Only how to start it and its secrets' names are sent. */
+export async function addLocalMcpServer(
+    token: string,
+    payload: SaveLocalMcpServerRequest
+): Promise<LocalMcpServer> {
+    const response = await fetchWithRetry(endpoints.localMcpServers, {
+        method: HttpMethod.POST,
+        headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+        },
+        // A retry after a lost reply would find the name taken
+        retries: 0,
+        body: JSON.stringify(payload),
+    })
+
+    if (!response.ok) {
+        throw await errorFrom(response, 'Add server failed')
+    }
+
+    return (await response.json()) as LocalMcpServer
+}
+
+/** Changes one. A changed command or arguments clears its tools until a Mac reports them again. */
+export async function changeLocalMcpServer(
+    token: string,
+    id: string,
+    payload: SaveLocalMcpServerRequest
+): Promise<LocalMcpServer> {
+    const response = await fetchWithRetry(endpoints.localMcpServer(id), {
+        method: HttpMethod.PUT,
+        headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+    })
+
+    if (!response.ok) {
+        throw await errorFrom(response, 'Save server failed')
+    }
+
+    return (await response.json()) as LocalMcpServer
 }

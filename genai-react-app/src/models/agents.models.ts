@@ -31,6 +31,8 @@ export interface Agent {
     nodes: AgentNode[]
     /** Serialized canvas layout for the visual graph editor */
     layout?: string
+    /** The agent's name for the person's message; absent reads "Prompt". */
+    inputName?: string | null
     /**
      * True for admin-published System-owned agents, shared read-only across
      * customers. Editing one requires forking it first (POST .../fork).
@@ -45,6 +47,14 @@ export interface Agent {
     category?: AgentCategory
     createdAt?: string
     updatedAt?: string
+    /** The published version: what chats run. */
+    version?: number
+    /** Chat turns that ran this agent; test runs from the editor don't count. */
+    usageCount?: number
+    /** When a chat turn last ran this agent (UTC ISO-8601). */
+    lastUsedAt?: string | null
+    /** A System agent to start from: Use template makes an editable copy. */
+    isTemplate?: boolean
 }
 
 export interface GetCustomerAgentsResponse {
@@ -65,6 +75,19 @@ export function effectiveDefaultAgentId(agents: Agent[], selectedAgentId: string
     return fallback?.graphId ?? null
 }
 
+/** The step that runs a coding CLI on the person's Mac (the Mac app's Coding agent step). */
+export const CODING_AGENT_NODE_TYPE = 'CODING_AGENT'
+
+/**
+ * Whether the conversation's agent (the pick, else the default) has a Coding agent step. Such an
+ * agent runs on one model only: each model would run the coding work again in the same folder.
+ */
+export function isCodingAgentSelected(agents: Agent[], selectedAgentId: string | null): boolean {
+    const id = effectiveDefaultAgentId(agents, selectedAgentId)
+    const agent = agents.find(a => a.graphId === id)
+    return !!agent?.nodes?.some(n => n.nodeType === CODING_AGENT_NODE_TYPE)
+}
+
 // ── Create request types ──────────────────────────────────────────────────────
 
 export interface NewAgentNode {
@@ -80,6 +103,7 @@ export interface CreateGraphAgentRequest {
     entryPoint: string
     edges: string
     layout?: string
+    inputName?: string
     isDefault?: boolean
     /** Omitted → the server defaults to CONVERSATION. */
     category?: AgentCategory
@@ -104,6 +128,8 @@ export interface UpdateAgentRequest {
     entryPoint?: string
     edges?: string
     layout?: string
+    /** The agent's name for the person's message; omitted keeps it, '' clears it. */
+    inputName?: string
     /** Omitted → the stored category is kept. */
     category?: AgentCategory
     nodes?: UpdateAgentNodePatch[]
@@ -120,3 +146,21 @@ export type UpdateAgentResponse = Agent
 
 /** POST /agents/{graphId}/fork returns the customer-owned fork. */
 export type ForkAgentResponse = Agent
+
+/** A value a step can read, as the agent check names it. */
+export interface ReadableKey {
+    key: string
+    label: string
+    /** The step that writes it; null for the run's own values. */
+    sourceStepId?: string | null
+    /** That step's type, or "BUILTIN" for the run's own values. */
+    sourceType: string
+    fields?: string[]
+}
+
+/** GET /agents/{graphId}/validation: the saved agent's issues and, per step, what it can read. */
+export interface AgentValidationResponse {
+    valid: boolean
+    issues: { stepId?: string | null; field?: string | null; message: string }[]
+    readableKeys: Record<string, ReadableKey[]>
+}

@@ -1,6 +1,8 @@
 package com.genflowly.activity.customer
 
 import com.genflowly.Routes
+import com.genflowly.messages.AccountMessage
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.CustomerProfileResponse
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.service.CustomerProfileService
@@ -44,7 +46,7 @@ fun Route.registerGetProfileRoutes(
             try {
                 val profile = customerProfileService.getProfile(sub, client)
                 if (profile == null) {
-                    call.respond(HttpStatusCode.NotFound, mapOf("error" to "Profile not found"))
+                    call.respondMessage(HttpStatusCode.NotFound, AccountMessage.ACCOUNT_PROFILE_NOT_FOUND)
                     return@get
                 }
                 

@@ -4,6 +4,10 @@ import com.genflowly.DynamoDBConstants
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
 import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
 import com.genflowly.SYSTEM_SCOPE
+import com.genflowly.messages.AdminMessage
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.invalidInput
+import com.genflowly.messages.requireInput
 import com.genflowly.models.RequestAgentMapEntry
 import com.genflowly.models.RequestType
 import com.genflowly.models.api.GetRequestAgentMapResponse
@@ -67,17 +71,19 @@ class RequestAgentMapAdminService(
         request: PutRequestAgentMapRequest,
         adminCustomerId: String
     ) {
-        require(request.mapKey.isNotBlank()) { "mapKey must not be blank" }
+        requireInput(request.mapKey.isNotBlank(), AdminMessage.ADMIN_MAP_KEY_BLANK)
 
         // Ownership gate: a global mapping may only point at a graph the
         // mapping admin owns or one that is already System infrastructure —
         // never at some other customer's graph.
         val graphItem = graphRepository.getCustomerGraph(request.graphId)
-        requireNotNull(graphItem) { "graph ${request.graphId} not found" }
+            ?: invalidInput(AgentMessage.AGENT_GRAPH_ID_NOT_FOUND, "graphId" to request.graphId)
         val owner = graphItem[CUSTOMER_ID_KEY]?.s()
-        require(owner == adminCustomerId || owner == SYSTEM_GRAPH_OWNER) {
-            "graph ${request.graphId} is not owned by your account"
-        }
+        requireInput(
+            owner == adminCustomerId || owner == SYSTEM_GRAPH_OWNER,
+            AgentMessage.AGENT_GRAPH_NOT_OWNED,
+            "graphId" to request.graphId
+        )
 
         // Validates the rest of the chain: GENERATION entry node → parseable
         // config → existing instruction.
@@ -128,7 +134,7 @@ class RequestAgentMapAdminService(
      */
     suspend fun disableMapEntry(requestType: RequestType, adminCustomerId: String) {
         val existing = requestAgentMapRepository.getMapEntry(SYSTEM_SCOPE, requestType.name)
-            ?: throw IllegalArgumentException("no mapping exists for ${requestType.name}")
+            ?: invalidInput(AdminMessage.ADMIN_REQUEST_AGENT_MAPPING_NOT_FOUND, "requestType" to requestType.name)
         requestAgentMapRepository.putMapEntry(
             existing.copy(enabled = false, updatedBy = adminCustomerId)
         )

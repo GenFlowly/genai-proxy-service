@@ -4,6 +4,9 @@ import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_NAME_KEY
 import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
 import com.genflowly.SYSTEM_SCOPE
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.invalidInput
+import com.genflowly.messages.requireInput
 import com.genflowly.models.RequestAgentMapEntry
 import com.genflowly.models.RequestType
 import com.genflowly.models.api.CustomerRequestAgentStatus
@@ -63,7 +66,10 @@ class CustomerRequestAgentMapService(
                     templateVariables = requestType.templateVariables,
                     entry = customerEntries[requestType.name],
                     platformAgentName = systemEntries[requestType.name]
-                        ?.let { platformAgentNames[it.graphId] }
+                        ?.let { platformAgentNames[it.graphId] },
+                    platformGraphId = systemEntries[requestType.name]
+                        ?.takeIf { platformAgentNames[it.graphId] != null }
+                        ?.graphId,
                 )
             }
         )
@@ -81,11 +87,13 @@ class CustomerRequestAgentMapService(
         request: PutCustomerRequestAgentRequest
     ) {
         val graphItem = graphRepository.getCustomerGraph(request.graphId)
-        requireNotNull(graphItem) { "graph ${request.graphId} not found" }
+            ?: invalidInput(AgentMessage.AGENT_GRAPH_ID_NOT_FOUND, "graphId" to request.graphId)
         val owner = graphItem[CUSTOMER_ID_KEY]?.s()
-        require(owner == customerId || owner == SYSTEM_GRAPH_OWNER) {
-            "graph ${request.graphId} is not owned by your account"
-        }
+        requireInput(
+            owner == customerId || owner == SYSTEM_GRAPH_OWNER,
+            AgentMessage.AGENT_GRAPH_NOT_OWNED,
+            "graphId" to request.graphId
+        )
 
         // Validates the rest of the chain: GENERATION entry node → parseable
         // config → existing instruction.

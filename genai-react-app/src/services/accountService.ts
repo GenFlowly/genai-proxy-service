@@ -3,6 +3,7 @@ import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
 import { queryClient } from '../queryClient'
 import { EMBEDDING_MODELS_QUERY_KEY, TEXT_GEN_MODELS_QUERY_KEY } from '../hooks/queries/queryKeys'
+import { serverMessageText } from '../utils/serverMessage'
 
 /** The text the backend requires to confirm an account deletion. */
 export const DELETE_ACCOUNT_CONFIRMATION = 'DELETE'
@@ -10,7 +11,8 @@ export const DELETE_ACCOUNT_CONFIRMATION = 'DELETE'
 async function errorMessage(response: Response, fallback: string): Promise<string> {
     try {
         const body = await response.json()
-        if (typeof body?.error === 'string' && body.error) return body.error
+        const text = serverMessageText(body)
+        if (text) return text
     } catch {
         // No JSON body; use the fallback
     }

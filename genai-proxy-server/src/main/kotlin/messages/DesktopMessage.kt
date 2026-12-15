@@ -1,0 +1,19 @@
+package com.genflowly.messages
+
+/** The Mac app's runner talking to the server: registering, taking coding jobs, reporting them. */
+enum class DesktopMessage(
+    override val english: String,
+    override val literals: Map<String, String> = emptyMap(),
+) : ServerMessage {
+    DESKTOP_RUNNER_ID_INVALID("'{runnerId}' isn't a Mac app runner id."),
+    DESKTOP_RUNNER_NOT_REGISTERED("This Mac app isn't registered. Restart the Mac app to register it again."),
+    DESKTOP_JOB_NOT_FOUND("Coding job '{jobId}' not found."),
+    DESKTOP_JOB_NOT_RUNNING("Coding job '{jobId}' isn't running: it is {status}."),
+    DESKTOP_JOB_ENDED("Coding job '{jobId}' has already ended: it is {status}."),
+    DESKTOP_EVENTS_GAP("Coding job '{jobId}' is missing events: send them again from event {expectedSeq}."),
+    DESKTOP_EVENTS_INVALID("Every event of a coding job needs a sequence number of 1 or more."),
+    DESKTOP_EVENTS_TOO_MANY("Send at most {max} events at a time."),
+    DESKTOP_EVENT_TOO_LARGE("An event of a coding job can be at most {max} characters."),
+    DESKTOP_FAIL_CODE_MISSING("Say why the coding job failed: the code is missing."),
+    DESKTOP_UNAVAILABLE("Coding jobs aren't available right now. Please try again."),
+}

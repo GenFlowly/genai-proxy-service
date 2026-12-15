@@ -36,7 +36,7 @@ def human_input(node_id: Optional[str] = None):
         logger.info("Node HUMAN_INPUT (%s): interrupting for input", node_id)
         # Pause the graph. On resume, `value` is whatever POST /runs/{id}/resume
         # delivered (a string or a JSON object).
-        value = interrupt({"type": "human_input", "node": node_id, "prompt": prompt})
+        value = interrupt({"type": "human_input", "node": node_id, "prompt": prompt, "request_id": node_id})
         logger.info("Node HUMAN_INPUT (%s): resumed with input", node_id)
 
         text = value if isinstance(value, str) else str(value)

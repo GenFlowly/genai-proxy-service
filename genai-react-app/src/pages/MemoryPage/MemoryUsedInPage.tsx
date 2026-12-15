@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { PillButton } from '@genflowly/component-library'
 import { ConversationList, DetailShell, detailStyles as styles } from '../../components/DetailPage/DetailParts'
-import { usePageTitle } from '../../hooks/usePageTitle'
 import { useResponsiveBreakpoints } from '../../hooks/useResponsiveBreakpoints'
 import { useMemoryUsage } from '../../hooks/queries/useMemories'
 import { memorySubPath, unlistedReplies, usageByConversation, usageSummary, useMemoryPage } from './memoryDetail'
@@ -15,7 +14,6 @@ export default function MemoryUsedInPage(): React.ReactElement {
     const { isNarrow } = useResponsiveBreakpoints()
     const { memoryId, memory, scope } = useMemoryPage()
     const usageQuery = useMemoryUsage(memoryId)
-    usePageTitle()
     const detailPath = memory ? memorySubPath(memory.memoryId, '', scope) : '/memory'
     const uses = (usageQuery.data?.pages ?? []).flatMap(page => page.items)
     const items = usageByConversation(uses)
@@ -26,6 +24,7 @@ export default function MemoryUsedInPage(): React.ReactElement {
             narrow={isNarrow}
             title={t('memoryPage.page.usedIn')}
             subtitle={memory ? usageSummary(memory) : undefined}
+            titleParts={[t('memoryPage.page.usedIn'), memory?.text, t('memoryPage.title')]}
             breadcrumbs={[
                 { label: t('memoryPage.title'), onClick: () => navigate('/memory') },
                 { label: t('memoryPage.page.title'), onClick: () => navigate(detailPath) },

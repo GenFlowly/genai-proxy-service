@@ -1,0 +1,7 @@
+{
+  "level": "edit",
+  "mcpServers": [
+    { "kind": "connector", "id": "mcp-github" },
+    { "kind": "local", "id": "lms_3f2a9c" }
+  ]
+}

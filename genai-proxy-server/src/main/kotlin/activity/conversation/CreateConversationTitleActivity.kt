@@ -1,6 +1,9 @@
 package com.genflowly.activity.conversation
 
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.CreateConversationTitleRequest
 import com.genflowly.models.api.CreateConversationTitleResponse
 import com.genflowly.models.api.ErrorResponse
@@ -75,20 +78,14 @@ fun Route.registerCreateConversationTitleRoutes(
 
             } catch (e: SerializationException) {
                 logger.error("Malformed CreateConversationTitle request: {}", e.message, e)
-                call.respond(
-                    HttpStatusCode.BadRequest,
-                    mapOf("error" to "Invalid request format: ${e.message}")
-                )
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT, detail = e.message)
             } catch (e: Exception) {
                 logger.error(
                     "Unexpected error in CreateConversationTitle controller: {}",
                     e.message,
                     e
                 )
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    mapOf("error" to "Internal server error: ${e.message}")
-                )
+                call.respondInternalError(e)
             }
         }
     }

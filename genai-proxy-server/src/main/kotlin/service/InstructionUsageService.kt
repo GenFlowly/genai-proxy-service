@@ -1,5 +1,7 @@
 package com.genflowly.service
 
+import com.genflowly.messages.HasServerMessage
+import com.genflowly.messages.InstructionMessage
 import com.genflowly.models.api.InstructionUsageConversation
 import com.genflowly.models.api.InstructionUsageResponse
 import com.genflowly.repository.InstructionRepository
@@ -8,7 +10,10 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 
-class InstructionNotFoundException(instructionId: String) : Exception("Instruction $instructionId not found")
+class InstructionNotFoundException : Exception(InstructionMessage.INSTRUCTION_NOT_FOUND.english), HasServerMessage {
+    override val serverMessage = InstructionMessage.INSTRUCTION_NOT_FOUND
+    override val params = emptyMap<String, String>()
+}
 
 /**
  * How the caller has used an instruction: in how many conversations, when
@@ -23,9 +28,9 @@ class InstructionUsageService(
 
     suspend fun getUsage(customerId: String, instructionId: String): InstructionUsageResponse {
         val latest = instructionRepository.getLatestInstructionVersion(instructionId)
-            ?: throw InstructionNotFoundException(instructionId)
+            ?: throw InstructionNotFoundException()
         instructionService.getInstructionVersion(customerId, instructionId, latest)
-            ?: throw InstructionNotFoundException(instructionId)
+            ?: throw InstructionNotFoundException()
 
         val count = instructionRepository.getInstructionUsage(customerId, instructionId)
         val allUses = instructionRepository.getInstructionConversations(customerId, instructionId)

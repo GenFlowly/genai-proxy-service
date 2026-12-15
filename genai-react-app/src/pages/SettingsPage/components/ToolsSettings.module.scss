@@ -117,7 +117,11 @@
 }
 
 .toolActions {
-    display: flex;
+    // A PillButton's min-width is min(120px, 100%), which can't size a flex box around it:
+    // each button gets a column at least that wide instead.
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(120px, max-content);
     align-items: center;
     gap: 0.5rem;
     flex-shrink: 0;
@@ -407,4 +411,19 @@
     flex-wrap: wrap;
     padding-top: 0.5rem;
     border-top: 1px solid $color-border;
+}
+
+.mcpToolList {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+
+    li {
+        display: flex;
+        flex-direction: column;
+        gap: 0.125rem;
+    }
 }

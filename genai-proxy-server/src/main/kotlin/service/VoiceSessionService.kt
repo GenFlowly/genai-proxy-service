@@ -1,5 +1,9 @@
 package com.genflowly.service
 
+import com.genflowly.messages.params
+import com.genflowly.messages.VoiceMessage
+import com.genflowly.messages.ServerMessage
+import com.genflowly.messages.GeneralMessage
 import com.genflowly.models.AIVendor
 import com.genflowly.providers.RetrievalServerClient
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
@@ -131,7 +135,8 @@ class VoiceSessionService(
     ): com.genflowly.providers.RealtimeClientSecretResult {
         val apiKey = customerCredentialsService.getCustomerApiKeyForVendor(AIVendor.OPENAI, customerId)
             ?: return com.genflowly.providers.RealtimeClientSecretResult(
-                error = "No OpenAI API key stored for this account — store one before minting voice client secrets."
+                error = VoiceMessage.VOICE_NO_OPENAI_KEY.english,
+                missingKey = true,
             )
         return retrievalServerClient.createRealtimeClientSecret(
             apiKey = apiKey,
@@ -144,7 +149,11 @@ class VoiceSessionService(
 
     sealed class SessionInitResult {
         /** Handshake invalid — send the message to the client and close. */
-        data class Rejected(val message: String) : SessionInitResult()
+        data class Rejected(
+            val message: ServerMessage,
+            val params: Map<String, String> = emptyMap(),
+            val detail: String? = null,
+        ) : SessionInitResult()
         data class Ready(val session: VoiceSession) : SessionInitResult()
     }
 
@@ -157,25 +166,23 @@ class VoiceSessionService(
         val init = try {
             json.parseToJsonElement(initText).jsonObject
         } catch (e: Exception) {
-            return SessionInitResult.Rejected("session.init is not valid JSON")
+            return SessionInitResult.Rejected(VoiceMessage.VOICE_INIT_NOT_JSON)
         }
         if (init["type"]?.jsonPrimitive?.content != "session.init") {
-            return SessionInitResult.Rejected("First message must be session.init")
+            return SessionInitResult.Rejected(VoiceMessage.VOICE_INIT_NOT_FIRST)
         }
 
         // --- Resolve vendor + model from aiConfig (same shape as generate-text) ---
         val aiConfigJson = init["aiConfig"]?.jsonObject
-            ?: return SessionInitResult.Rejected("Missing aiConfig")
+            ?: return SessionInitResult.Rejected(GeneralMessage.MISSING_PARAMETER, params("name" to "aiConfig"))
         val vendorName = aiConfigJson["aiVendor"]?.jsonPrimitive?.content
         val vendor = when (vendorName) {
             "OPENAI" -> AIVendor.OPENAI
             "GEMINI" -> AIVendor.GEMINI
             else -> null
-        } ?: return SessionInitResult.Rejected(
-            "Unsupported voice vendor: '$vendorName' (use OPENAI or GEMINI; CLAUDE has no realtime voice API)"
-        )
+        } ?: return SessionInitResult.Rejected(VoiceMessage.VOICE_VENDOR_UNSUPPORTED, params("vendor" to vendorName))
         val model = aiConfigJson["model"]?.jsonPrimitive?.content
-            ?: return SessionInitResult.Rejected("Missing aiConfig.model")
+            ?: return SessionInitResult.Rejected(GeneralMessage.MISSING_PARAMETER, params("name" to "aiConfig.model"))
         val maxTokens = aiConfigJson["maxTokens"]?.jsonPrimitive?.content?.toIntOrNull()
         val client = init["client"]?.jsonPrimitive?.content ?: "voice"
         val agentic = init["agentic"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: true
@@ -188,11 +195,11 @@ class VoiceSessionService(
             val owner = graphItem?.get("customerId")?.s()
             val accessible = graphItem != null && graphItem["deletedAt"] == null &&
                 (owner == customerId || owner == com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER)
-            if (!accessible) return SessionInitResult.Rejected("Agent '$agentId' not found.")
+            if (!accessible) return SessionInitResult.Rejected(VoiceMessage.VOICE_AGENT_NOT_FOUND, params("agentId" to agentId))
         }
 
         val apiKey = customerCredentialsService.getCustomerApiKeyForVendor(vendor, customerId)
-            ?: return SessionInitResult.Rejected("No API key stored for $vendorName")
+            ?: return SessionInitResult.Rejected(VoiceMessage.VOICE_NO_API_KEY, params("vendor" to vendorName))
 
         // --- Resolve instruction (persona) into the system prompt ---
         val promptJson = init["prompt"]?.jsonObject
@@ -212,7 +219,7 @@ class VoiceSessionService(
                 customerId, client, requestedConversationId, requestedProjectId
             )
         } catch (e: Exception) {
-            return SessionInitResult.Rejected("Cannot use conversation: ${e.message}")
+            return SessionInitResult.Rejected(VoiceMessage.VOICE_CONVERSATION_UNUSABLE, detail = e.message)
         }
 
         if (instructionId.isNotBlank()) {

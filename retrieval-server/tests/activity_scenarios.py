@@ -13,17 +13,86 @@ import json
 import pathlib
 from dataclasses import dataclass, field
 
-from langchain_core.messages import AIMessageChunk
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage, ToolMessage
 
 from activity import ActivityRecorder
-from activity.schema import CALL_FINISHED_EVENT, TURN_COMPLETED, TURN_ERROR
+from activity.recorder import attach_step_order
+from activity.schema import BRANCH_FINISHED_EVENT, CALL_FINISHED_EVENT, STEP_DETAIL, TURN_COMPLETED, TURN_ERROR, step_coding
+from graph.route import result_key
 
 FIXTURE_DIR = pathlib.Path(__file__).parent / "fixtures" / "activity"
 
 MEMORY, AGENT, TOOLS, INPUT = "NODMEMORY01", "NODAGENT001", "NODTOOLS001", "NODINPUT001"
-NODE_TYPES = {MEMORY: "MEMORY", AGENT: "RESPONSE_GENERATOR", TOOLS: "TOOL_EXECUTOR", INPUT: "HUMAN_INPUT"}
-NODE_NAMES = {MEMORY: "Memory", AGENT: "Agent", TOOLS: "Tools", INPUT: "Ask the user"}
-STREAMING = {AGENT}
+FOR_EACH, BRANCH_STEP, REPORT, REVIEWER, REVISE = "NODFOREACH1", "NODANSWER01", "NODREPORT01", "NODREVIEW01", "NODREVISE01"
+ROUTE = "NODROUTE001"
+PLAN, CODER, SUMMARY = "NODPLAN0001", "NODCODER001", "NODSUMMARY1"
+DRAFT, APPROVAL = "NODDRAFT001", "NODAPPROVE1"
+NODE_TYPES = {MEMORY: "MEMORY", AGENT: "RESPONSE_GENERATOR", TOOLS: "TOOL_EXECUTOR", INPUT: "HUMAN_INPUT",
+              FOR_EACH: "FOR_EACH", BRANCH_STEP: "QUERY_ANALYZER", REPORT: "RESPONSE_GENERATOR",
+              REVIEWER: "QUERY_ANALYZER", REVISE: "RESPONSE_GENERATOR", ROUTE: "ROUTE",
+              PLAN: "GENERATION", CODER: "CODING_AGENT", SUMMARY: "GENERATION",
+              DRAFT: "GENERATION", APPROVAL: "APPROVAL"}
+NODE_NAMES = {MEMORY: "Memory", AGENT: "Agent", TOOLS: "Tools", INPUT: "Ask the user",
+              FOR_EACH: "Each vendor answers", BRANCH_STEP: "Answer + claims", REPORT: "Report",
+              REVIEWER: "Reviewer", REVISE: "Revise", ROUTE: "Verdict?",
+              PLAN: "Plan the fix", CODER: "Fix it on the Mac", SUMMARY: "Tell them what changed",
+              DRAFT: "Draft", APPROVAL: "Approval"}
+STREAMING = {AGENT, DRAFT}
+PERSONA = "You are a careful research assistant."
+CLAIMS_OUTPUT = [{"key": "answer", "label": "Answer", "type": "text"},
+                 {"key": "claims", "type": "list", "fields": [
+                     {"key": "claim", "type": "text"},
+                     {"key": "confidence", "label": "Confidence", "type": "choice", "choices": ["high", "medium", "low"]},
+                     {"key": "source", "type": "text"}]}]
+BRANCH_TEMPLATE = "{original_query}\n\nAnswer as {item.vendor} would, then list your claims."
+NODE_CONFIGS = {
+    AGENT: {"output_key": "generated_response"},
+    FOR_EACH: {"steps": [BRANCH_STEP], "saves": "answers"},
+    BRANCH_STEP: {"input_template": BRANCH_TEMPLATE, "output": json.dumps(CLAIMS_OUTPUT)},
+    REPORT: {"input_template": "Question: {original_query}\n\nAnswers:\n{answers}", "output_key": "generated_response"},
+    REVIEWER: {"input_template": "Review this report:\n{generated_response}",
+               "output": [{"key": "verdict", "type": "choice", "choices": ["approved", "fixable"]},
+                          {"key": "issues", "type": "text"}]},
+    REVISE: {"input_template": "{generated_response}\n\nFix: {issues}", "output_key": "generated_response"},
+    ROUTE: {"paths": [{"id": "fixable"}, {"id": "approved"}]},
+    PLAN: {"input_template": "{original_query}", "output_key": "plan"},
+    CODER: {"agent": "claude-code", "workspace": "website", "input_template": "Carry out this plan:\n{plan}",
+            "time_limit_minutes": 30, "output_key": "coding_result"},
+    SUMMARY: {"input_template": "Tell the person what changed:\n{coding_result}", "output_key": "generated_response"},
+    DRAFT: {"output_key": "generated_response"},
+    APPROVAL: {"show": DRAFT, "question": "Send this email?", "send_back": DRAFT, "max_rounds": 3},
+}
+# The graphs the scenarios run, as their records store them.
+AGENT_GRAPH = {"entryPoint": MEMORY, "edges": json.dumps({
+    "edges": [{"from": MEMORY, "to": AGENT}, {"from": TOOLS, "to": AGENT}],
+    "conditional_edges": [{"from": AGENT, "condition_type": "tool_route",
+                           "routes": {"builtin": TOOLS, "none": "__end__"}}]})}
+FE_GRAPH = {"entryPoint": FOR_EACH, "edges": json.dumps({
+    "edges": [{"from": FOR_EACH, "to": REPORT}, {"from": REPORT, "to": REVIEWER}, {"from": REVISE, "to": "__end__"}],
+    "conditional_edges": [{"from": REVIEWER, "condition_key": "verdict", "condition_type": "value",
+                           "routes": {"approved": "__end__", "fixable": REVISE}}]})}
+RT_GRAPH = {"entryPoint": REVIEWER, "edges": json.dumps({
+    "edges": [{"from": REVIEWER, "to": ROUTE}, {"from": REVISE, "to": "__end__"}],
+    "conditional_edges": [{"from": ROUTE, "condition_type": "rules",
+                           "routes": {"approved": "__end__", "fixable": REVISE, "__default__": "__end__"}}]})}
+
+
+AP_GRAPH = {"entryPoint": DRAFT, "edges": json.dumps({
+    "edges": [{"from": DRAFT, "to": APPROVAL}],
+    "conditional_edges": [{"from": APPROVAL, "condition_type": "approval",
+                           "routes": {"approved": "__end__", "changes": DRAFT, "not_approved": "__end__"}}]})}
+
+
+CD_GRAPH = {"entryPoint": PLAN, "edges": json.dumps({
+    "edges": [{"from": PLAN, "to": CODER}, {"from": CODER, "to": SUMMARY}, {"from": SUMMARY, "to": "__end__"}],
+    "conditional_edges": []})}
+
+
+def configs_for(graph_record: dict) -> dict:
+    """NODE_CONFIGS as a run of `graph_record` holds them (with their step order)."""
+    configs = {k: dict(v) for k, v in NODE_CONFIGS.items()}
+    attach_step_order(graph_record, configs)
+    return configs
 
 
 class FakeClock:
@@ -60,13 +129,27 @@ def calling(node: str, nested: bool = False) -> dict:
             "metadata": _meta(node, nested), "data": {"chunk": chunk}}
 
 
+def model_start(node: str, system: str, prompt, before: tuple = (), after: tuple = (), nested: bool = False,
+                metadata: dict | None = None, parents: list | None = None) -> dict:
+    """A model call of `node`'s step: its system message, the conversation
+    `before` the prompt, the prompt (text or content blocks) and what follows
+    it (a tool loop's replayed rounds and round line)."""
+    messages = [SystemMessage(content=system), *before, HumanMessage(content=prompt), *after]
+    return {"event": "on_chat_model_start", "name": "ChatOpenAI", "run_id": "llm",
+            "metadata": metadata or _meta(node, nested), "parent_ids": parents or [],
+            "data": {"input": {"messages": [messages]}}}
+
+
 def call_done(node: str, facts: dict, nested: bool = False) -> dict:
     return {"event": "on_custom_event", "name": CALL_FINISHED_EVENT, "run_id": "custom",
             "metadata": _meta(node, nested), "data": facts}
 
 
-def trace(prompt: str, response: str = "") -> list:
-    return [{"node": "RESPONSE_GENERATOR", "prompt": prompt, "response": response}]
+def trace(prompt: str, response: str = "", round_no: int | None = None, max_rounds: int | None = None) -> list:
+    entry = {"node": "RESPONSE_GENERATOR", "prompt": prompt, "response": response}
+    if round_no is not None:
+        entry.update({"round": round_no, "max_rounds": max_rounds})
+    return [entry]
 
 
 def tool_call(call_id: str, query: str, purpose: str, topic: str = "general") -> dict:
@@ -240,11 +323,19 @@ R2_ENTRIES = [
 ]
 
 
+EARLIER_TURNS = (HumanMessage(content="Give me three wedge ideas for a small software business."),
+                 AIMessage(content="1. Home-health scheduling. 2. Legal-aid intake. 3. Care-management billing."))
+
+
 def _completed_timeline() -> list:
+    system = f"{PERSONA}\n\n{memory_output(CORE_MEMORIES, RECALLED_MEMORIES)['memories_block']}"
+    r1 = (AIMessage(content=REASON_1, tool_calls=[{**c, "type": "tool_call"} for c in R1]),
+          *(ToolMessage(content=e["result_excerpt"], tool_call_id=e["id"]) for e in R1_ENTRIES))
     return [
         (0.00, start(MEMORY, "m1")),
         (0.40, end(MEMORY, "m1", memory_output(CORE_MEMORIES, RECALLED_MEMORIES))),
         (0.40, start(AGENT, "a1")),
+        (0.40, model_start(AGENT, system, USER_PROMPT, EARLIER_TURNS)),
         (1.20, stream(AGENT, "Those three wedges were inferences, ")),
         (1.30, stream(AGENT, "not measured markets.")),
         (1.50, calling(AGENT)),
@@ -256,6 +347,7 @@ def _completed_timeline() -> list:
         (8.30, call_done(TOOLS, facts_of(R1_ENTRIES[0]))),
         (8.30, end(TOOLS, "t1", tools_output(R1_ENTRIES, {"used": 3, "max": 6}, ALL_SOURCES[:25]))),
         (8.30, start(AGENT, "a2")),
+        (8.30, model_start(AGENT, system, USER_PROMPT, EARLIER_TURNS, r1)),
         (9.10, stream(AGENT, "The last pass was inference.")),
         (9.40, calling(AGENT)),
         (11.20, end(AGENT, "a2", {"generated_response": REASON_2, "tool_calls": R2,
@@ -409,11 +501,13 @@ def _subagent_timeline() -> list:
         (0.00, start(MEMORY, "m1")),
         (0.30, end(MEMORY, "m1", memory_output(CORE_MEMORIES[:2], RECALLED_MEMORIES[:1]))),
         (0.30, start(AGENT, "a1")),
+        (0.30, model_start(AGENT, PERSONA, q)),
         (1.60, calling(AGENT)),
         (2.10, end(AGENT, "a1", {"generated_response": "This needs a side-by-side, so I'll delegate the comparison.",
                                  "tool_calls": S1, "trace": trace(q)})),
         (2.10, start(TOOLS, "t1")),
         (2.20, start("subagent_generator", "c1", nested=True)),
+        (2.20, model_start("subagent_generator", "You are a subagent.", S1[0]["args"]["prompt"], nested=True)),
         (3.00, stream("subagent_generator", "Searching vendor pages.", nested=True)),
         (3.20, calling("subagent_generator", nested=True)),
         (3.40, end("subagent_generator", "c1", {"tool_calls": [sub_call]}, nested=True)),
@@ -441,6 +535,355 @@ def _memory_only_timeline() -> list:
     ]
 
 
+# ----- a tool loop that reaches its round cap ------------------------------------
+
+LOOP_Q = "Compare the 2026 Mars rover missions and their launch dates."
+LOOP_MAX = 4
+
+
+def kb_call(call_id: str, query: str) -> dict:
+    return {"id": call_id, "name": "search_knowledge_base", "args": {"query": query}}
+
+
+L1 = [kb_call("call_l11", "Mars rover missions")]
+L2 = [kb_call("call_l21", "Mars rover launch schedule 2026")]
+L3 = [tool_call("call_l31", "2026 Mars rover launch window", "Find this year's launch windows."),
+      tool_call("call_l32", "Rosalind Franklin rover launch date", "Check the European rover's date.")]
+_L_SRC = [
+    source(1, "Mars missions overview", "https://notes.example.com/mars-missions"),
+    source(2, "Rover program notes", "https://notes.example.com/rover-program"),
+    source(3, "Launch schedule 2026", "https://notes.example.com/launch-schedule-2026"),
+    source(4, "Mars launch windows", "https://www.planetary.org/articles/mars-launch-windows", "2026-02-11"),
+    source(5, "Rosalind Franklin rover", "https://www.esa.int/rosalind-franklin", "2026-05-20"),
+    source(6, "ExoMars timeline", "https://en.wikipedia.org/wiki/ExoMars", ""),
+]
+LOOP_R1 = [call_entry(L1[0], 1, "run", 500, _L_SRC[0:2], excerpt="2 notes about Mars missions.")]
+LOOP_R2 = [call_entry(L2[0], 1, "run", 600, _L_SRC[2:3], excerpt="1 note about the 2026 schedule.")]
+LOOP_R3 = [call_entry(L3[0], 1, "run", 1200, _L_SRC[3:4]), call_entry(L3[1], 2, "run", 1500, _L_SRC[4:6])]
+LOOP_REASON_2 = "The notes name the missions but not their dates; searching the schedule instead."
+LOOP_ANSWER = ("Two rovers have 2026 launch windows: Rosalind Franklin in late 2026 [5] and a NASA "
+               "sample-return lander in the same window [4]. Dates beyond that aren't confirmed.")
+
+
+def _round_cap_timeline() -> list:
+    def agent_end(run: str, round_no: int, out: dict) -> tuple:
+        response = out.get("generated_response") or ""
+        return end(AGENT, run, {**out, "trace": trace(LOOP_Q, response, round_no, LOOP_MAX)})
+
+    def call(round_no: int) -> dict:
+        replayed = tuple(m for entries in (LOOP_R1, LOOP_R2, LOOP_R3)[:round_no - 1] for m in (
+            AIMessage(content="", tool_calls=[{"id": e["id"], "name": e["name"], "args": e["args"], "type": "tool_call"}
+                                              for e in entries]),
+            *(ToolMessage(content=e["result_excerpt"], tool_call_id=e["id"]) for e in entries)))
+        return model_start(AGENT, f"{PERSONA}\n\n{memory_output(CORE_MEMORIES, RECALLED_MEMORIES)['memories_block']}",
+                           LOOP_Q, after=replayed + (HumanMessage(content=f"This is round {round_no} of {LOOP_MAX}."),))
+    return [
+        (0.00, start(MEMORY, "m1")),
+        (0.10, end(MEMORY, "m1", memory_output(CORE_MEMORIES, RECALLED_MEMORIES))),
+        (0.10, start(AGENT, "a1")),
+        (0.10, call(1)),
+        (0.60, calling(AGENT)),
+        (0.70, agent_end("a1", 1, {"generated_response": "", "tool_calls": L1})),
+        (0.70, start(TOOLS, "t1")),
+        (1.20, call_done(TOOLS, facts_of(LOOP_R1[0]))),
+        (1.20, end(TOOLS, "t1", tools_output(LOOP_R1, None, _L_SRC[0:2]))),
+        (1.20, start(AGENT, "a2")),
+        (1.20, call(2)),
+        (1.70, stream(AGENT, LOOP_REASON_2)),
+        (1.80, calling(AGENT)),
+        (1.90, agent_end("a2", 2, {"generated_response": LOOP_REASON_2, "tool_calls": L2})),
+        (1.90, start(TOOLS, "t2")),
+        (2.50, call_done(TOOLS, facts_of(LOOP_R2[0]))),
+        (2.50, end(TOOLS, "t2", tools_output(LOOP_R2, None, _L_SRC[0:3]))),
+        (2.50, start(AGENT, "a3")),
+        (3.30, calling(AGENT)),
+        (3.40, agent_end("a3", 3, {"generated_response": "", "tool_calls": L3})),
+        (3.40, start(TOOLS, "t3")),
+        (4.60, call_done(TOOLS, facts_of(LOOP_R3[0]))),
+        (4.90, call_done(TOOLS, facts_of(LOOP_R3[1]))),
+        (4.90, end(TOOLS, "t3", tools_output(LOOP_R3, {"used": 2, "max": 6}, _L_SRC))),
+        (4.90, start(AGENT, "a4")),
+        (4.90, call(4)),
+        (5.80, stream(AGENT, LOOP_ANSWER[:60])),
+        (6.90, agent_end("a4", 4, {"generated_response": LOOP_ANSWER})),
+    ]
+
+
+# ----- a For each over two vendors, then a report the reviewer approves ---------
+
+FE_Q = "How tall is the Eiffel Tower, and when was it built?"
+FE_LABELS = ["OpenAI · gpt-5.4-nano", "xAI · grok-4.3"]
+FE_ANSWERS = [
+    {"answer": "About 330 m; built 1887–1889.",
+     "claims": [{"claim": "The Eiffel Tower is about 330 m tall.", "confidence": "high", "source": "general knowledge"},
+                {"claim": "The Eiffel Tower was built from 1887 to 1889.", "confidence": "high",
+                 "source": "general knowledge"}]},
+    {"answer": "324 m including antennas; completed in 1889.",
+     "claims": [{"claim": "The Eiffel Tower is 324 m tall including antennas.", "confidence": "medium",
+                 "source": "general knowledge"},
+                {"claim": "The Eiffel Tower was completed in 1889.", "confidence": "high",
+                 "source": "general knowledge"}]},
+]
+FE_REPORT = "**Short answer:** about 330 m, built 1887–1889. xAI gives 324 m; OpenAI's 330 m is the current height."
+FE_ROUTES = {REVIEWER: {"key": "verdict", "type": "value", "routes": {"approved": "__end__", "fixable": REVISE}}}
+
+
+def _branch_meta(node: str, branch: int) -> dict:
+    return {"langgraph_node": node, "langgraph_checkpoint_ns": f"{FOR_EACH}:task|{node}:task",
+            "for_each": FOR_EACH, "for_each_branch": branch, "for_each_label": FE_LABELS[branch - 1]}
+
+
+def branch_start(branch: int) -> dict:
+    return {"event": "on_chain_start", "name": BRANCH_STEP, "run_id": f"b{branch}",
+            "metadata": _branch_meta(BRANCH_STEP, branch), "data": {}}
+
+
+def branch_call(branch: int) -> dict:
+    vendor = ("openai", "xai")[branch - 1]
+    prompt = BRANCH_TEMPLATE.replace("{original_query}", FE_Q).replace("{item.vendor}", vendor)
+    return model_start(BRANCH_STEP, "Answer, then list each factual claim you made.", prompt,
+                       metadata=_branch_meta(BRANCH_STEP, branch), parents=[f"b{branch}"])
+
+
+def branch_text(branch: int, text: str) -> dict:
+    return {"event": "on_chat_model_stream", "name": "ChatOpenAI", "run_id": "llm",
+            "metadata": _branch_meta(BRANCH_STEP, branch), "parent_ids": [f"b{branch}"],
+            "data": {"chunk": AIMessageChunk(content=text)}}
+
+
+def branch_end(branch: int) -> dict:
+    out = {**FE_ANSWERS[branch - 1], "trace": trace(FE_Q, json.dumps(FE_ANSWERS[branch - 1]))}
+    return {"event": "on_chain_end", "name": BRANCH_STEP, "run_id": f"b{branch}",
+            "metadata": _branch_meta(BRANCH_STEP, branch), "data": {"output": out}}
+
+
+def branch_done(branch: int, duration_ms: int) -> dict:
+    return {"event": "on_custom_event", "name": BRANCH_FINISHED_EVENT, "run_id": "custom",
+            "metadata": _meta(FOR_EACH),
+            "data": {"branch": branch, "label": FE_LABELS[branch - 1], "status": "ok", "duration_ms": duration_ms}}
+
+
+def _for_each_timeline() -> list:
+    review = {"scratch": {"verdict": "approved", "issues": ""},
+              "trace": trace(f"Review this report:\n{FE_REPORT}", '{"verdict": "approved", "issues": ""}')}
+    first = json.dumps(FE_ANSWERS[0], ensure_ascii=False)
+    report_prompt = f"Question: {FE_Q}\n\nAnswers:\n{json.dumps(FE_ANSWERS, ensure_ascii=False)}"
+    return [
+        (0.00, start(FOR_EACH, "f1")),
+        (0.05, branch_start(1)),
+        (0.05, branch_start(2)),
+        (0.05, branch_call(1)),
+        (0.05, branch_call(2)),
+        (1.00, branch_text(1, first[:40])),
+        (1.20, branch_text(1, first[40:80])),
+        (1.60, branch_text(1, first[80:])),
+        (2.70, branch_end(1)),
+        (2.70, branch_done(1, 2650)),
+        (6.70, branch_end(2)),
+        (6.70, branch_done(2, 6650)),
+        (6.70, end(FOR_EACH, "f1", {"scratch": {"answers": FE_ANSWERS}})),
+        (6.70, start(REPORT, "r1")),
+        (6.70, model_start(REPORT, PERSONA, report_prompt)),
+        (10.30, end(REPORT, "r1", {"generated_response": FE_REPORT, "trace": trace(report_prompt, FE_REPORT)})),
+        (10.30, start(REVIEWER, "v1")),
+        (10.30, model_start(REVIEWER, "You review reports for accuracy.", f"Review this report:\n{FE_REPORT}")),
+        (11.60, end(REVIEWER, "v1", review)),
+    ]
+
+
+RT_ROUTES = {ROUTE: {"key": "", "type": "rules",
+                     "routes": {"approved": "__end__", "fixable": REVISE, "__default__": "__end__"}}}
+RT_REVISED = "**Short answer:** 330 m including antennas (2022 measurement), built 1887–1889."
+
+
+def _route_timeline() -> list:
+    review = {"verdict": "fixable", "issues": "The height lacks its year.",
+              "trace": trace(FE_REPORT, '{"verdict": "fixable"}')}
+    revise_prompt = f"{FE_REPORT}\n\nFix: {review['issues']}"
+    return [
+        (0.00, start(REVIEWER, "v1")),
+        (0.00, model_start(REVIEWER, "You review reports for accuracy.", f"Review this report:\n{FE_REPORT}")),
+        (1.30, end(REVIEWER, "v1", review)),
+        (1.30, start(ROUTE, "g1")),
+        (1.30, end(ROUTE, "g1", {"scratch": {result_key(ROUTE): "fixable"}})),
+        (1.30, start(REVISE, "e1")),
+        (1.30, model_start(REVISE, PERSONA, revise_prompt)),
+        (4.10, end(REVISE, "e1", {"generated_response": RT_REVISED, "trace": trace(revise_prompt, RT_REVISED)})),
+    ]
+
+
+CD_Q = "The pricing page test fails after the plan rename. Fix it."
+CD_PLAN = "Update the test's expected label from 'Pro' to 'Team', then run the tests."
+CD_ANSWER = "The test still expected the old 'Pro' label. I changed it to 'Team'; all 214 tests pass."
+CD_SUMMARY = "Fixed: the pricing test expected the old plan name. One line changed in pricing.test.ts."
+CD_CODING = {"agent": "claude-code", "exit_status": 0,
+             "files_changed": [{"path": "src/pricing.test.ts", "added": 1, "removed": 1}],
+             "usage": {"inputTokens": 18200, "outputTokens": 950, "costUsd": 0.06},
+             "diff_truncated": False, "response": CD_ANSWER}
+HOLD = {"_hold": True}
+
+
+def _published(step_id: str, node: str, events: list) -> dict:
+    """An event the coding job's listener publishes into the run, not the recorder's."""
+    return {"_published": step_coding(None, step_id, node, events)}
+
+
+def _coding_timeline() -> list:
+    coder_prompt = f"Carry out this plan:\n{CD_PLAN}"
+    summary_prompt = f"Tell the person what changed:\n{CD_ANSWER}"
+    return [
+        (0.00, start(PLAN, "p1")),
+        (0.00, model_start(PLAN, PERSONA, CD_Q)),
+        (1.40, end(PLAN, "p1", {"scratch": {"plan": CD_PLAN}, "trace": trace(CD_Q, CD_PLAN)})),
+        (1.40, start(CODER, "c1")),
+        (1.40, HOLD),
+        (2.10, _published(f"{CODER}:1", CODER, [
+            {"seq": 1, "at": "2026-12-12T10:00:02Z", "type": "message", "text": "Looking at the failing test."},
+            {"seq": 2, "at": "2026-12-12T10:00:03Z", "type": "file_read", "path": "src/pricing.test.ts"}])),
+        (6.30, _published(f"{CODER}:1", CODER, [
+            {"seq": 3, "at": "2026-12-12T10:00:06Z", "type": "file_edit", "path": "src/pricing.test.ts"},
+            {"seq": 4, "at": "2026-12-12T10:00:07Z", "type": "command", "command": "npm test", "exitCode": 0,
+             "durationMs": 3900}])),
+        (11.20, start(CODER, "c2")),
+        (11.20, end(CODER, "c2", {"scratch": {"coding_result": CD_ANSWER, "coding": CD_CODING},
+                                  "trace": trace(coder_prompt, CD_ANSWER), "coding_runs": {CODER: 1}})),
+        (11.20, start(SUMMARY, "s1")),
+        (11.20, model_start(SUMMARY, PERSONA, summary_prompt)),
+        (12.90, end(SUMMARY, "s1", {"generated_response": CD_SUMMARY, "trace": trace(summary_prompt, CD_SUMMARY)})),
+    ]
+
+
+# A real gpt-5.4-nano draft and its rewrite after the note (dev account, 2026-12-13).
+AP_Q = ("Draft a short email to Sam Patel at Cedar Fence Co. asking to move the fence-painting quote visit "
+        "from Tuesday to Thursday this week. Keep it friendly.")
+AP_DRAFT1 = ("Subject: Fence-painting quote visit — Thursday?\n\nHi Sam Patel,  \n\nHope you’re doing well! I’m "
+             "writing about the fence-painting quote visit currently scheduled for Tuesday. Would it be possible "
+             "to move it to Thursday this week instead?  \n\nThanks so much—please let me know what time works "
+             "best for you.  \n\nBest regards,  \n[Your Name]")
+AP_DRAFT2 = ("Subject: Fence painting quote visit — Thursday?\n\nHi Sam,  \nHope you’re doing well! Would it be "
+             "possible to move our fence-painting quote visit from Tuesday to **10:00 AM Thursday** this week?  "
+             "\n\nThanks so much—looking forward to it.  \nBest,  \n[Your Name]")
+AP_NOTE = "Suggest 10am on Thursday, and make it a bit shorter."
+PAUSE, RESUME = {"_pause": True}, {"_resume": True}
+
+
+def _decided(decision: str, round_: int, note: str | None = None) -> dict:
+    """What the Approval step's node returns once the person has answered."""
+    outcome = {"decision": decision, "round": round_, "max_rounds": 3, "question": "Send this email?", "shown": "Draft"}
+    if note:
+        outcome["note"] = note
+    if decision == "changes":
+        outcome["sent_back"] = "Draft"
+    scratch = {f"approval:{APPROVAL}": outcome, "approval": outcome}
+    if decision == "approve":
+        scratch["approved"] = AP_DRAFT2 if round_ == 2 else AP_DRAFT1
+    if decision == "changes":
+        scratch[f"feedback:{DRAFT}"] = {"response": AP_DRAFT1, "note": note}
+    return {"scratch": scratch}
+
+
+def _draft(run: str, at: float, text: str, after: tuple = ()) -> list:
+    """The Draft step writing `text` from `at`, streamed in two pieces over 3 s."""
+    cut = len(text) // 2
+    return [
+        (at, start(DRAFT, run)),
+        (at, model_start(DRAFT, PERSONA, AP_Q, after=after)),
+        (at + 0.9, stream(DRAFT, text[:cut])),
+        (at + 2.6, stream(DRAFT, text[cut:])),
+        (at + 3.0, end(DRAFT, run, {"generated_response": text, "trace": trace(AP_Q, text)})),
+    ]
+
+
+def _asked(run: str, at: float) -> list:
+    """The Approval step starts and the run pauses on it."""
+    return [(at, start(APPROVAL, run)), (at, PAUSE)]
+
+
+def _answered(run: str, at: float, decided: dict) -> list:
+    """The person answers: the run resumes and the step runs again to its end."""
+    return [(at, RESUME), (at, start(APPROVAL, run)), (at, end(APPROVAL, run, decided))]
+
+
+def _approval_changes_timeline() -> list:
+    rewrite_context = (AIMessage(content=AP_DRAFT1), HumanMessage(content=f"Please change this: {AP_NOTE}"))
+    return [
+        *_draft("d1", 0.00, AP_DRAFT1),
+        *_asked("a1", 3.00),
+        *_answered("a2", 41.00, _decided("changes", 1, AP_NOTE)),
+        *_draft("d2", 41.00, AP_DRAFT2, after=rewrite_context),
+        *_asked("a3", 44.00),
+        *_answered("a4", 52.00, _decided("approve", 2)),
+    ]
+
+
+def _approval_answered_timeline(decision: str, answered_at: float) -> list:
+    return [*_draft("d1", 0.00, AP_DRAFT1), *_asked("a1", 3.00), *_answered("a2", answered_at, _decided(decision, 1))]
+
+
+def _approval_stopped_timeline() -> list:
+    return [*_draft("d1", 0.00, AP_DRAFT1), *_asked("a1", 3.00)]
+
+
+
+# ----- "Ask before using": calls asked one at a time before any of them run ------
+# The queries are from real gpt-5.4-nano runs on the dev account (2026-12-13).
+TA_Q = "What does a gallon of exterior paint for an old cedar fence cost at Home Depot right now? Search the web."
+TA_NOTE = "Search homedepot.com only, and look for solid-color stain, not paint."
+TA_A = tool_call("call_ta1", "Home Depot 1 gallon exterior paint price today cedar fence",
+                 "Find current Home Depot price for a gallon of exterior paint suitable for wood/cedar fences.", topic="news")
+TA_C = tool_call("call_ta2", "best exterior paint for old cedar fence", "Check which paint holds up on weathered cedar.")
+TA_B = tool_call("call_ta3", "site:homedepot.com 1-gal exterior solid color stain price",
+                 "Get current Home Depot price per gallon for exterior stain suitable for cedar fences.", topic="news")
+_TA_SRC = [source(1, "Maximum 1 gal. Solid Color Exterior Stain and Sealer", "https://www.homedepot.com/p/325323758"),
+           source(2, "Solid Color Exterior Wood Stain, 1 gal.", "https://www.homedepot.com/p/312044716")]
+
+
+def _asked_entry(call: dict, seq: int, decision: str, text: str, note: str | None = None) -> dict:
+    """A gated call the person didn't approve: it never ran, so no results."""
+    entry = call_entry(call, seq, "run", 0, [], excerpt=text)
+    entry["result_count"] = None
+    entry["asked"] = {"decision": decision, **({"note": note} if note else {})}
+    return entry
+
+
+def _ran_entry(call: dict, seq: int, duration_ms: int, sources: list) -> dict:
+    entry = call_entry(call, seq, "run", duration_ms, sources)
+    entry["asked"] = {"decision": "approve"}
+    return entry
+
+
+def _facts(entry: dict) -> dict:
+    return {**facts_of(entry), "asked": entry["asked"]}
+
+
+def _tool_approval_timeline() -> list:
+    changed = _asked_entry(TA_A, 1, "changes", "The person didn't run this and asked for changes: " + TA_NOTE, TA_NOTE)
+    rejected = _asked_entry(TA_C, 2, "reject", "The person rejected this call. Don't try it again; carry on without it.")
+    approved = _ran_entry(TA_B, 1, 3100, _TA_SRC)
+    answer = "Home Depot lists a 1-gallon solid-color exterior stain at about $45 [1][2]."
+    return [
+        (0.00, start(AGENT, "a1")),
+        (0.00, model_start(AGENT, PERSONA, TA_Q)),
+        (1.20, calling(AGENT)),
+        (1.60, end(AGENT, "a1", {"tool_calls": [TA_A, TA_C], "trace": trace(TA_Q)})),
+        (1.60, start(TOOLS, "t1")), (1.60, PAUSE),
+        (9.60, RESUME), (9.60, start(TOOLS, "t2")), (9.60, PAUSE),
+        (14.60, RESUME), (14.60, start(TOOLS, "t3")),
+        (14.60, call_done(TOOLS, _facts(changed))),
+        (14.60, call_done(TOOLS, _facts(rejected))),
+        (14.60, end(TOOLS, "t3", tools_output([changed, rejected]))),
+        (14.60, start(AGENT, "a2")),
+        (16.10, calling(AGENT)),
+        (16.40, end(AGENT, "a2", {"tool_calls": [TA_B], "trace": trace(TA_Q)})),
+        (16.40, start(TOOLS, "t4")), (16.40, PAUSE),
+        (21.40, RESUME), (21.40, start(TOOLS, "t5")),
+        (24.50, call_done(TOOLS, _facts(approved))),
+        (24.50, end(TOOLS, "t5", tools_output([approved], None, _TA_SRC))),
+        (24.50, start(AGENT, "a3")),
+        (25.30, stream(AGENT, "Home Depot lists ")),
+        (27.00, end(AGENT, "a3", {"generated_response": answer, "trace": trace(TA_Q, answer)})),
+    ]
+
 def _stopped_timeline() -> list:
     return [e for e in _completed_timeline() if e[0] <= 7.9]
 
@@ -454,6 +897,9 @@ class Scenario:
     outcome: str | None
     web_sources: list = field(default_factory=list)
     cited: list | None = None
+    routes: dict | None = None
+    graph: dict = field(default_factory=lambda: AGENT_GRAPH)
+    stopped: bool = False
 
 
 SCENARIOS = [
@@ -470,18 +916,54 @@ SCENARIOS = [
     Scenario("memory_only", "No tools: memory, then the answer.", _memory_only_timeline(), 2.10, TURN_COMPLETED, []),
     Scenario("stopped_turn", "The user pressed Stop while the first search round ran; no turn.end.",
              _stopped_timeline(), None, None, []),
+    Scenario("round_cap_loop", "A tool loop capped at 4 rounds: two knowledge searches, two web searches, "
+             "then the last round answers without tools.",
+             _round_cap_timeline(), 7.00, TURN_COMPLETED, [_L_SRC[3], _L_SRC[4]], [4, 5]),
+    Scenario("for_each_branches", "A For each over two vendors, Report, then the Reviewer routes by its verdict.",
+             _for_each_timeline(), 11.70, TURN_COMPLETED, [], routes=FE_ROUTES, graph=FE_GRAPH),
+    Scenario("route_step", "The Reviewer, then a Route step sends the run down its fixable path to Revise.",
+             _route_timeline(), 4.20, TURN_COMPLETED, [], routes=RT_ROUTES, graph=RT_GRAPH),
+    Scenario("coding_step", "Plan, then a Coding agent step: the run waits on the Mac app with the step open, "
+             "the runner's events go into it, and the resumed step ends with the agent's answer; then Summary.",
+             _coding_timeline(), 13.00, TURN_COMPLETED, [], graph=CD_GRAPH),
+    Scenario("approval_changes_then_approved", "Draft, then an Approval step: the person asks for changes, "
+             "Draft rewrites with the note after its last response, and round 2 is approved. The waits "
+             "(38 s and 8 s) aren't the agent's time.",
+             _approval_changes_timeline(), 52.00, TURN_COMPLETED, [], graph=AP_GRAPH),
+    Scenario("approval_rejected", "Draft, then an Approval step the person rejects in round 1.",
+             _approval_answered_timeline("reject", 20.00), 20.00, TURN_COMPLETED, [], graph=AP_GRAPH),
+    Scenario("approval_no_reply", "Draft, then an Approval step nobody answers: after the run's wait limit "
+             "it goes down Not approved.",
+             _approval_answered_timeline("no_reply", 3603.00), 3603.00, TURN_COMPLETED, [], graph=AP_GRAPH),
+    Scenario("approval_stopped_while_waiting", "Draft, then the person presses Stop while the Approval step "
+             "waits; no turn.end.",
+             _approval_stopped_timeline(), None, None, [], graph=AP_GRAPH, stopped=True),
+    Scenario("tool_approval_mixed", "A Web search flagged \"Ask before using\": round 1 asks its two calls one at a "
+             "time before either runs (the first gets Ask for changes with a note, the second is rejected; neither "
+             "runs); round 2's rewritten call is approved and runs; round 3 answers. The waits aren't agent time.",
+             _tool_approval_timeline(), 27.00, TURN_COMPLETED, _TA_SRC, [1, 2]),
 ]
 
 
 def run(scenario: Scenario) -> list:
     clock = FakeClock()
     recorder = ActivityRecorder(node_type_map=NODE_TYPES, node_name_map=NODE_NAMES,
-                                streaming_nodes=STREAMING, started_at=clock.t, clock=clock)
+                                streaming_nodes=STREAMING, started_at=clock.t, clock=clock,
+                                routes=scenario.routes, node_configs=configs_for(scenario.graph))
     base = clock.t
     events: list = []
     for t, event in scenario.timeline:
         clock.t = base + t
-        events.extend(recorder.observe(event))
+        if event.get("_hold"):
+            recorder.hold()
+        elif event.get("_pause"):
+            events.extend(recorder.pause())
+        elif event.get("_resume"):
+            recorder.resume()
+        elif "_published" in event:
+            events.append(event["_published"])
+        else:
+            events.extend(recorder.observe(event))
     if scenario.outcome is not None:
         clock.t = base + scenario.end_at
         if scenario.cited is not None:
@@ -491,12 +973,14 @@ def run(scenario: Scenario) -> list:
 
 
 def fixture(scenario: Scenario) -> dict:
+    """The scenario's log as clients get it: without step.detail, which the
+    proxy keeps for the author and never relays."""
     return {
         "name": scenario.name,
         "description": scenario.description,
-        "live": scenario.outcome is None and scenario.name != "stopped_turn",
-        "stop_reason": "cancelled" if scenario.name == "stopped_turn" else None,
-        "events": run(scenario),
+        "live": scenario.outcome is None and not (scenario.stopped or scenario.name == "stopped_turn"),
+        "stop_reason": "cancelled" if scenario.stopped or scenario.name == "stopped_turn" else None,
+        "events": [e for e in run(scenario) if e["type"] != STEP_DETAIL],
         "web_sources": scenario.web_sources,
     }
 

@@ -1,0 +1,122 @@
+import { execFileSync } from 'child_process';
+import fs from 'fs';
+
+interface PackagerOptions {
+  [key: string]: unknown;
+  appBundleId: string;
+  arch: string;
+  buildVersion: string;
+  ignore: RegExp[];
+  osxSign?: { identity: string; optionsForFile(file: string): unknown };
+  osxNotarize?: Record<string, string>;
+}
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+const packaging = require('../scripts/package.js') as {
+  packagerOptions(target: string, options?: Record<string, unknown>): PackagerOptions;
+  FUSES: Record<string, boolean>;
+  bundleId(target: string): string;
+  ENTITLEMENTS: string;
+  TEAM_ID: string;
+};
+const release = require('../scripts/release.js') as {
+  pickIdentity(output: string, team?: string): string | null;
+  notarizeCredentials(env: Record<string, string | undefined>): Record<string, string> | null;
+};
+const { version } = require('../package.json') as { version: string };
+/* eslint-enable @typescript-eslint/no-require-imports */
+
+const NOW = new Date('2026-12-12T00:00:00Z');
+
+describe('the manifest', () => {
+  it.each([
+    ['production', 'com.unbiase.code'],
+    ['development', 'com.unbiase.code.development'],
+    ['local', 'com.unbiase.code.local'],
+  ])('%s is %s', (target, id) => {
+    expect(packaging.packagerOptions(target, { now: NOW }).appBundleId).toBe(id);
+  });
+
+  it('names the app, its version, category, copyright and requirements', () => {
+    const options = packaging.packagerOptions('production', { now: NOW, build: '42' });
+    expect(options).toMatchObject({
+      name: 'Unbiase Code',
+      appVersion: version,
+      buildVersion: '42',
+      appCategoryType: 'public.app-category.developer-tools',
+      appCopyright: 'Copyright © 2026 Unbiase AI',
+      platform: 'darwin',
+      extendInfo: { LSMinimumSystemVersion: '12.0', ITSAppUsesNonExemptEncryption: false, ElectronTeamID: 'FQ229A9NBM' },
+    });
+    expect(packaging.packagerOptions('production', { now: NOW }).buildVersion).toBe(version);
+  });
+
+  it("sets Electron's fuses before signing: no running as Node, only its own checked app.asar", () => {
+    expect(packaging.FUSES).toEqual({
+      RunAsNode: false,
+      EnableNodeOptionsEnvironmentVariable: false,
+      EnableNodeCliInspectArguments: false,
+      EnableEmbeddedAsarIntegrityValidation: true,
+      OnlyLoadAppFromAsar: true,
+      EnableCookieEncryption: true,
+    });
+    const hooks = packaging.packagerOptions('production', { now: NOW }).afterExtract as unknown[];
+    expect(hooks).toHaveLength(1);
+  });
+
+  it('builds universal only when asked', () => {
+    expect(packaging.packagerOptions('production', { arch: 'universal' }).arch).toBe('universal');
+    expect(packaging.packagerOptions('production').arch).toBe(process.arch);
+  });
+});
+
+describe('what goes in the app', () => {
+  const ignored = (file: string) => packaging.packagerOptions('production').ignore.some((pattern: RegExp) => pattern.test(file));
+
+  it.each(['/src/main/main.ts', '/test/e2e/app.ts', '/scripts/release.js', '/distribution/entitlements.mac.plist',
+    '/.dev-app/Unbiase Code.app', '/out/release', '/README.md', '/tsconfig.json', '/jest.config.js'])('leaves out %s', (file) => {
+    expect(ignored(file)).toBe(true);
+  });
+
+  it.each(['/dist/main/main.js', '/package.json', '/assets/icon.png', '/node_modules/x/index.js'])('keeps %s', (file) => {
+    expect(ignored(file)).toBe(false);
+  });
+});
+
+describe('signing', () => {
+  it('signs and notarizes only when given an identity and a key', () => {
+    const plain = packaging.packagerOptions('production');
+    expect(plain.osxSign).toBeUndefined();
+    expect(plain.osxNotarize).toBeUndefined();
+    const key = { appleApiKey: '/k.p8', appleApiKeyId: 'K', appleApiIssuer: 'I' };
+    const signed = packaging.packagerOptions('production', { sign: { identity: 'Developer ID Application: X (FQ229A9NBM)' }, notarize: key });
+    expect(signed.osxSign!.identity).toBe('Developer ID Application: X (FQ229A9NBM)');
+    expect(signed.osxSign!.optionsForFile('/any/file')).toEqual({ hardenedRuntime: true, entitlements: packaging.ENTITLEMENTS });
+    expect(signed.osxNotarize).toEqual(key);
+  });
+
+  it('grants only JIT, which Electron needs under the hardened runtime', () => {
+    execFileSync('plutil', ['-lint', packaging.ENTITLEMENTS]);
+    const keys = execFileSync('plutil', ['-convert', 'json', '-o', '-', packaging.ENTITLEMENTS]).toString();
+    expect(JSON.parse(keys)).toEqual({ 'com.apple.security.cs.allow-jit': true });
+    expect(fs.readFileSync(packaging.ENTITLEMENTS, 'utf8')).not.toMatch(/app-sandbox/);
+  });
+
+  it("finds our team's Developer ID, not another team's or a development certificate", () => {
+    const listed = [
+      '  1) ABC "Apple Development: Neel Kirit (4S8PY8Y4NB)"',
+      '  2) DEF "Apple Distribution: Neel Kirit (FQ229A9NBM)"',
+      '  3) GHI "Developer ID Application: Someone Else (ZZZZZZZZZZ)"',
+      '  4) JKL "Developer ID Application: Neel Kirit (FQ229A9NBM)"',
+      '     4 valid identities found',
+    ].join('\n');
+    expect(release.pickIdentity(listed)).toBe('Developer ID Application: Neel Kirit (FQ229A9NBM)');
+    expect(release.pickIdentity(listed.split('\n').slice(0, 3).join('\n'))).toBeNull();
+  });
+
+  it('notarizes only with all three parts of the API key', () => {
+    const env = { APPLE_API_KEY: '/k.p8', APPLE_API_KEY_ID: 'K', APPLE_API_ISSUER: 'I' };
+    expect(release.notarizeCredentials(env)).toEqual({ appleApiKey: '/k.p8', appleApiKeyId: 'K', appleApiIssuer: 'I' });
+    expect(release.notarizeCredentials({ ...env, APPLE_API_ISSUER: undefined })).toBeNull();
+  });
+});

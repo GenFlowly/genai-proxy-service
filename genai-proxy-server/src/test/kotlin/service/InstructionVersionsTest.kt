@@ -1,0 +1,204 @@
+package com.genflowly.service
+
+import com.genflowly.DynamoDBConstants.INSTRUCTION_CONTENT_KEY
+import com.genflowly.DynamoDBConstants.INSTRUCTION_CREATOR_KEY
+import com.genflowly.DynamoDBConstants.INSTRUCTION_ID_KEY
+import com.genflowly.DynamoDBConstants.INSTRUCTION_NAME_KEY
+import com.genflowly.DynamoDBConstants.INSTRUCTION_TABLE
+import com.genflowly.DynamoDBConstants.INSTRUCTION_VERSION_KEY
+import com.genflowly.messages.ConflictException
+import com.genflowly.messages.ForbiddenException
+import com.genflowly.messages.InstructionMessage
+import com.genflowly.messages.InvalidInputException
+import com.genflowly.messages.VersionMessage
+import com.genflowly.models.CustomerProfile
+import com.genflowly.models.Instruction
+import com.genflowly.models.ShareRole
+import com.genflowly.models.VersionReason
+import com.genflowly.models.VersionedType
+import com.genflowly.models.api.CommitRequest
+import com.genflowly.models.api.SaveDraftRequest
+import com.genflowly.di.AppScope
+import com.genflowly.providers.EncodingServerClient
+import com.genflowly.repository.CustomerProfileRepository
+import com.genflowly.repository.InstructionRepository
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.mockk
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
+
+/**
+ * Instructions in the versioning system: existing versions keep their
+ * numbers, drafts commit as the next row in Instructions, people it's shared
+ * with to edit keep their own drafts, and apps without drafts still commit.
+ */
+class InstructionVersionsTest {
+
+    private val owner = "CU1"
+    private val editor = "CU2"
+    private val viewer = "CU3"
+    private val ins = "INS-1"
+
+    /** Instructions rows by (id, version). */
+    private val rows = sortedMapOf<Pair<String, Int>, Instruction>(compareBy<Pair<String, Int>> { it.first }.thenBy { it.second })
+
+    private val store = FakeVersionStore(onPut = { table, item ->
+        if (table == INSTRUCTION_TABLE) {
+            val row = Instruction(
+                id = item.getValue(INSTRUCTION_ID_KEY).s(),
+                creator = item.getValue(INSTRUCTION_CREATOR_KEY).s(),
+                name = item.getValue(INSTRUCTION_NAME_KEY).s(),
+                instructions = item.getValue(INSTRUCTION_CONTENT_KEY).s(),
+                version = item.getValue(INSTRUCTION_VERSION_KEY).n().toInt(),
+            )
+            rows[row.id to row.version!!] = row
+        }
+    })
+
+    private val builder = InstructionRepository(mockk(relaxed = true), mockk(relaxed = true))
+    private val instructionRepo = mockk<InstructionRepository>(relaxed = true).also { repo ->
+        coEvery { repo.getLatestInstructionVersion(any(), any()) } answers {
+            rows.keys.filter { it.first == firstArg<String>() }.maxOfOrNull { it.second }
+        }
+        coEvery { repo.getInstruction(any(), any(), any()) } answers { rows[firstArg<String>() to secondArg<Int>()] }
+        coEvery { repo.listInstructionVersions(any()) } answers { rows.filterKeys { it.first == firstArg<String>() }.values.toList() }
+        coEvery { repo.instructionPut(any()) } answers { builder.instructionPut(firstArg()) }
+        coEvery { repo.saveInstruction(any()) } answers { firstArg<Instruction>().let { rows[it.id to it.version!!] = it } }
+    }
+    private val resolver = mockk<SharedUsersResolver>().also {
+        coEvery { it.getUsersWithSharedEntity(any()) } returns listOf(
+            CustomerProfile(customerId = editor, sub = "", client = "", role = ShareRole.EDIT),
+            CustomerProfile(customerId = viewer, sub = "", client = "", role = ShareRole.VIEW),
+        )
+    }
+    private val encoding = mockk<EncodingServerClient>(relaxed = true)
+    private val profiles = mockk<CustomerProfileRepository>(relaxed = true).also {
+        coEvery { it.getAIConfigPreferences(any()) } returns null
+    }
+    private val service = InstructionService(
+        instructionRepo, mockk(relaxed = true), profiles, resolver, mockk(relaxed = true),
+        mockk(relaxed = true), encoding, mockk(relaxed = true), AppScope(),
+        entitlementServiceWith(), mockk(relaxed = true), ContentFilter(emptyList()), store.repo,
+    )
+    private val versioning = VersioningService(store.repo, null, listOf(InstructionVersionAdapter(service)))
+
+    private fun seed(vararg texts: String) = texts.forEachIndexed { i, text ->
+        rows[ins to i + 1] = Instruction(ins, owner, "Helper", text, version = i + 1, createdAt = "2026-11-0${i + 1}T00:00:00Z")
+    }
+
+    private fun draft(text: String, name: String = "Helper") = InstructionSnapshot(name, text).toJson()
+
+    @Test
+    fun `an instruction's versions keep their numbers when its history starts`() = runTest {
+        seed("one", "two", "three")
+
+        val history = versioning.history(owner, VersionedType.INSTRUCTION, ins, null, 10)
+
+        assertEquals(listOf(3, 2, 1), history.versions.map { it.version })
+        assertTrue(history.versions.all { it.reason == "BASELINE" })
+        assertEquals("Helper\n\ntwo", versioning.version(owner, VersionedType.INSTRUCTION, ins, 2).text)
+    }
+
+    @Test
+    fun `a draft commits as the next row, which chats and agents read`() = runTest {
+        seed("one", "two")
+        val saved = versioning.saveDraft(owner, VersionedType.INSTRUCTION, ins, SaveDraftRequest(2, null, draft("three")))
+
+        val committed = versioning.commit(owner, VersionedType.INSTRUCTION, ins, CommitRequest(saved.draft!!.rev, "Shorter"))
+
+        assertEquals(3, committed.version)
+        assertEquals("three", rows.getValue(ins to 3).instructions)
+        assertEquals(owner, rows.getValue(ins to 3).creator)
+        val top = versioning.history(owner, VersionedType.INSTRUCTION, ins, null, 10).versions.first()
+        assertEquals(Triple(3, "COMMITTED", "Shorter"), Triple(top.version, top.reason, top.message))
+    }
+
+    @Test
+    fun `a version its creator commits is indexed for search, and one an editor commits is not`() = runTest {
+        seed("one")
+        val mine = versioning.saveDraft(owner, VersionedType.INSTRUCTION, ins, SaveDraftRequest(1, null, draft("two")))
+        versioning.commit(owner, VersionedType.INSTRUCTION, ins, CommitRequest(mine.draft!!.rev), bearerToken = "tok")
+        val theirs = versioning.saveDraft(editor, VersionedType.INSTRUCTION, ins, SaveDraftRequest(2, null, draft("three")))
+        versioning.commit(editor, VersionedType.INSTRUCTION, ins, CommitRequest(theirs.draft!!.rev), bearerToken = "their-tok")
+
+        coVerify(timeout = 5_000) { encoding.encodeInstruction(match { it.data.version == 2 && it.data.instructions == "two" }, "tok") }
+        coVerify(exactly = 0) { encoding.encodeInstruction(match { it.data.version == 3 }, any()) }
+    }
+
+    @Test
+    fun `someone it's shared with to edit commits their own draft, and a viewer only reads`() = runTest {
+        seed("one")
+        val saved = versioning.saveDraft(editor, VersionedType.INSTRUCTION, ins, SaveDraftRequest(1, null, draft("edited")))
+        versioning.commit(editor, VersionedType.INSTRUCTION, ins, CommitRequest(saved.draft!!.rev))
+
+        assertEquals(owner to "edited", rows.getValue(ins to 2).let { it.creator to it.instructions })
+        assertEquals(editor, versioning.history(viewer, VersionedType.INSTRUCTION, ins, null, 10).versions.first().authorId)
+        assertFailsWith<ForbiddenException> {
+            versioning.saveDraft(viewer, VersionedType.INSTRUCTION, ins, SaveDraftRequest(2, null, draft("mine")))
+        }
+    }
+
+    @Test
+    fun `each editor keeps a draft, and one from before the latest commit is refused`() = runTest {
+        seed("one")
+        val mine = versioning.saveDraft(owner, VersionedType.INSTRUCTION, ins, SaveDraftRequest(1, null, draft("owner's")))
+        val theirs = versioning.saveDraft(editor, VersionedType.INSTRUCTION, ins, SaveDraftRequest(1, null, draft("editor's")))
+        versioning.commit(editor, VersionedType.INSTRUCTION, ins, CommitRequest(theirs.draft!!.rev))
+
+        val e = assertFailsWith<ConflictException> {
+            versioning.commit(owner, VersionedType.INSTRUCTION, ins, CommitRequest(mine.draft!!.rev))
+        }
+        assertEquals(VersionMessage.VERSION_CHANGED_SINCE_DRAFT, e.serverMessage)
+        assertEquals("owner's", InstructionSnapshot.from(versioning.draft(owner, VersionedType.INSTRUCTION, ins).snapshot!!).instruction)
+    }
+
+    @Test
+    fun `a draft with no text can't be committed`() = runTest {
+        seed("one")
+        val saved = versioning.saveDraft(owner, VersionedType.INSTRUCTION, ins, SaveDraftRequest(1, null, draft("  ")))
+
+        val e = assertFailsWith<InvalidInputException> {
+            versioning.commit(owner, VersionedType.INSTRUCTION, ins, CommitRequest(saved.draft!!.rev))
+        }
+        assertEquals(InstructionMessage.INSTRUCTION_TEXT_BLANK, e.serverMessage)
+    }
+
+    @Test
+    fun `an app without drafts commits directly, and the same text commits nothing`() = runTest {
+        seed("one", "two")
+
+        assertEquals(2, versioning.commitSnapshot(owner, VersionedType.INSTRUCTION, ins, draft("two"), VersionReason.COMMITTED))
+        assertEquals(3, versioning.commitSnapshot(owner, VersionedType.INSTRUCTION, ins, draft("three"), VersionReason.COMMITTED))
+
+        val history = versioning.history(owner, VersionedType.INSTRUCTION, ins, null, 10)
+        assertEquals(listOf(3 to "COMMITTED", 2 to "BASELINE", 1 to "BASELINE"), history.versions.map { it.version to it.reason })
+    }
+
+    @Test
+    fun `a new instruction starts its history, and a viewer's edit becomes their own copy`() = runTest {
+        seed("one")
+
+        val created = service.createInstruction(owner, "New", "text", null)
+        val copy = service.createInstruction(viewer, "Mine", "changed", ins)
+
+        assertEquals("CREATED", store.versions.single { it.first == "INSTRUCTION#${created.id}" }.second.reason)
+        assertNotEquals(ins, copy.id)
+        val forked = store.versions.single { it.first == "INSTRUCTION#${copy.id}" }.second
+        assertEquals("FORKED" to mapOf("forkedFrom" to ins, "forkedFromVersion" to "1"), forked.reason to forked.details)
+        assertEquals(viewer, rows.getValue(copy.id to 1).creator)
+    }
+
+    @Test
+    fun `deleting an instruction deletes its versions and drafts`() = runTest {
+        seed("one")
+
+        service.deleteInstruction(owner, ins)
+
+        coVerify { store.repo.deleteItem(VersionedType.INSTRUCTION, ins) }
+    }
+}

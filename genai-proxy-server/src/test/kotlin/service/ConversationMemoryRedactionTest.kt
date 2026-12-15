@@ -58,6 +58,8 @@ class ConversationMemoryRedactionTest {
            "calls":[{"id":"c1","seq":1,"name":"spawn_agent","args":{"purpose":"Find options on the menu."},"mode":"run",
                      "sources":[{"index":1,"title":"Menu","url":"https://cafe.example/menu"}],
                      "details":{"subagent":"general","subagent_trace":[{"node":"RESPONSE_GENERATOR","prompt":"vegetarian at Acme"}]}}]},
+          {"v":2,"at":4100,"type":"step.prompt","id":"g2:1","prompt":"Is vegetarian. Works at Acme. Pick one.","chars":38,
+           "inputs":[{"key":"original_query","from":"question"},{"key":"memories","from":"memory"}],"history":2},
           {"v":2,"at":5000,"type":"turn.end","duration_ms":5000,"outcome":"completed"}
         ]
     """.trimIndent()
@@ -99,10 +101,14 @@ class ConversationMemoryRedactionTest {
     private fun firstCall(resp: com.genflowly.models.GenerateTextResponse): JsonObject =
         end(resp, "tools")["calls"]!!.jsonArray[0].jsonObject
 
+    private fun stepPrompt(resp: com.genflowly.models.GenerateTextResponse): JsonObject =
+        events(resp).first { it.str("type") == "step.prompt" }
+
     private fun assertAuthorView(resp: com.genflowly.models.GenerateTextResponse) {
         assertTrue("memories" in end(resp, "memory"))
         assertTrue("developer" in end(resp, "llm"))
         assertTrue("details" in firstCall(resp))
+        assertEquals("Is vegetarian. Works at Acme. Pick one.", stepPrompt(resp).str("prompt"))
         assertNotNull(resp.learnedFacts)
     }
 
@@ -117,6 +123,10 @@ class ConversationMemoryRedactionTest {
         // Everything the panel needs for the story and the evidence survives.
         assertEquals("Checking the menu.", end(resp, "llm").str("reasoning"))
         assertEquals(1, firstCall(resp)["sources"]!!.jsonArray.size)
+        val prompt = stepPrompt(resp)
+        assertFalse("prompt" in prompt || "chars" in prompt)
+        assertEquals(2, prompt["inputs"]!!.jsonArray.size)
+        assertEquals("2", prompt.str("history"))
         assertEquals(Json.parseToJsonElement(activityJson).jsonArray.size, events(resp).size)
         assertNull(resp.learnedFacts)
     }
@@ -177,6 +187,15 @@ class ConversationMemoryRedactionTest {
         val toolsEnd = MemoryRedaction.redactActivityEventJson(log[6].toString())!!
         assertFalse(toolsEnd.contains("subagent_trace"))
         assertTrue(toolsEnd.contains("https://cafe.example/menu"))
+
+        val prompt = MemoryRedaction.redactActivityEventJson(log[7].toString())!!
+        assertFalse(prompt.contains("Acme") || prompt.contains("\"chars\""))
+        assertTrue(prompt.contains("\"inputs\":[") && prompt.contains("\"history\":2"))
+
+        val text = MemoryRedaction.redactActivityEventJson(
+            """{"v":2,"at":4200,"type":"step.text","id":"g2:1","text":"As a vegetarian at Acme","chars":23}"""
+        )!!
+        assertEquals("""{"v":2,"at":4200,"type":"step.text","id":"g2:1","chars":23}""", text)
 
         val start = """{"v":2,"at":0,"type":"turn.start"}"""
         assertEquals(start, MemoryRedaction.redactActivityEventJson(start))

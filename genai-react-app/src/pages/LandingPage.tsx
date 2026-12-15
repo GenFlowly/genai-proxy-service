@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react'
+import { useTranslation } from 'react-i18next'
 import { useParams, useLocation } from 'react-router'
 import Navbar from '../components/navbar/Navbar'
 import ConversationHeader from '../components/widgets/ConversationHeader/ConversationHeader'
@@ -9,11 +10,15 @@ import { useConversation } from '../context/ConversationContext'
 import styles from './LandingPage.module.scss'
 
 import { getPageConfig } from '../config/PageWidgetConfig'
-import { usePageTitle } from '../hooks/usePageTitle'
+import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { useResponsiveBreakpoints } from '../hooks/useResponsiveBreakpoints'
 
 function LandingPageContent() {
-    usePageTitle()
+    const { t } = useTranslation()
+    const { conversationId, conversationTitle } = useConversation()
+    useDocumentTitle([conversationId
+        ? conversationTitle ?? t('conversation.conversationHeader.untitledConversation')
+        : t('conversation.conversationHeader.newChat')])
     const config = getPageConfig('CHAT_PAGE')
     const { isNarrow } = useResponsiveBreakpoints()
 

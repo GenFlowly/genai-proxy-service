@@ -36,17 +36,112 @@ export interface FakeCall {
     body: any
 }
 
+interface FakeDraft {
+    baseVersion: number
+    rev: number
+    updatedAt: string
+    restoredFrom?: number | null
+    snapshot: { text: string; placements: CustomerMemory['placements'] }
+}
+
+const REASON: Record<string, string> = {
+    LEARNED: 'LEARNED', UPDATED: 'LEARNED', ADDED_BY_YOU: 'CREATED', EDITED_BY_YOU: 'COMMITTED',
+    MOVED: 'MOVED', COPIED: 'COPIED', REMOVED_FROM_PROJECT: 'REMOVED_FROM_PROJECT', LEGACY: 'BASELINE',
+}
+
 /**
  * An in-memory stand-in for the memory API behind fetchWithRetry, recording
- * every call. Paths are decoded, so "MEM%23x" reads as "MEM#x".
+ * every call. Paths are decoded, so "MEM%23x" reads as "MEM#x". Every change
+ * is a version, as in the versioning system, which it serves too.
  */
 export class FakeMemoryApi {
     memories: CustomerMemory[] = []
     changes: Record<string, MemoryChange[]> = {}
     usage: Record<string, MemoryUsagePage[]> = {}
+    drafts: Record<string, FakeDraft> = {}
+    messages: Record<string, Record<number, string>> = {}
     calls: FakeCall[] = []
     failList = false
     refuseWith: number | null = null
+
+    private changesOf(current: CustomerMemory): MemoryChange[] {
+        return this.changes[current.memoryId] ?? [
+            { changeId: 'v1', type: 'LEARNED', createdAt: current.createdAt, version: 1, text: current.text },
+        ]
+    }
+
+    /** Each version's text, worked forward through the changes. */
+    private textOf(current: CustomerMemory, version: number): string {
+        let text = ''
+        for (const change of this.changesOf(current)) {
+            text = change.text ?? text
+            if (change.version === version) return text
+        }
+        return current.text
+    }
+
+    private versioning(id: string, rest: string, method: string, body: any, query: URLSearchParams) {
+        const ok = (data: unknown) => ({ ok: true, status: 200, statusText: 'OK', json: async () => data })
+        const refuse = (status: number, error: string, code?: string, params?: Record<string, string>) =>
+            ({ ok: false, status, statusText: 'Error', json: async () => ({ error, ...(code ? { code, params: params ?? {} } : {}) }) })
+        const current = this.memories.find(m => m.memoryId === id)
+        if (!current) return refuse(404, 'Not found')
+        const draft = this.drafts[id]
+        const draftState = () => ({
+            publishedVersion: current.version,
+            draft: draft ? { baseVersion: draft.baseVersion, rev: draft.rev, updatedAt: draft.updatedAt, restoredFrom: draft.restoredFrom ?? null } : null,
+            snapshot: draft?.snapshot ?? null,
+        })
+        if (rest === '/versions' && method === 'GET') {
+            const versions = [...this.changesOf(current)].reverse().map(change => ({
+                version: change.version!,
+                createdAt: change.createdAt,
+                authorId: change.type === 'LEARNED' || change.type === 'UPDATED' ? 'System' : 'CU1',
+                authorName: change.type === 'LEARNED' || change.type === 'UPDATED' ? undefined : 'nkrt',
+                reason: REASON[change.type] ?? 'COMMITTED',
+                message: this.messages[id]?.[change.version!],
+                details: {},
+            }))
+            return ok({ type: 'memories', entityId: id, publishedVersion: current.version, versions, nextBefore: null, draft: draftState().draft })
+        }
+        const version = rest.match(/^\/versions\/(\d+)$/)
+        if (version && method === 'GET') {
+            const n = Number(version[1])
+            return ok({ summary: { version: n }, snapshot: { text: this.textOf(current, n), placements: current.placements }, text: this.textOf(current, n) })
+        }
+        if (rest === '/draft' && method === 'GET') return ok(draftState())
+        if (rest === '/draft' && method === 'PUT') {
+            if ((draft?.rev ?? null) !== body.rev) return refuse(409, 'Your draft was saved somewhere else.', 'VERSION_DRAFT_CHANGED')
+            this.drafts[id] = { baseVersion: body.baseVersion, rev: (body.rev ?? 0) + 1, updatedAt: 'now', restoredFrom: draft?.restoredFrom, snapshot: body.snapshot }
+            return ok({ ...draftState(), draft: { baseVersion: body.baseVersion, rev: (body.rev ?? 0) + 1, updatedAt: 'now' }, snapshot: body.snapshot })
+        }
+        if (rest === '/draft' && method === 'DELETE') {
+            delete this.drafts[id]
+            return ok({ publishedVersion: current.version, draft: null, snapshot: null })
+        }
+        if (rest === '/restore' && method === 'POST') {
+            this.drafts[id] = {
+                baseVersion: current.version, rev: (draft?.rev ?? 0) + 1, updatedAt: 'now', restoredFrom: body.version,
+                snapshot: { text: this.textOf(current, body.version), placements: current.placements },
+            }
+            return ok({ publishedVersion: current.version, draft: { baseVersion: current.version, rev: this.drafts[id].rev, updatedAt: 'now', restoredFrom: body.version }, snapshot: this.drafts[id].snapshot })
+        }
+        if (rest === '/commit' && method === 'POST') {
+            if (this.refuseWith) return refuse(this.refuseWith, 'v9 was committed after your draft started from v1. Restore v9 or discard your draft to continue.', 'VERSION_CHANGED_SINCE_DRAFT', { base: '1', current: '9' })
+            if (!draft || draft.rev !== body.rev) return refuse(409, 'Your draft was saved somewhere else.', 'VERSION_DRAFT_CHANGED')
+            const next = current.version + 1
+            const text = draft.snapshot.text.trim()
+            this.changes[id] = [...this.changesOf(current), {
+                changeId: `v${next}`, type: 'EDITED_BY_YOU', createdAt: '2026-12-08T09:00:00Z', version: next,
+                ...(text !== current.text ? { text, previousText: current.text } : {}),
+            }]
+            if (body.message) this.messages[id] = { ...this.messages[id], [next]: body.message }
+            this.memories = this.memories.map(m => (m.memoryId === id ? { ...m, text, placements: draft.snapshot.placements, version: next } : m))
+            delete this.drafts[id]
+            return ok({ version: next })
+        }
+        return refuse(405, 'No such call')
+    }
 
     handle = async (url: string, init: RequestInit = {}) => {
         const parsed = new URL(url)
@@ -58,6 +153,8 @@ export class FakeMemoryApi {
         const fail = (status: number) => ({ ok: false, status, statusText: 'Error', json: async () => ({ error: `status ${status}` }) })
 
         if (path === '/projects') return ok({ projects: PROJECTS })
+        const versioned = path.match(/^\/versioning\/memories\/(MEM#[^/]+)(\/.*)$/)
+        if (versioned) return this.versioning(versioned[1], versioned[2], method, body, parsed.searchParams)
         if (path === '/memories' && method === 'GET') return this.failList ? fail(500) : ok({ memories: this.memories })
         if (path === '/memories' && method === 'POST') {
             const created = memory('MEM#new', body.text, {
@@ -100,12 +197,10 @@ export class FakeMemoryApi {
             return replace({ ...current, placements: [...current.placements, { projectId: body.toProjectId, kind: body.kind }] })
         }
         if (method === 'GET') {
-            const changes = this.changes[id] ?? [
-                { changeId: 'c1', type: 'LEARNED', createdAt: current.createdAt, version: 1, text: current.text },
-            ]
+            const changes = this.changesOf(current)
             return ok({
                 memory: current,
-                versions: changes.filter(c => c.version != null).sort((a, b) => (b.version ?? 0) - (a.version ?? 0)),
+                versions: changes.map(c => ({ ...c, text: this.textOf(current, c.version!) })).sort((a, b) => (b.version ?? 0) - (a.version ?? 0)),
                 changes: [...changes].reverse(),
             })
         }

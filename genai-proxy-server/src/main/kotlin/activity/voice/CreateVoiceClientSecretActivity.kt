@@ -1,6 +1,8 @@
 package com.genflowly.activity.voice
 
 import com.genflowly.Routes
+import com.genflowly.messages.VoiceMessage
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.CreateVoiceClientSecretRequest
 import com.genflowly.models.api.CreateVoiceClientSecretResponse
 import com.genflowly.models.api.ErrorResponse
@@ -63,10 +65,7 @@ fun Route.registerVoiceClientSecretRoutes(
             if (!call.ensureAiDataConsent(customerProfileService)) return@post
 
             if (request.model.isBlank() || request.instructions.isBlank()) {
-                call.respond(
-                    HttpStatusCode.BadRequest,
-                    ErrorResponse("model and instructions are required")
-                )
+                call.respondMessage(HttpStatusCode.BadRequest, VoiceMessage.VOICE_MODEL_AND_INSTRUCTIONS_REQUIRED)
                 return@post
             }
 
@@ -77,10 +76,11 @@ fun Route.registerVoiceClientSecretRoutes(
                     "Client-secret mint failed for customerId {}: {}",
                     customerId, result.error
                 )
-                call.respond(
-                    HttpStatusCode.UnprocessableEntity,
-                    ErrorResponse(result.error ?: "Failed to mint client secret")
-                )
+                if (result.missingKey) {
+                    call.respondMessage(HttpStatusCode.UnprocessableEntity, VoiceMessage.VOICE_NO_OPENAI_KEY)
+                } else {
+                    call.respondMessage(HttpStatusCode.UnprocessableEntity, VoiceMessage.VOICE_CLIENT_SECRET_FAILED, detail = result.error)
+                }
                 return@post
             }
 

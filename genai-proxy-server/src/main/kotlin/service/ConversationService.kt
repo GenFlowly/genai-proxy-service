@@ -1,5 +1,11 @@
 package com.genflowly.service
 
+import com.genflowly.messages.ConversationMessage
+import com.genflowly.messages.GenerationMessage
+import com.genflowly.messages.HasServerMessage
+import com.genflowly.messages.ModerationMessage
+import com.genflowly.messages.ServerMessage
+import com.genflowly.messages.params
 import com.genflowly.models.Conversation
 import com.genflowly.models.GenerateTextResponse
 import com.genflowly.models.Message
@@ -21,8 +27,20 @@ import com.genflowly.repository.TouchResult
 import com.genflowly.utils.MemoryRedaction
 import org.slf4j.LoggerFactory
 
-class ConversationAccessDeniedException(message: String) : Exception(message)
-class ConversationArchivedException(message: String) : Exception(message)
+class ConversationAccessDeniedException(
+    override val serverMessage: ServerMessage,
+    override val params: Map<String, String> = emptyMap(),
+) : Exception(serverMessage.text(params)), HasServerMessage
+
+class RunAnswerForbiddenException : Exception(GenerationMessage.GENERATION_RUN_ANSWER_FORBIDDEN.english), HasServerMessage {
+    override val serverMessage = GenerationMessage.GENERATION_RUN_ANSWER_FORBIDDEN
+    override val params = emptyMap<String, String>()
+}
+
+class ConversationArchivedException : Exception(ConversationMessage.CONVERSATION_ARCHIVED_SHARE.english), HasServerMessage {
+    override val serverMessage = ConversationMessage.CONVERSATION_ARCHIVED_SHARE
+    override val params = emptyMap<String, String>()
+}
 
 private const val PUBLIC_CUSTOMER_ID = "PUBLIC"
 
@@ -64,14 +82,38 @@ class ConversationService(
     /**
      * The run ids currently pending for [conversationId] IF [callerCustomerId] may
      * access it (owner or share recipient); throws ConversationAccessDeniedException
-     * otherwise. Used to authorize run reattach/resume: you may only touch a run
-     * that is a pending run of a conversation you can access.
+     * otherwise. Used to authorize run reattach: you may only watch a run that
+     * is a pending run of a conversation you can access. Answering a paused run
+     * needs more: see pendingRunIdsIfCanAnswer.
      */
     suspend fun pendingRunIdsIfAccessible(conversationId: String, callerCustomerId: String): Set<String> {
         getConversationRole(conversationId, callerCustomerId)
-            ?: throw ConversationAccessDeniedException("Conversation not found or access denied")
+            ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
         val owner = conversationRepository.getConversationById(conversationId) ?: return emptySet()
         return conversationRepository.getPendingRuns(owner.customerId, conversationId).map { it.runId }.toSet()
+    }
+
+    /**
+     * The run ids pending for [conversationId] IF [callerCustomerId] may answer
+     * them: the owner, or someone the conversation is shared with directly to
+     * edit (and not blocked either way). A viewer or a public-link visitor gets
+     * RunAnswerForbiddenException; no access at all, ConversationAccessDeniedException.
+     * An answer can approve an email or a tool call, so reading the
+     * conversation is not enough.
+     */
+    suspend fun pendingRunIdsIfCanAnswer(conversationId: String, callerCustomerId: String): Set<String> {
+        val conversation = conversationRepository.getConversationById(conversationId)
+            ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
+        val owner = conversation.customerId
+        val canAnswer = owner == callerCustomerId ||
+            (shareRepository.getConversationShare(conversationId, callerCustomerId) == ShareRole.EDIT &&
+                !customerBlockRepository.isBlockedEitherWay(callerCustomerId, owner))
+        if (!canAnswer) {
+            getConversationRole(conversationId, callerCustomerId)
+                ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
+            throw RunAnswerForbiddenException()
+        }
+        return conversationRepository.getPendingRuns(owner, conversationId).map { it.runId }.toSet()
     }
 
     /**
@@ -96,6 +138,17 @@ class ConversationService(
     }
 
     /**
+     * The message [messageId] of [conversationId] if [callerCustomerId] may
+     * read it unredacted: they can access the conversation and authored that
+     * message, the rule [getConversationHistory] applies to the activity log.
+     * Null otherwise, and when there is no such message.
+     */
+    suspend fun messageIfAuthor(conversationId: String, messageId: String, callerCustomerId: String): Message? {
+        getConversationRole(conversationId, callerCustomerId) ?: return null
+        return conversationRepository.getMessage(conversationId, messageId)?.takeIf { it.customerId == callerCustomerId }
+    }
+
+    /**
      * Title-only lookup with the same access gating as [getConversationHistory]
      * (owner, direct share, or PUBLIC — anonymous callers pass "PUBLIC").
      * Serves the edge worker's link-preview <title>/og:title injection, which
@@ -103,20 +156,20 @@ class ConversationService(
      */
     suspend fun getConversationTitle(conversationId: String, callerCustomerId: String): String? {
         getConversationRole(conversationId, callerCustomerId)
-            ?: throw ConversationAccessDeniedException("Conversation not found or access denied")
+            ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
 
         val owner = conversationRepository.getConversationById(conversationId)
-            ?: throw ConversationAccessDeniedException("Conversation not found")
+            ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
 
         return conversationRepository.getConversationTitle(conversationId, owner.customerId)
     }
 
     suspend fun getConversationHistory(conversationId: String, customerId: String): GetConversationResponse {
         val role = getConversationRole(conversationId, customerId)
-            ?: throw ConversationAccessDeniedException("Conversation not found or access denied")
+            ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
 
         val owner = conversationRepository.getConversationById(conversationId)
-            ?: throw ConversationAccessDeniedException("Conversation not found")
+            ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
 
         val messages = conversationRepository.getMessagesForConversation(conversationId)
             .sortedBy { it.sequence }
@@ -167,6 +220,9 @@ class ConversationService(
                                 costUsd = nextMsg.costUsd,
                                 reasoningCostUsd = nextMsg.reasoningCostUsd,
                                 stopReason = nextMsg.stopReason,
+                                error = nextMsg.errorJson?.let {
+                                    runCatching { webSourcesJsonParser.parseToJsonElement(it) }.getOrNull()
+                                },
                                 activity = nextMsg.activityJson?.let {
                                     runCatching { webSourcesJsonParser.parseToJsonElement(it) }.getOrNull()
                                 }?.let { if (viewerIsAuthor) it else MemoryRedaction.redactActivity(it) },
@@ -323,12 +379,15 @@ class ConversationService(
         // continuing an existing one.
         val role = getConversationRole(conversationId, customerId)
         if (role == null || !role.canEdit) {
-            throw ConversationAccessDeniedException("Customer $customerId cannot write to conversation $conversationId")
+            throw ConversationAccessDeniedException(
+                ConversationMessage.CONVERSATION_WRITE_FORBIDDEN,
+                params("customerId" to customerId, "conversationId" to conversationId)
+            )
         }
         if (role == ShareRole.EDIT && prompt != null) {
             if (!contentFilter.isAllowed(prompt)) {
                 logger.warn("Refused a post into shared conversation $conversationId: it breaks the content rules")
-                throw ContentBlockedException("This can't be posted because it contains language that breaks our content rules.")
+                throw ContentBlockedException(ModerationMessage.MESSAGE_CONTENT_BLOCKED)
             }
         }
         return conversationId

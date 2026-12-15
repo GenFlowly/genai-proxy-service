@@ -1,6 +1,10 @@
 package com.genflowly.activity.instruction
 
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.SearchCustomerResponse
 import com.genflowly.utils.requireAuthenticatedCustomerId
@@ -51,7 +55,7 @@ fun Route.registerGetInstructionSharedUsersRoutes(
             try {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 val instructionId = call.request.queryParameters["instructionId"]
-                    ?: return@get call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Missing instructionId"))
+                    ?: return@get call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "instructionId")
 
                 val profiles = instructionService.getSharedUsersForInstruction(customerId, instructionId)
                 
@@ -69,16 +73,10 @@ fun Route.registerGetInstructionSharedUsersRoutes(
 
             } catch (e: SecurityException) {
                 logger.warn("Unauthorized access to instruction share list: {}", e.message)
-                call.respond(
-                    HttpStatusCode.Forbidden,
-                    mapOf("error" to (e.message ?: "Forbidden"))
-                )
+                call.respondError(HttpStatusCode.Forbidden, e, GeneralMessage.FORBIDDEN)
             } catch (e: Exception) {
                 logger.error("Unexpected error in Get Instruction Shared Users controller: {}", e.message, e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    mapOf("error" to "Internal server error: ${e.message}")
-                )
+                call.respondInternalError(e)
             }
         }
     }

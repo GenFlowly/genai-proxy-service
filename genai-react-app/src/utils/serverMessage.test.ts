@@ -1,0 +1,114 @@
+import fs from 'fs'
+import path from 'path'
+import en from '../i18n/locales/en/translation.json'
+import type { ActivityEvent } from '@genflowly/component-library'
+import { serverMessageText, translatedActivity, translatedIssue } from './serverMessage'
+
+const repo = path.resolve(__dirname, '../../..')
+
+/** Every code the server can send: the proxy's message enums and the retrieval server's catalogs. */
+function serverCodes(): string[] {
+    const kotlinDir = path.join(repo, 'genai-proxy-server/src/main/kotlin/messages')
+    const kotlin = fs
+        .readdirSync(kotlinDir)
+        .map((file) => fs.readFileSync(path.join(kotlinDir, file), 'utf8'))
+        .filter((text) => text.includes(') : ServerMessage {'))
+        .flatMap((text) => Array.from(text.matchAll(/^ {4}([A-Z][A-Z0-9_]+)\(/gm), (m) => m[1]))
+    const retrieval = ['retrieval-server/graph/messages.py', 'retrieval-server/graph_tools/messages.py']
+        .map((file) => fs.readFileSync(path.join(repo, file), 'utf8'))
+        .flatMap((text) => Array.from(text.matchAll(/^ {4}"([A-Z][A-Z0-9_]+)":/gm), (m) => m[1]))
+    return [...kotlin, ...retrieval]
+}
+
+describe('serverMessageText', () => {
+    it("shows the app's wording of a known code, with its params", () => {
+        expect(
+            serverMessageText({
+                error: 'Project name must be at most 100 characters',
+                code: 'PROJECT_NAME_TOO_LONG',
+                params: { max: '100' },
+            })
+        ).toBe('Project name must be at most 100 characters')
+    })
+
+    it("puts the vendor's own words after the message", () => {
+        expect(
+            serverMessageText({
+                error: 'Rate limit or quota exceeded (openai): slow down',
+                code: 'TURN_RATE_LIMIT',
+                params: { provider: 'openai' },
+                detail: 'slow down',
+            })
+        ).toBe('Rate limit or quota exceeded (openai): slow down')
+    })
+
+    it("falls back to the server's English for a code this app doesn't know", () => {
+        expect(serverMessageText({ error: 'Something new', code: 'NOT_A_CODE_YET' })).toBe('Something new')
+    })
+
+    it('falls back to the caller text when the response says nothing', () => {
+        expect(serverMessageText(null, 'Save failed')).toBe('Save failed')
+        expect(serverMessageText({}, 'Save failed')).toBe('Save failed')
+    })
+
+    it('fills a literal example the template keeps out of its own placeholders', () => {
+        expect(
+            serverMessageText({
+                code: 'TOOL_REQUEST_FIELD_VALUE_NOT_TEXT',
+                params: { field: 'query', key: 'limit', argsLimitExample: '{{args.limit}}' },
+            })
+        ).toBe('Tool request \'query.limit\' must be a text value — templates such as "{{args.limit}}" are strings.')
+    })
+})
+
+describe('translatedIssue', () => {
+    it("shows an issue's code in the app's wording and keeps where it is", () => {
+        const issue = { stepId: 'answer', line: 4, message: 'x', code: 'AGENT_MAX_ITERATIONS_OUT_OF_RANGE', params: { maxIterations: '0' } }
+        expect(translatedIssue(issue)).toEqual({ ...issue, message: 'maxIterations must be between 1 and 100 (got 0).' })
+    })
+
+    it("keeps the server's English for a code this app doesn't know, or none", () => {
+        expect(translatedIssue({ message: 'Something new', code: 'NOT_A_CODE_YET' }).message).toBe('Something new')
+        expect(translatedIssue({ message: 'Bad.' })).toEqual({ message: 'Bad.' })
+    })
+})
+
+describe('translatedActivity', () => {
+    const failedStep = {
+        v: 2, at: 900, type: 'step.end', id: 'answer', kind: 'llm', node: 'answer', name: 'Answer', error: 'x',
+        error_code: 'TURN_RATE_LIMIT', error_params: { provider: 'openai' }, error_detail: 'slow down',
+    } as unknown as ActivityEvent
+
+    it("shows a failed step's code in the app's wording, the detail after it", () => {
+        expect(translatedActivity(failedStep)).toMatchObject({ error: 'Rate limit or quota exceeded (openai): slow down' })
+    })
+
+    it("shows a failed branch's code in the app's wording", () => {
+        const branch = {
+            v: 2, at: 900, type: 'step.branch', node: 'each', name: 'Each', branch: 2, label: 'B', status: 'failed',
+            duration_ms: 10, error: 'x', error_code: 'TURN_CONNECTION_LOST',
+        } as unknown as ActivityEvent
+        expect(translatedActivity(branch)).toMatchObject({ error: 'Connection to the retrieval server was lost mid-response.' })
+    })
+
+    it("keeps the server's English for a code this app doesn't know, and leaves uncoded events as they are", () => {
+        const unknown = { ...failedStep, error: 'Something new', error_code: 'NOT_A_CODE_YET' } as ActivityEvent
+        expect(translatedActivity(unknown)).toMatchObject({ error: 'Something new' })
+        const plain = { v: 2, at: 0, type: 'step.end', id: 'a', kind: 'llm', node: 'a', name: 'A', error: 'Boom' } as ActivityEvent
+        expect(translatedActivity(plain)).toBe(plain)
+    })
+})
+
+describe('serverMessages in translation.json', () => {
+    const translated = Object.keys((en as { serverMessages: Record<string, string> }).serverMessages)
+
+    it('has text for every code the server sends', () => {
+        const missing = serverCodes().filter((code) => !translated.includes(code))
+        expect(missing).toEqual([])
+    })
+
+    it('has no text for a code the server no longer sends', () => {
+        const codes = new Set(serverCodes())
+        expect(translated.filter((code) => !codes.has(code))).toEqual([])
+    })
+})

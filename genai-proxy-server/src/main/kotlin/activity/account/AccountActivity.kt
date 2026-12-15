@@ -1,6 +1,10 @@
 package com.genflowly.activity.account
 
 import com.genflowly.Routes
+import com.genflowly.messages.AccountMessage
+import com.genflowly.messages.KeyMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.DeleteAccountRequest
 import com.genflowly.models.api.DeleteAccountResponse
 import com.genflowly.models.api.DeleteCredentialsResponse
@@ -68,9 +72,10 @@ fun Route.registerAccountRoutes(
         }) {
             val request = runCatching { call.receive<DeleteAccountRequest>() }.getOrNull()
             if (request?.confirmation != DELETE_ACCOUNT_CONFIRMATION) {
-                return@delete call.respond(
+                return@delete call.respondMessage(
                     HttpStatusCode.BadRequest,
-                    mapOf("error" to "Confirm by sending confirmation \"$DELETE_ACCOUNT_CONFIRMATION\"")
+                    AccountMessage.ACCOUNT_DELETE_CONFIRMATION_MISSING,
+                    "confirmation" to DELETE_ACCOUNT_CONFIRMATION
                 )
             }
             try {
@@ -78,10 +83,10 @@ fun Route.registerAccountRoutes(
                 accountDeletionService.requestDeletion(customerId)
                 call.respond(HttpStatusCode.Accepted, DeleteAccountResponse(status = "deletion_started"))
             } catch (e: AccountDeletionRefusedException) {
-                call.respond(HttpStatusCode.Forbidden, mapOf("error" to (e.message ?: "Account can't be deleted here")))
+                call.respondError(HttpStatusCode.Forbidden, e, AccountMessage.ACCOUNT_DELETE_REFUSED)
             } catch (e: Exception) {
                 logger.error("Error deleting account", e)
-                call.respond(HttpStatusCode.InternalServerError, mapOf("error" to "Failed to delete the account"))
+                call.respondMessage(HttpStatusCode.InternalServerError, AccountMessage.ACCOUNT_DELETE_FAILED)
             }
         }
 
@@ -107,7 +112,7 @@ fun Route.registerAccountRoutes(
                 call.respond(HttpStatusCode.OK, DeleteCredentialsResponse(deleted = removed))
             } catch (e: Exception) {
                 logger.error("Error deleting credentials", e)
-                call.respond(HttpStatusCode.InternalServerError, mapOf("error" to "Failed to delete keys"))
+                call.respondMessage(HttpStatusCode.InternalServerError, KeyMessage.KEY_DELETE_ALL_FAILED)
             }
         }
     }

@@ -7,6 +7,7 @@ jest.mock('@sentry/react', () => ({
     init: jest.fn(),
     reactRouterBrowserTracingIntegration: jest.fn(),
     httpClientIntegration: jest.fn(),
+    captureConsoleIntegration: jest.fn(),
     captureReactException: jest.fn(),
     startSpan: jest.fn(),
     startInactiveSpan: jest.fn(),
@@ -60,6 +61,15 @@ describe('sentry', () => {
                 beforeBreadcrumb: scrubBreadcrumb,
             }))
             expect(setErrorBoundaryReporter).toHaveBeenCalledWith(reportRenderError)
+        })
+
+        test('reports every console.error, and only errors', () => {
+            const captureConsole = { name: 'CaptureConsole' }
+            mockSentry.captureConsoleIntegration.mockReturnValue(captureConsole as any)
+            config.sentry.dsn = 'https://key@o1.ingest.us.sentry.io/2'
+            startSentry()
+            expect(mockSentry.captureConsoleIntegration).toHaveBeenCalledWith({ levels: ['error'] })
+            expect(mockSentry.init.mock.calls[0][0]?.integrations).toContain(captureConsole)
         })
 
         test('leaves the release unset when the build has none', () => {

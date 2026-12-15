@@ -22,6 +22,8 @@ import logging
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from graph import messages
+from graph.messages import CodedMessage
 from graph.tool_credentials import resolve_tool_credentials
 from graph_tools.providers import safe_client
 from graph_tools.providers.mcp_tool import DEFAULT_TIMEOUT_SECONDS as MCP_TIMEOUT_SECONDS
@@ -67,6 +69,9 @@ class OpenApiPreviewResponse(BaseModel):
     operations: list[OpenApiOperation] = Field(default_factory=list)
     skipped: list[SkippedOperation] = Field(default_factory=list)
     error: str | None = None
+    code: str | None = None
+    params: dict[str, str] | None = None
+    detail: str | None = None
 
 
 class McpDiscoverRequest(BaseModel):
@@ -88,6 +93,14 @@ class McpDiscoverResponse(BaseModel):
     tool_count: int = 0
     tools: list[McpDiscoveredTool] = Field(default_factory=list)
     error: str | None = None
+    code: str | None = None
+    params: dict[str, str] | None = None
+    detail: str | None = None
+
+
+def _coded(e: CodedMessage) -> dict:
+    """The error fields of an ok=False response for a coded exception."""
+    return {"error": str(e), "code": e.code, "params": e.params or None}
 
 
 def _parse_spec_text(text: str) -> dict:
@@ -101,16 +114,13 @@ def _parse_spec_text(text: str) -> dict:
     try:
         import yaml
     except ImportError as e:
-        raise SpecError(
-            "That document is not JSON, and YAML specs are not supported here. "
-            "Link the JSON version of the spec."
-        ) from e
+        raise SpecError("SPEC_YAML_UNSUPPORTED") from e
     try:
         loaded = yaml.safe_load(text)
     except Exception as e:
-        raise SpecError("That document is neither valid JSON nor valid YAML.") from e
+        raise SpecError("SPEC_NOT_JSON_OR_YAML") from e
     if not isinstance(loaded, dict):
-        raise SpecError("The spec did not parse into an object.")
+        raise SpecError("SPEC_PARSED_NOT_AN_OBJECT")
     return loaded
 
 
@@ -123,7 +133,7 @@ async def preview_openapi(req: OpenApiPreviewRequest) -> OpenApiPreviewResponse:
     if not req.customer_id:
         raise HTTPException(status_code=400, detail="customer_id is required")
     if not req.spec_url:
-        return OpenApiPreviewResponse(ok=False, error="Enter the URL of the API's spec.")
+        return OpenApiPreviewResponse(ok=False, **messages.payload("CONNECTOR_PREVIEW_URL_MISSING"))
 
     try:
         response = await safe_client.request(
@@ -135,34 +145,29 @@ async def preview_openapi(req: OpenApiPreviewRequest) -> OpenApiPreviewResponse:
         )
     except safe_client.UnsafeRequestError as e:
         logger.warning("OpenAPI preview refused for customer=%s: %s", req.customer_id, e)
-        return OpenApiPreviewResponse(ok=False, error=str(e))
+        return OpenApiPreviewResponse(ok=False, **_coded(e))
     except Exception as e:
         logger.warning("OpenAPI preview fetch failed: %s", e)
         return OpenApiPreviewResponse(
-            ok=False, error=f"Could not fetch that URL: {e}"
+            ok=False, **messages.payload("CONNECTOR_PREVIEW_FETCH_FAILED", detail=str(e))
         )
 
     if not response.ok:
         return OpenApiPreviewResponse(
             ok=False,
-            error=f"The spec URL returned HTTP {response.status_code}.",
+            **messages.payload("CONNECTOR_PREVIEW_HTTP_STATUS", {"status": response.status_code}),
         )
     if response.truncated:
-        return OpenApiPreviewResponse(
-            ok=False,
-            error="That document is too large to read as a spec.",
-        )
+        return OpenApiPreviewResponse(ok=False, **messages.payload("CONNECTOR_PREVIEW_TOO_LARGE"))
 
     try:
         spec = _parse_spec_text(response.text)
         info, operations, skipped = operations_from_spec(spec)
     except SpecError as e:
-        return OpenApiPreviewResponse(ok=False, error=str(e))
+        return OpenApiPreviewResponse(ok=False, **_coded(e))
     except Exception:
         logger.exception("OpenAPI preview: parsing failed for %s", req.spec_url)
-        return OpenApiPreviewResponse(
-            ok=False, error="That spec could not be read. It may use features we do not support yet."
-        )
+        return OpenApiPreviewResponse(ok=False, **messages.payload("CONNECTOR_PREVIEW_UNREADABLE"))
 
     if not operations:
         return OpenApiPreviewResponse(
@@ -170,7 +175,7 @@ async def preview_openapi(req: OpenApiPreviewRequest) -> OpenApiPreviewResponse:
             title=info["title"],
             server_url=info["server_url"],
             skipped=[SkippedOperation(**s) for s in skipped],
-            error="No operation in that spec could be turned into a tool.",
+            **messages.payload("CONNECTOR_PREVIEW_NO_OPERATIONS"),
         )
 
     return OpenApiPreviewResponse(
@@ -193,7 +198,7 @@ async def discover_mcp(req: McpDiscoverRequest) -> McpDiscoverResponse:
     if not req.customer_id:
         raise HTTPException(status_code=400, detail="customer_id is required")
     if not req.server_url:
-        return McpDiscoverResponse(ok=False, error="Enter the MCP server's URL.")
+        return McpDiscoverResponse(ok=False, **messages.payload("CONNECTOR_DISCOVER_URL_MISSING"))
 
     credentials = {}
     if req.credential_ref:
@@ -208,27 +213,21 @@ async def discover_mcp(req: McpDiscoverRequest) -> McpDiscoverResponse:
                 req.customer_id,
             )
             return McpDiscoverResponse(
-                ok=False, error="Could not read the stored credentials. Try again."
+                ok=False, **messages.payload("CONNECTOR_DISCOVER_CREDENTIALS_UNREADABLE")
             )
         if not credentials:
-            return McpDiscoverResponse(
-                ok=False,
-                error=(
-                    "No credentials are stored for this connector yet. Save the key "
-                    "first, then connect."
-                ),
-            )
+            return McpDiscoverResponse(ok=False, **messages.payload("CONNECTOR_DISCOVER_NO_CREDENTIALS"))
 
     try:
         headers = render_mapping(req.headers or {}, {}, credentials)
     except TemplateError as e:
-        return McpDiscoverResponse(ok=False, error=str(e))
+        return McpDiscoverResponse(ok=False, **_coded(e))
 
     try:
         safe_client.validate_url(req.server_url)
     except safe_client.UnsafeRequestError as e:
         logger.warning("MCP discover refused for customer=%s: %s", req.customer_id, e)
-        return McpDiscoverResponse(ok=False, error=str(e))
+        return McpDiscoverResponse(ok=False, **_coded(e))
 
     try:
         server_name, tools = await _list_mcp_tools(req.server_url, headers)
@@ -237,19 +236,13 @@ async def discover_mcp(req: McpDiscoverRequest) -> McpDiscoverResponse:
             "MCP discover failed for %s: %s",
             req.server_url, safe_client.redact(e, (credentials or {}).values()),
         )
-        return McpDiscoverResponse(
-            ok=False,
-            error=(
-                "Could not reach that MCP server, or it refused the credentials. "
-                "Check the URL and the key."
-            ),
-        )
+        return McpDiscoverResponse(ok=False, **messages.payload("CONNECTOR_DISCOVER_UNREACHABLE"))
 
     if not tools:
         return McpDiscoverResponse(
             ok=False,
             server_name=server_name,
-            error="That server is reachable but offers no tools.",
+            **messages.payload("CONNECTOR_DISCOVER_NO_TOOLS"),
         )
 
     return McpDiscoverResponse(

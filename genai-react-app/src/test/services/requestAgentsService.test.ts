@@ -2,6 +2,7 @@ import {
     deleteRequestAgentMapping,
     getRequestAgents,
     putRequestAgentMapping,
+    requestTypesByAgent,
 } from '../../services/requestAgentsService';
 import { fetchWithRetry } from '../../utils/apiUtils';
 import { config } from '../../config/env';
@@ -110,5 +111,20 @@ describe('requestAgentsService', () => {
         await expect(deleteRequestAgentMapping(token, 'NOTE_TITLE')).rejects.toThrow(
             'Remove mapping failed: 500'
         );
+    });
+});
+
+describe('requestTypesByAgent', () => {
+    test('each agent gets the actions it serves, as an override or as the platform agent', () => {
+        const byAgent = requestTypesByAgent([
+            { requestType: 'CONVERSATION_TITLE', displayName: 'Conversation title', templateVariables: [], platformGraphId: 'GRP-TITLE',
+                entry: { scope: 'CU1', requestType: 'CONVERSATION_TITLE', mapKey: 'k', graphId: 'GRP-MY-TITLE', enabled: true } },
+            { requestType: 'NOTE_TITLE', displayName: 'Note title', templateVariables: [], platformGraphId: 'GRP-TITLE' },
+            { requestType: 'MEMORY_EXTRACTION', displayName: 'Memory', templateVariables: [], platformGraphId: null },
+        ]);
+        expect(Object.fromEntries(byAgent)).toEqual({
+            'GRP-MY-TITLE': ['CONVERSATION_TITLE'],
+            'GRP-TITLE': ['CONVERSATION_TITLE', 'NOTE_TITLE'],
+        });
     });
 });

@@ -191,6 +191,17 @@ class RetrieveRequest(BaseModel):
     # instead of once per model. None (regenerations, internal generations)
     # disables the sharing for that request.
     turn_id: Optional[str] = None
+    # The agent editor's test run: nothing is stored, so its activity log
+    # carries each step's whole output instead of an excerpt.
+    test_run: bool = False
+    # A test run of a draft: the agent to run, {"graph": <record>, "nodes":
+    # [<node>, ...]} in the shape of its stored rows, instead of graph_id's
+    # published agent. The proxy sends it only for the draft's author.
+    graph_snapshot: Optional[dict] = None
+    # Same semantics as RunRequest.runner_id and RunRequest.coding_preference:
+    # durable runs only, so the Coding agent step can pause.
+    runner_id: Optional[str] = None
+    coding_preference: Optional[dict] = None
 
 
 class RunRequest(BaseModel):
@@ -225,7 +236,17 @@ class RunRequest(BaseModel):
     entitlements: Optional[Entitlements] = None
     # Same semantics as RetrieveRequest.turn_id.
     turn_id: Optional[str] = None
+    # Same semantics as RetrieveRequest.test_run.
+    test_run: bool = False
+    # Same semantics as RetrieveRequest.graph_snapshot.
+    graph_snapshot: Optional[dict] = None
     # Optional client-supplied run id for idempotency / rediscovery. When set it
     # becomes the DBOS workflow id (a duplicate re-attaches to the same run
     # instead of starting a new one). Server-generated when omitted.
     run_id: Optional[str] = None
+    # The Mac app that started the run (its user-agent marker), which runs the
+    # run's Coding agent steps. None for a run started anywhere else.
+    runner_id: Optional[str] = None
+    # With a runner: the level its Coding agent steps start from, and where it came from
+    # ({level, source, conversationId, projectId, agentId}); see coding_jobs.capped_preference.
+    coding_preference: Optional[dict] = None

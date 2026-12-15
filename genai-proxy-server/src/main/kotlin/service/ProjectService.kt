@@ -1,5 +1,9 @@
 package com.genflowly.service
 
+import com.genflowly.messages.HasServerMessage
+import com.genflowly.messages.ProjectMessage
+import com.genflowly.messages.requireInput
+import com.genflowly.models.api.CodingScope
 import com.genflowly.models.api.GetProjectsResponse
 import com.genflowly.models.api.Project
 import com.genflowly.repository.CacheVersionRepository
@@ -7,7 +11,10 @@ import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.ProjectRepository
 import org.slf4j.LoggerFactory
 
-class ProjectNotFoundException(projectId: String) : Exception("Project $projectId not found")
+class ProjectNotFoundException : Exception(ProjectMessage.PROJECT_NOT_FOUND.english), HasServerMessage {
+    override val serverMessage = ProjectMessage.PROJECT_NOT_FOUND
+    override val params = emptyMap<String, String>()
+}
 
 /**
  * Project CRUD for the history sidebar's Projects section. Membership (which
@@ -20,7 +27,8 @@ class ProjectService(
     private val projectRepository: ProjectRepository,
     private val conversationRepository: ConversationRepository,
     private val cacheVersionService: CacheVersionService,
-    private val memoryService: MemoryService
+    private val memoryService: MemoryService,
+    private val codingPreferences: CodingPreferenceService,
 ) {
     private val logger = LoggerFactory.getLogger(ProjectService::class.java)
 
@@ -53,7 +61,7 @@ class ProjectService(
     suspend fun renameProject(customerId: String, projectId: String, name: String) {
         val renamed = projectRepository.renameProject(customerId, projectId, validateName(name))
         if (!renamed) {
-            throw ProjectNotFoundException(projectId)
+            throw ProjectNotFoundException()
         }
         cacheVersionService.bumpCustomer(customerId, CacheVersionRepository.Resource.PROJECTS)
     }
@@ -68,21 +76,22 @@ class ProjectService(
      */
     suspend fun deleteProject(customerId: String, projectId: String) {
         projectRepository.getProject(customerId, projectId)
-            ?: throw ProjectNotFoundException(projectId)
+            ?: throw ProjectNotFoundException()
         val assigned = conversationRepository.getConversationIdsByProject(customerId, projectId)
         assigned.forEach { conversationRepository.removeConversationProject(it, customerId) }
         if (assigned.isNotEmpty()) {
             logger.info("Unassigned ${assigned.size} conversations while deleting project $projectId")
         }
         memoryService.removeProject(customerId, projectId)
+        codingPreferences.forget(customerId, CodingScope.PROJECT, projectId)
         projectRepository.deleteProject(customerId, projectId)
         cacheVersionService.bumpCustomer(customerId, CacheVersionRepository.Resource.PROJECTS)
     }
 
     private fun validateName(name: String): String {
         val trimmed = name.trim()
-        require(trimmed.isNotEmpty()) { "Project name must not be blank" }
-        require(trimmed.length <= MAX_NAME_LENGTH) { "Project name must be at most $MAX_NAME_LENGTH characters" }
+        requireInput(trimmed.isNotEmpty(), ProjectMessage.PROJECT_NAME_BLANK)
+        requireInput(trimmed.length <= MAX_NAME_LENGTH, ProjectMessage.PROJECT_NAME_TOO_LONG, "max" to MAX_NAME_LENGTH)
         return trimmed
     }
 

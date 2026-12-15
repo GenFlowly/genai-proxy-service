@@ -134,7 +134,7 @@ struct DryRunResult: Equatable {
         responseBody = json["response"]?["body"]?.string
         truncated = json["response"]?["truncated"]?.boolean ?? false
         modelSees = json["model_sees"]?.string
-        error = json["error"]?.string
+        error = json["error"]?.string.map { _ in serverMessageText(ServerMessage(json: json)) }
     }
 
     private static func pairs(_ value: JSONValue?) -> [(key: String, value: String)] {

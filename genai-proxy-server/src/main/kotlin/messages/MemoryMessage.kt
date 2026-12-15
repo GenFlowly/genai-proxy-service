@@ -1,0 +1,28 @@
+package com.genflowly.messages
+
+enum class MemoryMessage(override val english: String) : ServerMessage {
+    MEMORY_MESSAGE_NOT_FOUND("Message not found"),
+    MEMORY_LEARNED_FACTS_FETCH_FAILED("Failed to fetch learned facts"),
+    MEMORY_LIST_FAILED("Failed to list memories"),
+    MEMORY_ADD_FAILED("Failed to add a memory"),
+    MEMORY_DELETE_ALL_FAILED("Failed to delete memories"),
+    MEMORY_READ_FAILED("Failed to read a memory"),
+    MEMORY_EDIT_FAILED("Failed to edit a memory"),
+    MEMORY_DELETE_FAILED("Failed to delete a memory"),
+    MEMORY_MOVE_FAILED("Failed to move a memory"),
+    MEMORY_COPY_FAILED("Failed to copy a memory"),
+    MEMORY_USAGE_READ_FAILED("Failed to read a memory's usage"),
+    MEMORY_INFERENCE_READ_FAILED("Failed to read how a memory was inferred"),
+    MEMORY_NOT_FOUND("Memory not found"),
+    MEMORY_CHANGED("The memory changed; reload it"),
+    MEMORY_VERSION_CONFLICT("Version {version} was saved after the one you edited"),
+    MEMORY_NOT_APPLIED_THERE("The memory doesn't apply there"),
+    MEMORY_ALREADY_APPLIED_THERE("The memory already applies there"),
+    MEMORY_PROFILE_ALREADY_EVERYWHERE("Profile memories already apply in every project"),
+    MEMORY_ALREADY_IN_PROJECT("The memory already applies in that project"),
+    MEMORY_NOT_IN_PROJECT("The memory doesn't apply in that project"),
+    MEMORY_CHANGED_WHILE_EDITING("The memory changed while you were editing it"),
+    MEMORY_PROJECT_NOT_FOUND("Project {projectId} not found"),
+    MEMORY_TEXT_BLANK("A memory needs some text"),
+    MEMORY_TEXT_TOO_LONG("A memory is at most {max} characters"),
+}

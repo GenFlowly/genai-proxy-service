@@ -1,5 +1,5 @@
 import React from 'react'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ToolsSettings } from './ToolsSettings'
 import { useAuth } from '../../../context/AuthContext'
@@ -354,4 +354,90 @@ describe('ToolsSettings', () => {
             screen.getByText('A tool can be turned on once a dry run has succeeded.')
         ).toBeInTheDocument()
     })
+
+    describe('an MCP connector', () => {
+        const DEEPWIKI = {
+            ...LOOKUP_ORDER,
+            name: 'deepwiki',
+            description: 'The DeepWiki tools, from the MCP server at mcp.deepwiki.com.',
+            parameters: '',
+            provider: 'mcp',
+            request: JSON.stringify({ url: 'https://mcp.deepwiki.com/mcp', headers: {} }),
+            credentialRef: '',
+            responseTransform: '',
+            discoveredTools: JSON.stringify([
+                { name: 'read_wiki_structure', description: 'List the pages of a repo.' },
+                { name: 'ask_question', description: 'Ask about a repo.' },
+            ]),
+            status: 'draft',
+            lastDryRunAt: '',
+            origin: 'manual',
+            originRef: 'https://mcp.deepwiki.com/mcp',
+        }
+        const MCP_DRY_RUN_OK = { ok: true, model_sees: 'The agent would be offered 2 tool(s) from DeepWiki' }
+
+        beforeEach(() => {
+            mockList.mockResolvedValue({ tools: [DEEPWIKI] })
+        })
+
+        test('opens in its own panel, with its server and approved tools, never in the HTTP editor', async () => {
+            render(<ToolsSettings />)
+            fireEvent.click(await screen.findByTestId('edit-tool-deepwiki'))
+
+            expect(screen.getByTestId('mcp-tool-panel')).toBeInTheDocument()
+            expect(screen.queryByTestId('tool-form')).not.toBeInTheDocument()
+            expect(screen.getByTestId('mcp-server-address')).toHaveTextContent('https://mcp.deepwiki.com/mcp')
+            expect(screen.getByTestId('mcp-approved-tools')).toHaveTextContent('read_wiki_structure')
+            expect(screen.getByTestId('mcp-approved-tools')).toHaveTextContent('ask_question')
+            expect(screen.getByText('2 tools approved when it was connected')).toBeInTheDocument()
+            expect(screen.getByTestId('mcp-activate')).toBeDisabled()
+        })
+
+        test('Test is the MCP dry run of the stored connector, and saves nothing', async () => {
+            mockDryRun.mockResolvedValue(MCP_DRY_RUN_OK)
+            mockGet.mockResolvedValue({ ...DEEPWIKI, lastDryRunAt: '2026-12-13T22:00:00Z' })
+            render(<ToolsSettings />)
+            fireEvent.click(await screen.findByTestId('edit-tool-deepwiki'))
+            fireEvent.click(screen.getByTestId('mcp-test'))
+
+            await waitFor(() => expect(screen.getByTestId('mcp-test-result')).toHaveTextContent('The server answered, and it offers the approved tools.'))
+            expect(mockDryRun).toHaveBeenCalledWith('test-token', 'deepwiki', { args: {} })
+            expect(mockSave).not.toHaveBeenCalled()
+            expect(screen.getByTestId('mcp-activate')).not.toBeDisabled()
+        })
+
+        test('Turn on saves the connector as it is, as an MCP server with its approved tools', async () => {
+            const tested = { ...DEEPWIKI, lastDryRunAt: '2026-12-13T22:00:00Z' }
+            mockList.mockResolvedValue({ tools: [tested] })
+            mockSave.mockResolvedValue({ ...tested, status: 'active' })
+            render(<ToolsSettings />)
+            fireEvent.click(await screen.findByTestId('edit-tool-deepwiki'))
+            fireEvent.click(screen.getByTestId('mcp-activate'))
+
+            await waitFor(() => expect(mockSave).toHaveBeenCalledTimes(1))
+            expect(mockSave).toHaveBeenCalledWith('test-token', expect.objectContaining({
+                name: 'deepwiki',
+                provider: 'mcp',
+                status: 'active',
+                request: tested.request,
+                discoveredTools: tested.discoveredTools,
+                lastDryRunAt: tested.lastDryRunAt,
+            }))
+            expect(mockShowToast).toHaveBeenCalledWith('Tool turned on.')
+            await waitFor(() => expect(screen.getByTestId('mcp-disable')).toBeInTheDocument())
+        })
+
+        test("a test that doesn't pass says why, and the connector stays off", async () => {
+            mockDryRun.mockResolvedValue({ ok: false, error: 'The MCP server could not be reached.', code: 'DRY_RUN_MCP_UNREACHABLE' })
+            mockGet.mockResolvedValue(DEEPWIKI)
+            render(<ToolsSettings />)
+            fireEvent.click(await screen.findByTestId('edit-tool-deepwiki'))
+            fireEvent.click(screen.getByTestId('mcp-test'))
+
+            await waitFor(() => expect(screen.getByTestId('mcp-test-result')).toHaveTextContent("The test didn't pass."))
+            expect(screen.getByTestId('mcp-activate')).toBeDisabled()
+            expect(mockSave).not.toHaveBeenCalled()
+        })
+    })
 })
+

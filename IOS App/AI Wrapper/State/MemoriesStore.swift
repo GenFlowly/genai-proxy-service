@@ -88,10 +88,13 @@ final class MemoriesStore: ObservableObject {
         return memory
     }
 
-    func edit(_ memory: CustomerMemory, text: String) async throws -> CustomerMemory {
-        let updated = try await MemoriesService.edit(token: try await token(), memoryId: memory.memoryId, text: text, baseVersion: memory.version)
-        apply(updated)
-        return updated
+    /// The memory as the server has it now, after a commit.
+    func reload(_ memoryId: String) async {
+        do {
+            apply(try await MemoriesService.detail(token: try await token(), memoryId: memoryId).memory)
+        } catch {
+            return
+        }
     }
 
     func move(_ memory: CustomerMemory, from: MemoryPlacement, toProjectId: String?, kind: MemoryKind) async throws -> CustomerMemory {

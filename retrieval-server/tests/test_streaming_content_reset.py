@@ -184,3 +184,48 @@ class StopReasonTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _node_end(node: str, output: dict) -> dict:
+    return {"event": "on_chain_end", "name": node, "metadata": {"langgraph_node": node,
+                                                                "langgraph_checkpoint_ns": f"{node}:task"},
+            "data": {"output": output}}
+
+
+async def _collect_with_approval(events):
+    payloads = []
+    async for payload in stream_events_dicts(
+        {"llm_provider": "openai", "customer_id": "cust-1"},
+        graph=_FakeGraph(events),
+        node_type_map={_GEN: "GENERATION", "APPR": "APPROVAL"},
+        streaming_nodes={_GEN},
+    ):
+        payloads.append(payload)
+    return payloads
+
+
+class ApprovalContentResetTests(unittest.IsolatedAsyncioTestCase):
+    """Ask for changes at an Approval step: the draft streamed so far is dropped,
+    so the card shows only the rewrite (the activity log keeps the first draft)."""
+
+    def _decided(self, decision: str) -> dict:
+        return {"scratch": {"approval": {"decision": decision, "round": 1}}}
+
+    async def test_changes_drop_the_streamed_draft_before_the_rewrite(self):
+        payloads = await _collect_with_approval([
+            _stream_event("Draft one."),
+            _node_end("APPR", self._decided("changes")),
+            _stream_event("Draft two."),
+        ])
+        kinds = [next(iter(p)) for p in payloads if "content" in p or "content_reset" in p]
+        self.assertEqual(kinds, ["content", "content_reset", "content"])
+        self.assertEqual([p["content"] for p in payloads if "content" in p][-1], "Draft two.")
+
+    async def test_approve_and_reject_keep_the_draft(self):
+        for decision in ("approve", "reject", "no_reply"):
+            with self.subTest(decision=decision):
+                payloads = await _collect_with_approval([
+                    _stream_event("Draft one."),
+                    _node_end("APPR", self._decided(decision)),
+                ])
+                self.assertFalse(any("content_reset" in p for p in payloads))

@@ -49,6 +49,11 @@ data class GenerateTextResponse(
      */
     val stopReason: String? = null,
     /**
+     * How the turn failed, when it did: {"error","code","params","detail"}, the message the
+     * stream's error frame carried. A failed turn may have no text; this is what explains it.
+     */
+    val error: kotlinx.serialization.json.JsonElement? = null,
+    /**
      * The turn's activity log (contract v2): the `activity` events as streamed
      * in `ac` frames. Memory texts and developer data are present only for
      * the turn's author. Null for records without one.

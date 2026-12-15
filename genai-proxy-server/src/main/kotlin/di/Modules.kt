@@ -157,6 +157,14 @@ fun appModule(): Module = module {
     single { S3Provider(get(), get(), get(), get<AppConfig>().attachmentsBucket) }
     single { RetrievalServerClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
     single { RunsClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
+    single { com.genflowly.providers.CodingJobsClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
+    single { com.genflowly.repository.CodingPreferenceRepository(get(), get()) }
+    single { com.genflowly.repository.CodingAuditRepository(get(), get()) }
+    single { com.genflowly.repository.LocalMcpServerRepository(get(), get()) }
+    single { com.genflowly.service.LocalMcpServerService(get(), get()) }
+    single {
+        com.genflowly.service.CodingPreferenceService(get(), get(), get(), get(), get(), connectors = get(), localServers = get())
+    }
     single { EncodingServerClient(get(), get(), get<AppConfig>().encodingServerUrl) }
 
     // Per-domain repositories (the dissolved DynamoDBProvider)
@@ -176,7 +184,7 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.UsageRollupRepository(get(), get()) }
     single { com.genflowly.repository.UsageRateCardRepository(get(), get()) }
     single { NotesRepository(get(), get()) }
-    single { com.genflowly.repository.MemoryRepository(get(), get()) }
+    single { com.genflowly.repository.MemoryRepository(get(), get(), get()) }
     single { com.genflowly.repository.VectorSyncPendingRepository(get(), get()) }
     single { com.genflowly.repository.PurgeJobRepository(get()) }
     single { com.genflowly.repository.PurgeRepository(get(), get()) }
@@ -202,12 +210,32 @@ fun appModule(): Module = module {
     }
     single {
         com.genflowly.service.ConnectorsService(
-            get(), get(), get(), get<AppConfig>().retrievalServerUrl
+            get(), get(), get(), get<AppConfig>().retrievalServerUrl, localServers = get(), codingPreferences = get()
         )
     }
     single { com.genflowly.service.VendorAllowlistService(get()) }
-    single { GraphService(get(), get(), get(), get()) }
+    single { com.genflowly.repository.AgentTestRunRepository(get(), get(), get(), codingAudit = get()) }
+    single { com.genflowly.repository.ActivityDetailRepository(get(), get()) }
+    single { GraphService(get(), get(), get(), get(), get(), customerToolsRepository = get(), versions = get(), testRuns = get()) }
+    single { com.genflowly.repository.EntityVersionRepository(get(), get()) }
+    single {
+        com.genflowly.service.VersioningService(
+            get(), get(),
+            listOf(
+                com.genflowly.service.AgentVersionAdapter(get(), get()),
+                com.genflowly.service.InstructionVersionAdapter(get()),
+                com.genflowly.service.MemoryVersionAdapter(get(), get()),
+            ),
+        )
+    }
     single { com.genflowly.repository.NodePresetRepository(get(), get()) }
+    single { com.genflowly.repository.HelperRepository(get(), get()) }
+    single { com.genflowly.service.HelperService(get(), get(), get()) }
+    single { com.genflowly.repository.ProviderStatsRepository(get(), get()) }
+    single { com.genflowly.service.ProviderStatsService(get(), get(), get()) }
+    single { com.genflowly.service.HelperMigrationService(get(), get(), get(), get()) }
+    single { com.genflowly.service.AgentSpecService(get(), get(), get(), get()) }
+    single { com.genflowly.service.AgentTemplateService(get(), get(), get()) }
     single { com.genflowly.service.NodePresetService(get(), get()) }
     single { com.genflowly.service.RequestAgentSeeds() }
     single { com.genflowly.service.RequestAgentSeeder(get(), get(), get(), get(), get(), get(), get()) }
@@ -216,13 +244,13 @@ fun appModule(): Module = module {
     single { RequestAgentMapAdminService(get(), get(), get(), get()) }
     single { com.genflowly.service.CustomerRequestAgentMapService(get(), get(), get(), get()) }
     single { CustomerProfileService(get(), get(), get(), get(), get()) }
-    single { InstructionService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { InstructionService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { ConversationService(get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.BlockService(get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.ContentReportService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.InstructionUsageService(get(), get(), get()) }
     single { ConversationManagementService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-    single { com.genflowly.service.ProjectService(get(), get(), get(), get()) }
+    single { com.genflowly.service.ProjectService(get(), get(), get(), get(), get()) }
     single { GenerationRequestValidator(get()) }
     single { com.genflowly.service.MemoryVectorService(get(), get(), get(), get(), get()) }
     single { com.genflowly.service.MemoryService(get(), get(), get(), get(), get(), get(), get()) }
@@ -239,11 +267,11 @@ fun appModule(): Module = module {
     single { com.genflowly.service.PurgeJobRunner(get()) }
     single {
         com.genflowly.service.AccountDeletionService(
-            get(), get(), get(), get(), get(), get(), get(), get(), get()
+            get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), codingAudit = get(),
         )
     }
     single {
-        com.genflowly.service.ContentDeletionService(get(), get(), get(), get(), get(), get(), get())
+        com.genflowly.service.ContentDeletionService(get(), get(), get(), get(), get(), get(), get(), codingAudit = get())
     }
     single {
         com.genflowly.service.PurgeJobWorker(
@@ -259,7 +287,7 @@ fun appModule(): Module = module {
     }
     single { com.genflowly.service.ExchangeSideEffects(get(), get(), get()) }
     single { com.genflowly.service.UnifiedSearchService(get(), get(), get(), get(), get(), get()) }
-    single { GenerationOrchestrator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { GenerationOrchestrator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), testRunStore = get(), activityDetails = get(), codingPreferences = get()) }
     single { com.genflowly.service.AttachmentService(get()) }
     single { com.genflowly.service.VoiceSessionService(get(), get(), get(), get(), get(), get(), get()) }
     single { AIModelsService(get(), get()) }

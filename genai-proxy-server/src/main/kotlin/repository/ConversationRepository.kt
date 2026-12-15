@@ -1165,6 +1165,9 @@ class ConversationRepository(
                     message.stopReason?.let {
                         map["stopReason"] = AttributeValue.builder().s(it).build()
                     }
+                    message.errorJson?.let {
+                        map["errorJson"] = AttributeValue.builder().s(it).build()
+                    }
                     message.developerKeyId?.let {
                         map["developerKeyId"] = AttributeValue.builder().s(it).build()
                     }
@@ -1258,6 +1261,7 @@ class ConversationRepository(
             learnedFactsJson = item["learnedFactsJson"]?.s(),
             activityJson = item["activityJson"]?.s()?.takeIf { it.isNotBlank() },
             stopReason = item["stopReason"]?.s()?.takeIf { it.isNotBlank() },
+            errorJson = item["errorJson"]?.s()?.takeIf { it.isNotBlank() },
             developerKeyId = item["developerKeyId"]?.s(),
             createdAt = item["createdAt"]?.s()
         )

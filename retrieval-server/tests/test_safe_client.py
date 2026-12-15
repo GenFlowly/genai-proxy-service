@@ -104,8 +104,18 @@ class UrlValidationTests(unittest.TestCase):
 
     def test_plain_http_is_refused(self):
         # Would put the customer's own API key on the wire in clear text.
-        with self.assertRaises(UnsafeRequestError):
+        with self.assertRaises(UnsafeRequestError) as ctx:
             validate_url("http://example.com/x")
+        self.assertEqual(str(ctx.exception), "Only https URLs are allowed (got 'http')")
+        self.assertEqual(ctx.exception.code, "UNSAFE_REQUEST_NOT_HTTPS")
+        self.assertEqual(ctx.exception.params, {"scheme": "http"})
+
+    def test_a_url_without_a_scheme_has_its_own_code(self):
+        with self.assertRaises(UnsafeRequestError) as ctx:
+            validate_url("example.com/x")
+        self.assertEqual(str(ctx.exception), "Only https URLs are allowed (got 'no scheme')")
+        self.assertEqual(ctx.exception.code, "UNSAFE_REQUEST_NO_SCHEME")
+        self.assertEqual(ctx.exception.params, {})
 
     def test_other_schemes_are_refused(self):
         for url in ["file:///etc/passwd", "ftp://example.com/x", "gopher://example.com"]:
@@ -117,8 +127,13 @@ class UrlValidationTests(unittest.TestCase):
             validate_url("https:///nohost")
 
     def test_metadata_by_ip_literal_is_refused(self):
-        with self.assertRaises(UnsafeRequestError):
+        with self.assertRaises(UnsafeRequestError) as ctx:
             validate_url("https://169.254.169.254/latest/meta-data/")
+        self.assertEqual(
+            str(ctx.exception), "Host '169.254.169.254' resolves to a non-public address and cannot be called"
+        )
+        self.assertEqual(ctx.exception.code, "UNSAFE_REQUEST_HOST_NOT_PUBLIC")
+        self.assertEqual(ctx.exception.params, {"host": "169.254.169.254"})
 
     def test_nonstandard_port_is_carried_through(self):
         with _resolves_to("93.184.216.34"):

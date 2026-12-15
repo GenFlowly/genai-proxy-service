@@ -680,6 +680,192 @@ export class DynamoDBStack extends cdk.Stack {
             },
         };
 
+        // The helper library: helper profiles (spawn_agent subagents) an
+        // account defines once and any of its agents reuses. PK=customerId
+        // ("System" for the read-only built-ins every account sees),
+        // SK=helperId. No GSI: listing and lookups always carry the account.
+        const customerHelpersTableProps: CreateTableProps = {
+            tableName: 'CustomerHelpers',
+            partitionKey: {
+                name: 'customerId',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'helperId',
+                type: dynamodb.AttributeType.STRING,
+            },
+        };
+
+        // What a coding agent may do, saved per chat, project or agent (an
+        // agent's for its Try it runs). PK=customerId, SK=scope
+        // ("chat#<conversationId>", "project#<projectId>" or
+        // "agent#<graphId>"). No GSI: every access carries the account, and
+        // the account purge deletes the partition.
+        const codingPreferencesTableProps: CreateTableProps = {
+            tableName: 'CodingPreferences',
+            partitionKey: {
+                name: 'customerId',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'scope',
+                type: dynamodb.AttributeType.STRING,
+            },
+        };
+
+        // The MCP servers that run on the person's Mac (a coding agent may be
+        // allowed to use them). PK=customerId, SK=serverId. Only the name, the
+        // command, its arguments and the names of the secrets it needs: secret
+        // values stay in the Mac's Keychain. The account purge deletes the
+        // partition.
+        const localMcpServersTableProps: CreateTableProps = {
+            tableName: 'CustomerLocalMcpServers',
+            partitionKey: {
+                name: 'customerId',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'serverId',
+                type: dynamodb.AttributeType.STRING,
+            },
+        };
+
+        // The audit record of each coding job (a Coding agent step's work on the
+        // person's Mac): what ran, where (the local folder), at which level, the
+        // git state before and after, and how it ended. PK=customerId, so the
+        // account purge finds every job; SK=jobId. The run index finds a Try it
+        // run's jobs, and the conversation index a chat's, to delete them with it.
+        const codingJobsTableProps: CreateTableProps = {
+            tableName: 'CodingJobs',
+            partitionKey: {
+                name: 'customerId',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'jobId',
+                type: dynamodb.AttributeType.STRING,
+            },
+            globalSecondaryIndexes: [
+                {
+                    indexName: 'runIdIndex',
+                    partitionKey: {
+                        name: 'runId',
+                        type: dynamodb.AttributeType.STRING,
+                    },
+                    projectionType: dynamodb.ProjectionType.KEYS_ONLY,
+                },
+                {
+                    indexName: 'conversationIdIndex',
+                    partitionKey: {
+                        name: 'conversationId',
+                        type: dynamodb.AttributeType.STRING,
+                    },
+                    projectionType: dynamodb.ProjectionType.KEYS_ONLY,
+                },
+            ],
+        };
+
+        // Every event a coding job's runner sent, unshortened, and its diff.
+        // PK=jobId; SK itemKey "e#<10-digit seq>" for an event (a conditional
+        // put stores a retried batch once) or "diff#<4-digit n>" for a chunk
+        // of the diff, each under the 400 KB item limit. Deleted with its job.
+        const codingJobEventsTableProps: CreateTableProps = {
+            tableName: 'CodingJobEvents',
+            partitionKey: {
+                name: 'jobId',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'itemKey',
+                type: dynamodb.AttributeType.STRING,
+            },
+        };
+
+        // How each vendor + model's claims fared in an agent's comparison
+        // runs (claims made, agreed, disputed, omitted, supported, contradicted,
+        // no evidence). One row per vendor + model per run. PK (agentKey) the
+        // customerId, so the account purge deletes the partition; SK (recordKey)
+        // "graphId#recordedAt#runId#vendor#model", so an agent's UTC date range
+        // is one key condition. No GSI: every read carries the account and the agent.
+        const agentProviderStatsTableProps: CreateTableProps = {
+            tableName: 'AgentProviderStats',
+            partitionKey: {
+                name: 'agentKey',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'recordKey',
+                type: dynamodb.AttributeType.STRING,
+            },
+        };
+
+        // One customer's use of one agent, their own or a System one: chat
+        // turns that ran it (atomic ADD) and when the last one did. PK=customerId,
+        // SK=graphId, so a System agent's use is never shared between customers
+        // and the account purge deletes the partition. No GSI: every read
+        // carries the account.
+        const customerAgentUsageTableProps: CreateTableProps = {
+            tableName: 'CustomerAgentUsage',
+            partitionKey: {
+                name: 'customerId',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'graphId',
+                type: dynamodb.AttributeType.STRING,
+            },
+        };
+
+        // The versioning system's history and drafts, for every versioned item
+        // (agents, instructions, memories). PK entityKey "<TYPE>#<id>"; SK
+        // versionKey "V#<10-digit version>" for a frozen version, or
+        // "DRAFT#<customerId>" for one person's draft. An item's published
+        // copy stays in its own table. customerId is the owner (a version) or
+        // the author (a draft); the KEYS_ONLY index lets the account purge
+        // find every row.
+        const entityVersionsTableProps: CreateTableProps = {
+            tableName: 'EntityVersions',
+            partitionKey: {
+                name: 'entityKey',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'versionKey',
+                type: dynamodb.AttributeType.STRING,
+            },
+            globalSecondaryIndexes: [
+                {
+                    indexName: 'customerIdIndex',
+                    partitionKey: {
+                        name: 'customerId',
+                        type: dynamodb.AttributeType.STRING,
+                    },
+                    sortKey: {
+                        name: 'entityKey',
+                        type: dynamodb.AttributeType.STRING,
+                    },
+                    projectionType: dynamodb.ProjectionType.KEYS_ONLY,
+                },
+            ],
+        };
+
+        // The agent editor's saved test runs, kept until deleted. PK=customerId,
+        // SK runKey "<graphId>#<startedAt>#<runId>", so an agent's runs are one
+        // key condition, newest first, and the account purge deletes the
+        // partition. The run's response and activity log live in the
+        // attachments bucket under customers/<id>/agent-runs/.
+        const agentTestRunsTableProps: CreateTableProps = {
+            tableName: 'AgentTestRuns',
+            partitionKey: {
+                name: 'customerId',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'runKey',
+                type: dynamodb.AttributeType.STRING,
+            },
+        };
+
         // Customer-owned projects grouping conversations in the history
         // sidebar. PK=customerId, SK=projectId. No GSI: every access path
         // (list, get, rename, delete) already carries the authenticated
@@ -791,6 +977,15 @@ export class DynamoDBStack extends cdk.Stack {
         const customerMemoryTable = createDefaultDynamoDbTable(this, customerMemoryTableProps);
         const nodePresetsTable = createDefaultDynamoDbTable(this, nodePresetsTableProps);
         const customerProjectsTable = createDefaultDynamoDbTable(this, customerProjectsTableProps);
+        const customerHelpersTable = createDefaultDynamoDbTable(this, customerHelpersTableProps);
+        const agentProviderStatsTable = createDefaultDynamoDbTable(this, agentProviderStatsTableProps);
+        const codingPreferencesTable = createDefaultDynamoDbTable(this, codingPreferencesTableProps);
+        const localMcpServersTable = createDefaultDynamoDbTable(this, localMcpServersTableProps);
+        const codingJobsTable = createDefaultDynamoDbTable(this, codingJobsTableProps);
+        const codingJobEventsTable = createDefaultDynamoDbTable(this, codingJobEventsTableProps);
+        const customerAgentUsageTable = createDefaultDynamoDbTable(this, customerAgentUsageTableProps);
+        const entityVersionsTable = createDefaultDynamoDbTable(this, entityVersionsTableProps);
+        const agentTestRunsTable = createDefaultDynamoDbTable(this, agentTestRunsTableProps);
         const purgeJobsTable = createDefaultDynamoDbTable(this, purgeJobsTableProps);
         const usageRateCardTable = createDefaultDynamoDbTable(this, usageRateCardTableProps);
         const vectorSyncPendingTable = createDefaultDynamoDbTable(this, vectorSyncPendingTableProps);
@@ -804,7 +999,10 @@ export class DynamoDBStack extends cdk.Stack {
             instructionUsageTable, instructionUsageSeenTable,
             usernameLookupTable, customerNotesTable, customerDeveloperApiKeyTable,
             requestAgentMapTable, customerMemoryTable, nodePresetsTable, customerProjectsTable,
-            purgeJobsTable, usageRateCardTable, vectorSyncPendingTable, contentReportsTable, customerBlocksTable
+            purgeJobsTable, usageRateCardTable, vectorSyncPendingTable, contentReportsTable, customerBlocksTable,
+            customerHelpersTable, agentProviderStatsTable, customerAgentUsageTable,
+            entityVersionsTable, agentTestRunsTable, codingPreferencesTable,
+            codingJobsTable, codingJobEventsTable, localMcpServersTable
         );
     }
 }

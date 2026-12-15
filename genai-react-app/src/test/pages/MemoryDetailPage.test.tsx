@@ -33,20 +33,20 @@ const phone = { width: 390, height: 844, isMobile: true, isNarrow: true }
 
 const CHANGES: MemoryChange[] = [
     {
-        changeId: 'c1', type: 'LEARNED', createdAt: '2026-09-19T16:44:00Z', version: 1, text: 'Prefers short answers.',
+        changeId: 'v1', type: 'LEARNED', createdAt: '2026-09-19T16:44:00Z', version: 1, text: 'Prefers short answers.',
         sourceType: 'CONVERSATION', conversationId: 'CONV1', messageId: 'MSG-1', conversationTitle: 'Learning From User Conversations',
         conversationAvailable: true, youSaid: 'Keep answers short.', reason: 'States a lasting preference.',
     },
     {
-        changeId: 'c2', type: 'MOVED', createdAt: '2026-10-14T18:20:00Z',
+        changeId: 'v2', type: 'MOVED', createdAt: '2026-10-14T18:20:00Z', version: 2,
         from: [{ projectId: null, kind: 'EPISODIC' }], to: [{ projectId: null, kind: 'CORE' }],
     },
     {
-        changeId: 'c3', type: 'EDITED_BY_YOU', createdAt: '2026-10-30T09:14:00Z', version: 2,
+        changeId: 'v3', type: 'EDITED_BY_YOU', createdAt: '2026-10-30T09:14:00Z', version: 3,
         text: 'Prefers concise answers.', previousText: 'Prefers short answers.',
     },
     {
-        changeId: 'c4', type: 'UPDATED', createdAt: '2026-11-01T09:14:00Z', version: 3,
+        changeId: 'v4', type: 'UPDATED', createdAt: '2026-11-01T09:14:00Z', version: 4,
         text: 'Prefers concise answers with the conclusion first.', previousText: 'Prefers concise answers.',
         sourceType: 'CONVERSATION', conversationId: 'GONE', messageId: 'MSG-9', conversationAvailable: false,
         reason: 'Adds an ordering preference.',
@@ -78,7 +78,7 @@ beforeEach(() => {
     api = new FakeMemoryApi()
     api.memories = [
         memory('MEM#m', 'Prefers concise answers with the conclusion first.', {
-            version: 3, hitCount: 198, lastUsedAt: '2026-11-05T10:42:00Z', category: 'preference',
+            version: 4, hitCount: 198, lastUsedAt: '2026-11-05T10:42:00Z', category: 'preference',
         }),
         memory('MEM#p', 'Report is due Dec 12.', { placements: [{ projectId: 'PRJa', kind: 'CORE' }, { projectId: 'PRJb', kind: 'EPISODIC' }] }),
     ]
@@ -104,6 +104,7 @@ describe('MemoryDetailPage', () => {
         renderAt('/memory/MEM%23m?scope=core')
 
         expect(await screen.findByTestId('memory-text-shown')).toHaveTextContent('Prefers concise answers with the conclusion first.')
+        expect(document.title).toBe('Prefers concise answers with the conclusion fir… | Core memories | Memory | Unbiase AI')
         expect(screen.getByText('preference')).toBeInTheDocument()
         expect(within(screen.getByTestId('memory-applies')).getByText('Every conversation · Core')).toBeInTheDocument()
         const usage = screen.getByTestId('memory-usage')
@@ -112,63 +113,69 @@ describe('MemoryDetailPage', () => {
         expect(within(usage).getByText(/^2 replies · last/)).toBeInTheDocument()
         expect(within(usage).getByRole('link', { name: 'See all usage' })).toHaveAttribute('href', '/memory/MEM%23m/usage?scope=core')
 
-        const timeline = screen.getByTestId('detail-timeline')
-        const learned = within(timeline).getByTestId('timeline-c1')
+        const learned = await screen.findByTestId('timeline-v1')
         expect(within(learned).getByRole('link', { name: 'Learning From User Conversations' })).toHaveAttribute('href', '/chat/CONV1')
         expect(within(learned).getByText('“Keep answers short.”')).toBeInTheDocument()
         expect(within(learned).getByText('States a lasting preference.')).toBeInTheDocument()
-        expect(within(learned).getByRole('link', { name: /View version 1/ })).toHaveAttribute('href', '/memory/MEM%23m?version=1&scope=core')
-        const updated = within(timeline).getByTestId('timeline-c4')
+        expect(within(learned).getByText('System')).toBeInTheDocument()
+        expect(within(learned).getByRole('link', { name: 'View v1' })).toHaveAttribute('href', '/memory/MEM%23m?version=1&scope=core')
+        const updated = screen.getByTestId('timeline-v4')
+        expect(within(updated).getByText('v4 · published')).toBeInTheDocument()
         expect(within(updated).getByText('Deleted conversation')).toBeInTheDocument()
         expect(within(updated).getByText('with the conclusion first').tagName).toBe('INS')
-        expect(within(updated).queryByRole('link', { name: /View version/ })).not.toBeInTheDocument()
-        expect(within(within(timeline).getByTestId('timeline-c2')).getByText('No new version')).toBeInTheDocument()
+        expect(within(updated).queryByRole('link', { name: /View v/ })).not.toBeInTheDocument()
+        expect(within(screen.getByTestId('timeline-v2')).getByText('→')).toBeInTheDocument()
+        expect(within(screen.getByTestId('timeline-v3')).getByTestId('version-history-restore-3')).toBeInTheDocument()
         expect(screen.queryByTestId('memory-detail-copy')).not.toBeInTheDocument()
     })
 
-    test('desktop: Edit turns the card into an editor and saves the next version', async () => {
+    test('desktop: Edit opens your draft in the card, and Commit makes the next version', async () => {
         renderAt('/memory/MEM%23m')
         await screen.findByTestId('memory-text-shown')
 
         await userEvent.click(screen.getByTestId('memory-edit'))
-        const text = screen.getByTestId('memory-text') as HTMLTextAreaElement
+        const text = await screen.findByTestId('memory-text') as HTMLTextAreaElement
         expect(text).toHaveValue('Prefers concise answers with the conclusion first.')
         expect(text).toHaveFocus()
         expect(text.selectionStart).toBe(text.value.length)
-        expect(screen.getByTestId('memory-save')).toBeDisabled()
+        expect(screen.getByTestId('memory-draft-commit')).toBeDisabled()
         await userEvent.clear(text)
         await userEvent.type(text, 'Prefers bullet points.')
-        await userEvent.click(screen.getByTestId('memory-save'))
+        expect(screen.getByTestId('memory-draft-status')).toHaveTextContent('Draft · changes since v4')
+        await userEvent.type(screen.getByTestId('memory-draft-message'), 'Bullets')
+        await userEvent.click(screen.getByTestId('memory-draft-commit'))
 
-        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Saved as version 4'))
-        expect(api.last('PUT')!.body).toEqual({ text: 'Prefers bullet points.', baseVersion: 3 })
-        expect(screen.queryByTestId('memory-text')).not.toBeInTheDocument()
+        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Committed as v5'))
+        expect(api.last('POST')!.body).toEqual({ rev: 1, message: 'Bullets' })
+        expect(api.last('PUT')!.body.snapshot).toEqual({ text: 'Prefers bullet points.', placements: [{ projectId: null, kind: 'CORE' }] })
+        expect(api.memories.find(m => m.memoryId === 'MEM#m')!.text).toBe('Prefers bullet points.')
+        await waitFor(() => expect(screen.queryByTestId('memory-text')).not.toBeInTheDocument())
     })
 
-    test('desktop: an older version can be restored as the next version', async () => {
+    test('desktop: an older version is restored into your draft, then committed', async () => {
         renderAt('/memory/MEM%23m?version=1')
 
-        expect(await screen.findByTestId('memory-older')).toHaveTextContent('This is version 1. Replies use the latest, version 3.')
+        expect(await screen.findByTestId('memory-older')).toHaveTextContent('This is version 1. Replies use the latest, version 4.')
         expect(screen.getByTestId('memory-text-shown')).toHaveTextContent('Prefers short answers.')
-        await userEvent.click(screen.getByRole('button', { name: 'Restore as version 4' }))
-        expect(screen.getByTestId('memory-text')).toHaveValue('Prefers short answers.')
-        await userEvent.click(screen.getByTestId('memory-save'))
+        await userEvent.click(screen.getByRole('button', { name: 'Restore as version 5' }))
+        expect(await screen.findByTestId('memory-text')).toHaveValue('Prefers short answers.')
+        expect(api.last('POST')!.path).toBe('/versioning/memories/MEM#m/restore')
+        await userEvent.click(screen.getByTestId('memory-draft-commit'))
 
-        await waitFor(() => expect(api.last('PUT')!.body).toEqual({ text: 'Prefers short answers.', baseVersion: 3 }))
         await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/memory\/MEM%23m\?scope=core$/))
+        expect(api.memories.find(m => m.memoryId === 'MEM#m')!.text).toBe('Prefers short answers.')
     })
 
-    test('a save that lost a race says so and keeps the editor', async () => {
+    test('a commit refused because a newer version landed says so and keeps the editor', async () => {
         renderAt('/memory/MEM%23m')
         await screen.findByTestId('memory-text-shown')
         api.refuseWith = 409
 
         await userEvent.click(screen.getByTestId('memory-edit'))
-        await userEvent.type(screen.getByTestId('memory-text'), ' Always.')
-        await userEvent.click(screen.getByTestId('memory-save'))
+        await userEvent.type(await screen.findByTestId('memory-text'), ' Always.')
+        await userEvent.click(screen.getByTestId('memory-draft-commit'))
 
-        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith(
-            "A newer version was saved while you were editing. It's listed now, and your text is still here."))
+        expect(await screen.findByRole('alert')).toHaveTextContent('v9 was committed after your draft started from v1. Restore v9 or discard your draft to continue.')
         expect(screen.getByTestId('memory-text')).toBeInTheDocument()
     })
 
@@ -209,7 +216,7 @@ describe('MemoryDetailPage', () => {
 
         expect(screen.getByTestId('detail-row-applies')).toHaveTextContent('Every conversation · Core')
         expect(screen.getByTestId('detail-row-usage')).toHaveTextContent('198 replies · last')
-        expect(screen.getByTestId('detail-row-history')).toHaveTextContent('Version 3 · 4 changes')
+        expect(screen.getByTestId('detail-row-history')).toHaveTextContent('Version 4 · 4 changes')
         expect(screen.getByTestId('detail-row-history')).toHaveAttribute('href', '/memory/MEM%23m/history?scope=core')
         expect(screen.getByTestId('detail-row-usage')).toHaveAttribute('href', '/memory/MEM%23m/usage?scope=core')
         expect(screen.queryByTestId('detail-timeline')).not.toBeInTheDocument()
@@ -233,7 +240,7 @@ describe('MemoryDetailPage', () => {
         renderAt('/memory/MEM%23m?scope=core&version=2')
         await screen.findByTestId('memory-text-shown')
 
-        await userEvent.click(screen.getByRole('button', { name: 'Restore as version 4' }))
+        await userEvent.click(screen.getByRole('button', { name: 'Restore as version 5' }))
 
         await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/memory/MEM%23m/edit?version=2&scope=core'))
     })
@@ -249,7 +256,7 @@ describe('appliesLabel', () => {
 })
 
 describe('MemoryEditPage', () => {
-    test('shows the change while typing and saves the next version', async () => {
+    test('shows the change while typing, and Commit makes the next version', async () => {
         mockBreakpoints.mockReturnValue(phone)
         renderAt('/memory/MEM%23m/edit?scope=core')
         const text = await screen.findByTestId('memory-text')
@@ -259,41 +266,51 @@ describe('MemoryEditPage', () => {
         await userEvent.type(text, ' Always.')
         expect(within(screen.getByTestId('memory-change-preview')).getByText('Always.').tagName).toBe('INS')
         expect(screen.getByText(`${'Prefers concise answers with the conclusion first. Always.'.length} / 500`)).toBeInTheDocument()
-        await userEvent.click(screen.getByTestId('memory-save'))
+        await userEvent.click(screen.getByTestId('memory-draft-commit'))
 
         await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/memory\/MEM%23m\?scope=core$/))
-        expect(api.last('PUT')!.body).toEqual({ text: 'Prefers concise answers with the conclusion first. Always.', baseVersion: 3 })
+        expect(api.memories.find(m => m.memoryId === 'MEM#m')).toMatchObject({ text: 'Prefers concise answers with the conclusion first. Always.', version: 5 })
     })
 
-    test('starts from an older version and says so', async () => {
+    test('restoring an older version asks before it replaces your draft', async () => {
         mockBreakpoints.mockReturnValue(phone)
+        api.drafts['MEM#m'] = {
+            baseVersion: 4, rev: 3, updatedAt: 'now',
+            snapshot: { text: 'My draft.', placements: [{ projectId: null, kind: 'CORE' }] },
+        }
         renderAt('/memory/MEM%23m/edit?version=1')
 
-        expect(await screen.findByTestId('memory-text')).toHaveValue('Prefers short answers.')
-        expect(screen.getByText('Editing from version 1. Saving makes it version 4.')).toBeInTheDocument()
+        expect(await screen.findByTestId('memory-text')).toHaveValue('My draft.')
+        expect(screen.getByTestId('memory-draft-replace')).toHaveTextContent('You have a draft. Replace it with v1?')
+        await userEvent.click(screen.getByRole('button', { name: 'Replace' }))
+
+        await waitFor(() => expect(screen.getByTestId('memory-text')).toHaveValue('Prefers short answers.'))
+        expect(api.last('POST')!.body).toEqual({ version: 1, rev: 3 })
     })
 
-    test('Cancel goes back, and a failed save says so', async () => {
+    test('Back keeps your draft, and a draft from before the latest version says so', async () => {
+        api.drafts['MEM#m'] = {
+            baseVersion: 2, rev: 1, updatedAt: 'now',
+            snapshot: { text: 'Old draft.', placements: [{ projectId: null, kind: 'CORE' }] },
+        }
         renderAt('/memory/MEM%23m/edit')
-        await userEvent.type(await screen.findByTestId('memory-text'), ' Always.')
-        api.refuseWith = 500
 
-        await userEvent.click(screen.getByTestId('memory-save'))
-        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith("Couldn't save the memory."))
-        await userEvent.click(screen.getByTestId('memory-edit-cancel'))
+        expect(await screen.findByRole('alert')).toHaveTextContent('v4 was committed after your draft started from v2.')
+        await userEvent.click(screen.getByRole('button', { name: 'Back' }))
 
         await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/memory\/MEM%23m\?scope=core$/))
+        expect(api.drafts['MEM#m'].snapshot.text).toBe('Old draft.')
     })
 })
 
 describe('MemoryHistoryPage', () => {
-    test('every change, with a link back to the memory', async () => {
+    test('every change as a version, with a link back to the memory', async () => {
         mockBreakpoints.mockReturnValue(phone)
         renderAt('/memory/MEM%23m/history')
 
         const timeline = await screen.findByTestId('detail-timeline')
         expect(within(timeline).getAllByRole('listitem')).toHaveLength(4)
-        expect(within(timeline).getByText('Learned from a conversation')).toBeInTheDocument()
+        expect(within(screen.getByTestId('timeline-v1')).getByText('Learned from a conversation')).toBeInTheDocument()
         expect(screen.getByTestId('detail-back')).toHaveTextContent('Memory')
     })
 })

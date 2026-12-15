@@ -902,7 +902,7 @@ class ActivityFactsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(by_seq[1]["id"], "call-1")
         self.assertEqual(by_seq[1]["result_count"], 1)
         self.assertEqual(by_seq[4]["mode"], "skip")
-        self.assertEqual(set(by_seq[1]), {"id", "seq", "name", "mode", "duration_ms", "result_count", "error"})
+        self.assertEqual(set(by_seq[1]), {"id", "step", "seq", "name", "mode", "duration_ms", "result_count", "error"})
 
 
 class LookupPoolIntegrationTests(unittest.IsolatedAsyncioTestCase):

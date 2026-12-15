@@ -66,7 +66,7 @@ class OpenApiPreviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fetch.await_args.args[1], "https://x/openapi.json")
 
     async def test_an_unsafe_spec_url_is_refused(self):
-        error = UnsafeRequestError("Host resolves to a non-public address")
+        error = UnsafeRequestError("UNSAFE_REQUEST_HOST_NOT_PUBLIC", host="169.254.169.254")
         with patch.object(connectors.safe_client, "request", AsyncMock(side_effect=error)):
             out = await preview_openapi(
                 OpenApiPreviewRequest(
@@ -76,6 +76,8 @@ class OpenApiPreviewTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(out.ok)
         self.assertIn("non-public", out.error)
+        self.assertEqual(out.code, "UNSAFE_REQUEST_HOST_NOT_PUBLIC")
+        self.assertEqual(out.params, {"host": "169.254.169.254"})
 
     async def test_a_yaml_spec_is_accepted(self):
         yaml_text = (
@@ -104,6 +106,8 @@ class OpenApiPreviewTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(out.ok)
         self.assertIn("OpenAPI", out.error)
+        self.assertEqual(out.code, "SPEC_NOT_OPENAPI")
+        self.assertIsNone(out.params)
 
     async def test_an_http_error_from_the_spec_url_is_reported(self):
         with _fetches("not found", status=404):
@@ -112,7 +116,22 @@ class OpenApiPreviewTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertFalse(out.ok)
-        self.assertIn("404", out.error)
+        self.assertEqual(out.error, "The spec URL returned HTTP 404.")
+        self.assertEqual(out.code, "CONNECTOR_PREVIEW_HTTP_STATUS")
+        self.assertEqual(out.params, {"status": "404"})
+
+    async def test_a_failed_fetch_keeps_the_exception_text_as_the_detail(self):
+        with patch.object(connectors.safe_client, "request",
+                          AsyncMock(side_effect=RuntimeError("connection reset"))):
+            out = await preview_openapi(
+                OpenApiPreviewRequest(customer_id="c1", spec_url="https://x/x.json")
+            )
+
+        self.assertFalse(out.ok)
+        self.assertEqual(out.error, "Could not fetch that URL: connection reset")
+        self.assertEqual(out.code, "CONNECTOR_PREVIEW_FETCH_FAILED")
+        self.assertIsNone(out.params)
+        self.assertEqual(out.detail, "connection reset")
 
     async def test_an_oversized_document_is_refused(self):
         with _fetches(json.dumps(SPEC), truncated=True):
@@ -143,6 +162,8 @@ class OpenApiPreviewTests(unittest.IsolatedAsyncioTestCase):
 
         fetch.assert_not_awaited()
         self.assertFalse(out.ok)
+        self.assertEqual(out.error, "Enter the URL of the API's spec.")
+        self.assertEqual(out.code, "CONNECTOR_PREVIEW_URL_MISSING")
 
     async def test_a_blank_customer_id_is_rejected(self):
         from fastapi import HTTPException
@@ -211,7 +232,7 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_an_unsafe_server_url_is_refused_before_connecting(self):
-        error = UnsafeRequestError("Host resolves to a non-public address")
+        error = UnsafeRequestError("UNSAFE_REQUEST_HOST_NOT_PUBLIC", host="10.0.0.1")
         with patch.object(connectors, "resolve_tool_credentials",
                           return_value={"NOTION": {"token": "t"}}), \
                 patch.object(connectors.safe_client, "validate_url", side_effect=error), \
@@ -222,6 +243,8 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
 
         listed.assert_not_awaited()
         self.assertFalse(out.ok)
+        self.assertEqual(out.code, "UNSAFE_REQUEST_HOST_NOT_PUBLIC")
+        self.assertEqual(out.params, {"host": "10.0.0.1"})
 
     async def test_missing_credentials_tell_the_user_to_save_the_key_first(self):
         with patch.object(connectors, "resolve_tool_credentials", return_value={"NOTION": {}}):
@@ -243,6 +266,7 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(out.ok)
         self.assertIn("no tools", out.error)
+        self.assertEqual(out.code, "CONNECTOR_DISCOVER_NO_TOOLS")
 
     async def test_an_unreachable_server_degrades_with_advice(self):
         with patch.object(connectors, "resolve_tool_credentials",
@@ -255,7 +279,25 @@ class McpDiscoverTests(unittest.IsolatedAsyncioTestCase):
             ))
 
         self.assertFalse(out.ok)
-        self.assertIn("Check the URL", out.error)
+        self.assertEqual(
+            out.error,
+            "Could not reach that MCP server, or it refused the credentials. Check the URL and the key.",
+        )
+        self.assertEqual(out.code, "CONNECTOR_DISCOVER_UNREACHABLE")
+        self.assertIsNone(out.params)
+        self.assertIsNone(out.detail)
+
+    async def test_a_header_that_cannot_render_carries_the_template_code(self):
+        with patch.object(connectors, "resolve_tool_credentials", return_value={"NOTION": {"token": "t"}}):
+            out = await discover_mcp(McpDiscoverRequest(
+                customer_id="c1", server_url="https://mcp.x/mcp", credential_ref="NOTION",
+                headers={"Authorization": "Bearer {{credential.missing}}"},
+            ))
+
+        self.assertFalse(out.ok)
+        self.assertEqual(out.error, "'credential.missing' is not present in the stored credentials")
+        self.assertEqual(out.code, "TEMPLATE_CREDENTIAL_MISSING")
+        self.assertEqual(out.params, {"name": "credential.missing"})
 
     async def test_the_secret_never_appears_in_a_failure_response(self):
         with patch.object(connectors, "resolve_tool_credentials",

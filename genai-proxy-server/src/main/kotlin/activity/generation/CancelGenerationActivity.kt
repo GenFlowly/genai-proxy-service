@@ -1,6 +1,8 @@
 package com.genflowly.activity.generation
 
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondMessage
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.GenerationOrchestrator
 import com.genflowly.utils.requireAuthenticatedCustomerId
@@ -44,7 +46,7 @@ fun Route.registerCancelGenerationRoute(
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
             val responseMessageId = call.request.queryParameters["responseMessageId"]
             if (responseMessageId.isNullOrBlank()) {
-                call.respond(HttpStatusCode.BadRequest, mapOf("error" to "responseMessageId is required"))
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "responseMessageId")
                 return@post
             }
             val cancelled = generationOrchestrator.cancelGeneration(customerId, responseMessageId)

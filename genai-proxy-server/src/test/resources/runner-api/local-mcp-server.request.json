@@ -1,0 +1,6 @@
+{
+  "name": "Browser",
+  "command": "npx",
+  "args": ["@playwright/mcp@latest"],
+  "secretNames": ["BROWSER_PROFILE_TOKEN"]
+}

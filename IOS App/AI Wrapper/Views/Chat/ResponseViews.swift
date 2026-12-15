@@ -174,6 +174,7 @@ struct ResponseGroupView: View {
         }
         .onAppear(perform: autoSelectNewVendors)
         .onChange(of: availableVendors) { _, _ in autoSelectNewVendors() }
+        .onChange(of: frontRequestKey, initial: true) { _, _ in showFrontRequestsReply() }
     }
 
     private static let dragTint = Color(uiColor: UIColor {
@@ -311,6 +312,27 @@ struct ResponseGroupView: View {
     static func topAnchor(_ blockId: String) -> String { "responses-top-\(blockId)" }
     static func endAnchor(_ blockId: String) -> String { "responses-end-\(blockId)" }
 
+    /// The request in the composer's place: a new one (or the next in line) changes this.
+    private var frontRequestKey: String? {
+        conversation.waitingRequests.first.map { "\($0.messageId):\($0.request.requestId ?? "")" }
+    }
+
+    /// The reply a request in the composer's place asks about is shown, so what's being
+    /// approved is on screen even when another model's reply was showing.
+    private func showFrontRequestsReply() {
+        guard let pending = conversation.waitingRequests.first,
+              let message = visibleMessages.first(where: { $0.messageId == pending.messageId }) else { return }
+        if let vendors = Self.vendors(showing: message.aiVendor.rawValue, shown: effectiveSelected, maxVendors: maxVendors) {
+            selectVendors(vendors)
+        }
+    }
+
+    /// The selection that shows `vendor` in place of the lowest-priority shown one, or nil when
+    /// it already shows.
+    static func vendors(showing vendor: String, shown: [String], maxVendors: Int) -> [String]? {
+        shown.contains(vendor) ? nil : [vendor] + shown.prefix(max(0, maxVendors - 1))
+    }
+
     private func autoSelectNewVendors() {
         let current = conversation.getVendorSelection(for: block.conversationBlockId)
         let newVendors = availableVendors.filter { !autoSelected.contains($0) && !current.contains($0) }
@@ -375,14 +397,30 @@ struct ResponseCardView: View {
     /// Regenerate, Follow up and Ask post into this conversation, so a view-only viewer gets none
     /// of them; Fork stays, since it makes the viewer's own copy.
     private var canGenerate: Bool { isLastResponseBlock && conversation.conversationRole != .view }
+    /// What the run waiting on the person asks, for this reply.
+    private var waitingRequest: AwaitingInput? { conversation.awaitingInputs[message.messageId] }
+    /// An Approval waiting on the person shows what it asks them to approve, exactly as the
+    /// step wrote it, until the reply has text.
+    private var approvalText: String? {
+        guard let request = waitingRequest, request.kind == .approval,
+              message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return request.content
+    }
     /// The answer area's own placeholder: loading with no text yet. The activity panel
     /// never looks at the text (see ActivityPanel).
-    private var isAwaitingText: Bool { message.isLoading && message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var isAwaitingText: Bool {
+        message.isLoading && message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && approvalText == nil
+    }
     private var isSelected: Bool { conversation.getSelectedResponse(for: block.conversationBlockId) == message.messageId }
 
     /// Fork needs a real persisted response; unlike regenerate, it shows on EVERY block.
     private var canFork: Bool {
         !conversation.conversationId.isEmpty && message.error == nil && message.hasRealId
+    }
+
+    /// The steps' whole texts live with a saved reply; the server answers its author only.
+    private var canLoadStepTexts: Bool {
+        !conversation.conversationId.isEmpty && message.hasRealId && !message.isLoading
     }
 
     private var canAsk: Bool {
@@ -402,6 +440,10 @@ struct ResponseCardView: View {
                 citedSources: message.webSources,
                 stopReason: message.stopReason,
                 clock: message.runClock,
+                loadStepTexts: canLoadStepTexts ? { [auth, conversationId = conversation.conversationId, messageId = message.messageId] in
+                    guard let token = try? await auth.getAccessTokenSilently() else { return nil }
+                    return await ActivityDetailService.get(token: token, conversationId: conversationId, messageId: messageId)
+                } : nil,
                 onThinkingChange: { thinking in
                     isThinking = thinking
                     onThinkingChange(thinking)
@@ -428,13 +470,20 @@ struct ResponseCardView: View {
             }
             .padding(.bottom, showsActivity ? 18 : 0)
 
-            if !isAwaitingText {
-                ReaderFriendlyMarkdownView(
+            ApprovalRoundsView(activity: message.activity)
+
+            if let approvalText {
+                ReplyMarkdown(streaming: .idle, text: approvalText, sources: nil, onSelectionChange: nil)
+            } else if !isAwaitingText {
+                ReplyMarkdown(
+                    streaming: conversation.streamingText(for: message.messageId),
                     text: message.text,
                     sources: message.webSources,
-                    options: .init(turnTextSize: 16),
                     onSelectionChange: selectionHandler
                 )
+            }
+            if let request = waitingRequest, request.kind == .toolApproval {
+                ToolCallArgsView(request: request)
             }
 
             if let error = message.error, !error.isEmpty {
@@ -445,6 +494,9 @@ struct ResponseCardView: View {
             }
             if let attachments = message.generatedAttachments, !attachments.isEmpty {
                 GeneratedAttachmentsSection(attachments: attachments)
+            }
+            if !message.isLoading {
+                ApprovalDecisionView(activity: message.activity)
             }
             if !message.isLoading, let stopReason = message.stopReason {
                 StopReasonNote(reason: stopReason)
@@ -488,7 +540,7 @@ struct ResponseCardView: View {
                     .clipShape(Capsule())
             }
             Spacer(minLength: 0)
-            CopyToClipboardButton(content: message.text, accessibilityLabel: L("common.textContainer.copyResponse"), style: .turn)
+            CopyReplyButton(streaming: conversation.streamingText(for: message.messageId), text: message.text)
         }
         .frame(height: 32)
     }
@@ -511,8 +563,12 @@ struct ResponseCardView: View {
     private var actionBar: some View {
         HStack(spacing: 8) {
             if message.isLoading {
-                ActionPill(label: L("conversation.response.stop")) {
-                    conversation.stopGenerating(blockId: block.conversationBlockId, vendor: message.aiVendor)
+                // While the run waits on the person, Stop is in the request that took the
+                // composer's place.
+                if waitingRequest == nil {
+                    ActionPill(label: L("conversation.response.stop")) {
+                        conversation.stopGenerating(blockId: block.conversationBlockId, vendor: message.aiVendor)
+                    }
                 }
             } else {
                 if canGenerate {
@@ -551,6 +607,38 @@ struct ResponseCardView: View {
     /// "$1.23" / "$0.0421" — sub-dollar amounts keep enough decimals for sub-cent turns.
     static func formatUsd(_ cost: Double) -> String {
         cost >= 1 ? String(format: "$%.2f", cost) : String(format: "$%.4f", cost)
+    }
+}
+
+/// A reply's markdown. While the reply streams, its text comes from `streaming`, which only
+/// this view watches, so the conversation around it doesn't render again on every update.
+private struct ReplyMarkdown: View {
+    @ObservedObject var streaming: StreamingText
+    let text: String
+    let sources: [WebSource]?
+    let onSelectionChange: ((String?) -> Void)?
+
+    var body: some View {
+        ReaderFriendlyMarkdownView(
+            text: streaming === StreamingText.idle ? text : streaming.text,
+            sources: sources,
+            options: .init(turnTextSize: 16),
+            onSelectionChange: onSelectionChange
+        )
+    }
+}
+
+/// Copies what the reply shows, streamed text included.
+private struct CopyReplyButton: View {
+    @ObservedObject var streaming: StreamingText
+    let text: String
+
+    var body: some View {
+        CopyToClipboardButton(
+            content: streaming === StreamingText.idle ? text : streaming.text,
+            accessibilityLabel: L("common.textContainer.copyResponse"),
+            style: .turn
+        )
     }
 }
 

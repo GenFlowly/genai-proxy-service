@@ -1,0 +1,8 @@
+{
+  "type": "ask_user",
+  "node": "NODDD570F71DA3F",
+  "prompt": "Which ZIP code should I check prices for?",
+  "call_id": "call_7c0d5b2e8f914a6c9d3e1b0a2f4c6e81",
+  "request_id": "call_7c0d5b2e8f914a6c9d3e1b0a2f4c6e81",
+  "run_id": "run_4950cc7eaa0d4db4ab1e89d0b6a05056"
+}

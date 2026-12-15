@@ -38,17 +38,11 @@ enum MemoriesService {
     }
 
     private struct CreateBody: Encodable { let text: String; let kind: MemoryKind; let projectId: String? }
-    private struct EditBody: Encodable { let text: String; let baseVersion: Int }
     private struct MoveBody: Encodable { let fromProjectId: String?; let toProjectId: String?; let kind: MemoryKind }
     private struct CopyBody: Encodable { let fromProjectId: String; let toProjectId: String; let kind: MemoryKind }
 
     static func create(token: String, text: String, kind: MemoryKind, projectId: String?) async throws -> CustomerMemory {
         try await APIClient.requestJSON(url(), method: .post, token: token, body: CreateBody(text: text, kind: kind, projectId: projectId), as: MemoryResponse.self).memory
-    }
-
-    /// Refused with 409 when a version newer than `baseVersion` exists.
-    static func edit(token: String, memoryId: String, text: String, baseVersion: Int) async throws -> CustomerMemory {
-        try await APIClient.requestJSON(url(memoryId), method: .put, token: token, body: EditBody(text: text, baseVersion: baseVersion), as: MemoryResponse.self).memory
     }
 
     static func move(token: String, memoryId: String, fromProjectId: String?, toProjectId: String?, kind: MemoryKind) async throws -> CustomerMemory {

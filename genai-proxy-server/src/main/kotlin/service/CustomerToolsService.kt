@@ -1,8 +1,16 @@
 package com.genflowly.service
 
+import com.genflowly.messages.InvalidInputException
+import com.genflowly.messages.ToolMessage
+import com.genflowly.messages.errorResponse
+import com.genflowly.messages.invalidInput
+import com.genflowly.messages.notFound
+import com.genflowly.messages.params
+import com.genflowly.messages.requireInput
 import com.genflowly.models.api.CustomerTool
 import com.genflowly.models.api.DryRunCustomerToolRequest
 import com.genflowly.models.api.DryRunCustomerToolResponse
+import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.ListCustomerToolsResponse
 import com.genflowly.models.api.UpsertCustomerToolRequest
 import com.genflowly.repository.CustomerToolsRepository
@@ -122,10 +130,12 @@ class CustomerToolsService(
         // the database, the network, or the customer's credential blob.
         val draft = request.tool
         if (draft != null) {
-            require(draft.name == name) {
-                "The tool definition names '${draft.name}' but the path names '$name'. " +
-                    "They must match."
-            }
+            requireInput(
+                draft.name == name,
+                ToolMessage.TOOL_NAME_MISMATCH,
+                "definitionName" to draft.name,
+                "pathName" to name
+            )
             CustomerToolValidator.validate(draft)
         }
 
@@ -150,9 +160,7 @@ class CustomerToolsService(
             // A stored row goes through the same gate — the rules may have
             // tightened since it was written.
             stored != null -> stored.also { CustomerToolValidator.validate(it.toUpsertRequest()) }
-            else -> throw IllegalStateException(
-                "Tool '$name' not found. Save it first, or send the definition in the dry-run body."
-            )
+            else -> notFound(ToolMessage.TOOL_DRY_RUN_NOT_FOUND, "name" to name)
         }
 
         val result = postDryRun(customerId, tool, request.args)
@@ -192,20 +200,18 @@ class CustomerToolsService(
             val body = response.bodyAsText()
             if (!response.status.isSuccess()) {
                 logger.warn { "Retrieval server /tools/dry-run returned ${response.status}: $body" }
-                return DryRunCustomerToolResponse(
-                    ok = false,
-                    error = "The tool runner could not complete the test call (${response.status})."
-                )
+                return failedDryRun(errorResponse(ToolMessage.TOOL_DRY_RUN_RUNNER_FAILED, params("status" to response.status)))
             }
             wireJson.decodeFromString<DryRunCustomerToolResponse>(body)
         } catch (e: Exception) {
             logger.warn { "Dry run of '${tool.name}' failed for customer $customerId: ${e.message}" }
-            DryRunCustomerToolResponse(
-                ok = false,
-                error = "The tool runner is unreachable right now. Please try again."
-            )
+            failedDryRun(errorResponse(ToolMessage.TOOL_DRY_RUN_RUNNER_UNREACHABLE))
         }
     }
+
+    private fun failedDryRun(failure: ErrorResponse) = DryRunCustomerToolResponse(
+        ok = false, error = failure.error, code = failure.code, params = failure.params, detail = failure.detail,
+    )
 }
 
 /** Wire payload for the retrieval server's POST /tools/dry-run. */
@@ -318,24 +324,23 @@ object CustomerToolValidator {
      * contribute no tools, so it is rejected here where the message can say why.
      */
     private fun validateMcpRecord(request: UpsertCustomerToolRequest) {
-        val root = parseObject(request.request, "request")
+        val root = parseObject(
+            request.request,
+            ToolMessage.TOOL_MCP_REQUEST_NOT_JSON,
+            ToolMessage.TOOL_MCP_REQUEST_NOT_JSON_OBJECT
+        )
 
         val unknown = root.keys - setOf("url", "headers", "timeoutSeconds")
-        require(unknown.isEmpty()) {
-            "An MCP tool's request may only contain url, headers and timeoutSeconds. " +
-                "Unexpected: ${unknown.sorted().joinToString(", ")}."
-        }
+        requireInput(
+            unknown.isEmpty(),
+            ToolMessage.TOOL_MCP_REQUEST_UNKNOWN_FIELDS,
+            "fields" to unknown.sorted().joinToString(", ")
+        )
 
         val url = (root["url"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-        require(url.isNotBlank()) { "An MCP tool needs the server's url." }
-        require(url.startsWith("https://")) {
-            "The MCP server url must start with https:// — a plaintext connection would expose " +
-                "the credential it carries."
-        }
-        require(!url.contains("{{")) {
-            "The MCP server url cannot contain a placeholder. The server is fixed when the tool " +
-                "is connected, so no value supplied at call time can redirect it."
-        }
+        requireInput(url.isNotBlank(), ToolMessage.TOOL_MCP_URL_MISSING)
+        requireInput(url.startsWith("https://"), ToolMessage.TOOL_MCP_URL_NOT_HTTPS)
+        requireInput(!url.contains("{{"), ToolMessage.TOOL_MCP_URL_HAS_PLACEHOLDER)
 
         // Headers may carry {{credential.*}} but never {{args.*}}: they are sent
         // once per connection, before any tool call has arguments.
@@ -343,136 +348,146 @@ object CustomerToolValidator {
             val text = (value as? JsonPrimitive)?.contentOrNull.orEmpty()
             PLACEHOLDER_REGEX.findAll(text).forEach { match ->
                 val body = match.groupValues[1].trim()
-                require(PLACEHOLDER_BODY_REGEX.matches(body)) {
-                    "Header '$headerName' contains '{{$body}}', which is not a valid placeholder. " +
-                        "Use {{credential.some_key}}."
-                }
-                require(body.startsWith("credential.")) {
-                    "Header '$headerName' uses '{{$body}}'. An MCP server's headers are sent when " +
-                        "the connection opens, before any arguments exist, so only " +
-                        "{{credential.*}} may appear there."
-                }
+                requireInput(
+                    PLACEHOLDER_BODY_REGEX.matches(body),
+                    ToolMessage.TOOL_MCP_HEADER_PLACEHOLDER_INVALID,
+                    "header" to headerName,
+                    "placeholder" to "{{$body}}"
+                )
+                requireInput(
+                    body.startsWith("credential."),
+                    ToolMessage.TOOL_MCP_HEADER_ARGS_PLACEHOLDER,
+                    "header" to headerName,
+                    "placeholder" to "{{$body}}"
+                )
             }
         }
 
         val manifest = request.discoveredTools.trim()
-        require(manifest.isNotEmpty()) {
-            "This MCP server has no approved tool list yet. Connect it and approve the tools it " +
-                "offers before saving, so the agent binds a list you have seen."
-        }
+        requireInput(manifest.isNotEmpty(), ToolMessage.TOOL_MCP_TOOL_LIST_MISSING)
         val entries = try {
             jsonParser.parseToJsonElement(manifest) as? JsonArray
         } catch (e: Exception) {
-            throw IllegalArgumentException("The MCP tool list is not valid JSON.", e)
+            throw InvalidInputException(ToolMessage.TOOL_MCP_TOOL_LIST_NOT_JSON, cause = e)
         }
-        requireNotNull(entries) { "The MCP tool list must be a JSON array." }
-        require(entries.isNotEmpty()) {
-            "The MCP tool list is empty, so this server would contribute nothing."
-        }
+        if (entries == null) invalidInput(ToolMessage.TOOL_MCP_TOOL_LIST_NOT_ARRAY)
+        requireInput(entries.isNotEmpty(), ToolMessage.TOOL_MCP_TOOL_LIST_EMPTY)
         entries.forEachIndexed { index, entry ->
             val obj = entry as? JsonObject
-            requireNotNull(obj) { "Entry ${index + 1} in the MCP tool list is not an object." }
+                ?: invalidInput(ToolMessage.TOOL_MCP_TOOL_LIST_ENTRY_NOT_OBJECT, "index" to index + 1)
             val toolName = (obj["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-            require(toolName.isNotBlank()) {
-                "Entry ${index + 1} in the MCP tool list has no name."
-            }
+            requireInput(toolName.isNotBlank(), ToolMessage.TOOL_MCP_TOOL_LIST_ENTRY_NO_NAME, "index" to index + 1)
         }
     }
 
     // ── Identity ──────────────────────────────────────────────────────────────
 
     private fun validateName(name: String) {
-        require(NAME_REGEX.matches(name)) {
-            "Tool name '$name' is not valid. Use 3 to 64 characters: start with a lowercase letter, " +
-                "then lowercase letters, digits or underscores (for example: create_linear_issue)."
-        }
-        require(name !in BUILTIN_TOOL_NAMES) {
-            "Tool name '$name' is reserved by a built-in tool. Built-in names are: " +
-                "${BUILTIN_TOOL_NAMES.sorted().joinToString(", ")}. Please choose a different name."
-        }
+        requireInput(NAME_REGEX.matches(name), ToolMessage.TOOL_NAME_INVALID, "name" to name)
+        requireInput(
+            name !in BUILTIN_TOOL_NAMES,
+            ToolMessage.TOOL_NAME_RESERVED,
+            "name" to name,
+            "builtInNames" to BUILTIN_TOOL_NAMES.sorted().joinToString(", ")
+        )
     }
 
     private fun validateDescription(description: String) {
         val trimmed = description.trim()
-        require(trimmed.length >= MIN_DESCRIPTION_LENGTH) {
-            "Tool description is too short (${trimmed.length} characters). The model only sees this " +
-                "description, so it must be at least $MIN_DESCRIPTION_LENGTH characters explaining when to use the tool."
-        }
-        require(trimmed.length <= MAX_DESCRIPTION_LENGTH) {
-            "Tool description is too long (${trimmed.length} characters). The maximum is " +
-                "$MAX_DESCRIPTION_LENGTH characters."
-        }
+        requireInput(
+            trimmed.length >= MIN_DESCRIPTION_LENGTH,
+            ToolMessage.TOOL_DESCRIPTION_TOO_SHORT,
+            "length" to trimmed.length,
+            "min" to MIN_DESCRIPTION_LENGTH
+        )
+        requireInput(
+            trimmed.length <= MAX_DESCRIPTION_LENGTH,
+            ToolMessage.TOOL_DESCRIPTION_TOO_LONG,
+            "length" to trimmed.length,
+            "max" to MAX_DESCRIPTION_LENGTH
+        )
     }
 
     private fun validateEnums(provider: String, status: String, origin: String) {
-        require(provider in ALLOWED_PROVIDERS) {
-            "Tool provider '$provider' is not supported. Supported providers: " +
-                "${ALLOWED_PROVIDERS.sorted().joinToString(", ")}."
-        }
-        require(status in ALLOWED_STATUSES) {
-            "Tool status '$status' is not valid. Use one of: ${ALLOWED_STATUSES.sorted().joinToString(", ")}."
-        }
-        require(origin in ALLOWED_ORIGINS) {
-            "Tool origin '$origin' is not valid. Use one of: ${ALLOWED_ORIGINS.sorted().joinToString(", ")}."
-        }
+        requireInput(
+            provider in ALLOWED_PROVIDERS,
+            ToolMessage.TOOL_PROVIDER_UNSUPPORTED,
+            "provider" to provider,
+            "allowed" to ALLOWED_PROVIDERS.sorted().joinToString(", ")
+        )
+        requireInput(
+            status in ALLOWED_STATUSES,
+            ToolMessage.TOOL_STATUS_INVALID,
+            "status" to status,
+            "allowed" to ALLOWED_STATUSES.sorted().joinToString(", ")
+        )
+        requireInput(
+            origin in ALLOWED_ORIGINS,
+            ToolMessage.TOOL_ORIGIN_INVALID,
+            "origin" to origin,
+            "allowed" to ALLOWED_ORIGINS.sorted().joinToString(", ")
+        )
     }
 
     private fun validateDryRun(status: String, lastDryRunAt: String) {
-        require(!(status == "active" && lastDryRunAt.isBlank())) {
-            "This tool cannot be activated yet: run a test call first. A tool may only leave draft " +
-                "once it has completed at least one successful dry run."
-        }
+        requireInput(!(status == "active" && lastDryRunAt.isBlank()), ToolMessage.TOOL_NOT_DRY_RUN)
     }
 
     // ── parameters — restricted JSON Schema ───────────────────────────────────
 
     /** @return the declared property names, used to check `{{args.*}}` placeholders. */
     private fun validateParameters(parameters: String): Set<String> {
-        val root = parseObject(parameters, "Tool parameters")
+        val root = parseObject(
+            parameters,
+            ToolMessage.TOOL_PARAMETERS_NOT_JSON,
+            ToolMessage.TOOL_PARAMETERS_NOT_JSON_OBJECT
+        )
 
         val unknownRootKeys = root.keys - setOf("type", "properties", "required", "additionalProperties")
-        require(unknownRootKeys.isEmpty()) {
-            "Tool parameters contain unsupported field(s): ${unknownRootKeys.sorted().joinToString(", ")}. " +
-                "Only 'type', 'properties' and 'required' are allowed at the top level."
-        }
+        requireInput(
+            unknownRootKeys.isEmpty(),
+            ToolMessage.TOOL_PARAMETERS_UNKNOWN_FIELDS,
+            "fields" to unknownRootKeys.sorted().joinToString(", ")
+        )
 
         val type = (root["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        require(type == "object") {
-            "Tool parameters must have \"type\": \"object\" at the top level" +
-                (if (type == null) "." else ", not \"$type\".")
+        if (type != "object") {
+            if (type == null) invalidInput(ToolMessage.TOOL_PARAMETERS_TYPE_MISSING)
+            invalidInput(ToolMessage.TOOL_PARAMETERS_TYPE_WRONG, "type" to type)
         }
 
         root["additionalProperties"]?.let { additional ->
-            require(additional is JsonPrimitive && !additional.isString && additional.content.toBooleanStrictOrNull() != null) {
-                "Tool parameters may not use an 'additionalProperties' schema object. " +
-                    "Every argument the model may send must be declared in 'properties'."
-            }
+            requireInput(
+                additional is JsonPrimitive && !additional.isString && additional.content.toBooleanStrictOrNull() != null,
+                ToolMessage.TOOL_PARAMETERS_ADDITIONAL_PROPERTIES
+            )
         }
 
         val properties = root["properties"] as? JsonObject
-        requireNotNull(properties) {
-            "Tool parameters must contain a 'properties' object listing the arguments the model may send " +
-                "(use an empty object {} for a tool that takes no arguments)."
-        }
-        require(properties.size <= MAX_PROPERTIES) {
-            "Tool parameters declare ${properties.size} properties; the maximum is $MAX_PROPERTIES. " +
-                "Consider splitting this into more than one tool."
-        }
+            ?: invalidInput(ToolMessage.TOOL_PARAMETERS_PROPERTIES_MISSING)
+        requireInput(
+            properties.size <= MAX_PROPERTIES,
+            ToolMessage.TOOL_PARAMETERS_TOO_MANY,
+            "count" to properties.size,
+            "max" to MAX_PROPERTIES
+        )
 
         properties.forEach { (propertyName, schema) -> validateProperty(propertyName, schema) }
 
         root["required"]?.let { required ->
-            require(required is JsonArray) {
-                "Tool parameters 'required' must be an array of property names."
-            }
+            if (required !is JsonArray) invalidInput(ToolMessage.TOOL_PARAMETERS_REQUIRED_NOT_ARRAY)
             required.forEachIndexed { index, element ->
                 val requiredName = (element as? JsonPrimitive)?.takeIf { it.isString }?.content
-                requireNotNull(requiredName) {
-                    "Tool parameters 'required' entry #${index + 1} must be a property name string."
-                }
-                require(properties.containsKey(requiredName)) {
-                    "Tool parameters mark '$requiredName' as required, but no such property is declared. " +
-                        "Declared properties: ${properties.keys.sorted().joinToString(", ").ifEmpty { "(none)" }}."
+                    ?: invalidInput(ToolMessage.TOOL_PARAMETERS_REQUIRED_ENTRY_NOT_STRING, "index" to index + 1)
+                if (!properties.containsKey(requiredName)) {
+                    if (properties.isEmpty()) {
+                        invalidInput(ToolMessage.TOOL_PARAMETERS_REQUIRED_NONE_DECLARED, "name" to requiredName)
+                    }
+                    invalidInput(
+                        ToolMessage.TOOL_PARAMETERS_REQUIRED_UNDECLARED,
+                        "name" to requiredName,
+                        "declared" to properties.keys.sorted().joinToString(", ")
+                    )
                 }
             }
         }
@@ -481,46 +496,49 @@ object CustomerToolValidator {
     }
 
     private fun validateProperty(propertyName: String, schema: JsonElement) {
-        require(PROPERTY_NAME_REGEX.matches(propertyName)) {
-            "Parameter name '$propertyName' is not valid. Use letters, digits and underscores, " +
-                "starting with a letter or underscore."
-        }
-        require(schema is JsonObject) {
-            "Parameter '$propertyName' must be described by an object such as " +
-                "{\"type\": \"string\", \"description\": \"...\"}."
-        }
+        requireInput(PROPERTY_NAME_REGEX.matches(propertyName), ToolMessage.TOOL_PARAMETER_NAME_INVALID, "name" to propertyName)
+        if (schema !is JsonObject) invalidInput(ToolMessage.TOOL_PARAMETER_NOT_OBJECT, "name" to propertyName)
 
         val unknownKeys = schema.keys - setOf("type", "description", "enum")
-        require(unknownKeys.isEmpty()) {
-            "Parameter '$propertyName' uses unsupported field(s): ${unknownKeys.sorted().joinToString(", ")}. " +
-                "Only 'type', 'description' and 'enum' are allowed — nested objects, arrays and \$ref are not supported."
-        }
+        requireInput(
+            unknownKeys.isEmpty(),
+            ToolMessage.TOOL_PARAMETER_UNKNOWN_FIELDS,
+            "name" to propertyName,
+            "fields" to unknownKeys.sorted().joinToString(", ")
+        )
 
         val type = (schema["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        requireNotNull(type) {
-            "Parameter '$propertyName' is missing a 'type'. Use one of: " +
-                "${ALLOWED_PROPERTY_TYPES.sorted().joinToString(", ")}."
-        }
-        require(type in ALLOWED_PROPERTY_TYPES) {
-            "Parameter '$propertyName' has unsupported type '$type'. Use one of: " +
-                "${ALLOWED_PROPERTY_TYPES.sorted().joinToString(", ")}."
-        }
+            ?: invalidInput(
+                ToolMessage.TOOL_PARAMETER_TYPE_MISSING,
+                "name" to propertyName,
+                "allowed" to ALLOWED_PROPERTY_TYPES.sorted().joinToString(", ")
+            )
+        requireInput(
+            type in ALLOWED_PROPERTY_TYPES,
+            ToolMessage.TOOL_PARAMETER_TYPE_UNSUPPORTED,
+            "name" to propertyName,
+            "type" to type,
+            "allowed" to ALLOWED_PROPERTY_TYPES.sorted().joinToString(", ")
+        )
 
         schema["description"]?.let { description ->
-            require(description is JsonPrimitive && description.isString) {
-                "Parameter '$propertyName' has a non-text 'description'."
-            }
+            requireInput(
+                description is JsonPrimitive && description.isString,
+                ToolMessage.TOOL_PARAMETER_DESCRIPTION_NOT_TEXT,
+                "name" to propertyName
+            )
         }
 
         schema["enum"]?.let { enum ->
-            require(enum is JsonArray && enum.isNotEmpty()) {
-                "Parameter '$propertyName' has an 'enum' that is not a non-empty array of allowed values."
+            if (enum !is JsonArray || enum.isEmpty()) {
+                invalidInput(ToolMessage.TOOL_PARAMETER_ENUM_INVALID, "name" to propertyName)
             }
             enum.forEach { value ->
-                require(value is JsonPrimitive && value !is JsonNull) {
-                    "Parameter '$propertyName' has an 'enum' containing a non-scalar value. " +
-                        "Enum values must be plain strings, numbers or booleans."
-                }
+                requireInput(
+                    value is JsonPrimitive && value !is JsonNull,
+                    ToolMessage.TOOL_PARAMETER_ENUM_NOT_SCALAR,
+                    "name" to propertyName
+                )
             }
         }
     }
@@ -528,24 +546,32 @@ object CustomerToolValidator {
     // ── request — the call template ───────────────────────────────────────────
 
     private fun validateRequest(requestJson: String, declaredArgs: Set<String>) {
-        val request = parseObject(requestJson, "Tool request")
+        val request = parseObject(
+            requestJson,
+            ToolMessage.TOOL_REQUEST_NOT_JSON,
+            ToolMessage.TOOL_REQUEST_NOT_JSON_OBJECT
+        )
 
         val unknownKeys = request.keys - setOf("method", "url", "headers", "query", "body", "bodyType")
-        require(unknownKeys.isEmpty()) {
-            "Tool request contains unsupported field(s): ${unknownKeys.sorted().joinToString(", ")}. " +
-                "Allowed fields: method, url, headers, query, body, bodyType."
-        }
+        requireInput(
+            unknownKeys.isEmpty(),
+            ToolMessage.TOOL_REQUEST_UNKNOWN_FIELDS,
+            "fields" to unknownKeys.sorted().joinToString(", ")
+        )
 
         // method
         val method = (request["method"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        requireNotNull(method) { "Tool request is missing a 'method'." }
-        require(method in ALLOWED_METHODS) {
-            "HTTP method '$method' is not allowed. Use one of: ${ALLOWED_METHODS.sorted().joinToString(", ")}."
-        }
+            ?: invalidInput(ToolMessage.TOOL_REQUEST_METHOD_MISSING)
+        requireInput(
+            method in ALLOWED_METHODS,
+            ToolMessage.TOOL_METHOD_NOT_ALLOWED,
+            "method" to method,
+            "allowed" to ALLOWED_METHODS.sorted().joinToString(", ")
+        )
 
         // url — scheme and host are pinned at definition time
         val url = (request["url"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        requireNotNull(url) { "Tool request is missing a 'url'." }
+            ?: invalidInput(ToolMessage.TOOL_REQUEST_URL_MISSING)
         validateUrl(url)
 
         // Collect every templated string and check the placeholders in it.
@@ -556,15 +582,15 @@ object CustomerToolValidator {
 
         val body = request["body"]
         if (body != null && body !is JsonNull) {
-            require(body is JsonObject) {
-                "Tool request 'body' must be an object of field names to values, or null for no body."
-            }
+            requireInput(body is JsonObject, ToolMessage.TOOL_REQUEST_BODY_NOT_OBJECT)
             collectStrings(body, templated)
 
             val bodyType = (request["bodyType"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: "json"
-            require(bodyType in ALLOWED_BODY_TYPES) {
-                "Tool request 'bodyType' must be one of: ${ALLOWED_BODY_TYPES.sorted().joinToString(", ")}."
-            }
+            requireInput(
+                bodyType in ALLOWED_BODY_TYPES,
+                ToolMessage.TOOL_REQUEST_BODY_TYPE_INVALID,
+                "allowed" to ALLOWED_BODY_TYPES.sorted().joinToString(", ")
+            )
         }
 
         templated.forEach { validatePlaceholders(it, declaredArgs) }
@@ -573,43 +599,34 @@ object CustomerToolValidator {
     private fun validateUrl(url: String) {
         // The authority is everything before the first '/' after "scheme://".
         val schemeSeparator = url.indexOf("://")
-        require(schemeSeparator > 0) {
-            "Tool request url '$url' is not an absolute URL. It must start with https://"
-        }
-        require(url.startsWith("https://", ignoreCase = true)) {
-            "Tool request url '$url' must use https. Plain http is not allowed for customer tools."
-        }
+        requireInput(schemeSeparator > 0, ToolMessage.TOOL_URL_NOT_ABSOLUTE, "url" to url)
+        requireInput(url.startsWith("https://", ignoreCase = true), ToolMessage.TOOL_URL_NOT_HTTPS, "url" to url)
 
         val afterScheme = schemeSeparator + 3
         val pathStart = url.indexOf('/', afterScheme).let { if (it == -1) url.length else it }
         val authority = url.substring(0, pathStart)
         val host = url.substring(afterScheme, pathStart)
 
-        require(!authority.contains("{{")) {
-            "Tool request url has a placeholder in its scheme or host ('$authority'). " +
-                "The host is fixed when the tool is defined — only the path, query values, header " +
-                "values and body values may be templated."
-        }
-        require(host.isNotBlank()) {
-            "Tool request url '$url' has no host."
-        }
+        requireInput(!authority.contains("{{"), ToolMessage.TOOL_URL_HOST_PLACEHOLDER, "authority" to authority)
+        requireInput(host.isNotBlank(), ToolMessage.TOOL_URL_NO_HOST, "url" to url)
     }
 
     private fun validatePlaceholders(value: String, declaredArgs: Set<String>) {
         PLACEHOLDER_REGEX.findAll(value).forEach { match ->
             val inner = match.groupValues[1].trim()
             val parsed = PLACEHOLDER_BODY_REGEX.find(inner)
-            requireNotNull(parsed) {
-                "Placeholder '${match.value}' is not valid. Placeholders are spelled " +
-                    "{{args.some_parameter}} or {{credential.some_key}}."
-            }
+                ?: invalidInput(ToolMessage.TOOL_PLACEHOLDER_INVALID, "placeholder" to match.value)
             val namespace = parsed.groupValues[1]
             val key = parsed.groupValues[2]
-            if (namespace == "args") {
-                require(key in declaredArgs) {
-                    "Placeholder '{{args.$key}}' refers to a parameter that is not declared. " +
-                        "Declared parameters: ${declaredArgs.sorted().joinToString(", ").ifEmpty { "(none)" }}."
+            if (namespace == "args" && key !in declaredArgs) {
+                if (declaredArgs.isEmpty()) {
+                    invalidInput(ToolMessage.TOOL_PLACEHOLDER_NONE_DECLARED, "placeholder" to "{{args.$key}}")
                 }
+                invalidInput(
+                    ToolMessage.TOOL_PLACEHOLDER_UNDECLARED,
+                    "placeholder" to "{{args.$key}}",
+                    "declared" to declaredArgs.sorted().joinToString(", ")
+                )
             }
         }
     }
@@ -617,60 +634,63 @@ object CustomerToolValidator {
     // ── responseTransform ─────────────────────────────────────────────────────
 
     private fun validateResponseTransform(responseTransformJson: String) {
-        val transform = parseObject(responseTransformJson, "Tool response transform")
+        val transform = parseObject(
+            responseTransformJson,
+            ToolMessage.TOOL_RESPONSE_TRANSFORM_NOT_JSON,
+            ToolMessage.TOOL_RESPONSE_TRANSFORM_NOT_JSON_OBJECT
+        )
 
         val unknownKeys = transform.keys - setOf("mode", "path", "maxChars")
-        require(unknownKeys.isEmpty()) {
-            "Tool response transform contains unsupported field(s): " +
-                "${unknownKeys.sorted().joinToString(", ")}. Allowed fields: mode, path, maxChars."
-        }
+        requireInput(
+            unknownKeys.isEmpty(),
+            ToolMessage.TOOL_RESPONSE_TRANSFORM_UNKNOWN_FIELDS,
+            "fields" to unknownKeys.sorted().joinToString(", ")
+        )
 
         val mode = (transform["mode"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        requireNotNull(mode) { "Tool response transform is missing a 'mode'." }
-        require(mode in ALLOWED_TRANSFORM_MODES) {
-            "Tool response transform mode '$mode' is not valid. Use one of: " +
-                "${ALLOWED_TRANSFORM_MODES.sorted().joinToString(", ")}."
-        }
+            ?: invalidInput(ToolMessage.TOOL_RESPONSE_TRANSFORM_MODE_MISSING)
+        requireInput(
+            mode in ALLOWED_TRANSFORM_MODES,
+            ToolMessage.TOOL_RESPONSE_TRANSFORM_MODE_INVALID,
+            "mode" to mode,
+            "allowed" to ALLOWED_TRANSFORM_MODES.sorted().joinToString(", ")
+        )
 
         if (mode == "json_path") {
             val path = (transform["path"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-            require(!path.isNullOrBlank()) {
-                "Tool response transform mode 'json_path' needs a dotted 'path', " +
-                    "for example data.issueCreate.issue.identifier."
-            }
+            requireInput(!path.isNullOrBlank(), ToolMessage.TOOL_RESPONSE_TRANSFORM_PATH_MISSING)
         }
 
         transform["maxChars"]?.let { maxChars ->
             val value = (maxChars as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toIntOrNull()
-            requireNotNull(value) { "Tool response transform 'maxChars' must be a whole number." }
-            require(value in 1..MAX_RESPONSE_CHARS) {
-                "Tool response transform 'maxChars' is $value; it must be between 1 and $MAX_RESPONSE_CHARS."
-            }
+                ?: invalidInput(ToolMessage.TOOL_RESPONSE_TRANSFORM_MAX_CHARS_NOT_INTEGER)
+            requireInput(
+                value in 1..MAX_RESPONSE_CHARS,
+                ToolMessage.TOOL_RESPONSE_TRANSFORM_MAX_CHARS_OUT_OF_RANGE,
+                "value" to value,
+                "max" to MAX_RESPONSE_CHARS
+            )
         }
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────
 
-    private fun parseObject(raw: String, label: String): JsonObject {
+    private fun parseObject(raw: String, notJson: ToolMessage, notJsonObject: ToolMessage): JsonObject {
         val element = try {
             jsonParser.parseToJsonElement(raw)
         } catch (e: Exception) {
-            throw IllegalArgumentException("$label is not valid JSON: ${e.message}")
+            throw InvalidInputException(notJson, cause = e)
         }
-        return element as? JsonObject
-            ?: throw IllegalArgumentException("$label must be a JSON object.")
+        return element as? JsonObject ?: invalidInput(notJsonObject)
     }
 
     /** The string values of an optional `{name: "value"}` map field. */
     private fun stringMapValues(element: JsonElement?, label: String): List<String> {
         if (element == null || element is JsonNull) return emptyList()
-        require(element is JsonObject) {
-            "Tool request '$label' must be an object mapping names to text values."
-        }
+        if (element !is JsonObject) invalidInput(ToolMessage.TOOL_REQUEST_FIELD_NOT_OBJECT, "field" to label)
         return element.map { (key, value) ->
-            require(value is JsonPrimitive && value.isString) {
-                "Tool request '$label.$key' must be a text value — templates such as " +
-                    "\"{{args.limit}}\" are strings."
+            if (value !is JsonPrimitive || !value.isString) {
+                invalidInput(ToolMessage.TOOL_REQUEST_FIELD_VALUE_NOT_TEXT, "field" to label, "key" to key)
             }
             value.content
         }

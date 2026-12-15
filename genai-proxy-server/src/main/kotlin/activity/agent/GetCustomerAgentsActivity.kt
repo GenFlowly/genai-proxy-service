@@ -1,6 +1,7 @@
 package com.genflowly.activity.agent
 
 import com.genflowly.Routes
+import com.genflowly.messages.respondInternalError
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.GraphService
@@ -41,7 +42,7 @@ fun Route.registerGetCustomerAgentsRoutes(
                 call.respond(response)
             } catch (e: Exception) {
                 logger.error("Failed to get customer agents", e)
-                call.respond(HttpStatusCode.InternalServerError, mapOf("error" to e.message))
+                call.respondInternalError(e)
             }
         }
     }

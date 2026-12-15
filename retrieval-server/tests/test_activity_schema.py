@@ -27,6 +27,8 @@ class BuilderRoundTripTests(unittest.TestCase):
             schema.step_end(40, "N:1", schema.KIND_LLM, "N", "Agent", 30, outcome=schema.OUTCOME_ANSWER),
             schema.step_end(40, "T:1", schema.KIND_TOOLS, "T", "Tools", 30, calls=[_call()]),
             schema.step_end(40, "H:1", schema.KIND_INPUT, "H", "Ask", 3),
+            schema.step_route(45, "R", "Verdict?", "approved", "N"),
+            schema.step_route(45, "R", "Verdict?", "__default__"),
             schema.turn_end(50, 50, schema.TURN_COMPLETED),
         ]
         for event in events:
@@ -52,6 +54,7 @@ class RejectionTests(unittest.TestCase):
         self._rejects({"v": 2, "at": 0, "type": "step.start", "id": "N:1", "kind": "llm", "node": "N"})
         self._rejects({"v": 2, "at": 0, "type": "step.end", "id": "M:1", "kind": "memory", "node": "M", "name": "Memory"})
         self._rejects({"v": 2, "at": 0, "type": "step.end", "id": "T:1", "kind": "tools", "node": "T", "name": "Tools"})
+        self._rejects({"v": 2, "at": 0, "type": "step.route", "node": "R", "name": "Verdict?", "to": "End"})
 
     def test_wrong_version_type_kind_outcome_or_mode(self):
         self._rejects({**schema.turn_start(), "v": 1})

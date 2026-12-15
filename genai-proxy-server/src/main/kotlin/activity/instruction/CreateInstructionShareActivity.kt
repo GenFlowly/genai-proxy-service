@@ -1,6 +1,11 @@
 package com.genflowly.activity.instruction
 
 import com.genflowly.Routes
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.ModerationMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.CreateInstructionShareRequest
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.StatusResponse
@@ -57,15 +62,12 @@ fun Route.registerCreateInstructionShareRoutes(
                 call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
 
             } catch (e: com.genflowly.service.ContentBlockedException) {
-                call.respond(HttpStatusCode.UnprocessableEntity, mapOf("error" to e.message.orEmpty(), "code" to "CONTENT_BLOCKED"))
+                call.respondError(HttpStatusCode.UnprocessableEntity, e, ModerationMessage.CONTENT_BLOCKED)
             } catch (e: com.genflowly.service.UserBlockedException) {
-                call.respond(HttpStatusCode.Forbidden, mapOf("error" to e.message.orEmpty(), "code" to "BLOCKED"))
+                call.respondError(HttpStatusCode.Forbidden, e, ModerationMessage.BLOCKED)
             } catch (e: Exception) {
                 logger.error("Unexpected error in Create Instruction Share controller: {}", e.message, e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    mapOf("error" to "Internal server error: ${e.message}")
-                )
+                call.respondInternalError(e)
             }
         }
         
@@ -103,7 +105,11 @@ fun Route.registerCreateInstructionShareRoutes(
                 val targetCustomerId = call.request.queryParameters["targetCustomerId"]
 
                 if (instructionId == null || targetCustomerId == null) {
-                    return@delete call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Missing instructionId or targetCustomerId"))
+                    return@delete call.respondMessage(
+                        HttpStatusCode.BadRequest,
+                        GeneralMessage.MISSING_PARAMETER,
+                        "name" to "instructionId, targetCustomerId"
+                    )
                 }
 
                 instructionService.unshareInstruction(
@@ -116,10 +122,7 @@ fun Route.registerCreateInstructionShareRoutes(
 
             } catch (e: Exception) {
                 logger.error("Unexpected error in Delete Instruction Share controller: {}", e.message, e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    mapOf("error" to "Internal server error: ${e.message}")
-                )
+                call.respondInternalError(e)
             }
         }
     }

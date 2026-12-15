@@ -88,10 +88,22 @@ object DynamoDBConstants {
     // Editor canvas layout: JSON {"positions":{"<nodeId>":{"x":n,"y":n}}}. Purely
     // presentational — never read by the graph runtime.
     const val GRAPH_LAYOUT_KEY = "layout"
+    // The agent's name for the person's message ({original_query}); absent reads
+    // "Prompt". Presentational: templates and the runtime keep the key.
+    const val GRAPH_INPUT_NAME_KEY = "inputName"
     // AgentCategory name (CONVERSATION|MEMORY|TITLE_CREATOR|INSTRUCTIONS); may be
     // absent on graphs created before categories — responses then derive it from
     // the request-agent map, else default CONVERSATION.
     const val GRAPH_CATEGORY_KEY = "category"
+    // One customer's use of one agent (theirs or a System one): PK customerId,
+    // SK graphId. Chat turns that ran it (atomic ADD) and when the last one did
+    // (UTC ISO-8601). Per customer, so a System agent's count is never shared.
+    const val CUSTOMER_AGENT_USAGE_TABLE = "CustomerAgentUsage"
+    const val GRAPH_USAGE_COUNT_KEY = "usageCount"
+    const val GRAPH_LAST_USED_AT_KEY = "lastUsedAt"
+    // The bundled template file (config/agent-templates) a System agent was
+    // imported from; absent on every other graph, forks included.
+    const val GRAPH_TEMPLATE_KEY = "template"
     const val CUSTOMER_GRAPHS_GSI_KEY = "customerIdIndex"
 
     // Owner (customerId attribute) of the admin-published default graph that
@@ -282,6 +294,49 @@ object DynamoDBConstants {
     // GSI on SharedInstructions keyed by instructionId (who is an entity shared with).
     const val SHARED_INSTRUCTIONS_GSI_KEY = "instructionIdIndex"
 
+    // The versioning system's history and drafts for every versioned item
+    // (agents, instructions, memories). PK entityKey "<TYPE>#<id>"; SK
+    // versionKey "V#<10-digit version>" (a frozen version) or
+    // "DRAFT#<customerId>" (one person's draft). customerId is the owner of a
+    // version or the author of a draft, indexed KEYS_ONLY for the account purge.
+    const val ENTITY_VERSIONS_TABLE = "EntityVersions"
+    // The agent editor's saved test runs: PK customerId, SK runKey
+    // "<graphId>#<startedAt>#<runId>"; each run's record is in the
+    // attachments bucket under customers/<id>/agent-runs/.
+    const val AGENT_TEST_RUNS_TABLE = "AgentTestRuns"
+    const val RUN_KEY = "runKey"
+    const val ENTITY_KEY = "entityKey"
+    const val ENTITY_VERSION_KEY = "versionKey"
+    const val ENTITY_VERSIONS_GSI = "customerIdIndex"
+
+    // How each vendor + model's claims fared in an agent's comparison runs:
+    // PK (agentKey) the customerId, so the account purge finds every row, SK
+    // (recordKey) "graphId#recordedAt#runId#vendor#model".
+    const val AGENT_PROVIDER_STATS_TABLE = "AgentProviderStats"
+    const val PROVIDER_STATS_AGENT_KEY = "agentKey"
+    const val PROVIDER_STATS_RECORD_KEY = "recordKey"
+
+    // The helper library (spawn_agent subagent profiles). PK customerId
+    // ("System" for the built-ins every account sees), SK helperId.
+    const val CUSTOMER_HELPERS_TABLE = "CustomerHelpers"
+    const val HELPER_ID_KEY = "helperId"
+
+    // What a coding agent may do, per chat, project or agent. PK customerId,
+    // SK scope: "chat#<conversationId>", "project#<projectId>" or "agent#<graphId>".
+    const val CODING_PREFERENCES_TABLE = "CodingPreferences"
+    const val CODING_JOBS_TABLE = "CodingJobs"
+    const val CODING_JOBS_RUN_INDEX = "runIdIndex"
+    const val CODING_JOBS_CONVERSATION_INDEX = "conversationIdIndex"
+    const val CODING_JOB_EVENTS_TABLE = "CodingJobEvents"
+    const val CODING_JOB_ID_KEY = "jobId"
+    const val CODING_ITEM_KEY = "itemKey"
+    const val CODING_PREFERENCE_SCOPE_KEY = "scope"
+
+    // The MCP servers that run on the person's Mac. PK customerId, SK serverId.
+    // Secret names only: their values stay in the Mac's Keychain.
+    const val LOCAL_MCP_SERVERS_TABLE = "CustomerLocalMcpServers"
+    const val LOCAL_MCP_SERVER_ID_KEY = "serverId"
+
     // Admin-curated pre-made nodes for the graph editor palette. PK=presetId.
     // Attributes: name, nodeType, description, config (JSON string),
     // requiredAttributes (list<string>), sortOrder (number).
@@ -351,6 +406,12 @@ object EmbeddingConstants {
 // Node type of a locally-executed single-LLM-call graph node whose config
 // references the instruction (system prompt) to use.
 const val GENERATION_NODE_TYPE = "GENERATION"
+const val TOOL_EXECUTOR_NODE_TYPE = "TOOL_EXECUTOR"
+const val PARALLEL_NODE_TYPE = "PARALLEL"
+const val FOR_EACH_NODE_TYPE = "FOR_EACH"
+const val LOOP_NODE_TYPE = "LOOP"
+const val ROUTE_NODE_TYPE = "ROUTE"
+const val APPROVAL_NODE_TYPE = "APPROVAL"
 @Serializable
 data class PersonaCategory(
     val categoryName: String,

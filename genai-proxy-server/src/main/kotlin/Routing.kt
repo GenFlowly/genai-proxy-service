@@ -6,12 +6,19 @@ import com.genflowly.activity.agent.registerCreateGraphAgentRoutes
 import com.genflowly.activity.agent.registerDeleteAgentRoutes
 import com.genflowly.activity.agent.registerForkAgentRoutes
 import com.genflowly.activity.agent.registerGetAgentRoutes
+import com.genflowly.activity.agent.registerAgentSpecRoutes
+import com.genflowly.activity.agent.registerProviderStatsRoutes
 import com.genflowly.activity.agent.registerGetCustomerAgentsRoutes
 import com.genflowly.activity.agent.registerNodePresetRoutes
+import com.genflowly.activity.helper.registerHelperAdminRoutes
+import com.genflowly.activity.helper.registerHelperRoutes
 import com.genflowly.activity.agent.registerUpdateAgentRoutes
+import com.genflowly.activity.versioning.registerVersioningRoutes
+import com.genflowly.activity.agent.registerAgentTestRunRoutes
 import com.genflowly.activity.conversation.registerCreateConversationShareRoutes
 import com.genflowly.activity.conversation.registerCreateConversationTitleRoutes
 import com.genflowly.activity.conversation.registerDeleteConversationRoutes
+import com.genflowly.activity.conversation.registerGetActivityDetailRoutes
 import com.genflowly.activity.conversation.registerGetConversationMetaRoutes
 import com.genflowly.activity.conversation.registerGetConversationRoutes
 import com.genflowly.activity.conversation.registerGetConversationSharedUsersRoutes
@@ -36,6 +43,10 @@ import com.genflowly.activity.customer.registerCustomerToolsRoutes
 import com.genflowly.activity.customer.registerToolCredentialsRoutes
 import com.genflowly.activity.generation.registerCancelGenerationRoute
 import com.genflowly.activity.generation.registerRunRoutes
+import com.genflowly.activity.coding.registerCodingJobRecordRoutes
+import com.genflowly.activity.coding.registerCodingPreferenceRoutes
+import com.genflowly.activity.coding.registerLocalMcpServerRoutes
+import com.genflowly.activity.desktop.registerDesktopRunnerRoutes
 import com.genflowly.activity.generation.registerGenerateTextRoutes
 import com.genflowly.activity.generation.registerGenerateTextStreamRoutes
 import com.genflowly.activity.generation.registerGetAIUsageActivityRoutes
@@ -63,6 +74,7 @@ import com.genflowly.activity.admin.registerSystemVendorApiKeysRoutes
 import com.genflowly.activity.attachment.registerAttachmentRoutes
 import com.genflowly.activity.account.registerAccountRoutes
 import com.genflowly.activity.indexing.registerIndexingRoutes
+import com.genflowly.activity.memory.registerMemoryAdminRoutes
 import com.genflowly.activity.memory.registerMemoryRoutes
 import com.genflowly.activity.notes.registerNotesRoutes
 import com.genflowly.activity.voice.registerGetVoiceModelsRoutes
@@ -99,6 +111,23 @@ object Routes {
     // Durable-run reattach (reload recovery) + resume (human-in-the-loop reply).
     const val REATTACH_RUN = "$API_V1/runs/{runId}/stream"
     const val RESUME_RUN = "$API_V1/runs/{runId}/resume"
+    const val CODING_PREFERENCES = "$API_V1/coding-preferences"
+    const val CODING_PREFERENCE = "$API_V1/coding-preferences/{scope}/{id}"
+    const val LOCAL_MCP_SERVERS = "$API_V1/local-mcp-servers"
+    const val LOCAL_MCP_SERVER = "$API_V1/local-mcp-servers/{serverId}"
+    const val LOCAL_MCP_SERVER_TOOLS = "$API_V1/local-mcp-servers/{serverId}/tools"
+    const val DESKTOP_RUNNERS = "$API_V1/desktop/runners"
+    const val DESKTOP_HEARTBEAT = "$API_V1/desktop/runners/{runnerId}/heartbeat"
+    const val DESKTOP_NEXT_JOB = "$API_V1/desktop/runners/{runnerId}/jobs/next"
+    const val DESKTOP_JOB = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}"
+    const val DESKTOP_JOB_EVENTS = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/events"
+    const val DESKTOP_JOB_FINISH = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/finish"
+    const val DESKTOP_JOB_FAIL = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/fail"
+    const val DESKTOP_JOB_START = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/start"
+    const val DESKTOP_JOB_MCP_TOOLS = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/mcp/tools"
+    const val DESKTOP_JOB_MCP_CALL = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/mcp/call"
+    const val CODING_JOB_RECORD = "$API_V1/coding-jobs/{jobId}"
+    const val CODING_JOB_DIFF = "$API_V1/coding-jobs/{jobId}/diff"
     const val STORE_API_KEY = "$API_V1/store-api-key"
     const val STORE_VENDOR_CONFIG = "$API_V1/store-vendor-config"
     const val EMBEDDING_KEYS = "$API_V1/embedding-keys"
@@ -138,6 +167,7 @@ object Routes {
     const val GET_AI_USAGE = "$API_V1/message/usage"
     const val GET_CUSTOMER_CONVERSATIONS_PAGINATED = "$API_V1/conversations"
     const val DELETE_CONVERSATION = "$API_V1/conversation/{conversationId}"
+    const val MESSAGE_ACTIVITY_DETAIL = "$API_V1/conversation/{conversationId}/messages/{messageId}/activity-detail"
     // Flat paths with ?conversationId= query params — path-embedded ids fragment
     // the per-route metrics (development.md "API metrics & dashboards").
     const val PIN_CONVERSATION = "$API_V1/conversation/pin"
@@ -181,9 +211,21 @@ object Routes {
     const val CREATE_AGENT = "$API_V1/agents"
     const val CREATE_GRAPH_AGENT = "$API_V1/agents/graph"
     const val GET_AGENT = "$API_V1/agents/{graphId}"
+    const val AGENT_VALIDATION = "$API_V1/agents/{graphId}/validation"
+    const val AGENT_SPEC_VALIDATE = "$API_V1/agents/validate"
+    const val AGENT_SPEC_RENDER = "$API_V1/agents/spec"
+    const val AGENT_DRAFT_CHECK = "$API_V1/agents/check"
+    const val AGENT_SPEC_IMPORT = "$API_V1/agents/import"
+    const val AGENT_SPEC_EXPORT = "$API_V1/agents/{graphId}/export"
+    const val ITEM_VERSIONS = "$API_V1/versioning/{type}/{entityId}/versions"
+    const val ITEM_VERSION = "$API_V1/versioning/{type}/{entityId}/versions/{version}"
+    const val ITEM_DRAFT = "$API_V1/versioning/{type}/{entityId}/draft"
+    const val ITEM_COMMIT = "$API_V1/versioning/{type}/{entityId}/commit"
+    const val ITEM_RESTORE = "$API_V1/versioning/{type}/{entityId}/restore"
     const val UPDATE_AGENT = "$API_V1/agents/{graphId}"
     const val DELETE_AGENT = "$API_V1/agents/{graphId}"
     const val FORK_AGENT = "$API_V1/agents/{graphId}/fork"
+    const val AGENT_PROVIDER_STATS = "$API_V1/agents/{graphId}/provider-stats"
 
     const val DEVELOPER_API_KEYS = "$API_V1/developer/api-keys"
     const val DEVELOPER_API_KEY = "$API_V1/developer/api-keys/{keyId}"
@@ -208,6 +250,12 @@ object Routes {
     const val ADMIN_DEFAULT_GRAPH = "$API_V1/admin/default-graph"
     const val ADMIN_SYSTEM_AGENTS = "$API_V1/admin/system-agents"
 
+    const val HELPERS = "$API_V1/helpers"
+    const val HELPER = "$API_V1/helpers/{helperId}"
+    const val ADMIN_HELPERS_MIGRATE = "$API_V1/admin/helpers/migrate"
+    const val AGENT_TEST_RUNS = "$API_V1/agents/{graphId}/test-runs"
+    const val AGENT_TEST_RUN = "$API_V1/agents/{graphId}/test-runs/{runId}"
+    const val ADMIN_MEMORIES_MIGRATE_HISTORY = "$API_V1/admin/memories/migrate-history"
     const val NODE_PRESETS = "$API_V1/node-presets"
     const val ADMIN_NODE_PRESETS = "$API_V1/admin/node-presets"
     const val ADMIN_NODE_PRESET = "$API_V1/admin/node-presets/{presetId}"
@@ -272,7 +320,18 @@ fun Application.configureRouting(
     conversationIndexingService: com.genflowly.service.ConversationIndexingService,
     contentReportService: com.genflowly.service.ContentReportService,
     blockService: com.genflowly.service.BlockService,
+    helperService: com.genflowly.service.HelperService,
+    helperMigrationService: com.genflowly.service.HelperMigrationService,
+    agentSpecService: com.genflowly.service.AgentSpecService,
+    providerStatsService: com.genflowly.service.ProviderStatsService,
     appConfig: AppConfig,
+    versioningService: com.genflowly.service.VersioningService,
+    agentTestRuns: com.genflowly.repository.AgentTestRunRepository,
+    activityDetails: com.genflowly.repository.ActivityDetailRepository,
+    codingJobsClient: com.genflowly.providers.CodingJobsClient,
+    codingPreferenceService: com.genflowly.service.CodingPreferenceService,
+    codingAudit: com.genflowly.repository.CodingAuditRepository? = null,
+    localMcpServers: com.genflowly.service.LocalMcpServerService? = null,
 ) {
     routing {
         get(Routes.API_ROOT) {
@@ -310,6 +369,10 @@ fun Application.configureRouting(
         )
         registerCancelGenerationRoute(generationOrchestrator, customerProfileService)
         registerRunRoutes(runsClient, customerProfileService, conversationService)
+        registerDesktopRunnerRoutes(codingJobsClient, customerProfileService, codingAudit, codingPreferenceService)
+        codingAudit?.let { registerCodingJobRecordRoutes(it, customerProfileService) }
+        registerCodingPreferenceRoutes(codingPreferenceService, customerProfileService)
+        localMcpServers?.let { registerLocalMcpServerRoutes(it, customerProfileService) }
         registerStoreApiKeyRoutes(customerCredentialsService, customerProfileService)
         registerEmbeddingKeyRoutes(customerCredentialsService, customerProfileService)
         registerStoreVectorDBConfigRoutes(customerCredentialsService, customerProfileService)
@@ -318,7 +381,8 @@ fun Application.configureRouting(
         registerSaveAIConfigPreferencesRoutes(customerProfileService, customerCredentialsService)
         registerGetConversationRoutes(customerProfileService, conversationService)
         registerGetConversationMetaRoutes(customerProfileService, conversationService)
-        registerCreateInstructionRoutes(instructionService, customerProfileService)
+        registerGetActivityDetailRoutes(customerProfileService, conversationService, activityDetails)
+        registerCreateInstructionRoutes(instructionService, customerProfileService, versioningService)
         registerCreateInstructionShareRoutes(instructionService, customerProfileService)
         registerCreateConversationShareRoutes(customerProfileService, conversationManagementService)
         registerGetConversationSharedUsersRoutes(customerProfileService, conversationManagementService)
@@ -345,7 +409,11 @@ fun Application.configureRouting(
         registerCreateAgentRoutes(graphService, customerProfileService)
         registerCreateGraphAgentRoutes(graphService, customerProfileService)
         registerGetAgentRoutes(graphService, customerProfileService)
+        registerAgentSpecRoutes(agentSpecService, customerProfileService)
+        registerProviderStatsRoutes(providerStatsService, customerProfileService)
         registerUpdateAgentRoutes(graphService, customerProfileService, appConfig)
+        registerVersioningRoutes(versioningService, customerProfileService)
+        registerAgentTestRunRoutes(agentTestRuns, customerProfileService)
         registerForkAgentRoutes(graphService, customerProfileService)
         registerCustomerRequestAgentRoutes(customerRequestAgentMapService, customerProfileService)
         registerDeleteAgentRoutes(graphService, customerProfileService)
@@ -374,6 +442,9 @@ fun Application.configureRouting(
         registerDefaultGraphRoutes(graphService, customerProfileService, appConfig)
         registerSystemAgentsRoutes(graphService, customerProfileService, appConfig)
         registerNodePresetRoutes(nodePresetService, customerProfileService, appConfig)
+        registerHelperRoutes(helperService, customerProfileService)
+        registerHelperAdminRoutes(helperMigrationService, customerProfileService, appConfig)
+        registerMemoryAdminRoutes(memoryService, customerProfileService, appConfig)
         registerVoiceSessionRoutes(customerProfileService, voiceSessionService)
         registerGetVoiceModelsRoutes(aiModelsService, customerProfileService)
         registerVoiceClientSecretRoutes(customerProfileService, voiceSessionService)

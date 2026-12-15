@@ -1,0 +1,23 @@
+{
+  "type": "tool_approval",
+  "request_id": "call_41221d35a6474ed2ac535eda98785641",
+  "node": "NODDD570F71DA3F",
+  "name": "Tools",
+  "tool": "web_search",
+  "label": "Web search",
+  "args": {
+    "days": 14,
+    "query": "Home Depot price per gallon exterior paint stain cedar fence 1 gallon",
+    "topic": "news",
+    "purpose": "Find current Home Depot price per gallon for a recommended exterior paint for cedar/fence use.",
+    "search_depth": "basic",
+    "exclude_domains": [],
+    "include_domains": [
+      "homedepot.com"
+    ]
+  },
+  "index": 1,
+  "count": 2,
+  "can_change": true,
+  "run_id": "run_4950cc7eaa0d4db4ab1e89d0b6a05056"
+}

@@ -59,6 +59,7 @@ describe('PrivacyPolicyPage', () => {
         respond(true, "# Privacy Policy\n\nWe don't sell your data.")
         renderPage()
 
+        expect(document.title).toBe('Privacy policy | Unbiase AI')
         expect(screen.getByTestId('markdown')).toHaveAttribute('data-loading', 'true')
         await waitFor(() => expect(screen.getByTestId('markdown')).toHaveTextContent("We don't sell your data."))
         expect(screen.getByTestId('markdown')).toHaveAttribute('data-loading', 'false')

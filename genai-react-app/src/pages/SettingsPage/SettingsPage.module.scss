@@ -16,15 +16,14 @@
   overflow: hidden;
   position: relative;
 
-  // Page canvas behind the floating sidebar panel (matches the chat and
-  // memory pages); shows through the panel's rounded corners and the gap
-  background-color: $color-canvas;
+  // The page background behind the sidebar and content panels, as on the
+  // chat, memory and agents pages
+  background-color: $color-background;
   gap: $widget-gap;
   padding: $widget-gap;
 
   @include respond-to-tablet {
     flex-direction: column;
-    background-color: $color-background;
     gap: 0;
     padding: 0;
   }
@@ -36,11 +35,12 @@
   overflow-x: hidden; // Never allow horizontal scrolling in settings content
   min-width: 0;
   background-color: $color-background;
-  // Floating panel like the sidebar and the chat page's center section:
-  // rounded with the page canvas showing through the gap
+  // A bordered, rounded panel like the chat page's
+  border: 1px solid $color-border;
   border-radius: $widget-radius;
 
   @include respond-to-tablet {
+    border: none;
     border-radius: 0; // Stacked full-bleed layout, no floating panels
   }
 }

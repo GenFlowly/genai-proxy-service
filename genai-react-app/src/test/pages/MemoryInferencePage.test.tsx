@@ -47,7 +47,7 @@ beforeEach(() => {
     api = new FakeMemoryApi()
     api.memories = [memory(MEMORY_ID, inference.memory.text)]
     api.changes[MEMORY_ID] = [{
-        changeId: 'c1', type: 'LEARNED', createdAt: '2026-11-22T14:32:05Z', version: 1, text: inference.memory.text,
+        changeId: 'v1', type: 'LEARNED', createdAt: '2026-11-22T14:32:05Z', version: 1, text: inference.memory.text,
         sourceType: 'CONVERSATION', conversationId: inference.run.conversationId!, messageId: 'U5',
         conversationTitle: inference.conversationTitle, conversationAvailable: true, runId: RUN_ID,
     }]
@@ -89,7 +89,7 @@ test('a run that was never recorded says so', async () => {
 test('a change made by a run links its history row to the run', async () => {
     renderAt(`/memory/${encodeURIComponent(MEMORY_ID)}/history`)
 
-    const link = await screen.findByTestId('timeline-inference-c1')
+    const link = await screen.findByTestId('timeline-inference-v1')
     expect(link).toHaveTextContent('How it was inferred')
     await userEvent.click(link)
     await waitFor(() => expect(screen.getByTestId('memory-inference-page')).toBeInTheDocument())

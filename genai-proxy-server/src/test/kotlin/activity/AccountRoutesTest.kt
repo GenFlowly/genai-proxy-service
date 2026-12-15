@@ -2,6 +2,7 @@ package com.genflowly.activity
 
 import com.genflowly.Routes
 import com.genflowly.activity.account.registerAccountRoutes
+import com.genflowly.messages.AccountMessage
 import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.models.api.DeleteCredentialsResponse
 import com.genflowly.service.AccountDeletionRefusedException
@@ -79,7 +80,7 @@ class AccountRoutesTest {
     @Test
     fun `an account that can't be deleted here is a 403`() = testApplication {
         setUpRoutes()
-        coEvery { accountDeletionService.requestDeletion("CU-1") } throws AccountDeletionRefusedException("Admin-panel accounts can't be deleted here")
+        coEvery { accountDeletionService.requestDeletion("CU-1") } throws AccountDeletionRefusedException(AccountMessage.ACCOUNT_DELETE_ADMIN_PANEL_REFUSED)
 
         assertEquals(HttpStatusCode.Forbidden, deleteAccount("""{"confirmation":"DELETE"}""").status)
     }

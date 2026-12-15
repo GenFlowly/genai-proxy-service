@@ -111,7 +111,7 @@ struct Message: Identifiable, Equatable {
     var stopReason: String?
     var webSources: [WebSource]?
     var generatedAttachments: [AttachmentRef]?
-    /// Vendor failure for this response (the `err`/`done:error` frame). Not persisted.
+    /// How this response failed: the `err`/`done:error` frame live, or the saved reply's error on reload.
     var error: String?
     var inputTokens: Int?
     var outputTokens: Int?

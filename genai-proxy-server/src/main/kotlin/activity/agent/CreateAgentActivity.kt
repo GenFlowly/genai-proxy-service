@@ -1,6 +1,11 @@
 package com.genflowly.activity.agent
 
 import com.genflowly.Routes
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.respondError
+import com.genflowly.messages.respondInternalError
+import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.AgentResponse
 import com.genflowly.models.api.CreateAgentRequest
 import com.genflowly.models.api.ErrorResponse
@@ -56,20 +61,14 @@ fun Route.registerCreateAgentRoutes(
                 val response = try {
                     graphService.createGenerationAgent(customerId, req)
                 } catch (e: IllegalArgumentException) {
-                    return@post call.respond(
-                        HttpStatusCode.BadRequest,
-                        ErrorResponse(error = "Invalid agent: ${e.message}")
-                    )
+                    return@post call.respondError(HttpStatusCode.BadRequest, e, AgentMessage.AGENT_INVALID)
                 }
                 call.respond(HttpStatusCode.Created, response)
             } catch (e: SerializationException) {
-                call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Invalid request format"))
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             } catch (e: Exception) {
                 logger.error("Unexpected error creating agent: {}", e.message, e)
-                call.respond(
-                    HttpStatusCode.InternalServerError,
-                    ErrorResponse(error = "Internal server error")
-                )
+                call.respondInternalError(e)
             }
         }
     }

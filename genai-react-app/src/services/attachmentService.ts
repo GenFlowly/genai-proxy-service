@@ -6,6 +6,7 @@ import {
     CreateAttachmentUploadResponse,
     GetAttachmentUrlResponse,
 } from '../models/attachment.models'
+import { serverMessageText } from '../utils/serverMessage'
 
 /**
  * Media type declared for files the browser cannot type. Browsers report
@@ -49,7 +50,7 @@ export async function uploadAttachment(token: string, file: File): Promise<Attac
 
     if (!presignResponse.ok) {
         const body = await presignResponse.json().catch(() => null)
-        throw new Error(body?.error || `Attachment presign failed: ${presignResponse.status}`)
+        throw new Error(serverMessageText(body, `Attachment presign failed: ${presignResponse.status}`))
     }
 
     const presign: CreateAttachmentUploadResponse = await presignResponse.json()

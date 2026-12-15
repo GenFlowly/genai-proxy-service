@@ -7,7 +7,19 @@
     {
       "v": 2,
       "at": 0,
-      "type": "turn.start"
+      "type": "turn.start",
+      "steps": [
+        {
+          "node": "NODMEMORY01",
+          "name": "Memory",
+          "kind": "memory"
+        },
+        {
+          "node": "NODAGENT001",
+          "name": "Agent",
+          "kind": "llm"
+        }
+      ]
     },
     {
       "v": 2,
@@ -16,7 +28,8 @@
       "id": "NODMEMORY01:1",
       "kind": "memory",
       "node": "NODMEMORY01",
-      "name": "Memory"
+      "name": "Memory",
+      "node_type": "MEMORY"
     },
     {
       "v": 2,
@@ -46,7 +59,9 @@
       "id": "NODAGENT001:1",
       "kind": "llm",
       "node": "NODAGENT001",
-      "name": "Agent"
+      "name": "Agent",
+      "node_type": "RESPONSE_GENERATOR",
+      "saves": "generated_response"
     },
     {
       "v": 2,
