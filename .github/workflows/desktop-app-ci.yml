@@ -6,10 +6,6 @@ on:
     paths:
       - 'desktop-app/**'
       - '.github/workflows/desktop-app-ci.yml'
-  pull_request:
-    paths:
-      - 'desktop-app/**'
-      - '.github/workflows/desktop-app-ci.yml'
 
 permissions:
   contents: read
