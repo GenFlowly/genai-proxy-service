@@ -362,13 +362,21 @@ enum MarkdownParser {
         static let card = Typography(Options())
     }
 
-    private static let cache: NSCache<NSString, Box> = {
-        let c = NSCache<NSString, Box>()
-        c.countLimit = 200
-        return c
-    }()
+    /// NSCache is thread-safe, but iOS doesn't mark it Sendable.
+    private final class Cache: @unchecked Sendable {
+        let entries = NSCache<NSString, Box>()
+        init() { entries.countLimit = 200 }
+    }
 
-    static func clearCache() { cache.removeAllObjects() }
+    /// Parsing reads and fills this cache. A test that checks what comes back from it parses
+    /// inside `withOwnCache`, so the tests running beside it can't clear or evict its entries.
+    @TaskLocal private static var cache = Cache()
+
+    static func clearCache() { cache.entries.removeAllObjects() }
+
+    static func withOwnCache<T>(_ body: () throws -> T) rethrows -> T {
+        try $cache.withValue(Cache(), operation: body)
+    }
 
     private final class Box {
         let segments: [MarkdownSegment]
@@ -414,9 +422,9 @@ enum MarkdownParser {
     private static func segments(for markdown: String, options: Options, mathLayout: Bool?) -> [MarkdownSegment] {
         let math = mathLayout.map { $0 ? "M" : "m" } ?? ""
         let key = "\(options.capitalizeFirstLetter ? 1 : 0)\(options.tightFirstHeading ? 1 : 0)\(options.reader ? 1 : 0)\(options.listIndent)|\(options.turnTextSize ?? 0)\(math)|\(markdown)" as NSString
-        if let hit = cache.object(forKey: key) { return hit.segments }
+        if let hit = cache.entries.object(forKey: key) { return hit.segments }
         let result = splitBuild(markdown, options: options, mathLayout: mathLayout) ?? build(markdown, options: options, mathLayout: mathLayout)
-        cache.setObject(Box(result), forKey: key)
+        cache.entries.setObject(Box(result), forKey: key)
         return result
     }
 

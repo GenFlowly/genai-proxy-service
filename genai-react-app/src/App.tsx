@@ -10,7 +10,7 @@ import { queryClient } from './queryClient';
 import AppContent from './AppContent';
 import { config } from "./config/env";
 import { useVisualViewportHeight } from './hooks/useVisualViewportHeight';
-import { signInRedirectUri } from './utils/desktopApp';
+import { signInRedirectUri, silentSignInInFrame } from './utils/desktopApp';
 
 /** Last-resort fallback when something throws outside any inner boundary — a blank tab is worse than this. */
 function AppCrashedFallback(): React.ReactElement {
@@ -45,7 +45,7 @@ export default function App(): React.ReactElement {
       onRedirectCallback={onRedirectCallback}
       cacheLocation="localstorage"
       useRefreshTokens={true}
-      useRefreshTokensFallback={true}
+      useRefreshTokensFallback={silentSignInInFrame(navigator.userAgent, config.desktop.signInCallback)}
     >
       <QueryClientProvider client={queryClient}>
         <ThemeProvider>

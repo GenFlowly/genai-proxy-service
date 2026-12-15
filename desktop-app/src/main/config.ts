@@ -8,7 +8,7 @@ export const BUILD_TARGETS: readonly BuildTarget[] = ['local', 'development', 'p
 
 /** The web app's origins per build. The first one is where the window starts. */
 export const APP_ORIGINS: Record<BuildTarget, readonly string[]> = {
-  local: ['http://localhost:3000'],
+  local: ['http://localhost:3500'],
   development: ['https://development.genflowly.com'],
   production: ['https://genflowly.com', 'https://www.genflowly.com'],
 };
@@ -18,7 +18,7 @@ export const APP_ORIGINS: Record<BuildTarget, readonly string[]> = {
  * /api to the local stack). The runner reads the window's token from these calls and makes its own.
  */
 export const API_ORIGINS: Record<BuildTarget, string> = {
-  local: 'http://localhost:3000',
+  local: 'http://localhost:3500',
   development: 'https://api-development.genflowly.com',
   production: 'https://api.genflowly.com',
 };
@@ -53,7 +53,7 @@ export interface AppConfig {
 
 /**
  * The build's API origin. An unpackaged app can be pointed elsewhere with GENFLOWLY_API_ORIGIN, for a
- * local web app whose REACT_APP_BACKEND_URL calls the backend directly instead of through :3000.
+ * local web app whose REACT_APP_BACKEND_URL calls the backend directly instead of through :3500.
  */
 function apiOrigin(options: { target: BuildTarget; isPackaged: boolean; env: Record<string, string | undefined> }): string {
   const override = options.isPackaged ? undefined : options.env.GENFLOWLY_API_ORIGIN;

@@ -1,5 +1,6 @@
 import { execFileSync } from 'child_process';
 import fs from 'fs';
+import path from 'path';
 
 interface PackagerOptions {
   [key: string]: unknown;
@@ -52,7 +53,11 @@ describe('the manifest', () => {
   });
 
   it("asks for at least the macOS the bundled Electron needs, so a Mac it can't run on can't install it", () => {
-    const plist = fs.readFileSync(require.resolve('electron/dist/Electron.app/Contents/Info.plist'), 'utf8');
+    // The electron package exports the path of its binary, <...>/Electron.app/Contents/MacOS/Electron, and downloads
+    // the binary first when the install doesn't have it yet. Plain 'electron' is the test mock here.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const electronBinary = require('electron/index.js') as string;
+    const plist = fs.readFileSync(path.resolve(electronBinary, '..', '..', 'Info.plist'), 'utf8');
     const electronMinimum = /<key>LSMinimumSystemVersion<\/key>\s*<string>([\d.]+)<\/string>/.exec(plist)![1];
     const extendInfo = packaging.packagerOptions('production', { now: NOW }).extendInfo as { LSMinimumSystemVersion: string };
     const rank = (v: string) => {
