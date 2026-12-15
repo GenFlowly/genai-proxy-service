@@ -103,6 +103,19 @@ function deniedReads(home: string): string {
 `;
 }
 
+/**
+ * No process in the sandbox reads another's startup environment (KERN_PROCARGS2): not the
+ * person's other programs' (their tokens, a local MCP server's secret), and not OpenCode's own
+ * server's, which holds its password (UA-233). Only this pair of rules stops it; neither does
+ * alone. It hides the environment of every process outside the reader's own terminal session:
+ * OpenCode runs each command in a session of its own, so a command reads only its own children's.
+ * Its cost: ps and top can't start in the sandbox. The run's own process tracking runs in the
+ * app, outside it.
+ */
+const HIDDEN_ENVIRONMENTS = `(deny process-info-pidinfo (target others))
+(deny sysctl-read (sysctl-name-prefix "kern.procargs"))
+`;
+
 const DEVICES = `(literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper")
     (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$") (regex #"^/dev/fd/")`;
 
@@ -138,8 +151,9 @@ export const RUN_WRITABLE = ['data', 'state', 'tmp', 'cache'];
  * - it connects only to our proxy on this Mac (which goes on only to the allowed hosts) and the
  *   run's MCP sockets: no other port here, no other host, no DNS, no local socket such as
  *   Docker's; and it listens only on its server's port;
- * - it can't signal or look into a process outside the sandbox, write another app's preferences,
- *   or ask another app or system service (Keychain, clipboard, Terminal, Finder) to do anything.
+ * - it can't signal or look into a process outside the sandbox, read any other process's startup
+ *   environment (HIDDEN_ENVIRONMENTS), write another app's preferences, or ask another app or
+ *   system service (Keychain, clipboard, Terminal, Finder) to do anything.
  *
  * OpenCode's client, which prints the run's events, runs apart, in clientProfile: so nothing in
  * this sandbox can connect to the server's port, whatever it knows.
@@ -167,7 +181,7 @@ ${deniedReads(home)}${reopened.length ? `(allow file-read*\n  ${subpaths(reopene
 (allow network-bind
   (local ip ${quote(`localhost:${options.serverPort}`)})
   ${spellings(runDir).map((dir) => `(local unix-socket (subpath ${quote(dir)}))`).join('\n  ')})
-${shutIn()}`;
+${shutIn()}${HIDDEN_ENVIRONMENTS}`;
 }
 
 /**

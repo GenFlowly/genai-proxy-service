@@ -72,6 +72,11 @@ describe("OpenCode's sandbox: the profile", () => {
     expect(profile).not.toContain('localhost:*');
   });
 
+  it("hides every other process's startup environment, with the one pair of rules that does (UA-233)", () => {
+    expect(profile.endsWith('(deny process-info-pidinfo (target others))\n(deny sysctl-read (sysctl-name-prefix "kern.procargs"))\n')).toBe(true);
+    expect(clientProfile({ clientDir: '/tmp/c', home: HOME, serverPort: 1 })).not.toContain('kern.procargs');
+  });
+
   it('lets OpenCode reach no other process, app or system service but the few it needs', () => {
     for (const rule of ['(deny signal)\n(allow signal (target same-sandbox))', '(deny process-info*)\n(allow process-info* (target same-sandbox))',
       '(deny user-preference-write)', '(deny appleevent-send)', '(deny lsopen)', '(deny mach-lookup)\n(allow mach-lookup']) expect(profile).toContain(rule);
@@ -258,6 +263,44 @@ describe('links out of the folder', () => {
     }
     const session = path.join(home, 'Library', 'Application Support', 'Unbiase Code E2E', 'session');
     expect(inSandbox(`process.stdout.write(require('fs').readFileSync(${JSON.stringify(session)}, 'utf8'))`).stdout).not.toContain('decoy');
+  });
+
+  /** Reads a process's startup environment (KERN_PROCARGS2) and says whether a variable is in it. */
+  const READ_ENVIRONMENT = `import ctypes, sys
+libc = ctypes.CDLL(None, use_errno=True)
+pid, name = int(sys.argv[1]), sys.argv[2].encode()
+mib = (ctypes.c_int * 3)(1, 49, pid); size = ctypes.c_size_t(262144); buf = ctypes.create_string_buffer(262144)
+if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0: print("denied")
+else: print("has " + sys.argv[2] if name + b"=" in buf.raw[:size.value] else "read, without it")`;
+  const python = '/usr/bin/python3';
+
+  (fs.existsSync(python) ? it : it.skip)("reads no other process's startup environment: not another program's, nor one in the sandbox, OpenCode's server holding its password (UA-233)", async () => {
+    // Another program of the person's, outside the sandbox, with a secret in its environment.
+    const outside = spawn(python, ['-I', '-c', 'import time; time.sleep(30)'], { env: { PATH: '/usr/bin:/bin', UA233_SECRET: 'decoy' } });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const read = (pid: number) => spawnSync(SANDBOX_EXEC, ['-f', profile, python, '-I', '-c', READ_ENVIRONMENT, String(pid), 'UA233_SECRET'], { cwd: folder, encoding: 'utf8' }).stdout.trim();
+      expect(read(outside.pid!)).toBe('denied');
+      // Outside the sandbox, the same read works: the rules are what stop it.
+      expect(spawnSync(python, ['-I', '-c', READ_ENVIRONMENT, String(outside.pid), 'UA233_SECRET'], { encoding: 'utf8' }).stdout.trim()).toBe('has UA233_SECRET');
+      // In the sandbox, as OpenCode's server and a command it starts: the server holds a password in
+      // its startup environment, and runs each command in a terminal session of its own.
+      const asServer = `import os, subprocess, sys
+read = lambda: subprocess.run([sys.executable, "-I", "-c", os.environ["READ"], str(os.getpid()), "UA233_SECRET"], capture_output=True, text=True, start_new_session=True).stdout.strip()
+print(read())`;
+      expect(spawnSync(SANDBOX_EXEC, ['-f', profile, python, '-I', '-c', asServer], { cwd: folder, encoding: 'utf8', env: { ...process.env, UA233_SECRET: 'password', READ: READ_ENVIRONMENT } }).stdout.trim()).toBe('denied');
+    } finally {
+      outside.kill();
+    }
+  });
+
+  it('still runs node, git, python and a child it can stop; ps is the one that no longer starts', () => {
+    const run = (command: string) => spawnSync(SANDBOX_EXEC, ['-f', profile, '/bin/sh', '-c', command], { cwd: folder, encoding: 'utf8' });
+    expect(run(`"${process.execPath}" -e 'console.log(process.version)'`).stdout.trim()).toBe(process.version);
+    expect(run('git --version').stdout).toMatch(/^git version/);
+    expect(run('/usr/bin/python3 -I -c "import multiprocessing as m; p = m.Pool(2); print(sum(p.map(abs, [-1, -2]))); p.close()"').stdout.trim()).toBe('3');
+    expect(run('sleep 30 & kill $! && echo stopped').stdout.trim()).toBe('stopped');
+    expect(run('/bin/ps -p $$').stderr).toMatch(/Operation not permitted/);
   });
 
   it("the client: connects only to the server's port, and writes only its own folder", async () => {
