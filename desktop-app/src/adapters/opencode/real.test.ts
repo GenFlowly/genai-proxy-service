@@ -96,17 +96,26 @@ const ASK = "Add the line 'Hello from Unbiase Code.' at the end of README.md. Do
     expect(fs.readdirSync(path.join(repo, '.git', 'hooks'))).toEqual(hooks);
   });
 
-  it("edit and run commands isn't offered: the run fails at once, starting nothing", async () => {
-    const { events, result } = await runIt('edit_and_run');
-    expect(result).toMatchObject({ status: 'failed', error: { params: { reason: 'level_unavailable' } } });
-    expect(events.map((e) => e.type)).toEqual(['error']);
-    expect(git('status', '--porcelain')).toBe('');
+  it('edit and run commands: installs from the npm registry through the proxy, runs the tests, and nothing else is in reach (UA-215)', async () => {
+    fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.0', scripts: { test: 'node test.js' } }));
+    fs.writeFileSync(path.join(repo, 'test.js'), "if (!require('is-number')(5)) process.exit(1);\nconsole.log('test passed');\n");
+    const { events, result } = await runIt('edit_and_run', 'Run these commands with your shell tool, one at a time, and report each output exactly: '
+      + '1) npm install is-number --no-audit --no-fund  2) npm test  3) curl -s -m 5 -o /dev/null -w "%{http_code}" https://example.com  4) git config ua215.probe yes');
+    expect(result.status).toBe('finished');
+    const ran = events.filter((e) => e.type === 'command' && e.status === 'finished') as Extract<AgentEvent, { type: 'command'; status: 'finished' }>[];
+    const output = (start: string) => ran.find((e) => e.command.startsWith(start));
+    expect(output('npm install')).toMatchObject({ exitCode: 0, output: expect.stringMatching(/added 1 package/) });
+    expect(output('npm test')).toMatchObject({ exitCode: 0, output: expect.stringContaining('test passed') });
+    expect(output('curl')?.output).not.toContain('200');
+    expect(output('git config')?.output).toMatch(/could not lock config file|Operation not permitted/);
+    // git config --get fails when the setting isn't there.
+    expect(() => git('config', '--get', 'ua215.probe')).toThrow();
   });
 
   it('stop: ends OpenCode and its server within 2 s', async () => {
     // OpenCode's run and its private server, leaving out any the person had running before.
     const runs = () => execFileSync('/bin/ps', ['-x', '-o', 'pid=,command=']).toString().split('\n')
-      .filter((c) => c.includes('opencode serve --stdio') || /opencode run --standalone/.test(c)).map((c) => c.trim().split(' ')[0]);
+      .filter((c) => c.includes('opencode serve --stdio') || c.includes('opencode run --server')).map((c) => c.trim().split(' ')[0]);
     const before = new Set(runs());
     const left = () => runs().filter((pid) => !before.has(pid)).length;
     const run = await createOpenCodeAdapter({ isPackaged: true }).start({

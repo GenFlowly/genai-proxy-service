@@ -1,12 +1,12 @@
 import fs from 'fs';
+import net from 'net';
 import os from 'os';
 import path from 'path';
 import { describeConformance } from '../../../test/adapters/conformance';
 import { FAKE_CLI_ENV, FAKE_CLI_PATH, fixturePath } from '../../../test/fake-cli/fakeCli';
-import { LEVEL_NOTES } from '../claude-code';
+import { commandCacheEnv } from '../commandRules';
 import { AgentEvent, PERMISSION_LEVELS } from '../types';
-import { createOpenCodeAdapter, FORBIDDEN_FLAGS, LEVEL_AGENTS, LEVEL_BLOCKED, LEVEL_FLAGS, LEVEL_TOOLS, LEVELS, LEVELS_NOTE, RUN_FOLDER_PREFIX, runConfig, runEnv, SESSION_TITLE, sweepRunFolders } from './index';
-import { openCodeCacheFolder } from './sandbox';
+import { clientEnv, createOpenCodeAdapter, FORBIDDEN_FLAGS, LEVEL_AGENTS, LEVEL_BLOCKED, LEVEL_DETAILS, LEVEL_FLAGS, LEVEL_NOTES, LEVEL_TOOLS, networkEnv, RUN_FOLDER_PREFIX, runConfig, runEnv, SESSION_TITLE, sweepRunFolders } from './index';
 import { OpenCodeParser, UnsupportedOutput } from './parser';
 
 describeConformance({
@@ -26,6 +26,8 @@ describeConformance({
     },
     // Stopped, OpenCode prints nothing more.
     stoppedCommandExit: null,
+    // OpenCode prints a command once it has ended, never while it runs.
+    reportsRunningCommand: false,
   },
 });
 
@@ -50,9 +52,9 @@ const config = (level: (typeof PERMISSION_LEVELS)[number], extra: Partial<Parame
 describe('OpenCode: the command line', () => {
   const adapter = createOpenCodeAdapter({ isPackaged: true });
 
-  it('runs headless with a private server, JSON out, archived, as the level\'s agent, with the prompt after --', () => {
+  it("runs headless as a client of the run's own server, JSON out, archived, as the level's agent, with the prompt after --", () => {
     const args = adapter.args({ prompt: '-p looks like a flag', folder: '/tmp', level: 'edit', model: 'opencode/big-pickle' });
-    expect(args).toEqual(['run', '--standalone', '--format', 'json', '--archived', '--title', SESSION_TITLE,
+    expect(args).toEqual(['run', '--server', 'http://127.0.0.1:<port>', '--format', 'json', '--archived', '--title', SESSION_TITLE,
       '--agent', 'unbiase-edit', '--model', 'opencode/big-pickle', '--', '-p looks like a flag']);
   });
 
@@ -76,20 +78,22 @@ describe('OpenCode: the permission mapping', () => {
     expect(c.permissions).toEqual([{ action: '*', resource: '*', effect: 'deny' }]);
   });
 
-  it('gives the levels exactly these tools: none runs commands', () => {
+  it('gives the levels exactly these tools: only Edit files and run commands has the shell', () => {
     expect(LEVEL_TOOLS).toEqual({
       read: ['read', 'grep', 'glob'],
       edit: ['read', 'grep', 'glob', 'edit'],
-      edit_and_run: ['read', 'grep', 'glob', 'edit'],
+      edit_and_run: ['read', 'grep', 'glob', 'edit', 'shell'],
     });
   });
 
-  it('offers Read only and Edit files, and says why not Edit files and run commands', () => {
+  it('offers all three levels, in its own words for the run dialog and for the agent (UA-215)', () => {
     const adapter = createOpenCodeAdapter({ isPackaged: true });
-    expect(adapter.levels).toEqual(['read', 'edit']);
-    expect(LEVELS).toEqual(['read', 'edit']);
-    expect(adapter.levelsNote).toBe(LEVELS_NOTE);
-    expect(LEVELS_NOTE).toMatch(/can't run commands/);
+    expect(adapter.levels).toBeUndefined();
+    expect(adapter.levelsNote).toBeUndefined();
+    expect(adapter.levelDetails).toBe(LEVEL_DETAILS);
+    expect(LEVEL_DETAILS.edit_and_run).toBe("It edits files and runs commands, such as tests. Commands can change files only in the folder (not its .git folder) and connect only to package registries, GitHub and OpenCode's model service; they can read files elsewhere on this Mac, except personal and credential folders.");
+    expect(LEVEL_DETAILS.edit).toMatch(/\(not its \.git folder\)\. It runs no commands\.$/);
+    expect(LEVEL_NOTES.edit_and_run).toMatch(/connect only to package registries, GitHub and OpenCode's model service/);
   });
 
   it.each(PERMISSION_LEVELS)('%s: policies block what the level must never do, and saved approvals', (level) => {
@@ -99,7 +103,7 @@ describe('OpenCode: the permission mapping', () => {
     ]);
     expect(LEVEL_BLOCKED.read).toEqual(['edit', 'shell', 'external_directory']);
     expect(LEVEL_BLOCKED.edit).toEqual(['shell', 'external_directory']);
-    expect(LEVEL_BLOCKED.edit_and_run).toEqual(['shell', 'external_directory']);
+    expect(LEVEL_BLOCKED.edit_and_run).toEqual(['external_directory']);
   });
 
   it.each(PERMISSION_LEVELS)('%s: never a setting that allows everything', (level) => {
@@ -121,17 +125,33 @@ describe('OpenCode: the permission mapping', () => {
   });
 
   it("gives OpenCode a home of the run's own: none of the person's config, data or sign-ins; the project's config, Claude Code's files and updates off; ours the whole config", () => {
-    const env = runEnv('/run', '/Users/someone', { a: 1 });
+    const env = runEnv('/run', { a: 1 });
     expect(env).toEqual({
       OPENCODE_CONFIG_DIR: '/run/config',
       XDG_DATA_HOME: '/run/data',
       XDG_STATE_HOME: '/run/state',
-      XDG_CACHE_HOME: openCodeCacheFolder('/Users/someone'),
+      XDG_CACHE_HOME: '/run/cache',
       TMPDIR: '/run/tmp',
       OPENCODE_DISABLE_PROJECT_CONFIG: '1',
       OPENCODE_DISABLE_CLAUDE_CODE: '1',
       OPENCODE_DISABLE_AUTOUPDATE: '1',
       OPENCODE_CONFIG_CONTENT: '{"a":1}',
+    });
+  });
+
+  it('gives the client a home of its own, and none of the config', () => {
+    expect(clientEnv('/run')).toEqual({
+      OPENCODE_CONFIG_DIR: '/run/client/config', XDG_DATA_HOME: '/run/client/data', XDG_STATE_HOME: '/run/client/state', XDG_CACHE_HOME: '/run/client/cache', TMPDIR: '/run/client/tmp',
+      OPENCODE_DISABLE_PROJECT_CONFIG: '1', OPENCODE_DISABLE_CLAUDE_CODE: '1', OPENCODE_DISABLE_AUTOUPDATE: '1',
+    });
+  });
+
+  it("sends the server and its commands to the network through the run's proxy, with the commands' caches and no ~/.npmrc", () => {
+    const proxy = 'http://127.0.0.1:41001';
+    expect(networkEnv(proxy, '/run', '/Users/someone')).toEqual({
+      HTTPS_PROXY: proxy, https_proxy: proxy, HTTP_PROXY: proxy, http_proxy: proxy, ALL_PROXY: proxy, all_proxy: proxy,
+      ...commandCacheEnv('/Users/someone'),
+      npm_config_userconfig: '/run/npmrc',
     });
   });
 });
@@ -152,6 +172,31 @@ describe('OpenCode: a run on the fake CLI', () => {
     fs.rmSync(temp, { recursive: true, force: true });
   });
 
+  /**
+   * A stand-in OpenCode: as the server it runs `asServer` (JavaScript, in its sandbox, cwd the
+   * folder) and then serves as the fake CLI does; as the client it prints `asClient`'s result as
+   * the run's answer, an OpenCode text line.
+   */
+  const standIn = (asServer: string, asClient: string) => {
+    const file = path.join(folder, 'stand-in.js');
+    fs.writeFileSync(file, `#!/usr/bin/env node
+const fs = require('fs');
+if (process.argv[2] === 'serve') {
+  (async () => { ${asServer} })().then(() => require(${JSON.stringify(FAKE_CLI_PATH)}));
+} else {
+  const text = (() => { ${asClient} })();
+  process.stdout.write(JSON.stringify({ type: 'text', part: { type: 'text', text } }) + '\\n');
+}
+`, { mode: 0o755 });
+    process.env.GENFLOWLY_CLI_PATH_OPENCODE = file;
+  };
+  const runToEnd = async (level: (typeof PERMISSION_LEVELS)[number], more: { model?: string | null; prompt?: string } = {}) => {
+    const run = await createOpenCodeAdapter({ isPackaged: false, tempDir: temp }).start({ prompt: more.prompt ?? 'p', folder, level, model: more.model });
+    const events: AgentEvent[] = [];
+    for await (const event of run.events) events.push(event);
+    return { events, result: await run.result };
+  };
+
   it('starts OpenCode in the folder with our config and the level note, none of our variables, and leaves nothing behind', async () => {
     const out = path.join(folder, 'env.jsonl');
     fs.writeFileSync(out, '{"stdout":"{\\"type\\":\\"step_start\\",\\"part\\":{}}"}\n{"exit":0}\n');
@@ -171,61 +216,88 @@ describe('OpenCode: a run on the fake CLI', () => {
     expect(seen).toEqual(['final']);
   });
 
-  it("gives OpenCode only PATH, the basics and our settings: no token or vendor key of ours", async () => {
-    const script = path.join(folder, 'print-env.sh');
-    fs.writeFileSync(script, '#!/bin/sh\nenv | cut -d= -f1 | sort > "$PWD/env.txt"\nprintf "%s" "$OPENCODE_CONFIG_CONTENT" > "$PWD/config.json"\n', { mode: 0o755 });
-    process.env.GENFLOWLY_CLI_PATH_OPENCODE = script;
+  it("gives OpenCode's server and client only PATH, the basics and our settings: no token or vendor key of ours", async () => {
+    standIn(`fs.writeFileSync('server-env.json', JSON.stringify(process.env));`, 'return Object.keys(process.env).sort().join(" ");');
     process.env[['GENFLOWLY', 'TEST', 'TOKEN'].join('_')] = 'planted';
     process.env.ANTHROPIC_API_KEY = ['also', 'not', 'passed'].join('-');
     process.env.OPENAI_API_KEY = ['not', 'ours', 'either'].join('-');
-    const run = await createOpenCodeAdapter({ isPackaged: false, tempDir: temp }).start({ prompt: 'p', folder, level: 'edit', model: 'opencode/big-pickle' });
-    for await (const event of run.events) void event;
-    await run.result;
-    const names = fs.readFileSync(path.join(folder, 'env.txt'), 'utf8').split('\n').filter(Boolean);
-    const allowed = ['PATH', 'HOME', 'USER', 'LOGNAME', 'TMPDIR', 'LANG', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME',
-      'OPENCODE_CONFIG_DIR', 'OPENCODE_DISABLE_PROJECT_CONFIG', 'OPENCODE_DISABLE_CLAUDE_CODE', 'OPENCODE_DISABLE_AUTOUPDATE', 'OPENCODE_CONFIG_CONTENT',
-      // The shell's own.
-      'PWD', 'SHLVL', '_', 'OLDPWD', '__CF_USER_TEXT_ENCODING'];
-    expect(names.filter((name) => !allowed.includes(name))).toEqual([]);
-    expect(names).toEqual(expect.arrayContaining(['PATH', 'HOME', 'OPENCODE_CONFIG_CONTENT', 'OPENCODE_DISABLE_PROJECT_CONFIG']));
-    const written = JSON.parse(fs.readFileSync(path.join(folder, 'config.json'), 'utf8'));
+    const { result } = await runToEnd('edit', { model: 'opencode/big-pickle' });
+    const server = JSON.parse(fs.readFileSync(path.join(folder, 'server-env.json'), 'utf8')) as Record<string, string>;
+    const client = result.finalAnswer!.split(' ');
+    const basics = ['PATH', 'HOME', 'USER', 'LOGNAME', 'TMPDIR', 'LANG', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME',
+      'OPENCODE_CONFIG_DIR', 'OPENCODE_DISABLE_PROJECT_CONFIG', 'OPENCODE_DISABLE_CLAUDE_CODE', 'OPENCODE_DISABLE_AUTOUPDATE', 'OPENCODE_PASSWORD',
+      // What macOS and node add of their own.
+      '__CF_USER_TEXT_ENCODING'];
+    const network = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'npm_config_userconfig', ...Object.keys(commandCacheEnv('/x'))];
+    expect(Object.keys(server).filter((name) => ![...basics, ...network, 'OPENCODE_CONFIG_CONTENT'].includes(name))).toEqual([]);
+    expect(client.filter((name) => !basics.includes(name))).toEqual([]);
+    // The server has our config and the proxy; the client neither, only the server's password.
+    expect(Object.keys(server)).toEqual(expect.arrayContaining(['OPENCODE_CONFIG_CONTENT', 'HTTPS_PROXY', 'OPENCODE_PASSWORD']));
+    expect(client).toEqual(expect.arrayContaining(['OPENCODE_PASSWORD']));
+    expect(client).not.toContain('OPENCODE_CONFIG_CONTENT');
+    expect(server.OPENCODE_PASSWORD).toMatch(/^[\w-]{43}$/);
+    const written = JSON.parse(server.OPENCODE_CONFIG_CONTENT);
     expect(written.default_agent).toBe('unbiase-edit');
     expect(written.agents['unbiase-edit'].permissions[0]).toEqual({ action: '*', resource: '*', effect: 'deny' });
   });
 
   it("the model reaches the command line; a blank model leaves OpenCode's default", async () => {
-    const fixture = path.join(folder, 'one.jsonl');
-    fs.writeFileSync(fixture, '{"exit":0}\n');
-    process.env.FAKE_CLI_FIXTURE = fixture;
-    const adapter = createOpenCodeAdapter({ isPackaged: false, passEnv: ['FAKE_CLI_FIXTURE'], tempDir: temp });
-    // The fake CLI prints its argv on stderr; the adapter reads stdout only, so it's captured from a wrapper.
-    const wrapper = path.join(folder, 'wrap.sh');
-    fs.writeFileSync(wrapper, `#!/bin/sh\nprintf '%s\\n' "$@" > "$PWD/argv.txt"\nexec "${process.execPath}" "${FAKE_CLI_PATH}" "$@"\n`, { mode: 0o755 });
-    process.env.GENFLOWLY_CLI_PATH_OPENCODE = wrapper;
+    standIn('', 'return JSON.stringify(process.argv.slice(2));');
     for (const model of ['opencode/hy4-flash-free', null]) {
-      const run = await adapter.start({ prompt: 'Do it.', folder, level: 'edit', model });
-      for await (const event of run.events) void event;
-      await run.result;
-      const got = fs.readFileSync(path.join(folder, 'argv.txt'), 'utf8').trim().split('\n');
+      const got = JSON.parse((await runToEnd('edit', { model, prompt: 'Do it.' })).result.finalAnswer!) as string[];
       if (model) expect(got.slice(got.indexOf('--model'), got.indexOf('--model') + 2)).toEqual(['--model', model]);
       else expect(got).not.toContain('--model');
       expect(got.slice(-2)).toEqual(['--', 'Do it.']);
     }
   });
 
-  it('runs OpenCode in the sandbox, with the profile in the run folder', async () => {
-    const wrapper = path.join(folder, 'wrap.sh');
-    // The CLI started is sandbox-exec; what it runs is the CLI: record both.
-    fs.writeFileSync(wrapper, `#!/bin/sh\nprintf '%s\\n' "$@" > "$PWD/argv.txt"\n`, { mode: 0o755 });
-    process.env.GENFLOWLY_CLI_PATH_OPENCODE = wrapper;
+  it('runs the server and the client each in its own sandbox, the client told where the server is', async () => {
+    standIn(`fs.writeFileSync('server-argv.json', JSON.stringify(process.argv.slice(2)));`, 'return JSON.stringify(process.argv.slice(2));');
     const run = await createOpenCodeAdapter({ isPackaged: false, tempDir: temp }).start({ prompt: 'p', folder, level: 'edit' });
     const [runDir] = fs.readdirSync(temp);
     const profile = fs.readFileSync(path.join(temp, runDir, 'opencode.sb'), 'utf8');
+    const client = fs.readFileSync(path.join(temp, runDir, 'client.sb'), 'utf8');
     for await (const event of run.events) void event;
-    await run.result;
-    expect(fs.readFileSync(path.join(folder, 'argv.txt'), 'utf8').split('\n')[0]).toBe('run');
+    const result = await run.result;
+    const server = JSON.parse(fs.readFileSync(path.join(folder, 'server-argv.json'), 'utf8')) as string[];
+    expect(server.slice(0, 3)).toEqual(['serve', '--stdio', '--port']);
+    const port = server[3];
+    expect(JSON.parse(result.finalAnswer!).slice(0, 3)).toEqual(['run', '--server', `http://127.0.0.1:${port}`]);
     expect(profile).toContain(`(subpath ${JSON.stringify(folder)})`);
-    expect(profile).toContain('(deny file-read*');
+    expect(profile).toContain(`(local ip "localhost:${port}")`);
+    expect(profile).toMatch(/\(remote ip "localhost:\d+"\)/);
+    expect(profile).not.toContain(`(remote ip "localhost:${port}")`);
+    expect(client).toContain(`(allow network-outbound (remote ip "localhost:${port}"))`);
+  });
+
+  it("Edit files and run commands: the agent gets the shell, and the network only through the run's proxy, closed after the run", async () => {
+    // As the server: the proxy it was given lets a registry's name through and refuses any other.
+    standIn(`
+      const url = new URL(process.env.HTTPS_PROXY);
+      const ask = (target) => new Promise((resolve) => {
+        const s = require('net').connect(Number(url.port), url.hostname, () => s.write('CONNECT ' + target + ' HTTP/1.1\\r\\n\\r\\n'));
+        s.once('data', (d) => { resolve(String(d).split('\\r\\n')[0]); s.destroy(); });
+        s.on('error', (e) => resolve('ERR ' + e.code));
+      });
+      fs.writeFileSync('proxy.json', JSON.stringify({ url: url.href, other: await ask('example.com:443'), local: await ask('127.0.0.1:8083') }));`, 'return "done";');
+    const { result } = await runToEnd('edit_and_run');
+    expect(result.status).toBe('finished');
+    const seen = JSON.parse(fs.readFileSync(path.join(folder, 'proxy.json'), 'utf8'));
+    expect(seen).toMatchObject({ other: 'HTTP/1.1 403 Forbidden', local: 'HTTP/1.1 403 Forbidden' });
+    const port = Number(new URL(seen.url).port);
+    await expect(new Promise((resolve, reject) => net.connect(port, '127.0.0.1', () => resolve('open')).on('error', reject))).rejects.toThrow(/ECONNREFUSED/);
+    expect(runConfig({ level: 'edit_and_run', notesFile: 'n' })).toMatchObject({ agents: { 'unbiase-edit-and-run': { permissions: expect.arrayContaining([{ action: 'shell', resource: '*', effect: 'allow' }]) } } });
+    expect(fs.readdirSync(temp)).toEqual([]);
+  });
+
+  it("a server that ends before it's ready, or says it listens elsewhere: the run fails, saying so, and leaves nothing", async () => {
+    for (const asServer of ['process.exit(3);', `process.stdout.write(JSON.stringify({ url: 'http://127.0.0.1:1' }) + '\\n'); await new Promise((r) => setTimeout(r, 60000));`]) {
+      standIn(asServer, 'return "never";');
+      const { events, result } = await runToEnd('edit');
+      expect(result).toMatchObject({ status: 'failed', error: { code: 'CODING_AGENT_FAILED', params: { reason: 'server_not_ready' } } });
+      expect(events).toEqual([{ type: 'error', code: 'CODING_AGENT_FAILED', text: expect.stringMatching(/^OpenCode stopped with an error: OpenCode's server (ended before it was ready|didn't say it listens at)/) }]);
+      expect(fs.readdirSync(temp)).toEqual([]);
+    }
   });
 
   it('a link in the folder to a folder around it: no run, and says why', async () => {
@@ -243,9 +315,7 @@ describe('OpenCode: a run on the fake CLI', () => {
     const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-elsewhere-'));
     fs.writeFileSync(path.join(elsewhere, 'private.txt'), 'private');
     fs.symlinkSync(path.join(elsewhere, 'private.txt'), path.join(folder, 'private.txt'));
-    const wrapper = path.join(folder, 'copy-profile.sh');
-    fs.writeFileSync(wrapper, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-    process.env.GENFLOWLY_CLI_PATH_OPENCODE = wrapper;
+    standIn('', 'return "done";');
     try {
       const run = await createOpenCodeAdapter({ isPackaged: false, tempDir: temp }).start({ prompt: 'p', folder, level: 'read' });
       const [runDir] = fs.readdirSync(temp);
@@ -256,16 +326,6 @@ describe('OpenCode: a run on the fake CLI', () => {
     } finally {
       fs.rmSync(elsewhere, { recursive: true, force: true });
     }
-  });
-
-  it("refuses Edit files and run commands, which OpenCode isn't offered, without starting it", async () => {
-    process.env.GENFLOWLY_CLI_PATH_OPENCODE = path.join(folder, 'never-run');
-    const run = await createOpenCodeAdapter({ isPackaged: false, tempDir: temp }).start({ prompt: 'p', folder, level: 'edit_and_run' });
-    const events: AgentEvent[] = [];
-    for await (const event of run.events) events.push(event);
-    expect(await run.result).toMatchObject({ status: 'failed', error: { code: 'CODING_AGENT_FAILED', params: { reason: 'level_unavailable' } } });
-    expect(events).toEqual([{ type: 'error', code: 'CODING_AGENT_FAILED', text: LEVELS_NOTE }]);
-    expect(fs.readdirSync(temp)).toEqual([]);
   });
 
   it("a leftover run folder is swept only once the app that made it is gone", () => {

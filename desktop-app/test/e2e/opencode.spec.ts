@@ -3,6 +3,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { LEVEL_DETAILS } from '../../src/adapters/opencode';
 import { FAKE_CLI_PATH, fixturePath } from '../fake-cli/fakeCli';
 import { contractJob, FakeServer } from '../fake-server/fakeServer';
 import { launchApp, LaunchedApp, LIVE, runnerState, screenshotOnFailure, windowTitled } from './app';
@@ -57,7 +58,7 @@ test.describe('OpenCode jobs, CI mode', () => {
     fs.rmSync(repo, { recursive: true, force: true });
   });
 
-  test('a step using OpenCode runs end to end: the run dialog offers Read only and Edit files and says why, the edit, events and result arrive', async () => {
+  test('a step using OpenCode runs end to end: the run dialog offers all three levels in its own words, the edit, events and result arrive', async () => {
     test.setTimeout(90_000);
     const before = runFolders();
     const job = server.queueJob(contractJob({ jobId: 'job_e2e_opencode', prompt: 'Add a line to README.md, then run git status.', preferences: { ...SAVED_FOR_CHAT, level: null, source: 'none' } }, SETTINGS));
@@ -65,9 +66,10 @@ test.describe('OpenCode jobs, CI mode', () => {
 
     const dialog = await windowTitled(launched.app, 'Run OpenCode?');
     await expect(dialog.getByText('OpenCode', { exact: true })).toBeVisible();
-    await expect(dialog.locator('input[name=level]')).toHaveCount(2);
+    await expect(dialog.locator('input[name=level]')).toHaveCount(3);
     await expect(dialog.locator('input[name=level][value=edit]')).toBeChecked();
-    await expect(dialog.getByText("OpenCode can't run commands in Unbiase Code yet")).toBeVisible();
+    for (const detail of Object.values(LEVEL_DETAILS)) await expect(dialog.getByText(detail, { exact: true })).toBeVisible();
+    await expect(dialog.locator('p.note')).toHaveCount(0);
     if (process.env.E2E_SHOT_DIR) await dialog.screenshot({ path: path.join(process.env.E2E_SHOT_DIR, 'opencode-run-dialog.png') });
     await dialog.locator('input[name=remember][value=run]').check();
     await dialog.getByRole('button', { name: 'Run' }).click();
@@ -82,12 +84,17 @@ test.describe('OpenCode jobs, CI mode', () => {
     expect(runFolders()).toEqual(before);
   });
 
-  test('a saved "Edit files and run commands" runs OpenCode at Edit files, and says it was capped', async () => {
+  test('a saved "Edit files and run commands" runs OpenCode at that level: its commands run, and nothing is capped', async () => {
     test.setTimeout(60_000);
-    const job = server.queueJob(contractJob({ jobId: 'job_e2e_opencode_capped', preferences: { ...SAVED_FOR_CHAT, level: 'edit_and_run' } }, SETTINGS));
-    launched = await launchApp({ startUrl: `${server.url}/`, env: openCodeEnv('edit-files', repo) });
+    const before = runFolders();
+    const job = server.queueJob(contractJob({ jobId: 'job_e2e_opencode_commands', preferences: { ...SAVED_FOR_CHAT, level: 'edit_and_run' } }, SETTINGS));
+    launched = await launchApp({ startUrl: `${server.url}/`, env: openCodeEnv('happy-path', repo) });
     await expect.poll(() => job.status, { timeout: 30_000 }).toBe('finished');
-    expect(job.start).toMatchObject({ level: 'edit', approval: { source: 'chat', cappedFrom: 'edit_and_run' } });
+    expect(job.start).toMatchObject({ level: 'edit_and_run', approval: { source: 'chat' } });
+    expect(job.start!.approval).not.toHaveProperty('cappedFrom');
+    expect(job.events.filter((e) => e.type === 'command').map((e) => e.status)).toEqual(['started', 'finished']);
+    expect(job.result).toMatchObject({ exitStatus: 0, filesChanged: [{ path: 'README.md', added: 1, removed: 0 }] });
+    expect(runFolders()).toEqual(before);
   });
 
   test("the same MCP servers as Claude Code's, with no setup: a connector's call goes through the bridge, a local server's runs with its secret", async () => {

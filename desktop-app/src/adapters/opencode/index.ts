@@ -1,15 +1,18 @@
 import { execFile } from 'child_process';
+import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { startCli, cliEnv } from '../cliProcess';
-import { LEVEL_NOTES } from '../claude-code';
+import { COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder } from '../commandRules';
 import { EventQueue } from '../queue';
 import { resolveCli } from '../shellPath';
 import { Adapter, AdapterErrorCode, AgentEvent, AgentRun, CheckResult, McpStdioServer, PermissionLevel, RunResult, StartOptions } from '../types';
 import { OpenCodeParser, UnsupportedOutput } from './parser';
 import { ProcessTracker } from './processTree';
-import { inside, linksOutside, openCodeCacheFolder, openCodeProfile, SANDBOX_EXEC } from './sandbox';
+import { RunProxy, startProxy } from './proxy';
+import { clientProfile, inside, linksOutside, openCodeProfile, SANDBOX_EXEC } from './sandbox';
+import { freePort, OpenCodeServer, startServer } from './server';
 
 const ID = 'opencode';
 const NAME = 'OpenCode';
@@ -18,14 +21,27 @@ const BINARY = 'opencode';
 export const SESSION_TITLE = 'Unbiase Code';
 
 /**
- * The levels OpenCode runs at in Unbiase Code: not "Edit files and run commands" (UA-127). Its own
- * file tools follow symlinks out of the folder, so OpenCode runs in a macOS sandbox as a whole; a
- * command would run in that same sandbox, which has to let OpenCode reach its model and its own
- * server on this Mac, so it couldn't keep commands to package registries and GitHub, and macOS
- * doesn't allow a stricter sandbox inside it.
+ * OpenCode's model service: its free models' inference and its list of models. With the package
+ * registries and GitHub, the only hosts our proxy lets a run reach (UA-215).
  */
-export const LEVELS: readonly PermissionLevel[] = ['read', 'edit'];
-export const LEVELS_NOTE = "OpenCode can't run commands in Unbiase Code yet: macOS can't keep its commands to this folder, package registries and GitHub. It can read and edit files in the folder.";
+export const OPENCODE_DOMAINS = ['opencode.ai', 'models.opencode.ai'];
+
+/**
+ * Each level said in words, for the agent, so it answers within it instead of trying what it won't
+ * get. All of OpenCode, its commands included, runs in the run's sandbox (sandbox.ts).
+ */
+export const LEVEL_NOTES: Record<PermissionLevel, string> = {
+  read: "In this run you can only read and search files in this folder. You can't edit files or run commands. If the task needs either, say what you would do instead of trying.",
+  edit: "In this run you can read and edit files in this folder (not its .git folder), but you can't run commands. If the task needs a command, say which one instead of trying.",
+  edit_and_run: "In this run you can read and edit files and run commands. Commands run in a sandbox: they can change files only in this folder (not its .git folder) and their own temporary folder, connect only to package registries, GitHub and OpenCode's model service (through a proxy: there's no DNS, and no other port on this Mac, so a local server can't be started or reached), and can't read personal folders (such as Documents and Desktop, other than this folder) or saved credentials such as SSH keys. If a command is blocked, say so instead of looking for a way around it.",
+};
+
+/** What each level lets OpenCode do, for the run dialog, as its sandbox was probed (UA-215). */
+export const LEVEL_DETAILS: Record<PermissionLevel, string> = {
+  read: 'It reads the folder and answers. Nothing is changed.',
+  edit: 'It reads and edits files in the folder (not its .git folder). It runs no commands.',
+  edit_and_run: "It edits files and runs commands, such as tests. Commands can change files only in the folder (not its .git folder) and connect only to package registries, GitHub and OpenCode's model service; they can read files elsewhere on this Mac, except personal and credential folders.",
+};
 
 /** The OpenCode agent each level runs as, defined in the run's config. */
 export const LEVEL_AGENTS: Record<PermissionLevel, string> = {
@@ -44,24 +60,24 @@ export const LEVEL_FLAGS: Record<PermissionLevel, string[]> = {
 /**
  * The only tools each level has (UA-116, recorded on 2.5.1). Every rule starts from "deny all", so
  * a tool OpenCode adds later stays off, and a denied tool isn't offered to the model at all. edit
- * also covers write and the worktree tool. No level gets shell: commands aren't offered (LEVELS),
- * so "Edit files and run commands", should it ever be asked for, is no more than Edit files.
+ * also covers write and the worktree tool; shell is its command tool.
  */
 export const LEVEL_TOOLS: Record<PermissionLevel, string[]> = {
   read: ['read', 'grep', 'glob'],
   edit: ['read', 'grep', 'glob', 'edit'],
-  edit_and_run: ['read', 'grep', 'glob', 'edit'],
+  edit_and_run: ['read', 'grep', 'glob', 'edit', 'shell'],
 };
 
 /**
  * What a level must never do, as OpenCode policies: a policy's "deny" is checked before the
- * agent's rules, plugins or saved approvals, so nothing can turn it back on. Commands and paths
- * outside the folder (external_directory) are off at every level.
+ * agent's rules, plugins or saved approvals, so nothing can turn it back on. OpenCode's own tools
+ * never reach paths outside the folder (external_directory); its commands are kept in by the
+ * sandbox.
  */
 export const LEVEL_BLOCKED: Record<PermissionLevel, string[]> = {
   read: ['edit', 'shell', 'external_directory'],
   edit: ['shell', 'external_directory'],
-  edit_and_run: ['shell', 'external_directory'],
+  edit_and_run: ['external_directory'],
 };
 
 /** OpenCode's flag that approves every permission not denied outright: never used. */
@@ -127,29 +143,52 @@ export function runConfig(options: RunConfigOptions): Record<string, unknown> {
 }
 
 /** A run's own OpenCode home, inside its run folder. */
-export function runHome(runDir: string): { config: string; data: string; state: string; tmp: string } {
-  return { config: path.join(runDir, 'config'), data: path.join(runDir, 'data'), state: path.join(runDir, 'state'), tmp: path.join(runDir, 'tmp') };
+export function runHome(runDir: string): { config: string; data: string; state: string; tmp: string; cache: string } {
+  return { config: path.join(runDir, 'config'), data: path.join(runDir, 'data'), state: path.join(runDir, 'state'), tmp: path.join(runDir, 'tmp'), cache: path.join(runDir, 'cache') };
 }
+
+/** The client's own folder in the run folder: its home, apart from the server's. */
+export const CLIENT_FOLDER = 'client';
+
+/** OpenCode's switches that keep a run to our config: the project's, Claude Code's files and updates off. */
+const OUR_CONFIG_ONLY = { OPENCODE_DISABLE_PROJECT_CONFIG: '1', OPENCODE_DISABLE_CLAUDE_CODE: '1', OPENCODE_DISABLE_AUTOUPDATE: '1' };
 
 /**
  * OpenCode's environment for a run, besides PATH and the basics. Everything of OpenCode's is the
  * run's own: an empty config folder, fresh data and state (so nothing it saved before, and none of
  * the person's sessions, sign-ins or "always allow" answers, reach the run, and nothing the run
- * does stays), its temporary files, and our cache folder for what it downloads. The project's
- * config, Claude Code's files and updates are off; our config is the whole config.
+ * does stays), its temporary files, and its cache (what it unpacks, such as its terminal helper,
+ * which a command could otherwise swap for a later run's). Our config is the whole config.
  */
-export function runEnv(runDir: string, home: string, config: Record<string, unknown>): Record<string, string> {
+export function runEnv(runDir: string, config: Record<string, unknown>): Record<string, string> {
   const own = runHome(runDir);
   return {
     OPENCODE_CONFIG_DIR: own.config,
     XDG_DATA_HOME: own.data,
     XDG_STATE_HOME: own.state,
-    XDG_CACHE_HOME: openCodeCacheFolder(home),
+    XDG_CACHE_HOME: own.cache,
     TMPDIR: own.tmp,
-    OPENCODE_DISABLE_PROJECT_CONFIG: '1',
-    OPENCODE_DISABLE_CLAUDE_CODE: '1',
-    OPENCODE_DISABLE_AUTOUPDATE: '1',
+    ...OUR_CONFIG_ONLY,
     OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
+  };
+}
+
+/** The client's environment: a home of its own in the run folder, and nothing of the server's config. */
+export function clientEnv(runDir: string): Record<string, string> {
+  const own = runHome(path.join(runDir, CLIENT_FOLDER));
+  return { OPENCODE_CONFIG_DIR: own.config, XDG_DATA_HOME: own.data, XDG_STATE_HOME: own.state, XDG_CACHE_HOME: own.cache, TMPDIR: own.tmp, ...OUR_CONFIG_ONLY };
+}
+
+/**
+ * Where the server and its commands go to reach the network: our proxy, the sandbox's only way
+ * out. The package managers' caches are the commands' shared one, and npm reads an empty user
+ * config instead of the person's ~/.npmrc (denied: it can hold their registry token).
+ */
+export function networkEnv(proxyUrl: string, runDir: string, home: string): Record<string, string> {
+  return {
+    HTTPS_PROXY: proxyUrl, https_proxy: proxyUrl, HTTP_PROXY: proxyUrl, http_proxy: proxyUrl, ALL_PROXY: proxyUrl, all_proxy: proxyUrl,
+    ...commandCacheEnv(home),
+    npm_config_userconfig: path.join(runDir, 'npmrc'),
   };
 }
 
@@ -222,7 +261,19 @@ export function sweepRunFolders(tempDir = os.tmpdir()): number {
   return swept;
 }
 
-/** `passEnv`: more variables the CLI gets, for tests (the fake CLI's fixture). */
+/** The client's command line names the server; before the run starts there is none yet. */
+const NO_SERVER_YET = 'http://127.0.0.1:<port>';
+
+/**
+ * OpenCode runs as two processes, each in a sandbox of its own (UA-215): its server, which runs
+ * the agent, its tools and, at Edit files and run commands, every command; and its client, which
+ * asks the server to run the prompt and prints what happens, as JSON lines. The server's sandbox
+ * can't connect to the server's own port, so no command can reach OpenCode's API (to loosen its
+ * rules, say), even knowing its password, which macOS lets any process of the person's read from
+ * another's environment. The server's only way to the network is our proxy for the run.
+ *
+ * `passEnv`: more variables the CLI gets, for tests (the fake CLI's fixture).
+ */
 export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: readonly string[]; tempDir?: string }): Adapter {
   const passEnv = options.passEnv ?? [];
   try {
@@ -231,8 +282,8 @@ export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: 
     // The temporary folder can't be read: nothing to sweep.
   }
   let version: string | undefined;
-  const args = (start: StartOptions): string[] => [
-    'run', '--standalone', '--format', 'json',
+  const args = (start: StartOptions, server = NO_SERVER_YET): string[] => [
+    'run', '--server', server, '--format', 'json',
     '--archived', '--title', SESSION_TITLE,
     ...LEVEL_FLAGS[start.level],
     ...(start.model ? ['--model', start.model] : []),
@@ -242,9 +293,8 @@ export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: 
   return {
     id: ID,
     name: NAME,
-    levels: LEVELS,
-    levelsNote: LEVELS_NOTE,
-    args,
+    levelDetails: LEVEL_DETAILS,
+    args: (start: StartOptions) => args(start),
 
     async check(): Promise<CheckResult> {
       const { file, searchPath } = await resolveCli(ID, BINARY, options.isPackaged);
@@ -255,57 +305,84 @@ export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: 
     },
 
     async start(start: StartOptions): Promise<AgentRun> {
-      if (!LEVELS.includes(start.level)) {
-        return failedRun('CODING_AGENT_FAILED', { reason: 'level_unavailable' }, LEVELS_NOTE);
-      }
       const { file, searchPath } = await resolveCli(ID, BINARY, options.isPackaged);
       if (!file) return failedRun('CODING_AGENT_CLI_MISSING', {});
       // OpenCode never runs outside the sandbox: without it there's no run.
       if (!fs.existsSync(SANDBOX_EXEC)) {
         return failedRun('CODING_AGENT_FAILED', { reason: 'sandbox_unavailable' }, `${NAME} can't run on this Mac: macOS's sandbox (${SANDBOX_EXEC}) isn't there.`);
       }
+      const home = os.homedir();
       const runDir = fs.mkdtempSync(path.join(options.tempDir ?? os.tmpdir(), RUN_FOLDER_PREFIX));
-      const cleanUp = () => fs.rmSync(runDir, { recursive: true, force: true });
+      let proxy: RunProxy | undefined;
+      let server: OpenCodeServer | undefined;
+      const cleanUp = async () => {
+        await server?.stop(0);
+        await proxy?.close();
+        fs.rmSync(runDir, { recursive: true, force: true });
+      };
       try {
         fs.writeFileSync(path.join(runDir, OWNER_FILE), String(process.pid), { mode: 0o600 });
-        for (const dir of Object.values(runHome(runDir))) fs.mkdirSync(dir);
-        fs.mkdirSync(openCodeCacheFolder(os.homedir()), { recursive: true });
+        for (const dir of [...Object.values(runHome(runDir)), ...Object.values(runHome(path.join(runDir, CLIENT_FOLDER)))]) fs.mkdirSync(dir, { recursive: true });
+        fs.mkdirSync(commandCacheFolder(home), { recursive: true });
+        fs.writeFileSync(path.join(runDir, 'npmrc'), '', { mode: 0o600 });
         const notesFile = path.join(runDir, 'level.md');
         fs.writeFileSync(notesFile, `${LEVEL_NOTES[start.level]}\n`, { mode: 0o600 });
-        const profile = path.join(runDir, 'opencode.sb');
         const linkedOutside = await linksOutside(start.folder);
         // A link to a folder holding this one would open everything around it: no run.
         const around = linkedOutside.find((target) => inside(start.folder, target) || inside(fs.realpathSync(start.folder), target));
         if (around) {
-          cleanUp();
+          await cleanUp();
           return failedRun('CODING_AGENT_FAILED', { reason: 'link_outside' },
             `${NAME} can't run in this folder: it has a link to ${around}, a folder around it, so ${NAME} could reach files outside the folder through it.`);
         }
-        fs.writeFileSync(profile, openCodeProfile({ folder: start.folder, runDir, home: os.homedir(), linkedOutside }), { mode: 0o600 });
+        proxy = await startProxy([...COMMAND_DOMAINS, ...OPENCODE_DOMAINS]);
+        const port = await freePort();
+        const profile = path.join(runDir, 'opencode.sb');
+        fs.writeFileSync(profile, openCodeProfile({
+          folder: start.folder, runDir, home, linkedOutside, proxyPort: proxy.port, serverPort: port,
+          socketDirs: start.mcp ? [start.mcp.dir] : [], commandCache: commandCacheFolder(home),
+        }), { mode: 0o600 });
+        const clientSandbox = path.join(runDir, 'client.sb');
+        fs.writeFileSync(clientSandbox, clientProfile({ clientDir: path.join(runDir, CLIENT_FOLDER), home, serverPort: port }), { mode: 0o600 });
+        // The server's password, new for each run: the client needs it, and OpenCode's server takes it from here only.
+        const password = crypto.randomBytes(32).toString('base64url');
         const config = runConfig({ level: start.level, notesFile, servers: start.mcp?.servers, maxTurns: start.maxTurns });
-        const env = { ...cliEnv(searchPath, passEnv), ...runEnv(runDir, os.homedir(), config) };
-        const cli = startCli(SANDBOX_EXEC, ['-f', profile, file, ...args(start)], { cwd: start.folder, env });
-        return attach(cli, start, cleanUp);
+        const base = cliEnv(searchPath, passEnv);
+        try {
+          server = await startServer(SANDBOX_EXEC, ['-f', profile, file, 'serve', '--stdio', '--port', String(port)], {
+            cwd: start.folder, port, env: { ...base, ...runEnv(runDir, config), ...networkEnv(proxy.url, runDir, home), OPENCODE_PASSWORD: password },
+          });
+        } catch (error) {
+          await cleanUp();
+          return failedRun('CODING_AGENT_FAILED', { reason: 'server_not_ready' }, `${NAME} stopped with an error: ${(error as Error).message}`);
+        }
+        const cli = startCli(SANDBOX_EXEC, ['-f', clientSandbox, file, ...args(start, server.url)], {
+          cwd: start.folder, env: { ...base, ...clientEnv(runDir), OPENCODE_PASSWORD: password },
+        });
+        return attach(cli, server, start, cleanUp);
       } catch (error) {
-        cleanUp();
+        await cleanUp();
         throw error;
       }
     },
   };
 
-  function attach(cli: ReturnType<typeof startCli>, start: StartOptions, done: () => void): AgentRun {
+  function attach(cli: ReturnType<typeof startCli>, server: OpenCodeServer, start: StartOptions, done: () => Promise<void>): AgentRun {
     const parser = new OpenCodeParser(start.folder, start.mcp?.servers ?? []);
     const queue = new EventQueue<AgentEvent>();
-    const tracker = cli.pid ? new ProcessTracker(cli.pid) : null;
-    const tracking = setInterval(() => void tracker?.scan(), TRACK_EVERY_MS);
+    // Everything either started: the server's commands put themselves in process groups of their own.
+    const trackers = [cli.pid, server.pid].filter((pid): pid is number => pid !== undefined).map((pid) => new ProcessTracker(pid));
+    const scan = () => Promise.all(trackers.map((tracker) => tracker.scan()));
+    const kill = () => Promise.all(trackers.map((tracker) => tracker.signal('SIGKILL').catch(() => 0)));
+    const tracking = setInterval(() => void scan(), TRACK_EVERY_MS);
     tracking.unref();
     let unsupported = false;
 
-    /** Ends OpenCode and everything it started, in whatever process group, within 2 s. */
+    /** Ends OpenCode, its server and everything they started, in whatever process group, within 2 s. */
     const stopAll = async () => {
-      await tracker?.scan();
-      await cli.stop();
-      await tracker?.signal('SIGKILL');
+      await scan();
+      await Promise.all([cli.stop(), server.stop()]);
+      await kill();
     };
 
     const result = (async (): Promise<RunResult> => {
@@ -313,10 +390,12 @@ export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: 
         return await pump();
       } finally {
         clearInterval(tracking);
-        // Whatever it left running ends with the run.
-        await tracker?.signal('SIGKILL').catch(() => 0);
+        await scan();
+        await server.end();
+        // Whatever they left running ends with the run.
+        await kill();
         queue.end();
-        done();
+        await done();
       }
     })();
 

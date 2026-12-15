@@ -6,17 +6,20 @@ import { CREDENTIAL_PATHS, personalPaths, workspaceInPersonalFolder } from '../c
 /** macOS's sandbox tool, which Claude Code's own sandbox is built on too. */
 export const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
 
-/** Where every run's OpenCode keeps what it downloads (its terminal helper, ripgrep), ours only. */
-export function openCodeCacheFolder(home: string): string {
-  return path.join(home, 'Library', 'Caches', 'Unbiase Code', 'opencode');
-}
-
 /**
  * Saved credentials OpenCode may not read: the app's list for every CLI (UA-163), plus OpenCode's
- * own data folder, where it keeps the person's provider sign-ins.
+ * own data, state and config folders (the person's provider sign-ins, and the password of their
+ * own OpenCode server, which runs outside any sandbox), the Keychain files and the package
+ * managers' and git's token files.
  */
 export function credentialPaths(home: string): string[] {
-  return [...CREDENTIAL_PATHS.map((name) => path.join(home, name)), path.join(home, '.local', 'share', 'opencode')];
+  return [...CREDENTIAL_PATHS, '.local/share/opencode', '.local/state/opencode', '.config/opencode', 'Library/Keychains', '.npmrc', '.git-credentials', '.pypirc']
+    .map((name) => path.join(home, name));
+}
+
+/** The app's own profiles (its window's sign-in among them): "Unbiase Code", "Unbiase Code E2E" and the like. */
+export function appProfiles(home: string): string {
+  return `^${regexQuote(path.join(home, 'Library', 'Application Support', 'Unbiase Code'))}`;
 }
 
 function realPath(target: string): string {
@@ -28,6 +31,10 @@ function realPath(target: string): string {
 }
 
 const quote = (value: string) => JSON.stringify(value);
+const regexQuote = (value: string) => value.replace(/[\\^$.*+?()[\]{}|"#]/g, '\\$&');
+/** A path, and its real path when that differs (/var and /private/var). */
+const spellings = (target: string) => [...new Set([target, realPath(target)])];
+const subpaths = (targets: string[]) => targets.map((target) => `(subpath ${quote(target)})`).join('\n  ');
 
 /**
  * The folder's own git data, by its path and its real path, and where a .git file points
@@ -50,38 +57,135 @@ export function gitPaths(folder: string): string[] {
 }
 
 /**
- * The macOS sandbox the whole of OpenCode runs in, its server and every tool included. OpenCode's
- * own file tools follow a symlink in the folder to wherever it points, past OpenCode's check for
- * paths outside the folder (UA-127, found live); the sandbox checks the real path. So OpenCode
- * writes only in the folder (never its .git: gitPaths), its run's own folder (its config, data and
- * temporary files) and our cache folder for it; reads no saved credentials and no personal folders (the folder itself still
- * reads when it is in one); and can't ask another app (Terminal, Finder) to
- * do anything. It reaches the network itself: its model is there, and no tool it has at these
- * levels can use it.
+ * The system services a sandboxed process may ask for: those Claude Code's own sandbox allows
+ * (logging, fonts, directory lookups, certificate checks, preference reads), nothing else. The
+ * Keychain, the clipboard, Spotlight, Shortcuts, Launch Services and Apple events stay out of
+ * reach: each would act outside the sandbox on its behalf (UA-215, probed).
  */
-export function openCodeProfile(options: { folder: string; runDir: string; home: string; linkedOutside?: string[] }): string {
-  const writable = [...new Set([options.folder, realPath(options.folder), options.runDir, realPath(options.runDir), openCodeCacheFolder(options.home)])];
+export const SYSTEM_SERVICES = [
+  'com.apple.audio.systemsoundserver',
+  'com.apple.distributed_notifications@Uv3',
+  'com.apple.FontObjectsServer',
+  'com.apple.fonts',
+  'com.apple.logd',
+  'com.apple.lsd.mapdb',
+  'com.apple.PowerManagement.control',
+  'com.apple.system.logger',
+  'com.apple.system.notification_center',
+  'com.apple.system.opendirectoryd.libinfo',
+  'com.apple.system.opendirectoryd.membership',
+  'com.apple.bsd.dirhelper',
+  'com.apple.trustd.agent',
+  'com.apple.cfprefsd.agent',
+  'com.apple.cfprefsd.daemon',
+];
+
+/** What no process in either sandbox may do: reach other apps, their processes or system services. */
+function shutIn(): string {
+  return `(deny signal)
+(allow signal (target same-sandbox))
+(deny process-info*)
+(allow process-info* (target same-sandbox))
+(deny user-preference-write)
+(deny appleevent-send)
+(deny lsopen)
+(deny mach-lookup)
+(allow mach-lookup
+  ${SYSTEM_SERVICES.map((name) => `(global-name ${quote(name)})`).join('\n  ')})
+`;
+}
+
+/** Reads denied in both sandboxes: saved credentials, the app's profiles and the person's own folders. */
+function deniedReads(home: string): string {
+  return `(deny file-read*
+  ${subpaths([...credentialPaths(home), ...personalPaths(home)])}
+  (regex #"${appProfiles(home)}"))
+`;
+}
+
+const DEVICES = `(literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper")
+    (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$") (regex #"^/dev/fd/")`;
+
+export interface ProfileOptions {
+  folder: string;
+  runDir: string;
+  home: string;
+  /** Where the folder's links point outside it (linksOutside). */
+  linkedOutside?: string[];
+  /** Our proxy for the run: the only place on the network OpenCode and its commands may connect to. */
+  proxyPort: number;
+  /** The port OpenCode's server listens on: the only one anything in the sandbox may listen on. */
+  serverPort: number;
+  /** Folders of sockets the run's MCP servers listen on (the runner's, outside the sandbox). */
+  socketDirs?: string[];
+  /** The commands' shared cache folder (commandCacheFolder). */
+  commandCache: string;
+}
+
+/** The folders in a run's own folder OpenCode writes: not its config, the agent's note or the profiles. */
+export const RUN_WRITABLE = ['data', 'state', 'tmp', 'cache'];
+
+/**
+ * The macOS sandbox the whole of OpenCode runs in: its server, every tool, and at Edit files and
+ * run commands every command (UA-215). OpenCode's own file tools follow a symlink in the folder to
+ * wherever it points, past OpenCode's check for paths outside the folder (UA-127, found live); the
+ * sandbox checks the real path. So, at every level:
+ *
+ * - it writes only in the folder (never its .git: gitPaths), its run's data, state, temporary and
+ *   cache folders, and the commands' cache folder;
+ * - it reads no saved credentials, no personal folders (the folder itself still reads when it is in
+ *   one), not the app's own profiles, and nothing the folder's links point to outside it;
+ * - it connects only to our proxy on this Mac (which goes on only to the allowed hosts) and the
+ *   run's MCP sockets: no other port here, no other host, no DNS, no local socket such as
+ *   Docker's; and it listens only on its server's port;
+ * - it can't signal or look into a process outside the sandbox, write another app's preferences,
+ *   or ask another app or system service (Keychain, clipboard, Terminal, Finder) to do anything.
+ *
+ * OpenCode's client, which prints the run's events, runs apart, in clientProfile: so nothing in
+ * this sandbox can connect to the server's port, whatever it knows.
+ */
+export function openCodeProfile(options: ProfileOptions): string {
+  const { folder, runDir, home } = options;
+  const writable = [...spellings(folder), ...RUN_WRITABLE.flatMap((name) => spellings(path.join(runDir, name))), options.commandCache];
   const linked = options.linkedOutside ?? [];
   // A folder inside a personal folder (code in Documents) is read again: the last rule that matches wins.
-  const reopened = workspaceInPersonalFolder(options.folder, options.home);
+  const reopened = workspaceInPersonalFolder(folder, home);
+  const sockets = [...spellings(runDir), ...(options.socketDirs ?? []).flatMap(spellings)];
   return `(version 1)
 (allow default)
 (deny file-write*
   (require-not (require-any
     ${writable.map((root) => `(subpath ${quote(root)})`).join('\n    ')}
-    (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper")
-    (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$") (regex #"^/dev/fd/"))))
+    ${DEVICES})))
 (deny file-write*
-  ${gitPaths(options.folder).map((target) => `(subpath ${quote(target)})`).join('\n  ')})
-(deny file-read*
-  ${[...credentialPaths(options.home), ...personalPaths(options.home)].map((target) => `(subpath ${quote(target)})`).join('\n  ')})
-${reopened.length ? `(allow file-read*\n  ${reopened.map((target) => `(subpath ${quote(target)})`).join('\n  ')})\n` : ''}${linked.length ? `(deny file-read* file-write*\n  ${linked.map((target) => `(subpath ${quote(target)})`).join('\n  ')})\n` : ''}(deny appleevent-send)
-(deny lsopen)
-(deny mach-lookup
-  (global-name "com.apple.coreservices.appleevents")
-  (global-name "com.apple.coreservices.launchservicesd")
-  (global-name "com.apple.CoreServices.coreservicesd"))
-`;
+  ${subpaths(gitPaths(folder))})
+${deniedReads(home)}${reopened.length ? `(allow file-read*\n  ${subpaths(reopened)})\n` : ''}${linked.length ? `(deny file-read* file-write*\n  ${subpaths(linked)})\n` : ''}(deny network-outbound)
+(allow network-outbound
+  (remote ip ${quote(`localhost:${options.proxyPort}`)})
+  ${sockets.map((dir) => `(remote unix-socket (subpath ${quote(dir)}))`).join('\n  ')})
+(deny network-bind)
+(allow network-bind
+  (local ip ${quote(`localhost:${options.serverPort}`)})
+  ${spellings(runDir).map((dir) => `(local unix-socket (subpath ${quote(dir)}))`).join('\n  ')})
+${shutIn()}`;
+}
+
+/**
+ * The sandbox OpenCode's client runs in: it asks the server to run the prompt and prints what
+ * happens. It writes only its own folder, reads what the server's sandbox may, connects only to
+ * the server's port, and is shut in the same way.
+ */
+export function clientProfile(options: { clientDir: string; home: string; serverPort: number }): string {
+  return `(version 1)
+(allow default)
+(deny file-write*
+  (require-not (require-any
+    ${spellings(options.clientDir).map((root) => `(subpath ${quote(root)})`).join('\n    ')}
+    ${DEVICES})))
+${deniedReads(options.home)}(deny network-outbound)
+(allow network-outbound (remote ip ${quote(`localhost:${options.serverPort}`)}))
+(deny network-bind)
+${shutIn()}`;
 }
 
 /** Whether target is the folder or in it. */
