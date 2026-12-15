@@ -20,6 +20,7 @@ _HOST: dict[str, str] = {
     "CODING_AGENT_UNSUPPORTED_VERSION": "This version of {agent} isn't supported yet. Update Unbiase Code, or use a version it supports.",
     # The Mac app went quiet for 2 minutes while the coding agent worked.
     "CODING_AGENT_STOPPED": "The coding agent was stopped on the Mac.",
+    "CODING_AGENT_ONE_MODEL": "This message's Coding agent step is already running for another model. A coding agent runs on one model at a time.",
     "CODING_AGENT_DISCONNECTED": "The Mac app stopped responding while the coding agent worked.",
     # The step's time limit ran out; the Mac app is told to stop the agent.
     "CODING_AGENT_TIME_LIMIT": "The coding agent didn't finish within its {minutes}-minute time limit.",

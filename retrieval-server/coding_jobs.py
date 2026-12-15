@@ -92,6 +92,14 @@ _CREATE_STATEMENTS = (
     f"""
     CREATE INDEX IF NOT EXISTS {JOBS_TABLE}_status ON {JOBS_TABLE} (status)
     """,
+    # A chat turn sent to several models starts one run per model; a coding step does its work
+    # once per turn: the turn, step and pass key at most one job (UA-172).
+    f"""
+    ALTER TABLE {JOBS_TABLE} ADD COLUMN IF NOT EXISTS turn_key TEXT
+    """,
+    f"""
+    CREATE UNIQUE INDEX IF NOT EXISTS {JOBS_TABLE}_turn_key ON {JOBS_TABLE} (customer_id, turn_key) WHERE turn_key IS NOT NULL
+    """,
 )
 
 _pool = None
@@ -118,6 +126,10 @@ async def publish_events(job: dict, events: list[dict]) -> None:
 
 class JobNotFound(Exception):
     """No such job for this account and runner."""
+
+
+class TurnTaken(Exception):
+    """Another run of the same chat turn (another model) already has this step's job."""
 
 
 class JobNotRunning(Exception):
@@ -288,21 +300,27 @@ async def is_online(customer_id: str, runner_id: Optional[str]) -> bool:
 
 
 async def create_job(customer_id: str, run_id: str, node_id: str, runner_id: str, settings: dict,
-                     prompt: str, preferences: Optional[dict] = None, job_id: Optional[str] = None) -> dict:
+                     prompt: str, preferences: Optional[dict] = None, job_id: Optional[str] = None,
+                     turn_key: Optional[str] = None) -> dict:
     """A queued job for the run's runner. A durable run replays its node after a crash, so
-    the node passes a job_id derived from the run and step: creating it twice is harmless."""
+    the node passes a job_id derived from the run and step: creating it twice is harmless.
+    `turn_key` names the chat turn, step and pass; when another run (another model) already holds
+    it, nothing is created and TurnTaken is raised."""
     job_id = job_id or f"job_{uuid.uuid4().hex}"
     async with _pool.connection() as conn:
         cur = await conn.execute(
             f"""
-            INSERT INTO {JOBS_TABLE} (job_id, customer_id, run_id, node_id, runner_id, status, settings, prompt, preferences)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (job_id) DO NOTHING
+            INSERT INTO {JOBS_TABLE} (job_id, customer_id, run_id, node_id, runner_id, status, settings, prompt, preferences, turn_key)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT DO NOTHING
             """,
-            (job_id, customer_id, run_id, node_id, runner_id, QUEUED, Json(settings or {}), prompt, Json(preferences)),
+            (job_id, customer_id, run_id, node_id, runner_id, QUEUED, Json(settings or {}), prompt, Json(preferences), turn_key),
         )
         cur = await conn.execute(f"SELECT * FROM {JOBS_TABLE} WHERE job_id = %s", (job_id,))
-        return job_view(await cur.fetchone())
+        row = await cur.fetchone()
+    if row is None:
+        raise TurnTaken(turn_key or "")
+    return job_view(row)
 
 
 async def claim_next_job(customer_id: str, runner_id: str) -> Optional[dict]:
@@ -451,6 +469,18 @@ async def accept_events(customer_id: str, runner_id: str, job_id: str, events: l
     return job_view(updated), fresh
 
 
+def without_nul(value):
+    """The value with every NUL character in its text replaced by U+FFFD. Postgres can't store
+    NUL in text or jsonb, and a CLI's output (a binary file, a command's bytes) may carry one."""
+    if isinstance(value, str):
+        return value.replace("\x00", "\ufffd")
+    if isinstance(value, dict):
+        return {without_nul(k): without_nul(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [without_nul(v) for v in value]
+    return value
+
+
 async def _end(customer_id: str, job_id: str, target: str, runner_id: Optional[str],
                result: Optional[dict] = None, code: Optional[str] = None,
                params: Optional[dict] = None) -> dict:
@@ -478,6 +508,7 @@ async def _end(customer_id: str, job_id: str, target: str, runner_id: Optional[s
 
 async def finish_job(customer_id: str, runner_id: str, job_id: str, result: dict) -> dict:
     """The CLI finished: keep the result and resume the run with it."""
+    result = without_nul(result)
     row = await _end(customer_id, job_id, FINISHED, runner_id, result=result)
     await _notify(row, {"coding_job": job_id, "status": FINISHED, "result": result})
     return job_view(row)
@@ -486,6 +517,7 @@ async def finish_job(customer_id: str, runner_id: str, job_id: str, result: dict
 async def fail_job(customer_id: str, job_id: str, code: str, params: Optional[dict] = None,
                    runner_id: Optional[str] = None) -> dict:
     """The job could not run or broke off: resume the run with the failure."""
+    params = without_nul(params)
     row = await _end(customer_id, job_id, FAILED, runner_id, code=code, params=params)
     await _notify(row, {"coding_job": job_id, "status": FAILED, "code": code, "params": params or {}})
     return job_view(row)

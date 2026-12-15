@@ -248,6 +248,21 @@ class CodingJobTablesTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(coding_jobs.JobNotFound):
             await coding_jobs.accept_events("CUOTHER", self.runner, job["jobId"], [{"seq": 1}])
 
+    async def test_one_job_per_chat_turn_step_and_pass(self):
+        """The runs of one turn on two models share its turn: only the first gets the job."""
+        await coding_jobs.create_job(self.customer, "run_a", "code", self.runner, {}, "p", job_id="job_turn_a", turn_key="m1|code|1")
+        with self.assertRaises(coding_jobs.TurnTaken):
+            await coding_jobs.create_job(self.customer, "run_b", "code", self.runner, {}, "p", job_id="job_turn_b", turn_key="m1|code|1")
+        self.assertIsNone(await coding_jobs.get_job(self.customer, "job_turn_b"))
+        # A replay of the first run finds its own job again.
+        replay = await coding_jobs.create_job(self.customer, "run_a", "code", self.runner, {}, "p", job_id="job_turn_a", turn_key="m1|code|1")
+        self.assertEqual(replay["jobId"], "job_turn_a")
+        # The next pass of the step, another account, and runs with no turn are not held back.
+        await coding_jobs.create_job(self.customer, "run_a", "code", self.runner, {}, "p", job_id="job_turn_a2", turn_key="m1|code|2")
+        await coding_jobs.create_job("CU_other", "run_c", "code", self.runner, {}, "p", job_id="job_turn_c", turn_key="m1|code|1")
+        await coding_jobs.create_job(self.customer, "run_d", "code", self.runner, {}, "p", job_id="job_turn_d")
+        await coding_jobs.create_job(self.customer, "run_e", "code", self.runner, {}, "p", job_id="job_turn_e")
+
     async def test_finish_keeps_the_result_and_resumes_the_run(self):
         await self._job(run_id="run_finish")
         job = await coding_jobs.claim_next_job(self.customer, self.runner)
@@ -255,6 +270,25 @@ class CodingJobTablesTest(unittest.IsolatedAsyncioTestCase):
         view = await coding_jobs.finish_job(self.customer, self.runner, job["jobId"], result)
         self.assertEqual(view["status"], "finished")
         self.assertEqual(self.sent, [("run_finish", {"coding_job": job["jobId"], "status": "finished", "result": result})])
+
+    async def test_text_with_nul_is_kept_and_resumes_the_run(self):
+        """A binary file or a command's raw bytes can put NUL in a CLI's text; Postgres can't store it."""
+        await self._job(run_id="run_nul")
+        job = await coding_jobs.claim_next_job(self.customer, self.runner)
+        result = {"finalAnswer": "Done.", "diff": "Binary\x00file", "events": [{"text": "a\x00b"}]}
+        view = await coding_jobs.finish_job(self.customer, self.runner, job["jobId"], result)
+        self.assertEqual(view["status"], "finished")
+        kept = {"finalAnswer": "Done.", "diff": "Binary\ufffdfile", "events": [{"text": "a\ufffdb"}]}
+        self.assertEqual(self.sent, [("run_nul", {"coding_job": job["jobId"], "status": "finished", "result": kept})])
+        row = await coding_jobs.get_job(self.customer, job["jobId"])
+        self.assertEqual(row["result"], kept)
+
+    async def test_failure_params_with_nul_are_kept(self):
+        await self._job(run_id="run_nul_fail")
+        job = await coding_jobs.claim_next_job(self.customer, self.runner)
+        view = await coding_jobs.fail_job(self.customer, job["jobId"], "CODING_AGENT_FAILED", {"detail": "x\x00y"}, runner_id=self.runner)
+        self.assertEqual(view["status"], "failed")
+        self.assertEqual(self.sent[0][1]["params"], {"detail": "x\ufffdy"})
 
     async def test_a_job_ends_only_once(self):
         await self._job()

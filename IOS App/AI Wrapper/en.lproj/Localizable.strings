@@ -2332,6 +2332,7 @@
 "serverMessages.CODING_AGENT_WORKSPACE_MISSING" = "This Mac has no folder for the workspace '{{workspace}}'.";
 "serverMessages.CODING_AGENT_FAILED" = "The coding agent stopped with an error.";
 "serverMessages.CODING_AGENT_STOPPED" = "The coding agent was stopped on the Mac.";
+"serverMessages.CODING_AGENT_ONE_MODEL" = "This message's Coding agent step is already running for another model. A coding agent runs on one model at a time.";
 "serverMessages.CODING_AGENT_DISCONNECTED" = "The Mac app stopped responding while the coding agent worked.";
 "serverMessages.CODING_AGENT_TIME_LIMIT" = "The coding agent didn't finish within its {{minutes}}-minute time limit.";
 "serverMessages.CODING_AGENT_MODEL_UNKNOWN" = "{{agent}} doesn't know the model '{{model}}'. Choose another model in the step.";

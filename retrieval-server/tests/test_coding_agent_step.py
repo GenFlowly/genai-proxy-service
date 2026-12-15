@@ -106,6 +106,22 @@ class NodeTest(unittest.IsolatedAsyncioTestCase):
         settings = self.create.await_args.args[4]
         self.assertEqual((settings["stepName"], settings["agentName"]), ("Fix the build", "Site fixer"))
 
+    async def test_the_job_is_keyed_by_the_chat_turn_step_and_pass(self):
+        await self._run(_state(turn_id="msg_1"))
+        self.assertEqual(self.create.await_args.kwargs["turn_key"], f"msg_1|{NODE}|1")
+        await self._run(_state())
+        self.assertIsNone(self.create.await_args.kwargs["turn_key"])
+
+    async def test_another_models_run_of_the_same_turn_fails_with_one_model(self):
+        node = coding_agent.coding_agent(NODE)
+        with patch.object(coding_jobs, "get_job", AsyncMock(return_value=None)), \
+                patch.object(coding_jobs, "is_online", AsyncMock(return_value=True)), \
+                patch.object(coding_jobs, "create_job", AsyncMock(side_effect=coding_jobs.TurnTaken("msg_1"))), \
+                patch.object(coding_agent, "interrupt", lambda value: self.fail("must not wait")):
+            with self.assertRaises(coding_agent.CodingAgentError) as caught:
+                await node(_state(turn_id="msg_1"), RUN_CONFIG)
+        self.assertEqual(caught.exception.code, "CODING_AGENT_ONE_MODEL")
+
     async def test_a_resumed_step_finds_its_job_and_creates_none(self):
         await self._run(_state(), job={"job_id": "existing", "status": "finished"}, online=False)
         self.create.assert_not_awaited()
