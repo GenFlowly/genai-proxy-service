@@ -5,7 +5,7 @@ import os from 'os';
 import path from 'path';
 import { FAKE_CLI_PATH, fixturePath } from '../fake-cli/fakeCli';
 import { contractJob, FakeServer } from '../fake-server/fakeServer';
-import { launchApp, LaunchedApp, LIVE, runnerState, screenshotOnFailure, windowTitled } from './app';
+import { closeApp, JOB_TEST_MS, jobEnded, launchApp, LaunchedApp, LIVE, runDialog, runFoldersOf, runnerState, screenshotOnFailure } from './app';
 
 function gitRepo(): string {
   const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-ws-')));
@@ -35,8 +35,6 @@ function openCodeEnv(fixture: string, repo: string): Record<string, string> {
   };
 }
 
-const runFolders = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('unbiase-opencode-') || name.startsWith('unbiase-mcp-'));
-
 test.describe('OpenCode jobs, CI mode', () => {
   test.skip(LIVE, 'CI mode only');
 
@@ -51,19 +49,18 @@ test.describe('OpenCode jobs, CI mode', () => {
 
   test.afterEach(async ({}, testInfo) => {
     await screenshotOnFailure(launched?.window, testInfo);
-    await launched?.app.close();
+    await closeApp(launched?.app);
     launched = undefined;
     await server.stop();
     fs.rmSync(repo, { recursive: true, force: true });
   });
 
   test('a step using OpenCode runs end to end: the run dialog offers Read only and Edit files and says why, the edit, events and result arrive', async () => {
-    test.setTimeout(90_000);
-    const before = runFolders();
+    test.setTimeout(JOB_TEST_MS);
     const job = server.queueJob(contractJob({ jobId: 'job_e2e_opencode', prompt: 'Add a line to README.md, then run git status.', preferences: { ...SAVED_FOR_CHAT, level: null, source: 'none' } }, SETTINGS));
     launched = await launchApp({ startUrl: `${server.url}/`, env: openCodeEnv('edit-files', repo) });
 
-    const dialog = await windowTitled(launched.app, 'Run OpenCode?');
+    const dialog = await runDialog(launched.app, job, 'Run OpenCode?');
     await expect(dialog.getByText('OpenCode', { exact: true })).toBeVisible();
     await expect(dialog.locator('input[name=level]')).toHaveCount(2);
     await expect(dialog.locator('input[name=level][value=edit]')).toBeChecked();
@@ -72,28 +69,27 @@ test.describe('OpenCode jobs, CI mode', () => {
     await dialog.locator('input[name=remember][value=run]').check();
     await dialog.getByRole('button', { name: 'Run' }).click();
 
-    await expect.poll(() => job.status, { timeout: 30_000 }).toBe('finished');
+    await jobEnded(job, 'finished', Date.now());
     expect(job.start).toMatchObject({ folder: repo, agentVersion: '2.5.1', level: 'edit' });
     expect(job.events.map((e) => e.type)).toEqual(['message', 'command', 'file_read', 'file_edit', 'command', 'command', 'file_read', 'message', 'usage', 'final']);
     expect(job.events.filter((e) => e.type === 'command').map((e) => e.status)).toEqual(['refused', 'refused', 'refused']);
     expect(job.events.find((e) => e.type === 'file_edit')).toMatchObject({ path: 'README.md' });
     expect(job.result).toMatchObject({ exitStatus: 0, filesChanged: [{ path: 'README.md', added: 2, removed: 0 }] });
     expect(job.result!.diff).toContain('+Hello from the spike.');
-    expect(runFolders()).toEqual(before);
+    expect(runFoldersOf(launched)).toEqual([]);
   });
 
   test('a saved "Edit files and run commands" runs OpenCode at Edit files, and says it was capped', async () => {
-    test.setTimeout(60_000);
+    test.setTimeout(JOB_TEST_MS);
     const job = server.queueJob(contractJob({ jobId: 'job_e2e_opencode_capped', preferences: { ...SAVED_FOR_CHAT, level: 'edit_and_run' } }, SETTINGS));
     launched = await launchApp({ startUrl: `${server.url}/`, env: openCodeEnv('edit-files', repo) });
-    await expect.poll(() => job.status, { timeout: 30_000 }).toBe('finished');
+    await jobEnded(job, 'finished');
     expect(job.start).toMatchObject({ level: 'edit', approval: { source: 'chat', cappedFrom: 'edit_and_run' } });
   });
 
   test("the same MCP servers as Claude Code's, with no setup: a connector's call goes through the bridge, a local server's runs with its secret", async () => {
-    test.setTimeout(60_000);
+    test.setTimeout(JOB_TEST_MS);
     const secret = ['tok', 'E2E', 'opencode', String(Date.now())].join('_');
-    const before = runFolders();
     const job = server.queueJob(contractJob({
       jobId: 'job_e2e_opencode_mcp',
       preferences: { ...SAVED_FOR_CHAT, level: 'read', mcpServers: [
@@ -105,13 +101,13 @@ test.describe('OpenCode jobs, CI mode', () => {
       ...openCodeEnv('mcp', repo),
       GENFLOWLY_TEST_SECRETS: JSON.stringify({ 'lms_fake/FAKE_TOKEN': secret }),
     } });
-    await expect.poll(() => job.status, { timeout: 30_000 }).toBe('finished');
+    await jobEnded(job, 'finished');
 
     expect(job.mcpCalls).toEqual([{ connector: 'mcp-github', tool: 'search_code', arguments: { q: 'agentPath' } }]);
     expect(job.events.filter((e) => e.type === 'tool')).toEqual([expect.objectContaining({
       tool: 'mcp__fake-local__secret_present', server: 'fake-local', status: 'used', text: `FAKE_TOKEN is set (${secret.length} characters)`,
     })]);
-    expect(runFolders()).toEqual(before);
+    expect(runFoldersOf(launched)).toEqual([]);
     const logs = fs.readFileSync(path.join((await runnerState(launched.app)).logs, 'runner.log'), 'utf8');
     expect(`${logs}${JSON.stringify(job.events)}${JSON.stringify(server.requests)}`).not.toContain(secret);
   });
