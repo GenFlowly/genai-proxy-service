@@ -58,6 +58,10 @@ async function connect(server: McpStdioServer): Promise<Client> {
   return client;
 }
 
+// A test starts node for the local server and for each relay: on a busy Mac that takes more than
+// Jest's 5 s default. 30 s, as the other tests that start MCP servers have.
+jest.setTimeout(30_000);
+
 const textOf = (result: unknown) => ((result as { content: { text: string }[] }).content ?? []).map((c) => c.text).join('');
 
 describe('McpHost', () => {

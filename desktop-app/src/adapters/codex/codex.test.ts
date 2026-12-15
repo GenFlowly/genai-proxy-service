@@ -167,6 +167,7 @@ describe('Codex: the run', () => {
   });
   afterEach(() => {
     process.env = { ...saved };
+    jest.restoreAllMocks();
     fs.rmSync(folder, { recursive: true, force: true });
   });
 
@@ -184,6 +185,8 @@ describe('Codex: the run', () => {
   it("passes on Codex's own variables, never the app's; at Edit files and run commands, a temporary folder of the run's own and the commands' cache", async () => {
     process.env.CODEX_HOME = '/Users/someone/.codex-work';
     process.env.GENFLOWLY_SECRET_THING = 'nope';
+    // A temp folder of the test's own: the e2e suite and other test runs on this Mac make unbiase-codex- folders too.
+    jest.spyOn(os, 'tmpdir').mockReturnValue(fs.mkdtempSync(path.join(folder, 'tmp-')));
     const before = new Set(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('unbiase-codex-')));
     const read = await envSeen('read');
     expect(read.CODEX_HOME).toBe('/Users/someone/.codex-work');

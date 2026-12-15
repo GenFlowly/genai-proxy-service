@@ -30,7 +30,8 @@
  * fixtures (such as {"--version": "version.jsonl", "auth status": "auth-signed-in.jsonl"}), answers
  * those commands from their own fixtures, for an adapter's check. Every argument it was started
  * with is printed first, on stderr, as {"argv": [...]}, so tests can check the command line an
- * adapter built.
+ * adapter built. With FAKE_CLI_SAY_ON_STOP set, an onStop step prints {"onStop": true} on stderr once
+ * SIGTERM does what it says, so a test can stop it then, not after a guessed time.
  */
 const fs = require('fs');
 const path = require('path');
@@ -105,6 +106,7 @@ async function main() {
         for (const line of step.onStop.stdout ?? []) process.stdout.write(line + '\n');
         process.exit(step.onStop.exit ?? 143);
       });
+      if (process.env.FAKE_CLI_SAY_ON_STOP) process.stderr.write(JSON.stringify({ onStop: true }) + '\n');
     }
     if (step.delayMs) await sleep(step.delayMs);
     if (step.stdout !== undefined) process.stdout.write(step.stdout + '\n');

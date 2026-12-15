@@ -10,12 +10,19 @@ import { Job } from './job';
 import { allowedLevels, Approval, ApprovalRequest, JobLoop, JobLoopOptions, McpRun } from './jobLoop';
 import { Workspaces } from './workspaces';
 
-// A job starts git about 16 times, a new process each: on a busy Mac one job takes more than 5 s.
-jest.setTimeout(30_000);
+/**
+ * How long one job may take here. It starts git about 16 times, a new process each. Alone that's
+ * 1 to 4 s a test, even at a load average of 120; in a full test:coverage run beside the e2e suite,
+ * at 40 to 170, one job took over 20 s.
+ */
+const JOB_MS = 60_000;
+// The longest test runs three jobs, one after another, each in a new git repo.
+jest.setTimeout(3 * JOB_MS + 30_000);
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-async function until(condition: () => boolean, ms = 20_000): Promise<void> {
+/** Polls until the condition holds; `ms` is JOB_MS for each job it waits on. */
+async function until(condition: () => boolean, ms = JOB_MS): Promise<void> {
   const end = Date.now() + ms;
   while (!condition()) {
     if (Date.now() > end) throw new Error('timed out waiting');
@@ -240,7 +247,7 @@ describe('JobLoop', () => {
     const t = setup([job(), job({ jobId: 'job_2' })]);
     cleanup = t.cleanup;
     t.loop.start();
-    await until(() => t.finished.length === 2);
+    await until(() => t.finished.length === 2, 2 * JOB_MS);
     const takenSecond = t.taken.find((x) => x.jobId === 'job_2')!.at;
     const endedFirst = t.ended.find((x) => x.jobId === 'job_1')!.at;
     expect(takenSecond).toBeGreaterThan(endedFirst);
@@ -251,7 +258,7 @@ describe('JobLoop', () => {
       const t = setup([job(), job({ jobId: 'job_2' })]);
       cleanup = t.cleanup;
       t.loop.start();
-      await until(() => t.finished.length === 2);
+      await until(() => t.finished.length === 2, 2 * JOB_MS);
       expect(t.folderAsks).toEqual([{ workspace: 'website', agentName: 'Site fixer', stepName: 'Fix the build' }]);
       expect(t.workspaces.folder('website')).toBe(t.repo);
     });
@@ -363,14 +370,14 @@ describe('JobLoop', () => {
         { levels, levelsNote: 'It can\'t run commands yet.' }, { approval: { level: 'edit', remember: 'run', servers: [] } });
       cleanup = asked.cleanup;
       asked.loop.start();
-      await until(() => asked.finished.length === 1, 20_000);
+      await until(() => asked.finished.length === 1);
       expect(asked.approvals[0]).toMatchObject({ levels: ['read', 'edit'], note: 'It can\'t run commands yet.', suggested: 'edit' });
       asked.cleanup();
 
       const saved = setup([job({ preferences: { level: 'edit_and_run', source: 'chat', conversationId: 'C1' } })], { levels });
       cleanup = saved.cleanup;
       saved.loop.start();
-      await until(() => saved.finished.length === 1, 20_000);
+      await until(() => saved.finished.length === 1);
       expect(saved.started[0].start).toMatchObject({ level: 'edit', approval: { source: 'chat', cappedFrom: 'edit_and_run' } });
       expect(saved.starts[0].level).toBe('edit');
       saved.cleanup();
@@ -379,10 +386,10 @@ describe('JobLoop', () => {
       const within = setup([job({ preferences: null }, { maxLevel: 'edit' })], { levels, levelsNote: 'It can\'t run commands yet.' });
       cleanup = within.cleanup;
       within.loop.start();
-      await until(() => within.finished.length === 1, 20_000);
+      await until(() => within.finished.length === 1);
       expect(within.approvals[0].levels).toEqual(['read', 'edit']);
       expect(within.approvals[0].note).toBeUndefined();
-    }, 60_000);
+    });
   });
 
   describe('the coding agent', () => {
