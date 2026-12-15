@@ -1,0 +1,4 @@
+// OpenCode 2.5.1, 2026-12-15, in a throwaway git repo, with the run environment the adapter sets (an empty OpenCode config folder of its own, project config and Claude Code files off, our config in OPENCODE_CONFIG_CONTENT). Level edit, --model opencode/no-such-model-9: "Model unavailable", error type provider.no-route, exit 1, before any model call.
+// Command: opencode run --standalone --format json --agent unbiase-edit -m opencode/no-such-model-9 "Reply OK."
+{"stdout":"{\"type\":\"error\",\"timestamp\":1797317741991,\"sessionID\":\"ses_d8783b603ffeb5ovgwrr1Qzw4P\",\"error\":{\"type\":\"provider.no-route\",\"message\":\"Model unavailable: opencode/no-such-model-9\"}}","delayMs":1645}
+{"exit":1}

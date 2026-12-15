@@ -2,6 +2,7 @@ import { app, BrowserWindow, Menu, nativeImage, session, shell, Tray } from 'ele
 import os from 'os';
 import path from 'path';
 import { createClaudeCodeAdapter } from '../adapters/claude-code';
+import { createOpenCodeAdapter } from '../adapters/opencode';
 import { AdapterRegistry } from '../adapters/registry';
 import { RunnerApi } from '../runner/api';
 import { JobLoop } from '../runner/jobLoop';
@@ -299,7 +300,10 @@ async function start(): Promise<void> {
 
   // Unpackaged runs may pass the fake coding CLI its fixture; a packaged app passes nothing of its own.
   const passEnv = !app.isPackaged ? (process.env.GENFLOWLY_CLI_PASS_ENV ?? '').split(',').filter(Boolean) : [];
-  const adapters = new AdapterRegistry([createClaudeCodeAdapter({ isPackaged: app.isPackaged, passEnv })]);
+  const adapters = new AdapterRegistry([
+    createClaudeCodeAdapter({ isPackaged: app.isPackaged, passEnv }),
+    createOpenCodeAdapter({ isPackaged: app.isPackaged, passEnv }),
+  ]);
   const { openPreferences } = startRunner(config, runnerId, adapters);
   Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate(app.getName(), opener, openPreferences)));
   createMainWindow(config);

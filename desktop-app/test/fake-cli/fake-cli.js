@@ -10,11 +10,19 @@
  *                                             and print {"childPid": <pid>}
  *   {"spawnChild": {"pidFile": "child.pid"}}  the same, writing the pid to that file in the
  *                                             working folder instead (output stays the CLI's)
+ *   {"spawnChild": {"pidFile": "c.pid", "detached": true}}   the child in a process group of its
+ *                                             own, as OpenCode starts its server and commands
  *   {"sleepMs": 60000}                        wait, for Stop and time-limit tests
  *   {"mcpCall": {"server": "github", "tool": "search_code", "arguments": {}, "id": "toolu_1"}}
  *                                             call a tool on a server from the --mcp-config it
  *                                             was given, really, and print the call and its
  *                                             result as Claude Code's stream-json does
+ *   {"mcpCall": {..., "format": "opencode"}}   the same from OpenCode's config (the mcp.servers
+ *                                             of OPENCODE_CONFIG_CONTENT), printed as OpenCode's
+ *                                             run --format json does
+ *   {"shell": "git status"}                   run a command the way OpenCode does: with the shell
+ *                                             its config names (OPENCODE_CONFIG_CONTENT's shell, the
+ *                                             sandboxed one), as `<shell> +o nomatch -c <command>`
  *   {"onStop": {"stdout": ["<line>"], "exit": 143}}   from here on, SIGTERM prints these lines
  *                                             and exits with this code, as the real CLI does
  *   {"exit": 0}                               end with this code
@@ -29,20 +37,32 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Calls a tool the way Claude Code does: starts the server from the MCP setup and talks MCP to it. */
-async function mcpCall({ server, tool, arguments: input = {}, id }) {
+/** The server's command from the CLI's MCP setup: Claude Code's --mcp-config, or OpenCode's config. */
+function mcpServer(server, format) {
+  if (format === 'opencode') {
+    const entry = (JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}').mcp?.servers ?? {})[server];
+    return entry && { command: entry.command[0], args: entry.command.slice(1), env: entry.environment };
+  }
+  const argv = process.argv.slice(2);
+  return JSON.parse(fs.readFileSync(argv[argv.indexOf('--mcp-config') + 1], 'utf8')).mcpServers[server];
+}
+
+/** Calls a tool the way the CLI does: starts the server from the MCP setup and talks MCP to it. */
+async function mcpCall({ server, tool, arguments: input = {}, id, format }) {
   const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
   const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
-  const argv = process.argv.slice(2);
-  const config = JSON.parse(fs.readFileSync(argv[argv.indexOf('--mcp-config') + 1], 'utf8')).mcpServers[server];
+  const config = mcpServer(server, format);
   if (!config) throw new Error(`no MCP server ${server} in the setup`);
   const name = `mcp__${server}__${tool}`;
-  process.stdout.write(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } }) + '\n');
+  if (format !== 'opencode') {
+    process.stdout.write(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } }) + '\n');
+  }
   const client = new Client({ name: 'fake-cli', version: '1.0.0' });
+  const start = Date.now();
   let result;
   try {
     await client.connect(new StdioClientTransport({ command: config.command, args: config.args, env: { ...process.env, ...config.env }, stderr: 'ignore' }));
@@ -51,6 +71,13 @@ async function mcpCall({ server, tool, arguments: input = {}, id }) {
     result = { content: [{ type: 'text', text: String(error.message) }], isError: true };
   } finally {
     await client.close().catch(() => undefined);
+  }
+  if (format === 'opencode') {
+    const text = (result.content ?? []).map((part) => part.text ?? '').join('');
+    const time = { start, end: Date.now() };
+    const state = result.isError ? { status: 'error', input, error: text, time } : { status: 'completed', input, output: text, title: `${server}_${tool}`, time };
+    process.stdout.write(JSON.stringify({ type: 'tool_use', timestamp: time.end, part: { type: 'tool', id, tool: `${server}_${tool}`, state } }) + '\n');
+    return;
   }
   process.stdout.write(JSON.stringify({
     type: 'user',
@@ -92,11 +119,16 @@ async function main() {
       fs.appendFileSync(target, step.write.append ?? '');
     }
     if (step.spawnChild) {
-      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: step.spawnChild.detached === true });
       if (step.spawnChild.pidFile) fs.writeFileSync(path.resolve(process.cwd(), step.spawnChild.pidFile), String(child.pid));
       else process.stdout.write(JSON.stringify({ childPid: child.pid }) + '\n');
     }
     if (step.mcpCall) await mcpCall(step.mcpCall);
+    if (step.shell !== undefined) {
+      const shell = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}').shell;
+      if (!shell) throw new Error('no shell in the OpenCode config');
+      spawnSync(shell, ['+o', 'nomatch', '-c', step.shell], { stdio: 'ignore', timeout: 30000 });
+    }
     if (step.sleepMs) await sleep(step.sleepMs);
     if (step.exit !== undefined) process.exit(step.exit);
   }

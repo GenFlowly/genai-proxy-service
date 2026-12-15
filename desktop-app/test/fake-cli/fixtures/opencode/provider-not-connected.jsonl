@@ -1,0 +1,4 @@
+// OpenCode 2.5.1, 2026-12-15, in a throwaway git repo, with the run environment the adapter sets (an empty OpenCode config folder of its own, project config and Claude Code files off, our config in OPENCODE_CONFIG_CONTENT). Level edit, --model anthropic/claude-haiku-4-5 with no Anthropic sign-in in OpenCode: the same "Model unavailable" (provider.no-route) as an unknown model, exit 1. OpenCode has no "not signed in" state of its own: its free models need none, and a provider it isn't connected to is a model it can't use.
+// Command: opencode run --standalone --format json --agent unbiase-edit -m anthropic/claude-haiku-4-5 "Reply OK."
+{"stdout":"{\"type\":\"error\",\"timestamp\":1797317744315,\"sessionID\":\"ses_d8783ae24ffeH6NiDh4dF7OMAc\",\"error\":{\"type\":\"provider.no-route\",\"message\":\"Model unavailable: anthropic/claude-haiku-4-5\"}}","delayMs":2048}
+{"exit":1}
