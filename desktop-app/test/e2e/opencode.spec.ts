@@ -20,9 +20,14 @@ function gitRepo(): string {
 const SETTINGS = { agent: 'opencode', workspace: 'demo', stepName: 'Fix the build', agentName: 'Site fixer' };
 const SAVED_FOR_CHAT = { level: 'edit_and_run', source: 'chat', conversationId: 'C1', projectId: 'P1', agentId: null };
 
-/** OpenCode is the fake CLI too, answering its version from the recorded fixture. */
+/**
+ * OpenCode is the fake CLI too, answering its version from the recorded fixture. Claude Code isn't
+ * installed here: its check would otherwise ask the fake CLI for a sign-in these answers don't have,
+ * and replay the job's fixture in the app's own folder.
+ */
 function openCodeEnv(fixture: string, repo: string): Record<string, string> {
   return {
+    GENFLOWLY_CLI_PATH_CLAUDE_CODE: path.join(os.tmpdir(), 'no-claude-code-here'),
     GENFLOWLY_CLI_PATH_OPENCODE: FAKE_CLI_PATH,
     FAKE_CLI_ANSWERS: JSON.stringify({ '--version': fixturePath('opencode', 'version') }),
     FAKE_CLI_FIXTURE: fixturePath('opencode', fixture),
