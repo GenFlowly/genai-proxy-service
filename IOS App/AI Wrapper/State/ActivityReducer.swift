@@ -6,7 +6,7 @@ import Foundation
 
 enum ActivityTurnStatus: Equatable { case live, done, stopped, failed }
 enum ActivityStepStatus: Equatable { case running, done, stopped, failed }
-enum ActivityPhaseID: String, CaseIterable { case setup, memory, plan, search, reason, answer }
+enum ActivityPhaseID: String, CaseIterable { case setup, memory, plan, search, coding, reason, answer }
 enum ActivityToolFamily: Equatable { case search, knowledge, subagent, plan, files, other }
 enum ActivityCallStatus: Equatable { case running, done, skipped, denied, failed, stopped }
 
@@ -284,7 +284,7 @@ func reduceActivity(
             if let node = event.node, let branch = event.branch { renumbers["\(node)#\(branch)"] = event.renumber ?? [:] }
         case .turnEnd:
             turnEnd = event
-        case .turnStart, .stepPrompt, .stepText, .stepBranch, .stepRoute:
+        case .turnStart, .stepPrompt, .stepText, .stepBranch, .stepRoute, .stepCoding:
             break
         }
     }
@@ -467,6 +467,8 @@ func reduceActivity(
         }
 
         if step.forEach != nil, step.kind != "tools" { continue }
+        // A coding agent's work shows in the thinking panel's own row, not as a beat.
+        if step.kind == "coding" { continue }
 
         switch step.kind {
         case "memory":
@@ -676,6 +678,9 @@ private func phasesOf(
             if live { running = .search }
         case "input", "approval":
             ms[.setup, default: 0] += duration
+        case "coding":
+            ms[.coding, default: 0] += duration
+            if live { running = .coding }
         default:
             let first = step.firstTokenMs
             if step === finalAnswer, let first, first <= duration {
@@ -729,6 +734,7 @@ private func currentOf(
     switch open.kind {
     case "memory": return .memory
     case "input", "approval": return .input
+    case "coding": return .tool(name: open.name)
     case "tools":
         let calls = callsOf(open)
         let next = calls.first { $0.status == .running } ?? calls.first

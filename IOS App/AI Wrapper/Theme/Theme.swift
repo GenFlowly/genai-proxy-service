@@ -66,6 +66,8 @@ enum AppTheme {
         static let accentOrange = dynamic(light: "#D9480F", dark: "#FF8A3D")
         static let accentLime = dynamic(light: "#5C8D1B", dark: "#A3D65C")
         static let accentCyan = dynamic(light: "#0E7C86", dark: "#3EC9D6")
+        // A coding agent's work (the Coding agent step and its lane)
+        static let accentFuchsia = dynamic(light: "#C2189F", dark: "#FF6FDC")
 
         /// TextContainer code blocks: `surface-inset` in light, `surface` in dark.
         static let codeSurface = UIColor { $0.userInterfaceStyle == .dark ? surface.resolvedColor(with: $0) : surfaceInset.resolvedColor(with: $0) }
@@ -126,6 +128,7 @@ enum AppTheme {
     static let accentOrange = Color(uiColor: UI.accentOrange)
     static let accentLime = Color(uiColor: UI.accentLime)
     static let accentCyan = Color(uiColor: UI.accentCyan)
+    static let accentFuchsia = Color(uiColor: UI.accentFuchsia)
 
     // Composites the web also derives from the palette
     static let codeSurface = Color(uiColor: UI.codeSurface)

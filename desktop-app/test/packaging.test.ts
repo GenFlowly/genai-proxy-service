@@ -46,9 +46,20 @@ describe('the manifest', () => {
       appCategoryType: 'public.app-category.developer-tools',
       appCopyright: 'Copyright © 2026 Unbiase AI',
       platform: 'darwin',
-      extendInfo: { LSMinimumSystemVersion: '12.0', ITSAppUsesNonExemptEncryption: false, ElectronTeamID: 'FQ229A9NBM' },
+      extendInfo: { LSMinimumSystemVersion: '13.0', ITSAppUsesNonExemptEncryption: false, ElectronTeamID: 'FQ229A9NBM' },
     });
     expect(packaging.packagerOptions('production', { now: NOW }).buildVersion).toBe(version);
+  });
+
+  it("asks for at least the macOS the bundled Electron needs, so a Mac it can't run on can't install it", () => {
+    const plist = fs.readFileSync(require.resolve('electron/dist/Electron.app/Contents/Info.plist'), 'utf8');
+    const electronMinimum = /<key>LSMinimumSystemVersion<\/key>\s*<string>([\d.]+)<\/string>/.exec(plist)![1];
+    const extendInfo = packaging.packagerOptions('production', { now: NOW }).extendInfo as { LSMinimumSystemVersion: string };
+    const rank = (v: string) => {
+      const [major, minor = 0] = v.split('.').map(Number);
+      return major * 100 + minor;
+    };
+    expect(rank(extendInfo.LSMinimumSystemVersion)).toBeGreaterThanOrEqual(rank(electronMinimum));
   });
 
   it("sets Electron's fuses before signing: no running as Node, only its own checked app.asar", () => {

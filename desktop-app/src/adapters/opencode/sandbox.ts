@@ -30,11 +30,31 @@ function realPath(target: string): string {
 const quote = (value: string) => JSON.stringify(value);
 
 /**
+ * The folder's own git data, by its path and its real path, and where a .git file points
+ * ("gitdir: …"). git runs commands its config and hooks name, and the runner and the person run git
+ * in the folder outside any sandbox (UA-226), so OpenCode may write none of it. .git itself is
+ * included, so it can't be renamed, replaced or made either.
+ */
+export function gitPaths(folder: string): string[] {
+  const paths = [folder, realPath(folder)].map((root) => path.join(root, '.git'));
+  try {
+    const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(fs.readFileSync(path.join(folder, '.git'), 'utf8'));
+    if (pointer) {
+      const dir = path.resolve(folder, pointer[1]);
+      paths.push(dir, realPath(dir));
+    }
+  } catch {
+    // .git is a folder, or there's none: nothing more.
+  }
+  return [...new Set(paths)];
+}
+
+/**
  * The macOS sandbox the whole of OpenCode runs in, its server and every tool included. OpenCode's
  * own file tools follow a symlink in the folder to wherever it points, past OpenCode's check for
  * paths outside the folder (UA-127, found live); the sandbox checks the real path. So OpenCode
- * writes only in the folder, its run's own folder (its config, data and temporary files) and our
- * cache folder for it; reads no saved credentials and no personal folders (the folder itself still
+ * writes only in the folder (never its .git: gitPaths), its run's own folder (its config, data and
+ * temporary files) and our cache folder for it; reads no saved credentials and no personal folders (the folder itself still
  * reads when it is in one); and can't ask another app (Terminal, Finder) to
  * do anything. It reaches the network itself: its model is there, and no tool it has at these
  * levels can use it.
@@ -51,6 +71,8 @@ export function openCodeProfile(options: { folder: string; runDir: string; home:
     ${writable.map((root) => `(subpath ${quote(root)})`).join('\n    ')}
     (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper")
     (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$") (regex #"^/dev/fd/"))))
+(deny file-write*
+  ${gitPaths(options.folder).map((target) => `(subpath ${quote(target)})`).join('\n  ')})
 (deny file-read*
   ${[...credentialPaths(options.home), ...personalPaths(options.home)].map((target) => `(subpath ${quote(target)})`).join('\n  ')})
 ${reopened.length ? `(allow file-read*\n  ${reopened.map((target) => `(subpath ${quote(target)})`).join('\n  ')})\n` : ''}${linked.length ? `(deny file-read* file-write*\n  ${linked.map((target) => `(subpath ${quote(target)})`).join('\n  ')})\n` : ''}(deny appleevent-send)

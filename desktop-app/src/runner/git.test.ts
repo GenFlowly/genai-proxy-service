@@ -108,3 +108,150 @@ describe('git before and after a run', () => {
     expect(cutBytes('hi', 10)).toEqual({ text: 'hi', cut: false });
   });
 });
+
+/**
+ * A folder's own git config is written by whoever worked in it, the agent included (UA-226), and
+ * git runs commands it names. The runner's git runs outside every sandbox, so it must run none.
+ */
+describe("git config in the folder can't make the runner run anything", () => {
+  let root: string;
+  let folder: string;
+  let marks: string;
+  const run = (...args: string[]) => execFileSync('git', args, { cwd: folder }).toString().trim();
+  /** A command that leaves a marker named after it, passing its input through as a filter would. */
+  const command = (name: string, body = '') => {
+    const file = path.join(marks, `${name}.sh`);
+    fs.writeFileSync(file, `#!/bin/sh\ntouch '${path.join(marks, name)}'\n${body}`, { mode: 0o755 });
+    return file;
+  };
+  const ran = () => fs.readdirSync(marks).filter((name) => !name.endsWith('.sh')).sort();
+  /** Snapshot before, the agent's edit, the outcome after: everything the runner does with git. */
+  const runnerGit = async (edit: () => void = () => fs.appendFileSync(path.join(folder, 'README.md'), 'Edited.\n')) => {
+    const before = await snapshot(folder);
+    edit();
+    return { before, result: await outcome(folder, before) };
+  };
+
+  beforeEach(() => {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'git-config-')));
+    folder = path.join(root, 'repo');
+    marks = path.join(root, 'marks');
+    fs.mkdirSync(folder);
+    fs.mkdirSync(marks);
+    run('init', '-q', '-b', 'main');
+    fs.writeFileSync(path.join(folder, 'README.md'), '# Demo\n');
+    fs.writeFileSync(path.join(folder, 'notes.txt'), 'one\n');
+    run('add', '.');
+    run('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'init');
+  });
+  afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const HOOKS = ['applypatch-msg', 'pre-applypatch', 'post-applypatch', 'pre-commit', 'pre-merge-commit', 'prepare-commit-msg', 'commit-msg',
+    'post-commit', 'pre-rebase', 'post-checkout', 'post-merge', 'pre-push', 'pre-receive', 'update', 'proc-receive', 'post-receive',
+    'post-update', 'reference-transaction', 'push-to-checkout', 'pre-auto-gc', 'post-rewrite', 'sendemail-validate', 'fsmonitor-watchman',
+    'p4-changelist', 'p4-prepare-changelist', 'p4-post-changelist', 'p4-pre-submit', 'post-index-change'];
+  /** Every hook git knows, in a folder of hooks, each leaving its own marker. */
+  const hooks = (dir: string) => {
+    fs.mkdirSync(dir, { recursive: true });
+    for (const hook of HOOKS) fs.copyFileSync(command(`hook-${hook}`), path.join(dir, hook));
+    return dir;
+  };
+  const attributes = (line: string) => fs.writeFileSync(path.join(folder, '.gitattributes'), `README.md ${line}\nnotes.txt ${line}\n`);
+
+  /** Each setting git reads as a command to run, as the folder's config file would carry it. */
+  const SETTINGS: [string, (set: (key: string, value: string) => void) => void][] = [
+    ['core.fsmonitor', (set) => set('core.fsmonitor', command('fsmonitor'))],
+    ['core.hooksPath', (set) => set('core.hooksPath', hooks(path.join(root, 'hooks')))],
+    ['hooks in .git/hooks', () => hooks(path.join(folder, '.git', 'hooks'))],
+    ['filter clean', (set) => { set('filter.planted.clean', `${command('filter-clean', 'cat\n')} %f`); attributes('filter=planted'); }],
+    ['filter smudge', (set) => { set('filter.planted.smudge', command('filter-smudge', 'cat\n')); attributes('filter=planted'); }],
+    ['filter process, required', (set) => { set('filter.planted.process', command('filter-process')); set('filter.planted.required', 'true'); attributes('filter=planted'); }],
+    ['diff.external', (set) => set('diff.external', command('diff-external'))],
+    ['diff driver command', (set) => { set('diff.planted.command', command('diff-command')); attributes('diff=planted'); }],
+    ['diff driver textconv', (set) => { set('diff.planted.textconv', command('diff-textconv', 'cat "$1"\n')); attributes('diff=planted'); }],
+    ['merge driver', (set) => { set('merge.planted.driver', command('merge-driver')); attributes('merge=planted'); }],
+    ['pagers', (set) => { set('core.pager', command('pager')); set('pager.diff', command('pager-diff')); set('pager.status', command('pager-status')); }],
+    ['editors', (set) => { set('core.editor', command('editor')); set('sequence.editor', command('sequence-editor')); }],
+    ['core.sshCommand', (set) => set('core.sshCommand', command('ssh-command'))],
+    ['core.askPass', (set) => set('core.askPass', command('ask-pass'))],
+    ['credential.helper', (set) => set('credential.helper', `!${command('credential-helper')}`)],
+    ['gpg.program', (set) => { set('gpg.program', command('gpg')); set('gpg.ssh.program', command('gpg-ssh')); }],
+    ['core.alternateRefsCommand', (set) => set('core.alternateRefsCommand', command('alternate-refs'))],
+  ];
+  const setIn = (config: string) => (key: string, value: string) => execFileSync('git', ['config', '--file', config, key, value]);
+  const plantAll = (config: string) => { for (const [, plantIt] of SETTINGS) plantIt(setIn(config)); };
+
+  it.each(SETTINGS)("runs no command from the folder's .git/config: %s", async (_name, plantIt) => {
+    plantIt(setIn(path.join(folder, '.git', 'config')));
+    const { result } = await runnerGit();
+    expect(ran()).toEqual([]);
+    expect(result.filesChanged.map((f) => f.path)).toContain('README.md');
+    expect(result.diff).toContain('+Edited.');
+  });
+
+  it('nor from all of them at once, and still sees the edits', async () => {
+    plantAll(path.join(folder, '.git', 'config'));
+    fs.writeFileSync(path.join(folder, '.gitattributes'), 'README.md filter=planted diff=planted merge=planted\nnotes.txt filter=planted diff=planted\n');
+    const { result } = await runnerGit(() => {
+      fs.appendFileSync(path.join(folder, 'README.md'), 'Edited.\n');
+      fs.appendFileSync(path.join(folder, 'notes.txt'), 'two\n');
+    });
+    expect(ran()).toEqual([]);
+    expect(result.filesChanged.map((f) => f.path)).toEqual(['README.md', 'notes.txt']);
+    expect(result.diff).toContain('+Edited.');
+    expect(result.diff).toContain('+two');
+  });
+
+  it('nor from a file .git/config includes, which the agent could write in the folder', async () => {
+    plantAll(path.join(folder, 'settings.cfg'));
+    fs.appendFileSync(path.join(folder, '.git', 'config'), '[include]\n\tpath = ../settings.cfg\n');
+    await runnerGit();
+    expect(ran()).toEqual([]);
+  });
+
+  it("nor from the worktree's own config", async () => {
+    run('config', 'extensions.worktreeConfig', 'true');
+    plantAll(path.join(folder, '.git', 'config.worktree'));
+    await runnerGit();
+    expect(ran()).toEqual([]);
+  });
+
+  it('nor from a repo nested in the folder, which git would look into', async () => {
+    const nested = path.join(folder, 'vendor');
+    fs.mkdirSync(nested);
+    execFileSync('git', ['init', '-q'], { cwd: nested });
+    fs.writeFileSync(path.join(nested, 'lib.txt'), 'x\n');
+    execFileSync('git', ['add', '.'], { cwd: nested });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'lib'], { cwd: nested });
+    run('add', 'vendor');
+    run('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'vendor');
+    execFileSync('git', ['config', 'core.fsmonitor', command('nested-fsmonitor')], { cwd: nested });
+    execFileSync('git', ['config', 'filter.planted.clean', command('nested-filter', 'cat\n')], { cwd: nested });
+    fs.writeFileSync(path.join(nested, '.gitattributes'), '* filter=planted\n');
+    await runnerGit(() => fs.appendFileSync(path.join(nested, 'lib.txt'), 'y\n'));
+    expect(ran()).toEqual([]);
+    // A commit in the nested repo still shows, as the commit it is at. (The commit itself, made
+    // here, turns the planted commands off.)
+    const { result } = await runnerGit(() => execFileSync('git', ['-c', 'core.fsmonitor=false', '-c', 'filter.planted.clean=',
+      '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qam', 'lib 2'], { cwd: nested }));
+    expect(ran()).toEqual([]);
+    expect(result.filesChanged.map((f) => f.path)).toEqual(['vendor']);
+    expect(result.diff).toContain(`+Subproject commit ${execFileSync('git', ['rev-parse', 'HEAD'], { cwd: nested }).toString().trim()}`);
+  });
+
+  it("takes no git settings from the app's own environment", async () => {
+    const saved = { ...process.env };
+    try {
+      process.env.GIT_EXTERNAL_DIFF = command('env-external-diff');
+      process.env.GIT_CONFIG_PARAMETERS = `'core.fsmonitor'='${command('env-fsmonitor')}'`;
+      process.env.GIT_CONFIG_COUNT = '1';
+      process.env.GIT_CONFIG_KEY_0 = 'diff.external';
+      process.env.GIT_CONFIG_VALUE_0 = command('env-config-count');
+      const { result } = await runnerGit();
+      expect(ran()).toEqual([]);
+      expect(result.diff).toContain('+Edited.');
+    } finally {
+      process.env = saved;
+    }
+  });
+});
