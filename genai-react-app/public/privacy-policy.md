@@ -210,7 +210,7 @@ We don't ask you to provide sensitive information. If you include it in your con
 |---|---|---|
 | **Amazon Web Services** (United States) | Database, file storage, key encryption, background processing | Your account data and content, encrypted at rest |
 | **Fly.io** (United States) | Runs our servers | Your content and keys in memory while processing requests |
-| **Supabase** (United States) | Database that lets a reply in progress resume after an interruption, and that hands coding steps to the Mac app | While a reply is being generated: your message, the conversation history and what's sent with it (instructions, memories, and notes or search results the AI looks up), and the reply so far. Deleted within an hour after the reply finishes. For each coding step the Mac app runs: the step's prompt and its result, with the diff. For each Mac app: the "Mac app" details listed under "What we collect". These coding and Mac app details are currently kept indefinitely, even after you delete the chat or your account. Never your API keys. |
+| **Supabase** (United States) | Database that lets a reply in progress resume after an interruption, and that hands coding steps to the Mac app | While a reply is being generated: your message, the conversation history and what's sent with it (instructions, memories, and notes or search results the AI looks up), and the reply so far. Deleted within an hour after the reply finishes. For each coding step the Mac app runs: the step's prompt and its result, with the diff, deleted within an hour after the reply or test run finishes, or sooner when you delete the chat, the test run, the agent or your account. For each Mac app: the "Mac app" details listed under "What we collect", deleted when you delete your account. Never your API keys. |
 | **Cloudflare** (global network) | Website hosting and delivery, security, routing of web app requests | Web app traffic, including your content in transit, and your IP address |
 | **Auth0 by Okta** (United States) | Sign-in | Your sign-in details, email, name, picture, and login records |
 | **Grafana Labs** | Service health dashboards and alerts | Performance metrics and operational logs |
@@ -244,7 +244,7 @@ Deleting a conversation ends its public link and its shares. If someone shared a
 |---|---|
 | **Conversations, attachments and generated files** | Until you delete them or your account. |
 | **Notes saved in earlier versions of the app** | Until you delete your account, or ask us to delete them. |
-| **Deleted items** | Erased from our active systems shortly after you delete them, except the copies of coding steps in Supabase described below. Copies in backups expire within 35 days. |
+| **Deleted items** | Erased from our active systems shortly after you delete them. Copies in backups expire within 35 days. |
 | **Memories** | Until you delete them or your account. A memory keeps its earlier versions and its history until it is deleted. Deleting a conversation doesn't delete the memories learned from it. |
 | **Replies in progress** | Deleted from Supabase within an hour after the reply finishes. The finished reply is kept with its conversation. |
 | **Temporary files used by AI tools** | 1 day for files created since November 6, 2026. Files created before then are kept until they are deleted. |
@@ -256,8 +256,8 @@ Deleting a conversation ends its public link and its shares. If someone shared a
 | **Blocks** | Until you unblock the person, or either of your accounts is deleted. |
 | **Reports** | Kept after the reported item or either account is deleted, as a record of what we did and to recognize repeated abuse. Currently kept indefinitely. |
 | **Usage totals** | For the life of your account. In Pay-as-you-go, billing records will be kept as section 2.4 describes. |
-| **Coding runs** (Mac app) | The record of each run, with its diff, until you delete your account. Deleting one of your chats, or a test run of an agent, deletes the records of your runs in it sooner. A copy of each coding step's prompt and result, with the diff, is currently kept indefinitely in Supabase, even after you delete the chat or your account. To have it deleted, email privacy@genflowly.com. |
-| **Mac app details** | Currently kept indefinitely in Supabase, even after you delete your account. To have them deleted, email privacy@genflowly.com. |
+| **Coding runs** (Mac app) | The record of each run, with its diff, until you delete your account. Deleting a chat deletes the records of every run in it sooner, including runs by people it was shared with, and deleting a test run of an agent, or the agent, deletes the records of its runs. The copy of each coding step's prompt and result, with the diff, that hands the step to the Mac app is deleted from Supabase within an hour after the reply or test run finishes, and sooner with the chat, the test run, the agent or your account. |
+| **Mac app details** | Kept in Supabase until you delete your account. |
 | **Copies on your device** | Until you sign out. In the Mac app, workspace folders and local MCP server secrets stay until you remove them in its Preferences, and its log keeps only its most recent 2 MB or less. |
 | **Providers you use** | In BYOK, set by each provider's own terms, and we can't delete what they hold. In Pay-as-you-go, as section 2.3 describes. |
 
