@@ -81,7 +81,7 @@ describe('the Overview page', () => {
         expect(tile('default-actions')).toHaveTextContent('0 of 1Learn about User is off')
 
         await user.click(screen.getByTestId('overview-attention-action-action-off-MEMORY_EXTRACTION'))
-        expect(await screen.findByRole('heading', { level: 1, name: 'Default Actions Mapping' })).toBeInTheDocument()
+        expect(await screen.findByRole('heading', { level: 1, name: 'Default actions' })).toBeInTheDocument()
     })
 
     it('says all clear when nothing needs attention', async () => {

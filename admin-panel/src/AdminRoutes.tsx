@@ -6,7 +6,7 @@ import InstructionDetailPage from './pages/InstructionDetailPage'
 import DefaultAgentsPage from './pages/DefaultAgentsPage'
 import DefaultGraphPage from './pages/DefaultGraphPage'
 import AgentGraphEditorPage from './pages/AgentGraphEditorPage'
-import RequestAgentsPage from './pages/RequestAgentsPage'
+import DefaultActionsPage from './pages/DefaultActionsPage'
 import VendorAllowlistPage from './pages/VendorAllowlistPage'
 import UsageRateCardPage from './pages/UsageRateCardPage'
 import ReportsPage from './pages/ReportsPage'
@@ -35,7 +35,7 @@ export default function AdminRoutes() {
                 path="/default-agents/agent/:graphId"
                 element={<DesktopOnly title="Agent" subject="Agents"><AgentGraphEditorPage /></DesktopOnly>}
             />
-            <Route path="/mappings" element={<RequestAgentsPage />} />
+            <Route path="/mappings" element={<DefaultActionsPage />} />
             <Route path="/default-agents/mappings" element={<Navigate to="/mappings" replace />} />
             <Route path="/usage-rate-card" element={<UsageRateCardPage />} />
             <Route path="/reports" element={<ReportsPage />} />

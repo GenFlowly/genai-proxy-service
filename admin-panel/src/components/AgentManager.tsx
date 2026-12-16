@@ -8,6 +8,7 @@ import {
     GenerationNodeConfig,
     RequestAgentMapStatus,
 } from '../models/requestAgents.models'
+import { generationNode, parseConfig } from '../lib/agents'
 import { InstructionResponse } from '../models/instructions.models'
 import { queries } from '../api/queries'
 import { createAgent, updateAgent } from '../services/requestAgentsService'
@@ -33,20 +34,6 @@ const emptyCreateForm = (): CreateAgentForm => ({
     thinkingLevel: '',
     inputTemplate: '',
 })
-
-/** The entry node of a GENERATION agent, or null for other graph shapes (e.g. the RAG default graph). */
-export function generationNode(agent: AgentResponse) {
-    const node = agent.nodes.find((n) => n.nodeId === agent.entryPoint)
-    return node?.nodeType === 'GENERATION' ? node : null
-}
-
-export function parseConfig(config: string): GenerationNodeConfig | null {
-    try {
-        return JSON.parse(config) as GenerationNodeConfig
-    } catch {
-        return null
-    }
-}
 
 /**
  * Create/edit form for prompt-template agents (an instruction wrapped with

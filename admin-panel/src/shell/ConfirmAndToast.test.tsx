@@ -130,13 +130,13 @@ describe('pages use the typed confirm and toasts', () => {
         })
         const { user } = renderApp('/mappings')
 
-        await user.click(await screen.findByRole('button', { name: 'Disable mapping' }))
-        expect(await screen.findByRole('heading', { name: 'Disable the Conversation Title Generation mapping?' })).toBeInTheDocument()
+        await user.click(await screen.findByTestId('action-disable-CONVERSATION_TITLE'))
+        expect(await screen.findByRole('heading', { name: 'Disable Conversation Title Generation?' })).toBeInTheDocument()
         await user.type(screen.getByTestId('confirm-dialog-input'), 'DISABLE')
         await user.click(screen.getByTestId('confirm-dialog-confirm'))
 
         await waitFor(() => expect(callsTo(fetchMock, 'DELETE', '/api/v1/admin/request-agent-map/CONVERSATION_TITLE')).toHaveLength(1))
-        expect(await screen.findByText('Mapping disabled — the action is off until re-enabled')).toBeInTheDocument()
+        expect(await screen.findByText('Conversation Title Generation is off until it is mapped again')).toBeInTheDocument()
     })
 
     it('deletes an agent after DELETE is typed, warning about the actions it serves', async () => {

@@ -22,7 +22,7 @@ const PAGES: { path: string; title: string; crumbs: string[]; row: string }[] = 
     { path: '/reports', title: 'Reports', crumbs: ['Reports'], row: 'reports' },
     { path: '/maintenance', title: 'Maintenance', crumbs: ['Maintenance'], row: 'maintenance' },
     { path: '/default-agents', title: 'Agents', crumbs: ['Agents', 'Agents'], row: 'agents' },
-    { path: '/mappings', title: 'Default Actions Mapping', crumbs: ['Agents', 'Default actions'], row: 'default-actions' },
+    { path: '/mappings', title: 'Default actions', crumbs: ['Agents', 'Default actions'], row: 'default-actions' },
     { path: '/instructions', title: 'Instructions', crumbs: ['Instructions'], row: 'instructions' },
 ]
 
@@ -68,7 +68,7 @@ describe('the admin shell', () => {
 
     it('redirects old and unknown URLs where their pages live now', async () => {
         renderApp('/default-agents/mappings')
-        expect(await screen.findByRole('heading', { level: 1, name: 'Default Actions Mapping' })).toBeInTheDocument()
+        expect(await screen.findByRole('heading', { level: 1, name: 'Default actions' })).toBeInTheDocument()
     })
 
     it('opens on the Overview, also for an unknown URL', async () => {

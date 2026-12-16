@@ -1,6 +1,6 @@
-import { REQUEST_TYPE_LABELS, RequestType } from '../constants/requestTypes'
+import { REQUEST_TYPE_LABELS, REQUEST_TYPE_VARIABLES, RequestType } from '../constants/requestTypes'
 import { DefaultGraphResponse } from '../models/defaultGraph.models'
-import { AgentResponse, RequestAgentMapStatus } from '../models/requestAgents.models'
+import { AgentResponse, GenerationNodeConfig, RequestAgentMapStatus } from '../models/requestAgents.models'
 
 /** The agent categories the proxy stores, in the order the pickers offer them. */
 export const AGENT_CATEGORIES = ['CONVERSATION', 'MEMORY', 'TITLE_CREATOR', 'INSTRUCTIONS'] as const
@@ -30,7 +30,27 @@ export function isActionMapped(entry: RequestAgentMapStatus): boolean {
 
 /** The template variables the server fills for the action's prompts. */
 export function actionVariables(entry: RequestAgentMapStatus): string[] {
-    return entry.templateVariables ?? []
+    return entry.templateVariables ?? REQUEST_TYPE_VARIABLES[entry.requestType as RequestType] ?? []
+}
+
+/** The entry node of a one-step GENERATION agent, or null for any other shape (the default graph). */
+export function generationNode(agent: AgentResponse) {
+    const node = agent.nodes.find((n) => n.nodeId === agent.entryPoint)
+    return node?.nodeType === 'GENERATION' ? node : null
+}
+
+/** A GENERATION node's config, or null when it is not valid JSON. */
+export function parseConfig(config: string): GenerationNodeConfig | null {
+    try {
+        return JSON.parse(config) as GenerationNodeConfig
+    } catch {
+        return null
+    }
+}
+
+/** The agents an action can run: the request-agent map runs one GENERATION step. */
+export function mappableAgents(agents: AgentResponse[]): AgentResponse[] {
+    return agents.filter((agent) => generationNode(agent) !== null)
 }
 
 /** The default graph as an agent of the list, shaped like the others. */
