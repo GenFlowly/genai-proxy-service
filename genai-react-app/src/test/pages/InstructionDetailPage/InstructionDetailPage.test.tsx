@@ -404,6 +404,8 @@ describe('InstructionDetailPage', () => {
         mockBreakpoints.mockReturnValue(phone)
         auth({ customerInstructions: [{ ...V2, instruction: 'Long. '.repeat(200) }] })
         renderAt('/instructions/INS-1')
+        await screen.findByText('You and 1 other')
+        await screen.findByText(/^7 chats · last/)
 
         const toggle = screen.getByRole('button', { name: 'Show the full instruction' })
         expect(screen.getByTestId('instruction-text').className).toMatch(/clipped/)
