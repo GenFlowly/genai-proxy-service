@@ -37,7 +37,9 @@ data class ProviderInfo(
     val id: String,
     val displayName: String,
     val native: Boolean,
-    val models: List<ProviderModelInfo>
+    val models: List<ProviderModelInfo>,
+    /** The vendor's public price page (the "rate card" link), from vendor-pricing-urls.json; null when none. */
+    val pricingUrl: String? = null
 )
 
 @Serializable

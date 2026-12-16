@@ -16,6 +16,9 @@ import com.genflowly.models.StoreSystemVendorConfigRequest
 import com.genflowly.models.SystemApiKeyPatch
 import com.genflowly.models.SystemKeyKind
 import com.genflowly.models.SystemVendorModelsResponse
+import com.genflowly.models.api.ModelCatalogRefreshResponse
+import com.genflowly.models.api.VendorCatalogRefreshResult
+import com.genflowly.models.toProviderString
 import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.service.AIModelsService
 import com.genflowly.service.CacheVersionService
@@ -46,6 +49,9 @@ private val bodyJson = Json { ignoreUnknownKeys = true }
 
 private const val DEFAULT_USAGE_DAYS = 30
 
+/** A provider catalog id as a query parameter may carry it. */
+private val CATALOG_VENDOR_ID = Regex("[A-Za-z0-9_.-]{1,64}")
+
 /**
  * Admin-panel endpoints for the platform keys (SystemApiKeys). Behind
  * [adminRoutes] (JWT only: a developer API key must never manage system
@@ -67,11 +73,27 @@ fun Route.registerSystemVendorApiKeysRoutes(
     adminRoutes(adminGuard) {
         // Rebuild the AIModelCatalog table on demand (it also refreshes daily),
         // e.g. right after a new system key is stored or a vendor ships a model.
+        // ?vendor= (a provider catalog id) refreshes that vendor alone.
         post(Routes.ADMIN_MODEL_CATALOG_REFRESH, { hidden = true }) {
             call.respondingAdminErrors(logger, "Failed to refresh model catalog") {
-                logger.info("Admin {} triggering model catalog refresh", call.adminCustomerId)
-                val counts = modelCatalogService.refreshCatalog()
-                call.respond(mapOf("modelsStored" to counts.mapValues { it.value.toString() }))
+                val only = call.request.queryParameters["vendor"]?.trim()?.takeIf { it.isNotEmpty() }?.let { value ->
+                    val known = CATALOG_VENDOR_ID.matches(value) &&
+                        aiModelsService.getProviderCatalog().providers.any { it.id == value.lowercase() }
+                    if (!known) {
+                        return@post call.respondMessage(HttpStatusCode.BadRequest, AdminMessage.ADMIN_AI_VENDOR_UNKNOWN, "vendor" to value.take(64))
+                    }
+                    com.genflowly.models.AIVendor.of(value)
+                }
+                logger.info("Admin {} triggering model catalog refresh for {}", call.adminCustomerId, only?.name ?: "every vendor")
+                val refreshed = modelCatalogService.refreshCatalog(only)
+                call.respond(
+                    ModelCatalogRefreshResponse(
+                        modelsStored = refreshed.associate { it.vendor.name to it.modelsStored.toString() },
+                        vendors = refreshed.map {
+                            VendorCatalogRefreshResult(it.vendor.toProviderString(), it.modelsStored, it.refreshedAt.toString())
+                        },
+                    )
+                )
             }
         }
 

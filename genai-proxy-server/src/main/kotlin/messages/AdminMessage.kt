@@ -12,6 +12,7 @@ enum class AdminMessage(override val english: String) : ServerMessage {
     ADMIN_RATE_CARD_CATEGORY_UNKNOWN("Unknown category '{category}' — expected one of [{categories}]"),
     ADMIN_RATE_KEY_BLANK("rateKey must not be blank"),
     ADMIN_VENDOR_IDS_UNKNOWN("Unknown vendor id(s): {vendorIds}"),
+    ADMIN_VENDOR_MODELS_UNKNOWN("{vendor} doesn't list these models: {models}"),
     ADMIN_CLIENT_NOT_ALLOWED("Sign in through the admin panel to use the admin API"),
     ADMIN_ORIGIN_NOT_ALLOWED("Admin requests from this site are not allowed"),
     ADMIN_RATE_LIMITED("Too many admin requests. Try again shortly."),

@@ -18,6 +18,7 @@ import com.genflowly.service.ContentReportService
 import com.genflowly.service.ModelCatalogService
 import com.genflowly.service.RequestAgentMapAdminService
 import com.genflowly.service.SystemApiKeyService
+import com.genflowly.service.VendorAllowlist
 import com.genflowly.service.VendorAllowlistService
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
@@ -77,6 +78,7 @@ class AdminConventionsTest {
         coEvery { systemKeys.listKeys(any()) } returns SystemApiKeyListResponse(emptyList())
         every { systemKeys.usageWindow() } returns 29_000_000L
         coEvery { aiModels.getProviderCatalog() } returns ProviderCatalogResponse(providers = emptyList())
+        coEvery { allowlist.fresh() } returns VendorAllowlist.OPEN
         coEvery { requestAgents.listMapEntries() } returns GetRequestAgentMapResponse(entries = emptyList())
         every { reportsDb.queryPaginator(any<QueryRequest>()) } answers { QueryIterable(reportsDb, firstArg()) }
     }
@@ -85,7 +87,7 @@ class AdminConventionsTest {
         with(world) { installServerBasics() }
         routing {
             registerSystemVendorApiKeysRoutes(systemKeys, aiModels, mockk<ModelCatalogService>(relaxed = true), world.guard, versions)
-            registerVendorAllowlistRoutes(allowlist, aiModels, world.guard, versions)
+            registerVendorAllowlistRoutes(allowlist, aiModels, mockk<ModelCatalogService>(relaxed = true), world.guard, versions)
             registerUsageRateCardRoutes(rateCard, world.guard, versions)
             registerRequestAgentMapRoutes(requestAgents, world.guard, versions)
             registerContentReportsAdminRoutes(reports, world.guard, versions)

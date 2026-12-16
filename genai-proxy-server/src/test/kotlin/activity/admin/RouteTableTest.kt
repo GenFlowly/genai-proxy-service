@@ -91,6 +91,10 @@ class RouteTableTest {
             "PATCH /api/v1/admin/customers",
             "GET /api/v1/admin/paygo-limits",
             "PUT /api/v1/admin/paygo-limits",
+            "GET /api/v1/admin/vendor-allowlist",
+            "PUT /api/v1/admin/vendor-allowlist",
+            "GET /api/v1/admin/vendor-allowlist/models",
+            "POST /api/v1/admin/model-catalog/refresh",
         ).forEach { assertTrue(it in names, "$it missing from $names") }
 
         val unhidden = adminRoutes.filter { route ->

@@ -2496,6 +2496,7 @@
         "ADMIN_RATE_CARD_CATEGORY_UNKNOWN": "Unknown category '{{category}}' — expected one of [{{categories}}]",
         "ADMIN_RATE_KEY_BLANK": "rateKey must not be blank",
         "ADMIN_VENDOR_IDS_UNKNOWN": "Unknown vendor id(s): {{vendorIds}}",
+        "ADMIN_VENDOR_MODELS_UNKNOWN": "{{vendor}} doesn't list these models: {{models}}",
         "ADMIN_AUDIT_DATE_INVALID": "{{name}} must be an ISO-8601 date or time, such as 2026-12-01 or 2026-12-01T09:30:00Z",
         "ADMIN_AUDIT_RANGE_INVALID": "The start of the range must not be after its end",
         "ADMIN_PAGE_CURSOR_INVALID": "This page link is not valid; start again from the first page",

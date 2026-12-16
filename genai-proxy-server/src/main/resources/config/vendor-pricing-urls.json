@@ -1,0 +1,25 @@
+{
+  "vendors": {
+    "openai": "https://openai.com/api/pricing/",
+    "anthropic": "https://docs.claude.com/en/docs/about-claude/pricing",
+    "gemini": "https://ai.google.dev/gemini-api/docs/pricing",
+    "xai": "https://docs.x.ai/docs/models",
+    "mistral": "https://mistral.ai/pricing#api-pricing",
+    "groq": "https://groq.com/pricing",
+    "deepseek": "https://api-docs.deepseek.com/quick_start/pricing",
+    "cohere": "https://cohere.com/pricing",
+    "perplexity": "https://docs.perplexity.ai/getting-started/pricing",
+    "together_ai": "https://www.together.ai/pricing",
+    "fireworks_ai": "https://fireworks.ai/pricing",
+    "openrouter": "https://openrouter.ai/models",
+    "cerebras": "https://www.cerebras.ai/pricing",
+    "deepinfra": "https://deepinfra.com/pricing",
+    "moonshot": "https://platform.moonshot.ai/docs/pricing/chat",
+    "ai21": "https://www.ai21.com/pricing/",
+    "sambanova": "https://cloud.sambanova.ai/plans/pricing",
+    "novita": "https://novita.ai/pricing",
+    "zai": "https://docs.z.ai/guides/overview/pricing",
+    "replicate": "https://replicate.com/pricing",
+    "huggingface": "https://huggingface.co/pricing"
+  }
+}

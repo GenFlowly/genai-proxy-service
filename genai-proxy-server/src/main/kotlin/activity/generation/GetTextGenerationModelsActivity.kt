@@ -28,7 +28,8 @@ fun Route.registerGetTextGenerationModelsRoutes(
             tags("Generation")
             summary = "List available text-generation models"
             description = "Returns the models available to the customer for the requested AI " +
-                    "vendors, based on the API keys the customer has stored."
+                    "vendors, based on the API keys the customer has stored, narrowed to the " +
+                    "models the platform allows for each vendor."
             request {
                 queryParameter<String>("vendors") {
                     description = "Comma-separated AI vendors to list models for"
@@ -53,7 +54,8 @@ fun Route.registerGetTextGenerationModelsRoutes(
 
             call.respond(
                 GetTextGenerationModelsResponse(
-                    aiVendorModelList = aiModelsService.getModelsForVendors(vendors, customerId)
+                    aiVendorModelList = vendorAllowlistService.current()
+                        .filterModelLists(aiModelsService.getModelsForVendors(vendors, customerId))
                 )
             )
         }
@@ -82,7 +84,8 @@ fun Route.registerGetTextGenerationModelsRoutes(
 
             call.respond(
                 GetTextGenerationModelsResponse(
-                    aiVendorModelList = aiModelsService.getModelsForVendors(request.aiVendor, customerId)
+                    aiVendorModelList = vendorAllowlistService.current()
+                        .filterModelLists(aiModelsService.getModelsForVendors(request.aiVendor, customerId))
                 )
             )
         }
@@ -101,14 +104,10 @@ fun Route.registerGetTextGenerationModelsRoutes(
             }
         }) {
             call.requireAuthenticatedCustomerId(customerProfileService)
-            // Customers only see admin-allowlisted vendors; the unfiltered
-            // catalog is admin-panel-only (GET /admin/vendor-allowlist).
-            val catalog = aiModelsService.getProviderCatalog()
-            val allowed = vendorAllowlistService.getAllowedProviderIds()
-            call.respond(
-                if (allowed == null) catalog
-                else catalog.copy(providers = catalog.providers.filter { it.id in allowed })
-            )
+            // Customers only see admin-allowlisted vendors, each with its
+            // allowed models; the unfiltered catalog is admin-panel-only
+            // (GET /admin/vendor-allowlist and .../models).
+            call.respond(vendorAllowlistService.current().filter(aiModelsService.getProviderCatalog()))
         }
     }
 }

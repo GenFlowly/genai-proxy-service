@@ -232,6 +232,7 @@ object Routes {
     const val DEVELOPER_API_KEY = "$API_V1/developer/api-keys/{keyId}"
 
     const val ADMIN_VENDOR_ALLOWLIST = "$API_V1/admin/vendor-allowlist"
+    const val ADMIN_VENDOR_ALLOWLIST_MODELS = "$API_V1/admin/vendor-allowlist/models"
     const val ADMIN_SYSTEM_API_KEYS = "$API_V1/admin/system-api-keys"
     const val ADMIN_SYSTEM_API_KEY_CONFIG = "$API_V1/admin/system-api-keys/config"
     const val ADMIN_SYSTEM_API_KEY = "$API_V1/admin/system-api-keys/{aiVendor}"
@@ -444,7 +445,7 @@ fun Application.configureRouting(
         registerDeveloperApiKeysRoutes(developerApiKeyService, customerProfileService)
         registerSystemVendorApiKeysRoutes(systemApiKeyService, aiModelsService, modelCatalogService, adminGuard, cacheVersionService)
         registerRequestAgentMapRoutes(requestAgentMapAdminService, adminGuard, cacheVersionService)
-        registerVendorAllowlistRoutes(vendorAllowlistService, aiModelsService, adminGuard, cacheVersionService)
+        registerVendorAllowlistRoutes(vendorAllowlistService, aiModelsService, modelCatalogService, adminGuard, cacheVersionService)
         registerUsageRateCardRoutes(usageRateCardRepository, adminGuard, cacheVersionService)
         registerContentReportsAdminRoutes(contentReportService, adminGuard, cacheVersionService)
         registerDefaultGraphRoutes(graphService, adminGuard)

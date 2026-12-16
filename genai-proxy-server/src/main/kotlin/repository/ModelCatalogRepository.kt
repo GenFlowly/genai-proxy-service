@@ -21,14 +21,16 @@ class ModelCatalogRepository(
 ) {
 
     /**
-     * Upserts one vendor's model-catalog entries (token limits per model).
-     * Batched in chunks of 25 — the BatchWriteItem maximum.
+     * Upserts one vendor's model-catalog entries (token limits per model),
+     * each stamped [updatedAt]. Batched in chunks of 25 — the BatchWriteItem
+     * maximum.
      */
     suspend fun saveModelCatalogEntries(
         aiVendor: String,
-        entries: List<ModelCatalogEntry>
+        entries: List<ModelCatalogEntry>,
+        updatedAt: Instant = Instant.now(),
     ) = withContext(Dispatchers.IO) {
-        val now = Instant.now().toString()
+        val now = updatedAt.toString()
         entries.chunked(25).forEach { chunk ->
             val writeRequests = chunk.map { entry ->
                 val item = buildMap {
@@ -121,6 +123,41 @@ class ModelCatalogRepository(
             toEntry(item, item[DynamoDBConstants.MODEL_SORT_KEY]!!.s())
         }
 
+    /**
+     * Every row of one vendor, with the fields the admin allowlist shows: a
+     * Query on the table key (PK `aiVendor`), projected to the model, its
+     * context and in/out rates and `updatedAt`, eventually consistent, every
+     * page followed (a vendor holds at most a few hundred rows).
+     */
+    suspend fun listVendorRates(aiVendor: String): List<ModelCatalogRate> = withContext(Dispatchers.IO) {
+        val rows = mutableListOf<ModelCatalogRate>()
+        var startKey: Map<String, AttributeValue>? = null
+        do {
+            val response = dynamoDbClient.query(
+                QueryRequest.builder()
+                    .tableName(DynamoDBConstants.AI_MODEL_CATALOG_TABLE)
+                    .keyConditionExpression("#v = :v")
+                    .projectionExpression("#m, maxInputTokens, inputCostPerMTok, outputCostPerMTok, updatedAt")
+                    .expressionAttributeNames(mapOf("#v" to AI_VENDOR_KEY, "#m" to DynamoDBConstants.MODEL_SORT_KEY))
+                    .expressionAttributeValues(mapOf(":v" to AttributeValue.builder().s(aiVendor).build()))
+                    .apply { startKey?.let { exclusiveStartKey(it) } }
+                    .build()
+            )
+            response.items().forEach { item ->
+                val model = item[DynamoDBConstants.MODEL_SORT_KEY]?.s() ?: return@forEach
+                rows += ModelCatalogRate(
+                    model = model,
+                    maxInputTokens = item["maxInputTokens"]?.n()?.toIntOrNull(),
+                    inputCostPerMTok = item["inputCostPerMTok"]?.n()?.toDoubleOrNull(),
+                    outputCostPerMTok = item["outputCostPerMTok"]?.n()?.toDoubleOrNull(),
+                    updatedAt = item["updatedAt"]?.s(),
+                )
+            }
+            startKey = response.lastEvaluatedKey()?.takeIf { it.isNotEmpty() }
+        } while (startKey != null)
+        rows
+    }
+
     private fun toEntry(item: Map<String, AttributeValue>, model: String) = ModelCatalogEntry(
         model = model,
         maxOutputTokens = item["maxOutputTokens"]?.n()?.toIntOrNull(),
@@ -134,3 +171,13 @@ class ModelCatalogRepository(
         cacheReadAudioCostPerMTok = item["cacheReadAudioCostPerMTok"]?.n()?.toDoubleOrNull()
     )
 }
+
+/** One AIModelCatalog row as the admin allowlist reads it. */
+data class ModelCatalogRate(
+    val model: String,
+    val maxInputTokens: Int?,
+    val inputCostPerMTok: Double?,
+    val outputCostPerMTok: Double?,
+    /** UTC ISO-8601 of the refresh that stored the row */
+    val updatedAt: String?,
+)

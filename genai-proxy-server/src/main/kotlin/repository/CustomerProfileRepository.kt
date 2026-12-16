@@ -1118,31 +1118,63 @@ class CustomerProfileRepository(
     // ─── System vendor allowlist ──────────────────────────────────────────────
     // One system-scoped item in the preferences table (the "#" makes the key
     // impossible to collide with real customer ids). null = never configured.
+    // `allowedVendors` keeps its original shape (a list of catalog ids) so a
+    // proxy without per-vendor model lists reads the same vendors; the model
+    // lists sit beside it in `vendorModels`.
 
-    suspend fun getVendorAllowlist(): List<String>? = withContext(Dispatchers.IO) {
+    /**
+     * The stored allowlist: one eventually consistent GetItem on
+     * `CustomerPreferences` (key `customerId` = SYSTEM#VENDOR_ALLOWLIST),
+     * projected to its four attributes. Null when it was never saved.
+     */
+    suspend fun getVendorAllowlist(): StoredVendorAllowlist? = withContext(Dispatchers.IO) {
         val request = GetItemRequest.builder()
             .tableName(CUSTOMER_PREFERENCES_TABLE)
             .key(mapOf(CUSTOMER_ID_KEY to AttributeValue.builder().s(VENDOR_ALLOWLIST_ITEM_ID).build()))
+            .projectionExpression("allowedVendors, vendorModels, updatedAt, updatedBy")
             .build()
         val item = dynamoDbClient.getItem(request).item()?.takeIf { it.isNotEmpty() } ?: return@withContext null
-        item["allowedVendors"]?.l()?.mapNotNull { it.s() }
+        StoredVendorAllowlist(
+            allowedVendors = item["allowedVendors"]?.l()?.mapNotNull { it.s() }.orEmpty(),
+            vendorModels = item["vendorModels"]?.m().orEmpty()
+                .mapValues { (_, models) -> models.l().orEmpty().mapNotNull { it.s() } }
+                .filterValues { it.isNotEmpty() },
+            updatedAt = item["updatedAt"]?.s(),
+            updatedBy = item["updatedBy"]?.s(),
+        )
     }
 
-    suspend fun saveVendorAllowlist(allowedVendors: List<String>, updatedBy: String) =
-        withContext(Dispatchers.IO) {
-            val item = mapOf(
-                CUSTOMER_ID_KEY to AttributeValue.builder().s(VENDOR_ALLOWLIST_ITEM_ID).build(),
-                "allowedVendors" to AttributeValue.builder()
-                    .l(allowedVendors.map { AttributeValue.builder().s(it).build() })
-                    .build(),
-                "updatedBy" to AttributeValue.builder().s(updatedBy).build(),
-                "updatedAt" to AttributeValue.builder().s(Instant.now().toString()).build(),
-            )
-            dynamoDbClient.putItem(
-                PutItemRequest.builder().tableName(CUSTOMER_PREFERENCES_TABLE).item(item).build()
-            )
-            logger.info("Vendor allowlist saved by $updatedBy: ${allowedVendors.size} vendor(s)")
+    /**
+     * Replaces the allowlist item (PutItem on `CustomerPreferences`, key
+     * SYSTEM#VENDOR_ALLOWLIST). [vendorModels] holds only vendors with a model
+     * list; a vendor left out shows every model.
+     */
+    suspend fun saveVendorAllowlist(
+        allowedVendors: List<String>,
+        vendorModels: Map<String, List<String>>,
+        updatedBy: String,
+        updatedAt: Instant = Instant.now(),
+    ) = withContext(Dispatchers.IO) {
+        val item = buildMap {
+            put(CUSTOMER_ID_KEY, AttributeValue.builder().s(VENDOR_ALLOWLIST_ITEM_ID).build())
+            put("allowedVendors", AttributeValue.builder().l(allowedVendors.map { AttributeValue.builder().s(it).build() }).build())
+            val lists = vendorModels.filterValues { it.isNotEmpty() }
+            if (lists.isNotEmpty()) {
+                put("vendorModels", AttributeValue.builder().m(
+                    lists.mapValues { (_, models) -> AttributeValue.builder().l(models.map { AttributeValue.builder().s(it).build() }).build() }
+                ).build())
+            }
+            put("updatedBy", AttributeValue.builder().s(updatedBy).build())
+            put("updatedAt", AttributeValue.builder().s(updatedAt.toString()).build())
         }
+        dynamoDbClient.putItem(
+            PutItemRequest.builder().tableName(CUSTOMER_PREFERENCES_TABLE).item(item).build()
+        )
+        logger.info(
+            "Vendor allowlist saved by $updatedBy: ${allowedVendors.size} vendor(s), " +
+                "${vendorModels.count { it.value.isNotEmpty() }} with a model list"
+        )
+    }
 
     companion object {
         /** All three are written with the one chosen model, so every consumer agrees. */
@@ -1245,4 +1277,17 @@ data class StoredMemoryPreferences(
     val useInReplies: Boolean? = null,
     /** The legacy otherPreferences.memoryEnabled master switch ("false" = all off). */
     val legacyMemoryEnabled: String? = null,
+)
+
+/**
+ * The vendor allowlist item as stored. Rows saved before per-vendor model
+ * lists hold only [allowedVendors], which reads as every model allowed.
+ */
+data class StoredVendorAllowlist(
+    /** Catalog ids; empty means every vendor. */
+    val allowedVendors: List<String>,
+    /** Catalog id → the models customers may pick, for vendors with a list. */
+    val vendorModels: Map<String, List<String>> = emptyMap(),
+    val updatedAt: String? = null,
+    val updatedBy: String? = null,
 )
