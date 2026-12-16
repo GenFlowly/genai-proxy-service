@@ -21,8 +21,10 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
             authorizationParams={{
                 redirect_uri: window.location.origin,
                 audience: config.auth0.audience,
+                ...(config.auth0.scope ? { scope: config.auth0.scope } : {}),
             }}
             cacheLocation="localstorage"
+            useRefreshTokens={config.auth0.useRefreshTokens}
         >
             <ThemeProvider>
                 <BrowserRouter>
