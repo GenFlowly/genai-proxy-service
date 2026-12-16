@@ -41,6 +41,19 @@ class RequestAgentMapAdminServiceTest {
     }
 
     @Test
+    fun `putMapEntry derives the map key from the agent name when none is sent`() = runTest {
+        coEvery { graphRepo.getCustomerGraph("GRP1") } returns (graphOwnedBy(DynamoDBConstants.SYSTEM_GRAPH_OWNER) + mapOf(
+            DynamoDBConstants.GRAPH_NAME_KEY to AttributeValue.builder().s("Persona Generator v2").build()
+        ))
+        coEvery { graphRepo.setGraphCategory(any(), any()) } returns Unit
+
+        service.putMapEntry(RequestType.INSTRUCTION_PERSONA, PutRequestAgentMapRequest(graphId = "GRP1"), "CU-admin")
+
+        coVerify { resolution.buildAgentFromGraph("GRP1", RequestType.INSTRUCTION_PERSONA, "Persona Generator v2") }
+        coVerify { mapRepo.putMapEntry(match { it.mapKey == "Persona Generator v2" && it.graphId == "GRP1" }) }
+    }
+
+    @Test
     fun `putMapEntry stores a SYSTEM-scope entry, transfers ownership to System and invalidates`() = runTest {
         coEvery { graphRepo.getCustomerGraph("GRP1") } returns (graphOwnedBy("CU-admin") + mapOf(
             DynamoDBConstants.GRAPH_NODE_IDS_KEY to AttributeValue.builder()

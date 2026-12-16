@@ -15,7 +15,6 @@ import { generationNode } from '../components/AgentManager'
 
 type MapRowState = {
     expanded: boolean
-    mapKey: string
     graphId: string
     enabled: boolean
     busy: boolean
@@ -25,7 +24,6 @@ type MapRowState = {
 
 const emptyMapRow = (): MapRowState => ({
     expanded: false,
-    mapKey: '',
     graphId: '',
     enabled: true,
     busy: false,
@@ -80,15 +78,14 @@ export default function RequestAgentsPage() {
 
     const handleSaveMapping = async (rt: string) => {
         const row = mapRows[rt]
-        if (!row.mapKey.trim() || !row.graphId) {
-            updateMapRow(rt, { message: 'Pick an agent and a map key first', messageKind: 'error' })
+        if (!row.graphId) {
+            updateMapRow(rt, { message: 'Pick an agent first', messageKind: 'error' })
             return
         }
         updateMapRow(rt, { busy: true, message: null, messageKind: null })
         try {
             const token = await getAccessTokenSilently()
             await putRequestAgentMapEntry(token, rt, {
-                mapKey: row.mapKey.trim(),
                 graphId: row.graphId,
                 enabled: row.enabled,
             })
@@ -157,7 +154,7 @@ export default function RequestAgentsPage() {
                             </div>
 
                             <div className="map-summary">
-                                <span className="map-key">{entry.effectiveMapKey ?? '—'}</span>
+                                <span className="map-key">{agents.find((agent) => agent.graphId === entry.ddbEntry?.graphId)?.name ?? '—'}</span>
                                 {entry.ddbEntry && (
                                     <span className="map-details">
                                         → {entry.ddbEntry.graphId}
@@ -174,7 +171,6 @@ export default function RequestAgentsPage() {
                                     onClick={() =>
                                         updateMapRow(rt, {
                                             expanded: !row.expanded,
-                                            mapKey: row.mapKey || entry.ddbEntry?.mapKey || '',
                                             graphId: row.graphId || entry.ddbEntry?.graphId || '',
                                             enabled: entry.ddbEntry?.enabled ?? true,
                                         })
@@ -212,18 +208,6 @@ export default function RequestAgentsPage() {
                                             ))}
                                         </select>
                                     </label>
-                                    <label className="config-field grow">
-                                        Map key
-                                        <input
-                                            type="text"
-                                            placeholder="e.g. InstructionRequestCustom"
-                                            value={row.mapKey}
-                                            disabled={row.busy}
-                                            onChange={(e) =>
-                                                updateMapRow(rt, { mapKey: e.target.value })
-                                            }
-                                        />
-                                    </label>
                                     <label className="config-field checkbox">
                                         <input
                                             type="checkbox"
@@ -237,7 +221,7 @@ export default function RequestAgentsPage() {
                                     </label>
                                     <button
                                         className="primary"
-                                        disabled={row.busy || !row.graphId || !row.mapKey.trim()}
+                                        disabled={row.busy || !row.graphId}
                                         onClick={() => void handleSaveMapping(rt)}
                                     >
                                         {row.busy ? 'Saving…' : 'Save mapping'}

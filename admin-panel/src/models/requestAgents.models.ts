@@ -29,7 +29,8 @@ export interface GetRequestAgentMapResponse {
 }
 
 export interface PutRequestAgentMapRequest {
-    mapKey: string
+    /** Optional label for logs; the server derives it from the agent name when left out. */
+    mapKey?: string
     graphId: string
     enabled: boolean
 }

@@ -10,6 +10,7 @@ import com.genflowly.messages.invalidInput
 import com.genflowly.messages.requireInput
 import com.genflowly.models.RequestAgentMapEntry
 import com.genflowly.models.RequestType
+import com.genflowly.models.mapKeyFor
 import com.genflowly.models.api.GetRequestAgentMapResponse
 import com.genflowly.models.api.PutRequestAgentMapRequest
 import com.genflowly.models.api.RequestAgentMapStatus
@@ -71,14 +72,14 @@ class RequestAgentMapAdminService(
         request: PutRequestAgentMapRequest,
         adminCustomerId: String
     ) {
-        requireInput(request.mapKey.isNotBlank(), AdminMessage.ADMIN_MAP_KEY_BLANK)
-
         // Ownership gate: a global mapping may only point at a graph the
         // mapping admin owns or one that is already System infrastructure —
         // never at some other customer's graph.
         val graphItem = graphRepository.getCustomerGraph(request.graphId)
             ?: invalidInput(AgentMessage.AGENT_GRAPH_ID_NOT_FOUND, "graphId" to request.graphId)
         val owner = graphItem[CUSTOMER_ID_KEY]?.s()
+        val mapKey = request.mapKey?.takeIf { it.isNotBlank() }
+            ?: mapKeyFor(graphItem[DynamoDBConstants.GRAPH_NAME_KEY]?.s(), requestType)
         requireInput(
             owner == adminCustomerId || owner == SYSTEM_GRAPH_OWNER,
             AgentMessage.AGENT_GRAPH_NOT_OWNED,
@@ -90,7 +91,7 @@ class RequestAgentMapAdminService(
         agentResolutionService.buildAgentFromGraph(
             graphId = request.graphId,
             requestType = requestType,
-            mapKey = request.mapKey
+            mapKey = mapKey
         )
 
         // Globally mapped agents follow the instruction ownership model: they
@@ -114,7 +115,7 @@ class RequestAgentMapAdminService(
             RequestAgentMapEntry(
                 scope = SYSTEM_SCOPE,
                 requestType = requestType.name,
-                mapKey = request.mapKey,
+                mapKey = mapKey,
                 graphId = request.graphId,
                 enabled = request.enabled,
                 updatedBy = adminCustomerId
@@ -122,7 +123,7 @@ class RequestAgentMapAdminService(
         )
         agentResolutionService.invalidate(requestType)
         cacheVersionService.bumpSystem(CacheVersionRepository.Resource.REQUEST_AGENTS)
-        logger.info { "Admin $adminCustomerId mapped $requestType → ${request.graphId} ('${request.mapKey}')" }
+        logger.info { "Admin $adminCustomerId mapped $requestType → ${request.graphId} ('$mapKey')" }
     }
 
     /**
