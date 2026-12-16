@@ -223,6 +223,62 @@ class CustomerToolsDryRunTest {
         coVerify(exactly = 0) { repository.saveCustomerTool(any(), any()) }
     }
 
+    // ── A connected MCP server keeps the name it was connected with ────────────
+
+    private val connectedMcp = CustomerTool(
+        name = "deepwiki_docs",
+        description = "The DeepWiki docs tools, from the MCP server at mcp.deepwiki.com (1 approved tool).",
+        parameters = "",
+        provider = "mcp",
+        request = """{"url":"https://mcp.deepwiki.com/mcp"}""",
+        responseTransform = "",
+        discoveredTools = """[{"name":"ask_question","description":"Ask a question.","inputSchema":{"type":"object"}}]""",
+        status = "draft",
+        version = 1,
+        originRef = "https://mcp.deepwiki.com/mcp",
+        label = "DeepWiki docs",
+        createdAt = "2026-12-15T00:00:00Z",
+    )
+
+    @Test
+    fun `a passing test of a connected MCP server keeps its name`() = runTest {
+        val service = serviceReturning("""{"ok":true,"model_sees":"ask_question"}""")
+        coEvery { repository.getCustomerTool("cust-1", "deepwiki_docs") } returns connectedMcp
+
+        service.dryRunTool("cust-1", "deepwiki_docs", DryRunCustomerToolRequest())
+
+        coVerify(exactly = 1) {
+            repository.saveCustomerTool("cust-1", match { it.lastDryRunAt.isNotBlank() && it.label == "DeepWiki docs" })
+        }
+    }
+
+    @Test
+    fun `turning a connected MCP server on keeps its name, though the save carries none`() = runTest {
+        val service = serviceReturning(okResponse)
+        val tested = connectedMcp.copy(lastDryRunAt = "2026-12-15T00:01:00Z")
+        coEvery { repository.getCustomerTool("cust-1", "deepwiki_docs") } returns tested
+
+        val saved = service.saveTool(
+            "cust-1",
+            UpsertCustomerToolRequest(
+                name = tested.name,
+                description = tested.description,
+                provider = "mcp",
+                request = tested.request,
+                discoveredTools = tested.discoveredTools,
+                status = "active",
+                originRef = tested.originRef,
+                lastDryRunAt = tested.lastDryRunAt,
+            ),
+        )
+
+        assertEquals("active", saved.status)
+        assertEquals("DeepWiki docs", saved.label)
+        coVerify(exactly = 1) {
+            repository.saveCustomerTool("cust-1", match { it.status == "active" && it.label == "DeepWiki docs" })
+        }
+    }
+
     @Test
     fun `an unsaved draft is never written back`() = runTest {
         val service = serviceReturning(okResponse)

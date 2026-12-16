@@ -88,6 +88,9 @@ class CustomerToolsService(
             origin = request.origin,
             originRef = request.originRef.trim(),
             lastDryRunAt = request.lastDryRunAt.trim(),
+            // The connector's name is set when it is connected; a save here
+            // carries none, so turning it on or off must not drop it.
+            label = existing?.label.orEmpty(),
             createdAt = existing?.createdAt,
         )
         customerToolsRepository.saveCustomerTool(customerId, tool)

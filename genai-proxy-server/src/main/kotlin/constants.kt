@@ -178,6 +178,7 @@ object DynamoDBConstants {
     const val TOOL_ORIGIN_REF_KEY = "originRef"
     const val TOOL_DISCOVERED_TOOLS_KEY = "discoveredTools"
     const val TOOL_LAST_DRY_RUN_AT_KEY = "lastDryRunAt"
+    const val TOOL_LABEL_KEY = "label"
 
     const val SHARED_INSTRUCTIONS_TABLE = "SharedInstructions"
     const val SHARED_WITH_CUSTOMER_ID_KEY = "sharedWithCustomerId"

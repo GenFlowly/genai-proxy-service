@@ -57,6 +57,12 @@ data class CustomerTool(
      * change someone re-approves.
      */
     val discoveredTools: String = "",
+    /**
+     * mcp only. What the customer called the connection when they connected
+     * it, shown as the connector's name; "" when they gave none, and the
+     * server's host is shown instead.
+     */
+    val label: String = "",
     val createdAt: String? = null,
     val updatedAt: String? = null,
 ) {

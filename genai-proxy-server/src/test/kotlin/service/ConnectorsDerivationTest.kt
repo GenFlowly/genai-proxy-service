@@ -123,6 +123,18 @@ class ConnectorsDerivationTest {
     }
 
     @Test
+    fun `an MCP connector is listed by the name it was connected with, else by its host`() = runTest {
+        val named = mcpRow.copy(name = "deepwiki_docs", label = "  DeepWiki docs ",
+            request = """{"url":"https://mcp.deepwiki.com/mcp"}""", originRef = "https://mcp.deepwiki.com/mcp")
+        coEvery { repository.listCustomerTools("cust-1") } returns listOf(named, mcpRow)
+
+        val labels = service().listConnectors("cust-1").connectors.associate { it.id to it.label }
+
+        assertEquals("DeepWiki docs", labels["deepwiki_docs"])
+        assertEquals("mcp.notion.com", labels["notion_workspace"], "Saved without a name: its host, as before")
+    }
+
+    @Test
     fun `hand-written and unattributed tools belong to no connector`() = runTest {
         coEvery { repository.listCustomerTools("cust-1") } returns mixedRows
 
