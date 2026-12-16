@@ -3,11 +3,14 @@ package com.genflowly.activity
 import com.genflowly.Routes
 import com.genflowly.activity.instruction.registerSearchInstructionsRoutes
 import com.genflowly.activity.search.registerSearchRoutes
+import com.genflowly.messages.PaygoMessage
 import com.genflowly.models.ApiKeyPrincipal
+import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.GetCustomerInstructionListResponse
 import com.genflowly.models.api.SearchErrorResponse
 import com.genflowly.models.api.SearchResponse
 import com.genflowly.providers.SearchNotConfiguredException
+import com.genflowly.providers.SearchRefusedException
 import com.genflowly.providers.SearchSetupReason
 import com.genflowly.providers.SearchUnavailableException
 import com.genflowly.service.InstructionService
@@ -16,6 +19,7 @@ import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.auth.Authentication
@@ -34,7 +38,8 @@ import kotlin.test.assertEquals
 /**
  * GET /search and GET /instructions/search over HTTP: a search that couldn't
  * run answers 409 or 502 with a machine-readable code, never 200 with an
- * empty list (L2-001).
+ * empty list (L2-001), and a PAYGO refusal reaches the app with the code the
+ * apps show (LIMIT_REACHED 429, NO_PLATFORM_KEY 503).
  */
 class SearchRoutesTest {
 
@@ -100,6 +105,34 @@ class SearchRoutesTest {
             val response = get(path)
             assertEquals(HttpStatusCode.BadGateway, response.status, path)
             assertEquals(SearchErrorResponse.UNAVAILABLE, response.error().code, path)
+        }
+    }
+
+    @Test
+    fun `a FREE cap refusal reaches the app as LIMIT_REACHED with its reset`() = testApplication {
+        setUpRoutes()
+        val params = mapOf("cap" to "daily_requests", "resetsAt" to "2026-12-17T00:00:00Z")
+        failWith(SearchRefusedException(HttpStatusCode.TooManyRequests, PaygoMessage.LIMIT_REACHED, params, 3600))
+
+        for (path in paths) {
+            val response = get(path)
+            assertEquals(HttpStatusCode.TooManyRequests, response.status, path)
+            assertEquals("3600", response.headers[HttpHeaders.RetryAfter], path)
+            val body = Json.decodeFromString<ErrorResponse>(response.bodyAsText())
+            assertEquals("LIMIT_REACHED", body.code, path)
+            assertEquals(params, body.params, path)
+        }
+    }
+
+    @Test
+    fun `no platform key reaches the app as NO_PLATFORM_KEY`() = testApplication {
+        setUpRoutes()
+        failWith(SearchRefusedException(HttpStatusCode.ServiceUnavailable, PaygoMessage.NO_PLATFORM_KEY))
+
+        for (path in paths) {
+            val response = get(path)
+            assertEquals(HttpStatusCode.ServiceUnavailable, response.status, path)
+            assertEquals("NO_PLATFORM_KEY", Json.decodeFromString<ErrorResponse>(response.bodyAsText()).code, path)
         }
     }
 

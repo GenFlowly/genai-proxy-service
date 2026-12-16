@@ -7,6 +7,7 @@ from content_logging import redact
 from encoding_library.observability import count, track
 from encoding_library.utils.embedding_utils import EmbeddingKeyMissing, create_embeddings
 from encoding_library.utils.model_registry import parse_collection_description, resolve_model
+from encoding_library.utils.paygo import PaygoRefusal
 from encoding_library.utils.vector_db import (
     VectorDBNotConfigured,
     collection_data_type,
@@ -15,6 +16,7 @@ from encoding_library.utils.vector_db import (
     get_milvus_client,
 )
 from graph.nodes.retrieval import customer_embedding_model
+from routes.paygo_refusals import refusal_response
 
 logger = logging.getLogger(__name__)
 
@@ -99,14 +101,7 @@ def _not_configured_detail(e: Exception) -> dict:
     error_type = (
         "embedding_key_missing" if isinstance(e, EmbeddingKeyMissing) else "vector_db_not_configured"
     )
-    detail = {"error_type": error_type, "message": str(e)}
-    # A PAYGO refusal (a FREE cap, no platform key) also names its message code.
-    code = getattr(e, "code", None)
-    if code:
-        detail["code"] = code
-        if getattr(e, "params", None):
-            detail["params"] = dict(e.params)
-    return detail
+    return {"error_type": error_type, "message": str(e)}
 
 
 @router.post("/search")
@@ -222,6 +217,10 @@ async def search(req: SearchRequest):
             len(by_item), len(results),
         )
         return {"results": results}
+    except PaygoRefusal as e:
+        # A PAYGO FREE customer at a cap (429) or no platform key (503): coded
+        # as the proxy codes them, so it relays them to the app as they are.
+        return refusal_response(e, req.customer_id, "Search")
     except (EmbeddingKeyMissing, VectorDBNotConfigured) as e:
         # Customer state, not an infrastructure failure: no stored key for the
         # embedding provider, or no vector DB configured. 409 so the caller
