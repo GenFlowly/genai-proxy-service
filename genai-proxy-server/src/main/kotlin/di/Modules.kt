@@ -211,7 +211,7 @@ fun appModule(): Module = module {
     single { com.genflowly.service.CacheVersionService(get()) }
 
     single { SharedUsersResolver(get(), get()) }
-    single { com.genflowly.service.CustomerEntitlementService(get(), get(), get()) }
+    single { com.genflowly.service.CustomerEntitlementService(get(), get(), get(), accounts = get()) }
     single {
         com.genflowly.service.EmbeddingModelCatalogService(
             get(), get(), get(), get(), get<com.genflowly.di.AppScope>(), get()
@@ -292,7 +292,7 @@ fun appModule(): Module = module {
     single {
         com.genflowly.service.AccountDeletionService(
             get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), codingAudit = get(), codingJobs = get(),
-            authCache = get(),
+            authCache = get(), vectorDbAssignments = get(),
         )
     }
     single {
@@ -323,7 +323,17 @@ fun appModule(): Module = module {
     single { com.genflowly.service.PlatformKeyPool(get(), get(), get(), cacheVersionService = get()) }
     single { com.genflowly.service.SystemApiKeysMigration(get(), get(), get()) }
     single { com.genflowly.service.PlatformKeyUsageRecorder(get(), get(), get()) }
-    single { com.genflowly.service.SystemApiKeyService(get(), get(), get(), get(), get(), usageRepository = get(), cacheVersionService = get()) }
+    single { com.genflowly.repository.PlatformVectorDbAssignmentRepository(get()) }
+    single {
+        com.genflowly.providers.ZillizRestClient(
+            get<HttpClient>().config {
+                followRedirects = false
+                install(HttpRequestRetry) { noRetry() }
+            },
+            hostSuffixes = get<AppConfig>().vectorDbHostSuffixes,
+        )
+    }
+    single { com.genflowly.service.SystemApiKeyService(get(), get(), get(), get(), get(), usageRepository = get(), cacheVersionService = get(), zilliz = get()) }
     single { com.genflowly.service.ModelCatalogService(get(), get(), get()) }
     single { com.genflowly.service.CostCalculationService(get()) }
     single { com.genflowly.service.UsageSummaryService(get(), get()) }

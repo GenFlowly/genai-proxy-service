@@ -39,7 +39,12 @@ data class AppConfig(
      */
     val adminPanelOrigins: Set<String> = emptySet(),
     /** CUSTOMER_CLASS_MIGRATION: "apply", "off", or anything else for a dry run (see CustomerClassBackfill). */
-    val customerClassMigration: String? = null
+    val customerClassMigration: String? = null,
+    /**
+     * PLATFORM_VECTOR_DB_HOST_SUFFIXES: host suffixes a platform vector DB
+     * cluster's endpoint may have; null keeps Zilliz Cloud's (ZillizRestClient).
+     */
+    val vectorDbHostSuffixes: List<String>? = null,
 ) {
     val isProduction: Boolean get() = environment == "production"
 
@@ -81,7 +86,8 @@ data class AppConfig(
             auth0Management = auth0ManagementFromEnv(),
             supportTopicArn = System.getenv("SUPPORT_TOPIC_ARN")?.trim()?.takeIf { it.isNotEmpty() },
             adminPanelOrigins = envList("ADMIN_PANEL_ORIGINS").map { it.trimEnd('/') }.toSet(),
-            customerClassMigration = System.getenv("CUSTOMER_CLASS_MIGRATION")
+            customerClassMigration = System.getenv("CUSTOMER_CLASS_MIGRATION"),
+            vectorDbHostSuffixes = envList("PLATFORM_VECTOR_DB_HOST_SUFFIXES").toList().takeIf { it.isNotEmpty() },
         )
 
         private fun auth0ManagementFromEnv(): Auth0ManagementConfig? {

@@ -1,5 +1,8 @@
 package com.genflowly.service
 
+import com.genflowly.models.AccountClass
+import com.genflowly.models.AccountTier
+import com.genflowly.models.CustomerAccount
 import com.genflowly.models.CustomerEntitlements
 import com.genflowly.providers.SearchNotConfiguredException
 import com.genflowly.providers.SearchSetupReason
@@ -97,6 +100,25 @@ class CustomerEntitlementServiceTest {
 
         assertNull(service.getOrNull("CU1"))
         service.requireSearchable("CU1")
+    }
+
+    @Test
+    fun `a PAYGO customer indexes and searches on the platform whatever they stored`() = runTest {
+        val accounts = mockk<CustomerAccountCache>()
+        val withAccounts = CustomerEntitlementService(profiles, credentials, catalog, accounts)
+        coEvery { profiles.getEntitlements("CU1") } returns CustomerEntitlements()
+
+        coEvery { accounts.accountOf("CU1") } returns CustomerAccount(AccountClass.PAYGO, AccountTier.FREE)
+        val paygo = withAccounts.get("CU1")
+        assertEquals(true, paygo.canIndex)
+        assertEquals(false, paygo.isWebSearchEnabled)
+        withAccounts.requireSearchable("CU1")
+        coVerify(exactly = 0) { profiles.saveEntitlements(any(), any()) }
+
+        coEvery { accounts.accountOf("CU1") } returns CustomerAccount(AccountClass.BYOK, null)
+        assertEquals(CustomerEntitlements(), withAccounts.get("CU1"))
+        coEvery { accounts.accountOf("CU1") } returns CustomerAccount.UNCLASSIFIED
+        assertEquals(CustomerEntitlements(), withAccounts.get("CU1"))
     }
 
     @Test

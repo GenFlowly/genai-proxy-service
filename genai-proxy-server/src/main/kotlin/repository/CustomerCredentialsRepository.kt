@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
@@ -250,15 +251,41 @@ class CustomerCredentialsRepository(
         return rows.count { !it["apiKey"]?.s().isNullOrBlank() }
     }
 
-    /** Deletes the customer's vector DB connection. Returns true when there was one. */
+    /**
+     * Deletes the customer's own vector DB connection. Returns true when
+     * there was one. A DeleteItem on the table key (customerId), conditional
+     * on the row holding no platform cluster assignment; a row that holds
+     * one keeps it (the customer's PAYGO vectors live there) and loses only
+     * the connection, with one UpdateItem.
+     */
     suspend fun deleteCustomerVectorDBConfig(customerId: String): Boolean = withContext(Dispatchers.IO) {
-        dynamoDbClient.deleteItem(
-            DeleteItemRequest.builder()
-                .tableName(CUSTOMER_VECTOR_DB_CONFIG_TABLE)
-                .key(mapOf(CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build()))
-                .returnValues(ReturnValue.ALL_OLD)
-                .build()
-        ).attributes().isNotEmpty()
+        val key = mapOf(CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build())
+        try {
+            dynamoDbClient.deleteItem(
+                DeleteItemRequest.builder()
+                    .tableName(CUSTOMER_VECTOR_DB_CONFIG_TABLE)
+                    .key(key)
+                    .conditionExpression("attribute_not_exists(#cluster)")
+                    .expressionAttributeNames(mapOf("#cluster" to PlatformVectorDbAssignmentRepository.PLATFORM_CLUSTER_ID))
+                    .returnValues(ReturnValue.ALL_OLD)
+                    .build()
+            ).attributes().isNotEmpty()
+        } catch (e: ConditionalCheckFailedException) {
+            val old = dynamoDbClient.updateItem(
+                UpdateItemRequest.builder()
+                    .tableName(CUSTOMER_VECTOR_DB_CONFIG_TABLE)
+                    .key(key)
+                    .updateExpression("REMOVE #endpoint, #token, #vendor, #valid")
+                    .conditionExpression("attribute_exists(#cid)")
+                    .expressionAttributeNames(mapOf(
+                        "#endpoint" to VECTOR_DB_ENDPOINT, "#token" to VECTOR_DB_TOKEN,
+                        "#vendor" to VENDOR_KEY, "#valid" to VECTOR_DB_CONFIG_VALID, "#cid" to CUSTOMER_ID_KEY,
+                    ))
+                    .returnValues(ReturnValue.UPDATED_OLD)
+                    .build()
+            ).attributes()
+            !old[VECTOR_DB_ENDPOINT]?.s().isNullOrBlank()
+        }
     }
 
     suspend fun initCustomerApiKey(
@@ -326,6 +353,12 @@ class CustomerCredentialsRepository(
 
     // ─── Vector DB config ─────────────────────────────────────────────────────
 
+    /**
+     * Stores the customer's own vector DB connection: one UpdateItem on the
+     * table key (customerId). UpdateItem, not PutItem, so a platform cluster
+     * assignment on the row stays: the vectors the customer wrote while on
+     * PAYGO stay there until deleted.
+     */
     suspend fun saveCustomerVectorDBConfig(
         customerId: String,
         vendor: String,
@@ -333,20 +366,28 @@ class CustomerCredentialsRepository(
         encryptedToken: String
     ) = withContext(Dispatchers.IO) {
         try {
-            val item = withTimestamps(mapOf(
-                CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
-                VENDOR_KEY to AttributeValue.builder().s(vendor).build(),
-                "endpoint" to AttributeValue.builder().s(encryptedEndpoint).build(),
-                "token" to AttributeValue.builder().s(encryptedToken).build(),
-                "isConfigValid" to AttributeValue.builder().bool(true).build()
-            ))
-
-            val putReq = PutItemRequest.builder()
-                .tableName(CUSTOMER_VECTOR_DB_CONFIG_TABLE)
-                .item(item)
-                .build()
-
-            dynamoDbClient.putItem(putReq)
+            val now = java.time.Instant.now().toString()
+            dynamoDbClient.updateItem(
+                UpdateItemRequest.builder()
+                    .tableName(CUSTOMER_VECTOR_DB_CONFIG_TABLE)
+                    .key(mapOf(CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build()))
+                    .updateExpression(
+                        "SET #vendor = :vendor, #endpoint = :endpoint, #token = :token, #valid = :valid, " +
+                            "updatedAt = :now, createdAt = if_not_exists(createdAt, :now)"
+                    )
+                    .expressionAttributeNames(mapOf(
+                        "#vendor" to VENDOR_KEY, "#endpoint" to VECTOR_DB_ENDPOINT, "#token" to VECTOR_DB_TOKEN,
+                        "#valid" to VECTOR_DB_CONFIG_VALID,
+                    ))
+                    .expressionAttributeValues(mapOf(
+                        ":vendor" to AttributeValue.builder().s(vendor).build(),
+                        ":endpoint" to AttributeValue.builder().s(encryptedEndpoint).build(),
+                        ":token" to AttributeValue.builder().s(encryptedToken).build(),
+                        ":valid" to AttributeValue.builder().bool(true).build(),
+                        ":now" to AttributeValue.builder().s(now).build(),
+                    ))
+                    .build()
+            )
             logger.info("Saved Vector DB Config for $customerId to DynamoDB")
         } catch (e: Exception) {
             logger.error("Failed to save Vector DB config to DynamoDB", e)
@@ -355,19 +396,22 @@ class CustomerCredentialsRepository(
     }
 
     /**
-     * Whether the customer has a vector DB config row at all. Unlike
-     * [getCustomerVectorDBConfigStatusList], a DynamoDB failure throws rather
-     * than reading as "none".
+     * Whether the customer has a vector DB connection of their own: one
+     * GetItem on the table key (customerId), projected to the endpoint. A
+     * row holding only a platform cluster assignment is not one. Unlike
+     * [getCustomerVectorDBConfigStatusList], a DynamoDB failure throws
+     * rather than reading as "none".
      */
     suspend fun hasVectorDBConfig(customerId: String): Boolean = withContext(Dispatchers.IO) {
         val response = dynamoDbClient.getItem(
             GetItemRequest.builder()
                 .tableName(CUSTOMER_VECTOR_DB_CONFIG_TABLE)
                 .key(mapOf(CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build()))
-                .projectionExpression(CUSTOMER_ID_KEY)
+                .projectionExpression("#endpoint")
+                .expressionAttributeNames(mapOf("#endpoint" to VECTOR_DB_ENDPOINT))
                 .build()
         )
-        response.hasItem() && response.item().isNotEmpty()
+        response.hasItem() && !response.item()[VECTOR_DB_ENDPOINT]?.s().isNullOrBlank()
     }
 
     suspend fun getCustomerVectorDBConfigStatusList(customerId: String): List<com.genflowly.models.VectorDBConfigStatus> = withContext(Dispatchers.IO) {
@@ -381,7 +425,9 @@ class CustomerCredentialsRepository(
 
             val response = dynamoDbClient.getItem(getReq)
 
-            if (response.hasItem()) {
+            // A row holding only a platform cluster assignment is not the
+            // customer's vector DB: it reads as none, as no row does.
+            if (response.hasItem() && !response.item()[VECTOR_DB_ENDPOINT]?.s().isNullOrBlank()) {
                 val item = response.item()
                 val status = if (item["isConfigValid"]?.bool() == true) {
                     com.genflowly.models.VectorDBConfigStatusValue.PRESENT
@@ -548,4 +594,10 @@ class CustomerCredentialsRepository(
             )
             logger.info("Removed tool credentials for $customerId / $toolType, kept its settings")
         }
+
+    private companion object {
+        const val VECTOR_DB_ENDPOINT = "endpoint"
+        const val VECTOR_DB_TOKEN = "token"
+        const val VECTOR_DB_CONFIG_VALID = "isConfigValid"
+    }
 }

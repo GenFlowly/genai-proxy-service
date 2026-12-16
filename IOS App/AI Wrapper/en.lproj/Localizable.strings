@@ -2209,6 +2209,11 @@
 "serverMessages.ADMIN_KEY_NOT_ROTATABLE" = "A {{status}} key can't be rotated";
 "serverMessages.ADMIN_KEY_GRACE_DAYS_INVALID" = "graceDays must be between 0 and {{max}}";
 "serverMessages.ADMIN_KEY_USAGE_DAYS_INVALID" = "days must be between 1 and {{max}}";
+"serverMessages.ADMIN_VECTOR_DB_ENDPOINT_INVALID" = "The endpoint must be the https address of a Zilliz cluster";
+"serverMessages.ADMIN_VECTOR_DB_ENDPOINT_EXISTS" = "Cluster {{keyId}} already has this endpoint";
+"serverMessages.ADMIN_VECTOR_DB_CLUSTER_IN_USE" = "{{customers}} customer(s) are assigned to this cluster, so it can't be retired";
+"serverMessages.ADMIN_VECTOR_DB_CLUSTER_NOT_EMPTY" = "This cluster still holds {{rows}} row(s), so it can't be retired";
+"serverMessages.ADMIN_VECTOR_DB_CLUSTER_UNCHECKED" = "This cluster can't be checked for rows right now, so it can't be retired yet. Try again shortly.";
 "serverMessages.AGENT_SYSTEM_READ_ONLY" = "Agent '{{graphId}}' is a shared System agent and is read-only — fork it to edit.";
 "serverMessages.AGENT_NAME_BLANK" = "name must not be blank";
 "serverMessages.AGENT_THINKING_LEVEL_INVALID" = "thinkingLevel must be one of none|low|medium|high";

@@ -122,7 +122,9 @@ fun Route.registerSystemVendorApiKeysRoutes(
 
                 val request = bodyJson.decodeFromJsonElement(CreateSystemApiKeyRequest.serializer(), body)
                 call.auditTarget(request.aiVendor.take(64))
-                val created = withKeyRedacted(request.apiKey) { systemApiKeyService.create(request, customerId) }
+                val created = withKeyRedacted(request.apiKey) {
+                    withKeyRedacted(request.endpoint.orEmpty()) { systemApiKeyService.create(request, customerId) }
+                }
                 call.auditTarget(created.keyId)
                 call.respond(HttpStatusCode.Created, created)
             }
