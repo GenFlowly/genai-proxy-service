@@ -3,9 +3,13 @@ import { config } from './env'
 const BASE = config.backend.baseUrl
 const API_PREFIX = '/api/v1'
 
+const usageQuery = (customerId: string, from: string, to: string) =>
+    new URLSearchParams({ customerId, from, to }).toString()
+
 /**
- * The proxy's URLs. Path segments are encoded: a graph id comes from the page URL, so a crafted
- * link must not steer a call, made with the admin's token, to another path.
+ * The proxy's URLs. Path segments and query values are encoded: a graph or customer id comes from
+ * the page URL, so a crafted link must not steer a call, made with the admin's token, to another
+ * path or add parameters to it.
  */
 export const endpoints = {
     onboardCustomer: `${BASE}${API_PREFIX}/onboard`,
@@ -21,6 +25,11 @@ export const endpoints = {
         `${BASE}${API_PREFIX}/admin/system-api-keys/${encodeURIComponent(keyId)}/usage?days=${encodeURIComponent(String(days))}`,
     systemApiKeyModels: (aiVendor: string) => `${BASE}${API_PREFIX}/admin/system-api-keys/models?aiVendor=${encodeURIComponent(aiVendor)}`,
     providers: `${BASE}${API_PREFIX}/providers`,
+    customersLookup: (query: string) => `${BASE}${API_PREFIX}/admin/customers/lookup?q=${encodeURIComponent(query)}`,
+    customer: (customerId: string) => `${BASE}${API_PREFIX}/admin/customers?customerId=${encodeURIComponent(customerId)}`,
+    customerUsage: (customerId: string, from: string, to: string) =>
+        `${BASE}${API_PREFIX}/admin/customers/usage?${usageQuery(customerId, from, to)}`,
+    paygoLimits: `${BASE}${API_PREFIX}/admin/paygo-limits`,
     agents: `${BASE}${API_PREFIX}/agents`,
     agentsGraph: `${BASE}${API_PREFIX}/agents/graph`,
     agentSpec: `${BASE}${API_PREFIX}/agents/spec`,

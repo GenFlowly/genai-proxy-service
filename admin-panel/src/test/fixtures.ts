@@ -91,6 +91,108 @@ export function keyList(kind: string, keys: KeyFixture[]): MockResponse {
     return { body: { kinds: [{ kind, vendors: vendors.map((aiVendor) => ({ aiVendor, keys: keys.filter((key) => key.aiVendor === aiVendor) })) }] } }
 }
 
+export const freeCaps = { usdPerDay: 1, usdPerMonth: 10, requestsPerDay: 200 }
+
+const paygoUsage = (usdToday: number, usdMonth: number, requestsToday: number, limitReached: string | null = null) => ({
+    usdToday,
+    usdMonth,
+    requestsToday,
+    caps: freeCaps,
+    resetsAt: '2026-12-17T00:00:00Z',
+    dayResetsAt: '2026-12-17T00:00:00Z',
+    monthResetsAt: '2027-01-01T00:00:00Z',
+    limitReached,
+})
+
+/** A PAYGO FREE customer at the daily dollar cap. */
+export const freeCustomer = {
+    customerId: 'CU20EA760EBA18',
+    clients: ['REACT_APP'],
+    email: 'steven@privaterelay.appleid.com',
+    username: 'nkrt',
+    createdAt: '2026-09-03T10:00:00Z',
+    accountClass: 'PAYGO',
+    tier: 'FREE',
+    matchedBy: 'email',
+    usage: paygoUsage(1, 6.42, 214, 'daily_usd'),
+}
+
+export const paidCustomer = {
+    customerId: 'CU0F31A2C9D7E4',
+    clients: ['REACT_APP'],
+    email: 'mia.chen@example.com',
+    accountClass: 'PAYGO',
+    tier: 'PAID',
+    matchedBy: 'username',
+    usage: paygoUsage(3.18, 41.9, 12),
+}
+
+export const byokCustomer = {
+    customerId: 'CU7B19F0C2D4A6',
+    clients: ['REACT_APP', 'ADMIN_PANEL'],
+    email: 'alex@genflowly.com',
+    accountClass: 'BYOK',
+    matchedBy: 'customerId',
+    usage: null,
+}
+
+/** One customer's usage between [from] and [to]: two vendors on LLM, one with its own buckets. */
+export function customerUsage(customerId: string, from: string, to: string) {
+    return {
+        customerId,
+        from,
+        to,
+        totals: {
+            costUsd: 6.73,
+            llmCostUsd: 5.9,
+            embeddingCostUsd: 0.52,
+            webSearchCostUsd: 0.31,
+            llmRequests: 214,
+            llmTokens: 4_416_000,
+            embeddingCalls: 1_184,
+            embeddingTokens: 9_600_000,
+            vectorDbOperations: 2_610,
+            webSearches: 39,
+            webSearchCredits: 47,
+        },
+        llm: [
+            {
+                vendor: 'openai', model: 'gpt-5.4-nano', requests: 98, inputTokens: 1_840_000, outputTokens: 212_000, totalTokens: 2_052_000,
+                cacheReadTokens: 640_000, cacheWriteTokens: 0, reasoningTokens: 38_000, audioInputTokens: 0, audioOutputTokens: 0,
+                extra: { accepted_prediction_tokens: 1_204, rejected_prediction_tokens: 311 }, costUsd: 1.02, reasoningCostUsd: 0.01,
+            },
+            {
+                vendor: 'openai', model: 'gpt-realtime-2.1', requests: 14, inputTokens: 96_000, outputTokens: 31_000, totalTokens: 127_000,
+                cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, audioInputTokens: 88_000, audioOutputTokens: 54_000,
+                extra: {}, costUsd: 2.11, reasoningCostUsd: 0,
+            },
+            {
+                vendor: 'anthropic', model: 'claude-sonnet-5-5', requests: 102, inputTokens: 910_000, outputTokens: 118_000, totalTokens: 1_028_000,
+                cacheReadTokens: 402_000, cacheWriteTokens: 96_000, reasoningTokens: 0, audioInputTokens: 0, audioOutputTokens: 0,
+                extra: { cache_5m: 96_000 }, costUsd: 2.77, reasoningCostUsd: 0,
+            },
+        ],
+        embeddings: [
+            { vendor: 'voyage', model: 'voyage-3.5-lite', calls: 912, tokens: 7_600_000, costUsd: 0.3 },
+            { vendor: 'openai', model: 'text-embedding-3-small', calls: 272, tokens: 2_000_000, costUsd: 0.22 },
+        ],
+        vectorDb: [
+            { vendor: 'zilliz', operation: 'search', count: 1_842 },
+            { vendor: 'zilliz', operation: 'insert', count: 768 },
+        ],
+        webSearch: [
+            { vendor: 'tavily', depth: 'basic', searches: 31, credits: 31, costUsd: 0.25, isEstimate: true },
+            { vendor: 'tavily', depth: 'advanced', searches: 8, credits: 16, costUsd: 0.06, isEstimate: true },
+        ],
+        byDay: [
+            { date: to, category: 'llm', count: 20, tokens: 400_000, costUsd: 0.5 },
+            { date: to, category: 'embedding', count: 100, tokens: 800_000, costUsd: 0.04 },
+            { date: to, category: 'vector_db', count: 200 },
+        ],
+        extraBuckets: ['accepted_prediction_tokens', 'cache_5m', 'rejected_prediction_tokens'],
+    }
+}
+
 /** A working backend for every page the panel has today. */
 export function adminRoutes(): Record<string, MockRoute> {
     return {
@@ -117,6 +219,18 @@ export function adminRoutes(): Record<string, MockRoute> {
                 ],
             },
         },
+        'GET /api/v1/admin/paygo-limits': {
+            body: { free: freeCaps, defaults: freeCaps, configured: true, updatedAt: '2026-12-15T10:00:00Z', updatedBy: 'CUADMIN' },
+        },
+        'GET /api/v1/admin/customers/lookup': ({ url }) => {
+            const q = (url.searchParams.get('q') ?? '').toLowerCase()
+            const all = [freeCustomer, paidCustomer, byokCustomer]
+            return { body: { customers: all.filter((customer) => customer.email === q || customer.customerId.toLowerCase() === q) } }
+        },
+        'GET /api/v1/admin/customers/usage': ({ url }) => ({
+            body: customerUsage(url.searchParams.get('customerId') ?? '', url.searchParams.get('from') ?? '', url.searchParams.get('to') ?? ''),
+            headers: { ETag: '"usage:test"' },
+        }),
         'GET /api/v1/admin/usage-rate-card': { body: { rates: [{ category: 'web_search', rateKey: 'basic', usdRate: 0.008 }] } },
         'GET /api/v1/instructions': {
             body: {

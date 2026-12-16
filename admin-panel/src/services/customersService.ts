@@ -1,0 +1,40 @@
+import { endpoints } from '../config/endpoints'
+import { apiFetch } from '../api/client'
+import {
+    AdminCustomer,
+    AdminCustomerClassResponse,
+    AdminCustomerLookupResponse,
+    AdminCustomerUsageResponse,
+    FreeCaps,
+    PaygoLimitsResponse,
+    PatchAdminCustomerRequest,
+} from '../models/customers.models'
+
+/** The customers [query] names exactly: an email, a username or a customer id; at most 25. */
+export function lookupCustomers(query: string): Promise<AdminCustomerLookupResponse> {
+    return apiFetch<AdminCustomerLookupResponse>(endpoints.customersLookup(query))
+}
+
+/** The customer with [customerId], through the lookup by id; null when there is none. */
+export async function getCustomer(customerId: string): Promise<AdminCustomer | null> {
+    const { customers } = await lookupCustomers(customerId)
+    return customers.find((customer) => customer.customerId === customerId) ?? null
+}
+
+export function patchCustomer(customerId: string, change: PatchAdminCustomerRequest): Promise<AdminCustomerClassResponse> {
+    return apiFetch<AdminCustomerClassResponse>(endpoints.customer(customerId), { method: 'PATCH', body: change })
+}
+
+export function getPaygoLimits(): Promise<PaygoLimitsResponse> {
+    return apiFetch<PaygoLimitsResponse>(endpoints.paygoLimits)
+}
+
+export function putPaygoLimits(free: FreeCaps): Promise<PaygoLimitsResponse> {
+    return apiFetch<PaygoLimitsResponse>(endpoints.paygoLimits, { method: 'PUT', body: { free } })
+}
+
+/** [customerId]'s usage between two UTC dates ("YYYY-MM-DD"), both included, at most 90 days. */
+export function getCustomerUsage(customerId: string, from: string, to: string): Promise<AdminCustomerUsageResponse> {
+    return apiFetch<AdminCustomerUsageResponse>(endpoints.customerUsage(customerId, from, to))
+}
+

@@ -16,6 +16,7 @@ import { auth0State, TEST_TOKEN } from '../test/auth0Mock'
 /** Every page the panel has, the heading or crumb it shows, and its breadcrumb. */
 const PAGES: { path: string; title: string; crumbs: string[]; row: string }[] = [
     { path: '/overview', title: 'Overview', crumbs: ['Overview'], row: 'overview' },
+    { path: '/customers', title: 'Customers', crumbs: ['Customers'], row: 'customers' },
     { path: '/system-api-keys', title: 'LLM keys', crumbs: ['System API keys', 'LLM'], row: 'keys-llm' },
     { path: '/system-api-keys/embeddings', title: 'Embedding keys', crumbs: ['System API keys', 'Embeddings'], row: 'keys-embeddings' },
     { path: '/vendor-allowlist', title: 'Allowlist AI Vendors', crumbs: ['Providers', 'Vendor allowlist'], row: 'vendor-allowlist' },

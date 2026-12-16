@@ -7,6 +7,7 @@ import { getProviderCatalog, getSystemApiKeyUsage, getSystemVendorModels, listSy
 import { SystemKeyKind } from '../models/systemApiKeys.models'
 import { getUsageRateCard } from '../services/usageRateCardService'
 import { listContentReports, ReportStatus } from '../services/reportsService'
+import { getCustomer, getCustomerUsage, getPaygoLimits, lookupCustomers } from '../services/customersService'
 
 /** The model catalog refresh this session ran last: what it stored per vendor, or why it failed. */
 export interface CatalogRefreshResult {
@@ -71,6 +72,28 @@ export const queries = {
             staleTime: Infinity,
             gcTime: Infinity,
         }),
+    /** The FREE caps in force; every customer page reads them. */
+    paygoLimits: () => queryOptions({ queryKey: ['paygo-limits'], queryFn: getPaygoLimits }),
+    /** The customers a search names; a class change invalidates the 'customers' prefix. */
+    customerLookup: (query: string) =>
+        queryOptions({ queryKey: ['customers', 'lookup', query], queryFn: () => lookupCustomers(query) }),
+    customer: (customerId: string) =>
+        queryOptions({ queryKey: ['customers', 'one', customerId], queryFn: () => getCustomer(customerId) }),
+    /**
+     * The Customers page's last search, kept in this cache only (never in the URL, which would put
+     * an email in the browser history) so coming back to the page shows it again.
+     */
+    lastCustomerSearch: () =>
+        queryOptions({
+            queryKey: ['customer-last-search'],
+            queryFn: async (): Promise<string> => '',
+            initialData: '',
+            staleTime: Infinity,
+            gcTime: Infinity,
+        }),
+    /** One customer's usage between two UTC dates; the proxy answers 304 while nothing changed. */
+    customerUsage: (customerId: string, from: string, to: string) =>
+        queryOptions({ queryKey: ['customer-usage', customerId, from, to], queryFn: () => getCustomerUsage(customerId, from, to) }),
     /** The sidebar's open-report count: one report's worth of the list, for its openCount. */
     openReportsCount: () =>
         queryOptions({

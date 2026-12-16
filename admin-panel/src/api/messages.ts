@@ -1,6 +1,7 @@
 /**
  * The panel's English wording of the server message codes the admin routes answer with
- * (genai-proxy-server `messages/GeneralMessage.kt`, `AdminMessage.kt`, `ReportMessage.kt`).
+ * (genai-proxy-server `messages/GeneralMessage.kt`, `AdminMessage.kt`, `ReportMessage.kt`,
+ * `PaygoMessage.kt`, `UsageMessage.kt`).
  * `{name}` is filled from the response's `params`. A code not listed here shows the
  * server's own English (`error`), so a new server code never shows up blank.
  */
@@ -48,6 +49,14 @@ const SERVER_MESSAGES: Record<string, string> = {
     ADMIN_KEY_GRACE_DAYS_INVALID: 'Keep the old key for 0 to {max} days',
     ADMIN_KEY_USAGE_DAYS_INVALID: 'Usage covers 1 to {max} days',
 
+    PAYGO_LIMIT_INVALID: '{name} must be a number from 0 to {max}',
+    PAYGO_CUSTOMER_NOT_FOUND: 'No customer has the id {customerId}',
+    PAYGO_CUSTOMER_ID_INVALID: 'That is not a customer id',
+    PAYGO_ACCOUNT_CLASS_INVALID: 'The class must be BYOK or PAYGO',
+    PAYGO_TIER_INVALID: 'The tier must be FREE or PAID',
+    PAYGO_CHANGE_EMPTY: 'Pick a class or a tier to change',
+    PAYGO_LOOKUP_QUERY_INVALID: 'Search by an email, a username or a customer id of at most {max} characters',
+    USAGE_RANGE_INVALID: 'Pick a range of at most {max} days that ends on or after it starts',
 
     REPORT_NOT_FOUND: 'Report not found',
     REPORT_ALREADY_RESOLVED: 'This report has already been resolved.',

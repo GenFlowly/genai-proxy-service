@@ -174,6 +174,10 @@ All JWT-only (Auth0) and restricted to admins:
 | `POST` | `/api/v1/admin/system-api-keys/{keyId}/validate\|rotate\|retire` | Check again, replace with a grace period, retire |
 | `GET` | `/api/v1/admin/system-api-keys/{keyId}/usage?days=` | A key's usage per day and per model |
 | `GET` | `/api/v1/providers` | The provider catalog an LLM key's model lock is picked from |
+| `GET` | `/api/v1/admin/customers/lookup?q=` | Customers by exact email, username or customer id, with class, tier and FREE usage |
+| `PATCH` | `/api/v1/admin/customers?customerId=` | A customer's class (BYOK / PAYGO) and tier (FREE / PAID) |
+| `GET` `PUT` | `/api/v1/admin/paygo-limits` | The FREE caps |
+| `GET` | `/api/v1/admin/customers/usage?customerId=&from=&to=` | A customer's usage between two UTC dates |
 
 ## Run
 

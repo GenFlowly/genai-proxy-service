@@ -1,0 +1,170 @@
+/* The Customers pages' parts the library has no component for: caps, the search row, the dock's lists. */
+.hint {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.muted {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+}
+
+.caps {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.capsPhone {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.cap {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 10px 12px;
+    border: 1px solid var(--color-border-subtle);
+    border-radius: 8px;
+    background: var(--color-surface);
+}
+
+.capKey {
+    color: var(--color-text-muted);
+    font-size: 0.6875rem;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.capValue {
+    font-size: 1.125rem;
+    font-weight: 500;
+}
+
+.capNote {
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+}
+
+.capsForm {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+}
+
+.capField {
+    flex: 1 1 220px;
+    min-width: 0;
+}
+
+.formActions {
+    display: flex;
+    gap: 8px;
+    margin-left: auto;
+}
+
+.usage {
+    min-width: 150px;
+}
+
+.usage > [role='meter'] {
+    width: 140px;
+}
+
+.kv {
+    display: grid;
+    grid-template-columns: 96px minmax(0, 1fr);
+    gap: 6px 12px;
+    margin: 0;
+    font-size: 0.8125rem;
+}
+
+.kv dt {
+    color: var(--color-text-muted);
+}
+
+.kv dd {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.line {
+    display: block;
+}
+
+.lineMuted {
+    display: block;
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+}
+
+.mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.75rem;
+}
+
+.changeFields {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.note {
+    margin: 0;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--color-danger-subtle);
+    color: var(--color-danger);
+    font-size: 0.8125rem;
+    line-height: 1.45;
+}
+
+.block {
+    width: 100%;
+}
+
+/* The search row above the results: the field, then Search. */
+.searchRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.searchField {
+    flex: 0 1 360px;
+    min-width: 0;
+}
+
+.searchPhone .searchField {
+    flex: 1 1 100%;
+}
+
+.searchPhone > button {
+    flex: 1 1 100%;
+}
+
+.resultCount {
+    margin-left: auto;
+    color: var(--color-text-muted);
+    font-size: 0.78125rem;
+}
+
+.searchState {
+    margin: 0;
+    padding: 14px 12px;
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+}
+
+.phoneDock {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}

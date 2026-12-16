@@ -34,7 +34,7 @@ export const NAV_CARDS: NavCard[] = [
         icon: ICONS.FOLDER,
         rows: [
             { key: 'overview', label: 'Overview', icon: ICONS.VALID, path: '/overview', crumbs: ['Overview'] },
-            { key: 'customers', label: 'Customers', icon: ICONS.USER_CIRCLE },
+            { key: 'customers', label: 'Customers', icon: ICONS.USER_CIRCLE, path: '/customers', crumbs: ['Customers'] },
             { key: 'reports', label: 'Reports', icon: ICONS.CHAT_BUBBLE, path: '/reports', count: 'openReports', crumbs: ['Reports'] },
             { key: 'maintenance', label: 'Maintenance', icon: ICONS.REFRESH, path: '/maintenance', crumbs: ['Maintenance'] },
         ],
