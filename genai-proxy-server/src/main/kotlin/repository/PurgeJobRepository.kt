@@ -13,11 +13,12 @@ import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.ReturnValue
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 
-enum class PurgeJobType { ACCOUNT, CONVERSATION, NOTE }
+enum class PurgeJobType { ACCOUNT, CONVERSATION, NOTE, TEST_RUN }
 
 /**
  * One deletion in progress, as a PurgeJobs row: a whole account, or one
- * conversation or note ([itemId] is its conversationId or noteKey). [stage]
+ * conversation, note or test run ([itemId] is its conversationId, noteKey or
+ * run id). [stage]
  * is the last stage that completed. Account jobs also carry the login and
  * username to remove ([sub], [client], [username]), and a conversation job
  * carries the conversation it was forked from ([parentId]): its row is gone
@@ -236,7 +237,7 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
         private const val COMPLETED_AT = "completedAt"
         private const val MAX_ERROR_CHARS = 500
 
-        /** "ACCOUNT#{customerId}", or "{TYPE}#{customerId}#{itemId}" for one conversation or note. */
+        /** "ACCOUNT#{customerId}", or "{TYPE}#{customerId}#{itemId}" for one conversation, note or test run. */
         fun jobKey(type: PurgeJobType, customerId: String, itemId: String? = null): String =
             if (itemId == null) "${type.name}#$customerId" else "${type.name}#$customerId#$itemId"
     }

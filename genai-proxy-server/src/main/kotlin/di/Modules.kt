@@ -214,7 +214,11 @@ fun appModule(): Module = module {
         )
     }
     single { com.genflowly.service.VendorAllowlistService(get()) }
-    single { com.genflowly.repository.AgentTestRunRepository(get(), get(), get(), codingAudit = get()) }
+    single {
+        com.genflowly.repository.AgentTestRunRepository(get(), get(), get(), deleteCodingRecords = { customerId, runId ->
+            get<com.genflowly.service.ContentDeletionService>().requestTestRunDeletion(customerId, runId)
+        })
+    }
     single { com.genflowly.repository.ActivityDetailRepository(get(), get()) }
     single { GraphService(get(), get(), get(), get(), get(), customerToolsRepository = get(), versions = get(), testRuns = get()) }
     single { com.genflowly.repository.EntityVersionRepository(get(), get()) }
@@ -267,11 +271,11 @@ fun appModule(): Module = module {
     single { com.genflowly.service.PurgeJobRunner(get()) }
     single {
         com.genflowly.service.AccountDeletionService(
-            get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), codingAudit = get(),
+            get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), codingAudit = get(), codingJobs = get(),
         )
     }
     single {
-        com.genflowly.service.ContentDeletionService(get(), get(), get(), get(), get(), get(), get(), codingAudit = get())
+        com.genflowly.service.ContentDeletionService(get(), get(), get(), get(), get(), get(), get(), codingAudit = get(), codingJobs = get())
     }
     single {
         com.genflowly.service.PurgeJobWorker(
@@ -281,6 +285,7 @@ fun appModule(): Module = module {
                 com.genflowly.repository.PurgeJobType.ACCOUNT to get<com.genflowly.service.AccountDeletionService>(),
                 com.genflowly.repository.PurgeJobType.CONVERSATION to get<com.genflowly.service.ContentDeletionService>(),
                 com.genflowly.repository.PurgeJobType.NOTE to get<com.genflowly.service.ContentDeletionService>(),
+                com.genflowly.repository.PurgeJobType.TEST_RUN to get<com.genflowly.service.ContentDeletionService>(),
             ),
             get()
         )

@@ -1,10 +1,23 @@
 package com.genflowly.providers
 
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.toByteArray
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import mu.KotlinLogging
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 
 class CodingJobsClientTest {
@@ -21,5 +34,62 @@ class CodingJobsClientTest {
         val sent = CodingJobsClient.runnerBody("CU-A", "R1", body("""{"adapters":[]}"""))
         assertFalse("job_id" in sent)
         assertEquals(setOf("customer_id", "runner_id", "adapters"), sent.keys)
+    }
+
+    /** The deletions the purges make, as the retrieval server receives them. */
+    private val sent = mutableListOf<Pair<String, JsonObject>>()
+
+    private fun client(status: HttpStatusCode = HttpStatusCode.OK, reply: (String) -> String) = CodingJobsClient(
+        KotlinLogging.logger("CodingJobsClientTest"),
+        Json { ignoreUnknownKeys = true },
+        HttpClient(MockEngine { request ->
+            val path = request.url.encodedPath
+            sent += path to body(String(request.body.toByteArray()))
+            respond(reply(path), status, headersOf(HttpHeaders.ContentType, "application/json"))
+        }),
+        "http://retrieval-server:5001",
+    )
+
+    @Test
+    fun `a chat's jobs are deleted by its id, in batches the retrieval server accepts`() = runTest {
+        val ids = (1..CodingJobsClient.MAX_IDS_PER_DELETE + 1).map { "C$it" }
+
+        assertEquals(4, client { """{"deleted":2}""" }.deleteConversationJobs("CU-1", ids + "C1"))
+
+        assertEquals(listOf("/coding/delete-conversation-jobs", "/coding/delete-conversation-jobs"), sent.map { it.first })
+        assertEquals("CU-1", sent[0].second["customer_id"]!!.jsonPrimitive.content)
+        assertEquals(ids, sent.flatMap { (_, body) -> body["conversation_ids"]!!.jsonArray.map { it.jsonPrimitive.content } })
+    }
+
+    @Test
+    fun `nothing named sends nothing`() = runTest {
+        val client = client { """{"deleted":0}""" }
+
+        assertEquals(0, client.deleteConversationJobs("CU-1", emptyList()))
+        assertEquals(0, client.deleteRunJobs("CU-1", emptyList()))
+
+        assertEquals(emptyList(), sent)
+    }
+
+    @Test
+    fun `a test run's jobs and an account's jobs and runners are deleted`() = runTest {
+        val client = client { path -> if (path.endsWith("delete-customer")) """{"jobs":3,"runners":1}""" else """{"deleted":1}""" }
+
+        assertEquals(1, client.deleteRunJobs("CU-1", listOf("test_CU-1_a")))
+        assertEquals(CodingDeletion(jobs = 3, runners = 1), client.deleteCustomer("CU-1"))
+
+        assertEquals(listOf("/coding/delete-run-jobs", "/coding/delete-customer"), sent.map { it.first })
+        assertEquals(listOf("test_CU-1_a"), sent[0].second["run_ids"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(setOf("customer_id"), sent[1].second.keys)
+    }
+
+    @Test
+    fun `a deletion the retrieval server could not finish throws, so the purge retries`() = runTest {
+        for (status in listOf(HttpStatusCode.ServiceUnavailable, HttpStatusCode.InternalServerError)) {
+            val client = client(status) { "{}" }
+            assertFailsWith<IllegalStateException> { client.deleteConversationJobs("CU-1", listOf("C1")) }
+            assertFailsWith<IllegalStateException> { client.deleteRunJobs("CU-1", listOf("r")) }
+            assertFailsWith<IllegalStateException> { client.deleteCustomer("CU-1") }
+        }
     }
 }

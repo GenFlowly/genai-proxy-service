@@ -1,20 +1,23 @@
 """
 Unit tests for durable-run cleanup (run_cleanup) and DBOS idle-polling tuning
-(durable_runtime) — no live DB, no launched DBOS.
+(durable_runtime) — no launched DBOS, and no live DB but for one optional test.
 
 Covers: checkpoints dropped when a workflow ends but kept when its task is
-cancelled for recovery, the sweep deleting ended runs then orphans, unused
-queue deletion, row-level security turned on for every public table startup
-creates, the DBOS internals _quiet_idle_polling sets still existing
-on the pinned version, a stopped run not logged as a DBOS ERROR, the
+cancelled for recovery, the sweep deleting ended runs then orphans (coding
+jobs included, also against a real Postgres when CODING_TEST_DATABASE_URL is
+set), unused queue deletion, row-level security turned on for every public
+table startup creates, the DBOS internals _quiet_idle_polling sets still
+existing on the pinned version, a stopped run not logged as a DBOS ERROR, the
 connection caps fitting the Supabase pooler, and startup giving up promptly
 on an unreachable database. Run with:
     .venv/bin/python -m unittest tests.test_run_cleanup
 """
 import asyncio
 import logging
+import os
 import re
 import unittest
+import uuid
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -139,7 +142,7 @@ class SweepTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(delete.await_args_list[1].args[0], ["ra-last"])
 
         deleted_from = [sql.split()[2] for sql in pool.conn.sql]
-        self.assertEqual(deleted_from, ["checkpoint_writes", "checkpoint_blobs", "checkpoints", "run_events"])
+        self.assertEqual(deleted_from, ["checkpoint_writes", "checkpoint_blobs", "checkpoints", "run_events", "coding_jobs"])
         for sql in pool.conn.sql:
             self.assertIn(f"{durable_runtime.DBOS_SYSTEM_SCHEMA}.workflow_status", sql)
 
@@ -152,7 +155,58 @@ class SweepTest(unittest.IsolatedAsyncioTestCase):
             await run_cleanup.sweep(3600)
 
         delete.assert_not_awaited()
-        self.assertEqual(len(pool.conn.sql), 4)
+        self.assertEqual(len(pool.conn.sql), 5)
+
+
+@unittest.skipUnless(os.getenv("CODING_TEST_DATABASE_URL"), "set CODING_TEST_DATABASE_URL to a throwaway Postgres")
+class OrphanedCodingJobsTest(unittest.IsolatedAsyncioTestCase):
+    """The orphan pass against a real Postgres, in a schema of its own: a coding job (its prompt
+    and the Mac app's result, diff included) is deleted once its run's workflow row is gone,
+    whatever state it ended in, and kept while its run has one."""
+
+    async def asyncSetUp(self):
+        from psycopg.rows import dict_row
+        from psycopg_pool import AsyncConnectionPool
+
+        import coding_jobs
+
+        self.coding_jobs = coding_jobs
+        self.schema = f"cleanup_test_{uuid.uuid4().hex[:8]}"
+        self.pool = AsyncConnectionPool(
+            conninfo=os.environ["CODING_TEST_DATABASE_URL"], min_size=1, max_size=2, open=False,
+            kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row,
+                    "options": f"-c search_path={self.schema}"},
+        )
+        await self.pool.open(wait=True, timeout=10)
+        async with self.pool.connection() as conn:
+            await conn.execute(f"CREATE SCHEMA {self.schema}")
+            await conn.execute("CREATE TABLE workflow_status (workflow_uuid TEXT PRIMARY KEY)")
+            for table in run_cleanup._CHECKPOINT_TABLES:
+                await conn.execute(f"CREATE TABLE {table} (thread_id TEXT)")
+            await conn.execute("CREATE TABLE run_events (run_id TEXT)")
+        await coding_jobs.setup(self.pool, notify_run=AsyncMock())
+
+    async def asyncTearDown(self):
+        async with self.pool.connection() as conn:
+            await conn.execute(f"DROP SCHEMA {self.schema} CASCADE")
+        await self.pool.close()
+
+    async def test_a_runs_jobs_go_once_its_workflow_row_is_gone(self):
+        for run_id, status in (("run_live", "finished"), ("run_gone", "finished"), ("run_gone_2", "queued")):
+            job = await self.coding_jobs.create_job("CU1", run_id, "code", "r1", {}, "Fix it.")
+            async with self.pool.connection() as conn:
+                await conn.execute("UPDATE coding_jobs SET status = %s WHERE job_id = %s", (status, job["jobId"]))
+        async with self.pool.connection() as conn:
+            await conn.execute("INSERT INTO workflow_status VALUES ('run_live')")
+
+        with patch.object(durable_runtime, "DBOS_SYSTEM_SCHEMA", self.schema), \
+             patch.object(durable_runtime, "get_pool", return_value=self.pool):
+            self.assertEqual(await run_cleanup._delete_orphans(), (0, 0, 2))
+            self.assertEqual(await run_cleanup._delete_orphans(), (0, 0, 0))
+
+        async with self.pool.connection() as conn:
+            cur = await conn.execute("SELECT run_id FROM coding_jobs")
+            self.assertEqual([row["run_id"] for row in await cur.fetchall()], ["run_live"])
 
 
 class DeleteUnusedQueuesTest(unittest.IsolatedAsyncioTestCase):

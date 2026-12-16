@@ -259,20 +259,26 @@ class CodingAuditRepositoryTest {
         audit.recordClaim("CU1", "r1", job("job_chat", runId = "run_chat", conversationId = "C1"))
         audit.recordClaim("CU1", "r1", job("job_try", runId = "run_try", conversationId = null))
         audit.recordClaim("CU1", "r1", job("job_other", runId = "run_other", conversationId = "C2"))
-        audit.recordClaim("CU2", "r2", job("job_theirs", runId = "run_theirs", conversationId = "C1"))
+        // CU2 can edit CU1's chat C1, shared with them, and ran a job in it on their own Mac.
+        audit.recordClaim("CU2", "r2", job("job_editor", runId = "run_editor", conversationId = "C1"))
+        audit.recordClaim("CU2", "r2", job("job_theirs", runId = "run_theirs", conversationId = "C3"))
         for ((owner, runner, id) in listOf(
-            Triple("CU1", "r1", "job_chat"), Triple("CU1", "r1", "job_try"), Triple("CU1", "r1", "job_other"), Triple("CU2", "r2", "job_theirs"),
+            Triple("CU1", "r1", "job_chat"), Triple("CU1", "r1", "job_try"), Triple("CU1", "r1", "job_other"),
+            Triple("CU2", "r2", "job_editor"), Triple("CU2", "r2", "job_theirs"),
         )) {
             audit.putEvents(owner, runner, id, (1..30).map { event(it) })
             audit.putDiff(id, "d".repeat(500 * 1024))
         }
 
-        assertEquals(1, audit.deleteJobsOfConversation("CU1", "C1"))
-        assertNull(audit.getJob("CU1", "job_chat"))
-        assertEquals(0, audit.events("job_chat").events.size)
-        assertEquals("", audit.diff("job_chat"))
-        assertNotNull(audit.getJob("CU2", "job_theirs"))
+        assertEquals(2, audit.deleteJobsOfConversation("C1"))
+        for ((owner, id) in listOf("CU1" to "job_chat", "CU2" to "job_editor")) {
+            assertNull(audit.getJob(owner, id))
+            assertEquals(0, audit.events(id).events.size)
+            assertEquals("", audit.diff(id))
+        }
+        assertEquals(0, audit.deleteJobsOfConversation("C1"))
 
+        assertEquals(0, audit.deleteJobsOfRun("CU2", "run_try"))
         assertEquals(1, audit.deleteJobsOfRun("CU1", "run_try"))
         assertNull(audit.getJob("CU1", "job_try"))
         assertEquals(0, audit.events("job_try").events.size)
@@ -280,6 +286,7 @@ class CodingAuditRepositoryTest {
         assertEquals(1, audit.deleteAll("CU1"))
         assertNull(audit.getJob("CU1", "job_other"))
         assertEquals(0, audit.events("job_other").events.size)
+        assertNotNull(audit.getJob("CU2", "job_theirs"))
         assertEquals(30, audit.events("job_theirs").events.size)
     }
 }
