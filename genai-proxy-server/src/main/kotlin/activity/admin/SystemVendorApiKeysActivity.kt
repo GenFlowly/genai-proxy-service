@@ -44,6 +44,8 @@ private val logger = LoggerFactory.getLogger("SystemVendorApiKeysActivity")
 
 private val bodyJson = Json { ignoreUnknownKeys = true }
 
+private const val DEFAULT_USAGE_DAYS = 30
+
 /**
  * Admin-panel endpoints for the platform keys (SystemApiKeys). Behind
  * [adminRoutes] (JWT only: a developer API key must never manage system
@@ -81,7 +83,10 @@ fun Route.registerSystemVendorApiKeysRoutes(
                         "kind" to value.take(64), "validKinds" to SystemKeyKind.entries.joinToString(", ")
                     )
                 }
-                call.respondVersioned(cacheVersionService, CacheVersionRepository.Resource.SYSTEM_KEYS) {
+                call.respondVersioned(
+                    cacheVersionService, CacheVersionRepository.Resource.SYSTEM_KEYS,
+                    etagSuffix = systemApiKeyService.usageWindow().toString(),
+                ) {
                     systemApiKeyService.listKeys(kind)
                 }
             }
@@ -139,6 +144,19 @@ fun Route.registerSystemVendorApiKeysRoutes(
                 val request = if (text.isBlank()) RetireSystemApiKeyRequest()
                 else bodyJson.decodeFromString(RetireSystemApiKeyRequest.serializer(), text)
                 call.respond(systemApiKeyService.retire(keyId, request, call.adminCustomerId))
+            }
+        }
+
+        get(Routes.ADMIN_SYSTEM_API_KEY_USAGE, { hidden = true }) {
+            call.respondingAdminErrors(logger, "Failed to read system API key usage") {
+                val keyId = call.parameters["keyId"].orEmpty()
+                val days = call.request.queryParameters["days"]?.let { value ->
+                    value.trim().toIntOrNull() ?: return@get call.respondMessage(
+                        HttpStatusCode.BadRequest, AdminMessage.ADMIN_KEY_USAGE_DAYS_INVALID,
+                        "max" to SystemApiKeyService.MAX_USAGE_DAYS
+                    )
+                } ?: DEFAULT_USAGE_DAYS
+                call.respond(systemApiKeyService.usage(keyId, days))
             }
         }
 

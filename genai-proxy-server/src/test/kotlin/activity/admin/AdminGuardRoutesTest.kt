@@ -42,6 +42,7 @@ import io.micrometer.prometheusmetrics.PrometheusConfig
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -64,6 +65,7 @@ class AdminGuardRoutesTest {
 
     init {
         coEvery { systemKeys.listKeys(any()) } returns SystemApiKeyListResponse(emptyList())
+        every { systemKeys.usageWindow() } returns 0L
     }
 
     private fun ApplicationTestBuilder.setUp(world: AdminTestWorld = AdminTestWorld()) {

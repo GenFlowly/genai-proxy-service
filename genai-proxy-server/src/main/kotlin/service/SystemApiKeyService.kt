@@ -14,7 +14,12 @@ import com.genflowly.models.RotateSystemApiKeyResponse
 import com.genflowly.models.SystemApiKey
 import com.genflowly.models.SystemApiKeyKindGroup
 import com.genflowly.models.SystemApiKeyListResponse
+import com.genflowly.models.SystemApiKeyModelUsage
 import com.genflowly.models.SystemApiKeyPatch
+import com.genflowly.models.SystemApiKeyUsageDay
+import com.genflowly.models.SystemApiKeyUsageResponse
+import com.genflowly.models.SystemApiKeyUsageSummary
+import com.genflowly.models.SystemApiKeyUsageTotals
 import com.genflowly.models.SystemApiKeyVendorGroup
 import com.genflowly.models.SystemApiKeyView
 import com.genflowly.models.SystemKeyKind
@@ -29,6 +34,7 @@ import com.genflowly.observability.Metrics
 import com.genflowly.providers.KMSProvider
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.repository.CacheVersionRepository
+import com.genflowly.repository.SystemApiKeyUsageRepository
 import com.genflowly.repository.SystemApiKeysRepository
 import com.genflowly.repository.SystemApiKeysRepository.Companion.INVALID_AT
 import com.genflowly.repository.SystemApiKeysRepository.Companion.INVALID_REASON
@@ -44,8 +50,16 @@ import com.genflowly.repository.SystemVendorApiKeysRepository
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -84,16 +98,28 @@ class SystemApiKeyService(
     private val retrievalServerClient: RetrievalServerClient,
     private val cacheVersionService: CacheVersionService? = null,
     private val clock: Clock = Clock.systemUTC(),
+    /** Per-key usage for the list and the usage endpoint; without it keys list with no usage. */
+    private val usageRepository: SystemApiKeyUsageRepository? = null,
     private val newKeyId: () -> String = { KEY_ID_PREFIX + UUID.randomUUID().toString().replace("-", "").take(24) },
 ) {
+    private class CachedUsage<T>(val window: Long, val value: T)
+
+    private val summaryCache = ConcurrentHashMap<String, CachedUsage<SystemApiKeyUsageSummary>>()
+    private val reportCache = ConcurrentHashMap<String, CachedUsage<SystemApiKeyUsageResponse>>()
 
     // ─── Admin list ──────────────────────────────────────────────────────────
 
-    /** Every key of [kind] (all kinds when null), grouped by kind then vendor. Reads the pool. */
+    /**
+     * Every key of [kind] (all kinds when null), grouped by kind then vendor,
+     * each with its last-30-days and month-to-date usage. Reads the pool,
+     * plus one SystemApiKeyUsage Query per key, run in parallel and cached
+     * for the current [usageWindow].
+     */
     suspend fun listKeys(kind: SystemKeyKind?): SystemApiKeyListResponse {
         pool.awaitLoaded(LIST_LOAD_WAIT)
         val kinds = kind?.let(::listOf) ?: SystemKeyKind.entries
         val rows = pool.keys(kind)
+        val usage = usageSummaries(rows)
         val groups = kinds.map { k ->
             SystemApiKeyKindGroup(
                 kind = k,
@@ -101,7 +127,7 @@ class SystemApiKeyService(
                     .groupBy { it.aiVendor }
                     .toSortedMap()
                     .map { (vendor, keys) ->
-                        SystemApiKeyVendorGroup(vendor, keys.sortedWith(LIST_ORDER).map { it.toView() })
+                        SystemApiKeyVendorGroup(vendor, keys.sortedWith(LIST_ORDER).map { it.toView(usage[it.keyId]) })
                     },
             )
         }
@@ -109,6 +135,91 @@ class SystemApiKeyService(
             kinds = groups,
             apiKeyStatuses = if (kind == null) getSystemApiKeyStatusList() else null,
         )
+    }
+
+    /**
+     * The usage cache's current window: usage read in it is served until it
+     * ends ([USAGE_CACHE_TTL]). Part of the list's ETag, so a repeat request
+     * in the same window is a 304 and the next window brings fresh numbers.
+     */
+    fun usageWindow(): Long = clock.millis() / USAGE_CACHE_TTL.toMillis()
+
+    /**
+     * [keyId]'s usage over the last [days] UTC days, today included: one row
+     * per day (zeros included) and the split by model. One Query on
+     * SystemApiKeyUsage, cached for the current [usageWindow].
+     */
+    suspend fun usage(keyId: String, days: Int): SystemApiKeyUsageResponse {
+        if (days !in 1..MAX_USAGE_DAYS) invalidInput(AdminMessage.ADMIN_KEY_USAGE_DAYS_INVALID, "max" to MAX_USAGE_DAYS)
+        if (!KEY_ID_PATTERN.matches(keyId)) notFound(AdminMessage.ADMIN_KEY_NOT_FOUND, "keyId" to keyId.take(MAX_ECHO))
+        pool.awaitLoaded(LIST_LOAD_WAIT)
+        if (pool.get(keyId) == null && repository.get(keyId, consistent = false) == null) {
+            notFound(AdminMessage.ADMIN_KEY_NOT_FOUND, "keyId" to keyId)
+        }
+        val window = usageWindow()
+        val cacheKey = "$keyId#$days"
+        reportCache[cacheKey]?.takeIf { it.window == window }?.let { return it.value }
+
+        val today = LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC)
+        val from = today.minusDays(days - 1L)
+        val rows = usageRepository?.queryDays(keyId, from.toString(), today.toString()).orEmpty().associateBy { it.day }
+        val daily = (0 until days).map { offset ->
+            val date = from.plusDays(offset.toLong()).toString()
+            SystemApiKeyUsageDay(date, rows[date]?.totals ?: SystemApiKeyUsageTotals())
+        }
+        val byModel = rows.values.flatMap { it.byModel.entries }
+            .groupBy({ it.key }, { it.value })
+            .map { (model, totals) -> SystemApiKeyModelUsage(model, totals.reduce(SystemApiKeyUsageTotals::plus)) }
+            .sortedWith(compareByDescending<SystemApiKeyModelUsage> { it.totals.costUsd }.thenBy { it.model })
+        val report = SystemApiKeyUsageResponse(
+            keyId = keyId,
+            days = days,
+            from = from.toString(),
+            to = today.toString(),
+            totals = daily.map { it.totals }.fold(SystemApiKeyUsageTotals(), SystemApiKeyUsageTotals::plus),
+            daily = daily,
+            byModel = byModel,
+        )
+        if (reportCache.size >= MAX_CACHED_REPORTS) reportCache.clear()
+        reportCache[cacheKey] = CachedUsage(window, report)
+        return report
+    }
+
+    /**
+     * Last-30-days and month-to-date usage per key: one Query per key over the
+     * longer of the two windows, at most [USAGE_QUERY_PARALLELISM] at a time,
+     * cached for the current [usageWindow]. A key whose read fails lists
+     * without usage.
+     */
+    private suspend fun usageSummaries(keys: List<SystemApiKey>): Map<String, SystemApiKeyUsageSummary> {
+        val usage = usageRepository ?: return emptyMap()
+        val window = usageWindow()
+        val today = LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC)
+        val last30From = today.minusDays(29)
+        val monthFrom = today.withDayOfMonth(1)
+        val from = minOf(last30From, monthFrom)
+        val gate = Semaphore(USAGE_QUERY_PARALLELISM)
+        val summaries = coroutineScope {
+            keys.map { key ->
+                async {
+                    summaryCache[key.keyId]?.takeIf { it.window == window }?.let { return@async key.keyId to it.value }
+                    try {
+                        val days = gate.withPermit { usage.queryTotals(key.keyId, from.toString(), today.toString()) }
+                        fun sum(since: LocalDate) = days.filter { (day, _) -> day >= since.toString() }
+                            .map { it.second }.fold(SystemApiKeyUsageTotals(), SystemApiKeyUsageTotals::plus)
+                        val summary = SystemApiKeyUsageSummary(last30Days = sum(last30From), monthToDate = sum(monthFrom))
+                        summaryCache[key.keyId] = CachedUsage(window, summary)
+                        key.keyId to summary
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        logger.warn { "Usage of platform key ${key.keyId} not read (${e.javaClass.simpleName})" }
+                        null
+                    }
+                }
+            }.awaitAll()
+        }
+        return summaries.filterNotNull().toMap()
     }
 
     // ─── Create, change, validate ────────────────────────────────────────────
@@ -611,6 +722,10 @@ class SystemApiKeyService(
         const val MAX_LABEL_LENGTH = 64
         const val DEFAULT_GRACE_DAYS = 7
         const val MAX_GRACE_DAYS = 90
+        const val MAX_USAGE_DAYS = 366
+        private const val USAGE_QUERY_PARALLELISM = 16
+        private const val MAX_CACHED_REPORTS = 1_000
+        val USAGE_CACHE_TTL: Duration = Duration.ofSeconds(60)
         private const val MAX_MODEL_LENGTH = 200
         private const val MAX_DETAIL_LENGTH = 200
         private const val MAX_ECHO = 64

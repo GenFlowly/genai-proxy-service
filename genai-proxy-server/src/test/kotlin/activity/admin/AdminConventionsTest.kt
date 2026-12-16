@@ -75,6 +75,7 @@ class AdminConventionsTest {
     init {
         coEvery { versions.systemVersion(any()) } returns 7
         coEvery { systemKeys.listKeys(any()) } returns SystemApiKeyListResponse(emptyList())
+        every { systemKeys.usageWindow() } returns 29_000_000L
         coEvery { aiModels.getProviderCatalog() } returns ProviderCatalogResponse(providers = emptyList())
         coEvery { requestAgents.listMapEntries() } returns GetRequestAgentMapResponse(entries = emptyList())
         every { reportsDb.queryPaginator(any<QueryRequest>()) } answers { QueryIterable(reportsDb, firstArg()) }
@@ -102,20 +103,25 @@ class AdminConventionsTest {
         setUp()
         val first = read("/api/v1/admin/system-api-keys")
         assertEquals(HttpStatusCode.OK, first.status)
-        assertEquals("\"SYSTEM_KEYS:7\"", first.headers[HttpHeaders.ETag])
+        assertEquals("\"SYSTEM_KEYS:7.29000000\"", first.headers[HttpHeaders.ETag])
         assertEquals("no-store", first.headers[HttpHeaders.CacheControl])
 
-        val again = read("/api/v1/admin/system-api-keys", ifNoneMatch = "\"SYSTEM_KEYS:7\"")
+        val again = read("/api/v1/admin/system-api-keys", ifNoneMatch = "\"SYSTEM_KEYS:7.29000000\"")
         assertEquals(HttpStatusCode.NotModified, again.status)
         assertEquals("", again.bodyAsText())
-        assertEquals("\"SYSTEM_KEYS:7\"", again.headers[HttpHeaders.ETag])
+        assertEquals("\"SYSTEM_KEYS:7.29000000\"", again.headers[HttpHeaders.ETag])
         coVerify(exactly = 1) { systemKeys.listKeys(any()) }
 
         coEvery { versions.systemVersion(Resource.SYSTEM_KEYS) } returns 8
-        val changed = read("/api/v1/admin/system-api-keys", ifNoneMatch = "\"SYSTEM_KEYS:7\"")
+        val changed = read("/api/v1/admin/system-api-keys", ifNoneMatch = "\"SYSTEM_KEYS:7.29000000\"")
         assertEquals(HttpStatusCode.OK, changed.status)
-        assertEquals("\"SYSTEM_KEYS:8\"", changed.headers[HttpHeaders.ETag])
+        assertEquals("\"SYSTEM_KEYS:8.29000000\"", changed.headers[HttpHeaders.ETag])
         coVerify(exactly = 2) { systemKeys.listKeys(any()) }
+
+        every { systemKeys.usageWindow() } returns 29_000_001L
+        val nextWindow = read("/api/v1/admin/system-api-keys", ifNoneMatch = "\"SYSTEM_KEYS:8.29000000\"")
+        assertEquals(HttpStatusCode.OK, nextWindow.status)
+        assertEquals("\"SYSTEM_KEYS:8.29000001\"", nextWindow.headers[HttpHeaders.ETag])
     }
 
     @Test
@@ -123,16 +129,16 @@ class AdminConventionsTest {
         setUp()
         every { reportsDb.query(any<QueryRequest>()) } returns QueryResponse.builder().items(emptyList()).count(0).build()
         mapOf(
-            "/api/v1/admin/system-api-keys" to "SYSTEM_KEYS",
-            "/api/v1/admin/vendor-allowlist" to "VENDOR_ALLOWLIST",
-            "/api/v1/admin/usage-rate-card" to "RATE_CARD",
-            "/api/v1/admin/request-agent-map" to "REQUEST_AGENTS",
-            "/api/v1/admin/reports" to "REPORTS",
-        ).forEach { (path, resource) ->
+            "/api/v1/admin/system-api-keys" to "SYSTEM_KEYS:7.29000000",
+            "/api/v1/admin/vendor-allowlist" to "VENDOR_ALLOWLIST:7",
+            "/api/v1/admin/usage-rate-card" to "RATE_CARD:7",
+            "/api/v1/admin/request-agent-map" to "REQUEST_AGENTS:7",
+            "/api/v1/admin/reports" to "REPORTS:7",
+        ).forEach { (path, tag) ->
             val response = read(path)
             assertEquals(HttpStatusCode.OK, response.status, path)
-            assertEquals("\"$resource:7\"", response.headers[HttpHeaders.ETag], path)
-            assertEquals(HttpStatusCode.NotModified, read(path, ifNoneMatch = "W/\"$resource:7\", \"other\"").status, path)
+            assertEquals("\"$tag\"", response.headers[HttpHeaders.ETag], path)
+            assertEquals(HttpStatusCode.NotModified, read(path, ifNoneMatch = "W/\"$tag\", \"other\"").status, path)
         }
     }
 
@@ -221,7 +227,7 @@ class AdminConventionsTest {
             call(null, "panel-req-4") to "panel-req-4",
         )
         now += 2_000_000_000L
-        val notModified = call(ADMIN_TOKEN, "panel-req-5", ifNoneMatch = "\"SYSTEM_KEYS:7\"")
+        val notModified = call(ADMIN_TOKEN, "panel-req-5", ifNoneMatch = "\"SYSTEM_KEYS:7.29000000\"")
         val spaced = call(USER_TOKEN, "bad id {\"x\":1}")
         val huge = call(USER_TOKEN, "a".repeat(2_000))
 

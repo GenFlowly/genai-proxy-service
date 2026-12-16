@@ -342,6 +342,22 @@ PAYGO FREE customers are stopped at a cap until it resets; PAID, BYOK and unclas
 - `NO_PLATFORM_KEY` is the code for a PAYGO request no platform key can serve.
 - Not yet enforced on the retrieval server and in the encoding lambdas; they read the same two items (`cap#` counters by key, `#paygo-limits`) when they are.
 
+### `SystemApiKeys` and `SystemApiKeyUsage` items
+
+`SystemApiKeys` holds one row per platform key (`SystemApiKeysRepository`, the in-memory `PlatformKeyPool` and `SystemApiKeyService`):
+
+- `aiVendor` is the lowercase provider id the retrieval server uses (`openai`, `anthropic`, `gemini`, `groq`, `voyage`, …), never the uppercase `AIVendor` name.
+- `kindSort` is `<aiVendor>#<status>#<keyId>` and is rewritten with every status change, in the same conditional `UpdateItem`.
+- `encryptedKey` is the KMS ciphertext; `keyLast4` is the only visible part. `tier` is `FREE`, `PAID` or `ANY`; `status` is `ACTIVE`, `STANDBY`, `RETIRING`, `RETIRED` or `INVALID`; `retireAt`, `lockedModel`, `validatedAt`, `lastUsedAt`, `invalidAt`, `invalidReason`, `migratedFrom`, `createdAt`/`By`, `updatedAt`/`By` are optional strings.
+- A key serves traffic while `ACTIVE`, or `RETIRING` until `retireAt`. Readers outside the proxy pick ACTIVE before RETIRING and treat a RETIRING row past `retireAt` as retired.
+
+`SystemApiKeyUsage` holds one item per key per UTC day, SK `usageDate` = `YYYY-MM-DD`. Every writer `ADD`s, so the first write of a day creates the item:
+
+- Day totals: `requestCount`, `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `costUsd` (the same rate-card and catalog arithmetic as the per-message cost).
+- The same counters per model, as top-level attributes named `model#<model>#<counter>` (`model#gpt-5-mini#inputTokens`), always through a placeholder (`ADD #m0 :v0`). A reader splits the name at the first and last `#`, so a model name may contain `#` or `.`.
+- `requestCount` and the model's `requestCount` go up by one per call; a count the call didn't report is left out.
+- Writers today: `UsageRollupRepository.incrementLlmUsage` for a message with `platformKeyId`, and `PlatformKeyUsageRecorder` for the proxy's own generations (titles, personas, memory). The retrieval server and the encoding lambdas write the same items for runs on a platform key.
+
 ### Contract tests on DynamoDB Local
 
 `src/test/kotlin/contract/` runs repositories against DynamoDB Local (`amazon/dynamodb-local`, through Testcontainers) with the tables created from `ddb-schema.json`, so key conditions, GSIs, projections and `ADD` semantics are exercised, not mocked. The tests are tagged `contract` and run with the rest of `./gradlew test`; `./gradlew test --tests 'com.genflowly.contract.*'` runs only them. They need a Docker daemon and fail without one.

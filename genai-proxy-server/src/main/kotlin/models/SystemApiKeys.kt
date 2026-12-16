@@ -90,6 +90,33 @@ data class SystemApiKey(
     }
 }
 
+/** Tokens, requests and dollars on one platform key over a window. */
+@Serializable
+data class SystemApiKeyUsageTotals(
+    val inputTokens: Long = 0,
+    val outputTokens: Long = 0,
+    val cacheReadTokens: Long = 0,
+    val cacheWriteTokens: Long = 0,
+    val requestCount: Long = 0,
+    val costUsd: Double = 0.0,
+) {
+    operator fun plus(other: SystemApiKeyUsageTotals) = SystemApiKeyUsageTotals(
+        inputTokens + other.inputTokens,
+        outputTokens + other.outputTokens,
+        cacheReadTokens + other.cacheReadTokens,
+        cacheWriteTokens + other.cacheWriteTokens,
+        requestCount + other.requestCount,
+        costUsd + other.costUsd,
+    )
+}
+
+/** A key's usage on the admin list: the last 30 UTC days and the UTC month so far, today included. */
+@Serializable
+data class SystemApiKeyUsageSummary(
+    val last30Days: SystemApiKeyUsageTotals = SystemApiKeyUsageTotals(),
+    val monthToDate: SystemApiKeyUsageTotals = SystemApiKeyUsageTotals(),
+)
+
 /** A platform key as the admin API shows it: never the key, only its last four characters. */
 @Serializable
 data class SystemApiKeyView(
@@ -110,9 +137,11 @@ data class SystemApiKeyView(
     val createdBy: String? = null,
     val updatedAt: String? = null,
     val updatedBy: String? = null,
+    /** On the list: the last 30 days and the month so far. Absent on single-key responses. */
+    val usage: SystemApiKeyUsageSummary? = null,
 )
 
-fun SystemApiKey.toView() = SystemApiKeyView(
+fun SystemApiKey.toView(usage: SystemApiKeyUsageSummary? = null) = SystemApiKeyView(
     keyId = keyId,
     kind = kind,
     aiVendor = aiVendor,
@@ -130,6 +159,7 @@ fun SystemApiKey.toView() = SystemApiKeyView(
     createdBy = createdBy,
     updatedAt = updatedAt,
     updatedBy = updatedBy,
+    usage = usage,
 )
 
 @Serializable
@@ -210,4 +240,28 @@ data class ValidateSystemApiKeyResponse(
     val valid: Boolean,
     /** The vendor's reason when it rejected the key. */
     val detail: String? = null,
+)
+
+@Serializable
+data class SystemApiKeyUsageDay(
+    val date: String,
+    val totals: SystemApiKeyUsageTotals,
+)
+
+@Serializable
+data class SystemApiKeyModelUsage(
+    val model: String,
+    val totals: SystemApiKeyUsageTotals,
+)
+
+/** GET /admin/system-api-keys/{keyId}/usage: one row per UTC day of the window, oldest first, zeros included. */
+@Serializable
+data class SystemApiKeyUsageResponse(
+    val keyId: String,
+    val days: Int,
+    val from: String,
+    val to: String,
+    val totals: SystemApiKeyUsageTotals,
+    val daily: List<SystemApiKeyUsageDay>,
+    val byModel: List<SystemApiKeyModelUsage>,
 )

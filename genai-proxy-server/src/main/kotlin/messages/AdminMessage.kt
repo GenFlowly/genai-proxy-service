@@ -34,4 +34,5 @@ enum class AdminMessage(override val english: String) : ServerMessage {
     ADMIN_KEY_PATCH_EMPTY("Name at least one of label, tier, lockedModel or status to change"),
     ADMIN_KEY_NOT_ROTATABLE("A {status} key can't be rotated"),
     ADMIN_KEY_GRACE_DAYS_INVALID("graceDays must be between 0 and {max}"),
+    ADMIN_KEY_USAGE_DAYS_INVALID("days must be between 1 and {max}"),
 }

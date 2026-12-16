@@ -285,4 +285,32 @@ class SystemApiKeysRoutesTest {
         assertEquals("ADMIN_KEY_GRACE_DAYS_INVALID", send("POST", "/api/v1/admin/system-api-keys/$keyId/retire", """{"graceDays":-1}""").code())
         assertEquals(HttpStatusCode.Forbidden, send("POST", "/api/v1/admin/system-api-keys/$keyId/rotate", """{"apiKey":"$newKey"}""", token = USER_TOKEN).status)
     }
+
+    @Test
+    fun `a key's usage comes back per day, and a bad days value is refused`() = testApplication {
+        setUp()
+        val keyId = json.decodeFromString<SystemApiKeyView>(create().bodyAsText()).keyId
+
+        val report = send("GET", "/api/v1/admin/system-api-keys/$keyId/usage?days=7")
+        assertEquals(HttpStatusCode.OK, report.status)
+        val body = json.decodeFromString<com.genflowly.models.SystemApiKeyUsageResponse>(report.bodyAsText())
+        assertEquals(7, body.daily.size)
+        assertEquals(30, json.decodeFromString<com.genflowly.models.SystemApiKeyUsageResponse>(
+            send("GET", "/api/v1/admin/system-api-keys/$keyId/usage").bodyAsText()
+        ).days)
+
+        assertEquals("ADMIN_KEY_USAGE_DAYS_INVALID", send("GET", "/api/v1/admin/system-api-keys/$keyId/usage?days=x").code())
+        assertEquals("ADMIN_KEY_USAGE_DAYS_INVALID", send("GET", "/api/v1/admin/system-api-keys/$keyId/usage?days=400").code())
+        assertEquals("ADMIN_KEY_NOT_FOUND", send("GET", "/api/v1/admin/system-api-keys/SAK0000000000ff/usage").code())
+        assertEquals(HttpStatusCode.Forbidden, send("GET", "/api/v1/admin/system-api-keys/$keyId/usage", token = USER_TOKEN).status)
+    }
+
+    @Test
+    fun `the list's ETag follows the key version and the usage window`() = testApplication {
+        setUp()
+        val before = service.usageWindow()
+        val etag = send("GET", "/api/v1/admin/system-api-keys").headers[HttpHeaders.ETag]!!
+        val window = Regex("^\"SYSTEM_KEYS:3\\.(\\d+)\"$").find(etag)?.groupValues?.get(1)?.toLong()
+        assertTrue(window != null && window in before..service.usageWindow(), etag)
+    }
 }

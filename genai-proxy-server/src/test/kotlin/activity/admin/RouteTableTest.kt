@@ -79,6 +79,7 @@ class RouteTableTest {
             "POST /api/v1/admin/system-api-keys/{keyId}/validate",
             "POST /api/v1/admin/system-api-keys/{keyId}/rotate",
             "POST /api/v1/admin/system-api-keys/{keyId}/retire",
+            "GET /api/v1/admin/system-api-keys/{keyId}/usage",
             "GET /api/v1/admin/audit",
             "GET /api/v1/admin/reports",
             "POST /api/v1/admin/memories/migrate-history",

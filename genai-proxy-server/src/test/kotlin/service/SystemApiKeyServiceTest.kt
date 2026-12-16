@@ -24,7 +24,10 @@ import com.genflowly.providers.KMSProvider
 import com.genflowly.providers.KeyValidationResult
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.repository.CacheVersionRepository
+import com.genflowly.models.SystemApiKeyUsageTotals
+import com.genflowly.repository.KeyUsageDayRow
 import com.genflowly.repository.LegacyVendorConfig
+import com.genflowly.repository.SystemApiKeyUsageRepository
 import com.genflowly.repository.SystemVendorApiKeysRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -356,6 +359,68 @@ class SystemApiKeyServiceTest {
         assertEquals("system", table.rows.getValue("SAK00000000000a").updatedBy)
         assertEquals(SystemKeyStatus.RETIRING, table.rows.getValue("SAK00000000000b").status)
         assertEquals(0, service.sweepRetired())
+    }
+
+    @Test
+    fun `the list carries each key's last 30 days and month to date, read once per usage window`() = runTest {
+        val usageRepo = mockk<SystemApiKeyUsageRepository>()
+        coEvery { usageRepo.queryTotals("SAK00000000000a", "2026-11-17", "2026-12-16") } returns listOf(
+            "2026-11-20" to SystemApiKeyUsageTotals(inputTokens = 10, requestCount = 2, costUsd = 1.0),
+            "2026-12-02" to SystemApiKeyUsageTotals(inputTokens = 5, requestCount = 3, costUsd = 0.5),
+        )
+        val withUsage = SystemApiKeyService(kms, table.repository, legacy, pool, retrieval, versions, clock, usageRepo)
+        table.rows["SAK00000000000a"] = stored("SAK00000000000a", SystemKeyStatus.ACTIVE)
+        pool.refresh()
+
+        val usage = withUsage.listKeys(SystemKeyKind.LLM).kinds.single().vendors.single().keys.single().usage!!
+        withUsage.listKeys(SystemKeyKind.LLM)
+
+        assertEquals(SystemApiKeyUsageTotals(inputTokens = 15, requestCount = 5, costUsd = 1.5), usage.last30Days)
+        assertEquals(SystemApiKeyUsageTotals(inputTokens = 5, requestCount = 3, costUsd = 0.5), usage.monthToDate)
+        coVerify(exactly = 1) { usageRepo.queryTotals(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a key whose usage can't be read lists without it`() = runTest {
+        val usageRepo = mockk<SystemApiKeyUsageRepository>()
+        coEvery { usageRepo.queryTotals(any(), any(), any()) } throws IllegalStateException("throttled")
+        val withUsage = SystemApiKeyService(kms, table.repository, legacy, pool, retrieval, versions, clock, usageRepo)
+        table.rows["SAK00000000000a"] = stored("SAK00000000000a", SystemKeyStatus.ACTIVE)
+        pool.refresh()
+
+        assertNull(withUsage.listKeys(SystemKeyKind.LLM).kinds.single().vendors.single().keys.single().usage)
+    }
+
+    @Test
+    fun `a key's usage report has a row for every day and the split by model`() = runTest {
+        val usageRepo = mockk<SystemApiKeyUsageRepository>()
+        coEvery { usageRepo.queryDays("SAK00000000000a", "2026-12-14", "2026-12-16") } returns listOf(
+            KeyUsageDayRow(
+                "2026-12-15",
+                SystemApiKeyUsageTotals(inputTokens = 30, requestCount = 3, costUsd = 0.3),
+                mapOf(
+                    "gpt-5-mini" to SystemApiKeyUsageTotals(inputTokens = 10, requestCount = 2, costUsd = 0.1),
+                    "gpt-5" to SystemApiKeyUsageTotals(inputTokens = 20, requestCount = 1, costUsd = 0.2),
+                ),
+            )
+        )
+        val withUsage = SystemApiKeyService(kms, table.repository, legacy, pool, retrieval, versions, clock, usageRepo)
+        table.rows["SAK00000000000a"] = stored("SAK00000000000a", SystemKeyStatus.RETIRED)
+        pool.refresh()
+
+        val report = withUsage.usage("SAK00000000000a", 3)
+
+        assertEquals(listOf("2026-12-14", "2026-12-15", "2026-12-16"), report.daily.map { it.date })
+        assertEquals(listOf(0L, 3L, 0L), report.daily.map { it.totals.requestCount })
+        assertEquals(listOf("gpt-5", "gpt-5-mini"), report.byModel.map { it.model })
+        assertEquals(SystemApiKeyUsageTotals(inputTokens = 30, requestCount = 3, costUsd = 0.3), report.totals)
+        assertEquals("2026-12-14" to "2026-12-16", report.from to report.to)
+        withUsage.usage("SAK00000000000a", 3)
+        coVerify(exactly = 1) { usageRepo.queryDays(any(), any(), any()) }
+
+        assertEquals("ADMIN_KEY_USAGE_DAYS_INVALID", code { withUsage.usage("SAK00000000000a", 0) })
+        assertEquals("ADMIN_KEY_USAGE_DAYS_INVALID", code { withUsage.usage("SAK00000000000a", 367) })
+        assertFailsWith<com.genflowly.messages.NotFoundException> { withUsage.usage("SAK0000000000ff", 30) }
     }
 
     private fun stored(

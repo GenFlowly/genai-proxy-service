@@ -30,7 +30,9 @@ import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
  */
 class UsageRollupRepository(
     private val dynamoDbClient: DynamoDbClient,
-    private val logger: KLogger
+    private val logger: KLogger,
+    /** Where a turn that ran on a platform key is also added, per key. */
+    private val keyUsage: SystemApiKeyUsageRepository? = null,
 ) {
 
     /**
@@ -114,7 +116,8 @@ class UsageRollupRepository(
      * freshly-generated messages (never for [Message.createdAt]-preserving
      * copies, e.g. conversation forks, which would double-count history).
      * A turn requested with a developer API key is also added to that key's
-     * dated DEVELOPER row and its undated all-time row.
+     * dated DEVELOPER row and its undated all-time row; a turn that ran on a
+     * platform key, to that key's SystemApiKeyUsage day.
      */
     suspend fun incrementLlmUsage(message: Message) = withContext(Dispatchers.IO) {
         val config = message.aiConfig.firstOrNull() ?: return@withContext
@@ -170,6 +173,26 @@ class UsageRollupRepository(
                 .expressionAttributeValues(values)
                 .build()
         )
+
+        message.platformKeyId?.takeIf { it.isNotBlank() }?.let { platformKeyId ->
+            try {
+                keyUsage?.add(
+                    platformKeyId, date,
+                    KeyUsageDelta(
+                        model = model,
+                        inputTokens = message.inputTokens?.toLong(),
+                        outputTokens = message.outputTokens?.toLong(),
+                        cacheReadTokens = message.tokensReadFromCache?.toLong(),
+                        cacheWriteTokens = message.tokensWrittenToCache?.toLong(),
+                        costUsd = message.costUsd,
+                    )
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warn { "Usage of platform key $platformKeyId not recorded for message ${message.messageId} (${e.javaClass.simpleName})" }
+            }
+        }
 
         val keyId = message.developerKeyId?.takeIf { it.isNotBlank() } ?: return@withContext
         val developerCategory = UsageCategory.DEVELOPER.storageKey

@@ -195,7 +195,8 @@ fun appModule(): Module = module {
     single { SystemVendorApiKeysRepository(get()) }
     single { com.genflowly.repository.SystemApiKeysRepository(get()) }
     single { ModelCatalogRepository(get(), get()) }
-    single { com.genflowly.repository.UsageRollupRepository(get(), get()) }
+    single { com.genflowly.repository.SystemApiKeyUsageRepository(get()) }
+    single { com.genflowly.repository.UsageRollupRepository(get(), get(), keyUsage = get()) }
     single { com.genflowly.repository.UsageRateCardRepository(get(), get()) }
     single { NotesRepository(get(), get()) }
     single { com.genflowly.repository.MemoryRepository(get(), get(), get()) }
@@ -320,7 +321,8 @@ fun appModule(): Module = module {
     single { com.genflowly.service.DeveloperApiKeyService(get(), get(), get(), get()) }
     single { com.genflowly.service.PlatformKeyPool(get(), get(), get(), cacheVersionService = get()) }
     single { com.genflowly.service.SystemApiKeysMigration(get(), get(), get()) }
-    single { com.genflowly.service.SystemApiKeyService(get(), get(), get(), get(), get(), cacheVersionService = get()) }
+    single { com.genflowly.service.PlatformKeyUsageRecorder(get(), get(), get()) }
+    single { com.genflowly.service.SystemApiKeyService(get(), get(), get(), get(), get(), usageRepository = get(), cacheVersionService = get()) }
     single { com.genflowly.service.ModelCatalogService(get(), get(), get()) }
     single { com.genflowly.service.CostCalculationService(get()) }
     single { com.genflowly.service.UsageSummaryService(get(), get()) }

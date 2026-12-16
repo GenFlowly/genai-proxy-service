@@ -92,6 +92,12 @@ data class Message(
      */
     val developerKeyId: String? = null,
     /**
+     * Assistant messages: the platform key (SystemApiKeys keyId) the turn ran
+     * on, when it ran on one rather than the customer's own key. Internal:
+     * the usage rollup adds the turn to that key's SystemApiKeyUsage day.
+     */
+    val platformKeyId: String? = null,
+    /**
      * ISO-8601 instant stamped by the repository's withTimestamps on write.
      * Read-only: populated when loading from DDB, ignored on create (the
      * provider always stamps its own value).
