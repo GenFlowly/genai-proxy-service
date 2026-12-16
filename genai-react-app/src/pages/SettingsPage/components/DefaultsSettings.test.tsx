@@ -115,10 +115,12 @@ describe('DefaultsSettings', () => {
 
     async function renderLoaded() {
         renderSettingsPage(withQueryClient(<DefaultsSettings />));
-        await waitFor(() =>
-            expect(screen.getByTestId('default-agent-TITLE')).toBeInTheDocument()
-        );
+        await screen.findByTestId('default-agent-TITLE');
     }
+
+    /** The Conversation Agent row is prefilled with the effective default: the System agent. */
+    const conversationPrefilled = () =>
+        waitFor(() => expect(screen.getByTestId('default-agent-CONVERSATION')).toHaveValue('GRP3'));
 
     test('renders the agent rows in order, merging the two title flows into one Title agent row', async () => {
         await renderLoaded();
@@ -252,9 +254,9 @@ describe('DefaultsSettings', () => {
 
     test('Conversation Agent preselects the effective default and lists System agents badged', async () => {
         await renderLoaded();
-        const conversationSelect = screen.getByTestId('default-agent-CONVERSATION') as HTMLSelectElement;
         // No user pick, no own default graph → the System default agent
-        expect(conversationSelect.value).toBe('GRP3');
+        await conversationPrefilled();
+        const conversationSelect = screen.getByTestId('default-agent-CONVERSATION');
         expect(within(conversationSelect).getByText('System Agent (System)')).toBeInTheDocument();
         expect(within(conversationSelect).getByText('Free Agent')).toBeInTheDocument();
         // Non-conversation agents stay out
@@ -263,6 +265,7 @@ describe('DefaultsSettings', () => {
 
     test('changing the Conversation Agent saves the preferred agent and updates the AI context', async () => {
         await renderLoaded();
+        await conversationPrefilled();
         await userEvent.selectOptions(screen.getByTestId('default-agent-CONVERSATION'), 'GRP1');
         await userEvent.click(screen.getByRole('button', { name: /^save$/i }));
 
@@ -279,6 +282,7 @@ describe('DefaultsSettings', () => {
 
     test('an unchanged Conversation Agent is not re-saved', async () => {
         await renderLoaded();
+        await conversationPrefilled();
         await userEvent.click(screen.getByRole('button', { name: /^save$/i }));
 
         await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Default agents saved'));
