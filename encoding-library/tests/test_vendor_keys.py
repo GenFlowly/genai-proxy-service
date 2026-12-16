@@ -2,7 +2,14 @@ import base64
 
 import pytest
 
-from encoding_library.utils import vendor_keys
+from encoding_library.utils import secrets_cache, vendor_keys
+
+
+@pytest.fixture(autouse=True)
+def empty_secrets_cache():
+    secrets_cache.cache.clear()
+    yield
+    secrets_cache.cache.clear()
 
 
 class FakeTable:

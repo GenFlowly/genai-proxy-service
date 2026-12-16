@@ -1,7 +1,6 @@
 import hashlib
 import os
 import logging
-import base64
 import threading
 from collections import OrderedDict
 
@@ -10,6 +9,7 @@ from typing import Tuple
 
 from encoding_library.observability import count
 from encoding_library.utils.retry import RetryingProxy, retry_call
+from encoding_library.utils.secrets_cache import kms_decrypt
 
 logger = logging.getLogger(__name__)
 
@@ -34,10 +34,11 @@ class VectorDBNotConfigured(Exception):
 
 def get_zilliz_credentials(customer_id: str) -> Tuple[str, str]:
     """
-    Fetches this customer's Zilliz endpoint and token from DynamoDB, decrypting
-    them with KMS. Raises VectorDBNotConfigured when the customer has no (or
-    an incomplete) config row; any other failure (DynamoDB/KMS unreachable)
-    propagates as-is.
+    Fetches this customer's Zilliz endpoint and token from DynamoDB and
+    decrypts them through the process-wide secrets cache (one KMS Decrypt per
+    ciphertext per TTL per process). Raises VectorDBNotConfigured when the
+    customer has no (or an incomplete) config row; any other failure
+    (DynamoDB/KMS unreachable) propagates as-is.
     """
     response = vector_db_table.get_item(Key={'customerId': customer_id})
     item = response.get('Item')
@@ -45,12 +46,8 @@ def get_zilliz_credentials(customer_id: str) -> Tuple[str, str]:
         count("vector_db_not_configured_total")
         raise VectorDBNotConfigured(customer_id)
 
-    decrypted_endpoint = kms_client.decrypt(
-        CiphertextBlob=base64.b64decode(item['endpoint'])
-    )['Plaintext'].decode('utf-8')
-    decrypted_token = kms_client.decrypt(
-        CiphertextBlob=base64.b64decode(item['token'])
-    )['Plaintext'].decode('utf-8')
+    decrypted_endpoint = kms_decrypt(item['endpoint'], kms_client)
+    decrypted_token = kms_decrypt(item['token'], kms_client)
     return decrypted_endpoint, decrypted_token
 
 

@@ -10,9 +10,10 @@ Storage mirrors the Kotlin proxy's `CustomerVendorApiKeys` table:
                    lowercase LiteLLM provider id (e.g. "groq", "xai").
   apiKey         — the API key, base64-encoded KMS ciphertext.
 
-Decryption uses the generic KMS decrypt (the CMK id is embedded in the
-ciphertext blob, so no key id is passed), identical to how
-encoding_library.utils.vector_db decrypts the Zilliz credentials.
+Decryption goes through encoding_library.utils.secrets_cache.kms_decrypt, the
+process-wide cache shared with the Zilliz and embedding-key reads: one KMS
+Decrypt per stored ciphertext per TTL per process, not one per run. The CMK id
+is embedded in the ciphertext blob, so no key id is passed.
 
 The returned dict uses the `{provider}_api_key` shape that
 graph.llm_factory.get_llm reads (e.g. {"anthropic_api_key": "..."}).
@@ -23,12 +24,12 @@ from RetrievalState — happens alongside the durable /runs work (P1c), when the
 retrieval-server's IAM grant (dynamodb:GetItem on CustomerVendorApiKeys +
 kms:Decrypt) can be confirmed and the path smoke-tested end to end.
 """
-import base64
 import logging
 import os
 from typing import Optional
 
 import boto3
+from encoding_library.utils.secrets_cache import kms_decrypt
 
 logger = logging.getLogger(__name__)
 
@@ -79,12 +80,15 @@ class CredentialResolver:
     """
     Per-run resolver for customer LLM credentials.
 
-    Create ONE instance per graph run and reuse it across nodes: it memoizes
-    each decrypted key for the resolver's lifetime, so a multi-node or looping
-    graph does a single DynamoDB + KMS round-trip per provider rather than one
-    per node. The instance (and its decrypted secrets) lives only for the run
-    and must never be placed in graph state or a DBOS workflow input/step
-    output — all of those get checkpointed to Postgres.
+    Create ONE instance per graph run and reuse it across nodes: the first
+    lookup per provider reads DynamoDB and the instance keeps that key for its
+    lifetime, so the run works from a snapshot — a key rotated mid-run does not
+    change under it, and a looping graph does one DynamoDB read per provider,
+    not one per node. The decrypt itself reads through the process-wide
+    secrets cache, so a new run with an unchanged key makes no KMS call. The
+    instance (and its decrypted secrets) lives only for the run and must never
+    be placed in graph state or a DBOS workflow input/step output — all of
+    those get checkpointed to Postgres.
     """
 
     def __init__(self, dynamodb_resource=None, kms_client=None):
@@ -126,7 +130,7 @@ class CredentialResolver:
             return None
 
         try:
-            plaintext = kms.decrypt(CiphertextBlob=base64.b64decode(encrypted))["Plaintext"].decode("utf-8")
+            plaintext = kms_decrypt(encrypted, kms)
         except Exception:
             logger.exception(
                 "Failed to KMS-decrypt API key for customer=%s vendor=%s", customer_id, vendor_key
@@ -146,7 +150,9 @@ class CredentialResolver:
 # --- Module-level accessor used by the graph nodes -------------------------------
 #
 # boto3 clients are reused process-wide (creating them is expensive; they hold no
-# secrets). Decryption is done per call with no cross-run plaintext cache.
+# secrets). Plaintext is shared across calls only through the secrets cache,
+# keyed by the stored ciphertext, so a rotated key is picked up on the next
+# call.
 
 _shared_ddb = None
 _shared_kms = None
@@ -164,7 +170,8 @@ def _shared_clients():
 def resolve_credentials(customer_id: str, provider: str) -> dict:
     """Fetch + decrypt the customer's credentials for `provider` from DynamoDB,
     as the {f'{provider}_api_key': key} dict get_llm expects (empty if unset).
-    Uses process-wide boto3 clients; no plaintext is cached across calls."""
+    Uses process-wide boto3 clients; the decrypt reads through the secrets
+    cache."""
     ddb, kms = _shared_clients()
     return CredentialResolver(dynamodb_resource=ddb, kms_client=kms).credentials(customer_id, provider)
 

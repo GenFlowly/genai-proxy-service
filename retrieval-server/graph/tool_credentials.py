@@ -11,8 +11,13 @@ The rules are identical and deliberate:
     uvicorn process on one event loop, so os.environ is shared by every
     concurrent tenant and a per-customer value there would be a cross-tenant
     key swap under load, not merely a race,
-  * memoized for the lifetime of one resolver instance so a looping agent does
-    a single DynamoDB + KMS round trip per credential rather than one per call.
+  * memoized for the lifetime of one resolver instance, so a run works from
+    a snapshot (a rotation mid-run does not change keys under it) and a
+    looping agent does a single DynamoDB read per credential rather than one
+    per call,
+  * decrypted through encoding_library.utils.secrets_cache.kms_decrypt, the
+    process-wide cache keyed by the stored ciphertext: one KMS Decrypt per
+    ciphertext per TTL per process, not one per run.
 
 Storage mirrors the Kotlin proxy's `CustomerToolCredentials` table, written by
 CustomerCredentialsService.storeToolCredentials:
@@ -29,17 +34,17 @@ CustomerCredentialsService.storeToolCredentials:
                       the platform key tuning limits), and is fetched in the
                       same GetItem as the credentials — no extra round trip.
 
-Decryption uses the generic KMS decrypt (the CMK id is embedded in the
-ciphertext blob, so no key id is passed), identical to graph/credentials.py
-and to KMSProvider on the Kotlin side.
+The CMK id is embedded in the ciphertext blob, so no key id is passed — the
+same as graph/credentials.py and KMSProvider on the Kotlin side, which caches
+the same way.
 """
-import base64
 import json
 import logging
 import os
 from typing import Iterable, Optional
 
 import boto3
+from encoding_library.utils.secrets_cache import kms_decrypt
 
 logger = logging.getLogger(__name__)
 
@@ -55,10 +60,12 @@ class ToolCredentialResolver:
     Per-run resolver for a customer's tool credentials.
 
     Create ONE instance per graph run and reuse it across tool calls: it
-    memoizes each decrypted blob for the resolver's lifetime. The instance (and
-    its decrypted secrets) lives only for the run and must never be placed in
-    graph state or a DBOS workflow input/step output — all of those are
-    checkpointed to Postgres.
+    memoizes each decrypted blob for the resolver's lifetime, the run's
+    snapshot. The decrypt reads through the process-wide secrets cache, so a
+    new resolver over an unchanged credential makes no KMS call. The instance
+    (and its decrypted secrets) lives only for the run and must never be
+    placed in graph state or a DBOS workflow input/step output — all of those
+    are checkpointed to Postgres.
 
     Every lookup is blocking boto3, so callers on the event loop must invoke
     `resolve` through asyncio.to_thread (the tool executor does).
@@ -138,10 +145,7 @@ class ToolCredentialResolver:
             return {}, settings
 
         try:
-            plaintext = kms.decrypt(
-                CiphertextBlob=base64.b64decode(encrypted)
-            )["Plaintext"].decode("utf-8")
-            values = json.loads(plaintext)
+            values = json.loads(kms_decrypt(encrypted, kms))
         except Exception:
             logger.exception(
                 "Failed to KMS-decrypt tool credentials for customer=%s ref=%s",
@@ -196,7 +200,9 @@ class ToolCredentialResolver:
 # --- Module-level accessor used by the graph nodes -------------------------------
 #
 # boto3 clients are reused process-wide (creating them is expensive; they hold no
-# secrets). Decryption is done per run with no cross-run plaintext cache.
+# secrets). Plaintext is shared across runs only through the secrets cache,
+# keyed by the stored ciphertext, so a rotated credential is picked up by the
+# next run.
 
 _shared_ddb = None
 _shared_kms = None

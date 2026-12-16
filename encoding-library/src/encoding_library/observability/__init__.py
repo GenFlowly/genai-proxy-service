@@ -25,13 +25,14 @@ from .logging_util import (
     set_request_id,
     setup_logging,
 )
-from .metrics import ALLOWED_DIMENSIONS, configure_observability, count, observe
+from .metrics import ALLOWED_DIMENSIONS, configure_observability, count, gauge, observe
 
 __all__ = [
     "ALLOWED_DIMENSIONS",
     "JsonFormatter",
     "configure_observability",
     "count",
+    "gauge",
     "observe",
     "request_id_from_lambda_event",
     "request_id_var",

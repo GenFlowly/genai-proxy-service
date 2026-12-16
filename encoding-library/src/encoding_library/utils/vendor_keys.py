@@ -1,6 +1,7 @@
 """
 Per-customer embedding-provider API keys, read from the proxy's
-CustomerVendorApiKeys table (PK customerId, SK aiVendor) and KMS-decrypted.
+CustomerVendorApiKeys table (PK customerId, SK aiVendor) and KMS-decrypted
+through the process-wide secrets cache (utils.secrets_cache).
 
 Embedding providers map to the vendor names the Kotlin proxy stores (its
 EmbeddingVendor enum): openai -> OPENAI (one row shared with the
@@ -13,12 +14,13 @@ There is deliberately no environment-variable fallback: a customer without a
 stored key cannot embed with hosted models (get_embedding_model raises
 EmbeddingKeyMissing).
 """
-import base64
 import logging
 import os
 from typing import Optional
 
 import boto3
+
+from encoding_library.utils.secrets_cache import kms_decrypt
 
 logger = logging.getLogger(__name__)
 
@@ -55,10 +57,7 @@ def _get_decrypted_key(customer_id: str, vendor: str) -> Optional[str]:
     encrypted = (response.get("Item") or {}).get("apiKey")
     if not encrypted:
         return None
-    plaintext = (
-        kms.decrypt(CiphertextBlob=base64.b64decode(encrypted))["Plaintext"].decode("utf-8")
-    )
-    return plaintext or None
+    return kms_decrypt(encrypted, kms) or None
 
 
 def get_customer_embedding_key(customer_id: str, model_type: Optional[str]) -> Optional[str]:
