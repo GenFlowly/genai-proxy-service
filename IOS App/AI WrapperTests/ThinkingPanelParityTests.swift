@@ -57,4 +57,31 @@ struct ThinkingPanelParityTests {
         let response = try inlineCode(try firstText(markdown, MarkdownParser.Options(turnTextSize: 16, reader: true)))
         #expect(abs(response.font.pointSize - DSFont.scaledSize(15.2)) < 0.001)
     }
+
+    // MARK: UA-228
+
+    @Test func tilesAreWhiteCardsWithStatTilesPaddingAndType() {
+        #expect(ActivityTile.gridGap == 12)
+        #expect(ActivityTile.padding == EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14))
+        #expect(ActivityTile.borderWidth == 1)
+        #expect(ActivityTile.cornerRadius == 8)
+        #expect(ActivityTile.fill == AppTheme.surface)
+        func hex(_ color: UIColor, _ style: UIUserInterfaceStyle) -> String {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            color.resolvedColor(with: UITraitCollection(userInterfaceStyle: style)).getRed(&r, green: &g, blue: &b, alpha: &a)
+            return String(format: "#%02x%02x%02x", Int((r * 255).rounded()), Int((g * 255).rounded()), Int((b * 255).rounded()))
+        }
+        #expect(hex(AppTheme.UI.surface, .light) == "#ffffff")
+        #expect(hex(AppTheme.UI.surface, .dark) == "#2c2c2e")
+        #expect(abs(ActivityTile.labelLineHeight - 15.95) < 0.001)
+        #expect(abs(ActivityTile.subLineHeight - 17.4) < 0.001)
+    }
+
+    @Test func aTileIsAsTallAsTheWebsOne() {
+        // 1 border + 12 padding + label 15.9375 (11 × 1.45 in layout units) + 2 gap + value 25 + 12 + 1.
+        let tile = ActivityTile(label: "Time", value: "4.1s", sub: nil, identifier: "tile")
+        #expect(abs(height(tile, width: 181) - 68.9375) < 0.5)
+        let withSub = ActivityTile(label: "Sources", value: "6", sub: "2 cited", identifier: "tile")
+        #expect(abs(height(withSub, width: 181) - (68.9375 + 2 + 17.390625)) < 0.5)
+    }
 }

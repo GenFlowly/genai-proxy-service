@@ -366,8 +366,8 @@ private struct ActivityReceipt: View {
                 : view.sourcesCited.map { L("conversation.activity.tile.sourcesCited", ["count": $0]) }
                 ?? (view.status == .live ? L("conversation.activity.tile.sourcesPending") : nil)
             let toolCalls = ActivityFormat.toolCallCount(run)
-            VStack(spacing: 8) {
-                HStack(spacing: 8) {
+            VStack(spacing: ActivityTile.gridGap) {
+                HStack(spacing: ActivityTile.gridGap) {
                     ActivityTile(label: L("conversation.activity.tile.time"),
                                  value: ActivityFormat.duration(view.totalMs).isEmpty ? "–" : ActivityFormat.duration(view.totalMs),
                                  sub: nil, identifier: "activity-tile-time")
@@ -376,7 +376,7 @@ private struct ActivityReceipt: View {
                                  identifier: "activity-tile-steps")
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 8) {
+                HStack(spacing: ActivityTile.gridGap) {
                     ActivityTile(label: L("conversation.activity.tile.sources"), value: "\(view.sourcesFound)", sub: sourcesSub,
                                  identifier: "activity-tile-sources")
                     ActivityTile(label: L("conversation.activity.tile.searches"), value: searches, sub: nil,
@@ -400,17 +400,27 @@ private struct ActivityReceipt: View {
     }
 }
 
-/// StatTile with the panel's tighter padding on the recessed surface.
-private struct ActivityTile: View {
+/// StatTile as the web computes it in the panel: StatTile's own rule wins over the panel's `.tile`,
+/// so a white card (the surface) with a 1pt border and 12/14 padding. Label and sub take the
+/// panel's line height (1.45). Two to a row, 12 apart (the receipt's `Grid gap="sm"`).
+struct ActivityTile: View {
     let label: String
     let value: String
     let sub: String?
     let identifier: String
 
+    static let gridGap: CGFloat = 12
+    static let padding = EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)
+    static let borderWidth: CGFloat = 1
+    static let cornerRadius: CGFloat = 8
+    static let fill = AppTheme.surface
+    static let labelLineHeight: CGFloat = 11 * 1.45
+    static let subLineHeight: CGFloat = 12 * 1.45
+
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label.uppercased())
-                .webText(11, 600)
+                .webText(11, 600, lineHeight: Self.labelLineHeight)
                 .kerning(0.66)
                 .foregroundStyle(AppTheme.textMuted)
                 .lineLimit(1)
@@ -420,15 +430,16 @@ private struct ActivityTile: View {
                 .foregroundStyle(AppTheme.textPrimary)
                 .lineLimit(1)
             if let sub {
-                Text(sub).webText(12).foregroundStyle(AppTheme.textMuted)
+                Text(sub).webText(12, lineHeight: Self.subLineHeight).foregroundStyle(AppTheme.textMuted)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(Self.padding)
+        // A CSS border sits inside the box, outside the padding.
+        .padding(Self.borderWidth)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(AppTheme.surfaceInset)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.border, lineWidth: 1))
+        .background(Self.fill)
+        .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius))
+        .overlay(RoundedRectangle(cornerRadius: Self.cornerRadius).strokeBorder(AppTheme.border, lineWidth: Self.borderWidth))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(identifier)
     }
