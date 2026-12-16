@@ -2,14 +2,15 @@
 
 **Effective date:** November 7, 2026
 
-**Last updated:** November 26, 2026
+**Last updated:** December 15, 2026
 
-Unbiase AI ("Unbiase AI", "we", "us") is operated by Genflowly, based in Seattle, Washington, United States. This policy explains what we collect when you use our web app at genflowly.com, our iOS app and our developer API, where that information goes, and the choices you have.
+Unbiase AI ("Unbiase AI", "we", "us") is operated by Genflowly, based in Seattle, Washington, United States. This policy explains what we collect when you use our web app at genflowly.com, our iOS app, our Mac app (Unbiase Code) and our developer API, where that information goes, and the choices you have.
 
 ## The short version
 
 - **We don't sell your data, show ads, or use your content to train AI models.**
-- **There are no analytics or advertising trackers in our apps.** The web and iOS apps send crash and performance reports to Sentry so we can fix bugs. They don't contain your conversations.
+- **There are no analytics or advertising trackers in our apps.** The web, iOS and Mac apps send crash and performance reports to Sentry so we can fix bugs. They don't contain your conversations.
+- **The Mac app runs coding steps on your Mac, with your own coding agent.** Claude Code, Codex or OpenCode sends what it reads to its own provider, under your account there. We keep a record of what each run did.
 - **Where your content goes depends on the mode you use.** With Bring Your Own Key, it goes only to the services you connect, under your own accounts. Pay-as-you-go isn't available yet. When it launches, your content will go to AI and embedding providers we've chosen, under the limits in section 2.
 - **Memory is on by default, and you control it.** You can see, edit and delete everything it has learned, and turn it off in Settings.
 - **You stay in control.** You can delete your conversations, memories, API keys and account at any time.
@@ -170,10 +171,12 @@ Because requests will run under our accounts, we'll be responsible for how the s
 | **Account** | Sign-in identifier, email, name, profile picture link, username, whether you're discoverable | Your sign-in provider and you |
 | **Content** | Messages, AI replies, instructions, agents, projects, attachments, generated files, memories (with their earlier versions, where each was learned, and which replies used it), tool results, traces of the AI's reasoning and tool use, and notes saved in earlier versions of the app | You and the AI services you use |
 | **Credentials** | Provider, vector database and tool keys (encrypted), and developer API keys | You |
-| **Settings** | Model choices and feature preferences | You |
+| **Settings** | Model choices, feature preferences, the levels you save for coding runs, and the local MCP servers you add (each one's name, command, arguments, the names of its secrets and the tools it offers, never the secrets' values) | You |
 | **Usage** | Token counts, estimated costs, and counts of searches and database operations, grouped by day | Generated as you use the app |
 | **Technical** | Request IDs, error messages and timestamps | Generated automatically |
-| **Diagnostics** (web and iOS apps) | Crash and hang reports, failed requests, timings for page loads, app starts, requests and replies, your browser or device model, operating system and app version, and on iOS a random identifier created when the app is installed | Generated automatically by the apps |
+| **Mac app** | Your Mac's name, the app version, a random identifier created when the app first opens, and which coding agents are installed, with their versions and whether they're signed in | The Mac app |
+| **Coding runs** (Mac app) | The folder's path on your Mac, the coding agent and its version, the model, the level the run had, what the agent did (its messages, its commands with the start of their output, the files it read and edited, and its tool calls), its usage and final answer, and in a git repository the files changed and the diff | The Mac app and the coding agent you use |
+| **Diagnostics** (web, iOS and Mac apps) | Crash and hang reports, failed requests, timings for page loads, app starts, requests and replies, your browser or device model, operating system and app version, on iOS a random identifier created when the app is installed, and in the Mac app the app's own random identifier | Generated automatically by the apps |
 | **Reports and blocks** | Reports you make, or that others make about something you shared, with a copy of the reported content; and the people you block | You and other users |
 | **Payment** (Pay-as-you-go only) | Billing details, handled by our payment processor | You |
 
@@ -207,11 +210,11 @@ We don't ask you to provide sensitive information. If you include it in your con
 |---|---|---|
 | **Amazon Web Services** (United States) | Database, file storage, key encryption, background processing | Your account data and content, encrypted at rest |
 | **Fly.io** (United States) | Runs our servers | Your content and keys in memory while processing requests |
-| **Supabase** (United States) | Database that lets a reply in progress resume after an interruption | While a reply is being generated: your message, the conversation history and what's sent with it (instructions, memories, and notes or search results the AI looks up), and the reply so far. Deleted within an hour after the reply finishes. Never your API keys. |
+| **Supabase** (United States) | Database that lets a reply in progress resume after an interruption, and that hands coding steps to the Mac app | While a reply is being generated: your message, the conversation history and what's sent with it (instructions, memories, and notes or search results the AI looks up), and the reply so far. Deleted within an hour after the reply finishes. For each coding step the Mac app runs: the step's prompt and its result, with the diff, deleted within an hour after the reply or test run finishes, or sooner when you delete the chat, the test run, the agent or your account. For each Mac app: the "Mac app" details listed under "What we collect", deleted when you delete your account. Never your API keys. |
 | **Cloudflare** (global network) | Website hosting and delivery, security, routing of web app requests | Web app traffic, including your content in transit, and your IP address |
 | **Auth0 by Okta** (United States) | Sign-in | Your sign-in details, email, name, picture, and login records |
 | **Grafana Labs** | Service health dashboards and alerts | Performance metrics and operational logs |
-| **Sentry** (United States) | Crash and performance reports from the web and iOS apps | The diagnostics described under "Web app" and "Mobile app", and your IP address when a report arrives, from which Sentry estimates your city and country |
+| **Sentry** (United States) | Crash and performance reports from the web, iOS and Mac apps | The diagnostics described under "Web app", "Mobile app" and "Mac app", and your IP address when a report arrives, from which Sentry estimates your city and country |
 | **Apple** | iOS app distribution | As described in Apple's own terms. We don't send it your content. |
 
 In Pay-as-you-go, the providers in section 2.2 will also process your content on our behalf.
@@ -253,7 +256,9 @@ Deleting a conversation ends its public link and its shares. If someone shared a
 | **Blocks** | Until you unblock the person, or either of your accounts is deleted. |
 | **Reports** | Kept after the reported item or either account is deleted, as a record of what we did and to recognize repeated abuse. Currently kept indefinitely. |
 | **Usage totals** | For the life of your account. In Pay-as-you-go, billing records will be kept as section 2.4 describes. |
-| **Copies on your device** | Until you sign out. |
+| **Coding runs** (Mac app) | The record of each run, with its diff, until you delete your account. Deleting a chat deletes the records of every run in it sooner, including runs by people it was shared with, and deleting a test run of an agent, or the agent, deletes the records of its runs. The copy of each coding step's prompt and result, with the diff, that hands the step to the Mac app is deleted from Supabase within an hour after the reply or test run finishes, and sooner with the chat, the test run, the agent or your account. |
+| **Mac app details** | Kept in Supabase until you delete your account. |
+| **Copies on your device** | Until you sign out. In the Mac app, workspace folders and local MCP server secrets stay until you remove them in its Preferences, and its log keeps only its most recent 2 MB or less. |
 | **Providers you use** | In BYOK, set by each provider's own terms, and we can't delete what they hold. In Pay-as-you-go, as section 2.3 describes. |
 
 ### Security
@@ -285,6 +290,7 @@ Our systems process your content automatically, and it is not end-to-end encrypt
 | Report something shared with you, or block its owner | The item's menu |
 | Block someone you shared with | Share menu |
 | See and unblock the people you've blocked | Settings > Profile > Blocked users |
+| Change or forget a workspace's folder, remove a local MCP server's secrets, or change a level saved for coding runs | The Mac app's Preferences |
 | Delete your account | Settings > Profile > Delete your data |
 
 **By email:** to get a copy of your data, or to delete notes saved in earlier versions of the app, email privacy@genflowly.com.
@@ -320,6 +326,38 @@ The iOS app stores conversation history, memories, instructions and unsent draft
 When the iOS app crashes, freezes or hits an error, it sends a report to Sentry so we can find and fix the cause. A report says where in the app's code the problem happened and what the app did just before it, such as which screens opened and which of our server addresses it called, with their status codes. It also includes your device model, iOS version, free memory and storage, the app version, and a random identifier created when the app is installed. The app also sends timings for app starts, requests and replies, such as how long a reply took to start and to finish. Reports don't include your messages, memories, attachments, search terms, API keys, name or email. Rarely, an error message may include a short fragment of your content. These reports aren't used for analytics or advertising.
 
 Before any of your content is first sent to an AI service, the web and iOS apps ask for your permission and explain which kinds of services receive it. You can review this in Settings > Profile.
+
+### Mac app
+
+Unbiase Code, our Mac app, shows the web app in a window. What this policy says about the web app applies there too, including the crash and performance reports described under "Web app". In the Mac app, the window's requests to us, and its crash and performance reports, also identify the Mac app, its version and its random identifier. The rest of the Mac app sends no crash reports or analytics.
+
+The Mac app also runs the Coding agent steps of your agents on your Mac.
+
+- **Signing in.** The Mac app signs you in through your default browser, with the same account as the web app. It keeps your sign-in in its own profile on your Mac.
+- **Your coding agent.** A Coding agent step runs on the Mac that started the run, with the coding agent the step names: Claude Code, Codex or OpenCode, installed on your Mac. Claude Code and Codex use your own sign-in or API key. OpenCode uses its free models, which need no sign-in.
+- **Where your code goes.** The coding agent works in the folder you chose for the step's workspace. It sends the step's prompt, and whatever it reads, to its provider: Anthropic for Claude Code, OpenAI for Codex, and OpenCode's own service for OpenCode. The agent is your own installation, with your own account where it needs one, so its provider's terms and privacy policy apply to what it receives, and any charges are between you and that provider.
+- **Your coding agents' sign-ins.** We never receive them. The Mac app tells us only whether each agent is installed, its version, and whether it's signed in.
+
+| Coding agent | Provider | Privacy information |
+|---|---|---|
+| Claude Code | Anthropic | [Privacy policy](https://www.anthropic.com/legal/privacy) |
+| Codex | OpenAI | [Privacy policy](https://openai.com/policies/privacy-policy/) |
+| OpenCode | OpenCode | [Privacy policy](https://opencode.ai/legal/privacy-policy) |
+
+**What the Mac app sends us:**
+
+- **While you're signed in:** the "Mac app" details listed under "What we collect". It sends them when it connects, then checks in every 15 seconds, and every second during a coding run.
+- **For each coding run, a record of what it did:** the folder's path on your Mac; the coding agent and its version, the model, the level the run had and how that level was chosen; the agent's messages; each command it ran, with the first 2,000 characters of its output; the files it read and edited; its other tool calls, including calls to your MCP servers and connectors, with excerpts of their inputs and results; its usage; and its final answer, which becomes the step's response. If the folder is a git repository, the record also has the branch and commit before and after, the files changed, and the diff of those changes, up to 2 MB.
+
+**Who can see it.** Only you can open a run's record and its diff. The step's response, and a summary of the run (its commands with the start of their output, and the files it read and changed), appear in the chat's activity like any other step, so people you share the chat with can see them. Like any step's response, it can be passed to the agent's later steps and the AI providers they use.
+
+**What stays on your Mac:**
+
+- Which folder each workspace name points to.
+- Your local MCP servers' secrets, encrypted with a key in your Mac's Keychain that only Unbiase Code can use without asking you. We keep only each server's name, command and arguments, the names of its secrets, and the tools it offers.
+- A log of what the Mac app did, in ~/Library/Logs/Unbiase Code. It doesn't record your prompts or your files' contents, and sign-in tokens are removed from every line.
+
+**What a coding agent may do.** You choose what each run may do: only read, edit files, or also run commands. You choose in a dialog on your Mac, or with a level you saved for the chat, project or agent, and never more than the step allows. Commands a coding agent runs can connect only to package registries and GitHub, and with OpenCode to OpenCode's service. They can't read your personal folders (such as Documents, Desktop and Downloads, apart from the folder you chose), saved credentials such as SSH keys and your Keychain, your coding agents' sign-ins, or the Mac app's profile. With Claude Code and Codex, commands can read what other programs on your Mac were started with, which can include a local MCP server's secrets. The run dialog warns you when this applies.
 
 ### Changes to this policy
 
