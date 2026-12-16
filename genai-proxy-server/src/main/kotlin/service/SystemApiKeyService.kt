@@ -47,6 +47,7 @@ import com.genflowly.repository.SystemApiKeysRepository.Companion.UPDATED_BY
 import com.genflowly.repository.SystemApiKeysRepository.Companion.VALIDATED_AT
 import com.genflowly.repository.SystemKeyTransition
 import com.genflowly.repository.SystemVendorApiKeysRepository
+import com.genflowly.utils.SecretRedaction
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -67,7 +68,7 @@ import mu.KotlinLogging
 
 private val logger = KotlinLogging.logger {}
 
-/** The vendor refused a key on validation; [detail] is its reason with the key masked. */
+/** The vendor refused a key on validation; [detail] is its reason, passed through [SecretRedaction]. */
 class SystemKeyRejectedException(val vendor: String, val detail: String?) : RuntimeException("$vendor rejected the key")
 
 /** The vendor check couldn't run, so nothing is known about the key and nothing changed. */
@@ -324,7 +325,7 @@ class SystemApiKeyService(
         val apiKey = pool.secretOf(row)
         val result = retrievalServerClient.validateProviderKeyDetailed(row.aiVendor, apiKey)
         if (result.unavailable) throw KeyValidationUnavailableException()
-        val detail = redact(result.error, apiKey)
+        val detail = SecretRedaction.redact(result.error, apiKey)
         val now = clock.instant().toString()
         val change = if (result.valid) {
             SystemKeyTransition(
@@ -621,7 +622,7 @@ class SystemApiKeyService(
     private suspend fun checkWithVendor(vendor: String, apiKey: String) {
         val result = retrievalServerClient.validateProviderKeyDetailed(vendor, apiKey)
         if (result.unavailable) throw KeyValidationUnavailableException()
-        if (!result.valid) throw SystemKeyRejectedException(vendor, redact(result.error, apiKey))
+        if (!result.valid) throw SystemKeyRejectedException(vendor, SecretRedaction.redact(result.error, apiKey))
     }
 
     private fun parseKind(value: String): SystemKeyKind =
@@ -707,10 +708,6 @@ class SystemApiKeyService(
         return "%s-%02d".format(stem, highest + 1).take(MAX_LABEL_LENGTH)
     }
 
-    /** The vendor's message with the key masked, trimmed to one short line. */
-    private fun redact(text: String?, apiKey: String): String? =
-        text?.replace(apiKey, "***")?.replace(Regex("\\s+"), " ")?.trim()?.take(MAX_DETAIL_LENGTH)?.takeIf { it.isNotEmpty() }
-
     private suspend fun bump() {
         cacheVersionService?.bumpSystem(CacheVersionRepository.Resource.SYSTEM_KEYS)
     }
@@ -727,7 +724,6 @@ class SystemApiKeyService(
         private const val MAX_CACHED_REPORTS = 1_000
         val USAGE_CACHE_TTL: Duration = Duration.ofSeconds(60)
         private const val MAX_MODEL_LENGTH = 200
-        private const val MAX_DETAIL_LENGTH = 200
         private const val MAX_ECHO = 64
 
         private val KEY_ID_PATTERN = Regex("^$KEY_ID_PREFIX[0-9a-f]{12,32}$")

@@ -164,5 +164,7 @@ async def validate_key(req: ValidateKeyRequest) -> ValidateKeyResponse:
         await checker(req.api_key)
         return ValidateKeyResponse(provider=req.provider, valid=True)
     except Exception as e:
-        logger.info("Key validation failed for provider=%s: %s", req.provider, e)
+        # The vendor's message can quote the key; the proxy redacts it before
+        # anything shows or stores it, so the log keeps only the error type.
+        logger.info("Key validation failed for provider=%s (%s)", req.provider, type(e).__name__)
         return ValidateKeyResponse(provider=req.provider, valid=False, error=str(e))

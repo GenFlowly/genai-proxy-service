@@ -215,6 +215,21 @@ class PlatformKeyPoolTest {
     }
 
     @Test
+    fun `a reason that quotes the key is stored redacted`() = runBlocking {
+        load(key("K1"))
+        coEvery { repository.transition("K1", "openai", any()) } returns key("K1", status = SystemKeyStatus.INVALID)
+
+        pool.markInvalid("K1", "Incorrect API key provided: sk-abc...wxyz. You can find your API key at https://platform.openai.com/account/api-keys.")
+
+        coVerify {
+            repository.transition("K1", "openai", match {
+                it.set[SystemApiKeysRepository.INVALID_REASON] ==
+                    "Incorrect API key provided: [redacted]. You can find your API key at https://platform.openai.com/account/api-keys."
+            })
+        }
+    }
+
+    @Test
     fun `lastUsedAt is written at most once a minute per key`() = runBlocking {
         load(key("K1"))
         repeat(3) { pick() }

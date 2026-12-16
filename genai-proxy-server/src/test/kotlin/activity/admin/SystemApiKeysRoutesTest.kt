@@ -78,7 +78,7 @@ class SystemApiKeysRoutesTest {
             when {
                 key.startsWith("sk-good") -> KeyValidationResult(valid = true)
                 key.startsWith("sk-down") -> KeyValidationResult(valid = false, error = "down", unavailable = true)
-                else -> KeyValidationResult(valid = false, error = "invalid x-api-key $key")
+                else -> KeyValidationResult(valid = false, error = "invalid x-api-key ${key.take(6)}***${key.takeLast(4)} ($key)")
             }
         }
         coEvery { retrieval.getProviderCatalog() } returns ProviderCatalogResponse(
@@ -182,8 +182,8 @@ class SystemApiKeysRoutesTest {
         }
         val rejected = create(apiKey = "sk-bad-aaaaaaaaaa")
         val body = rejected.bodyAsText()
-        assertFalse("sk-bad-aaaaaaaaaa" in body, body)
-        assertTrue("\"detail\":\"invalid x-api-key ***\"" in body, body)
+        "sk-bad-aaaaaaaaaa".windowed(4).forEach { assertFalse(it in body, body) }
+        assertTrue("\"detail\":\"invalid x-api-key [redacted] ([redacted])\"" in body, body)
 
         val down = create(apiKey = "sk-down-aaaaaaaaa")
         assertEquals(HttpStatusCode.ServiceUnavailable, down.status)

@@ -67,7 +67,7 @@ class SystemApiKeyServiceTest {
             when {
                 key.startsWith("sk-good") -> KeyValidationResult(valid = true)
                 key.startsWith("sk-down") -> KeyValidationResult(valid = false, error = "down", unavailable = true)
-                else -> KeyValidationResult(valid = false, error = "Incorrect API key provided: $key")
+                else -> KeyValidationResult(valid = false, error = openAiRefusal(key))
             }
         }
         coEvery { retrieval.getProviderCatalog() } returns ProviderCatalogResponse(
@@ -120,10 +120,11 @@ class SystemApiKeyServiceTest {
     }
 
     @Test
-    fun `a key the vendor refuses is not stored, and its reason comes back with the key masked`() = runTest {
-        val e = assertFailsWith<SystemKeyRejectedException> { create(apiKey = "sk-bad-aaaaaaaa") }
+    fun `a key the vendor refuses is not stored, and its reason comes back with the key redacted`() = runTest {
+        val e = assertFailsWith<SystemKeyRejectedException> { create(apiKey = REFUSED_KEY) }
         assertEquals("openai", e.vendor)
-        assertEquals("Incorrect API key provided: ***", e.detail)
+        assertEquals(REDACTED_REFUSAL, e.detail)
+        assertNoSliceOf(REFUSED_KEY, e.detail)
         assertTrue(table.rows.isEmpty())
         coVerify(exactly = 0) { kms.encrypt(any()) }
         coVerify(exactly = 0) { versions.bumpSystem(any()) }
@@ -208,7 +209,9 @@ class SystemApiKeyServiceTest {
         val refused = service.validate("SAK00000000000a", "CU")
         assertFalse(refused.valid)
         assertEquals(SystemKeyStatus.INVALID, refused.key.status)
-        assertEquals("Rejected by the vendor on validation: Incorrect API key provided: ***", refused.key.invalidReason)
+        assertEquals("Rejected by the vendor on validation: $REDACTED_REFUSAL", refused.key.invalidReason)
+        assertEquals(REDACTED_REFUSAL, refused.detail)
+        assertNoSliceOf("sk-bad-revoked", table.rows.getValue("SAK00000000000a").invalidReason)
         assertNull(pool.select(SystemKeyKind.LLM, "openai", SystemKeyTier.ANY, "gpt-5"))
 
         val accepted = service.validate("SAK00000000000b", "CU")
@@ -217,6 +220,24 @@ class SystemApiKeyServiceTest {
         assertNull(accepted.key.invalidReason)
         assertEquals("2026-12-16T10:00:00Z", accepted.key.validatedAt)
         assertEquals("SAK00000000000b", pool.select(SystemKeyKind.LLM, "openai", SystemKeyTier.ANY, "gpt-5")?.keyId)
+    }
+
+    @Test
+    fun `a stored reason that quotes the key never shows, and the next validation rewrites it`() = runTest {
+        val leaked = "Rejected by the vendor: Incorrect API key provided: sk-bad...ked1. You can find your API key at https://platform.openai.com/account/api-keys."
+        table.rows["SAK00000000000c"] = stored("SAK00000000000c", SystemKeyStatus.INVALID, "sk-bad-leaked1")
+            .copy(invalidReason = leaked)
+        pool.refresh()
+
+        val listed = service.listKeys(SystemKeyKind.LLM).kinds.single().vendors.single().keys.single()
+        assertNoSliceOf("sk-bad-leaked1", listed.invalidReason)
+        assertTrue(listed.invalidReason!!.startsWith("Rejected by the vendor: Incorrect API key provided: [redacted]."))
+
+        service.validate("SAK00000000000c", "CU")
+        assertEquals(
+            "Rejected by the vendor on validation: $REDACTED_REFUSAL",
+            table.rows.getValue("SAK00000000000c").invalidReason,
+        )
     }
 
     @Test
@@ -423,6 +444,14 @@ class SystemApiKeyServiceTest {
         assertFailsWith<com.genflowly.messages.NotFoundException> { withUsage.usage("SAK0000000000ff", 30) }
     }
 
+    /** OpenAI's 401 wording for [key]: its start and its last four characters. */
+    private fun openAiRefusal(key: String) =
+        "Incorrect API key provided: ${key.take(6)}...${key.takeLast(4)}. You can find your API key at https://platform.openai.com/account/api-keys."
+
+    private fun assertNoSliceOf(key: String, text: String?) = key.windowed(4).forEach { slice ->
+        assertFalse(slice in text.orEmpty(), "\"$slice\" of the key survived in: $text")
+    }
+
     private fun stored(
         keyId: String,
         status: SystemKeyStatus,
@@ -434,4 +463,11 @@ class SystemApiKeyServiceTest {
         encryptedKey = "cipher:$apiKey", tier = SystemKeyTier.ANY, status = status, createdAt = "2026-12-01T00:00:00Z",
         updatedAt = "2026-12-01T00:00:00Z",
     )
+
+    private companion object {
+        /** Split so the source holds no key-shaped literal for the secret scan. */
+        const val REFUSED_KEY = "sk-bad-" + "Q7vX2mN9" + "pL4r"
+        const val REDACTED_REFUSAL =
+            "Incorrect API key provided: [redacted]. You can find your API key at https://platform.openai.com/account/api-keys."
+    }
 }

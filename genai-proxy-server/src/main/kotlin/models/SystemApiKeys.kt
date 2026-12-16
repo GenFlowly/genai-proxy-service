@@ -1,5 +1,6 @@
 package com.genflowly.models
 
+import com.genflowly.utils.SecretRedaction
 import kotlinx.serialization.Serializable
 
 /** What a platform key is for. Each kind is one partition of the SystemApiKeys kindIndex. */
@@ -141,6 +142,10 @@ data class SystemApiKeyView(
     val usage: SystemApiKeyUsageSummary? = null,
 )
 
+/** The longest invalidReason the admin view shows: the stored cap. */
+private const val MAX_SHOWN_REASON_LENGTH = 300
+
+/** The admin view of this row. invalidReason is redacted again on the way out, since a row may hold vendor text from any writer. */
 fun SystemApiKey.toView(usage: SystemApiKeyUsageSummary? = null) = SystemApiKeyView(
     keyId = keyId,
     kind = kind,
@@ -154,7 +159,7 @@ fun SystemApiKey.toView(usage: SystemApiKeyUsageSummary? = null) = SystemApiKeyV
     validatedAt = validatedAt,
     lastUsedAt = lastUsedAt,
     invalidAt = invalidAt,
-    invalidReason = invalidReason,
+    invalidReason = SecretRedaction.redact(invalidReason, maxLength = MAX_SHOWN_REASON_LENGTH),
     createdAt = createdAt,
     createdBy = createdBy,
     updatedAt = updatedAt,

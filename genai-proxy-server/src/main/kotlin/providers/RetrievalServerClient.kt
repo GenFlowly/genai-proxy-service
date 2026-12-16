@@ -38,6 +38,7 @@ import com.genflowly.models.retrieval.VendorModelMetadata
 import com.genflowly.models.retrieval.parseRetrievalEvent
 import com.genflowly.models.aiVendorFromProviderString
 import com.genflowly.models.toProviderString
+import com.genflowly.utils.SecretRedaction
 import mu.KLogger
 
 /**
@@ -224,6 +225,17 @@ private data class ValidateKeyResponse(
 
 /** How much of a failed run's error text [RetrievalResult.failure] keeps. */
 private const val FAILURE_TEXT_LIMIT = 500
+
+/** How much of a retrieval-server error body a log line keeps. */
+private const val LOGGED_BODY_LIMIT = 1_000
+
+/**
+ * An error body as a log line may show it: the request's keys and anything
+ * else key-shaped redacted ([SecretRedaction]). A 422 echoes the request,
+ * keys included, and vendor errors quote the key they refused.
+ */
+private fun loggable(body: String?, secrets: Collection<String>): String? =
+    SecretRedaction.redact(body, *secrets.toTypedArray(), maxLength = LOGGED_BODY_LIMIT)
 
 /**
  * Outcome of a provider key check, with the provider's rejection message.
@@ -437,7 +449,7 @@ class RetrievalServerClient(
             }
             if (!response.status.isSuccess()) {
                 val errorBody = response.bodyAsText()
-                logger.error { "Retrieval server error ${response.status}: $errorBody" }
+                logger.error { "Retrieval server error ${response.status}: ${loggable(errorBody, llmCredentials.values)}" }
                 return RetrievalResult(
                     null, null, null, null, null,
                     errorMessage = attachmentErrorMessage(errorBody),
@@ -553,7 +565,7 @@ class RetrievalServerClient(
             }
             val body = response.bodyAsText()
             if (!response.status.isSuccess()) {
-                logger.error { "Agent graph execution error ${response.status}: $body" }
+                logger.error { "Agent graph execution error ${response.status}: ${loggable(body, llmCredentials.values)}" }
                 return RetrievalResult(null, null, null, null, null, failure = "${response.status.value} $body".take(FAILURE_TEXT_LIMIT))
             }
             val root = json.parseToJsonElement(body).jsonObject
@@ -622,7 +634,7 @@ class RetrievalServerClient(
             }.execute { response ->
                 if (!response.status.isSuccess()) {
                     val body = runCatching { response.bodyAsText() }.getOrNull()
-                    logger.error { "Retrieval server error ${response.status}: $body" }
+                    logger.error { "Retrieval server error ${response.status}: ${loggable(body, llmCredentials.values)}" }
                     send(StreamChunk.Error.of(TurnMessage.TURN_RETRIEVAL_SERVER_ERROR, "retrieval_server_error", params("status" to response.status)))
                     return@execute
                 }
@@ -683,7 +695,7 @@ class RetrievalServerClient(
             }
             if (!response.status.isSuccess()) {
                 val errorBody = response.bodyAsText()
-                logger.warn { "Retrieval server /models returned ${response.status}: $errorBody" }
+                logger.warn { "Retrieval server /models returned ${response.status}: ${loggable(errorBody, apiKeys.values)}" }
                 return emptyMap()
             }
 
@@ -780,7 +792,7 @@ class RetrievalServerClient(
             }
             val body = response.bodyAsText()
             if (!response.status.isSuccess()) {
-                logger.warn { "Retrieval server /models returned ${response.status}: $body" }
+                logger.warn { "Retrieval server /models returned ${response.status}: ${loggable(body, apiKeysByProvider.values)}" }
                 return emptyMap()
             }
             json.decodeFromString<ListModelsResponse>(body)
@@ -818,7 +830,7 @@ class RetrievalServerClient(
             }
             val body = response.bodyAsText()
             if (!response.status.isSuccess()) {
-                logger.warn { "Retrieval server /probe-embedding-models returned ${response.status}: $body" }
+                logger.warn { "Retrieval server /probe-embedding-models returned ${response.status}: ${loggable(body, apiKeysByProvider.values)}" }
                 return emptyList()
             }
             json.decodeFromString<ProbeModelsResponse>(body).vendor_results.map {
@@ -826,11 +838,11 @@ class RetrievalServerClient(
                     provider = it.provider,
                     supported = it.supported,
                     inconclusive = it.inconclusive,
-                    error = it.error
+                    error = SecretRedaction.redact(it.error, apiKeysByProvider[it.provider])
                 )
             }
         } catch (e: Exception) {
-            logger.warn { "Failed to probe embedding models on retrieval server: ${e.message}" }
+            logger.warn { "Failed to probe embedding models on retrieval server: ${e.javaClass.simpleName} ${loggable(e.message, apiKeysByProvider.values)}" }
             emptyList()
         }
     }
@@ -853,7 +865,9 @@ class RetrievalServerClient(
     /**
      * Like [validateProviderKey] but keeps the provider's rejection message —
      * "account suspended, recharge" and "key not valid" both fail the probe,
-     * and the customer can only tell them apart from the actual error.
+     * and the customer can only tell them apart from the actual error. The
+     * message is redacted ([SecretRedaction]) before it is returned or
+     * logged, since vendors quote part of the key they refused.
      */
     suspend fun validateProviderKeyDetailed(provider: String, apiKey: String): KeyValidationResult {
         val payload = json.encodeToString(
@@ -869,12 +883,13 @@ class RetrievalServerClient(
                 return KeyValidationResult(valid = false, error = "Key validation service unavailable", unavailable = true)
             }
             val parsed = json.decodeFromString<ValidateKeyResponse>(response.bodyAsText())
+            val error = SecretRedaction.redact(parsed.error, apiKey)
             if (!parsed.valid) {
-                logger.info { "API key invalid for provider $provider: ${parsed.error}" }
+                logger.info { "API key invalid for provider $provider: $error" }
             }
-            KeyValidationResult(valid = parsed.valid, error = parsed.error)
+            KeyValidationResult(valid = parsed.valid, error = error)
         } catch (e: Exception) {
-            logger.warn { "Failed to validate API key for provider $provider: ${e.message}" }
+            logger.warn { "Failed to validate API key for provider $provider: ${e.javaClass.simpleName} ${loggable(e.message, listOf(apiKey))}" }
             KeyValidationResult(valid = false, error = "Key validation service unavailable", unavailable = true)
         }
     }
@@ -976,16 +991,17 @@ class RetrievalServerClient(
                 return RealtimeClientSecretResult(error = "Client-secret service unavailable")
             }
             val parsed = json.decodeFromString<RealtimeClientSecretServerResponse>(response.bodyAsText())
+            val error = SecretRedaction.redact(parsed.error, apiKey)
             if (parsed.value == null) {
-                logger.info { "Realtime client-secret mint failed: ${parsed.error}" }
+                logger.info { "Realtime client-secret mint failed: $error" }
             }
             RealtimeClientSecretResult(
                 value = parsed.value,
                 expiresAt = parsed.expires_at,
-                error = parsed.error,
+                error = error,
             )
         } catch (e: Exception) {
-            logger.warn { "Failed to mint realtime client secret: ${e.message}" }
+            logger.warn { "Failed to mint realtime client secret: ${e.javaClass.simpleName} ${loggable(e.message, listOf(apiKey))}" }
             RealtimeClientSecretResult(error = "Client-secret service unavailable")
         }
     }
@@ -1018,6 +1034,7 @@ class RetrievalServerClient(
         }
 
         val parsed = json.decodeFromString<ModelMetadataResponse>(response.bodyAsText())
+        val keys = vendorKeys.toMap()
         return parsed.vendor_models.mapNotNull { vendorMetadata ->
             val vendor = aiVendorFromProviderString(vendorMetadata.provider) ?: return@mapNotNull null
             VendorModelMetadata(
@@ -1036,7 +1053,7 @@ class RetrievalServerClient(
                         cacheReadAudioCostPerMTok = it.cache_read_audio_cost_per_mtok
                     )
                 },
-                error = vendorMetadata.error,
+                error = SecretRedaction.redact(vendorMetadata.error, keys[vendor]),
                 authFailed = vendorMetadata.auth_failed
             )
         }

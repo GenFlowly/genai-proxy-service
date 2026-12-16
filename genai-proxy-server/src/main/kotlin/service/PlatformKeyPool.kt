@@ -10,6 +10,7 @@ import com.genflowly.providers.KMSProvider
 import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.repository.SystemApiKeysRepository
 import com.genflowly.repository.SystemKeyTransition
+import com.genflowly.utils.SecretRedaction
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -314,13 +315,15 @@ class PlatformKeyPool(
 
     /**
      * The vendor rejected [keyId] (401): it stops being picked here at once,
-     * and the row moves to INVALID with [reason], conditional on it still
-     * being ACTIVE or RETIRING, so a key an admin changed meanwhile keeps
-     * that change. False when the row wasn't in one of those states.
+     * and the row moves to INVALID with [reason], redacted as it may quote
+     * vendor text, conditional on it still being ACTIVE or RETIRING, so a
+     * key an admin changed meanwhile keeps that change. False when the row
+     * wasn't in one of those states.
      */
     suspend fun markInvalid(keyId: String, reason: String): Boolean {
         val entry = entries[keyId] ?: return false
         val now = clock.instant().toString()
+        val safeReason = SecretRedaction.redact(reason, maxLength = MAX_REASON_LENGTH) ?: DEFAULT_REASON
         markLocallyInvalid(keyId)
         val updated = repository.transition(
             keyId, entry.row.aiVendor,
@@ -329,14 +332,14 @@ class PlatformKeyPool(
                 to = SystemKeyStatus.INVALID,
                 set = mapOf(
                     SystemApiKeysRepository.INVALID_AT to now,
-                    SystemApiKeysRepository.INVALID_REASON to reason.take(MAX_REASON_LENGTH),
+                    SystemApiKeysRepository.INVALID_REASON to safeReason,
                     SystemApiKeysRepository.UPDATED_AT to now,
                     SystemApiKeysRepository.UPDATED_BY to SYSTEM_ACTOR,
                 ),
             ),
         ) ?: return false
         upsert(updated)
-        logger.warn { "Platform key ${updated.keyId} (${updated.aiVendor}) marked INVALID: $reason" }
+        logger.warn { "Platform key ${updated.keyId} (${updated.aiVendor}) marked INVALID: $safeReason" }
         Metrics.count("platform_key_invalidated_total", 1.0, "kind" to updated.kind.name.lowercase())
         cacheVersionService?.bumpSystem(CacheVersionRepository.Resource.SYSTEM_KEYS)
         return true
@@ -418,5 +421,8 @@ class PlatformKeyPool(
         const val SYSTEM_ACTOR = "system"
 
         const val MAX_REASON_LENGTH = 300
+
+        /** invalidReason when the reason given is empty once redacted. */
+        private const val DEFAULT_REASON = "Rejected by the vendor"
     }
 }
