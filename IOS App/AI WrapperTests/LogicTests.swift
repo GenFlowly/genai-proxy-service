@@ -541,7 +541,11 @@ struct StreamedReplyTextTests {
         reply.append("a")
         reply.append("b")
         #expect(reply.streaming.text == "a")
-        try await Task.sleep(for: .seconds(StreamedReplyText.cardInterval * 3))
+        // The flush waits its turn on the main actor, which tests running beside this one can
+        // hold for longer than a fixed sleep.
+        for _ in 0..<100 where reply.streaming.text != "ab" {
+            try await Task.sleep(for: .seconds(StreamedReplyText.cardInterval))
+        }
         #expect(reply.streaming.text == "ab")
     }
 
