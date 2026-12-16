@@ -2,6 +2,7 @@ package com.genflowly
 
 
 import com.auth0.jwk.JwkProviderBuilder
+import com.genflowly.activity.admin.respondJwtChallenge
 import com.genflowly.config.configureCors
 import com.genflowly.di.AppScope
 import com.genflowly.di.appModule
@@ -361,6 +362,7 @@ fun Application.module() {
             }
             verifier(jwkProvider, issuer)
             validate { credential -> validateCredentials(credential, auth0Audience) }
+            challenge { scheme, realm -> call.respondJwtChallenge(scheme, realm) }
         }
         // Developer API keys (gfy_...) sent as a bearer token; routes opt in via
         // authenticate("auth0", "apiKey") so both JWTs and API keys are accepted
@@ -371,7 +373,7 @@ fun Application.module() {
         }
     }
 
-    configureCors()
+    configureCors(auth0Config.adminPanelOrigins)
 
 
     // Cancel supervised background work (embedding sync, backfills, usage
@@ -449,5 +451,5 @@ fun Application.module() {
     val usageSummaryService = get<com.genflowly.service.UsageSummaryService>()
     val usageRateCardRepository = get<com.genflowly.repository.UsageRateCardRepository>()
     val accountDeletionService = get<com.genflowly.service.AccountDeletionService>()
-    configureRouting(generationOrchestrator, runsClient, customerProfileService, customerCredentialsService, instructionService, conversationService, conversationManagementService, aiModelsService, graphService, attachmentService, voiceSessionService, notesService, developerApiKeyService, systemApiKeyService, modelCatalogService, requestAgentMapAdminService, customerRequestAgentMapService, memoryService, instructionUsageService, exchangeSideEffects, unifiedSearchService, vendorAllowlistService, customerToolsService, connectorsService, projectService, usageSummaryService, usageRateCardRepository, accountDeletionService, get<com.genflowly.service.ConversationIndexingService>(), get<com.genflowly.service.ContentReportService>(), get<com.genflowly.service.BlockService>(), get<com.genflowly.service.HelperService>(), get<com.genflowly.service.AgentSpecService>(), get<com.genflowly.service.ProviderStatsService>(), appConfig, get<com.genflowly.service.VersioningService>(), get<com.genflowly.repository.AgentTestRunRepository>(), get<com.genflowly.repository.ActivityDetailRepository>(), get<com.genflowly.providers.CodingJobsClient>(), get<com.genflowly.service.CodingPreferenceService>(), get<com.genflowly.repository.CodingAuditRepository>(), get<com.genflowly.service.LocalMcpServerService>())
+    configureRouting(generationOrchestrator, runsClient, customerProfileService, customerCredentialsService, instructionService, conversationService, conversationManagementService, aiModelsService, graphService, attachmentService, voiceSessionService, notesService, developerApiKeyService, systemApiKeyService, modelCatalogService, requestAgentMapAdminService, customerRequestAgentMapService, memoryService, instructionUsageService, exchangeSideEffects, unifiedSearchService, vendorAllowlistService, customerToolsService, connectorsService, projectService, usageSummaryService, usageRateCardRepository, accountDeletionService, get<com.genflowly.service.ConversationIndexingService>(), get<com.genflowly.service.ContentReportService>(), get<com.genflowly.service.BlockService>(), get<com.genflowly.service.HelperService>(), get<com.genflowly.service.AgentSpecService>(), get<com.genflowly.service.ProviderStatsService>(), appConfig, get<com.genflowly.service.VersioningService>(), get<com.genflowly.repository.AgentTestRunRepository>(), get<com.genflowly.repository.ActivityDetailRepository>(), get<com.genflowly.providers.CodingJobsClient>(), get<com.genflowly.service.CodingPreferenceService>(), get<com.genflowly.repository.CodingAuditRepository>(), get<com.genflowly.service.LocalMcpServerService>(), get<com.genflowly.activity.admin.AdminGuard>())
 }

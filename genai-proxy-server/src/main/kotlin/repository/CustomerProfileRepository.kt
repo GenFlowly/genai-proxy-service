@@ -174,6 +174,29 @@ class CustomerProfileRepository(
         }
     }
 
+    /**
+     * The attributes the auth path needs from the (sub, client) profile:
+     * GetItem on the table key, projected to customerId, email, accountClass
+     * and tier, eventually consistent. Null when there is no profile.
+     */
+    suspend fun getAuthProfile(sub: String, client: String): Map<String, AttributeValue>? =
+        withContext(Dispatchers.IO) {
+            val request = GetItemRequest.builder()
+                .tableName(CUSTOMER_PROFILE_TABLE)
+                .key(
+                    mapOf(
+                        SUB_PARTITION_KEY to AttributeValue.builder().s(sub).build(),
+                        CLIENT_SORT_KEY to AttributeValue.builder().s(client).build()
+                    )
+                )
+                .projectionExpression("#cid, #email, #class, #tier")
+                .expressionAttributeNames(
+                    mapOf("#cid" to CUSTOMER_ID_KEY, "#email" to "email", "#class" to "accountClass", "#tier" to "tier")
+                )
+                .build()
+            dynamoDbClient.getItem(request).item().takeIf { !it.isNullOrEmpty() }
+        }
+
     suspend fun getCustomerProfile(sub: String, client: String): Map<String, AttributeValue>? =
         withContext(Dispatchers.IO) {
             val request = GetItemRequest.builder()

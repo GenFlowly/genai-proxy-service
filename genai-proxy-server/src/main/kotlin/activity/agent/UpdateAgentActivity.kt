@@ -14,7 +14,7 @@ import com.genflowly.models.api.AgentValidationErrorResponse
 import com.genflowly.service.GraphService
 import com.genflowly.service.GraphValidationException
 import com.genflowly.service.SystemAgentEditForbiddenException
-import com.genflowly.utils.isAdminCustomer
+import com.genflowly.utils.callerIsAdmin
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.put
 import io.ktor.http.HttpStatusCode
@@ -98,7 +98,7 @@ fun Route.registerUpdateAgentRoutes(
             try {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 val req = call.receive<UpdateAgentRequest>()
-                val isAdmin = isAdminCustomer(customerId, customerProfileService, appConfig)
+                val isAdmin = call.callerIsAdmin(customerId, customerProfileService, appConfig)
                 val response = graphService.updateAgent(customerId, graphId, req, isAdmin)
                 call.respond(response)
             } catch (e: GraphValidationException) {

@@ -32,6 +32,8 @@ dependencies {
     testImplementation("io.ktor:ktor-client-mock:3.0.0")
     // DynamoDB contract tests: repositories against DynamoDB Local in Docker
     testImplementation("org.testcontainers:testcontainers:2.0.5")
+    // Log capture (ListAppender) in tests that prove a secret is never logged
+    testImplementation("ch.qos.logback:logback-classic:1.5.13")
 
     implementation("io.ktor:ktor-server-cors:3.0.0")
     implementation("io.ktor:ktor-server-call-logging:3.0.0")

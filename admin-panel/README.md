@@ -37,7 +37,7 @@ gives single sign-on with separated accounts:
   address. On the **backend**, admin-panel onboarding is rejected (403) unless
   the email is on the domain configured by `ADMIN_EMAIL_DOMAIN` (default
   `genflowly.com`), and the same domain check runs on every `/api/v1/admin/*`
-  request inside `isAdminCustomer`.
+  request by the admin guard.
 - **Admin allowlist.** Domain membership alone does not grant admin rights.
   The server additionally requires the profile email (or customerId) to be on
   an env-var allowlist — either list grants access:
@@ -60,9 +60,16 @@ genai-proxy-server auth ("auth0" JWT verify: issuer + audience)
 CustomerProfile lookup by (sub, "ADMIN_PANEL") → admin customerId
         │
         ▼
-/api/v1/admin/* : requireAdminCustomerId
-  = profile email on ADMIN_EMAIL_DOMAIN + on ADMIN_EMAILS allowlist
+/api/v1/admin/* : AdminGuard, before the request body is read
+  = Origin in ADMIN_PANEL_ORIGINS, azp in AUTH0_ADMIN_PANEL_CLIENT_IDS,
+    profile email on ADMIN_EMAIL_DOMAIN + on ADMIN_EMAILS allowlist,
+    at most 60 requests a minute per admin (burst 10, then 429 + Retry-After)
 ```
+
+Every refusal is a JSON body with a message `code` (`NOT_SIGNED_IN`,
+`ADMIN_ORIGIN_NOT_ALLOWED`, `ADMIN_CLIENT_NOT_ALLOWED`, `CUSTOMER_PROFILE_NOT_FOUND`,
+`ADMIN_ACCESS_REQUIRED`, `ADMIN_RATE_LIMITED`), and every response carries an
+`X-Request-Id` header the panel can show next to an error.
 
 ## Setup
 
@@ -122,7 +129,15 @@ AUTH0_REACT_APP_CLIENT_IDS=<react-app Auth0 clientId(s), comma-separated>
 AUTH0_ADMIN_PANEL_CLIENT_IDS=<admin-panel Auth0 clientId(s), comma-separated>
 ADMIN_EMAIL_DOMAIN=genflowly.com   # optional, this is the default
 ADMIN_EMAILS=...                   # allowlist, see above
+ADMIN_PANEL_ORIGINS=http://localhost:4000   # origins whose pages may call /api/v1/admin
 ```
+
+`ADMIN_PANEL_ORIGINS` is not a secret: the deployed values live in
+`genai-proxy-server/fly.toml` (`https://admin-development.genflowly.com`) and
+`fly.production.toml` (`https://admin.genflowly.com`). The backend refuses a
+browser call to `/api/v1/admin/*` from any other origin, and refuses every one
+when the variable is empty, so a local panel on http://localhost:4000 needs it
+set on the local proxy.
 
 Restart the server with recreated containers so the env is re-read:
 

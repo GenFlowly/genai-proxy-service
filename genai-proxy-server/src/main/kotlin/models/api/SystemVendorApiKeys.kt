@@ -7,7 +7,9 @@ import kotlinx.serialization.Serializable
 data class StoreSystemVendorApiKeyRequest(
     val aiVendor: String,
     val apiKey: String
-)
+) {
+    override fun toString(): String = "StoreSystemVendorApiKeyRequest(aiVendor=$aiVendor, apiKey=***)"
+}
 
 @Serializable
 data class StoreSystemVendorApiKeyResponse(

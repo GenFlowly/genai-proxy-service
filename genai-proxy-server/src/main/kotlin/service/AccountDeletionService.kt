@@ -78,6 +78,8 @@ class AccountDeletionService(
     private val codingAudit: com.genflowly.repository.CodingAuditRepository? = null,
     /** The retrieval server's coding jobs (prompt and result, diff included) and Mac app runners, deleted with the content. */
     private val codingJobs: CodingJobsClient? = null,
+    /** Resolved logins, forgotten once the profile row is gone so the account stops resolving here at once. */
+    private val authCache: AuthCache? = null,
     private val clock: () -> Instant = Instant::now,
 ) : PurgeJobHandler {
     private val logger = LoggerFactory.getLogger(AccountDeletionService::class.java)
@@ -153,7 +155,10 @@ class AccountDeletionService(
 
     private suspend fun disconnect(job: PurgeJob) {
         purge.deleteDeveloperApiKeys(job.customerId)
-        if (job.sub != null && job.client != null) purge.deleteProfile(job.sub, job.client, job.customerId)
+        if (job.sub != null && job.client != null) {
+            purge.deleteProfile(job.sub, job.client, job.customerId)
+            authCache?.invalidate(job.sub, job.client)
+        }
         job.username?.let { purge.deleteUsername(it, job.customerId) }
     }
 

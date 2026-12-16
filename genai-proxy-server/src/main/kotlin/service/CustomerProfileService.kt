@@ -8,6 +8,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import com.genflowly.models.AIConfig
 import com.genflowly.models.generateCustomerId
+import com.genflowly.observability.Metrics
+import com.genflowly.utils.isAdminProfile
 import mu.KotlinLogging
 import java.time.Instant
 
@@ -30,7 +32,8 @@ class CustomerProfileService(
     private val customerCredentialsService: CustomerCredentialsService,
     private val instructionService: InstructionService,
     private val appConfig: com.genflowly.config.AppConfig,
-    private val cacheVersionService: CacheVersionService
+    private val cacheVersionService: CacheVersionService,
+    private val authCache: AuthCache = AuthCache()
 ) {
 
     suspend fun savePreferences(
@@ -73,15 +76,54 @@ class CustomerProfileService(
      * resolve to the web-app account or vice versa. An unmapped azp falls back
      * to sub-only resolution for backward compatibility.
      */
-    suspend fun getCustomerIdForToken(sub: String, azp: String?): String? {
+    suspend fun getCustomerIdForToken(sub: String, azp: String?): String? =
+        resolveIdentity(sub, azp)?.customerId
+
+    /**
+     * The [AuthIdentity] of an Auth0 token, from [authCache] or one profile
+     * read: GetItem on (sub, client) when the azp maps to an app, else the
+     * sub-only query. A missing profile is not cached, so a new account
+     * resolves on its next request. No cross-app fallback: a missing profile
+     * means this app's account doesn't exist yet and the frontend must onboard it.
+     */
+    suspend fun resolveIdentity(sub: String, azp: String?): AuthIdentity? {
         val client = appConfig.clientAppForAzp(azp)
-        if (client != null) {
-            // No cross-app fallback: a missing profile means this app's account
-            // doesn't exist yet and the frontend must onboard it.
-            return customerProfileRepository.getCustomerProfile(sub, client)?.get("customerId")?.s()
+        val source = client?.lowercase() ?: "sub_only"
+        var read = false
+        val identity = authCache.getOrLoad(
+            sub,
+            client ?: AuthCache.ANY_CLIENT,
+            load = {
+                val item = if (client != null) {
+                    customerProfileRepository.getAuthProfile(sub, client)
+                } else {
+                    customerProfileRepository.queryCustomerProfileBySub(sub)
+                }
+                item?.let(::identityOf)
+            },
+            cached = { read = !it }
+        )
+        val status = when {
+            !read -> "cached"
+            identity == null -> "missing"
+            else -> "read"
         }
-        return getCustomerIdBySub(sub)
+        Metrics.count("auth_identity_total", 1.0, "status" to status, "source" to source)
+        return identity
     }
+
+    private fun identityOf(item: Map<String, software.amazon.awssdk.services.dynamodb.model.AttributeValue>): AuthIdentity? {
+        val customerId = item["customerId"]?.s() ?: return null
+        return AuthIdentity(
+            customerId = customerId,
+            accountClass = item["accountClass"]?.s(),
+            tier = item["tier"]?.s(),
+            isAdmin = isAdminProfile(customerId, item["email"]?.s(), appConfig)
+        )
+    }
+
+    /** Forgets the cached identity of [sub] on [client]: this process just changed that profile. */
+    fun forgetIdentity(sub: String, client: String) = authCache.invalidate(sub, client)
 
     /**
      * Get customerId from sub claim (for JWT authentication)
@@ -148,6 +190,7 @@ class CustomerProfileService(
             name,
             picture
         )
+        forgetIdentity(sub, client)
 
         // Initialize API key entries for all vendors as INVALID (false)
         customerCredentialsService.initCustomerApiKeys(newCustomerId)
@@ -231,17 +274,21 @@ class CustomerProfileService(
 
     suspend fun updateUsername(sub: String, client: String, customerId: String, oldUsername: String?, newUsername: String) =
         customerProfileRepository.updateUsername(sub, client, customerId, oldUsername, newUsername)
+            .also { forgetIdentity(sub, client) }
 
     suspend fun updateDiscoverability(sub: String, client: String, isDiscoverable: Boolean) =
         customerProfileRepository.updateDiscoverability(sub, client, isDiscoverable)
+            .also { forgetIdentity(sub, client) }
 
     suspend fun completeOnboarding(sub: String, client: String) =
         customerProfileRepository.markOnboardingCompleted(sub, client)
+            .also { forgetIdentity(sub, client) }
 
     /** Records agreement to the current consent version and returns when, ISO-8601 UTC. */
     suspend fun acceptAiDataConsent(sub: String, client: String): String {
         val acceptedAt = Instant.now().toString()
         customerProfileRepository.recordAiDataConsent(sub, client, CURRENT_AI_DATA_CONSENT_VERSION, acceptedAt)
+        forgetIdentity(sub, client)
         return acceptedAt
     }
 

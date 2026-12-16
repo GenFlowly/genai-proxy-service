@@ -90,6 +90,31 @@ Besides Auth0 JWTs, customers can authenticate with developer API keys (`gfy_...
 - **Web-app-only routes** (onboarding, profile, user search, notes, and the key-management endpoints themselves) stay `authenticate("auth0")` and should say "Web-app only" in their OpenAPI description.
 - The key-management endpoints (`/api/v1/developer/api-keys`) are marked `hidden = true` — keep them out of the public spec.
 
+### Resolving a token is cached
+
+`requireAuthenticatedCustomerId` resolves an Auth0 token through `CustomerProfileService.resolveIdentity`, which keeps `(sub, client) → customerId, accountClass, tier, admin flag` in `AuthCache` for 60 s (at most 50,000 entries, concurrent misses share one read). A signed-in customer costs one `CustomerProfile` read a minute, not one per request. A missing profile is never cached, so a just-onboarded account resolves on its next request. Any code that changes or deletes a profile row must call `CustomerProfileService.forgetIdentity(sub, client)` (or `AuthCache.invalidate`) so this instance stops serving the old identity at once; other instances catch up when their entry expires.
+
+`auth_identity_total{status=cached|read|missing, source=react_app|admin_panel|sub_only}` counts every resolution; `status!="cached"` are the DynamoDB reads, so profile reads per request = `sum(rate(auth_identity_total{status!="cached"}[5m])) / sum(rate(auth_identity_total[5m]))`.
+
+### Admin routes (`/api/v1/admin`)
+
+Declare every admin route inside `adminRoutes(adminGuard) { ... }` (`activity/admin/AdminGuard.kt`), never inside a plain `authenticate` block, and mark it `hidden = true`. `adminRoutes` is Auth0-JWT only and installs `AdminGuardPlugin`, which runs before the handler and before the body is read:
+
+1. an `Origin` outside `ADMIN_PANEL_ORIGINS` → 403 `ADMIN_ORIGIN_NOT_ALLOWED`
+2. no valid JWT → 401 `NOT_SIGNED_IN`
+3. the token's `azp` is not an admin-panel client (`AUTH0_ADMIN_PANEL_CLIENT_IDS`) → 403 `ADMIN_CLIENT_NOT_ALLOWED`
+4. no admin-panel profile for the login → 403 `CUSTOMER_PROFILE_NOT_FOUND`
+5. not on the allowlist (`ADMIN_EMAILS` on `ADMIN_EMAIL_DOMAIN`, or `ADMIN_CUSTOMER_IDS`) → 403 `ADMIN_ACCESS_REQUIRED`
+6. over the per-admin limit (60 a minute, burst 10, in process) → 429 `ADMIN_RATE_LIMITED` with `Retry-After`
+
+Missing config refuses everyone. Handlers read the admin's id from `call.adminCustomerId` and wrap their body in `call.respondingAdminErrors(logger, "...") { }`, which answers every failure with a message code and never sends or logs exception text a request body could have put there. A failure that may quote a key goes through `Throwable.redacting(secret)` before it is rethrown. `admin_guard_total{status}` counts the guard's decisions.
+
+CORS: `/api/v1/admin/*` accepts browser calls only from `ADMIN_PANEL_ORIGINS` (comma-separated; set per stage in `fly.toml` / `fly.production.toml`). Empty refuses every cross-origin admin call. For a local run of the admin panel (http://localhost:4000) against a local proxy, set in `genai-proxy-server/.env`:
+
+```
+ADMIN_PANEL_ORIGINS=http://localhost:4000
+```
+
 ## API Documentation (OpenAPI / Swagger)
 
 The OpenAPI spec is **generated from code at runtime** by the [Smiley4 ktor-openapi](https://github.com/SMILEY4/ktor-openapi-tools) plugin (installed in `Application.kt`). There is no separate YAML file to maintain and no codegen step:

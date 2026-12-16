@@ -1,25 +1,18 @@
 package com.genflowly.activity.admin
 
 import com.genflowly.Routes
-import com.genflowly.config.AppConfig
 import com.genflowly.messages.AdminMessage
-import com.genflowly.messages.GeneralMessage
-import com.genflowly.messages.respondInternalError
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.GetUsageRateCardResponse
 import com.genflowly.models.api.PutUsageRateCardRequest
 import com.genflowly.models.api.UsageRateCardEntry
 import com.genflowly.repository.UsageRateCardRepository
-import com.genflowly.service.CustomerProfileService
-import com.genflowly.utils.requireAdminCustomerId
 import io.github.smiley4.ktoropenapi.get
 import io.github.smiley4.ktoropenapi.put
 import io.ktor.http.HttpStatusCode
-import io.ktor.server.auth.authenticate
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
-import kotlinx.serialization.SerializationException
 import org.slf4j.LoggerFactory
 
 private val logger = LoggerFactory.getLogger("UsageRateCardActivity")
@@ -35,35 +28,28 @@ private val MANAGED_CATEGORIES = listOf("web_search")
 /**
  * Admin-panel endpoints for the Vector DB / Web Search rate card: the
  * per-unit USD estimate rates UsageSummaryService prices raw op/credit
- * counts against at read time. JWT-only, allowlist-gated and hidden from the
+ * counts against at read time. Behind [adminRoutes] and hidden from the
  * public OpenAPI spec, same posture as the other admin endpoints.
  */
 fun Route.registerUsageRateCardRoutes(
     usageRateCardRepository: UsageRateCardRepository,
-    customerProfileService: CustomerProfileService,
-    appConfig: AppConfig
+    adminGuard: AdminGuard,
 ) {
-    authenticate("auth0") {
+    adminRoutes(adminGuard) {
         get(Routes.ADMIN_USAGE_RATE_CARD, { hidden = true }) {
-            try {
-                call.requireAdminCustomerId(customerProfileService, appConfig)
+            call.respondingAdminErrors(logger, "Failed to load usage rate card") {
                 val rates = MANAGED_CATEGORIES.flatMap { category ->
                     usageRateCardRepository.getRates(category).map { (rateKey, usdRate) ->
                         UsageRateCardEntry(category = category, rateKey = rateKey, usdRate = usdRate)
                     }
                 }
                 call.respond(GetUsageRateCardResponse(rates = rates))
-            } catch (e: IllegalStateException) {
-                // requireAdminCustomerId already responded (403)
-            } catch (e: Exception) {
-                logger.error("Failed to load usage rate card", e)
-                call.respondInternalError(e)
             }
         }
 
         put(Routes.ADMIN_USAGE_RATE_CARD, { hidden = true }) {
-            try {
-                val customerId = call.requireAdminCustomerId(customerProfileService, appConfig)
+            call.respondingAdminErrors(logger, "Failed to save usage rate card") {
+                val customerId = call.adminCustomerId
                 val request = call.receive<PutUsageRateCardRequest>()
                 if (request.category !in MANAGED_CATEGORIES) {
                     return@put call.respondMessage(
@@ -82,13 +68,6 @@ fun Route.registerUsageRateCardRoutes(
                 )
                 usageRateCardRepository.putRate(request.category, request.rateKey, request.usdRate, customerId)
                 call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
-            } catch (e: SerializationException) {
-                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
-            } catch (e: IllegalStateException) {
-                // requireAdminCustomerId already responded (403)
-            } catch (e: Exception) {
-                logger.error("Failed to save usage rate card", e)
-                call.respondInternalError(e)
             }
         }
     }

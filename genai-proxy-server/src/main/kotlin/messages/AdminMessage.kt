@@ -1,6 +1,6 @@
 package com.genflowly.messages
 
-/** The admin panel: request-agent map, system vendor keys, rate card and vendor allowlist. */
+/** The admin API: its guard, and the admin panel's request-agent map, system vendor keys, rate card and vendor allowlist. */
 enum class AdminMessage(override val english: String) : ServerMessage {
     ADMIN_NO_MAPPING_TO_DISABLE("No mapping to disable"),
     ADMIN_REQUEST_TYPE_UNKNOWN("Unknown requestType: {requestType}. Valid: {validTypes}"),
@@ -12,4 +12,7 @@ enum class AdminMessage(override val english: String) : ServerMessage {
     ADMIN_RATE_CARD_CATEGORY_UNKNOWN("Unknown category '{category}' — expected one of [{categories}]"),
     ADMIN_RATE_KEY_BLANK("rateKey must not be blank"),
     ADMIN_VENDOR_IDS_UNKNOWN("Unknown vendor id(s): {vendorIds}"),
+    ADMIN_CLIENT_NOT_ALLOWED("Sign in through the admin panel to use the admin API"),
+    ADMIN_ORIGIN_NOT_ALLOWED("Admin requests from this site are not allowed"),
+    ADMIN_RATE_LIMITED("Too many admin requests. Try again in {seconds} seconds."),
 }

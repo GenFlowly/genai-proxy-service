@@ -14,6 +14,9 @@ primary_region = "iad"
   # Batch-mode note documents, purged on account deletion (versioned bucket
   # owned by the encoding service's stacks)
   CUSTOMER_DOCUMENTS_BUCKET = "genflowly-development-customer-documents"
+  # Browser origins allowed to call /api/v1/admin (comma-separated). The
+  # admin panel's dev domain; any other site's call to an admin route is 403.
+  ADMIN_PANEL_ORIGINS = "https://admin-development.genflowly.com"
 
 [http_service]
   internal_port = 8080

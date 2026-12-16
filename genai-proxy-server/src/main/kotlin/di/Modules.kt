@@ -245,7 +245,9 @@ fun appModule(): Module = module {
     single { GenerationAgentExecutor(get(), get(), get(), get(), get()) }
     single { RequestAgentMapAdminService(get(), get(), get(), get()) }
     single { com.genflowly.service.CustomerRequestAgentMapService(get(), get(), get(), get()) }
-    single { CustomerProfileService(get(), get(), get(), get(), get()) }
+    single { com.genflowly.service.AuthCache() }
+    single { com.genflowly.activity.admin.AdminGuard(get(), get()) }
+    single { CustomerProfileService(get(), get(), get(), get(), get(), authCache = get()) }
     single { InstructionService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { ConversationService(get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.BlockService(get(), get(), get(), get(), get(), get()) }
@@ -270,6 +272,7 @@ fun appModule(): Module = module {
     single {
         com.genflowly.service.AccountDeletionService(
             get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), codingAudit = get(), codingJobs = get(),
+            authCache = get(),
         )
     }
     single {

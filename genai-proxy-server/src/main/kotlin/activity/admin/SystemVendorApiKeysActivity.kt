@@ -3,22 +3,16 @@ package com.genflowly.activity.admin
 import com.genflowly.Routes
 import com.genflowly.messages.AdminMessage
 import com.genflowly.messages.GeneralMessage
-import com.genflowly.messages.respondInternalError
 import com.genflowly.messages.respondMessage
-import com.genflowly.config.AppConfig
 import com.genflowly.service.AIModelsService
-import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.SystemApiKeyService
-import com.genflowly.utils.requireAdminCustomerId
 import io.github.smiley4.ktoropenapi.delete
 import io.github.smiley4.ktoropenapi.get
 import io.github.smiley4.ktoropenapi.post
 import io.ktor.http.HttpStatusCode
-import io.ktor.server.auth.authenticate
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
-import kotlinx.serialization.SerializationException
 import com.genflowly.models.GetSystemVendorApiKeyStatusListResponse
 import com.genflowly.models.StoreSystemVendorApiKeyRequest
 import com.genflowly.models.StoreSystemVendorApiKeyResponse
@@ -29,39 +23,30 @@ import org.slf4j.LoggerFactory
 private val logger = LoggerFactory.getLogger("SystemVendorApiKeysActivity")
 
 /**
- * Admin-panel endpoints for the system-wide AI vendor API keys.
- *
- * Deliberately JWT-only (a developer API key must never manage system keys),
- * gated by the ADMIN_EMAILS / ADMIN_CUSTOMER_IDS allowlist, and hidden from
- * the public OpenAPI spec.
+ * Admin-panel endpoints for the system-wide AI vendor API keys. Behind
+ * [adminRoutes] (JWT only: a developer API key must never manage system
+ * keys) and hidden from the public OpenAPI spec.
  */
 fun Route.registerSystemVendorApiKeysRoutes(
     systemApiKeyService: SystemApiKeyService,
-    customerProfileService: CustomerProfileService,
     aiModelsService: AIModelsService,
-    appConfig: AppConfig,
-    modelCatalogService: com.genflowly.service.ModelCatalogService
+    modelCatalogService: com.genflowly.service.ModelCatalogService,
+    adminGuard: AdminGuard,
 ) {
-    authenticate("auth0") {
+    adminRoutes(adminGuard) {
         // Rebuild the AIModelCatalog table on demand (it also refreshes daily),
         // e.g. right after a new system key is stored or a vendor ships a model.
         post(Routes.ADMIN_MODEL_CATALOG_REFRESH, { hidden = true }) {
-            try {
-                val customerId = call.requireAdminCustomerId(customerProfileService, appConfig)
-                logger.info("Admin {} triggering model catalog refresh", customerId)
+            call.respondingAdminErrors(logger, "Failed to refresh model catalog") {
+                logger.info("Admin {} triggering model catalog refresh", call.adminCustomerId)
                 val counts = modelCatalogService.refreshCatalog()
                 call.respond(mapOf("modelsStored" to counts.mapValues { it.value.toString() }))
-            } catch (e: IllegalStateException) {
-                // requireAdminCustomerId already responded (403)
-            } catch (e: Exception) {
-                logger.error("Failed to refresh model catalog", e)
-                call.respondInternalError(e)
             }
         }
 
         post(Routes.ADMIN_SYSTEM_API_KEYS, { hidden = true }) {
-            try {
-                val customerId = call.requireAdminCustomerId(customerProfileService, appConfig)
+            call.respondingAdminErrors(logger, "Failed to store system API key") {
+                val customerId = call.adminCustomerId
                 val request = call.receive<StoreSystemVendorApiKeyRequest>()
 
                 val aiVendor = try {
@@ -75,38 +60,28 @@ fun Route.registerSystemVendorApiKeysRoutes(
                 logger.info("Admin {} storing system API key for vendor {}", customerId, aiVendor)
 
                 // Validate against the vendor before storing; invalid keys are rejected
-                val apiKeyStatus = systemApiKeyService.validateAndStoreSystemKey(
-                    vendor = aiVendor,
-                    apiKey = request.apiKey,
-                    updatedBy = customerId
-                )
+                val apiKeyStatus = try {
+                    systemApiKeyService.validateAndStoreSystemKey(
+                        vendor = aiVendor,
+                        apiKey = request.apiKey,
+                        updatedBy = customerId
+                    )
+                } catch (e: Exception) {
+                    throw e.redacting(request.apiKey)
+                }
                 call.respond(StoreSystemVendorApiKeyResponse(apiKeyStatus = apiKeyStatus))
-            } catch (e: SerializationException) {
-                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
-            } catch (e: IllegalStateException) {
-                // requireAdminCustomerId already responded (403)
-            } catch (e: Exception) {
-                logger.error("Failed to store system API key", e)
-                call.respondInternalError(e)
             }
         }
 
         get(Routes.ADMIN_SYSTEM_API_KEYS, { hidden = true }) {
-            try {
-                call.requireAdminCustomerId(customerProfileService, appConfig)
+            call.respondingAdminErrors(logger, "Failed to list system API key statuses") {
                 val statuses = systemApiKeyService.getSystemApiKeyStatusList()
                 call.respond(GetSystemVendorApiKeyStatusListResponse(apiKeyStatuses = statuses))
-            } catch (e: IllegalStateException) {
-                // requireAdminCustomerId already responded (403)
-            } catch (e: Exception) {
-                logger.error("Failed to list system API key statuses", e)
-                call.respondInternalError(e)
             }
         }
 
         get(Routes.ADMIN_SYSTEM_API_KEY_MODELS, { hidden = true }) {
-            try {
-                call.requireAdminCustomerId(customerProfileService, appConfig)
+            call.respondingAdminErrors(logger, "Failed to list models for system API key") {
                 val vendorParam = call.request.queryParameters["aiVendor"]
                     ?: return@get call.respondMessage(
                         HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "aiVendor"
@@ -125,24 +100,23 @@ fun Route.registerSystemVendorApiKeysRoutes(
                         HttpStatusCode.NotFound, AdminMessage.ADMIN_SYSTEM_API_KEY_NOT_FOUND, "vendor" to vendorParam
                     )
 
-                val modelList = aiModelsService.getModelsWithApiKey(aiVendor, apiKey)
+                val modelList = try {
+                    aiModelsService.getModelsWithApiKey(aiVendor, apiKey)
+                } catch (e: Exception) {
+                    throw e.redacting(apiKey)
+                }
                 call.respond(
                     SystemVendorModelsResponse(
                         aiVendor = aiVendor,
                         models = modelList.modelsList
                     )
                 )
-            } catch (e: IllegalStateException) {
-                // requireAdminCustomerId already responded (403)
-            } catch (e: Exception) {
-                logger.error("Failed to list models for system API key", e)
-                call.respondInternalError(e)
             }
         }
 
         post(Routes.ADMIN_SYSTEM_API_KEY_CONFIG, { hidden = true }) {
-            try {
-                val customerId = call.requireAdminCustomerId(customerProfileService, appConfig)
+            call.respondingAdminErrors(logger, "Failed to store system vendor config") {
+                val customerId = call.adminCustomerId
                 val request = call.receive<StoreSystemVendorConfigRequest>()
 
                 val aiVendor = try {
@@ -172,19 +146,11 @@ fun Route.registerSystemVendorApiKeysRoutes(
                     )
                 }
                 call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
-            } catch (e: SerializationException) {
-                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
-            } catch (e: IllegalStateException) {
-                // requireAdminCustomerId already responded (403)
-            } catch (e: Exception) {
-                logger.error("Failed to store system vendor config", e)
-                call.respondInternalError(e)
             }
         }
 
         delete(Routes.ADMIN_SYSTEM_API_KEY, { hidden = true }) {
-            try {
-                val customerId = call.requireAdminCustomerId(customerProfileService, appConfig)
+            call.respondingAdminErrors(logger, "Failed to delete system API key") {
                 val vendorParam = call.parameters["aiVendor"]
                     ?: return@delete call.respondMessage(
                         HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "aiVendor"
@@ -198,14 +164,9 @@ fun Route.registerSystemVendorApiKeysRoutes(
                     )
                 }
 
-                logger.info("Admin {} deleting system API key for vendor {}", customerId, aiVendor)
+                logger.info("Admin {} deleting system API key for vendor {}", call.adminCustomerId, aiVendor)
                 systemApiKeyService.deleteSystemApiKey(aiVendor.name)
                 call.respond(HttpStatusCode.NoContent)
-            } catch (e: IllegalStateException) {
-                // requireAdminCustomerId already responded (403)
-            } catch (e: Exception) {
-                logger.error("Failed to delete system API key", e)
-                call.respondInternalError(e)
             }
         }
     }

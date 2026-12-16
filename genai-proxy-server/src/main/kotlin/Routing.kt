@@ -322,6 +322,7 @@ fun Application.configureRouting(
     codingPreferenceService: com.genflowly.service.CodingPreferenceService,
     codingAudit: com.genflowly.repository.CodingAuditRepository? = null,
     localMcpServers: com.genflowly.service.LocalMcpServerService? = null,
+    adminGuard: com.genflowly.activity.admin.AdminGuard,
 ) {
     routing {
         get(Routes.API_ROOT) {
@@ -422,16 +423,14 @@ fun Application.configureRouting(
         registerAccountRoutes(accountDeletionService, customerCredentialsService, customerProfileService)
         registerIndexingRoutes(conversationIndexingService, customerProfileService)
         registerDeveloperApiKeysRoutes(developerApiKeyService, customerProfileService)
-        registerSystemVendorApiKeysRoutes(
-            systemApiKeyService, customerProfileService, aiModelsService, appConfig, modelCatalogService
-        )
-        registerRequestAgentMapRoutes(requestAgentMapAdminService, customerProfileService, appConfig)
-        registerVendorAllowlistRoutes(vendorAllowlistService, aiModelsService, customerProfileService, appConfig)
-        registerUsageRateCardRoutes(usageRateCardRepository, customerProfileService, appConfig)
-        registerContentReportsAdminRoutes(contentReportService, customerProfileService, appConfig)
-        registerDefaultGraphRoutes(graphService, customerProfileService, appConfig)
+        registerSystemVendorApiKeysRoutes(systemApiKeyService, aiModelsService, modelCatalogService, adminGuard)
+        registerRequestAgentMapRoutes(requestAgentMapAdminService, adminGuard)
+        registerVendorAllowlistRoutes(vendorAllowlistService, aiModelsService, adminGuard)
+        registerUsageRateCardRoutes(usageRateCardRepository, adminGuard)
+        registerContentReportsAdminRoutes(contentReportService, adminGuard)
+        registerDefaultGraphRoutes(graphService, adminGuard)
         registerHelperRoutes(helperService, customerProfileService)
-        registerMemoryAdminRoutes(memoryService, customerProfileService, appConfig)
+        registerMemoryAdminRoutes(memoryService, adminGuard)
         registerVoiceSessionRoutes(customerProfileService, voiceSessionService)
         registerGetVoiceModelsRoutes(aiModelsService, customerProfileService)
         registerVoiceClientSecretRoutes(customerProfileService, voiceSessionService)
