@@ -62,6 +62,7 @@ export function toEditorGraph(graph: DefaultGraphResponse): AgentGraph {
         isDefault: graph.isDefault,
         entryPoint: graph.entryPoint,
         maxIterations: graph.maxIterations,
+        inputName: graph.inputName ?? undefined,
         edges: graph.edges,
         layout: graph.layout ?? undefined,
         nodes: graph.nodes.map((node) => ({
@@ -99,6 +100,7 @@ export function diffGraphUpdate(
 ): UpdateDefaultGraphRequest {
     const payload: UpdateDefaultGraphRequest = {}
     if (edited.name !== base.name) payload.name = edited.name
+    if ((edited.inputName ?? '') !== (base.inputName ?? '')) payload.inputName = edited.inputName ?? ''
     if (edited.maxIterations !== base.maxIterations) payload.maxIterations = edited.maxIterations
     if (edited.entryPoint !== base.entryPoint) payload.entryPoint = edited.entryPoint
     if (jsonKey(edited.edges) !== jsonKey(base.edges)) payload.edges = edited.edges

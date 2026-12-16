@@ -82,6 +82,14 @@
     color: var(--color-text-primary);
 }
 
+/* Under a sub-bar: the list fills the panel's width, padded as the web app's Agents page. */
+.listContent {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 24px 32px 48px;
+}
+
 /* Editors: the page fills what the breadcrumb bar leaves, edge to edge. */
 .full {
     flex: 1 1 auto;

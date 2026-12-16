@@ -50,6 +50,8 @@ export interface CreateAgentRequest {
     maxTokens?: number | null
     /** Reasoning effort pinned on the node (none|low|medium|high); omit for vendor default. */
     thinkingLevel?: string | null
+    /** Agent category; the server defaults to CONVERSATION. */
+    category?: string
 }
 
 export interface AgentNodeResponse {
@@ -97,6 +99,27 @@ export interface UpdateAgentNodePatch {
 export interface UpdateAgentRequest {
     name?: string
     nodes?: UpdateAgentNodePatch[]
+}
+
+/** A node of POST /v1/agents/graph; entryPoint, edges and layout name nodes by tempId. */
+export interface NewAgentNode {
+    tempId: string
+    nodeType: string
+    name: string
+    config: string
+}
+
+/** POST /v1/agents/graph: a multi-step agent owned by the caller. */
+export interface CreateGraphAgentRequest {
+    name: string
+    maxIterations: number
+    entryPoint: string
+    edges: string
+    layout?: string | null
+    inputName?: string | null
+    isDefault: boolean
+    category?: string
+    nodes: NewAgentNode[]
 }
 
 /** Parsed shape of a GENERATION node's config JSON (snake_case on the wire). */

@@ -33,6 +33,12 @@ export interface AdminPageProps {
     /** Cards for the right dock beside the main panel (desktop only). */
     dock?: ReactNode
     /**
+     * The list pages' and editors' bar under the breadcrumb (SubBar, desktop only). It takes the
+     * heading's place: the page has no title or knowledge strip, and its content is padded as the
+     * web app's Agents page pads its tiles.
+     */
+    subBar?: ReactNode
+    /**
      * The page's markup still leans on the pre-shell stylesheet (index.css), which applies only
      * inside `.legacy-page`. Pages built from the library's components pass false. @default true
      */
@@ -60,6 +66,7 @@ export default function AdminPage({
     knowledge = [],
     width = 'settings',
     dock,
+    subBar,
     legacy = true,
     children,
     'data-testid': testId,
@@ -123,8 +130,13 @@ export default function AdminPage({
                     )
                 })}
             </nav>
+            {subBar}
             {width === 'full' ? (
                 <div className={`${bodyClass ?? ''} ${styles.full}`} data-testid={testId}>{children}</div>
+            ) : subBar ? (
+                <ScrollArea className={styles.scroll}>
+                    <div className={`${bodyClass ?? ''} ${styles.listContent}`} data-testid={testId}>{children}</div>
+                </ScrollArea>
             ) : (
                 <ScrollArea className={styles.scroll}>
                     <div className={`${styles.page} ${width === 'wide' ? styles.wide : ''}`} data-testid={testId}>

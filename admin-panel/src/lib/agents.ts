@@ -1,6 +1,6 @@
 import { REQUEST_TYPE_LABELS, REQUEST_TYPE_VARIABLES, RequestType } from '../constants/requestTypes'
 import { DefaultGraphResponse } from '../models/defaultGraph.models'
-import { AgentResponse, GenerationNodeConfig, RequestAgentMapStatus } from '../models/requestAgents.models'
+import { AgentResponse, CreateGraphAgentRequest, GenerationNodeConfig, RequestAgentMapStatus } from '../models/requestAgents.models'
 
 /** The agent categories the proxy stores, in the order the pickers offer them. */
 export const AGENT_CATEGORIES = ['CONVERSATION', 'MEMORY', 'TITLE_CREATOR', 'INSTRUCTIONS'] as const
@@ -82,3 +82,24 @@ export function withDefaultGraph(agents: AgentResponse[], defaultGraph: DefaultG
     const rest = agents.filter((agent) => agent.graphId !== defaultGraph.graphId)
     return [listed ? { ...listed, isDefault: true } : defaultGraphAgent(defaultGraph), ...rest]
 }
+
+/**
+ * A new agent with [agent]'s steps, routes and layout, for POST /agents/graph. The steps keep
+ * their ids as tempIds, which the server swaps for new ids everywhere the graph names them.
+ */
+export function copyOf(agent: AgentResponse): CreateGraphAgentRequest {
+    return {
+        name: `${agent.name} copy`,
+        maxIterations: agent.maxIterations,
+        entryPoint: agent.entryPoint,
+        edges: agent.edges,
+        layout: agent.layout ?? null,
+        inputName: agent.inputName ?? null,
+        isDefault: false,
+        category: agent.category ?? 'CONVERSATION',
+        nodes: agent.nodes.map(({ nodeId, nodeType, name, config }) => ({ tempId: nodeId, nodeType, name, config })),
+    }
+}
+
+/** Who made an agent, as the tiles say it. */
+export const createdByOf = (agent: AgentResponse) => (agent.isSystem ? 'System' : 'Admin account')

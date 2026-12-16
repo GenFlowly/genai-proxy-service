@@ -3,6 +3,7 @@ import { apiFetch } from '../api/client'
 import {
     AgentResponse,
     CreateAgentRequest,
+    CreateGraphAgentRequest,
     GetCustomerAgentsResponse,
     GetRequestAgentMapResponse,
     PutRequestAgentMapRequest,
@@ -27,6 +28,11 @@ export function getAgents(): Promise<GetCustomerAgentsResponse> {
 
 export function createAgent(payload: CreateAgentRequest): Promise<AgentResponse> {
     return apiFetch<AgentResponse>(endpoints.agents, { method: 'POST', body: payload })
+}
+
+/** A multi-step agent owned by this admin account, e.g. a copy of another agent. */
+export function createGraphAgent(payload: CreateGraphAgentRequest): Promise<AgentResponse> {
+    return apiFetch<AgentResponse>(endpoints.agentsGraph, { method: 'POST', body: payload })
 }
 
 export function updateAgent(graphId: string, payload: UpdateAgentRequest): Promise<AgentResponse> {

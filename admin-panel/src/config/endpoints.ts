@@ -17,6 +17,12 @@ export const endpoints = {
     systemApiKey: (aiVendor: string) => `${BASE}${API_PREFIX}/admin/system-api-keys/${encodeURIComponent(aiVendor)}`,
     systemApiKeyModels: (aiVendor: string) => `${BASE}${API_PREFIX}/admin/system-api-keys/models?aiVendor=${encodeURIComponent(aiVendor)}`,
     agents: `${BASE}${API_PREFIX}/agents`,
+    agentsGraph: `${BASE}${API_PREFIX}/agents/graph`,
+    agentSpec: `${BASE}${API_PREFIX}/agents/spec`,
+    agentSpecValidate: `${BASE}${API_PREFIX}/agents/validate`,
+    agentSpecImport: `${BASE}${API_PREFIX}/agents/import`,
+    agentSpecExport: (graphId: string, format: string) =>
+        `${BASE}${API_PREFIX}/agents/${encodeURIComponent(graphId)}/export?format=${encodeURIComponent(format)}`,
     agent: (graphId: string) => `${BASE}${API_PREFIX}/agents/${encodeURIComponent(graphId)}`,
     requestAgentMap: `${BASE}${API_PREFIX}/admin/request-agent-map`,
     vendorAllowlist: `${BASE}${API_PREFIX}/admin/vendor-allowlist`,

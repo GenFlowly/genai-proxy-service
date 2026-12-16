@@ -1,4 +1,5 @@
 import { ReactNode } from 'react'
+import { useLocation } from 'react-router-dom'
 import { Icon, InputTextWithHint, PillButton, SettingsCard } from '@genflowly/component-library'
 import { ICONS } from '../constants/icons'
 import AdminPage from './AdminPage'
@@ -11,6 +12,8 @@ interface DesktopOnlyProps {
     title: string
     /** What the editor edits, plural and capitalized, e.g. "Agents". */
     subject: string
+    /** Cards under the notice on a phone, e.g. the item's details. */
+    aside?: ReactNode
     children: ReactNode
 }
 
@@ -18,12 +21,13 @@ interface DesktopOnlyProps {
  * Editors need a desktop-sized screen. On a phone this shows "Desktop screen needed" with the
  * page's link to copy instead of mounting the editor, so the editor and its data never load there.
  */
-export default function DesktopOnly({ title, subject, children }: DesktopOnlyProps) {
+export default function DesktopOnly({ title, subject, aside, children }: DesktopOnlyProps) {
     const { isPhone } = useShell()
+    const { pathname, search } = useLocation()
     const { showToast, showError } = useToast()
     if (!isPhone) return <>{children}</>
 
-    const link = window.location.href
+    const link = `${window.location.origin}${pathname}${search}`
     const shownLink = link.replace(/^https?:\/\//, '')
     const copy = async () => {
         try {
@@ -55,6 +59,7 @@ export default function DesktopOnly({ title, subject, children }: DesktopOnlyPro
                     />
                 </div>
             </SettingsCard>
+            {aside}
         </AdminPage>
     )
 }

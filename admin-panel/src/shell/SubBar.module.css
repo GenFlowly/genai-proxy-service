@@ -1,0 +1,75 @@
+/* The web app's Agents sub-bar (AgentsPage.module.scss .subBar): where the list is, its count and its actions. */
+.bar {
+    position: relative;
+    z-index: 3;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 36px;
+    padding: 0 8px 0 14px;
+    border-bottom: 1px solid var(--color-border);
+    background-color: var(--color-background);
+    box-shadow: 0 6px 12px -8px rgba(0, 0, 0, 0.25);
+    min-width: 0;
+}
+
+.title,
+.count {
+    flex: none;
+    font-size: 0.75rem;
+    color: var(--color-text-muted);
+    white-space: nowrap;
+}
+
+.count {
+    padding: 0 2px;
+}
+
+.crumb {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    padding: 0 6px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--color-text-primary);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.separator {
+    flex: none;
+    color: var(--color-text-muted);
+}
+
+.badges {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.spacer {
+    flex: 1 1 auto;
+}
+
+.actions {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+/* The bar's small pills hug their label, as on the boards. */
+.actions :global(button) {
+    min-width: 0;
+}
+
+.divider {
+    flex: none;
+    width: 1px;
+    height: 18px;
+    margin: 0 4px;
+    background-color: var(--color-border);
+}

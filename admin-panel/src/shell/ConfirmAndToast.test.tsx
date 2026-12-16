@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ApiError, clearEtagCache } from '../api/client'
 import { adminRoutes } from '../test/fixtures'
@@ -143,14 +143,14 @@ describe('pages use the typed confirm and toasts', () => {
         const fetchMock = mockApi({ ...adminRoutes(), 'DELETE /api/v1/agents/GRPTITLE': { body: { status: 'success' } } })
         const { user } = renderApp('/default-agents')
 
-        const card = (await screen.findByText('Title maker')).closest('.agent-card') as HTMLElement
-        await user.click(within(card).getByRole('button', { name: 'Delete' }))
-        expect(await screen.findByRole('heading', { name: 'Delete agent "Title maker"?' })).toBeInTheDocument()
-        expect(screen.getByTestId('confirm-dialog')).toHaveTextContent('It currently serves Conversation Title Generation')
+        await user.click(await screen.findByTestId('agent-tile-GRPTITLE'))
+        await user.click(await screen.findByTestId('agent-delete'))
+        expect(await screen.findByRole('heading', { name: 'Delete agent “Title maker”?' })).toBeInTheDocument()
+        expect(screen.getByTestId('confirm-dialog')).toHaveTextContent('It serves Conversation Title Generation')
         await user.type(screen.getByTestId('confirm-dialog-input'), 'DELETE')
         await user.click(screen.getByTestId('confirm-dialog-confirm'))
         await waitFor(() => expect(callsTo(fetchMock, 'DELETE', '/api/v1/agents/GRPTITLE')).toHaveLength(1))
-        expect(await screen.findByText('Agent GRPTITLE deleted')).toBeInTheDocument()
+        expect(await screen.findByText('Title maker deleted')).toBeInTheDocument()
     })
 
     it('reports a failed read as an error toast with the request id', async () => {

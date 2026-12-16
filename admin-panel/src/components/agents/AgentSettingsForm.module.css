@@ -1,0 +1,46 @@
+.fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: 10px 12px;
+}
+
+.wide {
+    grid-column: 1 / -1;
+}
+
+.variables {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding-top: 10px;
+    border-top: 1px solid var(--color-border-subtle);
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+}
+
+.variableRow {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+}
+
+.variableRow dt {
+    font-weight: 500;
+    color: var(--color-text-primary);
+}
+
+.variableRow dd {
+    margin: 0;
+}
+
+.mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.75rem;
+}
+
+.buttons {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}

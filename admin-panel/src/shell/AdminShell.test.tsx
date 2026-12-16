@@ -21,9 +21,13 @@ const PAGES: { path: string; title: string; crumbs: string[]; row: string }[] = 
     { path: '/usage-rate-card', title: 'Usage rate card', crumbs: ['Usage rate card'], row: 'usage-rate-card' },
     { path: '/reports', title: 'Reports', crumbs: ['Reports'], row: 'reports' },
     { path: '/maintenance', title: 'Maintenance', crumbs: ['Maintenance'], row: 'maintenance' },
-    { path: '/default-agents', title: 'Agents', crumbs: ['Agents', 'Agents'], row: 'agents' },
     { path: '/mappings', title: 'Default actions', crumbs: ['Agents', 'Default actions'], row: 'default-actions' },
     { path: '/instructions', title: 'Instructions', crumbs: ['Instructions'], row: 'instructions' },
+]
+
+/** List pages: a sub-bar under the crumbs takes the heading's place. */
+const SUB_BAR_PAGES: { path: string; subBar: string; crumbs: string[]; row: string }[] = [
+    { path: '/default-agents', subBar: 'agents-sub-bar', crumbs: ['Agents', 'Agents'], row: 'agents' },
 ]
 
 const EDITORS: { path: string; crumbs: string[]; row: string }[] = [
@@ -54,6 +58,16 @@ describe('the admin shell', () => {
         expect(within(shell).getByTestId('admin-sidebar')).toBeInTheDocument()
         const main = within(shell).getByTestId('admin-main')
         expect(await within(main).findByRole('heading', { level: 1, name: title })).toBeInTheDocument()
+        await waitFor(async () => expect(await crumbLabels()).toEqual(crumbs))
+        expect(screen.getByTestId(`nav-row-${row}`)).toHaveAttribute('aria-current', 'page')
+    })
+
+    it.each(SUB_BAR_PAGES)('renders the list at $path with its sub-bar and crumbs', async ({ path, subBar, crumbs, row }) => {
+        renderApp(path)
+
+        const main = within(await screen.findByTestId('admin-main'))
+        expect(await main.findByTestId(subBar)).toBeInTheDocument()
+        expect(main.queryByRole('heading', { level: 1 })).not.toBeInTheDocument()
         await waitFor(async () => expect(await crumbLabels()).toEqual(crumbs))
         expect(screen.getByTestId(`nav-row-${row}`)).toHaveAttribute('aria-current', 'page')
     })
