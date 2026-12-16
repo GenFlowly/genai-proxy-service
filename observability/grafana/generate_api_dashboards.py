@@ -46,7 +46,6 @@ PROXY_GROUP_ALIASES = {
     "generations": "generation",
     "message": "generation",
     "request-agents": "agents",
-    "node-presets": "agents",
     "store-api-key": "keys & config",
     "store-vendor-config": "keys & config",
     "store-embedding-key": "keys & config",

@@ -88,7 +88,6 @@ export const endpoints = {
     helper: (helperId: string) => `${BASE}${API_PREFIX}/helpers/${helperId}`,
     forkAgent: (graphId: string) => `${BASE}${API_PREFIX}/agents/${graphId}/fork`,
     createAgentGraph: `${BASE}${API_PREFIX}/agents/graph`,
-    getNodePresets: `${BASE}${API_PREFIX}/node-presets`,
     customerTools: `${BASE}${API_PREFIX}/tools`,
     customerTool: (name: string) => `${BASE}${API_PREFIX}/tools/${encodeURIComponent(name)}`,
     customerToolDryRun: (name: string) => `${BASE}${API_PREFIX}/tools/${encodeURIComponent(name)}/dry-run`,

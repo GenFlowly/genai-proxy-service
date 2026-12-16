@@ -1,9 +1,11 @@
 package com.genflowly.service
 
 import com.genflowly.di.AppScope
+import com.genflowly.providers.CodingJobsClient
 import com.genflowly.providers.CustomerDocumentsPurger
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.S3Provider
+import com.genflowly.repository.CodingAuditRepository
 import com.genflowly.repository.PurgeJob
 import com.genflowly.repository.PurgeJobRepository
 import com.genflowly.repository.PurgeJobType
@@ -30,6 +32,8 @@ import kotlin.test.assertFailsWith
  * unreachable before it returns; files go before the messages that name
  * them, and both before the vectors; a file another fork still uses is kept
  * and checked again by the final sweep; the final sweep repeats every stage.
+ * A chat's coding jobs, whoever ran them, and a test run's go too, retried
+ * until the retrieval server has deleted them.
  */
 class ContentDeletionServiceTest {
 
@@ -41,6 +45,9 @@ class ContentDeletionServiceTest {
     private var now: Instant = Instant.parse("2026-11-05T12:00:00Z")
     private val runner = PurgeJobRunner(jobs) { now }
     private val service = ContentDeletionService(jobs, runner, purge, s3, documents, retrieval, AppScope()) { now }
+    private val audit = mockk<CodingAuditRepository>(relaxed = true)
+    private val coding = mockk<CodingJobsClient>()
+    private val withCoding = ContentDeletionService(jobs, runner, purge, s3, documents, retrieval, AppScope(), audit, coding) { now }
 
     private val upload = "customers/CU1/attachments/up-1"
     private val generated = "customers/CU1/attachments/pdf-1"
@@ -56,7 +63,14 @@ class ContentDeletionServiceTest {
         coEvery { retrieval.deleteNoteVectors(any(), any()) } returns true
         coEvery { purge.messageFileKeys("C1") } returns setOf(upload, generated, foreign)
         coEvery { purge.conversationParents("CU1") } returns mapOf("C2" to null)
+        coEvery { coding.deleteConversationJobs(any(), any()) } returns 1
+        coEvery { coding.deleteRunJobs(any(), any()) } returns 1
     }
+
+    private fun testRun(stage: Int, attempts: Int = 1) =
+        PurgeJob(PurgeJobType.TEST_RUN, "CU1", "test_CU1_abc", now, stage, attempts, "2026-11-05T11:00:00Z")
+
+    private fun MockKMatcherScope.testRunJob(): PurgeJob = match { it.jobKey == "TEST_RUN#CU1#test_CU1_abc" }
 
     private fun conversation(stage: Int, requestedAt: Instant = now, attempts: Int = 1, parentId: String? = null) =
         PurgeJob(PurgeJobType.CONVERSATION, "CU1", "C1", requestedAt, stage, attempts, "2026-11-05T11:00:00Z", parentId = parentId)
@@ -246,6 +260,77 @@ class ContentDeletionServiceTest {
         coEvery { retrieval.deleteNoteVectors("CU1", "N1") } returns false
 
         assertFailsWith<IllegalStateException> { service.run(note(stage = STAGE_CONTENT)) }
+    }
+
+    @Test
+    fun `a conversation's coding jobs go with its messages, whoever ran them`() = runTest {
+        withCoding.run(conversation(stage = STAGE_HIDDEN))
+
+        coVerifyOrder {
+            purge.deleteMessages("C1")
+            audit.deleteJobsOfConversation("C1")
+            coding.deleteConversationJobs("CU1", listOf("C1"))
+            jobs.recordStage(conversationJob(), STAGE_CONTENT, any())
+            retrieval.deleteConversationVectors("CU1", "C1")
+        }
+    }
+
+    @Test
+    fun `coding jobs the retrieval server can't delete fail the content stage, to be retried`() = runTest {
+        coEvery { coding.deleteConversationJobs("CU1", listOf("C1")) } throws IllegalStateException("Coding job delete failed: 503")
+
+        assertFailsWith<IllegalStateException> { withCoding.run(conversation(stage = STAGE_HIDDEN)) }
+
+        coVerify(exactly = 0) { jobs.recordStage(conversationJob(), STAGE_CONTENT, any()) }
+        coVerify(exactly = 0) { retrieval.deleteConversationVectors(any(), any()) }
+    }
+
+    @Test
+    fun `the final sweep deletes the coding jobs again`() = runTest {
+        coEvery { purge.messageFileKeys("C1") } returns emptySet()
+        val sweep = conversation(stage = STAGE_VECTORS, requestedAt = now.minus(Duration.ofMinutes(16)))
+
+        assertEquals(PurgeOutcome.Done, withCoding.run(sweep))
+
+        coVerify(exactly = 1) { coding.deleteConversationJobs("CU1", listOf("C1")) }
+        coVerify(exactly = 1) { audit.deleteJobsOfConversation("C1") }
+    }
+
+    @Test
+    fun `a test run's coding records are deleted by a job that is retried until done`() = runTest {
+        coEvery { jobs.createIfAbsent(any(), any()) } returns true
+        coEvery { jobs.get(PurgeJobType.TEST_RUN, "CU1", "test_CU1_abc") } returns testRun(stage = 0)
+
+        withCoding.requestTestRunDeletion("CU1", "test_CU1_abc")
+
+        coVerify { jobs.createIfAbsent(match { it.type == PurgeJobType.TEST_RUN && it.itemId == "test_CU1_abc" }, now.plus(PurgeJobRunner.LEASE)) }
+        coVerify(timeout = 5_000) { coding.deleteRunJobs("CU1", listOf("test_CU1_abc")) }
+        coVerify(timeout = 5_000) { jobs.complete(testRunJob(), now) }
+    }
+
+    @Test
+    fun `a test run's audit records and the retrieval server's jobs go, and nothing else`() = runTest {
+        assertEquals(PurgeOutcome.Done, withCoding.run(testRun(stage = STAGE_HIDDEN)))
+
+        coVerifyOrder {
+            audit.deleteJobsOfRun("CU1", "test_CU1_abc")
+            coding.deleteRunJobs("CU1", listOf("test_CU1_abc"))
+            jobs.recordStage(testRunJob(), STAGE_CONTENT, any())
+        }
+        coVerify(exactly = 0) { purge.deleteMessages(any()) }
+        coVerify(exactly = 0) { retrieval.deleteConversationVectors(any(), any()) }
+        coVerify(exactly = 0) { jobs.reschedule(any(), any()) }
+    }
+
+    @Test
+    fun `a test run's jobs the retrieval server can't delete are retried with backoff`() = runTest {
+        coEvery { coding.deleteRunJobs(any(), any()) } throws IllegalStateException("Coding job delete failed: 503")
+
+        runner.execute(testRun(stage = STAGE_HIDDEN, attempts = 1), withCoding)
+
+        coVerify { jobs.recordError(testRunJob(), "Coding job delete failed: 503") }
+        coVerify { jobs.reschedule(testRunJob(), now.plusSeconds(PurgeJobRunner.retryDelaySeconds(1))) }
+        coVerify(exactly = 0) { jobs.complete(any(), any()) }
     }
 
     @Test

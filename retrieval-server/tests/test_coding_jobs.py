@@ -412,6 +412,85 @@ class CodingJobTablesTest(unittest.IsolatedAsyncioTestCase):
         await coding_jobs.publish_events(view, fresh)
         self.assertEqual(received, [[1]])
 
+    async def _jobs_left(self):
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(f"SELECT customer_id, run_id FROM {coding_jobs.JOBS_TABLE} ORDER BY customer_id, run_id")
+            return [(row["customer_id"], row["run_id"]) for row in await cur.fetchall()]
+
+    async def _job_of(self, customer, run_id, conversation_id=None, agent_id=None):
+        await coding_jobs.create_job(customer, run_id, "code", self.runner, {}, "Fix the tests.",
+                                     coding_jobs.capped_preference({"conversationId": conversation_id, "agentId": agent_id}, None))
+
+    async def test_deleting_a_chat_deletes_its_jobs_whoever_ran_them(self):
+        editor = f"CU{uuid.uuid4().hex[:10].upper()}"
+        await self._job_of(self.customer, "run_owner", conversation_id="C1")
+        await self._job_of(editor, "run_editor", conversation_id="C1")
+        await self._job_of(self.customer, "run_other_chat", conversation_id="C2")
+        await self._job_of(self.customer, "run_test", agent_id="G1")
+
+        self.assertEqual(await coding_jobs.delete_conversation_jobs(["C1"]), 2)
+
+        self.assertEqual(await self._jobs_left(), [(self.customer, "run_other_chat"), (self.customer, "run_test")])
+        self.assertEqual(await coding_jobs.delete_conversation_jobs(["C1"]), 0)
+
+    async def test_deleting_runs_deletes_only_the_accounts_jobs_of_them(self):
+        other = f"CU{uuid.uuid4().hex[:10].upper()}"
+        await self._job_of(self.customer, "test_a", agent_id="G1")
+        await self._job_of(self.customer, "test_b", agent_id="G1")
+        await self._job_of(other, "test_a", agent_id="G1")
+
+        self.assertEqual(await coding_jobs.delete_run_jobs(self.customer, ["test_a", "test_missing"]), 1)
+
+        self.assertEqual(sorted(await self._jobs_left()), sorted([(self.customer, "test_b"), (other, "test_a")]))
+        self.assertEqual(await coding_jobs.delete_run_jobs(self.customer, ["test_a"]), 0)
+
+    async def test_deleting_an_account_deletes_its_jobs_in_every_chat_and_its_runners(self):
+        owner = f"CU{uuid.uuid4().hex[:10].upper()}"
+        await coding_jobs.register_runner(self.customer, self.runner, "Neel's Mac", "0.1.0", [{"id": "claude-code"}])
+        await coding_jobs.register_runner(owner, str(uuid.uuid4()), "Owner's Mac", "0.1.0", [])
+        await self._job_of(self.customer, "run_own_chat", conversation_id="C1")
+        # A chat someone else owns and shared with this account to edit: this account's Mac ran it.
+        await self._job_of(self.customer, "run_shared_chat", conversation_id="C_OWNER")
+        await self._job_of(owner, "run_owner", conversation_id="C_OWNER")
+
+        self.assertEqual(await coding_jobs.delete_customer(self.customer), {"jobs": 2, "runners": 1})
+
+        self.assertEqual(await self._jobs_left(), [(owner, "run_owner")])
+        self.assertFalse(await coding_jobs.is_registered(self.customer, self.runner))
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(f"SELECT customer_id FROM {coding_jobs.RUNNERS_TABLE}")
+            self.assertEqual([row["customer_id"] for row in await cur.fetchall()], [owner])
+        self.assertEqual(await coding_jobs.delete_customer(self.customer), {"jobs": 0, "runners": 0})
+
+    async def test_a_run_still_waiting_on_a_deleted_job_is_told_it_stopped(self):
+        await self._job_of(self.customer, "run_running", conversation_id="C1")
+        await coding_jobs.claim_next_job(self.customer, self.runner)
+        await self._job_of(self.customer, "run_queued", conversation_id="C1")
+        await self._job_of(self.customer, "run_done", conversation_id="C1")
+        done = await self._row_of("run_done")
+        async with self.pool.connection() as conn:
+            await conn.execute(f"UPDATE {coding_jobs.JOBS_TABLE} SET status = 'finished', ended_at = now() WHERE job_id = %s",
+                               (done["job_id"],))
+        self.sent.clear()
+
+        self.assertEqual(await coding_jobs.delete_conversation_jobs(["C1"]), 3)
+
+        told = sorted((run_id, message["status"], message["code"]) for run_id, message in self.sent)
+        self.assertEqual(told, [("run_queued", "stopped", "CODING_AGENT_STOPPED"), ("run_running", "stopped", "CODING_AGENT_STOPPED")])
+
+    async def _row_of(self, run_id):
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(f"SELECT * FROM {coding_jobs.JOBS_TABLE} WHERE run_id = %s", (run_id,))
+            return await cur.fetchone()
+
+    async def test_naming_nothing_deletes_nothing(self):
+        await self._job_of(self.customer, "run_1", conversation_id="C1")
+        self.assertEqual(await coding_jobs.delete_conversation_jobs([]), 0)
+        self.assertEqual(await coding_jobs.delete_conversation_jobs([""]), 0)
+        self.assertEqual(await coding_jobs.delete_run_jobs(self.customer, []), 0)
+        self.assertEqual(await coding_jobs.delete_customer("CUNOBODY"), {"jobs": 0, "runners": 0})
+        self.assertEqual(await self._jobs_left(), [(self.customer, "run_1")])
+
 
 if __name__ == "__main__":
     unittest.main()

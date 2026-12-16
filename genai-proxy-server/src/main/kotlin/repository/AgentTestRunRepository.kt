@@ -26,8 +26,12 @@ class AgentTestRunRepository(
     private val dynamoDbClient: DynamoDbClient,
     private val s3: S3Provider,
     private val logger: KLogger,
-    /** The audit records of the coding jobs a run made, deleted with the run. */
-    private val codingAudit: CodingAuditRepository? = null,
+    /**
+     * Starts deleting the coding records of a run being deleted (its jobs' audit records and the
+     * retrieval server's copies), retried until done:
+     * [com.genflowly.service.ContentDeletionService.requestTestRunDeletion]. Throws if it can't.
+     */
+    private val deleteCodingRecords: (suspend (customerId: String, runId: String) -> Unit)? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
@@ -79,8 +83,12 @@ class AgentTestRunRepository(
             ?.takeIf { listed[RUN] != null }
     }
 
-    /** Deletes one run; false when there was none. */
+    /**
+     * Deletes one run; false when there was none. Its coding records' deletion is recorded first,
+     * so when that fails nothing is deleted and the caller can try again.
+     */
     suspend fun delete(customerId: String, graphId: String, id: String): Boolean {
+        if (deleteCodingRecords != null && exists(customerId, graphId, id)) requestCodingDeletion(customerId, listOf(id))
         val existed = withContext(Dispatchers.IO) {
             dynamoDbClient.deleteItem(
                 DeleteItemRequest.builder()
@@ -91,13 +99,13 @@ class AgentTestRunRepository(
             ).attributes()?.isNotEmpty() == true
         }
         if (s3.isConfigured) s3.deleteObjects(listOf(recordKey(customerId, graphId, id)))
-        deleteCodingJobs(customerId, listOf(id))
         return existed
     }
 
-    /** Deletes every run [customerId] has of [graphId]; how many there were. */
+    /** Deletes every run [customerId] has of [graphId], coding records first as for one run; how many there were. */
     suspend fun deleteAll(customerId: String, graphId: String): Int {
         val ids = list(customerId, graphId).map { it.id }
+        requestCodingDeletion(customerId, ids)
         ids.forEach { id ->
             withContext(Dispatchers.IO) {
                 dynamoDbClient.deleteItem(
@@ -106,17 +114,20 @@ class AgentTestRunRepository(
             }
         }
         if (s3.isConfigured) s3.deleteObjects(s3.listKeys(recordPrefix(customerId, graphId)))
-        deleteCodingJobs(customerId, ids)
         return ids.size
     }
 
+    private suspend fun exists(customerId: String, graphId: String, id: String): Boolean = withContext(Dispatchers.IO) {
+        dynamoDbClient.getItem(
+            GetItemRequest.builder().tableName(AGENT_TEST_RUNS_TABLE).key(key(customerId, graphId, id))
+                .projectionExpression("#k").expressionAttributeNames(mapOf("#k" to RUN_KEY)).build()
+        ).item()?.isNotEmpty() == true
+    }
+
     /** A run's id is "<startedAt>#<runId>"; its coding jobs are found by the run. */
-    private suspend fun deleteCodingJobs(customerId: String, ids: List<String>) {
-        val audit = codingAudit ?: return
-        ids.map { it.substringAfter('#') }.filter { it.isNotBlank() }.forEach { runId ->
-            runCatching { audit.deleteJobsOfRun(customerId, runId) }
-                .onFailure { logger.warn { "Coding jobs of test run $runId can't be deleted: ${it.message}" } }
-        }
+    private suspend fun requestCodingDeletion(customerId: String, ids: List<String>) {
+        val request = deleteCodingRecords ?: return
+        ids.map { it.substringAfter('#') }.filter { it.isNotBlank() }.distinct().forEach { runId -> request(customerId, runId) }
     }
 
     private fun key(customerId: String, graphId: String, id: String) =

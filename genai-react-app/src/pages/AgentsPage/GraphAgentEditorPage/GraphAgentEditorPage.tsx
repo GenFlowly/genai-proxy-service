@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { AgentEditor, AgentTryIt, DEFAULT_NODE_TYPE_INFOS, Icon, RunRequestDock, TextContainer, formatDuration, formatUsd, runRequestOf } from '@genflowly/component-library'
+import { AgentEditor, AgentTryIt, Icon, RunRequestDock, TextContainer, formatDuration, formatUsd, runRequestOf } from '@genflowly/component-library'
 import type { CompareRun } from '@genflowly/component-library'
 import type {
     AgentGraph,
@@ -10,7 +10,6 @@ import type {
     HelperLibrary,
     InstructionOption,
     LibraryHelper,
-    NodeCatalogEntry,
 } from '@genflowly/component-library'
 import Navbar from '../../../components/navbar/Navbar'
 import MobileHeader from '../../../components/widgets/MobileHeader/MobileHeader'
@@ -34,7 +33,6 @@ import {
     renderAgentSpec,
 } from '../../../services/agentSpecService'
 import { useProviderCatalog } from '../../../hooks/queries/useProviderCatalog'
-import { getNodePresets } from '../../../services/nodePresetsService'
 import { getTextGenerationModels } from '../../../services/getTextGenerationModelsService'
 import { AGENT_EDITOR_MIN_WIDTH } from '../../../constants/breakpoints'
 import { AIVendor, catalogIdFor } from '../../../constants/vendors'
@@ -50,7 +48,6 @@ import {
     agentCategory,
 } from '../../../models/agents.models'
 import { InstructionResponse } from '../../../models/instruction.models'
-import { NodePreset } from '../../../models/nodePresets.models'
 import styles from './GraphAgentEditorPage.module.scss'
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -236,7 +233,6 @@ export default function GraphAgentEditorPage() {
     const { data: providerCatalog } = useProviderCatalog()
     const [loadError, setLoadError] = useState<string | null>(null)
     const [instructions, setInstructions] = useState<InstructionOption[]>([])
-    const [presets, setPresets] = useState<NodePreset[]>([])
     const [saving, setSaving] = useState(false)
     const [errorMessage, setErrorMessage] = useState<string | null>(null)
     const [dirty, setDirty] = useState(false)
@@ -565,8 +561,8 @@ export default function GraphAgentEditorPage() {
         },
     }), [hasAgent, getAccessTokenSilently, navigate, t])
 
-    // Load instructions (instruction picker) and node presets (palette) for
-    // each agent opened here: an import can add instructions.
+    // Load instructions (instruction picker) for each agent opened here: an
+    // import can add instructions.
     useEffect(() => {
         if (!isDesktop) return
         let cancelled = false
@@ -581,17 +577,7 @@ export default function GraphAgentEditorPage() {
                     if (!cancelled) setInstructions([])
                 }
             }
-            // Non-fatal: without presets the palette's "Node types" primitives still work
-            const loadPresets = async () => {
-                try {
-                    const data = await getNodePresets(token)
-                    if (!cancelled) setPresets(data.presets ?? [])
-                } catch (err) {
-                    console.error('Failed to load node presets', err)
-                    if (!cancelled) setPresets([])
-                }
-            }
-            await Promise.all([loadInstructions(), loadPresets()])
+            await loadInstructions()
         }
         load().catch(err => console.error('Failed to load editor data', err))
         return () => { cancelled = true }
@@ -670,22 +656,6 @@ export default function GraphAgentEditorPage() {
         return JSON.stringify(value)
     }, [agent])
     const graph: AgentGraph | null = useMemo(() => (graphJson ? JSON.parse(graphJson) : null), [graphJson])
-
-    // Pre-made palette nodes from the API, mapped onto the library's catalog
-    // shape. hasPrompt comes from the underlying primitive; an empty
-    // requiredAttributes list is passed as undefined so the palette falls back
-    // to the primitive's contract lines.
-    const nodeCatalog: NodeCatalogEntry[] = useMemo(
-        () => presets.map(preset => ({
-            nodeType: preset.nodeType,
-            label: preset.name,
-            description: preset.description,
-            defaultConfig: preset.config,
-            hasPrompt: DEFAULT_NODE_TYPE_INFOS.find(i => i.nodeType === preset.nodeType)?.hasPrompt ?? false,
-            requiredAttributes: preset.requiredAttributes?.length ? preset.requiredAttributes : undefined,
-        })),
-        [presets],
-    )
 
     const conditionOptions: ConditionOption[] = useMemo(
         () => CONDITION_DEFS.map(def => ({ key: def.key, type: def.type, label: t(def.labelKey) })),
@@ -890,7 +860,6 @@ export default function GraphAgentEditorPage() {
                         category={draftCategory}
                         categoryOptions={isReadOnly ? undefined : categoryOptions}
                         onCategoryChange={value => handleCategoryChange(value as AgentCategory)}
-                        nodeCatalog={nodeCatalog}
                         instructions={instructions}
                         conditionOptions={conditionOptions}
                         vendors={vendors}

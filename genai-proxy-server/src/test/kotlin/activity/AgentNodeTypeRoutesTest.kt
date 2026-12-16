@@ -2,19 +2,15 @@ package com.genflowly.activity
 
 import com.genflowly.service.FakeVersionStore
 import com.genflowly.activity.agent.registerCreateGraphAgentRoutes
-import com.genflowly.activity.agent.registerNodePresetRoutes
 import com.genflowly.activity.agent.registerUpdateAgentRoutes
 import com.genflowly.config.AppConfig
 import com.genflowly.models.ApiKeyPrincipal
-import com.genflowly.models.api.NodePreset
 import com.genflowly.repository.GraphRepository
 import com.genflowly.repository.InstructionRepository
-import com.genflowly.repository.NodePresetRepository
 import com.genflowly.repository.RequestAgentMapRepository
 import com.genflowly.service.CacheVersionService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.GraphService
-import com.genflowly.service.NodePresetService
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.post
 import io.ktor.client.request.put
@@ -45,14 +41,13 @@ import kotlin.test.assertTrue
 
 /**
  * Every write path that stores a node type (create graph, add nodes on
- * update, admin presets) answers 400 for a type outside the shared list,
+ * update) answers 400 for a type outside the shared list,
  * names the allowed types, and writes nothing. Real services over mocked
  * repositories.
  */
 class AgentNodeTypeRoutesTest {
 
     private val graphRepo = mockk<GraphRepository>(relaxed = true)
-    private val presetRepo = mockk<NodePresetRepository>(relaxed = true)
     private val graphs = linkedMapOf<String, Map<String, AttributeValue>>()
     private val nodes = mutableMapOf<String, MutableList<Map<String, AttributeValue>>>()
     private val store = FakeVersionStore(graphs, nodes).also { it.backReadsOf(graphRepo) }
@@ -68,7 +63,6 @@ class AgentNodeTypeRoutesTest {
     private fun storedSteps(): Map<String, Pair<String, String>> = nodes["CU-1"].orEmpty().associate {
         it.getValue("name").s() to (it.getValue("nodeId").s() to it.getValue("config").s())
     }
-    private val presetService = NodePresetService(presetRepo, mockk(relaxed = true))
     private val profiles = mockk<CustomerProfileService>(relaxed = true)
     private val appConfig = AppConfig(
         awsRegion = "us-east-1", retrievalServerUrl = "", encodingServerUrl = null, kmsKeyId = "",
@@ -89,7 +83,6 @@ class AgentNodeTypeRoutesTest {
         routing {
             registerCreateGraphAgentRoutes(graphService, profiles)
             registerUpdateAgentRoutes(graphService, profiles, appConfig)
-            registerNodePresetRoutes(presetService, profiles, appConfig)
         }
     }
 
@@ -183,34 +176,6 @@ class AgentNodeTypeRoutesTest {
         val response = send("/api/v1/agents/GR1", """{"name":"Renamed"}""", method = "PUT")
 
         assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
-    }
-
-    @Test
-    fun `presets outside the list are refused on create and update`() = testApplication {
-        setUpRoutes()
-        coEvery { presetRepo.getPreset("PRE1") } returns NodePreset(presetId = "PRE1", name = "Old", nodeType = "GENERATION")
-        val bad = """{"name":"Reflect","nodeType":"RESPONSE_GENERATOR_WITH_REFLECTION","config":"{}"}"""
-
-        val created = send("/api/v1/admin/node-presets", bad)
-        val updated = send("/api/v1/admin/node-presets/PRE1", bad, method = "PUT")
-
-        for (response in listOf(created, updated)) {
-            assertEquals(HttpStatusCode.BadRequest, response.status)
-            val error = errorOf(response.bodyAsText())
-            assertTrue(error.startsWith("Preset 'Reflect' has unknown node type 'RESPONSE_GENERATOR_WITH_REFLECTION'."), error)
-            assertTrue(error.endsWith(allowedLine), error)
-        }
-        coVerify(exactly = 0) { presetRepo.putPreset(any()) }
-    }
-
-    @Test
-    fun `a preset with an allowed type is saved`() = testApplication {
-        setUpRoutes()
-
-        val response = send("/api/v1/admin/node-presets", """{"name":"Ask a person","nodeType":"HUMAN_INPUT","config":"{}"}""")
-
-        assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
-        coVerify { presetRepo.putPreset(match { it.nodeType == "HUMAN_INPUT" }) }
     }
 
     @Test

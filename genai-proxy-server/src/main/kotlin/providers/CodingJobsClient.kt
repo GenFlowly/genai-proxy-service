@@ -9,6 +9,7 @@ import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
+import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -16,8 +17,12 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import mu.KLogger
+
+/** What deleting an account's coding records removed from the retrieval server. */
+data class CodingDeletion(val jobs: Int, val runners: Int)
 
 /** A reply from the retrieval server's coding API: its status and raw JSON body. */
 data class CodingReply(val status: Int, val body: String) {
@@ -114,6 +119,47 @@ class CodingJobsClient(
         CodingReply(response.status.value, response.bodyAsText())
     }
 
+    /**
+     * Deletes the coding jobs of these chats, whoever ran them (a shared chat's editors' too), for
+     * their owner [customerId]; how many. Throws when the retrieval server could not, so the purge retries.
+     */
+    suspend fun deleteConversationJobs(customerId: String, conversationIds: Collection<String>): Int =
+        conversationIds.distinct().chunked(MAX_IDS_PER_DELETE).sumOf { ids ->
+            deletion("/coding/delete-conversation-jobs", buildJsonObject {
+                put("customer_id", customerId)
+                put("conversation_ids", JsonArray(ids.map { JsonPrimitive(it) }))
+            }).int("deleted")
+        }
+
+    /** Deletes [customerId]'s coding jobs of these runs (test runs); how many. Throws when it could not. */
+    suspend fun deleteRunJobs(customerId: String, runIds: Collection<String>): Int =
+        runIds.distinct().chunked(MAX_IDS_PER_DELETE).sumOf { ids ->
+            deletion("/coding/delete-run-jobs", buildJsonObject {
+                put("customer_id", customerId)
+                put("run_ids", JsonArray(ids.map { JsonPrimitive(it) }))
+            }).int("deleted")
+        }
+
+    /**
+     * Deletes every coding job [customerId] ran, in any chat, and its runners (each Mac's name, app
+     * version and coding agents); how many of each. Throws when it could not.
+     */
+    suspend fun deleteCustomer(customerId: String): CodingDeletion {
+        val reply = deletion("/coding/delete-customer", buildJsonObject { put("customer_id", customerId) })
+        return CodingDeletion(reply.int("jobs"), reply.int("runners"))
+    }
+
+    private suspend fun deletion(path: String, body: JsonObject): JsonObject {
+        val response = httpClient.post("$retrievalServerUrl$path") {
+            contentType(ContentType.Application.Json)
+            setBody(json.encodeToString(JsonObject.serializer(), body))
+        }
+        check(response.status.isSuccess()) { "Coding job delete failed: ${response.status}" }
+        return json.parseToJsonElement(response.bodyAsText()) as? JsonObject ?: JsonObject(emptyMap())
+    }
+
+    private fun JsonObject.int(key: String): Int = (this[key] as? JsonPrimitive)?.intOrNull ?: 0
+
     private suspend fun post(path: String, body: JsonObject): CodingReply = call {
         val response = httpClient.post("$retrievalServerUrl$path") {
             contentType(ContentType.Application.Json)
@@ -132,6 +178,9 @@ class CodingJobsClient(
     }
 
     companion object {
+        /** The most chats or runs one deletion names: retrieval's own limit. */
+        const val MAX_IDS_PER_DELETE = 500
+
         /** The runner's body for the retrieval server. `jobId` (the job it holds, null for none) only when the app sent it. */
         internal fun runnerBody(customerId: String, runnerId: String, body: JsonObject) = buildJsonObject {
             put("customer_id", customerId)

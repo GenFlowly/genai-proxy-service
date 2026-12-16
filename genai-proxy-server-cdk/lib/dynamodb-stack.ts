@@ -671,7 +671,8 @@ export class DynamoDBStack extends cdk.Stack {
             ],
         };
 
-        // Admin-curated pre-made nodes for the graph editor palette.
+        // NodePresets is no longer used. The table and its ARN export stay until every stage's
+        // FlyioIamStack has deployed without importing that export; then both go.
         const nodePresetsTableProps: CreateTableProps = {
             tableName: 'NodePresets',
             partitionKey: {
@@ -976,6 +977,7 @@ export class DynamoDBStack extends cdk.Stack {
         const requestAgentMapTable = createDefaultDynamoDbTable(this, requestAgentMapTableProps);
         const customerMemoryTable = createDefaultDynamoDbTable(this, customerMemoryTableProps);
         const nodePresetsTable = createDefaultDynamoDbTable(this, nodePresetsTableProps);
+        this.exportValue(nodePresetsTable.tableArn);
         const customerProjectsTable = createDefaultDynamoDbTable(this, customerProjectsTableProps);
         const customerHelpersTable = createDefaultDynamoDbTable(this, customerHelpersTableProps);
         const agentProviderStatsTable = createDefaultDynamoDbTable(this, agentProviderStatsTableProps);
@@ -998,7 +1000,7 @@ export class DynamoDBStack extends cdk.Stack {
             customerToolCredentialsTable, customerToolsTable, sharedInstructionsTable, sharedConversationsTable,
             instructionUsageTable, instructionUsageSeenTable,
             usernameLookupTable, customerNotesTable, customerDeveloperApiKeyTable,
-            requestAgentMapTable, customerMemoryTable, nodePresetsTable, customerProjectsTable,
+            requestAgentMapTable, customerMemoryTable, customerProjectsTable,
             purgeJobsTable, usageRateCardTable, vectorSyncPendingTable, contentReportsTable, customerBlocksTable,
             customerHelpersTable, agentProviderStatsTable, customerAgentUsageTable,
             entityVersionsTable, agentTestRunsTable, codingPreferencesTable,

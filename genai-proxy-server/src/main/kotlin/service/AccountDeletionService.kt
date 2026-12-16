@@ -9,6 +9,7 @@ import com.genflowly.messages.HasServerMessage
 import com.genflowly.messages.ServerMessage
 import com.genflowly.observability.Metrics
 import com.genflowly.providers.Auth0ManagementClient
+import com.genflowly.providers.CodingJobsClient
 import com.genflowly.providers.CustomerDocumentsPurger
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.S3Provider
@@ -57,6 +58,9 @@ class AccountDeletionRefusedException(
  * Everything the account owns is deleted, shared conversations included:
  * their links stop working and recipients lose access. Messages the customer
  * wrote in other people's conversations stay with those conversations.
+ * Coding jobs go with the chat they ran in, whoever ran them, and with the
+ * account that ran them: its Macs' jobs in other people's chats go too, as
+ * do its Mac app runners.
  */
 class AccountDeletionService(
     private val purgeJobs: PurgeJobRepository,
@@ -72,6 +76,8 @@ class AccountDeletionService(
     private val entityVersions: com.genflowly.repository.EntityVersionRepository? = null,
     /** The coding jobs' audit records (CodingJobs and their events), deleted with the content. */
     private val codingAudit: com.genflowly.repository.CodingAuditRepository? = null,
+    /** The retrieval server's coding jobs (prompt and result, diff included) and Mac app runners, deleted with the content. */
+    private val codingJobs: CodingJobsClient? = null,
     private val clock: () -> Instant = Instant::now,
 ) : PurgeJobHandler {
     private val logger = LoggerFactory.getLogger(AccountDeletionService::class.java)
@@ -154,7 +160,10 @@ class AccountDeletionService(
     private suspend fun deleteContent(job: PurgeJob) {
         val customerId = job.customerId
         val conversations = purge.ownedConversationIds(customerId)
+        // A chat's coding jobs go before the chat, whoever ran them, so a retry still finds them.
+        codingJobs?.deleteConversationJobs(customerId, conversations)
         conversations.forEachIndexed { index, conversationId ->
+            codingAudit?.deleteJobsOfConversation(conversationId)
             purge.deleteConversation(customerId, conversationId)
             if ((index + 1) % LEASE_RENEW_EVERY == 0) purgeJobs.reschedule(job, clock().plus(PurgeJobRunner.LEASE))
         }
@@ -173,6 +182,7 @@ class AccountDeletionService(
         // A kept instruction keeps its history; every other version and draft goes.
         entityVersions?.deleteAllOf(customerId, keep = kept.map { "${VersionedType.INSTRUCTION.name}#$it" }.toSet())
         codingAudit?.deleteAll(customerId)
+        codingJobs?.deleteCustomer(customerId)
         for ((table, sortKey) in CONTENT_PARTITIONS) purge.deleteCustomerPartition(customerId, table, sortKey)
         logger.info("Deleted the content of customer {} ({} conversation(s))", customerId, conversations.size)
     }

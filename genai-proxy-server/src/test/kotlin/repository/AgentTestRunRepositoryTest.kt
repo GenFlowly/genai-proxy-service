@@ -9,6 +9,7 @@ import io.mockk.coVerifyOrder
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
+import io.mockk.verify
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -26,13 +27,15 @@ import software.amazon.awssdk.services.dynamodb.model.QueryResponse
 import software.amazon.awssdk.services.dynamodb.paginators.QueryIterable
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
  * Saved test runs: the list row in AgentTestRuns and the record (response
- * and activity) in the attachments bucket under the customer's prefix.
+ * and activity) in the attachments bucket under the customer's prefix. A
+ * deleted run's coding records go by a deletion job, recorded first.
  */
 class AgentTestRunRepositoryTest {
 
@@ -107,5 +110,64 @@ class AgentTestRunRepositoryTest {
         coVerify(exactly = 2) { s3.deleteObjects(listOf("customers/CU1/agent-runs/GRP1/test_CU1_abc.json")) }
         every { client.deleteItem(any<DeleteItemRequest>()) } returns DeleteItemResponse.builder().build()
         assertFalse(repo.delete("CU1", "GRP1", run.id))
+    }
+
+    private val requested = mutableListOf<Pair<String, String>>()
+    private var codingDeletionFails = false
+    private val withCoding = AgentTestRunRepository(client, s3, KotlinLogging.logger {}) { customerId, runId ->
+        check(!codingDeletionFails) { "PurgeJobs unavailable" }
+        requested += customerId to runId
+    }
+
+    private fun runIsListed(listed: Boolean) {
+        every { client.getItem(any<GetItemRequest>()) } returns GetItemResponse.builder().item(if (listed) row(run) else emptyMap()).build()
+    }
+
+    @Test
+    fun `deleting a run first asks for its coding records to be deleted`() = runTest {
+        runIsListed(true)
+        every { client.deleteItem(any<DeleteItemRequest>()) } returns DeleteItemResponse.builder().attributes(row(run)).build()
+
+        assertTrue(withCoding.delete("CU1", "GRP1", run.id))
+
+        assertEquals(listOf("CU1" to "test_CU1_abc"), requested)
+    }
+
+    @Test
+    fun `when the coding records' deletion can't be recorded, the run stays to delete again`() = runTest {
+        runIsListed(true)
+        codingDeletionFails = true
+
+        assertFailsWith<IllegalStateException> { withCoding.delete("CU1", "GRP1", run.id) }
+        assertFailsWith<IllegalStateException> {
+            every { client.queryPaginator(any<QueryRequest>()) } answers { QueryIterable(client, firstArg()) }
+            every { client.query(any<QueryRequest>()) } returns QueryResponse.builder().items(row(run)).build()
+            withCoding.deleteAll("CU1", "GRP1")
+        }
+
+        verify(exactly = 0) { client.deleteItem(any<DeleteItemRequest>()) }
+        coVerify(exactly = 0) { s3.deleteObjects(any()) }
+    }
+
+    @Test
+    fun `a run that isn't there asks for nothing`() = runTest {
+        runIsListed(false)
+        every { client.deleteItem(any<DeleteItemRequest>()) } returns DeleteItemResponse.builder().build()
+
+        assertFalse(withCoding.delete("CU1", "GRP1", "2026-12-08T09:30:00Z#test_CU1_gone"))
+
+        assertEquals(emptyList(), requested)
+    }
+
+    @Test
+    fun `deleting an agent's runs asks for each run's coding records`() = runTest {
+        every { client.deleteItem(any<DeleteItemRequest>()) } returns DeleteItemResponse.builder().build()
+        every { client.queryPaginator(any<QueryRequest>()) } answers { QueryIterable(client, firstArg()) }
+        every { client.query(any<QueryRequest>()) } returns QueryResponse.builder()
+            .items(row(run), row(run.copy(id = "2026-12-08T09:00:00Z#test_CU1_old"))).build()
+
+        assertEquals(2, withCoding.deleteAll("CU1", "GRP1"))
+
+        assertEquals(listOf("CU1" to "test_CU1_abc", "CU1" to "test_CU1_old"), requested)
     }
 }

@@ -7,7 +7,6 @@ import { useAuth } from '../../../context/AuthContext';
 import * as agentsService from '../../../services/agentsService';
 import * as versioningService from '../../../services/versioningService';
 import * as instructionService from '../../../services/instructionService';
-import * as nodePresetsService from '../../../services/nodePresetsService';
 import * as helpersService from '../../../services/helpersService';
 import * as agentSpecService from '../../../services/agentSpecService';
 import { generateTextStream } from '../../../services/generateTextStreamService';
@@ -122,10 +121,6 @@ jest.mock('../../../services/agentTestRunsService', () => ({
     deleteAllTestRuns: jest.fn(),
 }));
 
-jest.mock('../../../services/nodePresetsService', () => ({
-    getNodePresets: jest.fn(),
-}));
-
 jest.mock('../../../services/agentSpecService', () => ({
     renderAgentSpec: jest.fn(),
     checkAgentSpec: jest.fn(),
@@ -199,36 +194,6 @@ function emittedFrom(agent: Agent) {
         })),
     };
 }
-
-const mockPresets = [
-    {
-        presetId: 'preset-1',
-        name: 'Query Analyzer',
-        nodeType: 'QUERY_ANALYZER',
-        description: 'Classifies the query intent.',
-        config: '{"response_format":"json"}',
-        requiredAttributes: ['Prompt via instruction', 'Writes query_intent'],
-        sortOrder: 1,
-    },
-    {
-        presetId: 'preset-2',
-        name: 'User Memory',
-        nodeType: 'MEMORY',
-        description: 'Injects learned user memories.',
-        config: '{"max_memories":20}',
-        requiredAttributes: [],
-        sortOrder: 2,
-    },
-    {
-        presetId: 'preset-3',
-        name: 'Shiny New Node',
-        nodeType: 'BRAND_NEW_TYPE',
-        description: 'A preset for a type the library does not know yet.',
-        config: '{}',
-        requiredAttributes: ['Does something new'],
-        sortOrder: 3,
-    },
-];
 
 const mockInstructions = [
     { id: 'inst-1', name: 'Analyzer Prompt', version: 2, instruction: 'Old analyzer text' },
@@ -305,9 +270,6 @@ describe('GraphAgentEditorPage', () => {
         });
         (instructionService.getCustomerInstructions as jest.Mock).mockResolvedValue({
             instructions: mockInstructions,
-        });
-        (nodePresetsService.getNodePresets as jest.Mock).mockResolvedValue({
-            presets: mockPresets,
         });
         (agentsService.getAgentValidation as jest.Mock).mockResolvedValue({
             valid: true,
@@ -577,58 +539,15 @@ describe('GraphAgentEditorPage', () => {
         expect(typeof mockEditorProps.getModelsForVendor).toBe('function');
     });
 
-    test('passes the fetched node presets as the catalog and the condition options to the editor', async () => {
+    test('passes the condition options to the editor', async () => {
         await renderLoadedEditor();
 
-        expect(nodePresetsService.getNodePresets).toHaveBeenCalledWith(mockToken);
-        await waitFor(() => expect(mockEditorProps.nodeCatalog).toHaveLength(3));
-        expect(mockEditorProps.nodeCatalog).toEqual([
-            {
-                // hasPrompt derived from the library's QUERY_ANALYZER primitive
-                nodeType: 'QUERY_ANALYZER',
-                label: 'Query Analyzer',
-                description: 'Classifies the query intent.',
-                defaultConfig: '{"response_format":"json"}',
-                hasPrompt: true,
-                requiredAttributes: ['Prompt via instruction', 'Writes query_intent'],
-            },
-            {
-                // empty requiredAttributes → undefined, so the primitive's contract shows
-                nodeType: 'MEMORY',
-                label: 'User Memory',
-                description: 'Injects learned user memories.',
-                defaultConfig: '{"max_memories":20}',
-                hasPrompt: false,
-                requiredAttributes: undefined,
-            },
-            {
-                // unknown node type → hasPrompt falls back to false
-                nodeType: 'BRAND_NEW_TYPE',
-                label: 'Shiny New Node',
-                description: 'A preset for a type the library does not know yet.',
-                defaultConfig: '{}',
-                hasPrompt: false,
-                requiredAttributes: ['Does something new'],
-            },
-        ]);
         expect(mockEditorProps.conditionOptions).toEqual([
             { key: 'needs_rewrite', type: 'bool', label: 'Needs rewrite' },
             { key: 'needs_more_context', type: 'bool', label: 'Needs more context' },
             { key: 'retrieval_results', type: 'list_empty', label: 'Retrieval results empty' },
             { key: 'error', type: 'bool', label: 'Error occurred' },
         ]);
-    });
-
-    test('renders the editor with an empty catalog when getNodePresets fails', async () => {
-        const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
-        (nodePresetsService.getNodePresets as jest.Mock).mockRejectedValue(
-            new Error('Get Node Presets failed: 500 Internal Server Error')
-        );
-        await renderLoadedEditor();
-
-        await waitFor(() => expect(mockEditorProps.nodeCatalog).toEqual([]));
-        expect(screen.getByTestId('agent-editor')).toBeInTheDocument();
-        errorSpy.mockRestore();
     });
 
     test('renders a system agent read-only with the fork banner', async () => {
