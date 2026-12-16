@@ -168,6 +168,27 @@ class SystemApiKeysRepository(private val dynamoDbClient: DynamoDbClient) {
             }
         }
 
+    /**
+     * UpdateItem on the table key (keyId) setting lastUsedAt, conditional on
+     * the row existing. Best-effort bookkeeping: a missing row is ignored.
+     */
+    suspend fun touchLastUsed(keyId: String, atIso: String): Unit = withContext(Dispatchers.IO) {
+        try {
+            dynamoDbClient.updateItem(
+                UpdateItemRequest.builder()
+                    .tableName(SYSTEM_API_KEYS_TABLE)
+                    .key(key(keyId))
+                    .updateExpression("SET #lastUsedAt = :at")
+                    .conditionExpression("attribute_exists($KEY_ID)")
+                    .expressionAttributeNames(mapOf("#lastUsedAt" to LAST_USED_AT))
+                    .expressionAttributeValues(mapOf(":at" to s(atIso)))
+                    .build()
+            )
+        } catch (e: ConditionalCheckFailedException) {
+            logger.debug { "lastUsedAt not written: key $keyId is gone" }
+        }
+    }
+
     private suspend fun update(
         keyId: String,
         from: Set<SystemKeyStatus>,

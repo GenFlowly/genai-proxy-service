@@ -17,8 +17,11 @@ import mu.KotlinLogging
 
 private val logger = KotlinLogging.logger {}
 
-/** Thrown when the customer has no valid AI vendor API key at all. */
+/** Thrown when the customer has no valid AI vendor API key at all, nor a platform key to run on. */
 open class NoCustomerAIKeyException(message: String) : RuntimeException(message)
+
+/** An agent-graph run that produced nothing; [failure] is the error text it came back with. */
+class GraphRunFailedException(message: String, val failure: String?) : IllegalStateException(message)
 
 /**
  * Thrown when every candidate customer provider failed for an operation.
@@ -34,9 +37,11 @@ class CustomerAIFailoverException(
  * flows (titles, personas, memory extraction) — always through the retrieval
  * server's LangGraph runtime (the single execution path for request agents),
  * and on the CUSTOMER's stored vendor keys whenever they have one: customers
- * pay for their own activity. ADMIN_PANEL accounts with no keys of their own
- * run on the platform keys of the [platformKeys] pool (tier ANY), since admin
- * operations are ours to pay for.
+ * pay for their own activity. A customer with no key of their own runs on
+ * the platform keys of the [platformKeys] pool when their profile says
+ * PAYGO, on the keys of their tier (FREE or PAID) and ANY; ADMIN_PANEL
+ * accounts run on every platform key, since admin operations are ours to
+ * pay for. Anyone else (BYOK, or no class yet) never touches the pool.
  *
  * Customer keys run on ONE provider, the customer's primary (their priority-1
  * key, else the key they added first), so the content of a background task
@@ -47,8 +52,11 @@ class CustomerAIFailoverException(
  *
  * Platform keys are picked per vendor, the agent's preferred vendor first,
  * then the manifest's vendors, then any other vendor the pool holds; a key
- * locked to a model runs that model. Any generation failure — including
- * BLANK output and a parse failure — moves on to the next vendor.
+ * locked to a model runs that model. A key the vendor rejects (401) is
+ * marked INVALID and a rate-limited one (429) sits out a cool-down, and the
+ * vendor's next key is tried; any other failure — including BLANK output
+ * and a parse failure — moves on to the next vendor. A run on a platform
+ * key is added to that key's usage in the background.
  * Customer-key candidates run durably (DBOS) when the retrieval server has
  * the durable runtime configured; platform-key candidates always run plain,
  * because the durable path resolves credentials server-side from the
@@ -62,6 +70,7 @@ class GenerationAgentExecutor(
     private val retrievalServerClient: RetrievalServerClient,
     /** Skips the generation of a PAYGO FREE customer at a FREE cap. */
     private val paygoCaps: PaygoCapService? = null,
+    private val keyUsage: PlatformKeyUsageRecorder? = null,
 ) {
 
     /**
@@ -148,24 +157,34 @@ class GenerationAgentExecutor(
         val failures = mutableListOf<String>()
         val own = buildOwnKeyCandidates(agent, customerId)
         for (candidate in own) {
-            attempt(agent, variables, customerId, operationName, candidate, responseSchema, failures, transform)
-                ?.let { return it.value }
+            val outcome = attempt(agent, variables, customerId, operationName, candidate, responseSchema, failures, transform)
+            if (outcome is Outcome.Success) return outcome.value
         }
         if (own.isEmpty()) {
             val tier = platformTier(customerId)
                 ?: throw NoCustomerAIKeyException("no valid AI vendor API key stored (operation: $operationName)")
             var attempts = 0
-            for (vendor in platformVendors(agent, tier)) {
-                val selection = platformKeys.select(
-                    SystemKeyKind.LLM, vendor.toProviderString(), tier, platformModel(agent, vendor)
-                ) ?: continue
-                attempts++
-                val candidate = CustomerAIProviderConfig(
-                    vendor, selection.model!!, selection.apiKey, priority = attempts,
-                    systemKey = true, platformKeyId = selection.keyId
-                )
-                attempt(agent, variables, customerId, operationName, candidate, responseSchema, failures, transform)
-                    ?.let { return it.value }
+            vendors@ for (vendor in platformVendors(agent, tier)) {
+                val tried = mutableSetOf<String>()
+                while (attempts < MAX_PLATFORM_ATTEMPTS) {
+                    val selection = platformKeys.select(
+                        SystemKeyKind.LLM, vendor.toProviderString(), tier, platformModel(agent, vendor), exclude = tried
+                    ) ?: continue@vendors
+                    tried += selection.keyId
+                    attempts++
+                    val candidate = CustomerAIProviderConfig(
+                        vendor, selection.model!!, selection.apiKey, priority = attempts,
+                        systemKey = true, platformKeyId = selection.keyId
+                    )
+                    when (val outcome = attempt(agent, variables, customerId, operationName, candidate, responseSchema, failures, transform)) {
+                        is Outcome.Success -> return outcome.value
+                        is Outcome.Failed -> when (KeyFailure.classify(outcome.failure)) {
+                            KeyFailure.REJECTED -> platformKeys.reportRejected(selection.keyId, "Rejected by the vendor during a generation")
+                            KeyFailure.RATE_LIMITED -> platformKeys.coolDown(selection.keyId)
+                            KeyFailure.OTHER -> continue@vendors
+                        }
+                    }
+                }
             }
             if (attempts == 0) {
                 throw NoCustomerAIKeyException("no platform key available (operation: $operationName)")
@@ -179,9 +198,14 @@ class GenerationAgentExecutor(
         )
     }
 
-    private class Success<T>(val value: T)
+    private sealed interface Outcome<out T> {
+        class Success<T>(val value: T) : Outcome<T>
 
-    /** One generation on [candidate]; null (with the reason added to [failures]) when it failed. */
+        /** [failure]: the error text the run came back with, when it had one. */
+        class Failed(val failure: String?) : Outcome<Nothing>
+    }
+
+    /** One generation on [candidate]; [Outcome.Failed] (with the reason added to [failures]) when it failed. */
     private suspend fun <T> attempt(
         agent: ResolvedAgent,
         variables: Map<String, String>,
@@ -191,14 +215,14 @@ class GenerationAgentExecutor(
         responseSchema: kotlinx.serialization.json.JsonObject?,
         failures: MutableList<String>,
         transform: (AIGenerateResult, CustomerAIProviderConfig) -> T
-    ): Success<T>? {
+    ): Outcome<T> {
         return try {
             logger.info {
                 "[$operationName] Trying provider ${candidate.aiVendor}/${candidate.model} " +
                         "(priority ${candidate.priority}, graph=${agent.graphId}, platformKey=${candidate.platformKeyId})"
             }
             val result = executeGraph(agent, variables, customerId, candidate, responseSchema)
-            Success(transform(result, candidate))
+            Outcome.Success(transform(result, candidate))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -206,7 +230,7 @@ class GenerationAgentExecutor(
                 "[$operationName] Provider ${candidate.aiVendor}/${candidate.model} failed — trying next"
             }
             failures.add("${candidate.aiVendor}/${candidate.model}: ${e.message}")
-            null
+            Outcome.Failed((e as? GraphRunFailedException)?.failure)
         }
     }
 
@@ -240,9 +264,17 @@ class GenerationAgentExecutor(
             // stored keys server-side — meaningless for a system key.
             durable = !candidate.systemKey
         )
+        candidate.platformKeyId?.let { keyId ->
+            if ((result.inputTokens ?: 0) > 0 || (result.outputTokens ?: 0) > 0) {
+                keyUsage?.record(
+                    keyId, candidate.aiVendor, candidate.model,
+                    result.inputTokens, result.outputTokens, result.tokensReadFromCache, result.tokensWrittenToCache
+                )
+            }
+        }
         val text = result.text
-        check(!text.isNullOrBlank()) {
-            "agent graph ${agent.graphId} produced no response"
+        if (text.isNullOrBlank()) {
+            throw GraphRunFailedException("agent graph ${agent.graphId} produced no response", result.failure)
         }
         return AIGenerateResult(
             text = text,
@@ -274,14 +306,17 @@ class GenerationAgentExecutor(
     }
 
     /**
-     * The platform-key tier a keyless customer runs on, or null when they
-     * don't run on platform keys: ADMIN_PANEL accounts use every key (ANY),
-     * since the admin panel's own generations are ours to pay for. Any other
-     * account gets null — customers never silently run on platform keys.
+     * The platform-key tier a keyless customer runs on, from the profile row
+     * the auth path reads too: PAYGO customers their `tier` (PAID, else
+     * FREE), ADMIN_PANEL accounts every key (ANY). Null for everyone else —
+     * BYOK, or a profile without `accountClass` — so they never run on
+     * platform keys.
      */
     private suspend fun platformTier(customerId: String): SystemKeyTier? {
         val profile = customerProfileRepository.getCustomerProfileByCustomerId(customerId) ?: return null
-        return if (profile["client"]?.s() == AppConfig.CLIENT_ADMIN_PANEL) SystemKeyTier.ANY else null
+        if (profile["client"]?.s() == AppConfig.CLIENT_ADMIN_PANEL) return SystemKeyTier.ANY
+        if (profile[ACCOUNT_CLASS_ATTRIBUTE]?.s() != PAYGO) return null
+        return if (profile[TIER_ATTRIBUTE]?.s() == SystemKeyTier.PAID.name) SystemKeyTier.PAID else SystemKeyTier.FREE
     }
 
     /**
@@ -303,6 +338,14 @@ class GenerationAgentExecutor(
         agent.modelPreference?.takeIf { agent.customerOverride && it.aiVendor == vendor }?.model
             ?: requestAgentSeeds.vendorDefaultModels[vendor]
             ?: agent.modelPreference?.takeIf { it.aiVendor == vendor }?.model
+
+    private companion object {
+        /** Keys tried across vendors for one generation on platform keys. */
+        const val MAX_PLATFORM_ATTEMPTS = 5
+        const val ACCOUNT_CLASS_ATTRIBUTE = "accountClass"
+        const val TIER_ATTRIBUTE = "tier"
+        const val PAYGO = "PAYGO"
+    }
 
     private fun emptyResult() = AIGenerateResult(
         text = "", inputTokens = null, outputTokens = null, totalTokens = null, tokensReadFromCache = null

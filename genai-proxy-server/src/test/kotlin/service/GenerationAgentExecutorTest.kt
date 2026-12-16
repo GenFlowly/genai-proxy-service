@@ -35,7 +35,9 @@ import kotlin.test.assertFailsWith
  *  * the customer's own agent keeps its model on the primary vendor
  *  * customer-key candidates run durable; the admin-panel platform-key
  *    fallback runs plain (durable resolves creds from the customer's stored keys)
- *  * keyless non-admin customers degrade to empty output, never platform keys
+ *  * keyless non-admin customers degrade to empty output, never platform keys,
+ *    unless their profile says PAYGO: then the pool's keys of their tier, a
+ *    401 marking the key INVALID and a 429 cooling it down, the next key tried
  */
 class GenerationAgentExecutorTest {
 
@@ -45,12 +47,13 @@ class GenerationAgentExecutorTest {
         coEvery { decrypt(any()) } answers { firstArg<String>().removePrefix("cipher:") }
     }
     private val pool = PlatformKeyPool(keyTable.repository, kms, com.genflowly.di.AppScope())
+    private val keyUsage = mockk<PlatformKeyUsageRecorder>(relaxed = true)
     private val profiles = mockk<CustomerProfileRepository> {
         coEvery { getCustomerProfileByCustomerId(any()) } returns null
     }
     private val retrievalClient = mockk<com.genflowly.providers.RetrievalServerClient>()
     private val executor =
-        GenerationAgentExecutor(credentials, RequestAgentSeeds(), pool, profiles, retrievalClient)
+        GenerationAgentExecutor(credentials, RequestAgentSeeds(), pool, profiles, retrievalClient, keyUsage)
 
     private fun agent(
         modelPreference: AIConfig? = AIConfig(AIVendor.OPENAI, "gpt-5"),
@@ -215,6 +218,25 @@ class GenerationAgentExecutorTest {
         coVerify(exactly = 0) { graphCalls() }
     }
 
+    private fun paygo(customerId: String, tier: String?, accountClass: String = "PAYGO") {
+        coEvery { credentials.getPrimaryProvider(customerId) } returns null
+        coEvery { profiles.getCustomerProfileByCustomerId(customerId) } returns buildMap {
+            put("client", AttributeValue.builder().s(com.genflowly.config.AppConfig.CLIENT_REACT_APP).build())
+            put("accountClass", AttributeValue.builder().s(accountClass).build())
+            tier?.let { put("tier", AttributeValue.builder().s(it).build()) }
+        }
+    }
+
+    private fun graphFailure(failure: String) = RetrievalResult(
+        text = null, inputTokens = null, outputTokens = null, totalTokens = null, tokensReadFromCache = null, failure = failure
+    )
+
+    private suspend fun keyUsed(): String? {
+        val credentials = mutableListOf<Map<String, String>>()
+        coVerify { retrievalClient.executeAgentGraph(any(), any(), any(), capture(credentials), any(), any(), any(), any(), any(), any(), any(), any()) }
+        return credentials.lastOrNull()?.values?.single()
+    }
+
     private suspend fun platformKey(
         keyId: String,
         vendor: String = "openai",
@@ -293,6 +315,102 @@ class GenerationAgentExecutorTest {
                 any(), any(), any(), mapOf("openai_api_key" to "SAK1-key"), "openai", "gpt-5-nano",
                 any(), any(), any(), any(), any(), durable = false
             )
+        }
+    }
+
+    @Test
+    fun `a PAYGO FREE customer runs on FREE or ANY keys, a PAID one on PAID or ANY, and the run is added to the key`() = runTest {
+        platformKey("SAKF", tier = SystemKeyTier.FREE)
+        platformKey("SAKP", tier = SystemKeyTier.PAID)
+        coEvery { graphCalls() } returns graphResult("ok")
+
+        paygo("CU-FREE", "FREE")
+        executor.executeWithCustomerKey(agent(), emptyMap(), "CU-FREE", "conv")
+        assertEquals("SAKF-key", keyUsed())
+
+        paygo("CU-PAID", "PAID")
+        executor.executeWithCustomerKey(agent(), emptyMap(), "CU-PAID", "conv")
+        assertEquals("SAKP-key", keyUsed())
+
+        paygo("CU-NOTIER", null)
+        executor.executeWithCustomerKey(agent(), emptyMap(), "CU-NOTIER", "conv")
+        assertEquals("SAKF-key", keyUsed())
+
+        coVerify { keyUsage.record("SAKF", AIVendor.OPENAI, "gpt-5.6-sol", 1, 2, null, null) }
+        coVerify { keyUsage.record("SAKP", AIVendor.OPENAI, "gpt-5.6-sol", 1, 2, null, null) }
+    }
+
+    @Test
+    fun `BYOK customers and profiles without a class never touch the pool`() = runTest {
+        platformKey("SAK1")
+        paygo("CU-BYOK", "FREE", accountClass = "BYOK")
+        coEvery { profiles.getCustomerProfileByCustomerId("CU-NONE") } returns mapOf(
+            "client" to AttributeValue.builder().s(com.genflowly.config.AppConfig.CLIENT_REACT_APP).build()
+        )
+        coEvery { credentials.getPrimaryProvider("CU-NONE") } returns null
+
+        assertEquals("", executor.executeWithCustomerKey(agent(), emptyMap(), "CU-BYOK", "conv").text)
+        assertEquals("", executor.executeWithCustomerKey(agent(), emptyMap(), "CU-NONE", "conv").text)
+        coVerify(exactly = 0) { graphCalls() }
+    }
+
+    @Test
+    fun `a PAYGO customer's own key still wins`() = runTest {
+        platformKey("SAK1")
+        primary(AIVendor.OPENAI, key = "own-key")
+        coEvery { profiles.getCustomerProfileByCustomerId("CU1") } returns mapOf(
+            "accountClass" to AttributeValue.builder().s("PAYGO").build()
+        )
+        coEvery { graphCalls() } returns graphResult("ok")
+
+        executor.executeWithCustomerKey(agent(), emptyMap(), "CU1", "conv")
+
+        assertEquals("own-key", keyUsed())
+        coVerify(exactly = 0) { keyUsage.record(any(), any(), any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `a key the vendor rejects is marked INVALID and the vendor's next key answers`() = runTest {
+        platformKey("SAKA", tier = SystemKeyTier.FREE)
+        platformKey("SAKB", tier = SystemKeyTier.FREE)
+        paygo("CU1", "FREE")
+        coEvery { graphCalls() } returns graphFailure("500 Graph error: AuthenticationError: Error code: 401 - invalid api key")
+        coEvery {
+            retrievalClient.executeAgentGraph(any(), any(), any(), mapOf("openai_api_key" to "SAKB-key"), any(), any(), any(), any(), any(), any(), any(), any())
+        } returns graphResult("from B")
+
+        assertEquals("from B", executor.executeWithCustomerKey(agent(), emptyMap(), "CU1", "conv").text)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { kotlinx.coroutines.delay(200) }
+
+        assertEquals(SystemKeyStatus.INVALID, keyTable.rows.getValue("SAKA").status)
+        assertEquals("Rejected by the vendor during a generation", keyTable.rows.getValue("SAKA").invalidReason)
+        assertEquals(SystemKeyStatus.ACTIVE, keyTable.rows.getValue("SAKB").status)
+    }
+
+    @Test
+    fun `a rate-limited key is skipped for this call and the next, and no key at all degrades to empty`() = runTest {
+        platformKey("SAKA")
+        platformKey("SAKB")
+        paygo("CU1", "PAID")
+        coEvery {
+            retrievalClient.executeAgentGraph(any(), any(), any(), mapOf("openai_api_key" to "SAKA-key"), any(), any(), any(), any(), any(), any(), any(), any())
+        } returns graphFailure("RateLimitError: Error code: 429")
+        coEvery {
+            retrievalClient.executeAgentGraph(any(), any(), any(), mapOf("openai_api_key" to "SAKB-key"), any(), any(), any(), any(), any(), any(), any(), any())
+        } returns graphResult("from B")
+
+        assertEquals("from B", executor.executeWithCustomerKey(agent(), emptyMap(), "CU1", "conv").text)
+        assertEquals("from B", executor.executeWithCustomerKey(agent(), emptyMap(), "CU1", "conv").text)
+        coVerify(exactly = 1) {
+            retrievalClient.executeAgentGraph(any(), any(), any(), mapOf("openai_api_key" to "SAKA-key"), any(), any(), any(), any(), any(), any(), any(), any())
+        }
+        assertEquals(SystemKeyStatus.ACTIVE, keyTable.rows.getValue("SAKA").status)
+
+        paygo("CU2", "FREE")
+        keyTable.rows.clear()
+        pool.refresh()
+        assertFailsWith<NoCustomerAIKeyException> {
+            executor.executeWithCustomerFailover(agent(), emptyMap(), "CU2", "conv", "memory_extraction") { it }
         }
     }
 }

@@ -299,7 +299,13 @@ data class RetrievalResult(
      * not be decoded as an image), set instead of [text] when the
      * retrieval-server rejected the request with a readable message.
      */
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    /**
+     * Why an agent-graph run produced nothing: the retrieval server's or the
+     * vendor's error text, cut short. Only for telling a rejected or
+     * rate-limited key apart; never shown.
+     */
+    val failure: String? = null,
 )
 
 /** Image reference passed to the retrieval-server, which fetches the bytes from S3 itself. */

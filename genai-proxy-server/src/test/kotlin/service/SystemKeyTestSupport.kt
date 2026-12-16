@@ -38,6 +38,9 @@ class FakeSystemKeyTable {
                 applyTransition(oldKeyId, change)
             }
         }
+        coEvery { repository.touchLastUsed(any(), any()) } answers {
+            rows[firstArg()]?.let { rows[it.keyId] = it.copy(lastUsedAt = secondArg()) }
+        }
         coEvery { repository.queryRetiringDue(any(), any()) } answers {
             val kind = firstArg<SystemKeyKind>()
             val now = secondArg<String>()

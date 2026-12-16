@@ -250,7 +250,7 @@ An **action** is an internal generation flow the server runs on the user's behal
 - **Mappings**: the `RequestAgentMap` DDB table, keyed `(scope, requestType) → graphId`. Two scopes:
   - `SYSTEM` — the global default, managed in the admin panel ("Default Actions Mapping" page, `RequestAgentMapAdminService`). Mapping a graph transfers it to System ownership.
   - `<customerId>` — a per-user override, managed from the react app's Settings → Default Actions (`CustomerRequestAgentMapService`, `/api/v1/request-agents`). No ownership transfer; the user maps their own agents.
-- **Resolution**: `AgentResolutionService.resolve(requestType, customerId)` — customer scope → `SYSTEM` scope → bundled default, cached ~60s per (scope, requestType). Execution goes through `GenerationAgentExecutor` on the **customer's** AI keys; multi-node graphs run on the retrieval-server LangGraph runtime.
+- **Resolution**: `AgentResolutionService.resolve(requestType, customerId)` — customer scope → `SYSTEM` scope → bundled default, cached ~60s per (scope, requestType). Execution goes through `GenerationAgentExecutor` on the **customer's** AI keys; a customer with no key of their own runs on the platform key pool only when their profile's `accountClass` is `PAYGO` (keys of their `tier` and `ANY`), and admin-panel accounts on any platform key. Multi-node graphs run on the retrieval-server LangGraph runtime.
 - Note: the customer-chat **default agent is NOT an action** — chat serves the System graph flagged `isDefault=true` directly and never goes through this map.
 
 ### Adding a new action
@@ -495,6 +495,11 @@ Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`,
 | `kms_decrypt_total` | result (`hit`\|`miss`\|`error`) | Kotlin proxy (`SecretsCache`), retrieval-server and encoding lambdas (`encoding_library.utils.secrets_cache`) — one per read of a KMS-encrypted secret: `hit` = served from the in-process cache (including a caller that joined an in-flight Decrypt), `miss` = a Decrypt call made, `error` = a Decrypt that failed. `miss` + `error` is the KMS traffic |
 | `secrets_cache_entries` (gauge) | — | Kotlin proxy, retrieval-server — decrypted secrets held in memory right now |
 | `paygo_cap_check_total` | result (`allowed`\|`limit_reached`\|`error`), source (`cached`\|`read`) | Kotlin proxy (`PaygoCapService`) — one per FREE cap check of a PAYGO FREE customer (other classes are never checked); `source="read"` are the counter reads, `error` a failed read that let the request through |
+| `platform_key_pool_refresh_total` | status (`ok`\|`error`) | Kotlin proxy (`PlatformKeyPool`) — one per reload of the platform key pool (every 60 s, and when the SYSTEM_KEYS version moves) |
+| `platform_key_pool_keys` (gauge) | — | Kotlin proxy — platform keys decrypted and ready to pick (ACTIVE and RETIRING) |
+| `platform_key_invalidated_total` | kind | Kotlin proxy — platform keys marked INVALID after the vendor rejected them (a generation or the catalog refresh) |
+| `platform_key_rate_limited_total` | — | Kotlin proxy — platform keys put in a 30 s cool-down after a vendor rate limit |
+| `platform_key_retired_total` | — | Kotlin proxy — RETIRING platform keys the daily sweep retired |
 
 ### Python services (retrieval-server, encoding lambdas)
 

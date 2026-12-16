@@ -35,9 +35,11 @@ class PlatformKeyPoolTest {
     private val versions = mockk<CacheVersionService>(relaxed = true)
     private val now = Instant.parse("2026-12-16T10:00:00Z")
     private var tableRows = listOf<SystemApiKey>()
-    private val pool = PlatformKeyPool(repository, kms, AppScope(), versions, Clock.fixed(now, ZoneOffset.UTC))
+    private var nanos = 1_000_000_000L
+    private val pool = PlatformKeyPool(repository, kms, AppScope(), versions, Clock.fixed(now, ZoneOffset.UTC), nanoTime = { nanos })
 
     init {
+        coEvery { repository.touchLastUsed(any(), any()) } returns Unit
         coEvery { repository.queryKind(any()) } answers { tableRows.filter { it.kind == firstArg<SystemKeyKind>() } }
         coEvery { kms.decrypt(any()) } answers { "plain-" + firstArg<String>().removePrefix("cipher-") }
     }
@@ -189,5 +191,47 @@ class PlatformKeyPoolTest {
 
         assertFalse(pool.markInvalid("K1", "rejected"))
         coVerify(exactly = 0) { versions.bumpSystem(any()) }
+    }
+
+    @Test
+    fun `a rate-limited key sits out its cool-down, then comes back`() = runTest {
+        load(key("K1"), key("K2"))
+        pool.coolDown("K1")
+
+        assertEquals(listOf("K2", "K2"), (1..2).map { pick()?.keyId })
+        nanos += 30_000_000_000L
+        assertEquals("K1", pick()?.keyId)
+    }
+
+    @Test
+    fun `a key rejected during a call stops being picked before its row is written`() = runBlocking {
+        load(key("K1"), key("K2"))
+        coEvery { repository.transition("K1", "openai", any()) } returns key("K1", status = SystemKeyStatus.INVALID)
+
+        pool.reportRejected("K1", "Rejected by the vendor during a generation").join()
+
+        assertEquals(listOf("K2", "K2"), (1..2).map { pick()?.keyId })
+        coVerify { repository.transition("K1", "openai", match { it.to == SystemKeyStatus.INVALID }) }
+    }
+
+    @Test
+    fun `lastUsedAt is written at most once a minute per key`() = runBlocking {
+        load(key("K1"))
+        repeat(3) { pick() }
+        nanos += 61_000_000_000L
+        pick()
+        kotlinx.coroutines.delay(200)
+
+        coVerify(exactly = 2) { repository.touchLastUsed("K1", "2026-12-16T10:00:00Z") }
+    }
+
+    @Test
+    fun `vendor errors are read as a rejected key, a rate limit, or neither`() {
+        assertEquals(KeyFailure.REJECTED, KeyFailure.classify("500 {\"detail\":\"Graph error: AuthenticationError: Error code: 401 - invalid x-api-key\"}"))
+        assertEquals(KeyFailure.REJECTED, KeyFailure.classify("Incorrect API key provided: sk-...abcd"))
+        assertEquals(KeyFailure.RATE_LIMITED, KeyFailure.classify("RateLimitError: Error code: 429 - Too Many Requests"))
+        assertEquals(KeyFailure.RATE_LIMITED, KeyFailure.classify("You exceeded your current quota (insufficient_quota)"))
+        assertEquals(KeyFailure.OTHER, KeyFailure.classify("context length exceeded: 4010 tokens"))
+        assertEquals(KeyFailure.OTHER, KeyFailure.classify(null))
     }
 }

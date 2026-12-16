@@ -20,6 +20,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -212,6 +213,9 @@ private data class ValidateKeyResponse(
     val valid: Boolean,
     val error: String? = null
 )
+
+/** How much of a failed agent-graph run's error text [RetrievalResult.failure] keeps. */
+private const val FAILURE_TEXT_LIMIT = 500
 
 /**
  * Outcome of a provider key check, with the provider's rejection message.
@@ -530,11 +534,12 @@ class RetrievalServerClient(
             val body = response.bodyAsText()
             if (!response.status.isSuccess()) {
                 logger.error { "Agent graph execution error ${response.status}: $body" }
-                return RetrievalResult(null, null, null, null, null)
+                return RetrievalResult(null, null, null, null, null, failure = "${response.status.value} $body".take(FAILURE_TEXT_LIMIT))
             }
             val root = json.parseToJsonElement(body).jsonObject
             val usageObj = root["usage"]?.jsonObject
             RetrievalResult(
+                failure = (root["error"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.take(FAILURE_TEXT_LIMIT),
                 text = root["generated_response"]?.jsonPrimitive?.content,
                 inputTokens = usageObj?.get("input_tokens")?.jsonPrimitive?.intOrNull,
                 outputTokens = usageObj?.get("output_tokens")?.jsonPrimitive?.intOrNull,
@@ -546,7 +551,7 @@ class RetrievalServerClient(
             )
         } catch (e: Exception) {
             logger.error(e) { "Failed to execute agent graph $graphId" }
-            RetrievalResult(null, null, null, null, null)
+            RetrievalResult(null, null, null, null, null, failure = e.message?.take(FAILURE_TEXT_LIMIT))
         }
     }
 

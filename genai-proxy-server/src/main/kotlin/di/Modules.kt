@@ -256,7 +256,7 @@ fun appModule(): Module = module {
     single { com.genflowly.service.RequestAgentSeeds() }
     single { com.genflowly.service.RequestAgentSeeder(get(), get(), get(), get(), get(), get(), get()) }
     single { AgentResolutionService(get(), get(), get()) }
-    single { GenerationAgentExecutor(get(), get(), get(), get(), get(), paygoCaps = get()) }
+    single { GenerationAgentExecutor(get(), get(), get(), get(), get(), paygoCaps = get(), keyUsage = get()) }
     single { RequestAgentMapAdminService(get(), get(), get(), get()) }
     single { com.genflowly.service.CustomerRequestAgentMapService(get(), get(), get(), get()) }
     single { com.genflowly.service.AuthCache() }
