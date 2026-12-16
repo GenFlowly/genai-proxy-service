@@ -3,33 +3,13 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import { StatusPill } from '@genflowly/component-library'
 import { queries } from '../api/queries'
 import {
-    ContentReport,
     ReportAction,
     ReportStatus,
     resolveContentReport,
 } from '../services/reportsService'
+import { handle, REASON_LABELS, reportKey, RESOLUTION_LABELS, typeLabel } from '../lib/reports'
 import AdminPage from '../shell/AdminPage'
 import { useToast } from '../shell/ToastContext'
-
-const REASON_LABELS: Record<ContentReport['reason'], string> = {
-    SPAM: 'Spam',
-    HARASSMENT: 'Harassment or bullying',
-    HATE: 'Hate or discrimination',
-    SEXUAL: 'Sexual content',
-    VIOLENCE: 'Violence or threats',
-    ILLEGAL: 'Illegal activity',
-    OTHER: 'Something else',
-}
-
-const RESOLUTION_LABELS: Record<NonNullable<ContentReport['resolution']>, string> = {
-    DISMISSED: 'Dismissed',
-    MADE_PRIVATE: 'Made private',
-    RESOLVED: 'Resolved',
-}
-
-const reportKey = (report: ContentReport) => `${report.entityId}/${report.reporterCustomerId}`
-const typeLabel = (report: ContentReport) => (report.entityType === 'CONVERSATION' ? 'Conversation' : 'Instruction')
-const handle = (username?: string | null, id?: string | null) => (username ? `@${username}` : id ?? 'Unknown')
 
 const KNOWLEDGE = [
     {

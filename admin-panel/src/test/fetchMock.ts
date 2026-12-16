@@ -13,7 +13,8 @@ export interface MockResponse {
     headers?: Record<string, string>
 }
 
-export type MockRoute = MockResponse | ((request: MockRequest) => MockResponse)
+/** A function route may answer later (a Promise), e.g. to hold a page in its loading state. */
+export type MockRoute = MockResponse | ((request: MockRequest) => MockResponse | Promise<MockResponse>)
 
 /**
  * Stubs fetch with routes keyed "METHOD /path" (the path without the host; a key with a "?"
@@ -29,7 +30,7 @@ export function mockApi(routes: Record<string, MockRoute>) {
         )
         const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
         const route = routes[`${method} ${url.pathname}${url.search}`] ?? routes[`${method} ${url.pathname}`]
-        const answer = typeof route === 'function' ? route({ url, method, headers, body }) : route
+        const answer = typeof route === 'function' ? await route({ url, method, headers, body }) : route
         if (!answer) {
             return new Response(JSON.stringify({ error: `No route for ${method} ${url.pathname}`, code: 'TEST_UNROUTED' }), { status: 404 })
         }
@@ -39,6 +40,14 @@ export function mockApi(routes: Record<string, MockRoute>) {
     })
     vi.stubGlobal('fetch', fetchMock)
     return fetchMock
+}
+
+/** A route that never answers, so the page stays in its loading state. */
+export const pending: MockRoute = () => new Promise<MockResponse>(() => undefined)
+
+/** A coded failure carrying the proxy's request id, as an admin route answers one. */
+export function failure(requestId: string, status = 500, code = 'INTERNAL_ERROR', error = 'Internal server error'): MockResponse {
+    return { status, body: { error, code }, headers: { 'X-Request-Id': requestId } }
 }
 
 /** The calls made to [method] [path], in order. */

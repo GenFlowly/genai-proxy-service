@@ -15,6 +15,7 @@ import { auth0State, TEST_TOKEN } from '../test/auth0Mock'
 
 /** Every page the panel has, the heading or crumb it shows, and its breadcrumb. */
 const PAGES: { path: string; title: string; crumbs: string[]; row: string }[] = [
+    { path: '/overview', title: 'Overview', crumbs: ['Overview'], row: 'overview' },
     { path: '/system-api-keys', title: 'System AI Vendor API Keys', crumbs: ['System API keys', 'LLM'], row: 'keys-llm' },
     { path: '/vendor-allowlist', title: 'Allowlist AI Vendors', crumbs: ['Providers', 'Vendor allowlist'], row: 'vendor-allowlist' },
     { path: '/usage-rate-card', title: 'Cost and Usage Rate Card', crumbs: ['Usage rate card'], row: 'usage-rate-card' },
@@ -69,16 +70,17 @@ describe('the admin shell', () => {
         expect(await screen.findByRole('heading', { level: 1, name: 'Default Actions Mapping' })).toBeInTheDocument()
     })
 
-    it('opens on the System API keys page', async () => {
+    it('opens on the Overview, also for an unknown URL', async () => {
         renderApp('/somewhere-else')
-        expect(await screen.findByRole('heading', { level: 1, name: 'System AI Vendor API Keys' })).toBeInTheDocument()
+        expect(await screen.findByRole('heading', { level: 1, name: 'Overview' })).toBeInTheDocument()
+        expect(screen.getByTestId('nav-row-overview')).toHaveAttribute('aria-current', 'page')
     })
 
     it('shows only the rows with a page, and the open report count beside Reports', async () => {
         renderApp('/system-api-keys')
         await screen.findByTestId('admin-shell')
 
-        for (const hidden of ['overview', 'customers', 'maintenance', 'keys-embeddings', 'keys-vector-db', 'keys-connectors']) {
+        for (const hidden of ['customers', 'maintenance', 'keys-embeddings', 'keys-vector-db', 'keys-connectors']) {
             expect(screen.queryByTestId(`nav-row-${hidden}`)).not.toBeInTheDocument()
         }
         expect(await screen.findByTestId('nav-count-reports')).toHaveTextContent('3')

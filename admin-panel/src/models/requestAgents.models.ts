@@ -67,10 +67,20 @@ export interface AgentResponse {
     maxIterations: number
     edges: string
     nodes: AgentNodeResponse[]
+    /** Editor canvas layout JSON; null when never saved from the editor. */
+    layout?: string | null
+    /** The agent's name for the person's message; null reads "Prompt". */
+    inputName?: string | null
+    /** Published by the System (every customer sees it); false for agents this admin account owns. */
+    isSystem?: boolean
+    /** A System agent imported from a bundled template, for accounts to start from. */
+    isTemplate?: boolean
     /** Always resolved server-side; defaults to CONVERSATION on older rows. */
     category?: string
     createdAt?: string | null
     updatedAt?: string | null
+    /** The published version: what chats run. */
+    version?: number
 }
 
 export interface GetCustomerAgentsResponse {

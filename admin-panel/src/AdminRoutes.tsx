@@ -1,4 +1,5 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
+import OverviewPage from './pages/OverviewPage'
 import SystemApiKeysPage from './pages/SystemApiKeysPage'
 import InstructionsPage from './pages/InstructionsPage'
 import InstructionDetailPage from './pages/InstructionDetailPage'
@@ -16,6 +17,7 @@ import { HOME_PATH } from './shell/navConfig'
 export default function AdminRoutes() {
     return (
         <Routes>
+            <Route path="/overview" element={<OverviewPage />} />
             <Route path="/system-api-keys" element={<SystemApiKeysPage />} />
             <Route path="/vendor-allowlist" element={<VendorAllowlistPage />} />
             <Route path="/instructions" element={<InstructionsPage />} />

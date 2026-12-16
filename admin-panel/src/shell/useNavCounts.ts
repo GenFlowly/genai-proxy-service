@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { queries } from '../api/queries'
+import { latestOwnedInstructions } from '../lib/instructions'
 import { NavCountSource } from './navConfig'
 
 /**
@@ -14,9 +15,7 @@ export function useNavCounts(): Partial<Record<NavCountSource, number>> {
     const actions = useQuery({ ...queries.requestAgentMap(), enabled: false })
     const vendors = useQuery({ ...queries.vendorAllowlist(), enabled: false })
 
-    const ownedInstructions = instructions.data
-        ? new Set(instructions.data.instructions.filter((i) => i.role === 'OWNER').map((i) => i.id)).size
-        : undefined
+    const ownedInstructions = instructions.data ? latestOwnedInstructions(instructions.data.instructions).length : undefined
 
     return {
         openReports: openReports.data,

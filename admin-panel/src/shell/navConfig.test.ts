@@ -17,6 +17,7 @@ describe('nav config', () => {
     it('shows only the rows whose page exists', () => {
         const visible = visibleNavCards()
         expect(rowKeys(visible)).toEqual([
+            'overview',
             'reports',
             'keys-llm',
             'vendor-allowlist',
@@ -25,7 +26,7 @@ describe('nav config', () => {
             'instructions',
             'default-actions',
         ])
-        for (const hidden of ['overview', 'customers', 'maintenance', 'keys-embeddings', 'keys-vector-db', 'keys-connectors']) {
+        for (const hidden of ['customers', 'maintenance', 'keys-embeddings', 'keys-vector-db', 'keys-connectors']) {
             expect(rowKeys(visible)).not.toContain(hidden)
         }
     })
@@ -39,6 +40,7 @@ describe('nav config', () => {
     })
 
     it.each([
+        ['/overview', 'overview', ['Overview']],
         ['/system-api-keys', 'keys-llm', ['System API keys', 'LLM']],
         ['/vendor-allowlist', 'vendor-allowlist', ['Providers', 'Vendor allowlist']],
         ['/usage-rate-card', 'usage-rate-card', ['Usage rate card']],

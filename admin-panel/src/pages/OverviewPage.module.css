@@ -1,0 +1,27 @@
+/* A stat tile is a link to its page; the whole tile is the target. */
+.tileLink {
+    display: block;
+    height: 100%;
+    border-radius: 8px;
+    color: inherit;
+    text-decoration: none;
+}
+
+.tile {
+    height: 100%;
+    transition: border-color 0.15s ease;
+}
+
+.tileLink:hover .tile,
+.tileLink:focus-visible .tile {
+    border-color: var(--color-primary);
+}
+
+.tileLink:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+}
+
+.warn {
+    color: var(--color-danger);
+}

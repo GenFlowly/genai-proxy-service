@@ -33,7 +33,7 @@ export const NAV_CARDS: NavCard[] = [
         title: 'Admin',
         icon: ICONS.FOLDER,
         rows: [
-            { key: 'overview', label: 'Overview', icon: ICONS.VALID },
+            { key: 'overview', label: 'Overview', icon: ICONS.VALID, path: '/overview', crumbs: ['Overview'] },
             { key: 'customers', label: 'Customers', icon: ICONS.USER_CIRCLE },
             { key: 'reports', label: 'Reports', icon: ICONS.CHAT_BUBBLE, path: '/reports', count: 'openReports', crumbs: ['Reports'] },
             { key: 'maintenance', label: 'Maintenance', icon: ICONS.REFRESH },
@@ -125,4 +125,4 @@ export function rowCrumbs(location: NavLocation): string[] {
 }
 
 /** Where the panel opens, and where an unknown URL lands. */
-export const HOME_PATH = '/system-api-keys'
+export const HOME_PATH = '/overview'
