@@ -168,13 +168,43 @@ export function CustomerChangeCard({ customer }: CustomerDockProps) {
     )
 }
 
-/** The selected customer's cards: details, usage, and the class and tier change. */
-export default function CustomerDock({ customer }: CustomerDockProps) {
+interface CustomerDockActions {
+    /** Opens the customer's usage page; the Customers list offers it. */
+    onOpen?: () => void
+    /** Exports the usage page's window as CSV; the usage page offers it. */
+    onExport?: () => void
+    exporting?: boolean
+}
+
+/** The selected customer's cards: details, usage, the class and tier change, and the page's actions. */
+export default function CustomerDock({ customer, onOpen, onExport, exporting = false }: CustomerDockProps & CustomerDockActions) {
     return (
         <>
             <CustomerDetailsCard customer={customer} />
             <CustomerUsageCard customer={customer} />
             <CustomerChangeCard key={`${customer.customerId}:${customer.accountClass}:${customer.tier}`} customer={customer} />
+            {(onOpen || onExport) && (
+                <SettingsCard title="Usage details" icon={ICONS.TOKENS} data-testid="customer-actions">
+                    <div className={styles.changeFields}>
+                        {onOpen && (
+                            <PillButton label="Open usage" size="sm" className={styles.block} onClick={onOpen} data-testid="customer-open-usage" />
+                        )}
+                        {onExport && (
+                            <PillButton
+                                label={exporting ? 'Exporting…' : 'Export CSV'}
+                                icon={ICONS.SAVE}
+                                iconSize={12}
+                                variant="secondary"
+                                size="sm"
+                                className={styles.block}
+                                disabled={exporting}
+                                onClick={onExport}
+                                data-testid="customer-export"
+                            />
+                        )}
+                    </div>
+                </SettingsCard>
+            )}
         </>
     )
 }

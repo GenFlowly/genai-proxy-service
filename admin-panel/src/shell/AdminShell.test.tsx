@@ -33,6 +33,7 @@ const SUB_BAR_PAGES: { path: string; subBar: string; crumbs: string[]; row: stri
 ]
 
 const EDITORS: { path: string; crumbs: string[]; row: string }[] = [
+    { path: '/customers/CU20EA760EBA18', crumbs: ['Customers', 'steven@privaterelay.appleid.com'], row: 'customers' },
     { path: '/instructions/INS1', crumbs: ['Instructions', 'Persona creator'], row: 'instructions' },
     { path: '/instructions/new', crumbs: ['Instructions', 'New public instruction'], row: 'instructions' },
     { path: '/default-agents/default-graph', crumbs: ['Agents', 'Agents', 'Agent Loop v3'], row: 'agents' },

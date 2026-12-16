@@ -141,3 +141,20 @@ export async function apiFetch<T>(url: string, request: ApiRequest = {}): Promis
     }
     return body as T
 }
+
+/**
+ * A file the proxy sends (a CSV export) as a Blob, through the same Bearer header and coded
+ * errors as [apiFetch]. The token never goes into a URL, so a download link can't leak it.
+ * Nothing is kept: every call fetches the file again.
+ */
+export async function apiDownload(url: string): Promise<Blob> {
+    const headers = { Authorization: `Bearer ${await accessToken()}` }
+    let response: Response
+    try {
+        response = await fetch(url, { method: 'GET', headers })
+    } catch {
+        throw new ApiError({ message: statusText(0), status: 0 })
+    }
+    if (!response.ok) throw await errorOf(response)
+    return response.blob()
+}

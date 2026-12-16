@@ -1,9 +1,10 @@
 import { FormEvent, KeyboardEvent, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { MenuSearchField, PillButton, SettingsCard } from '@genflowly/component-library'
 import { queries } from '../api/queries'
 import { AdminCustomer } from '../models/customers.models'
-import { customerName, customersKnowledge } from '../lib/customers'
+import { customerName, customerPath, customersKnowledge } from '../lib/customers'
 import { errorToastText } from '../shell/ToastContext'
 import { ClassChip, TierChip } from '../components/Chips'
 import CustomerDock from '../components/customers/CustomerDock'
@@ -30,6 +31,7 @@ const MATCHED_BY: Record<AdminCustomer['matchedBy'], string> = {
  */
 export default function CustomersPage() {
     const queryClient = useQueryClient()
+    const navigate = useNavigate()
     const { isPhone } = useShell()
     const limits = useQuery(queries.paygoLimits())
     const lastSearch = useQuery(queries.lastCustomerSearch())
@@ -89,6 +91,7 @@ export default function CustomersPage() {
                         <th scope="col">Tier</th>
                         <th scope="col">Usage</th>
                         <th scope="col">Found by</th>
+                        <th scope="col"><span className={styles.visuallyHidden}>Actions</span></th>
                     </tr>
                 </thead>
                 <tbody>
@@ -114,6 +117,20 @@ export default function CustomersPage() {
                                 <td>{customer.accountClass === 'PAYGO' ? <TierChip tier={customer.tier ?? 'FREE'} /> : <span className={table.muted}>—</span>}</td>
                                 <td><FreeUsage customer={customer} /></td>
                                 <td className={table.muted}>{MATCHED_BY[customer.matchedBy] ?? customer.matchedBy}</td>
+                                <td>
+                                    <span className={table.acts}>
+                                        <PillButton
+                                            label="Usage"
+                                            variant="secondary"
+                                            size="sm"
+                                            onClick={(event) => {
+                                                event.stopPropagation()
+                                                navigate(customerPath(customer.customerId))
+                                            }}
+                                            data-testid={`customer-open-${customer.customerId}`}
+                                        />
+                                    </span>
+                                </td>
                             </tr>
                         )
                     })}
@@ -168,7 +185,7 @@ export default function CustomersPage() {
             width="wide"
             knowledge={customersKnowledge(limits.data?.free)}
             legacy={false}
-            dock={!isPhone && selected ? <CustomerDock customer={selected} /> : undefined}
+            dock={!isPhone && selected ? <CustomerDock customer={selected} onOpen={() => navigate(customerPath(selected.customerId))} /> : undefined}
             data-testid="customers-page"
         >
             <PaygoTiersCard />
@@ -178,7 +195,7 @@ export default function CustomersPage() {
             </SettingsCard>
             {isPhone && selected && (
                 <div className={styles.phoneDock} data-testid="customer-phone-dock">
-                    <CustomerDock customer={selected} />
+                    <CustomerDock customer={selected} onOpen={() => navigate(customerPath(selected.customerId))} />
                 </div>
             )}
         </AdminPage>

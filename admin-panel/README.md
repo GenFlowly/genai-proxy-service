@@ -177,7 +177,8 @@ All JWT-only (Auth0) and restricted to admins:
 | `GET` | `/api/v1/admin/customers/lookup?q=` | Customers by exact email, username or customer id, with class, tier and FREE usage |
 | `PATCH` | `/api/v1/admin/customers?customerId=` | A customer's class (BYOK / PAYGO) and tier (FREE / PAID) |
 | `GET` `PUT` | `/api/v1/admin/paygo-limits` | The FREE caps |
-| `GET` | `/api/v1/admin/customers/usage?customerId=&from=&to=` | A customer's usage between two UTC dates |
+| `GET` | `/api/v1/admin/customers/usage?customerId=&from=&to=` | A customer's usage between two UTC dates (at most 90 days) |
+| `GET` | `/api/v1/admin/customers/usage.csv?customerId=&from=&to=` | The same window as CSV, downloaded through the Bearer header |
 
 ## Run
 

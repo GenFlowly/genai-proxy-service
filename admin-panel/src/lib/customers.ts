@@ -3,6 +3,9 @@ import { AccountClass, AccountTier, AdminCustomer, CapName, FreeCaps } from '../
 import { ConfirmOptions } from '../shell/ConfirmContext'
 import { plural, usd } from './format'
 
+/** A customer's usage page; the id is encoded, as it ends up in the address bar. */
+export const customerPath = (customerId: string): string => `/customers/${encodeURIComponent(customerId)}`
+
 /** How the panel names a customer: their email, else their username, else their id. */
 export function customerName(customer: Pick<AdminCustomer, 'email' | 'username' | 'customerId'>): string {
     return customer.email || (customer.username ? `@${customer.username}` : customer.customerId)

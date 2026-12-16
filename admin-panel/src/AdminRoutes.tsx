@@ -11,6 +11,7 @@ import UsageRateCardPage from './pages/UsageRateCardPage'
 import ReportsPage from './pages/ReportsPage'
 import MaintenancePage from './pages/MaintenancePage'
 import CustomersPage from './pages/CustomersPage'
+import CustomerUsagePage from './pages/CustomerUsagePage'
 import { HOME_PATH } from './shell/navConfig'
 
 /** Every page's URL. Old URLs redirect to where their page lives now. */
@@ -19,6 +20,7 @@ export default function AdminRoutes() {
         <Routes>
             <Route path="/overview" element={<OverviewPage />} />
             <Route path="/customers" element={<CustomersPage />} />
+            <Route path="/customers/:customerId" element={<CustomerUsagePage />} />
             <Route path="/system-api-keys" element={<SystemKeysPage key="LLM" kind="LLM" />} />
             <Route path="/system-api-keys/embeddings" element={<SystemKeysPage key="EMBEDDING" kind="EMBEDDING" />} />
             <Route path="/vendor-allowlist" element={<VendorAllowlistPage />} />

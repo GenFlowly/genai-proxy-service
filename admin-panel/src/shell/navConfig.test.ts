@@ -45,6 +45,7 @@ describe('nav config', () => {
     it.each([
         ['/overview', 'overview', ['Overview']],
         ['/customers', 'customers', ['Customers']],
+        ['/customers/CU20EA760EBA18', 'customers', ['Customers']],
         ['/system-api-keys', 'keys-llm', ['System API keys', 'LLM']],
         ['/system-api-keys/embeddings', 'keys-embeddings', ['System API keys', 'Embeddings']],
         ['/vendor-allowlist', 'vendor-allowlist', ['Providers', 'Vendor allowlist']],

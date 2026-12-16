@@ -11,17 +11,9 @@
     font-size: 0.8125rem;
 }
 
-.caps {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 12px;
-}
-
-.capsPhone {
-    grid-template-columns: minmax(0, 1fr);
-}
-
 .cap {
+    height: 100%;
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
     gap: 4px;
@@ -167,4 +159,13 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
+}
+
+.visuallyHidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
 }

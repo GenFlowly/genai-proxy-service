@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, apiFetch, clearEtagCache, setAccessTokenSource } from './client'
+import { ApiError, apiDownload, apiFetch, clearEtagCache, setAccessTokenSource } from './client'
 import { callsTo, mockApi } from '../test/fetchMock'
 import { TEST_TOKEN } from '../test/auth0Mock'
 
@@ -143,5 +143,38 @@ describe('apiFetch', () => {
         const signedOut = await failure(apiFetch(URL_KEYS))
         expect(signedOut.status).toBe(401)
         expect(signedOut.message).toBe('Your session has ended. Sign in again.')
+    })
+})
+
+describe('apiDownload', () => {
+    beforeEach(() => {
+        setAccessTokenSource(async () => TEST_TOKEN)
+    })
+
+    it('fetches a file with the Bearer header, never with the token in the URL', async () => {
+        const csv = 'date,category\r\n2026-12-16,llm\r\n'
+        const fetchMock = mockApi({ 'GET /api/v1/admin/customers/usage.csv': { text: csv, headers: { 'Content-Type': 'text/csv' } } })
+
+        const blob = await apiDownload('https://api.test/api/v1/admin/customers/usage.csv?customerId=CU1&from=2026-12-01&to=2026-12-16')
+
+        expect(await blob.text()).toBe(csv)
+        const [call] = callsTo(fetchMock, 'GET', '/api/v1/admin/customers/usage.csv')
+        expect(call.headers.authorization).toBe(`Bearer ${TEST_TOKEN}`)
+        expect(call.url.href).not.toContain(TEST_TOKEN)
+    })
+
+    it('turns a refused export into a coded error with its request id', async () => {
+        mockApi({
+            'GET /api/v1/admin/customers/usage.csv': {
+                status: 400,
+                body: { error: 'bad range', code: 'USAGE_RANGE_INVALID', params: { max: '90' } },
+                headers: { 'X-Request-Id': 'req-csv' },
+            },
+        })
+
+        const error = await failure(apiDownload('https://api.test/api/v1/admin/customers/usage.csv?customerId=CU1'))
+        expect(error.code).toBe('USAGE_RANGE_INVALID')
+        expect(error.message).toBe('Pick a range of at most 90 days that ends on or after it starts')
+        expect(error.requestId).toBe('req-csv')
     })
 })

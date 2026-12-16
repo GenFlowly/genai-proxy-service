@@ -1,6 +1,6 @@
 import { FormEvent, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { InputTextWithHint, PillButton, SettingsCard, StatusPill } from '@genflowly/component-library'
+import { Grid, GridCol, InputTextWithHint, PillButton, SettingsCard, StatusPill } from '@genflowly/component-library'
 import { queries } from '../../api/queries'
 import { ICONS } from '../../constants/icons'
 import { FreeCaps } from '../../models/customers.models'
@@ -113,23 +113,29 @@ export default function PaygoTiersCard() {
                     </div>
                 </form>
             ) : (
-                <div className={`${styles.caps} ${isPhone ? styles.capsPhone : ''}`}>
-                    <div className={styles.cap} data-testid="cap-day">
-                        <span className={styles.capKey}>FREE · per day</span>
-                        <span className={styles.capValue}>{usd(caps.usdPerDay)}</span>
-                        <span className={styles.capNote}>then the customer is stopped until 00:00 UTC</span>
-                    </div>
-                    <div className={styles.cap} data-testid="cap-month">
-                        <span className={styles.capKey}>FREE · per month</span>
-                        <span className={styles.capValue}>{usd(caps.usdPerMonth)}</span>
-                        <span className={styles.capNote}>LLM and embeddings together</span>
-                    </div>
-                    <div className={styles.cap} data-testid="cap-requests">
-                        <span className={styles.capKey}>FREE · requests per day</span>
-                        <span className={styles.capValue}>{caps.requestsPerDay.toLocaleString('en-US')}</span>
-                        <span className={styles.capNote}>LLM and embedding requests together</span>
-                    </div>
-                </div>
+                <Grid gap="sm">
+                    <GridCol span={12} md={4}>
+                        <div className={styles.cap} data-testid="cap-day">
+                            <span className={styles.capKey}>FREE · per day</span>
+                            <span className={styles.capValue}>{usd(caps.usdPerDay)}</span>
+                            <span className={styles.capNote}>then the customer is stopped until 00:00 UTC</span>
+                        </div>
+                    </GridCol>
+                    <GridCol span={12} md={4}>
+                        <div className={styles.cap} data-testid="cap-month">
+                            <span className={styles.capKey}>FREE · per month</span>
+                            <span className={styles.capValue}>{usd(caps.usdPerMonth)}</span>
+                            <span className={styles.capNote}>LLM and embeddings together</span>
+                        </div>
+                    </GridCol>
+                    <GridCol span={12} md={4}>
+                        <div className={styles.cap} data-testid="cap-requests">
+                            <span className={styles.capKey}>FREE · requests per day</span>
+                            <span className={styles.capValue}>{caps.requestsPerDay.toLocaleString('en-US')}</span>
+                            <span className={styles.capNote}>LLM and embedding requests together</span>
+                        </div>
+                    </GridCol>
+                </Grid>
             )}
         </SettingsCard>
     )

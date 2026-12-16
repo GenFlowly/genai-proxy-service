@@ -1,5 +1,5 @@
 import { endpoints } from '../config/endpoints'
-import { apiFetch } from '../api/client'
+import { apiDownload, apiFetch } from '../api/client'
 import {
     AdminCustomer,
     AdminCustomerClassResponse,
@@ -38,3 +38,7 @@ export function getCustomerUsage(customerId: string, from: string, to: string): 
     return apiFetch<AdminCustomerUsageResponse>(endpoints.customerUsage(customerId, from, to))
 }
 
+/** The same window as CSV, through the Bearer header (never a token in a link). */
+export function downloadCustomerUsageCsv(customerId: string, from: string, to: string): Promise<Blob> {
+    return apiDownload(endpoints.customerUsageCsv(customerId, from, to))
+}

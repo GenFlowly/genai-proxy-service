@@ -10,6 +10,8 @@ export interface MockRequest {
 export interface MockResponse {
     status?: number
     body?: unknown
+    /** Sent as is instead of [body] as JSON, e.g. a CSV export. */
+    text?: string
     headers?: Record<string, string>
 }
 
@@ -35,6 +37,9 @@ export function mockApi(routes: Record<string, MockRoute>) {
             return new Response(JSON.stringify({ error: `No route for ${method} ${url.pathname}`, code: 'TEST_UNROUTED' }), { status: 404 })
         }
         const status = answer.status ?? 200
+        if (answer.text !== undefined) {
+            return new Response(answer.text, { status, headers: { 'Content-Type': 'text/plain', ...(answer.headers ?? {}) } })
+        }
         const text = answer.body === undefined || status === 304 ? null : JSON.stringify(answer.body)
         return new Response(text, { status, headers: { 'Content-Type': 'application/json', ...(answer.headers ?? {}) } })
     })

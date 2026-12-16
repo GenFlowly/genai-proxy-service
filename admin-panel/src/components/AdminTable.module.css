@@ -118,8 +118,9 @@
     gap: 6px;
 }
 
-.wrap {
-    white-space: normal !important;
+.table td.wrap {
+    max-width: 240px;
+    white-space: normal;
 }
 
 /* 📱 One stacked row per item: the name and chips, a meta line, then its actions. */
