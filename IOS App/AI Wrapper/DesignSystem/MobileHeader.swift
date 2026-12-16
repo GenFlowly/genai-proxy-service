@@ -240,7 +240,7 @@ struct MobileMenu<Context: View>: View {
                 .padding(.leading, 18)
                 .padding(.trailing, 22)
                 .frame(height: 44)
-                .background(AppTheme.primary)
+                .background(AppTheme.primaryFill)
                 .clipShape(Capsule())
                 .contentShape(Capsule())
             }

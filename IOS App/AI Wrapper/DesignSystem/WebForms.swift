@@ -594,9 +594,9 @@ struct WebCheckbox: View {
         Button { onToggle(!isOn) } label: {
             ZStack {
                 RoundedRectangle(cornerRadius: size * Self.radiusRatio)
-                    .fill(isOn ? AppTheme.primary : Color.white)
+                    .fill(isOn ? AppTheme.primaryFill : Color.white)
                 RoundedRectangle(cornerRadius: size * Self.radiusRatio)
-                    .strokeBorder(isOn ? AppTheme.primary : Self.nativeBorder, lineWidth: 1)
+                    .strokeBorder(isOn ? AppTheme.primaryFill : Self.nativeBorder, lineWidth: 1)
                 if isOn {
                     Image(systemName: "checkmark")
                         .font(.system(size: size * 0.62, weight: .heavy))

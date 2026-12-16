@@ -159,7 +159,7 @@ struct RunRequestDockView: View {
                 } label: {
                     WebIcon(name: "send-icon", size: 18, color: trimmed.isEmpty ? AppTheme.textMuted : AppTheme.textOnPrimary)
                         .frame(width: 36, height: 36)
-                        .background(trimmed.isEmpty ? AppTheme.surfaceInset : AppTheme.primary)
+                        .background(trimmed.isEmpty ? AppTheme.surfaceInset : AppTheme.primaryFill)
                         .clipShape(Circle())
                 }
                 .buttonStyle(WebPressStyle())

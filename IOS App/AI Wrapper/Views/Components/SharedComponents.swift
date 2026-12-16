@@ -90,7 +90,7 @@ struct PillButton<Label: View>: View {
 
     private var background: Color {
         switch style {
-        case .primary: return AppTheme.primary
+        case .primary: return AppTheme.primaryFill
         case .secondary: return .clear
         case .danger: return AppTheme.danger
         }

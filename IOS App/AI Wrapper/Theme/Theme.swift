@@ -18,8 +18,10 @@ enum AppTheme {
         }
 
         // Primary
-        static let primary = dynamic(light: "#006BE8", dark: "#0A84FF")
-        static let primaryHover = dynamic(light: "#1674E1", dark: "#0070E0")
+        static let primary = dynamic(light: "#0067E1", dark: "#3E95FF")
+        /// Blue fills under `textOnPrimary` (buttons, send, badges); `primary` is for blue text, borders and rings.
+        static let primaryFill = dynamic(light: "#0067E1", dark: "#0073E3")
+        static let primaryHover = dynamic(light: "#1674E1", dark: "#0060C2")
         static let primaryPressed = dynamic(light: "#005BC5", dark: "#005A9E")
         static let primarySubtle = dynamic(light: "#E6F3FF", dark: "#1C2A3A")
 
@@ -43,7 +45,7 @@ enum AppTheme {
 
         // Text
         static let textPrimary = dynamic(light: "#2C2C2C", dark: "#FFFFFF")
-        static let textMuted = dynamic(light: "#6B6B6B", dark: "#9CA3AF")
+        static let textMuted = dynamic(light: "#696969", dark: "#9FA6B2")
         static let textDisabled = dynamic(light: "#454545", dark: "#636366")
         static let textOnPrimary = dynamic(light: "#FFFFFF", dark: "#FFFFFF")
         static let textInverse = dynamic(light: "#FFFFFF", dark: "#1C1C1E")
@@ -57,7 +59,7 @@ enum AppTheme {
 
         // Categorical accents (activity phases, graph node types, charts)
         static let accentAmber = dynamic(light: "#B3680A", dark: "#C47A10")
-        static let accentViolet = dynamic(light: "#8A3FC4", dark: "#A04ED8")
+        static let accentViolet = dynamic(light: "#8A3FC4", dark: "#B160EB")
         static let accentGreen = dynamic(light: "#1D8A3A", dark: "#22A040")
         static let accentTeal = dynamic(light: "#1A7FA8", dark: "#2A9AC4")
         // Thinking-panel tool lanes (subagent, files, documents, to-dos, similarity)
@@ -82,6 +84,7 @@ enum AppTheme {
 
     // Primary
     static let primary = Color(uiColor: UI.primary)
+    static let primaryFill = Color(uiColor: UI.primaryFill)
     static let primaryHover = Color(uiColor: UI.primaryHover)
     static let primaryPressed = Color(uiColor: UI.primaryPressed)
     static let primarySubtle = Color(uiColor: UI.primarySubtle)
@@ -156,7 +159,7 @@ enum AppTheme {
     static let shadowSmall = Color(uiColor: UIColor { UIColor.black.withAlphaComponent($0.userInterfaceStyle == .dark ? 0.3 : 0.05) })
     /// sidebar-card.scss drop shadow.
     static let sidebarShadow = Color(uiColor: UIColor { UIColor.black.withAlphaComponent($0.userInterfaceStyle == .dark ? 0.35 : 0.05) })
-    static let systemBadgeText = dynamic(light: "#B06F00", dark: "#F5B544")
+    static let systemBadgeText = dynamic(light: "#9A6100", dark: "#F0B44C")
 }
 
 extension UIColor {

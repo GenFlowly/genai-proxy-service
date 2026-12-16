@@ -167,7 +167,7 @@ struct AgentsPageView: View {
                         .foregroundStyle(AppTheme.textOnPrimary)
                         .padding(.horizontal, 20)
                         .padding(.vertical, 8)
-                        .background(AppTheme.primary)
+                        .background(AppTheme.primaryFill)
                         .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
                 }
                 .buttonStyle(WebPressStyle())
@@ -474,7 +474,7 @@ struct AgentDesktopNoticeView: View {
                         .foregroundStyle(AppTheme.textOnPrimary)
                         .padding(.horizontal, 20)
                         .padding(.vertical, 8)
-                        .background(AppTheme.primary)
+                        .background(AppTheme.primaryFill)
                         .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
                 }
                 .buttonStyle(WebPressStyle())

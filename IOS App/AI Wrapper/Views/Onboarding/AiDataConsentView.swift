@@ -137,7 +137,7 @@ struct AiDataConsentView: View {
                     .webText(16, 500)
                     .foregroundStyle(saving ? AppTheme.textDisabled : AppTheme.textOnPrimary)
                     .frame(maxWidth: .infinity, minHeight: 50)
-                    .background(saving ? AppTheme.surfaceInset : AppTheme.primary)
+                    .background(saving ? AppTheme.surfaceInset : AppTheme.primaryFill)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
             }
             .buttonStyle(WebPressStyle())

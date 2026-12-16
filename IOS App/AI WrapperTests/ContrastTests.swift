@@ -26,8 +26,6 @@ struct ContrastPair: Sendable, CustomTestStringConvertible {
     let foreground: ThemeToken
     let background: [ThemeToken]
     let need: Double
-    /// Appearances where the pair fails today, filed under UA-185. Remove one once it passes.
-    var filed: [ColorScheme] = []
 
     var testDescription: String { "\(component): \(foreground.name) on \(background.map(\.name).joined(separator: " + "))" }
 }
@@ -41,7 +39,7 @@ enum ContrastPairs {
     private static let tokens: [String: Color] = [
         "background": AppTheme.background, "surface": AppTheme.surface, "surfaceInset": AppTheme.surfaceInset,
         "sidebarSurface": AppTheme.sidebarSurface, "codeSurface": AppTheme.codeSurface, "canvas": AppTheme.canvas,
-        "border": AppTheme.border, "primary": AppTheme.primary, "primarySubtle": AppTheme.primarySubtle,
+        "border": AppTheme.border, "primary": AppTheme.primary, "primaryFill": AppTheme.primaryFill, "primarySubtle": AppTheme.primarySubtle,
         "danger": AppTheme.danger, "success": AppTheme.success, "textPrimary": AppTheme.textPrimary,
         "textSecondary": AppTheme.textSecondary, "textMuted": AppTheme.textMuted, "textDisabled": AppTheme.textDisabled,
         "textOnPrimary": AppTheme.textOnPrimary, "textInverse": AppTheme.textInverse, "systemBadgeText": AppTheme.systemBadgeText,
@@ -51,8 +49,8 @@ enum ContrastPairs {
         "accentOrange": AppTheme.accentOrange, "accentLime": AppTheme.accentLime, "accentCyan": AppTheme.accentCyan,
     ]
 
-    private static func pair(_ component: String, _ foreground: String, on background: String, _ need: Double, filed: [ColorScheme] = []) -> ContrastPair {
-        ContrastPair(component: component, foreground: t(foreground), background: [t(background)], need: need, filed: filed)
+    private static func pair(_ component: String, _ foreground: String, on background: String, _ need: Double) -> ContrastPair {
+        ContrastPair(component: component, foreground: t(foreground), background: [t(background)], need: need)
     }
 
     static let text: [ContrastPair] = [
@@ -61,22 +59,22 @@ enum ContrastPairs {
         pair("AgentTileView, settings cards, ModelPickerSheet", "textPrimary", on: "surface", ContrastPair.text),
         pair("AgentTileView descriptions, MemoryPageView rows", "textMuted", on: "surface", ContrastPair.text),
         pair("ComposerView instruction chip, ShareSheetView rows, L2Menu neutral action", "textPrimary", on: "surfaceInset", ContrastPair.text),
-        pair("AgentBadge neutral, ComposerView placeholder", "textMuted", on: "surfaceInset", ContrastPair.text, filed: [.dark]),
+        pair("AgentBadge neutral, ComposerView placeholder", "textMuted", on: "surfaceInset", ContrastPair.text),
         pair("ChatView prompt bubble, DetailParts selected row", "textPrimary", on: "primarySubtle", ContrastPair.text),
-        pair("AgentBadge selected", "primary", on: "primarySubtle", ContrastPair.text, filed: [.light, .dark]),
+        pair("AgentBadge selected", "primary", on: "primarySubtle", ContrastPair.text),
         pair("AgentBadge outlined, OnboardingWizard and Markdown links", "primary", on: "background", ContrastPair.text),
-        pair("ConnectorsSettings and ProfilePages links", "primary", on: "surface", ContrastPair.text, filed: [.dark]),
-        pair("PillButton primary, L1Menu new chat, L2Menu primary action", "textOnPrimary", on: "primary", ContrastPair.text, filed: [.dark]),
+        pair("ConnectorsSettings and ProfilePages links", "primary", on: "surface", ContrastPair.text),
+        pair("PillButton primary, MobileHeader action pill, L1Menu login, L2Menu primary action", "textOnPrimary", on: "primaryFill", ContrastPair.text),
         pair("PillButton danger, DeleteConfirmModal", "textInverse", on: "danger", ContrastPair.text),
         pair("OnboardingWizard errors, SettingsPageView sign out", "danger", on: "background", ContrastPair.text),
         pair("DeleteDataSettings, SupportView errors, VersionHistoryView", "danger", on: "surface", ContrastPair.text),
-        ContrastPair(component: "AgentBadge system, AgentSystemBadge", foreground: t("systemBadgeText"), background: [t("surface"), orangeTint], need: ContrastPair.text, filed: [.light]),
+        ContrastPair(component: "AgentBadge system, AgentSystemBadge", foreground: t("systemBadgeText"), background: [t("surface"), orangeTint], need: ContrastPair.text),
         pair("ThinkingViews facts and meta lines", "textSecondary", on: "background", ContrastPair.text),
         pair("ThinkingViews step cards", "textSecondary", on: "surface", ContrastPair.text),
         ContrastPair(component: "ToolsSettings active chip", foreground: t("success"), background: [t("surface"), greenTint], need: ContrastPair.text),
-        pair("SettingsChip default", "textMuted", on: "border", ContrastPair.text, filed: [.light, .dark]),
-        pair("ToolsSettings draft chip", "textPrimary", on: "border", ContrastPair.text),
-        pair("ToolsSettings disabled chip", "textDisabled", on: "border", ContrastPair.text, filed: [.dark]),
+        pair("SettingsChip default", "textMuted", on: "surfaceInset", ContrastPair.text),
+        pair("ToolsSettings draft chip", "textPrimary", on: "surfaceInset", ContrastPair.text),
+        pair("ToolsSettings disabled chip", "textMuted", on: "surfaceInset", ContrastPair.text),
         pair("ToolsSettings test result", "success", on: "surface", ContrastPair.text),
         pair("InstructionDetailViews editor", "composerText", on: "composerEditorBackground", ContrastPair.text),
         pair("ComposerView text", "composerText", on: "surface", ContrastPair.text),
@@ -88,7 +86,7 @@ enum ContrastPairs {
 
     static let graphics: [ContrastPair] = [
         pair("NavbarView menu icon", "textOnPrimary", on: "canvas", ContrastPair.graphic),
-        pair("ComposerView send icon", "textOnPrimary", on: "primary", ContrastPair.graphic),
+        pair("ComposerView send icon", "textOnPrimary", on: "primaryFill", ContrastPair.graphic),
         pair("ThinkingViews and ActivityViews check marks", "success", on: "background", ContrastPair.graphic),
         pair("RunRequestViews check mark", "success", on: "surface", ContrastPair.graphic),
         pair("RunRequestViews error bar", "danger", on: "surface", ContrastPair.graphic),
@@ -96,19 +94,19 @@ enum ContrastPairs {
     ]
 
     static let phases: [ContrastPair] = [
-        ("setup", "border", [ColorScheme.light, .dark]), ("memory", "primary", []), ("plan", "accentAmber", []),
-        ("search", "accentViolet", []), ("reason", "accentGreen", []), ("answer", "accentTeal", []),
-    ].map { phase, token, filed in
-        pair("ActivityViews PhaseBar \(phase)", token, on: "background", ContrastPair.graphic, filed: filed)
+        ("setup", "textMuted"), ("memory", "primary"), ("plan", "accentAmber"),
+        ("search", "accentViolet"), ("reason", "accentGreen"), ("answer", "accentTeal"),
+    ].map { phase, token in
+        pair("ActivityViews PhaseBar \(phase)", token, on: "background", ContrastPair.graphic)
     }
 
     static let lanes: [ContrastPair] = [
-        ("memory", "accentAmber", []), ("reasoning", "accentViolet", [ColorScheme.dark]), ("search", "primary", []),
-        ("knowledge", "accentGreen", []), ("subagent", "accentRose", []), ("files", "accentIndigo", []),
-        ("documents", "accentOrange", []), ("todos", "accentLime", []), ("similarity", "accentCyan", []),
-        ("human", "accentTeal", []), ("other", "textMuted", []), ("failed", "danger", []),
-    ].map { lane, token, filed in
-        pair("ThinkingViews timeline \(lane)", token, on: "surfaceInset", ContrastPair.graphic, filed: filed)
+        ("memory", "accentAmber"), ("reasoning", "accentViolet"), ("search", "primary"),
+        ("knowledge", "accentGreen"), ("subagent", "accentRose"), ("files", "accentIndigo"),
+        ("documents", "accentOrange"), ("todos", "accentLime"), ("similarity", "accentCyan"),
+        ("human", "accentTeal"), ("other", "textMuted"), ("failed", "danger"),
+    ].map { lane, token in
+        pair("ThinkingViews timeline \(lane)", token, on: "surfaceInset", ContrastPair.graphic)
     }
 
     static let all = text + graphics + phases + lanes
@@ -179,13 +177,7 @@ struct ContrastTests {
     func pairMeetsAA(_ pair: ContrastPair) {
         for scheme in [ColorScheme.light, .dark] {
             let (ratio, line) = Contrast.measure(pair, scheme)
-            if pair.filed.contains(scheme) {
-                withKnownIssue("Filed under UA-185") {
-                    #expect(ratio >= pair.need, "\(line)")
-                }
-            } else {
-                #expect(ratio >= pair.need, "\(line)")
-            }
+            #expect(ratio >= pair.need, "\(line)")
         }
     }
 }

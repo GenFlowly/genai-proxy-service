@@ -194,7 +194,7 @@ extension AppTheme {
     /// The panel's time phases: the palette's categorical accents, with primary for memory.
     static func activityPhase(_ id: ActivityPhaseID) -> Color {
         switch id {
-        case .setup: return border
+        case .setup: return textMuted
         case .memory: return primary
         case .plan: return accentAmber
         case .search: return accentViolet

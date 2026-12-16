@@ -148,7 +148,7 @@ struct L1Menu: View {
             .foregroundStyle(AppTheme.textOnPrimary)
             .frame(maxWidth: .infinity)
             .frame(height: 52)
-            .background(AppTheme.primary)
+            .background(AppTheme.primaryFill)
             .clipShape(Capsule())
             .contentShape(Capsule())
         }
