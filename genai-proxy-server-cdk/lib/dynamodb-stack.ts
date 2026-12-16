@@ -671,6 +671,16 @@ export class DynamoDBStack extends cdk.Stack {
             ],
         };
 
+        // NodePresets is no longer used. The table and its ARN export stay until every stage's
+        // FlyioIamStack has deployed without importing that export; then both go.
+        const nodePresetsTableProps: CreateTableProps = {
+            tableName: 'NodePresets',
+            partitionKey: {
+                name: 'presetId',
+                type: dynamodb.AttributeType.STRING,
+            },
+        };
+
         // The helper library: helper profiles (spawn_agent subagents) an
         // account defines once and any of its agents reuses. PK=customerId
         // ("System" for the read-only built-ins every account sees),
@@ -966,6 +976,8 @@ export class DynamoDBStack extends cdk.Stack {
         const customerDeveloperApiKeyTable = createDefaultDynamoDbTable(this, customerDeveloperApiKeyTableProps);
         const requestAgentMapTable = createDefaultDynamoDbTable(this, requestAgentMapTableProps);
         const customerMemoryTable = createDefaultDynamoDbTable(this, customerMemoryTableProps);
+        const nodePresetsTable = createDefaultDynamoDbTable(this, nodePresetsTableProps);
+        this.exportValue(nodePresetsTable.tableArn);
         const customerProjectsTable = createDefaultDynamoDbTable(this, customerProjectsTableProps);
         const customerHelpersTable = createDefaultDynamoDbTable(this, customerHelpersTableProps);
         const agentProviderStatsTable = createDefaultDynamoDbTable(this, agentProviderStatsTableProps);
