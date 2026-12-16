@@ -10,6 +10,7 @@ from activity import ActivityRecorder
 from activity.recorder import routes_of, stop_reason_of as _stop_reason_of
 from activity.schema import TURN_COMPLETED, TURN_ERROR
 from encoding_library.observability import count
+from encoding_library.utils.paygo import PaygoRefusal
 from graph import messages
 from graph.image_normalize import ImageNormalizationError
 from graph import approvals, for_each, parallel
@@ -121,6 +122,13 @@ def user_facing_llm_error(e: Exception, provider: str) -> tuple[str, dict]:
         # Our own attachment check, not a vendor failure: the message is already
         # a user-facing sentence (unsupported format, too large, unreadable).
         return "attachment_error", messages.payload(e.code, e.params)
+    if isinstance(e, PaygoRefusal):
+        # A PAYGO call refused before any vendor call (a FREE cap, no platform
+        # key): the proxy's own message code.
+        refusal = {"error": str(e), "code": e.code}
+        if e.params:
+            refusal["params"] = dict(e.params)
+        return "paygo", refusal
     if isinstance(e, messages.CodedMessage):
         # The agent can't go on as configured (a For each step over too many
         # items, a step on a vendor without a model): our own sentence.

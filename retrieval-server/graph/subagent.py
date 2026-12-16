@@ -38,6 +38,7 @@ from langgraph.graph import END, StateGraph
 import durable_runtime
 from content_logging import redact
 
+from encoding_library.utils.paygo import PaygoRefusal
 from graph.credentials import provider_for_vendor, provider_label, resolve_credentials
 from graph.entitlements import entitled_tools
 from graph.model_capabilities import max_output_tokens
@@ -177,7 +178,11 @@ async def run_subagent(
         label = provider_label(provider)
         if not model:
             return _refused(f"The '{name}' helper runs on {label} but names no model. Do this task yourself.")
-        if not resolve_credentials(parent_state["customer_id"], provider):
+        try:
+            keyed = bool(resolve_credentials(parent_state["customer_id"], provider))
+        except PaygoRefusal:
+            keyed = False
+        if not keyed:
             return _refused(
                 f"No {label} key on this account, so the '{name}' helper can't run. "
                 "Do this task yourself or use another helper."

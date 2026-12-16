@@ -99,7 +99,14 @@ def _not_configured_detail(e: Exception) -> dict:
     error_type = (
         "embedding_key_missing" if isinstance(e, EmbeddingKeyMissing) else "vector_db_not_configured"
     )
-    return {"error_type": error_type, "message": str(e)}
+    detail = {"error_type": error_type, "message": str(e)}
+    # A PAYGO refusal (a FREE cap, no platform key) also names its message code.
+    code = getattr(e, "code", None)
+    if code:
+        detail["code"] = code
+        if getattr(e, "params", None):
+            detail["params"] = dict(e.params)
+    return detail
 
 
 @router.post("/search")

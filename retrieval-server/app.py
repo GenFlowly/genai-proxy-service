@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import sys
+import threading
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
@@ -101,6 +102,18 @@ def _purge_expired_caches() -> int:
     return ATTACHMENT_CACHE.purge_expired() + secrets_cache.purge_expired()
 
 
+def _warm_platform_keys() -> None:
+    """Loads the LLM and EMBEDDING platform keys once at boot, so the first
+    PAYGO call waits on no Query or Decrypt. A failure only logs: the pool
+    loads on first use instead."""
+    from encoding_library.utils.platform_keys import KIND_EMBEDDING, KIND_LLM, default_pool
+    for kind in (KIND_LLM, KIND_EMBEDDING):
+        try:
+            default_pool().entries(kind)
+        except Exception as e:
+            logger.warning("Platform key pool: %s not loaded at boot (%s)", kind, type(e).__name__)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Fail-safe: startup() never raises — durable runs disable themselves on any
@@ -108,6 +121,7 @@ async def lifespan(app: FastAPI):
     # if its import failed, in which case durable runs are already disabled.)
     if durable_runtime is not None:
         await durable_runtime.startup()
+    threading.Thread(target=_warm_platform_keys, name="platform-key-warmup", daemon=True).start()
     memory_release = asyncio.create_task(allocator.release_periodically(_purge_expired_caches))
     yield
     memory_release.cancel()

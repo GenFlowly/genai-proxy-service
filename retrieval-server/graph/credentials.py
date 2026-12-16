@@ -23,6 +23,17 @@ creds here instead of from state["llm_credentials"], and dropping that field
 from RetrievalState — happens alongside the durable /runs work (P1c), when the
 retrieval-server's IAM grant (dynamodb:GetItem on CustomerVendorApiKeys +
 kms:Decrypt) can be confirmed and the path smoke-tested end to end.
+
+PAYGO: resolve_credentials, the last resort after request credentials and the
+platform key the proxy named (platform_key_credentials), runs a customer
+whose profile says PAYGO (or an admin-panel account) and who stored no key
+for the provider on an LLM platform key of their tier from this process's
+pool (encoding_library.utils.platform_keys: in memory, no DynamoDB or KMS per
+call). A key locked to a model runs that model. A PAYGO FREE customer at a
+FREE cap is refused (LimitReached) before any key is picked, and a call no
+platform key serves gets NoPlatformKey; both carry the proxy's server message
+codes. BYOK and unclassified customers cost one cached profile read (60 s)
+and never touch the pool.
 """
 import logging
 import os
@@ -32,6 +43,8 @@ from datetime import datetime, timezone
 from typing import Optional
 
 import boto3
+from encoding_library.utils import paygo
+from encoding_library.utils.platform_keys import KIND_LLM, default_pool
 from encoding_library.utils.secrets_cache import kms_decrypt
 
 logger = logging.getLogger(__name__)
@@ -159,6 +172,24 @@ class CredentialResolver:
         return {f"{provider}_api_key": key} if key else {}
 
 
+class PooledCredentials(dict):
+    """The {f'{provider}_api_key': key} dict get_llm expects, for a platform
+    key this process's pool picked: `platform_key_id` names it and `model` is
+    its locked model (which the call must run) or None. The caller records
+    the call on the key and reacts to the vendor's 401 and 429; a key the
+    proxy named is the proxy's to do both. Its repr never shows the key."""
+
+    def __init__(self, values: dict, platform_key_id: str, model: Optional[str] = None):
+        super().__init__(values)
+        self.platform_key_id = platform_key_id
+        self.model = model
+
+    def __repr__(self) -> str:
+        return f"PooledCredentials(providers={sorted(self)}, platform_key_id={self.platform_key_id}, model={self.model})"
+
+    __str__ = __repr__
+
+
 # --- Module-level accessor used by the graph nodes -------------------------------
 #
 # boto3 clients are reused process-wide (creating them is expensive; they hold no
@@ -183,9 +214,26 @@ def resolve_credentials(customer_id: str, provider: str) -> dict:
     """Fetch + decrypt the customer's credentials for `provider` from DynamoDB,
     as the {f'{provider}_api_key': key} dict get_llm expects (empty if unset).
     Uses process-wide boto3 clients; the decrypt reads through the secrets
-    cache."""
+    cache.
+
+    For a PAYGO or admin-panel account (see the module docstring): the FREE
+    cap check first, then their own key, else a platform key of their tier
+    from the pool as PooledCredentials, else NoPlatformKey."""
+    account = paygo.account_of(customer_id)
+    tier = account.platform_tier
+    if tier is not None:
+        paygo.require_within_caps(customer_id, account)
     ddb, kms = _shared_clients()
-    return CredentialResolver(dynamodb_resource=ddb, kms_client=kms).credentials(customer_id, provider)
+    own = CredentialResolver(dynamodb_resource=ddb, kms_client=kms).credentials(customer_id, provider)
+    if own or tier is None:
+        return own
+    selection = default_pool().select(KIND_LLM, provider, tier, None, any_model=True)
+    if selection is None:
+        logger.warning("No %s platform key for customer=%s (tier %s)", provider, customer_id, tier)
+        raise paygo.NoPlatformKey(provider)
+    return PooledCredentials(
+        {f"{provider}_api_key": selection.api_key}, platform_key_id=selection.key_id, model=selection.locked_model,
+    )
 
 
 def credentials_for(state) -> dict:
