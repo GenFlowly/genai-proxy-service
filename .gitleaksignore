@@ -24,3 +24,6 @@ a9be362b55594ef47a4da3777d035f3e6413419d:encoding-server-cdk/cdk.out/encoding-se
 821fad52f1d286aac120cb874980a9e454260f2f:genai-proxy-server-cdk/cdk.out/EcsStack.assets.json:generic-api-key:13
 821fad52f1d286aac120cb874980a9e454260f2f:genai-proxy-server-cdk/cdk.out/EC2Stack.template.json:generic-api-key:300
 821fad52f1d286aac120cb874980a9e454260f2f:genai-proxy-server-cdk/cdk.out/EcsStack.template.json:generic-api-key:321
+
+# Made-up key in the admin guard test that proves an admin request body never reaches a log line.
+fc2c43e36ce073c178ec945f8dc5343f4f907e9d:genai-proxy-server/src/test/kotlin/activity/admin/AdminGuardRoutesTest.kt:generic-api-key:233
