@@ -53,7 +53,7 @@ class GenerationAgentExecutorTest {
     }
     private val retrievalClient = mockk<com.genflowly.providers.RetrievalServerClient>()
     private val executor =
-        GenerationAgentExecutor(credentials, RequestAgentSeeds(), pool, profiles, retrievalClient, keyUsage)
+        GenerationAgentExecutor(credentials, RequestAgentSeeds(), pool, profiles, retrievalClient, keyUsage = keyUsage)
 
     private fun agent(
         modelPreference: AIConfig? = AIConfig(AIVendor.OPENAI, "gpt-5"),
