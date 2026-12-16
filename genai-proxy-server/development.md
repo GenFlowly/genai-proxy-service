@@ -90,6 +90,75 @@ Besides Auth0 JWTs, customers can authenticate with developer API keys (`gfy_...
 - **Web-app-only routes** (onboarding, profile, user search, notes, and the key-management endpoints themselves) stay `authenticate("auth0")` and should say "Web-app only" in their OpenAPI description.
 - The key-management endpoints (`/api/v1/developer/api-keys`) are marked `hidden = true` — keep them out of the public spec.
 
+### Resolving a token is cached
+
+`requireAuthenticatedCustomerId` resolves an Auth0 token through `CustomerProfileService.resolveIdentity`, which keeps `(sub, client) → customerId, accountClass, tier, admin flag` in `AuthCache` for 60 s (at most 50,000 entries, concurrent misses share one read). A signed-in customer costs one `CustomerProfile` read a minute, not one per request. A missing profile is never cached, so a just-onboarded account resolves on its next request. Any code that changes or deletes a profile row must call `CustomerProfileService.forgetIdentity(sub, client)` (or `AuthCache.invalidate`) so this instance stops serving the old identity at once; other instances catch up when their entry expires.
+
+`auth_identity_total{status=cached|read|missing, source=react_app|admin_panel|sub_only}` counts every resolution; `status!="cached"` are the DynamoDB reads, so profile reads per request = `sum(rate(auth_identity_total{status!="cached"}[5m])) / sum(rate(auth_identity_total[5m]))`.
+
+### Customer class and tier
+
+Every `CustomerProfile` row carries `accountClass` (`BYOK`: brings every key, never touches the platform's; `PAYGO`: runs on the platform's keys) and, for PAYGO, `tier` (`FREE`: capped, see "FREE caps" below; `PAID`: uncapped). `models/AccountClass.kt` holds the enums and `CustomerAccount`.
+
+- **New sign-ups** are written PAYGO / FREE by onboarding; an admin-panel account is PAYGO / PAID, since the panel's own generations are the platform's to pay for.
+- **A row with no class** (one the migration has not reached) reads as unclassified and is treated as BYOK: no cap, no platform key, as before classes existed.
+- **Enforcement**: see "FREE caps" under "DynamoDB access rules".
+- **Reading it**: the auth path already reads both on its one profile read (`AuthIdentity.accountClass`, `.tier`). Code that holds only a customer id (a developer API key, an internal generation) calls `CustomerAccountCache.accountOf(customerId)` (or `CustomerProfileService.accountOf`): 60 s in memory, filled by every auth profile read, so a signed-in customer's lookup costs nothing; a miss is one Query on `customerIdIndex`.
+- **Changing it**: only `PATCH /api/v1/admin/customers?customerId=` (body `{accountClass?, tier?}`), which writes every profile row holding that customer id with a conditional `UpdateItem` each and then drops this instance's cached identity of each row and the cached class (`forgetIdentity`, `forgetAccount`); other instances catch up within a minute. Nothing global is bumped. PAYGO sent without a tier gives a tierless row FREE; switching to BYOK keeps the stored tier.
+- `/onboard` and `GET /api/v1/profile` return `accountClass` and `tier`.
+- **Migration**: `CustomerClassBackfill` gives every row without a class its first one, on boot, in the background, once. BYOK when the customer stored any key of their own: a non-empty `apiKey` in `CustomerVendorApiKeys` (LLM or embedding; the placeholder rows onboarding writes hold none), a `CustomerVectorDBConfig` row, or `WEB_SEARCH` credentials in `CustomerToolCredentials`; else PAYGO / FREE (PAYGO / PAID for an admin-panel row). It Scans `CustomerProfile` for rows without `accountClass` (a one-time job), reads the key tables by key with filters and projections that never return a ciphertext, and writes with `attribute_not_exists(accountClass)`, so a class set by onboarding or an admin is never overwritten. A failed key read fails the run rather than reading as keyless; the marker item `SYSTEM#MIGRATION#CUSTOMER_CLASS` in `CustomerPreferences` is written only after a full applied run, and the next boot resumes otherwise. `CUSTOMER_CLASS_MIGRATION` (in `fly.toml` / `fly.production.toml`) picks the mode: `apply` writes, `off` skips, anything else (unset included) is a dry run that writes nothing and logs the counts it would write. The summary line is counts only, at WARN so production shows it.
+
+### Admin routes (`/api/v1/admin`)
+
+Declare every admin route inside `adminRoutes(adminGuard) { ... }` (`activity/admin/AdminGuard.kt`), never inside a plain `authenticate` block, and mark it `hidden = true`. `adminRoutes` is Auth0-JWT only and installs `AdminGuardPlugin`, which runs before the handler and before the body is read:
+
+1. an `Origin` outside `ADMIN_PANEL_ORIGINS` → 403 `ADMIN_ORIGIN_NOT_ALLOWED`
+2. no valid JWT → 401 `NOT_SIGNED_IN`
+3. the token's `azp` is not an admin-panel client (`AUTH0_ADMIN_PANEL_CLIENT_IDS`) → 403 `ADMIN_CLIENT_NOT_ALLOWED`
+4. no admin-panel profile for the login → 403 `CUSTOMER_PROFILE_NOT_FOUND`
+5. not on the allowlist (`ADMIN_EMAILS` on `ADMIN_EMAIL_DOMAIN`, or `ADMIN_CUSTOMER_IDS`) → 403 `ADMIN_ACCESS_REQUIRED`
+6. over the per-admin limit (60 a minute, burst 10, in process) → 429 `ADMIN_RATE_LIMITED` with `Retry-After`
+
+Missing config refuses everyone. Handlers read the admin's id from `call.adminCustomerId` and wrap their body in `call.respondingAdminErrors(logger, "...") { }`, which answers every failure with a message code and never sends or logs exception text a request body could have put there. A failure that may quote a key goes through `Throwable.redacting(secret)` before it is rethrown. `admin_guard_total{status}` counts the guard's decisions.
+
+Audit: every POST, PUT, PATCH and DELETE the guard lets through writes one `AdminAuditLog` row after its response (`AdminAuditService.record`, in the background, failures logged and counted in `admin_audit_write_total{status}`, never thrown): admin id, route template, method, target, request id, response status, outcome (`ok` or the message code) and a SHA-256 of the JSON body with secret fields (`apiKey`, `token`, `secret`, `password`, `credentials`, …) removed. Nothing else of the body is kept. The target comes from the path (`keyId`, `customerId`, `aiVendor`, `vendor`, `requestType`, `entityId`, `graphId`); a route whose target is in the body calls `call.auditTarget(id)`. A GET that hands data out in bulk calls `call.auditRead(detail, target)` and is recorded the same way, refused or not, with `detail` saying what it covered (the usage export: `usage.csv <from>..<to>`). `GET /api/v1/admin/audit?admin=&target=&from=&to=&cursor=&limit=` reads it back: one Query by target on `targetIndex`, else by admin (the caller by default) on the table key, newest first, paged.
+
+Conventions every admin route follows:
+
+- **Lists are versioned.** A list of a System resource answers through `call.respondVersioned(cacheVersionService, Resource.X) { load }` (`activity/admin/AdminEtag.kt`): `ETag: "X:<version>"`, `Cache-Control: no-store`, and 304 with no body, before `load` reads anything, when `If-None-Match` names that ETag. The resources are `CacheVersionRepository.Resource.SYSTEM_KEYS`, `VENDOR_ALLOWLIST`, `RATE_CARD`, `REQUEST_AGENTS` and `REPORTS`; every write to one, admin or not (a vendor rejecting a system key, a customer filing a report), must `cacheVersionService.bumpSystem` it, or the panel keeps a stale list.
+- **Lists that grow are paged** with `utils/PageCursor`: `?cursor=` is an opaque base64url LastEvaluatedKey that must carry the queried partition, `?limit=` defaults to 50 and is capped at 200.
+- **Errors are message codes**, never free text (`respondingAdminErrors`, `respondMessage`).
+- **Hidden**: `RouteTableTest` walks the route table and fails on any `/api/v1/admin` route that is in the public OpenAPI spec or outside `adminRoutes`.
+- **X-Request-Id** is on every response (`config/RequestIds.kt`): the caller's own when it is a token of up to 64 letters, digits, `.`, `_` or `-`, else a new one.
+
+Customers page endpoints:
+
+- `GET /api/v1/admin/customers/lookup?q=` finds customers by exact email (an `@` in `q`: one Query on `emailIndex`), else by customer id (`CU` and 12 hex digits in any case, or the id as typed: one Query on `customerIdIndex`) and username (one GetItem on `UsernameLookup`) at once; then one Query on `customerIdIndex` per customer found, in parallel. At most 25 customers, `Cache-Control: no-store`. There is no listing by class or tier: that would need a Scan.
+- `PATCH /api/v1/admin/customers?customerId=` changes class and tier (see "Customer class and tier"); audited with the customer id as target.
+- `GET` / `PUT /api/v1/admin/paygo-limits` read and replace the FREE caps (see "FREE caps"); the PUT is audited with the target `paygo-limits`. Each match of the lookup carries its `usage` against the caps.
+- `GET /api/v1/admin/customers/usage?customerId=&from=&to=` is everything the customer used between two UTC dates (both inclusive, `YYYY-MM-DD`, at most 90 days; without `to` the window ends today, without `from` it is the 30 days up to `to`): `totals`, `llm` per vendor and model with every bucket (`requests`, `inputTokens`, `outputTokens`, `totalTokens`, `cacheReadTokens`, `cacheWriteTokens`, `reasoningTokens`, `audioInputTokens`, `audioOutputTokens`, `extra` by the vendor's name, `costUsd`, `reasoningCostUsd`), `embeddings` per vendor and model (`calls`, `tokens`, `costUsd`), `vectorDb` per operation (`count`, no dollars), `webSearch` per depth (`searches`, `credits`, `costUsd` from the rate card, `isEstimate`), `byDay` per date and category (`count`, `tokens`, `costUsd`) and `extraBuckets` (the extra names seen, for the table's columns). Reads, in parallel: one Query on `customerIdIndex` (Limit 1: unknown is 404 `PAYGO_CUSTOMER_NOT_FOUND`), one range Query on `CustomerAIUsage` for every category (`UsageSummaryService.getCustomerUsageReport`), one Query of the web_search rates; aggregated in memory by `CustomerUsageReport`. A bad window is 400 `USAGE_RANGE_INVALID` (param `max`). `ETag` is a hash of the body and `If-None-Match` with it answers 304: that saves the transfer, not the read (there is no per-customer usage version to key it on without a write per turn). Developer-key rows are left out (they re-count LLM turns).
+- `GET /api/v1/admin/customers/usage.csv?…` is the same window as an attachment `usage-<customerId>-<from>-<to>.csv`, one line per day, category, vendor, model and bucket: `date,category,vendor,model,bucket,value`, buckets under their stored names (`inputTokens`, `extra.cache_1h`, `opCount`, …), `model` holding the operation for vector_db and the depth for web_search, plus an `estimatedCostUsd` line per web_search row. Summed, it gives the JSON's numbers. A text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`, and one with a comma, quote or line break is quoted. Audited as a read with the window.
+
+Vendor allowlist endpoints:
+
+- The allowlist is the `SYSTEM#VENDOR_ALLOWLIST` item in `CustomerPreferences`: `allowedVendors` (catalog ids; empty or absent means every vendor), `vendorModels` (catalog id → the models customers may pick, only for vendors with a list; a vendor without one shows every model), `updatedAt`, `updatedBy`. `VendorAllowlistService.current()` reads it once per 30 s per process and fails open (an unreadable item allows everything); the admin GET reads it fresh (`fresh()`), so its body always matches its ETag, and fails closed.
+- `GET /api/v1/admin/vendor-allowlist` lists every catalog vendor with `allowed`, `models`, `modelCount` and `pricingUrl`, plus `configured`, `updatedAt` and `updatedBy`; ETag `VENDOR_ALLOWLIST:<version>`.
+- `PUT /api/v1/admin/vendor-allowlist` takes `{allowedVendors: [{id, models}]}` or the older `{allowedVendors: [id, ...]}` (each element either form). Unknown vendors are 400 `ADMIN_VENDOR_IDS_UNKNOWN`, models the vendor's catalog doesn't list 400 `ADMIN_VENDOR_MODELS_UNKNOWN`. Bumps `VENDOR_ALLOWLIST`; audited with the target `vendor-allowlist`; answers the saved list.
+- `GET /api/v1/admin/vendor-allowlist/models?vendor=` is one vendor's catalog chat models with capabilities, context and in/out rates: the `AIModelCatalog` row's (one Query on the vendor's rows), else the provider catalog's, and `ratesAsOf`, the newest row's `updatedAt`.
+- `POST /api/v1/admin/model-catalog/refresh?vendor=` refreshes that vendor alone (its platform key's metadata when it has one, else the provider catalog's prices; no embedding refresh), every vendor without `vendor`. Answers `modelsStored` (stored vendor name → count, as text) and `vendors: [{vendor, modelsStored, refreshedAt}]`.
+- Customers see the allowlist through `GET /api/v1/providers` (allowed vendors, each narrowed to its models) and the model picker's `/api/v1/models` (each vendor's list narrowed to its models). Neither changes what a generation may run: a model off the list is hidden, not refused.
+- `pricingUrl` on each provider comes from `resources/config/vendor-pricing-urls.json` (catalog id → https URL; anything else is dropped at load).
+
+CORS: `/api/v1/admin/*` accepts browser calls only from `ADMIN_PANEL_ORIGINS` (comma-separated; set per stage in `fly.toml` / `fly.production.toml`). Empty refuses every cross-origin admin call. For a local run of the admin panel (http://localhost:4000) against a local proxy, set in `genai-proxy-server/.env`:
+
+```
+ADMIN_PANEL_ORIGINS=http://localhost:4000
+```
+
+### Admin e2e
+
+A live run of the admin panel against the dev data needs four local pieces: an admin proxy, a customer proxy, the retrieval server and the panel. The recipe (ports, env, how the run signs in, the rules that keep it off shared settings, and the checks per page) is in `admin-panel/README.md` under "End-to-end test on the local stack". Env files for it stay in a scratch folder at mode 600, never in the repo.
+
 ## API Documentation (OpenAPI / Swagger)
 
 The OpenAPI spec is **generated from code at runtime** by the [Smiley4 ktor-openapi](https://github.com/SMILEY4/ktor-openapi-tools) plugin (installed in `Application.kt`). There is no separate YAML file to maintain and no codegen step:
@@ -197,7 +266,7 @@ An **action** is an internal generation flow the server runs on the user's behal
 - **Mappings**: the `RequestAgentMap` DDB table, keyed `(scope, requestType) → graphId`. Two scopes:
   - `SYSTEM` — the global default, managed in the admin panel ("Default Actions Mapping" page, `RequestAgentMapAdminService`). Mapping a graph transfers it to System ownership.
   - `<customerId>` — a per-user override, managed from the react app's Settings → Default Actions (`CustomerRequestAgentMapService`, `/api/v1/request-agents`). No ownership transfer; the user maps their own agents.
-- **Resolution**: `AgentResolutionService.resolve(requestType, customerId)` — customer scope → `SYSTEM` scope → bundled default, cached ~60s per (scope, requestType). Execution goes through `GenerationAgentExecutor` on the **customer's** AI keys; multi-node graphs run on the retrieval-server LangGraph runtime.
+- **Resolution**: `AgentResolutionService.resolve(requestType, customerId)` — customer scope → `SYSTEM` scope → bundled default, cached ~60s per (scope, requestType). Execution goes through `GenerationAgentExecutor` on the **customer's** AI keys; a customer with no key of their own runs on the platform key pool only when their profile's `accountClass` is `PAYGO` (keys of their `tier` and `ANY`), and admin-panel accounts on any platform key. Multi-node graphs run on the retrieval-server LangGraph runtime.
 - Note: the customer-chat **default agent is NOT an action** — chat serves the System graph flagged `isDefault=true` directly and never goes through this map.
 
 ### Adding a new action
@@ -230,6 +299,108 @@ Rules for new code:
   - A new vector-backed read needs the same check.
 - **Files are shared along forks.** A fork copies its messages' file references, so a file is deleted only once no conversation in its fork tree still references it.
 - **Agent scratch files expire.** Nothing records which conversation an agent's scratch folder belongs to. They're tagged `retention=scratch` and the attachments bucket expires them after a day; see `genai-proxy-server-cdk/lib/s3-stack.ts`.
+
+## DynamoDB access rules
+
+Every table is PAY_PER_REQUEST, so each read is paid for and adds latency. Rules for every repository, in the proxy and in the Python services:
+
+- **No `Scan` outside a scheduled job or a one-time migration.** Every read in a request path is a `GetItem`, a `BatchGetItem` or a `Query` on a table key or a GSI in the catalog below. The scans that exist are jobs: the weekly vendor-key probe over `CustomerVendorApiKeys`, the nightly Zilliz heartbeat over `CustomerVectorDBConfig`, and one-time migrations such as `MemoryRepository.scanUnversioned`.
+- **Every repository method names the key or index it uses in its KDoc** (docstring in Python), for example "One Query on `emailIndex` (PK email)". A reviewer should be able to check the access pattern without reading the request builder.
+- **List reads set a `ProjectionExpression`** naming only the attributes the caller uses.
+- **Reads are eventually consistent**, except a read whose result decides a conditional write that follows it: that read sets `consistentRead(true)`. GSI queries are always eventually consistent.
+- **Attribute names go through `#name` placeholders** when they are reserved words (`status`, `name`, `data`, …) or contain a dot (`extra.*`, see below): an unescaped dot is a map path.
+- **New tables and indexes go in `genai-proxy-server-cdk/lib/dynamodb-stack.ts`**, appended at the end of `dynamoDbTableList`. `FlyioIamStack` grants that list to the proxy and retrieval-server users in groups of 40 tables per managed policy (IAM caps a policy at 6,144 characters); appending keeps every existing table in its policy. CloudFormation adds one GSI per table per deploy, so two new indexes on one existing table ship in two deploys. Encoding lambdas get per-table grants by name in `encoding-server-cdk/lib/lambda-stack.ts`.
+- **After any table or index change**, run `npm run ddb-schema` in `genai-proxy-server-cdk` and commit `genai-proxy-server/src/test/resources/ddb-schema.json`. The proxy workflow runs `npm run ddb-schema:check` and fails on a stale file.
+
+### Access catalog (new and changed)
+
+| Table | Keys | New index or item | Access pattern it serves |
+| -- | -- | -- | -- |
+| `CustomerProfile` | PK `sub`, SK `client` | GSI `emailIndex` PK `emailLower`, projection `customerId`, `username`, `client`, `createdAt` | admin lookup by email (Customer usage) |
+| `CustomerProfile` |  | attributes `accountClass`, `tier` on the item | read free on the per-request profile read (System API keys) |
+| `SystemApiKeys` (new) | PK `keyId` | GSI `kindIndex` PK `kind`, SK `kindSort` = `vendor#status#keyId` | pool load: four queries, one per kind, at boot and on refresh; admin list by kind (System API keys) |
+| `SystemApiKeyUsage` (new) | PK `keyId`, SK `usageDate` | — | per-key usage, one query per key for the window, run in parallel, cached 60 s (System API keys) |
+| `CustomerPreferences` | PK `customerId` | items `#paygo-limits`, `SYSTEM#VENDOR_ALLOWLIST` (exists) | one `GetItem`, cached 30 s (System API keys, Admin panel redesign) |
+| `CustomerAIUsage` | PK `customerId`, SK `usageDate` | items `cap#{YYYY-MM}` and `cap#{YYYY-MM-DD}` kept with `ADD` by the same writers | FREE cap check: one `BatchGetItem` of two keys, cached 10 s per customer (System API keys) |
+| `CustomerAIUsage` |  | attributes `audioInputTokens`, `audioOutputTokens`, `extra.*` | per-customer usage page, one range query (Customer usage) |
+| `AdminAuditLog` (new) | PK `adminCustomerId`, SK `sk` = `ts#requestId`; GSI `targetIndex` PK `targetId`, SK `ts`; TTL `expiresAt`, 400 days | — | who changed what, by admin and by target |
+| `UsernameLookup` | PK `username` | exists | admin lookup by username (Customer usage) |
+
+The table and index names are constants in `constants.kt` (`SYSTEM_API_KEYS_TABLE`, `SYSTEM_API_KEYS_KIND_INDEX`, `SYSTEM_API_KEY_USAGE_TABLE`, `ADMIN_AUDIT_LOG_TABLE`, `ADMIN_AUDIT_LOG_TARGET_INDEX`, `CUSTOMER_PROFILE_EMAIL_GSI`, `CUSTOMER_PROFILE_EMAIL_LOWER_KEY`).
+
+`emailIndex` keys on `emailLower`, the email trimmed and lowercased (`CustomerProfileRepository.emailLowerOf`, the same comparison the admin allowlist makes), never on `email`:
+
+- DynamoDB refuses an empty string as an index key, so an item whose key attribute is `""` takes no write at all. Legacy rows may hold `email = ""`; keyed on `email`, they would stop accepting updates once the index exists.
+- Every writer that sets `email` also sets `emailLower`, and only when it is non-blank. Today that is onboarding alone. `email` itself is never written blank.
+- `findByEmail` normalizes its input the same way, so the lookup ignores case and surrounding spaces.
+- `ProfileEmailLowerBackfill` gives rows written before `emailLower` existed their value: on boot, in the background, once. It checks the marker item `SYSTEM#MIGRATION#PROFILE_EMAIL_LOWER` in `CustomerPreferences`, scans `CustomerProfile` (allowed: a one-time job), sets `emailLower` with `attribute_not_exists(emailLower)` and writes the marker. Instances racing are harmless, and a failure retries on the next boot.
+
+### `CustomerAIUsage` items
+
+One partition per customer; every item kind is told apart by its sort key (`usageDate`), all UTC:
+
+- **Rollup rows**, `{YYYY-MM-DD}#{category}#{vendor}#{dim3}`: one per day, category (`llm`, `embedding`, `vector_db`, `web_search`, `developer`), vendor and model, op type or search depth. Writers `ADD` their numeric deltas and `SET` `category`, `vendor`, `dim3`. `UsageRollupRepository.queryRange` reads a date window with one `Query` (`usageDate BETWEEN from AND "to~"`).
+- **What each category counts.** `llm`: `requestCount` (one per reply), tokens by bucket, `costUsd`, `reasoningCostUsd`. `embedding` (encoding library `record_embedding_usage`): `requestCount` = the vendor API calls one `create_embeddings` made, or the requests a finished Voyage batch job served; `totalTokens`, `costUsd`. `vector_db` (vendor `milvus`, dim3 the MilvusClient method): `opCount` for every call through `get_milvus_client` (`search`, `query`, `get`, `insert`, `upsert`, `delete`, `create_collection`, `drop_collection`, `has_collection`, `describe_collection`, `list_collections`, `flush`, …), failed ones included, local helpers (`create_schema`, `prepare_index_params`, `close`) not. A Lambda writes each op at once; the retrieval server adds them up in process and writes one `ADD opCount :n` per customer, day and op every 5 s from a background thread (and at exit), so a search waits on no usage write. `web_search` (vendor `tavily`, dim3 the depth): `requestCount` (searches) and `creditCount`.
+- **All-time developer key rows**, `total#developer#apikey#{keyId}`.
+- **Cap counters**, `cap#{YYYY-MM}` and `cap#{YYYY-MM-DD}` (UTC): `costUsd` (number, USD) and `requestCount` (number), LLM and embedding usage together, kept with `ADD` by the usage writers in the same post-response write (the first `ADD` creates the item), for every customer whatever their class, so a class or tier change counts the day already under way. One request is one LLM reply (one vendor's answer in a turn, a test run) or one embedding call. They carry no `category`, `vendor` or `dim3`. Writers: the proxy's `UsageRollupRepository.incrementLlmUsage` (`addCapUsage`, two `UpdateItem`s run beside the rollup write, `ADD #count :one, #cost :cost` with `#count` = `requestCount`, `#cost` = `costUsd`, the cost written as a plain decimal and left out when unpriced); the encoding library's `record_embedding_usage` (`ADD #count :n, #cost :cost`, `n` the vendor requests the call made: the API calls of one `create_embeddings`, or a finished Voyage batch job's requests for that customer; at once in a Lambda, off the caller's thread in the retrieval server). The FREE cap check reads both with one `BatchGetItem` (`PaygoCapRepository.getCounters`; in Python `paygo.read_counters`).
+- **Audio buckets** on LLM rows: `audioInputTokens`, `audioOutputTokens`, added like the other token counts.
+- **`extra.*` buckets** on LLM rows: a token count the vendor reports with no standard field is added as a top-level number attribute named `extra.<the vendor's name>` (`extra.accepted_prediction_tokens`, `extra.cache_5m`, …) in the same `UpdateItem`, always through a placeholder: `ADD #x0 :x0` with `#x0` = `extra.accepted_prediction_tokens`. `queryRange` returns them in `UsageRollupRow.metrics` under the full name (`UsageRollupRow.extraBuckets()` strips the prefix).
+- Both come from the message: the retrieval server normalizes each vendor's usage (`graph/token_usage.py`, see its development guide) and streams `audio_input_tokens`, `audio_output_tokens` and `extra`; `parseRetrievalEvent` / `usageExtras` read them into `Message.audioInputTokens`, `audioOutputTokens` and `extraTokens` (voice turns from the adapters' usage events), the message item keeps them, and `incrementLlmUsage` adds them through `addTokenBuckets`. `TokenBuckets.sanitize` gates every extra name (`^[A-Za-z][A-Za-z0-9_]{0,63}$`, positive counts, at most 32) before it becomes an attribute name. A chat turn's audio share is priced at the catalog's audio rates (`TokenUsageBreakdown.audioInputTokens` / `audioOutputTokens`).
+
+Sort keys starting with a letter (`cap#`, `total#`) sort after every date, so a date window never returns them.
+
+### FREE caps
+
+PAYGO FREE customers are stopped at a cap until it resets; PAID, BYOK and unclassified customers are never checked.
+
+- **The caps** live in one item of `CustomerPreferences`, `customerId = "#paygo-limits"`: `free` (map: `usdPerDay`, `usdPerMonth`, `requestsPerDay`, numbers), `updatedAt` (ISO-8601 UTC), `updatedBy` (admin customer id). A missing item or field means the default: $1.00 a day, $10.00 a month, 200 requests a day (`PaygoCapService.DEFAULT_FREE_CAPS`). Admins read and replace it with `GET` / `PUT /api/v1/admin/paygo-limits` (body `{"free": {"usdPerDay", "usdPerMonth", "requestsPerDay"}}`, each from 0; 0 stops every FREE request). The proxy caches it 30 s per process; a save applies at once on the instance that took it.
+- **The counters** are the `cap#` items above. Days and months are UTC: a day cap resets at the next UTC midnight, the month cap at midnight UTC on the first of the next month.
+- **The check** (`PaygoCapService.check`) runs before a chat turn starts (`GenerationOrchestrator.processTextGenerate*`, both routes, developer API keys included) and before every internal generation (`GenerationAgentExecutor`: titles, memory, personas). The customer's class comes from `CustomerAccountCache`, so a BYOK or PAID customer costs no read at all. For a FREE customer it is one `BatchGetItem` of their two counters, cached 10 s per customer and UTC day, and the caps from their 30 s cache, loaded at once on a miss. At or over any cap (`usdToday >= usdPerDay`, `usdMonth >= usdPerMonth`, `requestsToday >= requestsPerDay`; when several are reached the one that resets last is named) the request is refused: a chat route answers 429 with `LIMIT_REACHED`, params `cap` (`daily_usd` | `monthly_usd` | `daily_requests`) and `resetsAt` (ISO-8601 UTC), and `Retry-After` in seconds; an internal generation throws `PaygoLimitReachedException`, a `NoCustomerAIKeyException`, which its callers already skip silently (no title, no memory). Counters are written after each response, so a customer can pass a cap by what is in flight and by the last 10 s. A failed read lets the request through (counted as `result="error"`): a counters outage must not stop every FREE customer.
+- **`/onboard`** carries `usage` for PAYGO FREE customers only: `{usdToday, usdMonth, requestsToday, caps: {usdPerDay, usdPerMonth, requestsPerDay}, resetsAt, dayResetsAt, monthResetsAt, limitReached}`, where `resetsAt` is the reached cap's reset or else the next daily reset, and `limitReached` is the cap code or null. The admin lookup returns the same object for every customer it finds (one `BatchGetItem` for all of them), with `limitReached` only for FREE.
+- `NO_PLATFORM_KEY` is the code for a PAYGO request no platform key can serve.
+- **Python** (`encoding-library/src/encoding_library/utils/paygo.py`, shared by the retrieval server and the encoding lambdas) applies the same rules with the same reads and caches: class and tier from one Query on `customerIdIndex` (Limit 1, cached 60 s), the counters with one `BatchGetItem` (10 s per customer and UTC day) and `#paygo-limits` with one `GetItem` (30 s), a failed counter read letting the request through. Only PAYGO FREE customers are checked, before any key is picked: an embedding (`vendor_keys.resolve_embedding_key`) raises `EmbeddingLimitReached`, an `EmbeddingKeyMissing`, so the encode stops with nothing embedded and the record stays pending (`create-and-store` returns `code`, `parse-and-chunk` returns no batches, the Voyage accumulator leaves the note `pending`, the retrieval routes answer 409); an LLM call whose key the retrieval server resolves itself (`graph.credentials.resolve_credentials`: durable runs, helpers on another vendor) raises `LimitReached`, sent on the stream as `{"error", "code": "LIMIT_REACHED", "params": {"cap", "resetsAt"}, "error_type": "paygo"}`.
+
+### `SystemApiKeys` and `SystemApiKeyUsage` items
+
+`SystemApiKeys` holds one row per platform key (`SystemApiKeysRepository`, the in-memory `PlatformKeyPool` and `SystemApiKeyService`):
+
+- `aiVendor` is the lowercase provider id the retrieval server uses (`openai`, `anthropic`, `gemini`, `groq`, `voyage`, …), never the uppercase `AIVendor` name.
+- `kindSort` is `<aiVendor>#<status>#<keyId>` and is rewritten with every status change, in the same conditional `UpdateItem`.
+- `encryptedKey` is the KMS ciphertext; `keyLast4` is the only visible part. `tier` is `FREE`, `PAID` or `ANY`; `status` is `ACTIVE`, `STANDBY`, `RETIRING`, `RETIRED` or `INVALID`; `retireAt`, `lockedModel`, `validatedAt`, `lastUsedAt`, `invalidAt`, `invalidReason`, `migratedFrom`, `createdAt`/`By`, `updatedAt`/`By` are optional strings.
+- A key serves traffic while `ACTIVE`, or `RETIRING` until `retireAt`. Readers outside the proxy pick ACTIVE before RETIRING and treat a RETIRING row past `retireAt` as retired.
+
+`SystemApiKeyUsage` holds one item per key per UTC day, SK `usageDate` = `YYYY-MM-DD`. Every writer `ADD`s, so the first write of a day creates the item:
+
+- Day totals: `requestCount`, `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `costUsd` (the same rate-card and catalog arithmetic as the per-message cost).
+- The same counters per model, as top-level attributes named `model#<model>#<counter>` (`model#gpt-5-mini#inputTokens`), always through a placeholder (`ADD #m0 :v0`). A reader splits the name at the first and last `#`, so a model name may contain `#` or `.`.
+- `requestCount` and the model's `requestCount` go up by one per call; a count the call didn't report is left out.
+- Writers: `UsageRollupRepository.incrementLlmUsage` for a message with `platformKeyId` (a chat reply on the key the proxy picked), and `PlatformKeyUsageRecorder` for the proxy's own generations (titles, personas, memory). In Python, only keys a Python pool picked, which the proxy never learns: `usage_tracking.record_embedding_usage(..., platform_key_id=)` for every embedding call on a platform key (retrieval server and encoding lambdas: `requestCount` += the vendor requests, `inputTokens` = the embedding tokens, `costUsd`, at the batch rate for a Voyage batch job), and `usage_tracking.record_platform_key_llm_usage` for an LLM call the retrieval server ran on a key its pool picked (one request, the token buckets, `costUsd` from `AIModelCatalog` with the proxy's arithmetic, left out when unpriced). A call on the key the proxy named is never written in Python, and neither are LLM cap counters: the run's usage reaches the proxy, which writes them.
+
+### Platform keys in the Python services
+
+`encoding_library.utils.platform_keys.PlatformKeyPool` is the Python `PlatformKeyPool`: same table, same reads, same selection.
+
+- **Loading**: one `kindIndex` Query per kind (projected to the row attributes), the first time a kind is asked for and every 60 s after (a Lambda reloads on the next call; the retrieval server reloads in a background thread and warms LLM and EMBEDDING at boot). ACTIVE and RETIRING keys are decrypted through `secrets_cache.kms_decrypt` once per ciphertext. Nothing about a key is logged but its `keyId`.
+- **Selection** (`select(kind, vendor, tier, model)`): the caller's tier may use the key's (FREE: FREE or ANY; PAID: PAID or ANY; ANY: all), ACTIVE before RETIRING (a RETIRING row past `retireAt` is out), not cooling down, least recently picked in the process. A locked LLM key runs its locked model. EMBEDDING keys are picked with `exact_model`: a key locked to another model never embeds under this one, since vectors must match their collection's model; an encode adopts a lock up front instead (`vendor_keys.effective_embedding_model`, called by `parse-and-chunk`, the Voyage accumulator and the retrieval server's encode routes), so the chunk plan, the vectors and the collection all use the key's model.
+- **Who runs on it**: a customer's own key always wins. A PAYGO customer (FREE or PAID tier) or an admin-panel account (tier ANY) without one runs on the pool; BYOK and unclassified customers never do. No key fits: `NO_PLATFORM_KEY` (`EmbeddingNoPlatformKey` for embeddings, an `EmbeddingKeyMissing`; `NoPlatformKey` for LLM calls, sent on the stream as `{"error", "code": "NO_PLATFORM_KEY", "error_type": "paygo"}`).
+- **Vendor errors** on a key a Python pool picked: a 401 marks it INVALID with a conditional `UpdateItem` (from ACTIVE or RETIRING only, `kindSort` rewritten, `updatedBy` = `system`) and bumps `cacheVersionSystemKeys` on `SYSTEM#CACHE_VERSIONS`; a 429 cools it down for 30 s in the process. A key the proxy named is the proxy's to react to (it reads the stream's auth and rate-limit errors). `lastUsedAt` is written at most once a minute per key per process.
+- **Voyage batch jobs** are grouped per key and model: one job on a platform key holds every PAYGO customer it was picked for, a customer's own key only their notes. The job row names `platform_key_id` or `customer_id`; the poller polls on that key (a platform key whatever its status now) and splits the job's tokens and requests by customer (`voyage_batch.parse_batch_results_itemized`).
+- **Retrieval request contract**: `RetrieveRequest` and `RunRequest` take an optional `platform_key_id`, the key the proxy picked for `llm_provider`, sent only for platform keys. `/retrieve` (stateless) still carries the plaintext in `llm_credentials` as for own keys; `/runs` (checkpointed) carries only the id. An LLM call's credentials come, in order, from the request's `llm_credentials`, the key `platform_key_id` names (`graph.credentials.platform_key_credentials`: one GetItem by `keyId` per key per 60 s, an LLM key of the step's vendor that is ACTIVE, or RETIRING before `retireAt`), then `resolve_credentials` (the customer's own key, else for PAYGO a key the pool picks). A helper's child run on the same vendor inherits `platform_key_id`; one on another vendor resolves its own.
+
+### Contract tests on DynamoDB Local
+
+`src/test/kotlin/contract/` runs repositories against DynamoDB Local (`amazon/dynamodb-local`, through Testcontainers) with the tables created from `ddb-schema.json`, so key conditions, GSIs, projections and `ADD` semantics are exercised, not mocked. The tests are tagged `contract` and run with the rest of `./gradlew test`; `./gradlew test --tests 'com.genflowly.contract.*'` runs only them. They need a Docker daemon and fail without one.
+
+To cover a repository: call `DynamoDbLocal.recreate(<tables it touches>)` in `@BeforeTest` and pass `DynamoDbLocal.client` to the repository. The container starts once per test JVM.
+
+## Decrypting secrets (KMS)
+
+Every stored secret (customer vendor and embedding keys, vector DB endpoint and token, tool credentials, system keys) is a KMS ciphertext, and every decrypt reads through a process-local cache, so a secret costs one KMS `Decrypt` per process every 15 minutes at most instead of one per request:
+
+- **Kotlin proxy**: `KMSProvider.decrypt` goes through `providers/SecretsCache.kt`. Call `kmsProvider.decrypt(...)`; never call `KmsClient.decrypt` directly.
+- **Python (retrieval server, encoding lambdas)**: `encoding_library.utils.secrets_cache.kms_decrypt(ciphertext_b64, kms_client=None)`; never call boto3 `kms.decrypt` directly. The cache is module-level, so a warm lambda container and the retrieval server each keep theirs for the life of the process.
+
+Both caches key entries by the SHA-256 of the ciphertext and hold the plaintext in a buffer that is zeroed when the entry expires (15 minutes after its Decrypt) or is evicted (over 5,000 entries, oldest first). Concurrent misses for one ciphertext share one Decrypt; a failed Decrypt is never cached. Storing or rotating a secret writes a new ciphertext, so nothing needs invalidating. Nothing about a key (plaintext, ciphertext or its hash) is ever logged or used as a metric label. Metrics: `kms_decrypt_total{result}` and `secrets_cache_entries` (see the table below), charted in the "Secrets cache (KMS)" row of the Backend Services dashboard.
 
 ## Observability — metrics & logging conventions
 
@@ -303,7 +474,7 @@ and commit the regenerated dashboard JSONs. The script discovers proxy routes fr
 
 ### Dimensions (labels)
 
-Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`, `data_type`, `tool`, `direction`, `source` (+ an automatic `service`). The Python util silently drops anything else.
+Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`, `data_type`, `tool`, `direction`, `source`, `result` (+ an automatic `service`). The Python util silently drops anything else.
 
 **Never add `customer_id` (or any per-customer / per-request value) as a metric dimension.** Per-customer label values explode Prometheus series cardinality and CloudWatch per-metric billing. Customer context belongs in *logs* (structured field + request id), not metrics — per-customer cost/usage questions are answered from DynamoDB, not from dashboards.
 
@@ -319,7 +490,8 @@ Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`,
 | `vector_store_total` / `_duration_seconds` | status | store_embeddings lambda |
 | `vector_store_chunks_total` | data_type | store_embeddings lambda |
 | `vector_store_ddb_writeback_failure_total` | data_type | store_embeddings lambda |
-| `vector_store_skipped_total` | data_type, status (`missing_vector_db`\|`missing_key`) | create_and_store lambda — a batch ended without embedding because the customer has no vector DB or no embedding key |
+| `vector_store_skipped_total` | data_type, status (`missing_vector_db`\|`missing_key`\|`limit_reached`\|`no_platform_key`) | create_and_store and parse_and_chunk lambdas — an encode ended without embedding because the customer has no vector DB or no embedding key, is PAYGO FREE at a cap, or no platform key serves them (the record stays pending) |
+| `voyage_batch_paygo_stopped_total` | status (`limit_reached`\|`no_platform_key`) | Voyage accumulator lambda — a pending note left pending because its PAYGO customer is at a FREE cap or no platform key serves them |
 | `create_embeddings_total` / `_duration_seconds`, `embedding_chunks_total` | status | create_embeddings lambda |
 | `vector_retrieval_total` / `_duration_seconds` | status, source (`retrieve`\|`search`) | retrieval-server |
 | `embedding_failure_total` | source, model | retrieval-server |
@@ -350,6 +522,14 @@ Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`,
 | `graph_stale_serve_total` | — | retrieval-server graph_loader (DDB failure papered over by cache) |
 | `voice_session_total` / `voice_session_duration_seconds` | vendor, status (`ok`\|`error`\|`connect_failed`) | retrieval-server voice sessions |
 | `internal_client_total` / `_duration_seconds` | operation (path), status (`ok`\|`4xx`\|`5xx`\|`error`=transport failure, plus `not_configured` on skipped encoding calls) | Kotlin proxy shared HttpClient → retrieval/encoding servers |
+| `kms_decrypt_total` | result (`hit`\|`miss`\|`error`) | Kotlin proxy (`SecretsCache`), retrieval-server and encoding lambdas (`encoding_library.utils.secrets_cache`) — one per read of a KMS-encrypted secret: `hit` = served from the in-process cache (including a caller that joined an in-flight Decrypt), `miss` = a Decrypt call made, `error` = a Decrypt that failed. `miss` + `error` is the KMS traffic |
+| `secrets_cache_entries` (gauge) | — | Kotlin proxy, retrieval-server — decrypted secrets held in memory right now |
+| `paygo_cap_check_total` | result (`allowed`\|`limit_reached`\|`error`), source (`cached`\|`read`) | Kotlin proxy (`PaygoCapService`), retrieval-server and encoding lambdas (`encoding_library.utils.paygo`) — one per FREE cap check of a PAYGO FREE customer (other classes are never checked); `source="read"` are the counter reads, `error` a failed read that let the request through |
+| `platform_key_pool_refresh_total` | status (`ok`\|`error`) | Kotlin proxy (`PlatformKeyPool`), retrieval-server and encoding lambdas (`encoding_library.utils.platform_keys`, per kind loaded) — one per reload of the platform key pool (every 60 s, and when the SYSTEM_KEYS version moves) |
+| `platform_key_pool_keys` (gauge) | — | Kotlin proxy — platform keys decrypted and ready to pick (ACTIVE and RETIRING) |
+| `platform_key_invalidated_total` | kind (Kotlin only) | Kotlin proxy, retrieval-server and encoding lambdas — platform keys marked INVALID after the vendor rejected them (a generation, an embedding, a batch job or the catalog refresh) |
+| `platform_key_rate_limited_total` | — | Kotlin proxy, retrieval-server and encoding lambdas — platform keys put in a 30 s cool-down after a vendor rate limit |
+| `platform_key_retired_total` | — | Kotlin proxy — RETIRING platform keys the daily sweep retired |
 
 ### Python services (retrieval-server, encoding lambdas)
 

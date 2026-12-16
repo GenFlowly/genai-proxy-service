@@ -111,6 +111,7 @@ def _build_state(
         search_params=req.raw_data.search_params,
         similarity_threshold=req.raw_data.similarity_threshold,
         llm_credentials=req.llm_credentials,
+        platform_key_id=req.platform_key_id,
         llm_provider=req.llm_provider,
         llm_model=req.llm_model,
         llm_max_tokens=req.llm_max_tokens,

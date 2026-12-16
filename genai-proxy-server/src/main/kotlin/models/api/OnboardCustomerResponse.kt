@@ -24,7 +24,13 @@ data class OnboardCustomerResponse(
      * resource whose counter matches the one its cache was written at.
      * Null = versions unavailable this response; the client must refetch.
      */
-    val cacheVersions: CacheVersions? = null
+    val cacheVersions: CacheVersions? = null,
+    /** BYOK or PAYGO; null until the class migration reaches the account. */
+    val accountClass: String? = null,
+    /** FREE or PAID, for PAYGO. */
+    val tier: String? = null,
+    /** Usage against the FREE caps, for PAYGO FREE only. */
+    val usage: PaygoUsage? = null
 )
 
 @Serializable

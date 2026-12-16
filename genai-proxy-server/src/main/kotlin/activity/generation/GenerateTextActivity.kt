@@ -4,6 +4,7 @@ import com.genflowly.Routes
 import com.genflowly.messages.GenerationMessage
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
+import com.genflowly.utils.authenticatedAzp
 import com.genflowly.utils.bearerToken
 import com.genflowly.utils.developerApiKeyId
 import com.genflowly.utils.ensureAiDataConsent
@@ -125,7 +126,8 @@ fun Route.registerGenerateTextRoutes(
                         request.useLearnedPreferences,
                         request.agentId,
                         request.projectId,
-                        developerKeyId = call.developerApiKeyId()
+                        developerKeyId = call.developerApiKeyId(),
+                        adminPanel = customerProfileService.isAdminPanelToken(call.authenticatedAzp())
                     )
 
                 val generateTextResponseList =

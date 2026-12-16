@@ -49,6 +49,8 @@ class ContentReportService(
     private val purgeRepository: PurgeRepository,
     private val shareRepository: ShareRepository,
     private val snsNotifier: SnsNotifier,
+    /** Bumps REPORTS when a report is filed or resolved, so the admin panel's cached list goes stale. */
+    private val cacheVersionService: CacheVersionService? = null,
     private val clock: () -> Instant = Instant::now
 ) {
     private val logger = LoggerFactory.getLogger(ContentReportService::class.java)
@@ -76,7 +78,10 @@ class ContentReportService(
             createdAt = clock().toString()
         )
         val created = reportRepository.createIfAbsent(report)
-        if (created) emailSupport(report)
+        if (created) {
+            bumpReports()
+            emailSupport(report)
+        }
         return created
     }
 
@@ -110,6 +115,27 @@ class ContentReportService(
         val report = reportRepository.get(entityId, reporterCustomerId) ?: throw ReportNotFoundException()
         val note = request.note?.trim()?.takeIf { it.isNotEmpty() }
         val now = clock().toString()
+        try {
+            applyResolution(adminCustomerId, report, request, note, now)
+        } finally {
+            // MAKE_PRIVATE resolves report by report, so a failure part-way has still changed some.
+            bumpReports()
+        }
+        logger.info("Admin {} applied {} to the report on {}", adminCustomerId, request.action, entityId)
+    }
+
+    private suspend fun bumpReports() {
+        cacheVersionService?.bumpSystem(com.genflowly.repository.CacheVersionRepository.Resource.REPORTS)
+    }
+
+    private suspend fun applyResolution(
+        adminCustomerId: String,
+        report: ContentReportResponse,
+        request: ResolveContentReportRequest,
+        note: String?,
+        now: String,
+    ) {
+        val entityId = report.entityId
         when (request.action) {
             ReportAction.DISMISS -> resolve(report, ReportResolution.DISMISSED, note, adminCustomerId, now)
             ReportAction.RESOLVE -> resolve(report, ReportResolution.RESOLVED, note, adminCustomerId, now)
@@ -124,7 +150,6 @@ class ContentReportService(
                 }
             }
         }
-        logger.info("Admin {} applied {} to the report on {}", adminCustomerId, request.action, entityId)
     }
 
     private suspend fun resolve(report: ContentReportResponse, resolution: ReportResolution, note: String?, admin: String, now: String) {
@@ -209,7 +234,7 @@ class ContentReportService(
 
     companion object {
         const val MAX_DETAILS_CHARS = 1000
-        const val MAX_PAGE_SIZE = 100
+        const val MAX_PAGE_SIZE = com.genflowly.utils.PageCursor.MAX_LIMIT
         private const val MAX_SNAPSHOT_CHARS = 8000
         private const val MAX_EMAIL_SNAPSHOT_CHARS = 2000
     }

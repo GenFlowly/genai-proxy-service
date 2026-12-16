@@ -21,6 +21,22 @@ from encoding_library.utils.vector_db import (
 
 logger = logging.getLogger(__name__)
 
+
+def _encode_model(customer_id: str, model_type: Optional[str], model_name: Optional[str]) -> tuple:
+    """The (model_type, model_name) an encode runs on: resolve_model, then
+    for a customer on platform keys a key's locked model
+    (vendor_keys.effective_embedding_model), so the vectors and their
+    collection match the key. A failed read keeps the model asked for; the
+    key resolution then reports the problem."""
+    from encoding_library.utils.vendor_keys import effective_embedding_model
+
+    resolved = resolve_model(model_type, model_name)
+    try:
+        return effective_embedding_model(customer_id, *resolved)
+    except Exception as e:
+        logger.warning("Embedding model lock not read for customer=%s (%s)", customer_id, type(e).__name__)
+        return resolved
+
 # Customer ids are generated ids; anything else could widen the legacy
 # '{customer_id}_' collection prefix to other tenants' collections.
 CUSTOMER_ID_PATTERN = re.compile(r"[A-Za-z0-9-]{1,64}")
@@ -204,7 +220,7 @@ def encode_memory(req: EncodeMemoryRequest):
     from encoding_library.utils.embedding_utils import EmbeddingKeyMissing, create_embeddings
     from graph.nodes.retrieval import customer_embedding_model
 
-    model_type, model_name = resolve_model(req.model_type, req.model_name)
+    model_type, model_name = _encode_model(req.customer_id, req.model_type, req.model_name)
     collection_name = shared_collection_name("memory", model_name)
     logger.info(
         "Encoding memory — customer=%s memory_key=%s collection=%s",
@@ -320,7 +336,7 @@ def encode_conversation(req: EncodeConversationRequest):
     from encoding_library.utils.model_registry import get_chunking_params
     from graph.nodes.retrieval import customer_embedding_model
 
-    model_type, model_name = resolve_model(req.model_type, req.model_name)
+    model_type, model_name = _encode_model(req.customer_id, req.model_type, req.model_name)
     collection_name = shared_collection_name("conversation", model_name)
     logger.info(
         "Encoding conversation exchange — customer=%s message_key=%s collection=%s",

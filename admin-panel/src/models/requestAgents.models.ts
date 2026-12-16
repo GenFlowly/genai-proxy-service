@@ -50,6 +50,8 @@ export interface CreateAgentRequest {
     maxTokens?: number | null
     /** Reasoning effort pinned on the node (none|low|medium|high); omit for vendor default. */
     thinkingLevel?: string | null
+    /** Agent category; the server defaults to CONVERSATION. */
+    category?: string
 }
 
 export interface AgentNodeResponse {
@@ -67,10 +69,20 @@ export interface AgentResponse {
     maxIterations: number
     edges: string
     nodes: AgentNodeResponse[]
+    /** Editor canvas layout JSON; null when never saved from the editor. */
+    layout?: string | null
+    /** The agent's name for the person's message; null reads "Prompt". */
+    inputName?: string | null
+    /** Published by the System (every customer sees it); false for agents this admin account owns. */
+    isSystem?: boolean
+    /** A System agent imported from a bundled template, for accounts to start from. */
+    isTemplate?: boolean
     /** Always resolved server-side; defaults to CONVERSATION on older rows. */
     category?: string
     createdAt?: string | null
     updatedAt?: string | null
+    /** The published version: what chats run. */
+    version?: number
 }
 
 export interface GetCustomerAgentsResponse {
@@ -87,6 +99,27 @@ export interface UpdateAgentNodePatch {
 export interface UpdateAgentRequest {
     name?: string
     nodes?: UpdateAgentNodePatch[]
+}
+
+/** A node of POST /v1/agents/graph; entryPoint, edges and layout name nodes by tempId. */
+export interface NewAgentNode {
+    tempId: string
+    nodeType: string
+    name: string
+    config: string
+}
+
+/** POST /v1/agents/graph: a multi-step agent owned by the caller. */
+export interface CreateGraphAgentRequest {
+    name: string
+    maxIterations: number
+    entryPoint: string
+    edges: string
+    layout?: string | null
+    inputName?: string | null
+    isDefault: boolean
+    category?: string
+    nodes: NewAgentNode[]
 }
 
 /** Parsed shape of a GENERATION node's config JSON (snake_case on the wire). */

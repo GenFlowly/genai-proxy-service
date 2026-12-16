@@ -1,4 +1,5 @@
 import { endpoints } from '../config/endpoints'
+import { apiFetch } from '../api/client'
 
 export type ReportStatus = 'OPEN' | 'RESOLVED'
 export type ReportAction = 'DISMISS' | 'MAKE_PRIVATE' | 'RESOLVE'
@@ -29,42 +30,18 @@ export interface ListContentReportsResponse {
     openCount: number
 }
 
-async function assertOk(response: Response, action: string): Promise<void> {
-    if (response.ok) return
-    if (response.status === 403) {
-        throw new Error('Admin access required — your account is not on the admin allowlist.')
-    }
-    const reason = await response
-        .json()
-        .then((body) => body?.error as string | undefined)
-        .catch(() => undefined)
-    throw new Error(reason ?? `${action} failed: ${response.status} ${response.statusText}`)
-}
-
-export async function listContentReports(
-    token: string,
+export function listContentReports(
     status: ReportStatus,
     cursor: string | null,
     limit = 25
 ): Promise<ListContentReportsResponse> {
     const query = new URLSearchParams({ status, limit: String(limit), ...(cursor ? { cursor } : {}) })
-    const response = await fetch(`${endpoints.adminReports}?${query}`, {
-        headers: { Authorization: `Bearer ${token}` },
-    })
-    await assertOk(response, 'Loading reports')
-    return response.json()
+    return apiFetch<ListContentReportsResponse>(`${endpoints.adminReports}?${query}`)
 }
 
-export async function resolveContentReport(
-    token: string,
-    report: ContentReport,
-    action: ReportAction,
-    note: string
-): Promise<void> {
-    const response = await fetch(endpoints.adminReport(report.entityId, report.reporterCustomerId), {
+export async function resolveContentReport(report: ContentReport, action: ReportAction, note: string): Promise<void> {
+    await apiFetch(endpoints.adminReport(report.entityId, report.reporterCustomerId), {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action, ...(note.trim() ? { note: note.trim() } : {}) }),
+        body: { action, ...(note.trim() ? { note: note.trim() } : {}) },
     })
-    await assertOk(response, 'Updating the report')
 }

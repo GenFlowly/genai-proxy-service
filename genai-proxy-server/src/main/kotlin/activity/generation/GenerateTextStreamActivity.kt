@@ -3,6 +3,7 @@ package com.genflowly.activity.generation
 import com.genflowly.ResponseHeaders
 import com.genflowly.Routes
 import com.genflowly.service.CustomerProfileService
+import com.genflowly.utils.authenticatedAzp
 import com.genflowly.utils.bearerToken
 import com.genflowly.utils.desktopRunnerId
 import com.genflowly.utils.developerApiKeyId
@@ -129,6 +130,7 @@ fun Route.registerGenerateTextStreamRoutes(
                     developerKeyId = call.developerApiKeyId(),
                     testRun = request.testRun,
                     runnerId = desktopRunnerId(call.request.headers[HttpHeaders.UserAgent]),
+                    adminPanel = customerProfileService.isAdminPanelToken(call.authenticatedAzp()),
                 )
 
                 call.response.header(ResponseHeaders.CONVERSATION_ID, streamResult.conversationId)

@@ -1,0 +1,150 @@
+package com.genflowly.contract
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import org.testcontainers.containers.GenericContainer
+import org.testcontainers.utility.DockerImageName
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
+import software.amazon.awssdk.regions.Region
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient
+import software.amazon.awssdk.services.dynamodb.model.AttributeDefinition
+import software.amazon.awssdk.services.dynamodb.model.BillingMode
+import software.amazon.awssdk.services.dynamodb.model.CreateTableRequest
+import software.amazon.awssdk.services.dynamodb.model.GlobalSecondaryIndex
+import software.amazon.awssdk.services.dynamodb.model.KeySchemaElement
+import software.amazon.awssdk.services.dynamodb.model.Projection
+import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException
+import software.amazon.awssdk.services.dynamodb.model.TimeToLiveSpecification
+import java.net.URI
+
+/**
+ * DynamoDB Local in Docker (Testcontainers), shared by every contract test in
+ * the JVM, with tables created from `ddb-schema.json`: the key schemas, GSIs
+ * and TTL attributes exported from the CDK stack (`npm run ddb-schema` in
+ * genai-proxy-server-cdk; CI fails when the file is stale). Repositories run
+ * against real key conditions and index projections instead of mocks.
+ *
+ * Without a Docker daemon the container fails to start and every contract
+ * test fails with Testcontainers' "Could not find a valid Docker
+ * environment"; the suite never skips.
+ *
+ * Usage: call [recreate] with the tables a test touches in its setup, then
+ * hand [client] to the repository under test.
+ */
+object DynamoDbLocal {
+    const val IMAGE = "amazon/dynamodb-local:3.3.2"
+    private const val PORT = 8000
+
+    private class Container : GenericContainer<Container>(DockerImageName.parse(IMAGE))
+
+    private val container: Container by lazy {
+        Container()
+            .withExposedPorts(PORT)
+            .withCommand("-jar", "DynamoDBLocal.jar", "-inMemory", "-sharedDb")
+            .also { it.start() }
+    }
+
+    val client: DynamoDbClient by lazy {
+        DynamoDbClient.builder()
+            .endpointOverride(URI.create("http://${container.host}:${container.getMappedPort(PORT)}"))
+            .region(Region.US_EAST_1)
+            .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("local", "local")))
+            .build()
+    }
+
+    /** Every table the CDK stack defines, by table name. */
+    val schema: Map<String, TableSchema> by lazy {
+        val text = DynamoDbLocal::class.java.getResource("/ddb-schema.json")?.readText()
+            ?: error("ddb-schema.json is missing from the test resources")
+        Json.decodeFromString<SchemaFile>(text).tables.associateBy { it.tableName }
+    }
+
+    /** Drops [tableNames] where they exist and creates them empty from [schema]. */
+    fun recreate(vararg tableNames: String) {
+        tableNames.forEach { name ->
+            val table = schema[name] ?: error("$name is not in ddb-schema.json")
+            try {
+                client.deleteTable { it.tableName(name) }
+            } catch (_: ResourceNotFoundException) {
+            }
+            client.createTable(table.toCreateTableRequest())
+            client.waiter().waitUntilTableExists { it.tableName(name) }
+            table.timeToLiveAttribute?.let { attribute ->
+                client.updateTimeToLive {
+                    it.tableName(name).timeToLiveSpecification(
+                        TimeToLiveSpecification.builder().attributeName(attribute).enabled(true).build()
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Serializable
+private data class SchemaFile(val tables: List<TableSchema>)
+
+@Serializable
+data class TableSchema(
+    @SerialName("TableName") val tableName: String,
+    @SerialName("AttributeDefinitions") val attributeDefinitions: List<AttributeSchema>,
+    @SerialName("KeySchema") val keySchema: List<KeySchema>,
+    @SerialName("GlobalSecondaryIndexes") val globalSecondaryIndexes: List<IndexSchema> = emptyList(),
+    @SerialName("TimeToLiveAttribute") val timeToLiveAttribute: String? = null,
+) {
+    fun index(name: String): IndexSchema =
+        globalSecondaryIndexes.firstOrNull { it.indexName == name } ?: error("$tableName has no index $name")
+
+    fun toCreateTableRequest(): CreateTableRequest {
+        val builder = CreateTableRequest.builder()
+            .tableName(tableName)
+            .billingMode(BillingMode.PAY_PER_REQUEST)
+            .attributeDefinitions(attributeDefinitions.map {
+                AttributeDefinition.builder().attributeName(it.attributeName).attributeType(it.attributeType).build()
+            })
+            .keySchema(keySchema.map { it.toElement() })
+        if (globalSecondaryIndexes.isNotEmpty()) {
+            builder.globalSecondaryIndexes(globalSecondaryIndexes.map { index ->
+                GlobalSecondaryIndex.builder()
+                    .indexName(index.indexName)
+                    .keySchema(index.keySchema.map { it.toElement() })
+                    .projection(
+                        Projection.builder()
+                            .projectionType(index.projection.projectionType)
+                            .apply { index.projection.nonKeyAttributes?.let { nonKeyAttributes(it) } }
+                            .build()
+                    )
+                    .build()
+            })
+        }
+        return builder.build()
+    }
+}
+
+@Serializable
+data class AttributeSchema(
+    @SerialName("AttributeName") val attributeName: String,
+    @SerialName("AttributeType") val attributeType: String,
+)
+
+@Serializable
+data class KeySchema(
+    @SerialName("AttributeName") val attributeName: String,
+    @SerialName("KeyType") val keyType: String,
+) {
+    fun toElement(): KeySchemaElement = KeySchemaElement.builder().attributeName(attributeName).keyType(keyType).build()
+}
+
+@Serializable
+data class IndexSchema(
+    @SerialName("IndexName") val indexName: String,
+    @SerialName("KeySchema") val keySchema: List<KeySchema>,
+    @SerialName("Projection") val projection: ProjectionSchema,
+)
+
+@Serializable
+data class ProjectionSchema(
+    @SerialName("ProjectionType") val projectionType: String,
+    @SerialName("NonKeyAttributes") val nonKeyAttributes: List<String>? = null,
+)

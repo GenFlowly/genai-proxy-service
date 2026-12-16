@@ -17,7 +17,11 @@ export interface DefaultGraphResponse {
     maxIterations: number
     edges: string
     layout?: string | null
+    /** The agent's name for the person's message; null reads "Prompt". */
+    inputName?: string | null
     isSystem: boolean
+    /** Agent category; always resolved server-side. */
+    category?: string
     nodes: DefaultGraphNodeResponse[]
     createdAt?: string | null
     updatedAt?: string | null
@@ -49,9 +53,12 @@ export interface UpdateDefaultGraphNodePatch {
     config?: string
 }
 
-/** Partial update for PUT /admin/default-graph — absent fields keep their values. */
+/** Partial update for PUT /admin/default-graph and PUT /agents/{graphId} — absent fields keep their values. */
 export interface UpdateDefaultGraphRequest {
     name?: string
+    /** Blank clears it (the message reads "Prompt" again). */
+    inputName?: string
+    category?: string
     maxIterations?: number
     entryPoint?: string
     edges?: string

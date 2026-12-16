@@ -14,6 +14,7 @@ import com.genflowly.models.api.ReportStatus
 import com.genflowly.models.api.ReportedEntityType
 import com.genflowly.models.api.ResolveContentReportRequest
 import com.genflowly.providers.SnsNotifier
+import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.repository.ContentReportRepository
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerProfileRepository
@@ -45,7 +46,10 @@ class ContentReportServiceTest {
     private val sns = mockk<SnsNotifier>(relaxed = true)
     private val now = Instant.parse("2026-11-08T10:00:00Z")
     private val shares = mockk<ShareRepository>(relaxed = true)
-    private val service = ContentReportService(reports, conversationService, conversations, instructionService, instructions, profiles, purge, shares, sns) { now }
+    private val cacheVersions = mockk<CacheVersionService>(relaxed = true)
+    private val service = ContentReportService(
+        reports, conversationService, conversations, instructionService, instructions, profiles, purge, shares, sns, cacheVersions
+    ) { now }
 
     private val owner = "CU-OWNER"
     private val reporter = "CU-REPORTER"
@@ -87,6 +91,7 @@ class ContentReportServiceTest {
             assertTrue(contentSnapshot.contains("hi there") && contentSnapshot.contains("hello"))
         }
         coVerify { sns.notifySupport(match { it.contains("conversation") && it.contains("harassment") }, any()) }
+        coVerify(exactly = 1) { cacheVersions.bumpSystem(CacheVersionRepository.Resource.REPORTS) }
     }
 
     @Test
@@ -97,6 +102,7 @@ class ContentReportServiceTest {
         assertFalse(service.createReport(reporter, request))
 
         coVerify(exactly = 0) { sns.notifySupport(any(), any()) }
+        coVerify(exactly = 0) { cacheVersions.bumpSystem(any()) }
     }
 
     @Test
@@ -156,6 +162,7 @@ class ContentReportServiceTest {
 
         coVerify { reports.resolveIfOpen(conv, reporter, ReportResolution.DISMISSED, "no issue", "admin", now.toString()) }
         coVerify(exactly = 0) { purge.deleteConversationShares(any()) }
+        coVerify(exactly = 1) { cacheVersions.bumpSystem(CacheVersionRepository.Resource.REPORTS) }
     }
 
     @Test

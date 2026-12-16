@@ -5,6 +5,7 @@ import com.genflowly.DynamoDBConstants.LOCAL_MCP_SERVERS_TABLE
 import com.genflowly.activity.coding.registerCodingPreferenceRoutes
 import com.genflowly.activity.coding.registerLocalMcpServerRoutes
 import com.genflowly.activity.customer.registerConnectorsRoutes
+import com.genflowly.contract.DynamoDbLocal
 import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.models.ShareRole
 import com.genflowly.models.api.CustomerTool
@@ -53,19 +54,9 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import mu.KotlinLogging
-import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeEach
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
-import software.amazon.awssdk.regions.Region
+import org.junit.jupiter.api.Tag
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
-import software.amazon.awssdk.services.dynamodb.model.AttributeDefinition
-import software.amazon.awssdk.services.dynamodb.model.BillingMode
-import software.amazon.awssdk.services.dynamodb.model.KeySchemaElement
-import software.amazon.awssdk.services.dynamodb.model.KeyType
-import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException
-import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType
-import java.net.URI
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -74,13 +65,12 @@ import kotlin.test.assertTrue
 
 /**
  * Local MCP servers and the servers a coding preference allows, through the routes, the real
- * services and repositories, and DynamoDB Local with the CDK tables' keys. Runs when
- * DYNAMODB_LOCAL_ENDPOINT is set, else skips.
+ * services and repositories, and DynamoDB Local with the CDK tables' keys ([DynamoDbLocal]).
  */
+@Tag("contract")
 class LocalMcpServerRoutesTest {
 
-    private val endpoint: String? = System.getenv("DYNAMODB_LOCAL_ENDPOINT")
-    private lateinit var dynamo: DynamoDbClient
+    private val dynamo: DynamoDbClient = DynamoDbLocal.client
     private val customerTools = mockk<CustomerToolsRepository>(relaxed = true)
     private val github = CustomerTool(
         name = "mcp-github", description = "GitHub, over MCP.", parameters = "", provider = "mcp",
@@ -94,35 +84,9 @@ class LocalMcpServerRoutesTest {
 
     @BeforeEach
     fun setUp() {
-        assumeTrue(!endpoint.isNullOrBlank(), "DYNAMODB_LOCAL_ENDPOINT is not set")
-        dynamo = DynamoDbClient.builder()
-            .endpointOverride(URI(endpoint!!))
-            .region(Region.US_EAST_1)
-            .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("local", "local")))
-            .build()
-        table(LOCAL_MCP_SERVERS_TABLE, "serverId")
-        table(CODING_PREFERENCES_TABLE, "scope")
+        DynamoDbLocal.recreate(LOCAL_MCP_SERVERS_TABLE, CODING_PREFERENCES_TABLE)
         coEvery { customerTools.listCustomerTools("CU-A") } returns listOf(github)
         coEvery { customerTools.listCustomerTools("CU-B") } returns emptyList()
-    }
-
-    private fun table(name: String, sortKey: String) {
-        try {
-            dynamo.deleteTable { it.tableName(name) }
-        } catch (_: ResourceNotFoundException) {
-        }
-        dynamo.createTable { table ->
-            table.tableName(name)
-                .billingMode(BillingMode.PAY_PER_REQUEST)
-                .attributeDefinitions(
-                    AttributeDefinition.builder().attributeName("customerId").attributeType(ScalarAttributeType.S).build(),
-                    AttributeDefinition.builder().attributeName(sortKey).attributeType(ScalarAttributeType.S).build(),
-                )
-                .keySchema(
-                    KeySchemaElement.builder().attributeName("customerId").keyType(KeyType.HASH).build(),
-                    KeySchemaElement.builder().attributeName(sortKey).keyType(KeyType.RANGE).build(),
-                )
-        }
     }
 
     private fun ApplicationTestBuilder.setUp() {

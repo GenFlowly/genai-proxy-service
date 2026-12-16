@@ -6,9 +6,11 @@ from typing import Dict, Any
 from encoding_library.chunkers.enums import ChunkingType
 from encoding_library.models.memory_request_internal_state import MemoryRequestInternalState
 from encoding_library.processors.processor_factory import ProcessorFactory
-from encoding_library.observability import set_request_id, setup_logging, track
+from encoding_library.observability import count, set_request_id, setup_logging, track
 from encoding_library.utils.embedding_utils import create_chunks, get_embedding_model_for_customer
 from encoding_library.utils.model_registry import get_chunking_params
+from encoding_library.utils.paygo import PaygoRefusal, require_within_caps
+from encoding_library.utils.vendor_keys import effective_embedding_model
 
 from services.content_logging import default_log_level
 from services.content_source import content_sha256, is_source_backed, load_raw_data, to_pointer_state
@@ -17,6 +19,14 @@ setup_logging("encoding-server", level=default_log_level())
 logger = logging.getLogger()
 
 BATCH_SIZE = int(os.environ.get('BATCH_SIZE', 25))
+
+
+def _stopped(state: MemoryRequestInternalState, refusal: PaygoRefusal) -> Dict[str, Any]:
+    """No batches: a PAYGO encode that can't run now (a FREE cap, no platform
+    key) ends here, the record left pending; `code` names why."""
+    count("vector_store_skipped_total", data_type=state.data_type, status=refusal.code.lower())
+    logger.warning(f"Not encoding {state.data_type}: {refusal.code}")
+    return {"batches": [], "code": refusal.code}
 
 
 @track("parse_and_chunk")
@@ -37,6 +47,22 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         memory_request_internal_state = MemoryRequestInternalState.from_dict(event)
         set_request_id(memory_request_internal_state.request_id)
 
+        # PAYGO: a FREE customer at a cap is stopped before any work, and an
+        # encode that will run on a platform key locked to a model runs on
+        # that model from here on (chunk plan, vectors, collection).
+        try:
+            require_within_caps(memory_request_internal_state.customer_id)
+        except PaygoRefusal as e:
+            return _stopped(memory_request_internal_state, e)
+        (
+            memory_request_internal_state.model_type,
+            memory_request_internal_state.model_name,
+        ) = effective_embedding_model(
+            memory_request_internal_state.customer_id,
+            memory_request_internal_state.model_type,
+            memory_request_internal_state.model_name,
+        )
+
         source_backed = is_source_backed(memory_request_internal_state.data_type)
         if source_backed:
             raw_data = load_raw_data(memory_request_internal_state)
@@ -52,11 +78,14 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         chunking_type = memory_request_internal_state.chunking_type or ChunkingType.RECURSIVE.value
         encoder = None
         if chunking_type == ChunkingType.SEMANTIC.value:
-            encoder = get_embedding_model_for_customer(
-                memory_request_internal_state.customer_id,
-                memory_request_internal_state.model_type,
-                memory_request_internal_state.model_name,
-            )
+            try:
+                encoder = get_embedding_model_for_customer(
+                    memory_request_internal_state.customer_id,
+                    memory_request_internal_state.model_type,
+                    memory_request_internal_state.model_name,
+                )
+            except PaygoRefusal as e:
+                return _stopped(memory_request_internal_state, e)
         # Request overrides win; otherwise per-model values from the
         # EmbeddingModelRegistry table (falling back to code defaults)
         chunk_size, chunk_overlap = get_chunking_params(

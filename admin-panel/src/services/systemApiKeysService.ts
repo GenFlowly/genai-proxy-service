@@ -1,79 +1,60 @@
 import { endpoints } from '../config/endpoints'
+import { apiFetch } from '../api/client'
 import {
-    GetSystemVendorApiKeyStatusListResponse,
-    StoreSystemVendorApiKeyRequest,
-    StoreSystemVendorApiKeyResponse,
-    StoreSystemVendorConfigRequest,
+    CreateSystemApiKeyRequest,
+    PatchSystemApiKeyRequest,
+    ProviderCatalogResponse,
+    RetireSystemApiKeyRequest,
+    RotateSystemApiKeyRequest,
+    RotateSystemApiKeyResponse,
+    SystemApiKey,
+    SystemApiKeyListResponse,
+    SystemApiKeyUsageResponse,
+    SystemKeyKind,
     SystemVendorModelsResponse,
+    ValidateSystemApiKeyResponse,
 } from '../models/systemApiKeys.models'
 
-async function assertOk(response: Response, action: string): Promise<void> {
-    if (response.ok) return
-    if (response.status === 403) {
-        throw new Error('Admin access required — your account is not on the admin allowlist.')
-    }
-    throw new Error(`${action} failed: ${response.status} ${response.statusText}`)
+/** The platform keys of [kind], grouped by vendor, each with its 30-day and month-to-date usage. */
+export function listSystemApiKeys(kind: SystemKeyKind): Promise<SystemApiKeyListResponse> {
+    return apiFetch<SystemApiKeyListResponse>(endpoints.systemApiKeysOfKind(kind))
 }
 
-export async function getSystemApiKeyStatuses(
-    token: string
-): Promise<GetSystemVendorApiKeyStatusListResponse> {
-    const response = await fetch(endpoints.systemApiKeys, {
-        headers: { Authorization: `Bearer ${token}` },
-    })
-    await assertOk(response, 'Loading system API key statuses')
-    return response.json()
+/**
+ * Checks the key with its vendor, then stores it ACTIVE. The key travels only in this request's
+ * body; the panel never keeps, logs or caches it.
+ */
+export function createSystemApiKey(payload: CreateSystemApiKeyRequest): Promise<SystemApiKey> {
+    return apiFetch<SystemApiKey>(endpoints.systemApiKeys, { method: 'POST', body: payload })
 }
 
-export async function storeSystemApiKey(
-    token: string,
-    payload: StoreSystemVendorApiKeyRequest
-): Promise<StoreSystemVendorApiKeyResponse> {
-    const response = await fetch(endpoints.systemApiKeys, {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(payload),
-    })
-    await assertOk(response, `Saving key for ${payload.aiVendor}`)
-    return response.json()
+export function patchSystemApiKey(keyId: string, patch: PatchSystemApiKeyRequest): Promise<SystemApiKey> {
+    return apiFetch<SystemApiKey>(endpoints.systemApiKey(keyId), { method: 'PATCH', body: patch })
 }
 
-export async function getSystemVendorModels(
-    token: string,
-    aiVendor: string
-): Promise<SystemVendorModelsResponse> {
-    const response = await fetch(endpoints.systemApiKeyModels(aiVendor), {
-        headers: { Authorization: `Bearer ${token}` },
-    })
-    await assertOk(response, `Loading models for ${aiVendor}`)
-    return response.json()
+export function validateSystemApiKey(keyId: string): Promise<ValidateSystemApiKeyResponse> {
+    return apiFetch<ValidateSystemApiKeyResponse>(endpoints.systemApiKeyAction(keyId, 'validate'), { method: 'POST' })
 }
 
-export async function storeSystemVendorConfig(
-    token: string,
-    payload: StoreSystemVendorConfigRequest
-): Promise<void> {
-    const response = await fetch(endpoints.systemApiKeyConfig, {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(payload),
-    })
-    await assertOk(response, `Saving configuration for ${payload.aiVendor}`)
+/** Replaces [keyId] with a new key, which travels only in this request's body. */
+export function rotateSystemApiKey(keyId: string, payload: RotateSystemApiKeyRequest): Promise<RotateSystemApiKeyResponse> {
+    return apiFetch<RotateSystemApiKeyResponse>(endpoints.systemApiKeyAction(keyId, 'rotate'), { method: 'POST', body: payload })
 }
 
-export async function deleteSystemApiKey(
-    token: string,
-    aiVendor: string
-): Promise<void> {
-    const response = await fetch(endpoints.systemApiKey(aiVendor), {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
-    })
-    await assertOk(response, `Deleting key for ${aiVendor}`)
+export function retireSystemApiKey(keyId: string, payload: RetireSystemApiKeyRequest = {}): Promise<SystemApiKey> {
+    return apiFetch<SystemApiKey>(endpoints.systemApiKeyAction(keyId, 'retire'), { method: 'POST', body: payload })
+}
+
+export function getSystemApiKeyUsage(keyId: string, days: number): Promise<SystemApiKeyUsageResponse> {
+    return apiFetch<SystemApiKeyUsageResponse>(endpoints.systemApiKeyUsage(keyId, days))
+}
+
+/** A vendor's models through one of its active LLM keys (the agent editor's model field). */
+export function getSystemVendorModels(aiVendor: string): Promise<SystemVendorModelsResponse> {
+    return apiFetch<SystemVendorModelsResponse>(endpoints.systemApiKeyModels(aiVendor))
+}
+
+/** The provider catalog with each vendor's chat models: what an LLM key's lock must name. */
+export function getProviderCatalog(): Promise<ProviderCatalogResponse> {
+    return apiFetch<ProviderCatalogResponse>(endpoints.providers)
 }

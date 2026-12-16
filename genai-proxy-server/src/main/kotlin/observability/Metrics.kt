@@ -21,7 +21,7 @@ object Metrics {
 
     private val allowedDimensions = setOf(
         "operation", "status", "vendor", "model", "data_type",
-        "tool", "direction", "source",
+        "tool", "direction", "source", "result",
     )
 
     @Volatile
@@ -47,6 +47,17 @@ object Metrics {
         runCatching {
             registry?.summary(name, tags(dims))?.record(value)
         }.onFailure { logger.debug(it) { "Metric emission failed for $name" } }
+    }
+
+    /**
+     * Register a gauge sampled from [stateObject] at scrape time, e.g. a
+     * cache's entry count. Micrometer holds [stateObject] weakly, so it must
+     * live as long as the process (a DI singleton).
+     */
+    fun <T : Any> gauge(name: String, stateObject: T, read: (T) -> Double) {
+        runCatching {
+            registry?.gauge(name, tags(emptyArray()), stateObject) { read(it) }
+        }.onFailure { logger.debug(it) { "Metric registration failed for $name" } }
     }
 
     /**

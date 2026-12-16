@@ -7,7 +7,12 @@ import com.genflowly.repository.CustomerProfileRepository
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import com.genflowly.models.AIConfig
+import com.genflowly.models.AccountClass
+import com.genflowly.models.AccountTier
+import com.genflowly.models.CustomerAccount
 import com.genflowly.models.generateCustomerId
+import com.genflowly.observability.Metrics
+import com.genflowly.utils.isAdminProfile
 import mu.KotlinLogging
 import java.time.Instant
 
@@ -30,7 +35,11 @@ class CustomerProfileService(
     private val customerCredentialsService: CustomerCredentialsService,
     private val instructionService: InstructionService,
     private val appConfig: com.genflowly.config.AppConfig,
-    private val cacheVersionService: CacheVersionService
+    private val cacheVersionService: CacheVersionService,
+    private val authCache: AuthCache = AuthCache(),
+    private val accounts: CustomerAccountCache = CustomerAccountCache(customerProfileRepository),
+    /** A FREE customer's usage against the caps, for /onboard. */
+    private val paygoCaps: PaygoCapService? = null
 ) {
 
     suspend fun savePreferences(
@@ -73,15 +82,69 @@ class CustomerProfileService(
      * resolve to the web-app account or vice versa. An unmapped azp falls back
      * to sub-only resolution for backward compatibility.
      */
-    suspend fun getCustomerIdForToken(sub: String, azp: String?): String? {
+    suspend fun getCustomerIdForToken(sub: String, azp: String?): String? =
+        resolveIdentity(sub, azp)?.customerId
+
+    /**
+     * The [AuthIdentity] of an Auth0 token, from [authCache] or one profile
+     * read: GetItem on (sub, client) when the azp maps to an app, else the
+     * sub-only query. A missing profile is not cached, so a new account
+     * resolves on its next request. No cross-app fallback: a missing profile
+     * means this app's account doesn't exist yet and the frontend must onboard it.
+     */
+    suspend fun resolveIdentity(sub: String, azp: String?): AuthIdentity? {
         val client = appConfig.clientAppForAzp(azp)
-        if (client != null) {
-            // No cross-app fallback: a missing profile means this app's account
-            // doesn't exist yet and the frontend must onboard it.
-            return customerProfileRepository.getCustomerProfile(sub, client)?.get("customerId")?.s()
+        val source = client?.lowercase() ?: "sub_only"
+        var read = false
+        val identity = authCache.getOrLoad(
+            sub,
+            client ?: AuthCache.ANY_CLIENT,
+            load = {
+                val item = if (client != null) {
+                    customerProfileRepository.getAuthProfile(sub, client)
+                } else {
+                    customerProfileRepository.queryCustomerProfileBySub(sub)
+                }
+                item?.let(::identityOf)?.also { identity ->
+                    accounts.remember(identity.customerId, CustomerAccount.fromStored(identity.accountClass, identity.tier))
+                }
+            },
+            cached = { read = !it }
+        )
+        val status = when {
+            !read -> "cached"
+            identity == null -> "missing"
+            else -> "read"
         }
-        return getCustomerIdBySub(sub)
+        Metrics.count("auth_identity_total", 1.0, "status" to status, "source" to source)
+        return identity
     }
+
+    private fun identityOf(item: Map<String, software.amazon.awssdk.services.dynamodb.model.AttributeValue>): AuthIdentity? {
+        val customerId = item["customerId"]?.s() ?: return null
+        return AuthIdentity(
+            customerId = customerId,
+            accountClass = item["accountClass"]?.s(),
+            tier = item["tier"]?.s(),
+            isAdmin = isAdminProfile(customerId, item["email"]?.s(), appConfig)
+        )
+    }
+
+    /**
+     * Whether a token with this azp was issued to the admin panel. Its
+     * account is the admin panel's own (accounts resolve per app), which
+     * runs on any platform key.
+     */
+    fun isAdminPanelToken(azp: String?): Boolean = appConfig.clientAppForAzp(azp) == AppConfig.CLIENT_ADMIN_PANEL
+
+    /** Forgets the cached identity of [sub] on [client]: this process just changed that profile. */
+    fun forgetIdentity(sub: String, client: String) = authCache.invalidate(sub, client)
+
+    /** The class and tier of [customerId], through [CustomerAccountCache]. */
+    suspend fun accountOf(customerId: String): CustomerAccount = accounts.accountOf(customerId)
+
+    /** Forgets the cached class and tier of [customerId]: this process just changed them. */
+    fun forgetAccount(customerId: String) = accounts.forget(customerId)
 
     /**
      * Get customerId from sub claim (for JWT authentication)
@@ -123,7 +186,9 @@ class CustomerProfileService(
                 isDiscoverable = existingCustomer["isDiscoverable"]?.bool() ?: false,
                 onboardingCompleted = existingCustomer["onboardingCompleted"]?.bool() ?: true,
                 aiDataConsentVersion = existingCustomer["aiDataConsentVersion"]?.n()?.toIntOrNull(),
-                aiDataConsentAt = existingCustomer["aiDataConsentAt"]?.s()
+                aiDataConsentAt = existingCustomer["aiDataConsentAt"]?.s(),
+                accountClass = existingCustomer[CustomerProfileRepository.ACCOUNT_CLASS]?.s(),
+                tier = existingCustomer[CustomerProfileRepository.ACCOUNT_TIER]?.s()
             )
         }
 
@@ -140,14 +205,18 @@ class CustomerProfileService(
         authHeader: String?
     ): com.genflowly.models.CustomerProfile {
         val newCustomerId = generateCustomerId()
+        val tier = newAccountTier(client)
         val generatedUsername = customerProfileRepository.onboardCustomer(
             sub,
             client,
             newCustomerId,
             email,
             name,
-            picture
+            picture,
+            AccountClass.PAYGO,
+            tier
         )
+        forgetIdentity(sub, client)
 
         // Initialize API key entries for all vendors as INVALID (false)
         customerCredentialsService.initCustomerApiKeys(newCustomerId)
@@ -170,9 +239,19 @@ class CustomerProfileService(
             picture = picture,
             username = generatedUsername,
             isDiscoverable = false,
-            onboardingCompleted = false
+            onboardingCompleted = false,
+            accountClass = AccountClass.PAYGO.name,
+            tier = tier.name
         )
     }
+
+    /**
+     * A new sign-up runs on the platform's keys under the FREE caps. An
+     * admin-panel account runs the panel's own generations, which are the
+     * platform's to pay for, so it is never capped.
+     */
+    private fun newAccountTier(client: String): AccountTier =
+        if (client == AppConfig.CLIENT_ADMIN_PANEL) AccountTier.PAID else AccountTier.FREE
 
     /**
      * Onboards (or re-fetches) the customer and assembles the full bootstrap
@@ -198,6 +277,12 @@ class CustomerProfileService(
             val vectorDBConfigStatusList = async { customerCredentialsService.getCustomerVectorDBConfigStatusList(customerProfile.customerId) }
             val customerInstructions = async { instructionService.getLatestCustomerInstructions(customerProfile.customerId) }
             val cacheVersions = async { cacheVersionService.getCacheVersions(customerProfile.customerId) }
+            val usage = async {
+                paygoCaps?.usageFor(
+                    customerProfile.customerId,
+                    CustomerAccount.fromStored(customerProfile.accountClass, customerProfile.tier)
+                )
+            }
 
             val aiDataConsentRequired = client != AppConfig.CLIENT_ADMIN_PANEL &&
                 !isCurrentAiDataConsent(customerProfile.aiDataConsentVersion)
@@ -219,7 +304,10 @@ class CustomerProfileService(
                 onboardingCompleted = customerProfile.onboardingCompleted,
                 aiDataConsentRequired = aiDataConsentRequired,
                 aiDataConsentAt = customerProfile.aiDataConsentAt,
-                cacheVersions = cacheVersions.await()
+                cacheVersions = cacheVersions.await(),
+                accountClass = customerProfile.accountClass,
+                tier = customerProfile.tier,
+                usage = usage.await()
             )
         }
     }
@@ -231,17 +319,21 @@ class CustomerProfileService(
 
     suspend fun updateUsername(sub: String, client: String, customerId: String, oldUsername: String?, newUsername: String) =
         customerProfileRepository.updateUsername(sub, client, customerId, oldUsername, newUsername)
+            .also { forgetIdentity(sub, client) }
 
     suspend fun updateDiscoverability(sub: String, client: String, isDiscoverable: Boolean) =
         customerProfileRepository.updateDiscoverability(sub, client, isDiscoverable)
+            .also { forgetIdentity(sub, client) }
 
     suspend fun completeOnboarding(sub: String, client: String) =
         customerProfileRepository.markOnboardingCompleted(sub, client)
+            .also { forgetIdentity(sub, client) }
 
     /** Records agreement to the current consent version and returns when, ISO-8601 UTC. */
     suspend fun acceptAiDataConsent(sub: String, client: String): String {
         val acceptedAt = Instant.now().toString()
         customerProfileRepository.recordAiDataConsent(sub, client, CURRENT_AI_DATA_CONSENT_VERSION, acceptedAt)
+        forgetIdentity(sub, client)
         return acceptedAt
     }
 

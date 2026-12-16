@@ -11,6 +11,7 @@ import os
 from google import genai
 from google.genai import types
 
+from graph.token_usage import EXTRA, from_vendor_usage
 from voice.adapters.base import VoiceAdapter
 from voice.graph_tool import KNOWLEDGE_TOOL
 
@@ -139,11 +140,15 @@ class GeminiLiveAdapter(VoiceAdapter):
             prompt_det = getattr(meta, "prompt_tokens_details", None)
             response_det = getattr(meta, "response_tokens_details", None)
             cache_det = getattr(meta, "cache_tokens_details", None)
+            # Thoughts and the other buckets Gemini reports (graph.token_usage).
+            vendor = from_vendor_usage(meta)
             self._usage = {
                 "input_tokens": meta.prompt_token_count or 0,
                 "output_tokens": meta.response_token_count or 0,
                 "total_tokens": meta.total_token_count or 0,
                 "cache_read_tokens": meta.cached_content_token_count or 0,
+                "reasoning_tokens": vendor["reasoning_tokens"],
+                "extra": vendor.get(EXTRA, {}),
                 # Modality breakdown for exact cost computation (audio tokens
                 # are billed at different rates than text tokens)
                 "details": {

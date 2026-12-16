@@ -1,0 +1,1549 @@
+{
+  "tables": [
+    {
+      "TableName": "AdminAuditLog",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "adminCustomerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "sk",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "targetId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "ts",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "adminCustomerId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "sk",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "targetIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "targetId",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "ts",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "ALL"
+          }
+        }
+      ],
+      "TimeToLiveAttribute": "expiresAt"
+    },
+    {
+      "TableName": "AgentProviderStats",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "agentKey",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "recordKey",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "agentKey",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "recordKey",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
+      "TableName": "AgentTestRuns",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "runKey",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "customerId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "runKey",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
+      "TableName": "AIModelCatalog",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "aiVendor",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "model",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "aiVendor",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "model",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
+      "TableName": "CodingJobEvents",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "itemKey",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "jobId",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "jobId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "itemKey",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
+      "TableName": "CodingJobs",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "conversationId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "jobId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "runId",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "customerId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "jobId",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "runIdIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "runId",
+              "KeyType": "HASH"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "KEYS_ONLY"
+          }
+        },
+        {
+          "IndexName": "conversationIdIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "conversationId",
+              "KeyType": "HASH"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "KEYS_ONLY"
+          }
+        }
+      ]
+    },
+    {
+      "TableName": "CodingPreferences",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "scope",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "customerId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "scope",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
+      "TableName": "ContentReports",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "createdAt",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "entityId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "reporterCustomerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "status",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "entityId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "reporterCustomerId",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "statusCreatedIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "status",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "createdAt",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "ALL"
+          }
+        }
+      ]
+    },
+    {
+      "TableName": "Conversation",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "conversationId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "createdAt",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "pinnedAt",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "projectId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "updatedAt",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "customerId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "conversationId",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "customerIdIndexV2",
+          "KeySchema": [
+            {
+              "AttributeName": "customerId",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "createdAt",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "NonKeyAttributes": [
+              "conversationId",
+              "title",
+              "updatedAt",
+              "archivedAt"
+            ],
+            "ProjectionType": "INCLUDE"
+          }
+        },
+        {
+          "IndexName": "customerIdUpdatedAtIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "customerId",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "updatedAt",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "NonKeyAttributes": [
+              "conversationId",
+              "title",
+              "createdAt",
+              "archivedAt"
+            ],
+            "ProjectionType": "INCLUDE"
+          }
+        },
+        {
+          "IndexName": "conversationIdIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "conversationId",
+              "KeyType": "HASH"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "ALL"
+          }
+        },
+        {
+          "IndexName": "pinnedIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "customerId",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "pinnedAt",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "NonKeyAttributes": [
+              "conversationId",
+              "title",
+              "createdAt",
+              "updatedAt",
+              "archivedAt",
+              "projectId",
+              "parentConversationId",
+              "vendors"
+            ],
+            "ProjectionType": "INCLUDE"
+          }
+        },
+        {
+          "IndexName": "projectIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "projectId",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "updatedAt",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "KEYS_ONLY"
+          }
+        }
+      ]
+    },
+    {
+      "TableName": "CustomerAgentUsage",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "graphId",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "customerId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "graphId",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
+      "TableName": "CustomerAIUsage",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "usageDate",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "customerId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "usageDate",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
+      "TableName": "CustomerBlocks",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "blockedCustomerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "blockerCustomerId",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "blockerCustomerId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "blockedCustomerId",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "blockedCustomerIdIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "blockedCustomerId",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "blockerCustomerId",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "KEYS_ONLY"
+          }
+        }
+      ]
+    },
+    {
+      "TableName": "CustomerDeveloperApiKeys",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "keyHash",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "keyHash",
+          "KeyType": "HASH"
+        }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "customerIdIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "customerId",
+              "KeyType": "HASH"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "ALL"
+          }
+        }
+      ]
+    },
+    {
+      "TableName": "CustomerEmbeddingModels",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "vendor",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "customerId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "vendor",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
+      "TableName": "CustomerGraphNodes",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "createdAt",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "nodeId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "version",
+          "AttributeType": "N"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "nodeId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "version",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "customerIdIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "customerId",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "createdAt",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "ALL"
+          }
+        }
+      ]
+    },
+    {
+      "TableName": "CustomerGraphs",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "createdAt",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "graphId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "version",
+          "AttributeType": "N"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "graphId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "version",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "customerIdIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "customerId",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "createdAt",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "ALL"
+          }
+        }
+      ]
+    },
+    {
+      "TableName": "CustomerHelpers",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "helperId",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "customerId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "helperId",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
+      "TableName": "CustomerLocalMcpServers",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "serverId",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "customerId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "serverId",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
+      "TableName": "CustomerMemory",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "dueAt",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "memoryId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "pendingShard",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "customerId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "memoryId",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "pending-extraction-index",
+          "KeySchema": [
+            {
+              "AttributeName": "pendingShard",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "dueAt",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "ALL"
+          }
+        }
+      ]
+    },
+    {
+      "TableName": "CustomerNotes",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "embedding_status",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "noteKey",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "customerId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "noteKey",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "embedding-status-index",
+          "KeySchema": [
+            {
+              "AttributeName": "embedding_status",
+              "KeyType": "HASH"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "ALL"
+          }
+        }
+      ]
+    },
+    {
+      "TableName": "CustomerPreferences",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "customerId",
+          "KeyType": "HASH"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
+      "TableName": "CustomerProfile",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "client",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "emailLower",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "sub",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "sub",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "client",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "customerIdIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "customerId",
+              "KeyType": "HASH"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "ALL"
+          }
+        },
+        {
+          "IndexName": "emailIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "emailLower",
+              "KeyType": "HASH"
+            }
+          ],
+          "Projection": {
+            "NonKeyAttributes": [
+              "customerId",
+              "username",
+              "client",
+              "createdAt"
+            ],
+            "ProjectionType": "INCLUDE"
+          }
+        }
+      ]
+    },
+    {
+      "TableName": "CustomerProjects",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "projectId",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "customerId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "projectId",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
+      "TableName": "CustomerSupabaseConfig",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "customerId",
+          "KeyType": "HASH"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
+      "TableName": "CustomerToolCredentials",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "toolType",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "customerId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "toolType",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
+      "TableName": "CustomerTools",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "name",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "customerId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "name",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
+      "TableName": "CustomerVectorDBConfig",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "customerId",
+          "KeyType": "HASH"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
+      "TableName": "CustomerVendorApiKeys",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "aiVendor",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "customerId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "aiVendor",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
+      "TableName": "EntityVersions",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "entityKey",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "versionKey",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "entityKey",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "versionKey",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "customerIdIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "customerId",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "entityKey",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "KEYS_ONLY"
+          }
+        }
+      ]
+    },
+    {
+      "TableName": "Instructions",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "creator",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "instructionId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "version",
+          "AttributeType": "N"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "instructionId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "version",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "creatorIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "creator",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "version",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "ALL"
+          }
+        },
+        {
+          "IndexName": "creatorIndexV2",
+          "KeySchema": [
+            {
+              "AttributeName": "creator",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "version",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "ALL"
+          }
+        }
+      ]
+    },
+    {
+      "TableName": "InstructionUsage",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "instructionId",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "customerId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "instructionId",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
+      "TableName": "InstructionUsageSeen",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "convInstKey",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "customerId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "convInstKey",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
+      "TableName": "Message",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "claimPending",
+          "AttributeType": "N"
+        },
+        {
+          "AttributeName": "conversationId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "createdAt",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "messageId",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "conversationId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "messageId",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "claimPendingIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "claimPending",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "createdAt",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "KEYS_ONLY"
+          }
+        }
+      ]
+    },
+    {
+      "TableName": "PurgeJobs",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "dueAt",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "jobKey",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "pendingShard",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "jobKey",
+          "KeyType": "HASH"
+        }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "pending-purge-index",
+          "KeySchema": [
+            {
+              "AttributeName": "pendingShard",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "dueAt",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "ALL"
+          }
+        }
+      ]
+    },
+    {
+      "TableName": "RequestAgentMap",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "requestType",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "scope",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "scope",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "requestType",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
+      "TableName": "SharedConversations",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "conversationId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "sharedWithCustomerId",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "sharedWithCustomerId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "conversationId",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "conversationIdIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "conversationId",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "sharedWithCustomerId",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "ALL"
+          }
+        }
+      ]
+    },
+    {
+      "TableName": "SharedInstructions",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "instructionId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "sharedWithCustomerId",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "sharedWithCustomerId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "instructionId",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "instructionIdIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "instructionId",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "sharedWithCustomerId",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "ALL"
+          }
+        }
+      ]
+    },
+    {
+      "TableName": "SystemApiKeys",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "keyId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "kind",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "kindSort",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "keyId",
+          "KeyType": "HASH"
+        }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "kindIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "kind",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "kindSort",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "ALL"
+          }
+        }
+      ]
+    },
+    {
+      "TableName": "SystemApiKeyUsage",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "keyId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "usageDate",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "keyId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "usageDate",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
+      "TableName": "SystemVendorApiKeys",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "aiVendor",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "aiVendor",
+          "KeyType": "HASH"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
+      "TableName": "UsageRateCard",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "category",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "rateKey",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "category",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "rateKey",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": []
+    },
+    {
+      "TableName": "UsernameLookup",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "recordType",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "username",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "username",
+          "KeyType": "HASH"
+        }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "recordTypeIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "recordType",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "username",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "ALL"
+          }
+        }
+      ]
+    },
+    {
+      "TableName": "VectorSyncPending",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "customerId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "dueAt",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "itemKey",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "retryShard",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "customerId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "itemKey",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "retry-due-index",
+          "KeySchema": [
+            {
+              "AttributeName": "retryShard",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "dueAt",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "ALL"
+          }
+        }
+      ]
+    }
+  ]
+}

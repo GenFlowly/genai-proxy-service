@@ -1,0 +1,24 @@
+/* The editor fills what the breadcrumb and sub-bar leave. */
+.editor {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.editor > * {
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+/* 📱 The board's editable phone screen: the version toggle, name and text fill the screen under the header. */
+.phoneEditor {
+    display: flex;
+    flex-direction: column;
+    height: calc(100svh - var(--mobile-header-height) - 24px);
+    min-height: 480px;
+}
+
+.phoneEditor > * {
+    flex: 1 1 auto;
+    min-height: 0;
+}

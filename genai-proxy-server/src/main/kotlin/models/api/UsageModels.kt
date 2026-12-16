@@ -16,7 +16,12 @@ data class UsageByDimResponse(
     val outputTokens: Long? = null,
     val cacheReadTokens: Long? = null,
     val cacheWriteTokens: Long? = null,
-    val requestCount: Long
+    val requestCount: Long,
+    val reasoningTokens: Long? = null,
+    val audioInputTokens: Long? = null,
+    val audioOutputTokens: Long? = null,
+    /** The vendor-named buckets (TokenBuckets), by the vendor's name; null when none were reported. */
+    val extra: Map<String, Long>? = null,
 )
 
 /**

@@ -4,11 +4,14 @@ new deps, runnable with `python -m unittest tests.test_credentials`).
 
 The retrieval-server has no pytest harness today; these mock boto3 DynamoDB + KMS
 so the resolver's logic (vendor-key mapping, base64+KMS decrypt, dict shape,
-per-run caching, missing-key handling) is verified without any live AWS.
+per-run snapshot, the process-wide secrets cache under it, missing-key
+handling) is verified without any live AWS.
 """
 import base64
 import unittest
 from unittest.mock import MagicMock, patch
+
+from encoding_library.utils import secrets_cache
 
 import graph.credentials as credentials
 from graph.credentials import CredentialResolver, credentials_for, stored_vendor_key
@@ -53,6 +56,10 @@ class StoredVendorKeyTest(unittest.TestCase):
 
 
 class CredentialResolverTest(unittest.TestCase):
+    def setUp(self):
+        secrets_cache.cache.clear()
+        self.addCleanup(secrets_cache.cache.clear)
+
     def test_resolves_anthropic_key_and_shape(self):
         ddb, kms, table = _fake_clients({("cust-1", "CLAUDE"): "sk-ant-real"})
         r = CredentialResolver(dynamodb_resource=ddb, kms_client=kms)
@@ -112,6 +119,42 @@ class CredentialResolverTest(unittest.TestCase):
         r.api_key("cust-1", "openai")
 
         self.assertEqual(table.get_item.call_count, 1)
+
+    def test_a_new_run_reads_ddb_but_not_kms_for_an_unchanged_key(self):
+        ddb, kms, table = _fake_clients({("cust-1", "OPENAI"): "sk-oai"})
+
+        for _ in range(3):
+            self.assertEqual(
+                CredentialResolver(dynamodb_resource=ddb, kms_client=kms).api_key("cust-1", "openai"),
+                "sk-oai",
+            )
+
+        self.assertEqual(table.get_item.call_count, 3)
+        self.assertEqual(kms.decrypt.call_count, 1)
+
+    def test_rotation_reaches_the_next_run_not_the_running_one(self):
+        store = {("cust-1", "OPENAI"): "sk-old"}
+        ddb, kms, _ = _fake_clients(store)
+        running = CredentialResolver(dynamodb_resource=ddb, kms_client=kms)
+        self.assertEqual(running.api_key("cust-1", "openai"), "sk-old")
+
+        store[("cust-1", "OPENAI")] = "sk-new"
+
+        self.assertEqual(running.api_key("cust-1", "openai"), "sk-old")
+        self.assertEqual(
+            CredentialResolver(dynamodb_resource=ddb, kms_client=kms).api_key("cust-1", "openai"), "sk-new"
+        )
+        self.assertEqual(kms.decrypt.call_count, 2)
+
+    def test_decrypt_failure_raises_and_is_retried_by_the_next_run(self):
+        ddb, kms, _ = _fake_clients({("cust-1", "OPENAI"): "sk-oai"})
+        kms.decrypt.side_effect = [RuntimeError("kms denied"), {"Plaintext": b"sk-oai"}]
+
+        with self.assertRaises(RuntimeError):
+            CredentialResolver(dynamodb_resource=ddb, kms_client=kms).api_key("cust-1", "openai")
+        self.assertEqual(
+            CredentialResolver(dynamodb_resource=ddb, kms_client=kms).api_key("cust-1", "openai"), "sk-oai"
+        )
 
 
 class CredentialsForTest(unittest.TestCase):

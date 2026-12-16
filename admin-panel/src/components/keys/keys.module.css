@@ -1,0 +1,179 @@
+/* The key pages' parts the library has no component for: inline forms, the empty line, the dock's list. */
+.cardHint {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.empty {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 12px;
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+}
+
+/* An inline form under a card's rows, on the inset surface the boards give it. */
+.inform {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    border-top: 1px solid var(--color-border-subtle);
+    background: var(--color-surface-inset);
+}
+
+.formTitle {
+    font-size: 0.8125rem;
+    font-weight: 500;
+}
+
+.formRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+}
+
+.fieldLabel {
+    font-size: 0.8125rem;
+    font-weight: 500;
+}
+
+.keyField {
+    flex: 1 1 280px;
+    min-width: 0;
+}
+
+.labelField {
+    flex: 0 1 260px;
+    min-width: 0;
+}
+
+.vendorField {
+    flex: 0 1 260px;
+    min-width: 0;
+}
+
+.lockField {
+    flex: 0 1 320px;
+    min-width: 0;
+}
+
+.graceField {
+    flex: 0 1 300px;
+    min-width: 0;
+}
+
+.formNote {
+    flex: 1 1 240px;
+    color: var(--color-text-muted);
+    font-size: 0.78125rem;
+}
+
+.spacer {
+    flex: 1 1 auto;
+}
+
+.formActions {
+    display: flex;
+    gap: 8px;
+}
+
+.retiredToggle {
+    display: flex;
+    justify-content: center;
+    padding: 6px 12px 8px;
+    border-top: 1px solid var(--color-border-subtle);
+}
+
+.linkButton {
+    padding: 2px 4px;
+    border: 0;
+    background: transparent;
+    color: var(--color-primary);
+    font: inherit;
+    font-size: 0.78125rem;
+    cursor: pointer;
+}
+
+.linkButton:hover,
+.linkButton:focus-visible {
+    text-decoration: underline;
+}
+
+.more {
+    flex: none;
+}
+
+.visuallyHidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+}
+
+.kv {
+    display: grid;
+    grid-template-columns: 96px minmax(0, 1fr);
+    gap: 6px 12px;
+    margin: 0;
+    font-size: 0.8125rem;
+}
+
+.kv dt {
+    color: var(--color-text-muted);
+}
+
+.kv dd {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.line {
+    display: block;
+}
+
+.mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.75rem;
+}
+
+.muted {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+}
+
+.dockButtons {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.block {
+    width: 100%;
+}
+
+/* 📱 Stacked fields fill the width; the buttons share the last row. */
+.phoneForm .keyField,
+.phoneForm .labelField,
+.phoneForm .vendorField,
+.phoneForm .lockField,
+.phoneForm .graceField,
+.phoneForm .formNote,
+.phoneForm .formActions {
+    flex: 1 1 100%;
+}
+
+.phoneForm .formActions > * {
+    flex: 1 1 0;
+}
+
+.phoneForm .spacer {
+    display: none;
+}

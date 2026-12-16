@@ -7,16 +7,14 @@ import com.genflowly.DynamoDBConstants.ENTITY_ID_KEY
 import com.genflowly.DynamoDBConstants.REPORTER_CUSTOMER_ID_KEY
 import com.genflowly.DynamoDBConstants.REPORT_STATUS_KEY
 import com.genflowly.messages.ReportMessage
-import com.genflowly.messages.invalidInput
 import com.genflowly.models.api.ContentReportResponse
 import com.genflowly.models.api.ReportReason
 import com.genflowly.models.api.ReportResolution
 import com.genflowly.models.api.ReportStatus
 import com.genflowly.models.api.ReportedEntityType
-import java.util.Base64
+import com.genflowly.utils.PageCursor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
@@ -70,11 +68,14 @@ class ContentReportRepository(private val dynamoDbClient: DynamoDbClient) {
                 .expressionAttributeValues(mapOf(":status" to s(status.name)))
                 .scanIndexForward(false)
                 .limit(limit)
-                .apply { if (cursor != null) exclusiveStartKey(decodeCursor(cursor)) }
+                .apply {
+                    PageCursor.decode(cursor, ReportMessage.REPORT_INVALID_CURSOR, mapOf(REPORT_STATUS_KEY to status.name))
+                        ?.let { exclusiveStartKey(it) }
+                }
                 .build()
         )
         val next = response.lastEvaluatedKey().takeIf { response.hasLastEvaluatedKey() && it.isNotEmpty() }
-        ContentReportPage(response.items().map(::fromItem), next?.let(::encodeCursor))
+        ContentReportPage(response.items().map(::fromItem), PageCursor.encode(next))
     }
 
     /** Reads only the open rows, which stay few because resolving a report moves it out of this partition. */
@@ -179,25 +180,9 @@ class ContentReportRepository(private val dynamoDbClient: DynamoDbClient) {
     private fun key(entityId: String, reporterCustomerId: String): Map<String, AttributeValue> =
         mapOf(ENTITY_ID_KEY to s(entityId), REPORTER_CUSTOMER_ID_KEY to s(reporterCustomerId))
 
-    private fun encodeCursor(key: Map<String, AttributeValue>): String =
-        Base64.getUrlEncoder().withoutPadding().encodeToString(
-            Json.encodeToString(CURSOR_SERIALIZER, key.mapValues { it.value.s() }).toByteArray()
-        )
-
-    private fun decodeCursor(cursor: String): Map<String, AttributeValue> =
-        try {
-            Json.decodeFromString(CURSOR_SERIALIZER, String(Base64.getUrlDecoder().decode(cursor)))
-                .mapValues { s(it.value) }
-        } catch (e: Exception) {
-            invalidInput(ReportMessage.REPORT_INVALID_CURSOR)
-        }
-
     private fun s(value: String): AttributeValue = AttributeValue.builder().s(value).build()
 
     private companion object {
-        val CURSOR_SERIALIZER = kotlinx.serialization.builtins.MapSerializer(
-            kotlinx.serialization.serializer<String>(), kotlinx.serialization.serializer<String>()
-        )
         const val ENTITY_TYPE = "entityType"
         const val MESSAGE_ID = "messageId"
         const val TITLE = "title"

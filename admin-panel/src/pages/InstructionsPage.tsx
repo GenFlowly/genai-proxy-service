@@ -1,80 +1,189 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useAuth0 } from '@auth0/auth0-react'
 import { useNavigate } from 'react-router-dom'
-import { Grid, GridCol, InstructionTile } from '@genflowly/component-library'
-import { getCustomerInstructions } from '../services/instructionsService'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Grid, GridCol, InstructionTile, MenuSearchField, PillButton, SettingsCard } from '@genflowly/component-library'
+import { queries } from '../api/queries'
+import { ICONS } from '../constants/icons'
+import { latestOwnedInstructions, versionsOf } from '../lib/instructions'
 import { InstructionResponse } from '../models/instructions.models'
+import { deleteInstruction } from '../services/instructionsService'
+import { EmptyCard, ErrorCard, LoadingCard } from '../components/LoadState'
+import AdminPage from '../shell/AdminPage'
+import SubBar from '../shell/SubBar'
+import { useConfirm } from '../shell/ConfirmContext'
+import { useShell } from '../shell/ShellContext'
+import { useToast } from '../shell/ToastContext'
+import styles from './InstructionsPage.module.css'
 
+const editorPath = (instructionId: string) => `/instructions/${encodeURIComponent(instructionId)}`
+
+function matches(instruction: InstructionResponse, query: string): boolean {
+    const q = query.trim().toLowerCase()
+    if (!q) return true
+    return [instruction.name, instruction.instruction, instruction.category ?? '', ...(instruction.tags ?? [])]
+        .some((text) => text.toLowerCase().includes(q))
+}
+
+/**
+ * The public instructions this admin account publishes, as the web app's instruction tiles, with
+ * the selected one's details and actions in the right dock. Every instruction saved here is
+ * shared with everyone; agents and actions name them in their steps.
+ */
 export default function InstructionsPage() {
-    const { getAccessTokenSilently, user } = useAuth0()
+    const { user } = useAuth0()
     const navigate = useNavigate()
-    const [instructions, setInstructions] = useState<InstructionResponse[]>([])
-    const [isLoading, setIsLoading] = useState(true)
-    const [error, setError] = useState<string | null>(null)
+    const queryClient = useQueryClient()
+    const confirm = useConfirm()
+    const { isPhone } = useShell()
+    const { showToast, showError } = useToast()
+    const instructionsQuery = useQuery(queries.instructions())
+    const [query, setQuery] = useState('')
+    const [selectedId, setSelectedId] = useState<string | null>(null)
+    const [deleting, setDeleting] = useState(false)
 
-    useEffect(() => {
-        let cancelled = false
-        void (async () => {
-            try {
-                const token = await getAccessTokenSilently()
-                const response = await getCustomerInstructions(token)
-                if (!cancelled) setInstructions(response.instructions)
-            } catch (e) {
-                if (!cancelled) setError(e instanceof Error ? e.message : 'Failed to load instructions')
-            } finally {
-                if (!cancelled) setIsLoading(false)
-            }
-        })()
-        return () => { cancelled = true }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [])
+    const instructions = useMemo(
+        () => latestOwnedInstructions(instructionsQuery.data?.instructions).sort((a, b) => a.name.localeCompare(b.name)),
+        [instructionsQuery.data]
+    )
+    const shown = instructions.filter((instruction) => matches(instruction, query))
+    const selected = shown.find((instruction) => instruction.id === selectedId) ?? shown[0] ?? null
+    const owner = user?.name ? { name: user.name, avatarUrl: user.picture } : undefined
 
-    // Latest version of each instruction this account owns
-    const ownInstructions = useMemo(() => {
-        const latest = new Map<string, InstructionResponse>()
-        instructions
-            .filter((i) => i.role === 'OWNER')
-            .forEach((i) => {
-                const existing = latest.get(i.id)
-                if (!existing || i.version > existing.version) latest.set(i.id, i)
-            })
-        return Array.from(latest.values())
-    }, [instructions])
+    const remove = async (instruction: InstructionResponse) => {
+        const confirmed = await confirm({
+            title: `Delete ${instruction.name || 'this instruction'}?`,
+            message: 'The instruction and every version of it are deleted for everyone, including agents whose steps use it. This cannot be undone.',
+            confirmWord: 'DELETE',
+            confirmLabel: 'Delete instruction',
+        })
+        if (!confirmed) return
+        setDeleting(true)
+        try {
+            await deleteInstruction(instruction.id)
+            setSelectedId(null)
+            showToast(`${instruction.name || 'Instruction'} deleted`)
+            await queryClient.invalidateQueries({ queryKey: queries.instructions().queryKey })
+        } catch (e) {
+            showError(e, 'Failed to delete the instruction')
+        } finally {
+            setDeleting(false)
+        }
+    }
+
+    const newInstruction = (
+        <PillButton label="New instruction" icon={ICONS.PLUS} iconSize={12} size="sm" onClick={() => navigate('/instructions/new')} data-testid="instructions-new" />
+    )
+    const search = (
+        <div className={styles.search}>
+            <MenuSearchField
+                value={query}
+                onChange={setQuery}
+                placeholder="Search instructions"
+                clearLabel="Clear search"
+                variant="sidebar"
+                data-testid="instructions-search"
+            />
+        </div>
+    )
+
+    const loaded = !!instructionsQuery.data
+    const dock = !isPhone && loaded && selected ? (
+        <>
+            <SettingsCard title="Details" icon={ICONS.INFO} data-testid="instruction-details">
+                <dl className={styles.kv}>
+                    <dt>Name</dt><dd>{selected.name || 'Untitled instruction'}</dd>
+                    <dt>Visibility</dt><dd>Public</dd>
+                    <dt>Version</dt><dd>v{selected.version} · {versionsOf(instructionsQuery.data?.instructions, selected.id).length} saved</dd>
+                    {selected.category && (<><dt>Category</dt><dd>{selected.category}</dd></>)}
+                    {selected.tags && selected.tags.length > 0 && (<><dt>Tags</dt><dd>{selected.tags.join(', ')}</dd></>)}
+                    <dt>ID</dt><dd className={styles.mono}>{selected.id}</dd>
+                </dl>
+            </SettingsCard>
+            <SettingsCard title="Actions" icon={ICONS.STEPS} data-testid="instruction-actions">
+                <div className={styles.buttons}>
+                    <PillButton label="Open in editor" size="sm" className={styles.block} onClick={() => navigate(editorPath(selected.id))} data-testid="instruction-open-editor" />
+                    <PillButton
+                        label="Delete"
+                        icon={ICONS.TRASH}
+                        iconSize={12}
+                        variant="danger"
+                        size="sm"
+                        className={styles.block}
+                        disabled={deleting}
+                        onClick={() => void remove(selected)}
+                        data-testid="instruction-delete"
+                    />
+                </div>
+            </SettingsCard>
+        </>
+    ) : undefined
+
+    let body
+    if (instructionsQuery.isPending) {
+        body = <LoadingCard label="Loading instructions…" />
+    } else if (!loaded) {
+        body = <ErrorCard title="The instructions could not be loaded" error={instructionsQuery.error} onRetry={() => void instructionsQuery.refetch()} />
+    } else if (instructions.length === 0) {
+        body = (
+            <EmptyCard
+                title="No public instructions yet"
+                text="Instructions saved here are public: every account can use them, and agents name them in their steps."
+                action={isPhone ? undefined : newInstruction}
+            />
+        )
+    } else if (shown.length === 0) {
+        body = <EmptyCard title={`No instructions match “${query.trim()}”`} />
+    } else {
+        body = (
+            <Grid gap="lg" data-testid="instructions-grid">
+                {shown.map((instruction) => {
+                    const isSelected = !isPhone && instruction.id === selected?.id
+                    return (
+                        <GridCol key={instruction.id} span={12} md={6} lg={4}>
+                            <div
+                                className={`${styles.tile} ${isSelected ? styles.selected : ''}`}
+                                data-selected={isSelected}
+                                data-testid={`instruction-tile-wrap-${instruction.id}`}
+                            >
+                                <InstructionTile
+                                    title={instruction.name || 'Untitled instruction'}
+                                    detail={instruction.instruction}
+                                    icon={instruction.icon || undefined}
+                                    color={instruction.color || undefined}
+                                    tags={['Public', ...(instruction.tags ?? [])]}
+                                    version={instruction.version}
+                                    owner={owner}
+                                    onClick={() => (isPhone ? navigate(editorPath(instruction.id)) : setSelectedId(instruction.id))}
+                                    data-testid={`instruction-tile-${instruction.id}`}
+                                />
+                            </div>
+                        </GridCol>
+                    )
+                })}
+            </Grid>
+        )
+    }
 
     return (
-        <section className="page">
-            <div className="page-title-row">
-                <h2>Instructions</h2>
-                <button className="primary" onClick={() => navigate('/instructions/new')}>
-                    + New instruction
-                </button>
-            </div>
-
-            {error && <div className="banner error">{error}</div>}
-
-            {isLoading ? (
-                <p className="page-description">Loading…</p>
-            ) : ownInstructions.length === 0 ? (
-                <p className="page-description">No instructions yet. Create one to get started.</p>
-            ) : (
-                <Grid data-testid="instructions-grid">
-                    {ownInstructions.map((instruction) => (
-                        <GridCol key={instruction.id} span={12} md={6} lg={4}>
-                            <InstructionTile
-                                title={instruction.name || 'Untitled instruction'}
-                                detail={instruction.instruction}
-                                icon={instruction.icon || undefined}
-                                color={instruction.color || undefined}
-                                tags={instruction.tags || undefined}
-                                version={instruction.version}
-                                owner={user?.name ? { name: user.name, avatarUrl: user.picture } : undefined}
-                                onClick={() => navigate(`/instructions/${instruction.id}`)}
-                                data-testid={`instruction-tile-${instruction.id}`}
-                            />
-                        </GridCol>
-                    ))}
-                </Grid>
+        <AdminPage
+            title="Instructions"
+            subtitle={loaded ? `${instructions.length} public` : undefined}
+            width="wide"
+            legacy={false}
+            subBar={(
+                <SubBar
+                    title="Instructions"
+                    crumb="Public instructions"
+                    count={loaded ? instructions.length : undefined}
+                    actions={[search, newInstruction]}
+                    data-testid="instructions-sub-bar"
+                />
             )}
-        </section>
+            dock={dock}
+            data-testid="instructions-page"
+        >
+            {body}
+        </AdminPage>
     )
 }

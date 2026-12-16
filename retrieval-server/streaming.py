@@ -10,6 +10,7 @@ from activity import ActivityRecorder
 from activity.recorder import routes_of, stop_reason_of as _stop_reason_of
 from activity.schema import TURN_COMPLETED, TURN_ERROR
 from encoding_library.observability import count
+from encoding_library.utils.paygo import PaygoRefusal
 from graph import messages
 from graph.image_normalize import ImageNormalizationError
 from graph import approvals, for_each, parallel
@@ -17,6 +18,7 @@ from graph.output_contract import StepOutputError
 from graph.knowledge_references import ReferenceTail
 from graph.reply_text import StreamedReplies
 from graph.state import RetrievalState, merge_by_model
+from graph.token_usage import add_usage, empty_usage, usage_of
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +122,13 @@ def user_facing_llm_error(e: Exception, provider: str) -> tuple[str, dict]:
         # Our own attachment check, not a vendor failure: the message is already
         # a user-facing sentence (unsupported format, too large, unreadable).
         return "attachment_error", messages.payload(e.code, e.params)
+    if isinstance(e, PaygoRefusal):
+        # A PAYGO call refused before any vendor call (a FREE cap, no platform
+        # key): the proxy's own message code.
+        refusal = {"error": str(e), "code": e.code}
+        if e.params:
+            refusal["params"] = dict(e.params)
+        return "paygo", refusal
     if isinstance(e, messages.CodedMessage):
         # The agent can't go on as configured (a For each step over too many
         # items, a step on a vendor without a model): our own sentence.
@@ -255,16 +264,9 @@ async def stream_events_dicts(
     # A phased reply streams only its final answer (graph.reply_text).
     replies = StreamedReplies()
     by_model: dict = {}
-    usage = {
-        "input_tokens": 0,
-        "output_tokens": 0,
-        "total_tokens": 0,
-        "cache_read_tokens": 0,
-        "cache_creation_tokens": 0,
-        # Reasoning/thinking tokens — a subset of output_tokens (billed at the
-        # output rate), reported separately for spend granularity.
-        "reasoning_tokens": 0,
-    }
+    # Every bucket the vendors reported (graph.token_usage); reasoning tokens
+    # are part of output_tokens, broken out for spend granularity.
+    usage = empty_usage()
     config: dict = {"recursion_limit": recursion_limit}
     if thread_id is not None:
         # Required by LangGraph whenever a checkpointer is attached (durable runs).
@@ -362,14 +364,7 @@ async def stream_events_dicts(
             elif event_type == "on_chat_model_end":
                 output = event["data"].get("output")
                 meta = getattr(output, "usage_metadata", None) or {}
-                details = meta.get("input_token_details") or {}
-                output_details = meta.get("output_token_details") or {}
-                usage["input_tokens"] += meta.get("input_tokens", 0)
-                usage["output_tokens"] += meta.get("output_tokens", 0)
-                usage["total_tokens"] += meta.get("total_tokens", 0)
-                usage["cache_read_tokens"] += details.get("cache_read", 0)
-                usage["cache_creation_tokens"] += details.get("cache_creation", 0)
-                usage["reasoning_tokens"] += output_details.get("reasoning", 0)
+                usage = add_usage(usage, usage_of(output))
                 logger.info(
                     "Stream: LLM call ended node=%s — chunk_usage=%s running_total=%s",
                     node, meta, usage,

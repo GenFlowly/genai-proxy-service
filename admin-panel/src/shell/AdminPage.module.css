@@ -1,0 +1,106 @@
+/* The breadcrumb bar and content column of the library's SettingsPageLayout, laid in the main panel. */
+.crumbs {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 36px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--color-border);
+    overflow: hidden;
+}
+
+.crumbItem {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.crumb {
+    font-size: 0.75rem;
+    color: var(--color-text-muted);
+    white-space: nowrap;
+}
+
+.crumbLink {
+    text-decoration: none;
+}
+
+.crumbLink:hover,
+.crumbLink:focus-visible {
+    color: var(--color-text-primary);
+    text-decoration: underline;
+}
+
+.separator {
+    flex: none;
+    color: var(--color-text-muted);
+}
+
+.current {
+    overflow: hidden;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--color-text-primary);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+
+.page {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    width: 100%;
+    max-width: 880px;
+    padding: 24px 32px 32px;
+}
+
+.wide {
+    max-width: none;
+}
+
+.heading {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.title {
+    margin: 0;
+    font-size: 1.25rem;
+    font-weight: 500;
+    line-height: 1.2;
+    color: var(--color-text-primary);
+}
+
+/* Under a sub-bar: the list fills the panel's width, padded as the web app's Agents page. */
+.listContent {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 24px 32px 48px;
+}
+
+/* Editors: the page fills what the breadcrumb bar leaves, edge to edge. */
+.full {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 8px;
+    overflow: hidden;
+}
+
+.full > * {
+    flex: 1 1 auto;
+    min-height: 0;
+}

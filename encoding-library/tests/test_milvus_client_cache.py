@@ -36,6 +36,9 @@ def fake_milvus(monkeypatch):
         "get_zilliz_credentials",
         lambda customer_id: (f"https://cluster-{customer_id}.zilliz.com", f"token-{customer_id}"),
     )
+    # No test may reach the real usage writer, which flushes to DynamoDB at exit.
+    monkeypatch.setattr(vector_db, "_record_vector_db_op", lambda *args: FakeMilvusClient.recorded.append(args))
+    FakeMilvusClient.recorded = []
     yield
     vector_db._milvus_cache.clear()
 
@@ -50,6 +53,7 @@ def test_same_customer_reuses_underlying_client():
 def test_proxy_still_wraps_and_counts_per_customer():
     client = vector_db.get_milvus_client("CU1")
     assert client.search(collection_name="c") == ["hit"]
+    assert FakeMilvusClient.recorded == [("CU1", "search", True)]
 
 
 def test_rotated_token_builds_new_connection(monkeypatch):

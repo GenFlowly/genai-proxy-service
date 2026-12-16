@@ -1,0 +1,47 @@
+/* The web app's phone menu body (MobileMenuBody.module.scss) and its link card (SettingsSidebar.module.scss). */
+.cards {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.linkCard {
+    flex-shrink: 0;
+    padding: 0.25rem;
+    background-color: var(--color-background);
+}
+
+.stage,
+.signOut {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    width: 100%;
+    min-height: 3rem;
+    padding: 0 0.625rem 0 0.5rem;
+    border: none;
+    border-radius: var(--radius-md);
+    background: transparent;
+    font: inherit;
+    font-size: 0.9375rem;
+    text-align: left;
+}
+
+.stage {
+    color: var(--color-text-primary);
+    overflow-wrap: anywhere;
+}
+
+.signOut {
+    color: var(--color-danger);
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.divider {
+    height: 1px;
+    margin: 0.25rem 0.5rem;
+    background: var(--color-border-subtle);
+}
+

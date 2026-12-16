@@ -1,0 +1,183 @@
+/* The boards' data table: muted uppercase headers, hairlines between rows, figures on the right. */
+.scroll {
+    overflow-x: auto;
+}
+
+.table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.78125rem;
+    color: var(--color-text-primary);
+}
+
+.table th {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--color-border-subtle);
+    color: var(--color-text-muted);
+    font-size: 0.6875rem;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    text-align: left;
+    text-transform: uppercase;
+    vertical-align: bottom;
+}
+
+.table td {
+    padding: 9px 12px;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.table tbody tr + tr td {
+    border-top: 1px solid var(--color-border-subtle);
+}
+
+.table tfoot td {
+    font-weight: 500;
+    border-top: 1px solid var(--color-border);
+}
+
+.table .num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.dense td,
+.dense th {
+    padding: 7px 10px;
+    font-size: 0.75rem;
+}
+
+.selectable tbody tr {
+    cursor: pointer;
+}
+
+.selectable tbody tr:hover td {
+    background: var(--color-overlay-hover);
+}
+
+.selectable tbody tr:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: -2px;
+}
+
+.table tbody tr.selected td {
+    background: var(--color-primary-subtle);
+}
+
+.table tbody tr.dim td {
+    color: var(--color-text-muted);
+}
+
+.table tbody tr.group td {
+    font-weight: 500;
+    background: var(--color-surface-inset);
+}
+
+.table tbody tr.sub td {
+    color: var(--color-text-muted);
+}
+
+.table tbody tr.sub td:first-child {
+    padding-left: 24px;
+}
+
+/* A cell's two lines: the name, then its id or its detail. */
+.stack {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.stackEnd {
+    align-items: flex-end;
+}
+
+.strong {
+    font-weight: 500;
+}
+
+.muted {
+    color: var(--color-text-muted);
+}
+
+.small {
+    font-size: 0.71875rem;
+    color: var(--color-text-muted);
+}
+
+.mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.75rem;
+}
+
+.acts {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+}
+
+.table td.wrap {
+    max-width: 240px;
+    white-space: normal;
+}
+
+/* 📱 One stacked row per item: the name and chips, a meta line, then its actions. */
+.phoneRows {
+    display: flex;
+    flex-direction: column;
+    padding: 0 12px;
+}
+
+.phoneRow {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 0;
+}
+
+.phoneRow + .phoneRow {
+    border-top: 1px solid var(--color-border-subtle);
+}
+
+.phoneTop {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.phoneTitle {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 0.875rem;
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.phoneMeta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.75rem;
+    color: var(--color-text-muted);
+}
+
+.phoneActions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.button {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}

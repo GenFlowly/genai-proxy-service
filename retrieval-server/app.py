@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import sys
+import threading
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
@@ -26,7 +27,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from prometheus_fastapi_instrumentator import Instrumentator
 
-from encoding_library.observability import configure_observability, set_request_id, setup_logging
+from encoding_library.observability import configure_observability, gauge, set_request_id, setup_logging
+from encoding_library.utils import secrets_cache
 from graph import allocator
 from graph.attachment_cache import CACHE as ATTACHMENT_CACHE
 
@@ -79,6 +81,7 @@ except Exception:
     )
 
 configure_observability(service="retrieval-server", backend="prometheus")
+gauge(secrets_cache.METRIC_ENTRIES, secrets_cache.entry_count)
 # Production logs problems only (WARNING+); development logs the full INFO
 # narrative. An explicit LOG_LEVEL env var overrides either — safe even as a
 # temporary INFO window in production, because user content is independently
@@ -93,6 +96,24 @@ setup_logging("retrieval-server", level=LOG_LEVEL)
 logger = logging.getLogger(__name__)
 
 
+def _purge_expired_caches() -> int:
+    """Expired attachments and secrets, dropped on the periodic memory pass;
+    expired secret buffers are zeroed rather than left until the next read."""
+    return ATTACHMENT_CACHE.purge_expired() + secrets_cache.purge_expired()
+
+
+def _warm_platform_keys() -> None:
+    """Loads the LLM and EMBEDDING platform keys once at boot, so the first
+    PAYGO call waits on no Query or Decrypt. A failure only logs: the pool
+    loads on first use instead."""
+    from encoding_library.utils.platform_keys import KIND_EMBEDDING, KIND_LLM, default_pool
+    for kind in (KIND_LLM, KIND_EMBEDDING):
+        try:
+            default_pool().entries(kind)
+        except Exception as e:
+            logger.warning("Platform key pool: %s not loaded at boot (%s)", kind, type(e).__name__)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Fail-safe: startup() never raises — durable runs disable themselves on any
@@ -100,7 +121,8 @@ async def lifespan(app: FastAPI):
     # if its import failed, in which case durable runs are already disabled.)
     if durable_runtime is not None:
         await durable_runtime.startup()
-    memory_release = asyncio.create_task(allocator.release_periodically(ATTACHMENT_CACHE.purge_expired))
+    threading.Thread(target=_warm_platform_keys, name="platform-key-warmup", daemon=True).start()
+    memory_release = asyncio.create_task(allocator.release_periodically(_purge_expired_caches))
     yield
     memory_release.cancel()
     if durable_runtime is not None:

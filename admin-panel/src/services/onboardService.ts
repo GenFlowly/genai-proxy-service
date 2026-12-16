@@ -1,5 +1,6 @@
 import { User } from '@auth0/auth0-react'
 import { endpoints } from '../config/endpoints'
+import { apiFetch } from '../api/client'
 
 const CLIENT_IDENTIFIER = 'ADMIN_PANEL'
 
@@ -9,23 +10,15 @@ const CLIENT_IDENTIFIER = 'ADMIN_PANEL'
  * Auth0 account must onboard once before any /admin endpoint will accept it.
  * Idempotent — returns the existing profile for known accounts.
  */
-export async function onboardCustomer(token: string, user: User): Promise<void> {
-    const response = await fetch(endpoints.onboardCustomer, {
+export async function onboardCustomer(user: User): Promise<void> {
+    await apiFetch(endpoints.onboardCustomer, {
         method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
+        body: {
             sub: user.sub,
             client: CLIENT_IDENTIFIER,
             email: user.email,
             name: user.name,
             picture: user.picture,
-        }),
+        },
     })
-
-    if (!response.ok) {
-        throw new Error(`Onboarding failed: ${response.status} ${response.statusText}`)
-    }
 }

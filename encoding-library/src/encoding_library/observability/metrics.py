@@ -1,6 +1,7 @@
 """Backend-agnostic metric emission.
 
-One API (`count` / `observe`), two backends chosen once per process:
+One API (`count` / `observe`, plus scrape-time `gauge` on Prometheus), two
+backends chosen once per process:
 
 - ``emf``        — AWS Lambda: prints CloudWatch Embedded Metric Format JSON
                    lines to stdout; CloudWatch converts them to metrics with
@@ -30,12 +31,13 @@ import logging
 import os
 import threading
 import time
+from typing import Callable
 
 logger = logging.getLogger(__name__)
 
 ALLOWED_DIMENSIONS = {
     "operation", "status", "vendor", "model", "data_type",
-    "tool", "direction", "source",
+    "tool", "direction", "source", "result",
 }
 
 LABEL_VALUE_MAX_LENGTH = 64
@@ -75,6 +77,17 @@ def observe(name: str, value: float, **dims) -> None:
     Name convention: ``*_duration_seconds`` for timings.
     """
     _get_emitter().emit(name, value, _clean(dims), kind="observe")
+
+
+def gauge(name: str, read: Callable[[], float]) -> None:
+    """Register a label-free gauge sampled from ``read()`` at scrape time,
+    e.g. a cache's entry count.
+
+    Prometheus only: a long-running service is scraped, a lambda is not, so
+    the EMF and noop backends ignore it. Registering a name twice keeps the
+    first registration.
+    """
+    _get_emitter().register_gauge(name, read)
 
 
 def _clean(dims: dict) -> dict:
@@ -148,6 +161,9 @@ class _NoopEmitter:
     def emit(self, name, value, dims, kind):
         pass
 
+    def register_gauge(self, name, read):
+        pass
+
 
 class _EmfEmitter:
     """One CloudWatch EMF JSON line per emit, written to stdout."""
@@ -174,6 +190,9 @@ class _EmfEmitter:
         except Exception as e:
             logger.debug("EMF metric emission failed for %s: %s", name, e)
 
+    def register_gauge(self, name, read):
+        pass
+
 
 class _PrometheusEmitter:
     """Lazily registered prometheus_client Counters/Histograms.
@@ -187,7 +206,29 @@ class _PrometheusEmitter:
         import prometheus_client
         self._prometheus_client = prometheus_client
         self._instruments = {}
+        self._gauges = {}
         self._lock = threading.Lock()
+
+    def register_gauge(self, name, read):
+        def sample() -> float:
+            # Runs inside the /metrics scrape: a failing reader must not fail it.
+            try:
+                return float(read())
+            except Exception as e:
+                logger.debug("Gauge %s read failed: %s", name, e)
+                return float("nan")
+
+        try:
+            with self._lock:
+                if name in self._gauges:
+                    return
+                instrument = self._prometheus_client.Gauge(
+                    name, f"{name} (registered by encoding_library.observability)"
+                )
+                instrument.set_function(sample)
+                self._gauges[name] = instrument
+        except Exception as e:
+            logger.debug("Prometheus gauge registration failed for %s: %s", name, e)
 
     def emit(self, name, value, dims, kind):
         try:

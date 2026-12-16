@@ -1,6 +1,6 @@
 package com.genflowly.messages
 
-/** The admin panel: request-agent map, system vendor keys, rate card and vendor allowlist. */
+/** The admin API: its guard, and the admin panel's request-agent map, system vendor keys, rate card and vendor allowlist. */
 enum class AdminMessage(override val english: String) : ServerMessage {
     ADMIN_NO_MAPPING_TO_DISABLE("No mapping to disable"),
     ADMIN_REQUEST_TYPE_UNKNOWN("Unknown requestType: {requestType}. Valid: {validTypes}"),
@@ -12,4 +12,28 @@ enum class AdminMessage(override val english: String) : ServerMessage {
     ADMIN_RATE_CARD_CATEGORY_UNKNOWN("Unknown category '{category}' — expected one of [{categories}]"),
     ADMIN_RATE_KEY_BLANK("rateKey must not be blank"),
     ADMIN_VENDOR_IDS_UNKNOWN("Unknown vendor id(s): {vendorIds}"),
+    ADMIN_VENDOR_MODELS_UNKNOWN("{vendor} doesn't list these models: {models}"),
+    ADMIN_CLIENT_NOT_ALLOWED("Sign in through the admin panel to use the admin API"),
+    ADMIN_ORIGIN_NOT_ALLOWED("Admin requests from this site are not allowed"),
+    ADMIN_RATE_LIMITED("Too many admin requests. Try again shortly."),
+    ADMIN_AUDIT_DATE_INVALID("{name} must be an ISO-8601 date or time, such as 2026-12-01 or 2026-12-01T09:30:00Z"),
+    ADMIN_AUDIT_RANGE_INVALID("The start of the range must not be after its end"),
+    ADMIN_PAGE_CURSOR_INVALID("This page link is not valid; start again from the first page"),
+    UNSUPPORTED_KIND("{kind} keys can't be added yet"),
+    ADMIN_KEY_KIND_UNKNOWN("Unknown key kind: {kind}. Valid: {validKinds}"),
+    ADMIN_KEY_TIER_UNKNOWN("Unknown tier: {tier}. Valid: {validTiers}"),
+    ADMIN_KEY_STATUS_NOT_SETTABLE("A key's status can only be set to ACTIVE or STANDBY"),
+    ADMIN_KEY_STATUS_CHANGE_INVALID("A {status} key can't be set to {target}"),
+    ADMIN_KEY_API_KEY_INVALID("The API key must be {min} to {max} characters with no spaces"),
+    ADMIN_KEY_LABEL_INVALID("A label must be 1 to {max} characters"),
+    ADMIN_KEY_MODEL_UNKNOWN("{vendor} doesn't list the model {model}"),
+    ADMIN_KEY_REJECTED("{vendor} rejected this key"),
+    ADMIN_KEY_VALIDATION_UNAVAILABLE("The key can't be checked right now. Try again shortly."),
+    ADMIN_KEY_NOT_FOUND("No system API key {keyId}"),
+    ADMIN_KEY_RETIRED("Key {keyId} is retired"),
+    ADMIN_KEY_CHANGED("This key changed since it was read. Reload and try again."),
+    ADMIN_KEY_PATCH_EMPTY("Name at least one of label, tier, lockedModel or status to change"),
+    ADMIN_KEY_NOT_ROTATABLE("A {status} key can't be rotated"),
+    ADMIN_KEY_GRACE_DAYS_INVALID("graceDays must be between 0 and {max}"),
+    ADMIN_KEY_USAGE_DAYS_INVALID("days must be between 1 and {max}"),
 }

@@ -1153,6 +1153,17 @@ class ConversationRepository(
                     message.reasoningTokens?.let {
                         map["reasoningTokens"] = AttributeValue.builder().n(it.toString()).build()
                     }
+                    message.audioInputTokens?.let {
+                        map["audioInputTokens"] = AttributeValue.builder().n(it.toString()).build()
+                    }
+                    message.audioOutputTokens?.let {
+                        map["audioOutputTokens"] = AttributeValue.builder().n(it.toString()).build()
+                    }
+                    if (message.extraTokens.isNotEmpty()) {
+                        map["extraTokens"] = AttributeValue.builder()
+                            .m(message.extraTokens.mapValues { (_, n) -> AttributeValue.builder().n(n.toString()).build() })
+                            .build()
+                    }
                     message.costUsd?.let {
                         map["costUsd"] = AttributeValue.builder().n(it.toString()).build()
                     }
@@ -1256,6 +1267,12 @@ class ConversationRepository(
             tokensReadFromCache = tokensReadFromCache,
             tokensWrittenToCache = item["tokensWrittenToCache"]?.n()?.toIntOrNull(),
             reasoningTokens = item["reasoningTokens"]?.n()?.toIntOrNull(),
+            audioInputTokens = item["audioInputTokens"]?.n()?.toIntOrNull(),
+            audioOutputTokens = item["audioOutputTokens"]?.n()?.toIntOrNull(),
+            extraTokens = item["extraTokens"]?.m()
+                ?.mapNotNull { (name, value) -> value.n()?.toLongOrNull()?.let { name to it } }
+                ?.toMap()
+                .orEmpty(),
             costUsd = item["costUsd"]?.n()?.toDoubleOrNull(),
             reasoningCostUsd = item["reasoningCostUsd"]?.n()?.toDoubleOrNull(),
             learnedFactsJson = item["learnedFactsJson"]?.s(),

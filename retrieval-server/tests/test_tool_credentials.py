@@ -3,8 +3,9 @@ Unit tests for graph.tool_credentials (stdlib unittest + mock — no new deps,
 runnable with `python -m unittest tests.test_tool_credentials`).
 
 These mock boto3 DynamoDB + KMS so the resolver's logic (base64 + KMS decrypt,
-JSON blob shape, per-run caching, missing-credential handling, and the
-secrets_accessor wrapper) is verified without any live AWS.
+JSON blob shape, per-run snapshot over the process-wide secrets cache,
+missing-credential handling, and the secrets_accessor wrapper) is verified
+without any live AWS.
 
 The invariant under test throughout: a MISSING credential is not an error —
 it yields {} so the calling tool can degrade gracefully — while a FETCH or
@@ -14,6 +15,8 @@ import base64
 import json
 import unittest
 from unittest.mock import MagicMock, patch
+
+from encoding_library.utils import secrets_cache
 
 import graph.tool_credentials as tool_credentials
 from graph.tool_credentials import ToolCredentialResolver, secrets_accessor
@@ -49,6 +52,10 @@ def _fake_clients(stored_by_key: dict[tuple[str, str], dict]):
 
 
 class ToolCredentialResolverTests(unittest.TestCase):
+    def setUp(self):
+        secrets_cache.cache.clear()
+        self.addCleanup(secrets_cache.cache.clear)
+
     def test_returns_decrypted_values(self):
         ddb, kms, _ = _fake_clients({("cust-1", "WEB_SEARCH"): {"api_key": "tvly-abc"}})
         resolver = ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms)
@@ -102,6 +109,29 @@ class ToolCredentialResolverTests(unittest.TestCase):
 
         self.assertEqual(calls["get_item"], 1)
         self.assertEqual(calls["decrypt"], 1)
+
+    def test_a_new_run_reads_ddb_but_not_kms_for_unchanged_credentials(self):
+        ddb, kms, calls = _fake_clients({("cust-1", "WEB_SEARCH"): {"api_key": "k"}})
+
+        for _ in range(3):
+            resolver = ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms)
+            self.assertEqual(resolver.credentials("cust-1", "WEB_SEARCH"), {"api_key": "k"})
+
+        self.assertEqual(calls["get_item"], 3)
+        self.assertEqual(calls["decrypt"], 1)
+
+    def test_rotation_reaches_the_next_run_not_the_running_one(self):
+        store = {("cust-1", "WEB_SEARCH"): {"api_key": "old"}}
+        ddb, kms, calls = _fake_clients(store)
+        running = ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms)
+        self.assertEqual(running.credentials("cust-1", "WEB_SEARCH"), {"api_key": "old"})
+
+        store[("cust-1", "WEB_SEARCH")] = {"api_key": "new"}
+
+        self.assertEqual(running.credentials("cust-1", "WEB_SEARCH"), {"api_key": "old"})
+        fresh = ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms)
+        self.assertEqual(fresh.credentials("cust-1", "WEB_SEARCH"), {"api_key": "new"})
+        self.assertEqual(calls["decrypt"], 2)
 
     def test_misses_are_cached_too(self):
         ddb, kms, calls = _fake_clients({})

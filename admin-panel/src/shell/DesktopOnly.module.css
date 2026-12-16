@@ -1,0 +1,30 @@
+.notice {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 32px 16px;
+    text-align: center;
+}
+
+.icon {
+    color: var(--color-text-muted);
+}
+
+.title {
+    font-size: 1.0625rem;
+    font-weight: 600;
+    color: var(--color-text-primary);
+}
+
+.text {
+    max-width: 28rem;
+    font-size: 0.9rem;
+    line-height: 1.6;
+    color: var(--color-text-muted);
+}
+
+.field,
+.copy {
+    width: 100%;
+}

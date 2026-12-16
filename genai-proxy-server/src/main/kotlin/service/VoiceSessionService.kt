@@ -16,6 +16,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import com.genflowly.models.AIConfig
 import com.genflowly.models.Message
+import com.genflowly.models.TokenBuckets
+import com.genflowly.models.retrieval.usageExtras
 import com.genflowly.models.toCredentialKey
 import com.genflowly.models.toProviderString
 import org.slf4j.LoggerFactory
@@ -30,7 +32,10 @@ private data class VoiceTurnUsage(
     val cachedTextTokens: Int = 0,
     val cachedAudioTokens: Int = 0,
     val outputTextTokens: Int = 0,
-    val outputAudioTokens: Int = 0
+    val outputAudioTokens: Int = 0,
+    val reasoningTokens: Int = 0,
+    /** Every other count the vendor reported, by its own name (see TokenBuckets). */
+    val extraTokens: Map<String, Long> = emptyMap()
 ) {
     /** A turn can produce several usage events (e.g. a tool-call round plus the final response) — sum them. */
     operator fun plus(other: VoiceTurnUsage) = VoiceTurnUsage(
@@ -43,7 +48,9 @@ private data class VoiceTurnUsage(
         cachedTextTokens + other.cachedTextTokens,
         cachedAudioTokens + other.cachedAudioTokens,
         outputTextTokens + other.outputTextTokens,
-        outputAudioTokens + other.outputAudioTokens
+        outputAudioTokens + other.outputAudioTokens,
+        reasoningTokens + other.reasoningTokens,
+        TokenBuckets.plus(extraTokens, other.extraTokens)
     )
 
     fun toBreakdown() = TokenUsageBreakdown(
@@ -321,7 +328,9 @@ class VoiceSessionService(
                             cachedTextTokens = field(details, "cached_text_tokens"),
                             cachedAudioTokens = field(details, "cached_audio_tokens"),
                             outputTextTokens = field(details, "output_text_tokens"),
-                            outputAudioTokens = field(details, "output_audio_tokens")
+                            outputAudioTokens = field(details, "output_audio_tokens"),
+                            reasoningTokens = field(usage, "reasoning_tokens"),
+                            extraTokens = usageExtras(usage)
                         )
                         capturedUsage = capturedUsage?.plus(turn) ?: turn
                     }
@@ -356,6 +365,10 @@ class VoiceSessionService(
                 outputTokens = usage?.outputTokens,
                 totalTokens = usage?.totalTokens,
                 tokensReadFromCache = usage?.cacheReadTokens,
+                reasoningTokens = usage?.reasoningTokens?.takeIf { it > 0 },
+                audioInputTokens = usage?.inputAudioTokens?.takeIf { it > 0 },
+                audioOutputTokens = usage?.outputAudioTokens?.takeIf { it > 0 },
+                extraTokens = usage?.extraTokens.orEmpty(),
                 costUsd = costUsd
             )
             if (role == "assistant") capturedUsage = null

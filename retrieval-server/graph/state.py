@@ -1,5 +1,8 @@
 from typing import TypedDict, Optional, Annotated
 
+from graph.token_usage import EXTRA, add_extra, add_usage
+
+
 def _merge_scratch(current: dict, update: dict) -> dict:
     """Last-writer-wins merge for the free-form scratch channel."""
     return {**(current or {}), **(update or {})}
@@ -9,19 +12,13 @@ def _append_list(current: list, update: list) -> list:
     return (current or []) + (update or [])
 
 
-USAGE_BUCKETS = (
-    "input_tokens", "output_tokens", "total_tokens",
-    "cache_read_tokens", "cache_creation_tokens", "reasoning_tokens",
-)
-
-
 def merge_by_model(current: dict | None, update: dict | None) -> dict:
     """Sums two `by_model` maps ("provider/model" -> token buckets)."""
     merged = {key: dict(buckets) for key, buckets in (current or {}).items()}
     for key, buckets in (update or {}).items():
         into = merged.setdefault(key, {})
         for bucket, n in buckets.items():
-            into[bucket] = into.get(bucket, 0) + n
+            into[bucket] = add_extra(into.get(bucket), n) if bucket == EXTRA else into.get(bucket, 0) + n
     return merged
 
 
@@ -29,7 +26,7 @@ def _merge_usage(current: dict, update: dict) -> dict:
     """The run's token totals. `by_model` holds the part of them spent on a
     model other than the turn's (a helper, a For each vendor, a step's own
     model), so the proxy prices it at that model's rates."""
-    merged = {k: current.get(k, 0) + update.get(k, 0) for k in USAGE_BUCKETS}
+    merged = add_usage(current, update)
     by_model = merge_by_model(current.get("by_model"), update.get("by_model"))
     return {**merged, "by_model": by_model} if by_model else merged
 
@@ -67,6 +64,9 @@ class RetrievalState(TypedDict):
     # checkpointed; nodes then resolve creds from DynamoDB by customer_id via
     # graph.credentials.credentials_for(state).
     llm_credentials: dict
+    # The proxy's SystemApiKeys row of a platform key the turn runs on (an id,
+    # never the key); see graph.credentials.platform_key_credentials.
+    platform_key_id: Optional[str]
     llm_provider: str      # "openai" | "anthropic" | "gemini"
     llm_model: Optional[str]  # model name forwarded from request (e.g. "gpt-4o", "claude-sonnet-4-6")
     llm_max_tokens: Optional[int]  # max tokens for generation, defaults to 4096

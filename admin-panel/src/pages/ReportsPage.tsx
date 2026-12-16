@@ -1,218 +1,292 @@
-import { useCallback, useEffect, useState } from 'react'
-import { useAuth0 } from '@auth0/auth0-react'
-import {
-    ContentReport,
-    ReportAction,
-    ReportStatus,
-    listContentReports,
-    resolveContentReport,
-} from '../services/reportsService'
+import { KeyboardEvent, useEffect, useMemo, useState } from 'react'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Icon, PillButton, SettingsCard, StatusPill } from '@genflowly/component-library'
+import type { KnowledgeItem } from '@genflowly/component-library'
+import { queries } from '../api/queries'
+import { ICONS } from '../constants/icons'
+import { ContentReport, ReportAction, ReportStatus, resolveContentReport } from '../services/reportsService'
+import { handle, REASON_LABELS, reportKey, RESOLUTION_LABELS, typeLabel } from '../lib/reports'
+import { dateTime, shortDate } from '../lib/format'
+import { EmptyCard, ErrorCard, LoadingCard } from '../components/LoadState'
+import AdminPage from '../shell/AdminPage'
+import { ConfirmOptions, useConfirm } from '../shell/ConfirmContext'
+import { useShell } from '../shell/ShellContext'
+import { useToast } from '../shell/ToastContext'
+import styles from './ReportsPage.module.css'
 
-const REASON_LABELS: Record<ContentReport['reason'], string> = {
-    SPAM: 'Spam',
-    HARASSMENT: 'Harassment or bullying',
-    HATE: 'Hate or discrimination',
-    SEXUAL: 'Sexual content',
-    VIOLENCE: 'Violence or threats',
-    ILLEGAL: 'Illegal activity',
-    OTHER: 'Something else',
+const KNOWLEDGE: KnowledgeItem[] = [
+    {
+        title: 'What this page holds',
+        text: 'Content other users reported. Act on each one; the reporter is never shown to the owner.',
+    },
+    {
+        title: 'Make private',
+        text: 'Removes every share of the item, so only its owner can open it, and closes every report on it.',
+    },
+]
+
+const ACTION_DONE: Record<ReportAction, string> = {
+    DISMISS: 'Report dismissed',
+    MAKE_PRIVATE: 'Item made private',
+    RESOLVE: 'Report resolved',
 }
 
-const RESOLUTION_LABELS: Record<NonNullable<ContentReport['resolution']>, string> = {
-    DISMISSED: 'Dismissed',
-    MADE_PRIVATE: 'Made private',
-    RESOLVED: 'Resolved',
+/** What each action asks before it runs; the typed word keeps a stray click from closing a report. */
+function confirmation(action: ReportAction, report: ContentReport): ConfirmOptions {
+    const item = typeLabel(report).toLowerCase()
+    switch (action) {
+        case 'DISMISS':
+            return {
+                title: 'Dismiss this report?',
+                message: `The report closes and the ${item} stays as it is.`,
+                confirmWord: 'DISMISS',
+                confirmLabel: 'Dismiss report',
+                danger: false,
+            }
+        case 'MAKE_PRIVATE':
+            return {
+                title: `Make “${report.title || 'this item'}” private?`,
+                message: `Every share of the ${item} is removed, so only its owner can open it, and every report on it closes. Shares cannot be restored from here.`,
+                confirmWord: 'PRIVATE',
+                confirmLabel: 'Make private',
+            }
+        case 'RESOLVE':
+            return {
+                title: 'Resolve this report?',
+                message: `The report closes as resolved. Nothing on the ${item} changes from here.`,
+                confirmWord: 'RESOLVE',
+                confirmLabel: 'Resolve report',
+                danger: false,
+            }
+    }
 }
 
-const reportKey = (report: ContentReport) => `${report.entityId}/${report.reporterCustomerId}`
-const typeLabel = (report: ContentReport) => (report.entityType === 'CONVERSATION' ? 'Conversation' : 'Instruction')
-const handle = (username?: string | null, id?: string | null) => (username ? `@${username}` : id ?? 'Unknown')
+const COLUMNS = ['Type', 'Reason', 'Item', 'Owner', 'Reporter', 'Received']
 
 /** Content people reported, and what an admin does about each report. */
-export default function ReportsPage({ onOpenCountChange }: { onOpenCountChange: (count: number) => void }) {
-    const { getAccessTokenSilently } = useAuth0()
+export default function ReportsPage() {
+    const queryClient = useQueryClient()
+    const confirm = useConfirm()
+    const { isPhone } = useShell()
+    const { showToast, showError } = useToast()
     const [status, setStatus] = useState<ReportStatus>('OPEN')
-    const [reports, setReports] = useState<ContentReport[]>([])
-    const [nextCursor, setNextCursor] = useState<string | null>(null)
-    const [openCount, setOpenCount] = useState(0)
     const [selectedKey, setSelectedKey] = useState<string | null>(null)
     const [note, setNote] = useState('')
-    const [loading, setLoading] = useState(true)
-    const [loadingMore, setLoadingMore] = useState(false)
     const [acting, setActing] = useState(false)
-    const [error, setError] = useState<string | null>(null)
+    const list = useInfiniteQuery(queries.reports(status))
+    const navCount = useQuery({ ...queries.openReportsCount(), enabled: false })
 
-    const applyCount = useCallback((count: number) => {
-        setOpenCount(count)
-        onOpenCountChange(count)
-    }, [onOpenCountChange])
+    const reports = useMemo(() => list.data?.pages.flatMap((page) => page.reports) ?? [], [list.data])
+    const latestOpenCount = list.data?.pages[list.data.pages.length - 1]?.openCount
+    const openCount = latestOpenCount ?? navCount.data ?? 0
 
-    const load = useCallback(async (tab: ReportStatus) => {
-        setLoading(true)
-        setError(null)
-        try {
-            const response = await listContentReports(await getAccessTokenSilently(), tab, null)
-            setReports(response.reports)
-            setNextCursor(response.nextCursor ?? null)
-            applyCount(response.openCount)
-            setSelectedKey(response.reports[0] ? reportKey(response.reports[0]) : null)
-            setNote('')
-        } catch (e) {
-            setError(e instanceof Error ? e.message : 'Failed to load reports')
-        } finally {
-            setLoading(false)
-        }
-    }, [getAccessTokenSilently, applyCount])
-
+    // The list's count is the newest; the sidebar shows the same number without asking again
     useEffect(() => {
-        void load(status)
-    }, [load, status])
+        if (latestOpenCount != null) queryClient.setQueryData(queries.openReportsCount().queryKey, latestOpenCount)
+    }, [latestOpenCount, queryClient])
 
-    const loadMore = async () => {
-        if (!nextCursor) return
-        setLoadingMore(true)
-        setError(null)
-        try {
-            const response = await listContentReports(await getAccessTokenSilently(), status, nextCursor)
-            setReports((current) => [...current, ...response.reports])
-            setNextCursor(response.nextCursor ?? null)
-            applyCount(response.openCount)
-        } catch (e) {
-            setError(e instanceof Error ? e.message : 'Failed to load reports')
-        } finally {
-            setLoadingMore(false)
-        }
+    // The clicked report while it is listed, else the first: a new tab, or the report just acted on
+    // leaving the list, moves the selection to the top
+    const selected = reports.find((report) => reportKey(report) === selectedKey) ?? reports[0] ?? null
+    const shownKey = selected ? reportKey(selected) : null
+
+    const select = (report: ContentReport) => {
+        setSelectedKey(reportKey(report))
+        setNote('')
     }
 
-    const selected = reports.find((report) => reportKey(report) === selectedKey) ?? null
+    const switchTab = (next: ReportStatus) => {
+        setStatus(next)
+        setSelectedKey(null)
+        setNote('')
+    }
 
     const act = async (action: ReportAction) => {
         if (!selected) return
+        if (!(await confirm(confirmation(action, selected)))) return
         setActing(true)
-        setError(null)
         try {
-            await resolveContentReport(await getAccessTokenSilently(), selected, action, note)
-            await load(status)
+            await resolveContentReport(selected, action, note)
+            showToast(ACTION_DONE[action])
+            setNote('')
+            // Both tabs' lists change; the open count comes back with the list on screen
+            await queryClient.invalidateQueries({
+                predicate: (query) => query.queryKey[0] === 'reports' && query.queryKey[1] !== 'open-count',
+            })
         } catch (e) {
-            setError(e instanceof Error ? e.message : 'Failed to update the report')
+            showError(e, 'Failed to update the report')
         } finally {
             setActing(false)
         }
     }
 
-    return (
-        <section className="page" data-testid="reports-page">
-            <h2>Reports</h2>
-            <p className="page-description">
-                Content other users reported. Act on each one; the reporter is never shown to the owner.
-            </p>
+    const onRowKey = (event: KeyboardEvent, report: ContentReport) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return
+        event.preventDefault()
+        select(report)
+    }
 
-            <div className="report-tabs" role="tablist">
-                <button type="button" role="tab" aria-selected={status === 'OPEN'} className={status === 'OPEN' ? 'active' : ''} onClick={() => setStatus('OPEN')}>
+    const table = (
+        <table className={styles.table}>
+            <thead>
+                <tr>{COLUMNS.map((column) => <th key={column} scope="col">{column}</th>)}</tr>
+            </thead>
+            <tbody>
+                {reports.map((report) => {
+                    const key = reportKey(report)
+                    return (
+                        <tr
+                            key={key}
+                            className={key === shownKey ? styles.selected : undefined}
+                            aria-selected={key === shownKey}
+                            tabIndex={0}
+                            onClick={() => select(report)}
+                            onKeyDown={(event) => onRowKey(event, report)}
+                            data-testid={`report-row-${report.entityId}`}
+                        >
+                            <td>{typeLabel(report)}</td>
+                            <td>{REASON_LABELS[report.reason]}</td>
+                            <td className={styles.itemCell}>{report.title || '(untitled)'}</td>
+                            <td>{handle(report.ownerUsername, report.ownerCustomerId)}</td>
+                            <td>{handle(report.reporterUsername, report.reporterCustomerId)}</td>
+                            <td>{shortDate(report.createdAt)}</td>
+                        </tr>
+                    )
+                })}
+            </tbody>
+        </table>
+    )
+
+    const phoneList = (
+        <div className={styles.phoneList}>
+            {reports.map((report, index) => {
+                const key = reportKey(report)
+                return (
+                    <div key={key}>
+                        {index > 0 && <div className={styles.divider} />}
+                        <button
+                            type="button"
+                            className={`${styles.phoneRow} ${key === shownKey ? styles.phoneRowSelected : ''}`}
+                            aria-pressed={key === shownKey}
+                            onClick={() => select(report)}
+                            data-testid={`report-row-${report.entityId}`}
+                        >
+                            <span className={styles.phoneRowText}>
+                                <span className={styles.phoneRowTitle}>{REASON_LABELS[report.reason]}</span>
+                                <span className={styles.phoneRowMeta}>
+                                    {[typeLabel(report), report.title || '(untitled)', handle(report.ownerUsername, report.ownerCustomerId), shortDate(report.createdAt)].join(' · ')}
+                                </span>
+                            </span>
+                            <Icon src={ICONS.ALT_ARROW_RIGHT} size={14} className={styles.chevron} />
+                        </button>
+                    </div>
+                )
+            })}
+        </div>
+    )
+
+    const detail = selected && (
+        <SettingsCard
+            title={REASON_LABELS[selected.reason]}
+            pills={<StatusPill>{typeLabel(selected)}</StatusPill>}
+            className={styles.detail}
+            data-testid="report-detail"
+        >
+            <dl className={styles.kv}>
+                <dt>Item</dt><dd>{selected.title || '(untitled)'}</dd>
+                {!isPhone && (<><dt>ID</dt><dd className={styles.mono}>{selected.entityId}</dd></>)}
+                <dt>Owner</dt><dd>{handle(selected.ownerUsername, selected.ownerCustomerId)}</dd>
+                <dt>Reporter</dt><dd>{handle(selected.reporterUsername, selected.reporterCustomerId)}</dd>
+                <dt>Received</dt><dd>{dateTime(selected.createdAt)}</dd>
+                {selected.resolution && (<><dt>Outcome</dt><dd>{RESOLUTION_LABELS[selected.resolution]}</dd></>)}
+                {selected.resolutionNote && (<><dt>Note</dt><dd>{selected.resolutionNote}</dd></>)}
+            </dl>
+            <span className={styles.fieldLabel}>Reported content, as it was when reported</span>
+            <div className={styles.snapshot} data-testid="report-snapshot">{selected.contentSnapshot}</div>
+            {selected.details && (
+                <>
+                    <span className={styles.fieldLabel}>Reporter's note</span>
+                    <p className={styles.note} data-testid="report-note">{selected.details}</p>
+                </>
+            )}
+            {selected.status === 'OPEN' && (
+                <>
+                    <label className={styles.fieldLabel} htmlFor="report-resolution">Resolution note</label>
+                    <textarea
+                        id="report-resolution"
+                        className={styles.textarea}
+                        placeholder="What you did and why"
+                        value={note}
+                        disabled={acting}
+                        onChange={(event) => setNote(event.target.value)}
+                        data-testid="report-resolution-note"
+                    />
+                    {isPhone && (
+                        <PillButton label="Resolve" size="lg" className={styles.block} onClick={() => void act('RESOLVE')} disabled={acting} data-testid="report-resolve" />
+                    )}
+                    <div className={`${styles.actions} ${isPhone ? styles.phoneActions : ''}`}>
+                        <PillButton label="Dismiss" variant="secondary" size="sm" onClick={() => void act('DISMISS')} disabled={acting} data-testid="report-dismiss" />
+                        <PillButton label="Make private" variant="danger" size="sm" onClick={() => void act('MAKE_PRIVATE')} disabled={acting} data-testid="report-make-private" />
+                        {!isPhone && (
+                            <PillButton label="Resolve" size="sm" className={styles.last} onClick={() => void act('RESOLVE')} disabled={acting} data-testid="report-resolve" />
+                        )}
+                    </div>
+                </>
+            )}
+        </SettingsCard>
+    )
+
+    let body
+    if (list.isPending) {
+        body = <LoadingCard label="Loading reports…" />
+    } else if (list.isError && !list.data) {
+        body = <ErrorCard title="The reports could not be loaded" error={list.error} onRetry={() => void list.refetch()} />
+    } else if (reports.length === 0) {
+        body = status === 'OPEN'
+            ? <EmptyCard title="No open reports" text="Reports people send about shared conversations and instructions arrive here." />
+            : <EmptyCard title="No resolved reports yet" />
+    } else {
+        body = (
+            <div className={styles.layout}>
+                <SettingsCard aria-label={status === 'OPEN' ? 'Open reports' : 'Resolved reports'} flush className={styles.listCard} data-testid="reports-list">
+                    {isPhone ? phoneList : <div className={styles.tableScroll}>{table}</div>}
+                    {list.hasNextPage && (
+                        <div className={styles.more}>
+                            <PillButton
+                                label={list.isFetchingNextPage ? 'Loading…' : 'Load more'}
+                                variant="secondary"
+                                size="sm"
+                                disabled={list.isFetchingNextPage}
+                                onClick={() => void list.fetchNextPage()}
+                                data-testid="reports-load-more"
+                            />
+                        </div>
+                    )}
+                </SettingsCard>
+                {detail}
+            </div>
+        )
+    }
+
+    return (
+        <AdminPage
+            title="Reports"
+            subtitle={`${openCount} open`}
+            width="wide"
+            status={openCount > 0 ? <StatusPill kind="warn">{openCount} open</StatusPill> : undefined}
+            knowledge={KNOWLEDGE}
+            legacy={false}
+            data-testid="reports-page"
+        >
+            <div className={styles.tabs} role="tablist" aria-label="Report status">
+                <button type="button" role="tab" aria-selected={status === 'OPEN'} className={status === 'OPEN' ? styles.activeTab : styles.tab} onClick={() => switchTab('OPEN')} data-testid="reports-tab-open">
                     Open · {openCount}
                 </button>
-                <button type="button" role="tab" aria-selected={status === 'RESOLVED'} className={status === 'RESOLVED' ? 'active' : ''} onClick={() => setStatus('RESOLVED')}>
+                <button type="button" role="tab" aria-selected={status === 'RESOLVED'} className={status === 'RESOLVED' ? styles.activeTab : styles.tab} onClick={() => switchTab('RESOLVED')} data-testid="reports-tab-resolved">
                     Resolved
                 </button>
             </div>
-
-            {error && <div className="banner error">{error}</div>}
-            {loading && <p>Loading…</p>}
-            {!loading && reports.length === 0 && (
-                <p data-testid="reports-empty">{status === 'OPEN' ? 'No open reports.' : 'No resolved reports yet.'}</p>
-            )}
-
-            {!loading && reports.length > 0 && (
-                <div className="report-layout">
-                    <div className="report-table-wrap">
-                        <table className="report-table">
-                            <thead>
-                                <tr>
-                                    <th>Type</th>
-                                    <th>Reason</th>
-                                    <th>Item</th>
-                                    <th>Owner</th>
-                                    <th>Reporter</th>
-                                    <th>Received</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {reports.map((report) => {
-                                    const key = reportKey(report)
-                                    return (
-                                        <tr
-                                            key={key}
-                                            className={key === selectedKey ? 'selected' : ''}
-                                            onClick={() => { setSelectedKey(key); setNote('') }}
-                                            data-testid={`report-row-${report.entityId}`}
-                                        >
-                                            <td>{typeLabel(report)}</td>
-                                            <td>{REASON_LABELS[report.reason]}</td>
-                                            <td className="item-title">{report.title || '(untitled)'}</td>
-                                            <td>{handle(report.ownerUsername, report.ownerCustomerId)}</td>
-                                            <td>{handle(report.reporterUsername, report.reporterCustomerId)}</td>
-                                            <td style={{ whiteSpace: 'nowrap' }}>{new Date(report.createdAt).toLocaleDateString()}</td>
-                                        </tr>
-                                    )
-                                })}
-                            </tbody>
-                        </table>
-                        {nextCursor && (
-                            <div className="report-more">
-                                <button type="button" onClick={loadMore} disabled={loadingMore}>
-                                    {loadingMore ? 'Loading…' : 'Load more'}
-                                </button>
-                            </div>
-                        )}
-                    </div>
-
-                    {selected && (
-                        <aside className="report-detail" aria-label="Selected report" data-testid="report-detail">
-                            <div>
-                                <h3>{REASON_LABELS[selected.reason]}</h3>
-                                <span style={{ color: 'var(--text-muted)' }}>{typeLabel(selected)}</span>
-                            </div>
-                            <dl>
-                                <dt>Item</dt><dd>{selected.title || '(untitled)'}</dd>
-                                <dt>ID</dt><dd><code>{selected.entityId}</code></dd>
-                                <dt>Owner</dt><dd>{handle(selected.ownerUsername, selected.ownerCustomerId)}</dd>
-                                <dt>Reporter</dt><dd>{handle(selected.reporterUsername, selected.reporterCustomerId)}</dd>
-                                <dt>Received</dt><dd>{new Date(selected.createdAt).toLocaleString()}</dd>
-                                {selected.resolution && (<><dt>Outcome</dt><dd>{RESOLUTION_LABELS[selected.resolution]}</dd></>)}
-                                {selected.resolutionNote && (<><dt>Note</dt><dd>{selected.resolutionNote}</dd></>)}
-                            </dl>
-                            <div>
-                                <div className="field-label">Reported content, as it was when reported</div>
-                                <div className="report-snapshot" data-testid="report-snapshot">{selected.contentSnapshot}</div>
-                            </div>
-                            {selected.details && (
-                                <div>
-                                    <div className="field-label">Reporter's note</div>
-                                    <div data-testid="report-note">{selected.details}</div>
-                                </div>
-                            )}
-                            {selected.status === 'OPEN' && (
-                                <>
-                                    <div>
-                                        <label className="field-label" htmlFor="report-resolution">Resolution note</label>
-                                        <textarea
-                                            id="report-resolution"
-                                            placeholder="What you did and why"
-                                            value={note}
-                                            onChange={(event) => setNote(event.target.value)}
-                                        />
-                                    </div>
-                                    <div className="report-actions">
-                                        <button type="button" onClick={() => act('DISMISS')} disabled={acting} data-testid="report-dismiss">Dismiss</button>
-                                        <button type="button" className="danger" onClick={() => act('MAKE_PRIVATE')} disabled={acting} data-testid="report-make-private">Make private</button>
-                                        <button type="button" className="primary" onClick={() => act('RESOLVE')} disabled={acting} data-testid="report-resolve">Resolve</button>
-                                    </div>
-                                </>
-                            )}
-                        </aside>
-                    )}
-                </div>
-            )}
-        </section>
+            {body}
+        </AdminPage>
     )
 }

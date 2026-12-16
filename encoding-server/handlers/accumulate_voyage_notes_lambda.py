@@ -9,9 +9,10 @@ from botocore.exceptions import ClientError
 
 from encoding_library.models.memory_request_internal_state import MemoryRequestInternalState
 from encoding_library.processors.processor_factory import ProcessorFactory
-from encoding_library.utils.embedding_utils import create_chunks
+from encoding_library.utils.embedding_utils import create_chunks, report_platform_key_failure
 from encoding_library.utils.model_registry import resolve_model, get_chunking_params
-from encoding_library.utils.vendor_keys import get_customer_embedding_key
+from encoding_library.utils.paygo import PaygoRefusal
+from encoding_library.utils.vendor_keys import EmbeddingKey, effective_embedding_model, resolve_embedding_key
 from encoding_library.utils.voyage_batch import (
     build_embeddings_jsonl,
     upload_batch_file,
@@ -158,31 +159,53 @@ def _note_to_state(item: Dict[str, Any]) -> Tuple[str, str, MemoryRequestInterna
     return customer_id, note_key, state
 
 
+# Who a job runs as: (OWNER_PLATFORM_KEY, keyId) for a platform key, so one
+# job holds the notes of every PAYGO customer on that key, or
+# (OWNER_CUSTOMER, customerId) for a customer's own key.
+OWNER_PLATFORM_KEY = "platform_key"
+OWNER_CUSTOMER = "customer"
+
+
+def _owner(customer_id: str, key: EmbeddingKey) -> Tuple[str, str]:
+    if key.platform_key_id:
+        return OWNER_PLATFORM_KEY, key.platform_key_id
+    return OWNER_CUSTOMER, customer_id
+
+
 def _submit_group(
-    customer_id: str, model_name: str, api_key: str,
+    owner: Tuple[str, str], model_name: str, api_key: str,
     states: List[Dict[str, Any]], refs: List[Dict[str, str]],
 ) -> str:
     """
-    Submit one Voyage batch job for a same-customer, same-model group; returns
-    batch_id. A job runs on exactly one Voyage API key, so it can never mix
-    customers. Per-note documents are already staged in S3 (see handler); the
-    job row stores the ordered ref list ({customer_id, note_key, s3_key}) so
-    the poller can download them in JSONL order and map results by custom_id
-    b{i}c{j}.
+    Submit one Voyage batch job for a same-key, same-model group; returns
+    batch_id. A job runs on exactly one Voyage API key: a customer's own key
+    serves only that customer's notes, a platform key the notes of every
+    customer it was picked for. Per-note documents are already staged in S3
+    (see handler); the job row stores the ordered ref list ({customer_id,
+    note_key, s3_key}) so the poller can download them in JSONL order, map
+    results by custom_id b{i}c{j} and split the usage by customer. The row
+    names the key's owner: `customer_id` for a customer's key, or
+    `platform_key_id` for a platform key.
     """
     jsonl = build_embeddings_jsonl(states, model_name)
-    file_id = upload_batch_file(jsonl, api_key)
-    batch = create_batch(file_id, model_name, api_key)
+    try:
+        file_id = upload_batch_file(jsonl, api_key)
+        batch = create_batch(file_id, model_name, api_key)
+    except Exception as e:
+        if owner[0] == OWNER_PLATFORM_KEY:
+            report_platform_key_failure(owner[1], e, "a batch job")
+        raise
     batch_id = batch["id"]
 
     now = _now()
+    owner_attribute = "platform_key_id" if owner[0] == OWNER_PLATFORM_KEY else "customer_id"
     dynamodb.put_item(
         TableName=VOYAGE_BATCH_TABLE,
         Item={
             "batch_id": {"S": batch_id},
             "status": {"S": "in_progress"},
             "source": {"S": "notes-accumulator"},
-            "customer_id": {"S": customer_id},
+            owner_attribute: {"S": owner[1]},
             "note_refs_json": {"S": json.dumps(refs)},
             "model_name": {"S": model_name},
             "note_count": {"N": str(len(refs))},
@@ -198,8 +221,14 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
     """
     Table-driven bulk accumulator. Sweeps CustomerNotes for notes marked
     embedding_status='pending' (batch-mode customers), packs them into one Voyage
-    batch job per model, stages the payload, and records a tracking row. The
-    scheduled poller reconciles the job and stores results when it completes.
+    batch job per key and model, stages the payload, and records a tracking
+    row. The scheduled poller reconciles the job and stores results when it
+    completes.
+
+    Keys: a customer's own Voyage key, else for a PAYGO customer a platform
+    key of their tier (one job then serves every customer on that key). A
+    PAYGO FREE customer at a FREE cap, or one no platform key serves, keeps
+    their notes pending until a later sweep; so does a customer with no key.
     """
     global s3, dynamodb
     if not DOCUMENTS_BUCKET:
@@ -216,10 +245,12 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
     if not pending:
         return {"pending": 0, "submitted_jobs": 0, "notes_submitted": 0}
 
-    # Claim + chunk, grouping by (customer, model) — a Voyage batch job runs on
-    # exactly one API key, so customers can never share a job.
-    groups: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
-    customer_keys: Dict[str, Any] = {}
+    # Claim + chunk, grouping by (key, model) — a Voyage batch job runs on
+    # exactly one API key: a customer's own key never serves another
+    # customer, a platform key serves every customer it was picked for.
+    groups: Dict[Tuple[Tuple[str, str], str, str], Dict[str, Any]] = {}
+    models: Dict[Tuple[str, str], Tuple[str, str]] = {}
+    keys: Dict[Tuple[str, str], Any] = {}
     batch_marker = "pending-submit"
     for item in pending:
         if item.get("is_delete", {}).get("BOOL"):
@@ -229,14 +260,26 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             logger.warning(f"Note {note_key} has non-voyage model '{state.model_type}'; skipping.")
             continue
 
-        if customer_id not in customer_keys:
-            try:
-                customer_keys[customer_id] = get_customer_embedding_key(customer_id, "voyage")
-            except Exception as e:
-                logger.error(f"Failed to resolve voyage key for customer {customer_id}: {e}")
-                customer_keys[customer_id] = None
-        api_key = customer_keys[customer_id]
-        if not api_key:
+        asked = (customer_id, state.model_name)
+        try:
+            if asked not in models:
+                models[asked] = effective_embedding_model(customer_id, state.model_type, state.model_name)
+            state.model_type, state.model_name = models[asked]
+            resolved = (customer_id, state.model_name)
+            if resolved not in keys:
+                keys[resolved] = resolve_embedding_key(customer_id, "voyage", state.model_name)
+        except PaygoRefusal as e:
+            keys[(customer_id, state.model_name)] = e
+        except Exception as e:
+            logger.error(f"Failed to resolve voyage key for customer {customer_id}: {e}")
+            keys[(customer_id, state.model_name)] = None
+        key = keys.get((customer_id, state.model_name))
+        if isinstance(key, PaygoRefusal):
+            # A FREE cap or no platform key: stays pending for a later sweep.
+            count("voyage_batch_paygo_stopped_total", status=key.code.lower())
+            logger.warning(f"Customer {customer_id}: {key.code}; leaving note {note_key} pending.")
+            continue
+        if not key:
             # Leave unclaimed (still 'pending') — picked up again once the
             # customer stores a key, rather than claimed into a job that can
             # never submit.
@@ -270,18 +313,18 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             ContentType="application/json",
         )
 
-        key = (customer_id, state.model_type, state.model_name)
-        g = groups.setdefault(key, {"states": [], "refs": []})
+        group = (_owner(customer_id, key), state.model_type, state.model_name)
+        g = groups.setdefault(group, {"states": [], "refs": [], "api_key": key.api_key})
         g["states"].append(state.to_dict())
         g["refs"].append({"customer_id": customer_id, "note_key": note_key, "s3_key": s3_key})
 
     submitted_jobs = 0
     notes_submitted = 0
-    for (customer_id, model_type, model_name), g in groups.items():
+    for (owner, model_type, model_name), g in groups.items():
         if not g["states"]:
             continue
         try:
-            batch_id = _submit_group(customer_id, model_name, customer_keys[customer_id], g["states"], g["refs"])
+            batch_id = _submit_group(owner, model_name, g["api_key"], g["states"], g["refs"])
             _stamp_batch(batch_id, g["refs"])
             submitted_jobs += 1
             notes_submitted += len(g["refs"])

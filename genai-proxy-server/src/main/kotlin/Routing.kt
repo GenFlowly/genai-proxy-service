@@ -60,6 +60,10 @@ import com.genflowly.activity.instruction.registerGetInstructionSharedUsersRoute
 import com.genflowly.activity.instruction.registerGetInstructionUsageRoutes
 import com.genflowly.activity.instruction.registerGetInstructionVersionRoutes
 import com.genflowly.activity.developer.registerDeveloperApiKeysRoutes
+import com.genflowly.activity.admin.registerAdminAuditRoutes
+import com.genflowly.activity.admin.registerCustomerAccountRoutes
+import com.genflowly.activity.admin.registerCustomerUsageRoutes
+import com.genflowly.activity.admin.registerPaygoLimitsRoutes
 import com.genflowly.activity.admin.registerDefaultGraphRoutes
 import com.genflowly.activity.admin.registerRequestAgentMapRoutes
 import com.genflowly.activity.admin.registerVendorAllowlistRoutes
@@ -228,12 +232,24 @@ object Routes {
     const val DEVELOPER_API_KEY = "$API_V1/developer/api-keys/{keyId}"
 
     const val ADMIN_VENDOR_ALLOWLIST = "$API_V1/admin/vendor-allowlist"
+    const val ADMIN_VENDOR_ALLOWLIST_MODELS = "$API_V1/admin/vendor-allowlist/models"
     const val ADMIN_SYSTEM_API_KEYS = "$API_V1/admin/system-api-keys"
     const val ADMIN_SYSTEM_API_KEY_CONFIG = "$API_V1/admin/system-api-keys/config"
     const val ADMIN_SYSTEM_API_KEY = "$API_V1/admin/system-api-keys/{aiVendor}"
     const val ADMIN_SYSTEM_API_KEY_MODELS = "$API_V1/admin/system-api-keys/models"
+    const val ADMIN_SYSTEM_API_KEY_BY_ID = "$API_V1/admin/system-api-keys/{keyId}"
+    const val ADMIN_SYSTEM_API_KEY_VALIDATE = "$API_V1/admin/system-api-keys/{keyId}/validate"
+    const val ADMIN_SYSTEM_API_KEY_ROTATE = "$API_V1/admin/system-api-keys/{keyId}/rotate"
+    const val ADMIN_SYSTEM_API_KEY_RETIRE = "$API_V1/admin/system-api-keys/{keyId}/retire"
+    const val ADMIN_SYSTEM_API_KEY_USAGE = "$API_V1/admin/system-api-keys/{keyId}/usage"
     const val ADMIN_MODEL_CATALOG_REFRESH = "$API_V1/admin/model-catalog/refresh"
     const val ADMIN_USAGE_RATE_CARD = "$API_V1/admin/usage-rate-card"
+    const val ADMIN_AUDIT = "$API_V1/admin/audit"
+    const val ADMIN_CUSTOMERS = "$API_V1/admin/customers"
+    const val ADMIN_CUSTOMERS_LOOKUP = "$API_V1/admin/customers/lookup"
+    const val ADMIN_CUSTOMERS_USAGE = "$API_V1/admin/customers/usage"
+    const val ADMIN_CUSTOMERS_USAGE_CSV = "$API_V1/admin/customers/usage.csv"
+    const val ADMIN_PAYGO_LIMITS = "$API_V1/admin/paygo-limits"
 
     // Cost and Usage settings pages — per-customer usage/cost summaries over
     // a date range. See repository/UsageRollupRepository.kt.
@@ -322,6 +338,11 @@ fun Application.configureRouting(
     codingPreferenceService: com.genflowly.service.CodingPreferenceService,
     codingAudit: com.genflowly.repository.CodingAuditRepository? = null,
     localMcpServers: com.genflowly.service.LocalMcpServerService? = null,
+    adminGuard: com.genflowly.activity.admin.AdminGuard,
+    cacheVersionService: com.genflowly.service.CacheVersionService,
+    customerAccounts: com.genflowly.service.CustomerAccountAdminService? = null,
+    paygoCaps: com.genflowly.service.PaygoCapService? = null,
+    customerUsage: com.genflowly.service.CustomerUsageAdminService? = null,
 ) {
     routing {
         get(Routes.API_ROOT) {
@@ -422,16 +443,18 @@ fun Application.configureRouting(
         registerAccountRoutes(accountDeletionService, customerCredentialsService, customerProfileService)
         registerIndexingRoutes(conversationIndexingService, customerProfileService)
         registerDeveloperApiKeysRoutes(developerApiKeyService, customerProfileService)
-        registerSystemVendorApiKeysRoutes(
-            systemApiKeyService, customerProfileService, aiModelsService, appConfig, modelCatalogService
-        )
-        registerRequestAgentMapRoutes(requestAgentMapAdminService, customerProfileService, appConfig)
-        registerVendorAllowlistRoutes(vendorAllowlistService, aiModelsService, customerProfileService, appConfig)
-        registerUsageRateCardRoutes(usageRateCardRepository, customerProfileService, appConfig)
-        registerContentReportsAdminRoutes(contentReportService, customerProfileService, appConfig)
-        registerDefaultGraphRoutes(graphService, customerProfileService, appConfig)
+        registerSystemVendorApiKeysRoutes(systemApiKeyService, aiModelsService, modelCatalogService, adminGuard, cacheVersionService)
+        registerRequestAgentMapRoutes(requestAgentMapAdminService, adminGuard, cacheVersionService)
+        registerVendorAllowlistRoutes(vendorAllowlistService, aiModelsService, modelCatalogService, adminGuard, cacheVersionService)
+        registerUsageRateCardRoutes(usageRateCardRepository, adminGuard, cacheVersionService)
+        registerContentReportsAdminRoutes(contentReportService, adminGuard, cacheVersionService)
+        registerDefaultGraphRoutes(graphService, adminGuard)
         registerHelperRoutes(helperService, customerProfileService)
-        registerMemoryAdminRoutes(memoryService, customerProfileService, appConfig)
+        registerMemoryAdminRoutes(memoryService, adminGuard)
+        adminGuard.audit?.let { registerAdminAuditRoutes(it, adminGuard) }
+        customerAccounts?.let { registerCustomerAccountRoutes(it, adminGuard) }
+        customerUsage?.let { registerCustomerUsageRoutes(it, adminGuard) }
+        paygoCaps?.let { registerPaygoLimitsRoutes(it, adminGuard) }
         registerVoiceSessionRoutes(customerProfileService, voiceSessionService)
         registerGetVoiceModelsRoutes(aiModelsService, customerProfileService)
         registerVoiceClientSecretRoutes(customerProfileService, voiceSessionService)

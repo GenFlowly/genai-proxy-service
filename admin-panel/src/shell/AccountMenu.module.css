@@ -1,0 +1,59 @@
+/* The web app navbar's account dropdown (Navbar.module.scss .dropdownMenu and its parts). */
+.account {
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+
+.menu {
+    position: absolute;
+    top: calc(100% + 0.5rem);
+    right: 0;
+    width: 14rem;
+    padding: 0.5rem 0;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background-color: var(--color-surface);
+    box-shadow: var(--shadow-lg);
+    color: var(--color-text-primary);
+    z-index: 10;
+}
+
+.header {
+    padding: 0.5rem 1rem;
+    border-bottom: 1px solid var(--color-border);
+}
+
+.label {
+    font-size: 0.875rem;
+    color: var(--color-text-muted);
+}
+
+.email {
+    overflow: hidden;
+    font-size: 0.875rem;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.signOut {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    width: 100%;
+    padding: 0.5rem 1rem;
+    border: none;
+    background: none;
+    color: var(--color-danger);
+    font: inherit;
+    font-size: 0.875rem;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+}
+
+.signOut:hover,
+.signOut:focus-visible {
+    background-color: var(--color-overlay-hover);
+}

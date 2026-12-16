@@ -1,7 +1,6 @@
 import hashlib
 import os
 import logging
-import base64
 import threading
 from collections import OrderedDict
 
@@ -10,6 +9,7 @@ from typing import Tuple
 
 from encoding_library.observability import count
 from encoding_library.utils.retry import RetryingProxy, retry_call
+from encoding_library.utils.secrets_cache import kms_decrypt
 
 logger = logging.getLogger(__name__)
 
@@ -34,10 +34,11 @@ class VectorDBNotConfigured(Exception):
 
 def get_zilliz_credentials(customer_id: str) -> Tuple[str, str]:
     """
-    Fetches this customer's Zilliz endpoint and token from DynamoDB, decrypting
-    them with KMS. Raises VectorDBNotConfigured when the customer has no (or
-    an incomplete) config row; any other failure (DynamoDB/KMS unreachable)
-    propagates as-is.
+    Fetches this customer's Zilliz endpoint and token from DynamoDB and
+    decrypts them through the process-wide secrets cache (one KMS Decrypt per
+    ciphertext per TTL per process). Raises VectorDBNotConfigured when the
+    customer has no (or an incomplete) config row; any other failure
+    (DynamoDB/KMS unreachable) propagates as-is.
     """
     response = vector_db_table.get_item(Key={'customerId': customer_id})
     item = response.get('Item')
@@ -45,26 +46,25 @@ def get_zilliz_credentials(customer_id: str) -> Tuple[str, str]:
         count("vector_db_not_configured_total")
         raise VectorDBNotConfigured(customer_id)
 
-    decrypted_endpoint = kms_client.decrypt(
-        CiphertextBlob=base64.b64decode(item['endpoint'])
-    )['Plaintext'].decode('utf-8')
-    decrypted_token = kms_client.decrypt(
-        CiphertextBlob=base64.b64decode(item['token'])
-    )['Plaintext'].decode('utf-8')
+    decrypted_endpoint = kms_decrypt(item['endpoint'], kms_client)
+    decrypted_token = kms_decrypt(item['token'], kms_client)
     return decrypted_endpoint, decrypted_token
 
 
-# Operation names counted for Cost and Usage's Vector DB page — every other
-# MilvusClient method (list_collections, describe_collection, connect, ...)
-# still retries through the proxy but isn't billed-estimate-worthy traffic.
-_BILLABLE_VECTOR_DB_OPS = {"search", "query", "insert", "upsert", "delete"}
+# MilvusClient methods that never reach the cluster: building a schema or
+# index parameters locally, closing the connection. Every other method
+# called through the client (search, query, get, insert, upsert, delete,
+# create_collection, drop_collection, has_collection, describe_collection,
+# list_collections, flush, ...) is one operation of that name in the
+# customer's usage.
+_LOCAL_CALLS = {"close", "create_schema", "create_field_schema", "prepare_index_params"}
 
 
 def _record_vector_db_op(customer_id: str, op_name: str, success: bool) -> None:
     # success is intentionally unused: a failed-after-retries op still
     # consumed real Zilliz compute on each attempt, so it's counted too —
     # see encoding_library.utils.usage_tracking.record_vector_db_op.
-    if op_name not in _BILLABLE_VECTOR_DB_OPS:
+    if op_name in _LOCAL_CALLS:
         return
     try:
         from encoding_library.utils.usage_tracking import record_vector_db_op
@@ -143,8 +143,8 @@ def get_milvus_client(customer_id: str, record_usage: bool = True):
     try:
         client = _cached_milvus_client(zilliz_endpoint, zilliz_token)
         # Every Milvus call (search/insert/delete/...) retries with backoff
-        # and fans search/query/insert/upsert/delete into the Cost and Usage
-        # rollup (both on success and on failed-after-retries, by design).
+        # and is counted in the Cost and Usage rollup under its method name
+        # (both on success and on failed-after-retries, by design).
         on_complete = (
             (lambda op_name, ok: _record_vector_db_op(customer_id, op_name, ok))
             if record_usage else None

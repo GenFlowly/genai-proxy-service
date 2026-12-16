@@ -4,6 +4,7 @@ import com.genflowly.DynamoDBConstants.CODING_JOBS_CONVERSATION_INDEX
 import com.genflowly.DynamoDBConstants.CODING_JOBS_RUN_INDEX
 import com.genflowly.DynamoDBConstants.CODING_JOBS_TABLE
 import com.genflowly.DynamoDBConstants.CODING_JOB_EVENTS_TABLE
+import com.genflowly.contract.DynamoDbLocal
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
@@ -13,22 +14,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import mu.KotlinLogging
-import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeEach
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
-import software.amazon.awssdk.regions.Region
+import org.junit.jupiter.api.Tag
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
-import software.amazon.awssdk.services.dynamodb.model.AttributeDefinition
-import software.amazon.awssdk.services.dynamodb.model.BillingMode
-import software.amazon.awssdk.services.dynamodb.model.GlobalSecondaryIndex
-import software.amazon.awssdk.services.dynamodb.model.KeySchemaElement
-import software.amazon.awssdk.services.dynamodb.model.KeyType
-import software.amazon.awssdk.services.dynamodb.model.Projection
-import software.amazon.awssdk.services.dynamodb.model.ProjectionType
-import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException
-import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType
-import java.net.URI
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -39,45 +27,18 @@ import kotlin.test.assertTrue
 
 /**
  * The coding audit record (CodingJobs + CodingJobEvents) against DynamoDB Local, with the CDK
- * tables' keys and indexes. Runs when DYNAMODB_LOCAL_ENDPOINT is set, else skips:
- *   docker run -d -p 127.0.0.1:8000:8000 amazon/dynamodb-local
+ * tables' keys and indexes ([DynamoDbLocal]).
  */
+@Tag("contract")
 class CodingAuditRepositoryTest {
 
-    private val endpoint: String? = System.getenv("DYNAMODB_LOCAL_ENDPOINT")
-    private lateinit var client: DynamoDbClient
+    private val client: DynamoDbClient = DynamoDbLocal.client
     private lateinit var audit: CodingAuditRepository
     private var clock = Instant.parse("2026-12-12T10:00:00Z")
 
     @BeforeEach
     fun setUp() {
-        assumeTrue(!endpoint.isNullOrBlank(), "DYNAMODB_LOCAL_ENDPOINT is not set")
-        client = DynamoDbClient.builder()
-            .endpointOverride(URI(endpoint!!))
-            .region(Region.US_EAST_1)
-            .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("local", "local")))
-            .build()
-        for (table in listOf(CODING_JOBS_TABLE, CODING_JOB_EVENTS_TABLE)) {
-            try {
-                client.deleteTable { it.tableName(table) }
-            } catch (_: ResourceNotFoundException) {
-            }
-        }
-        fun attr(name: String) = AttributeDefinition.builder().attributeName(name).attributeType(ScalarAttributeType.S).build()
-        fun key(name: String, type: KeyType) = KeySchemaElement.builder().attributeName(name).keyType(type).build()
-        fun index(name: String, pk: String) = GlobalSecondaryIndex.builder().indexName(name).keySchema(key(pk, KeyType.HASH))
-            .projection(Projection.builder().projectionType(ProjectionType.KEYS_ONLY).build()).build()
-        client.createTable { t ->
-            t.tableName(CODING_JOBS_TABLE).billingMode(BillingMode.PAY_PER_REQUEST)
-                .attributeDefinitions(attr("customerId"), attr("jobId"), attr("runId"), attr("conversationId"))
-                .keySchema(key("customerId", KeyType.HASH), key("jobId", KeyType.RANGE))
-                .globalSecondaryIndexes(index(CODING_JOBS_RUN_INDEX, "runId"), index(CODING_JOBS_CONVERSATION_INDEX, "conversationId"))
-        }
-        client.createTable { t ->
-            t.tableName(CODING_JOB_EVENTS_TABLE).billingMode(BillingMode.PAY_PER_REQUEST)
-                .attributeDefinitions(attr("jobId"), attr("itemKey"))
-                .keySchema(key("jobId", KeyType.HASH), key("itemKey", KeyType.RANGE))
-        }
+        DynamoDbLocal.recreate(CODING_JOBS_TABLE, CODING_JOB_EVENTS_TABLE)
         audit = CodingAuditRepository(client, KotlinLogging.logger {}) { clock }
     }
 

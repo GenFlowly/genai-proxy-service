@@ -4,9 +4,12 @@ import com.genflowly.DynamoDBConstants
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
 import com.genflowly.models.DeveloperKeyUsage
 import com.genflowly.models.Message
+import com.genflowly.models.TokenBuckets
 import com.genflowly.models.UsageCategory
 import com.genflowly.models.UsageRollupRow
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
@@ -28,7 +31,9 @@ import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
  */
 class UsageRollupRepository(
     private val dynamoDbClient: DynamoDbClient,
-    private val logger: KLogger
+    private val logger: KLogger,
+    /** Where a turn that ran on a platform key is also added, per key. */
+    private val keyUsage: SystemApiKeyUsageRepository? = null,
 ) {
 
     /**
@@ -36,7 +41,11 @@ class UsageRollupRepository(
      * [fromDate, toDate] (both inclusive, "YYYY-MM-DD"), for one customer.
      * "~" (0x7E) sorts after any "#..." suffix a bare date could have, so the
      * upper bound catches every row stamped on [toDate] regardless of
-     * category/vendor/dim3.
+     * category/vendor/dim3. One Query on the table key (PK customerId, SK
+     * usageDate BETWEEN), every page read, eventually consistent. No
+     * ProjectionExpression: a rollup row holds only its key, category,
+     * vendor, dim3 and numbers, all of which callers read, and its
+     * `extra.<name>` attributes are open-ended, so they couldn't be listed.
      */
     suspend fun queryRange(customerId: String, fromDate: String, toDate: String): List<UsageRollupRow> =
         withContext(Dispatchers.IO) {
@@ -112,7 +121,8 @@ class UsageRollupRepository(
      * freshly-generated messages (never for [Message.createdAt]-preserving
      * copies, e.g. conversation forks, which would double-count history).
      * A turn requested with a developer API key is also added to that key's
-     * dated DEVELOPER row and its undated all-time row.
+     * dated DEVELOPER row and its undated all-time row; a turn that ran on a
+     * platform key, to that key's SystemApiKeyUsage day.
      */
     suspend fun incrementLlmUsage(message: Message) = withContext(Dispatchers.IO) {
         val config = message.aiConfig.firstOrNull() ?: return@withContext
@@ -152,9 +162,11 @@ class UsageRollupRepository(
         addNumeric("cacheReadTokens", message.tokensReadFromCache)
         addNumeric("cacheWriteTokens", message.tokensWrittenToCache)
         addNumeric("reasoningTokens", message.reasoningTokens)
+        addTokenBuckets(message, addParts, names, values)
 
         updateExpressionParts.add("ADD ${addParts.joinToString(", ")}")
 
+        launch { addCapUsage(message.customerId, date, message.costUsd) }
         dynamoDbClient.updateItem(
             UpdateItemRequest.builder()
                 .tableName(DynamoDBConstants.CUSTOMER_USAGE_TABLE)
@@ -168,6 +180,26 @@ class UsageRollupRepository(
                 .build()
         )
 
+        message.platformKeyId?.takeIf { it.isNotBlank() }?.let { platformKeyId ->
+            try {
+                keyUsage?.add(
+                    platformKeyId, date,
+                    KeyUsageDelta(
+                        model = model,
+                        inputTokens = message.inputTokens?.toLong(),
+                        outputTokens = message.outputTokens?.toLong(),
+                        cacheReadTokens = message.tokensReadFromCache?.toLong(),
+                        cacheWriteTokens = message.tokensWrittenToCache?.toLong(),
+                        costUsd = message.costUsd,
+                    )
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warn { "Usage of platform key $platformKeyId not recorded for message ${message.messageId} (${e.javaClass.simpleName})" }
+            }
+        }
+
         val keyId = message.developerKeyId?.takeIf { it.isNotBlank() } ?: return@withContext
         val developerCategory = UsageCategory.DEVELOPER.storageKey
         listOf(
@@ -175,6 +207,70 @@ class UsageRollupRepository(
             "$DEVELOPER_TOTAL_PREFIX$keyId"
         ).forEach { sortKey ->
             addDeveloperKeyUsage(message.customerId, sortKey, keyId, message.costUsd, message.totalTokens)
+        }
+    }
+
+    /**
+     * The audio and vendor-named buckets of [message], as more ADD clauses on
+     * its LLM rollup row's one UpdateItem: `audioInputTokens`,
+     * `audioOutputTokens`, and each extra bucket as a top-level number
+     * attribute `extra.<name>` named through a `#xN` placeholder (an
+     * unescaped dot would be a map path). Names pass [TokenBuckets.sanitize]
+     * again here, the last stop before they become attribute names.
+     */
+    private fun addTokenBuckets(
+        message: Message,
+        addParts: MutableList<String>,
+        names: MutableMap<String, String>,
+        values: MutableMap<String, AttributeValue>,
+    ) {
+        fun add(attribute: String, placeholder: String, value: Long?) {
+            if (value == null || value <= 0) return
+            names[placeholder] = attribute
+            addParts.add("$placeholder :${placeholder.removePrefix("#")}")
+            values[":${placeholder.removePrefix("#")}"] = AttributeValue.builder().n(value.toString()).build()
+        }
+        add("audioInputTokens", "#ai", message.audioInputTokens?.toLong())
+        add("audioOutputTokens", "#ao", message.audioOutputTokens?.toLong())
+        TokenBuckets.sanitize(message.extraTokens).entries.forEachIndexed { i, (name, count) ->
+            add("${TokenBuckets.EXTRA_PREFIX}$name", "#x$i", count)
+        }
+    }
+
+    /**
+     * Adds one request and [costUsd] to the customer's FREE cap counters for
+     * the UTC day [date] and its month ([CapCounterKeys]): one UpdateItem
+     * ADD per item, the first creating it, both at once and beside the
+     * rollup write, so saving a turn takes no longer. Kept for every
+     * customer, so a class or tier change counts the day already under way.
+     * A failed write is logged, never thrown.
+     */
+    private suspend fun addCapUsage(customerId: String, date: String, costUsd: Double?) = coroutineScope {
+        val values = mutableMapOf(":one" to AttributeValue.builder().n("1").build())
+        val names = mutableMapOf("#count" to CapCounterKeys.REQUEST_COUNT)
+        var add = "#count :one"
+        if (costUsd != null) {
+            add += ", #cost :cost"
+            names["#cost"] = CapCounterKeys.COST_USD
+            values[":cost"] = AttributeValue.builder().n(java.math.BigDecimal.valueOf(costUsd).toPlainString()).build()
+        }
+        listOf(CapCounterKeys.day(date), CapCounterKeys.month(date)).forEach { sortKey ->
+            launch {
+                runCatching {
+                    dynamoDbClient.updateItem(
+                        UpdateItemRequest.builder()
+                            .tableName(DynamoDBConstants.CUSTOMER_USAGE_TABLE)
+                            .key(mapOf(
+                                CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+                                DynamoDBConstants.USAGE_DATE_SORT_KEY to AttributeValue.builder().s(sortKey).build()
+                            ))
+                            .updateExpression("ADD $add")
+                            .expressionAttributeNames(names)
+                            .expressionAttributeValues(values)
+                            .build()
+                    )
+                }.onFailure { logger.warn(it) { "Failed to add FREE cap usage to $sortKey for customer $customerId" } }
+            }
         }
     }
 

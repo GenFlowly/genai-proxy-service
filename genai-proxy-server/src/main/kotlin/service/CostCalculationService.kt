@@ -16,6 +16,10 @@ private val logger = KotlinLogging.logger {}
  * Text-only turns carry the langchain-normalized totals: [inputTokens]
  * INCLUDES the [cacheReadTokens] and [tokensWrittenToCache] subsets.
  *
+ * A text turn on an audio model reports the audio share of each side as
+ * [audioInputTokens] (part of [inputTokens], never cached) and
+ * [audioOutputTokens] (part of [outputTokens]), priced at the audio rates.
+ *
  * Voice turns additionally carry the modality breakdown ([inputTextTokens]
  * etc.); there, input_*_tokens include the cached_*_tokens subsets, matching
  * the OpenAI Realtime / Gemini Live usage payloads.
@@ -25,6 +29,8 @@ data class TokenUsageBreakdown(
     val outputTokens: Int?,
     val cacheReadTokens: Int? = null,
     val tokensWrittenToCache: Int? = null,
+    val audioInputTokens: Int? = null,
+    val audioOutputTokens: Int? = null,
     val inputTextTokens: Int? = null,
     val inputAudioTokens: Int? = null,
     val cachedTextTokens: Int? = null,
@@ -91,11 +97,16 @@ class CostCalculationService(
         } else {
             val cacheRead = usage.cacheReadTokens ?: 0
             val cacheWrite = usage.tokensWrittenToCache ?: 0
-            val fresh = ((usage.inputTokens ?: 0) - cacheRead - cacheWrite).coerceAtLeast(0)
+            val uncached = ((usage.inputTokens ?: 0) - cacheRead - cacheWrite).coerceAtLeast(0)
+            val audioIn = (usage.audioInputTokens ?: 0).coerceIn(0, uncached)
+            val audioOut = (usage.audioOutputTokens ?: 0).coerceIn(0, (usage.outputTokens ?: 0).coerceAtLeast(0))
+            val fresh = uncached - audioIn
             perMTok(fresh, inRate) +
+                perMTok(audioIn, inAudioRate) +
                 perMTok(cacheRead, cacheReadRate) +
                 perMTok(cacheWrite, cacheWriteRate) +
-                perMTok(usage.outputTokens ?: 0, outRate)
+                perMTok((usage.outputTokens ?: 0) - audioOut, outRate) +
+                perMTok(audioOut, outAudioRate)
         }
 
         // 10 decimal places — far below a micro-cent, avoids float noise in DDB
@@ -137,6 +148,8 @@ class CostCalculationService(
             outputTokens = rest(usage.outputTokens) { it.outputTokens },
             cacheReadTokens = rest(usage.cacheReadTokens) { it.cacheReadTokens },
             tokensWrittenToCache = rest(usage.tokensWrittenToCache) { it.tokensWrittenToCache },
+            audioInputTokens = usage.audioInputTokens,
+            audioOutputTokens = usage.audioOutputTokens,
         )
         var total = 0.0
         for ((owner, breakdown) in listOf((vendor to model) to own) + parts) {

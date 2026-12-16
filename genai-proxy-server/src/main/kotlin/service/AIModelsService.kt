@@ -1,7 +1,9 @@
 package com.genflowly.service
 
 import com.genflowly.models.AIVendor
+import com.genflowly.models.VendorPricingUrls
 import com.genflowly.models.api.AIVendorModelList
+import com.genflowly.models.api.ProviderCatalogResponse
 import com.genflowly.providers.RetrievalServerClient
 import org.slf4j.LoggerFactory
 
@@ -63,9 +65,25 @@ class AIModelsService(
         )
     }
 
-    /** BYOK vendor catalog (see retrieval /providers) — cached in the client. */
-    suspend fun getProviderCatalog(): com.genflowly.models.api.ProviderCatalogResponse =
-        retrievalServerClient.getProviderCatalog()
+    @Volatile
+    private var withPricingUrls: Pair<ProviderCatalogResponse, ProviderCatalogResponse>? = null
+
+    /**
+     * BYOK vendor catalog (see retrieval /providers), each vendor with its
+     * [VendorPricingUrls] link. The client caches the catalog for the
+     * process, so the links are added once per catalog it hands out.
+     */
+    suspend fun getProviderCatalog(): ProviderCatalogResponse {
+        val raw = retrievalServerClient.getProviderCatalog()
+        withPricingUrls?.let { (source, decorated) -> if (source === raw) return decorated }
+        val decorated = raw.copy(
+            providers = raw.providers.map { provider ->
+                provider.copy(pricingUrl = provider.pricingUrl ?: VendorPricingUrls.of(provider.id))
+            }
+        )
+        withPricingUrls = raw to decorated
+        return decorated
+    }
 
     /**
      * Check a vendor API key with one cheap authenticated vendor call.

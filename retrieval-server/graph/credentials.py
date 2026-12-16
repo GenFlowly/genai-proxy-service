@@ -10,9 +10,10 @@ Storage mirrors the Kotlin proxy's `CustomerVendorApiKeys` table:
                    lowercase LiteLLM provider id (e.g. "groq", "xai").
   apiKey         — the API key, base64-encoded KMS ciphertext.
 
-Decryption uses the generic KMS decrypt (the CMK id is embedded in the
-ciphertext blob, so no key id is passed), identical to how
-encoding_library.utils.vector_db decrypts the Zilliz credentials.
+Decryption goes through encoding_library.utils.secrets_cache.kms_decrypt, the
+process-wide cache shared with the Zilliz and embedding-key reads: one KMS
+Decrypt per stored ciphertext per TTL per process, not one per run. The CMK id
+is embedded in the ciphertext blob, so no key id is passed.
 
 The returned dict uses the `{provider}_api_key` shape that
 graph.llm_factory.get_llm reads (e.g. {"anthropic_api_key": "..."}).
@@ -22,19 +23,44 @@ creds here instead of from state["llm_credentials"], and dropping that field
 from RetrievalState — happens alongside the durable /runs work (P1c), when the
 retrieval-server's IAM grant (dynamodb:GetItem on CustomerVendorApiKeys +
 kms:Decrypt) can be confirmed and the path smoke-tested end to end.
+
+PAYGO: resolve_credentials, the last resort after request credentials and the
+platform key the proxy named (platform_key_credentials), runs a customer
+whose profile says PAYGO (or an admin-panel account) and who stored no key
+for the provider on an LLM platform key of their tier from this process's
+pool (encoding_library.utils.platform_keys: in memory, no DynamoDB or KMS per
+call). A key locked to a model runs that model. A PAYGO FREE customer at a
+FREE cap is refused (LimitReached) before any key is picked, and a call no
+platform key serves gets NoPlatformKey; both carry the proxy's server message
+codes. BYOK and unclassified customers cost one cached profile read (60 s)
+and never touch the pool.
 """
-import base64
 import logging
 import os
+import threading
+import time
+from datetime import datetime, timezone
 from typing import Optional
 
 import boto3
+from encoding_library.utils import paygo
+from encoding_library.utils.platform_keys import KIND_LLM, default_pool
+from encoding_library.utils.secrets_cache import kms_decrypt
 
 logger = logging.getLogger(__name__)
 
 # Table holding per-customer vendor API keys. Overridable for tests/other envs;
 # defaults to the proxy's table name.
 CREDS_TABLE_NAME = os.environ.get("CUSTOMER_API_KEY_TABLE", "CustomerVendorApiKeys")
+
+# The proxy's platform keys (PK keyId). A chat turn of a PAYGO customer without
+# a key of their own carries the id of the one the proxy picked.
+PLATFORM_KEYS_TABLE_NAME = os.environ.get("SYSTEM_API_KEYS_TABLE", "SystemApiKeys")
+# How long a platform key's row is reused before it is read again: an admin's
+# change (retire, invalid) reaches running turns within this time.
+_PLATFORM_KEY_TTL_SEC = 60.0
+_PLATFORM_KEY_CACHE_MAX = 256
+_PLATFORM_KEY_USABLE = {"ACTIVE", "RETIRING"}
 
 # Legacy vendors keep uppercase names as their DynamoDB sort key; every other
 # provider is stored under its lowercase LiteLLM id. This mirrors AIVendor.of()
@@ -79,12 +105,15 @@ class CredentialResolver:
     """
     Per-run resolver for customer LLM credentials.
 
-    Create ONE instance per graph run and reuse it across nodes: it memoizes
-    each decrypted key for the resolver's lifetime, so a multi-node or looping
-    graph does a single DynamoDB + KMS round-trip per provider rather than one
-    per node. The instance (and its decrypted secrets) lives only for the run
-    and must never be placed in graph state or a DBOS workflow input/step
-    output — all of those get checkpointed to Postgres.
+    Create ONE instance per graph run and reuse it across nodes: the first
+    lookup per provider reads DynamoDB and the instance keeps that key for its
+    lifetime, so the run works from a snapshot — a key rotated mid-run does not
+    change under it, and a looping graph does one DynamoDB read per provider,
+    not one per node. The decrypt itself reads through the process-wide
+    secrets cache, so a new run with an unchanged key makes no KMS call. The
+    instance (and its decrypted secrets) lives only for the run and must never
+    be placed in graph state or a DBOS workflow input/step output — all of
+    those get checkpointed to Postgres.
     """
 
     def __init__(self, dynamodb_resource=None, kms_client=None):
@@ -126,7 +155,7 @@ class CredentialResolver:
             return None
 
         try:
-            plaintext = kms.decrypt(CiphertextBlob=base64.b64decode(encrypted))["Plaintext"].decode("utf-8")
+            plaintext = kms_decrypt(encrypted, kms)
         except Exception:
             logger.exception(
                 "Failed to KMS-decrypt API key for customer=%s vendor=%s", customer_id, vendor_key
@@ -143,10 +172,30 @@ class CredentialResolver:
         return {f"{provider}_api_key": key} if key else {}
 
 
+class PooledCredentials(dict):
+    """The {f'{provider}_api_key': key} dict get_llm expects, for a platform
+    key this process's pool picked: `platform_key_id` names it and `model` is
+    its locked model (which the call must run) or None. The caller records
+    the call on the key and reacts to the vendor's 401 and 429; a key the
+    proxy named is the proxy's to do both. Its repr never shows the key."""
+
+    def __init__(self, values: dict, platform_key_id: str, model: Optional[str] = None):
+        super().__init__(values)
+        self.platform_key_id = platform_key_id
+        self.model = model
+
+    def __repr__(self) -> str:
+        return f"PooledCredentials(providers={sorted(self)}, platform_key_id={self.platform_key_id}, model={self.model})"
+
+    __str__ = __repr__
+
+
 # --- Module-level accessor used by the graph nodes -------------------------------
 #
 # boto3 clients are reused process-wide (creating them is expensive; they hold no
-# secrets). Decryption is done per call with no cross-run plaintext cache.
+# secrets). Plaintext is shared across calls only through the secrets cache,
+# keyed by the stored ciphertext, so a rotated key is picked up on the next
+# call.
 
 _shared_ddb = None
 _shared_kms = None
@@ -164,9 +213,27 @@ def _shared_clients():
 def resolve_credentials(customer_id: str, provider: str) -> dict:
     """Fetch + decrypt the customer's credentials for `provider` from DynamoDB,
     as the {f'{provider}_api_key': key} dict get_llm expects (empty if unset).
-    Uses process-wide boto3 clients; no plaintext is cached across calls."""
+    Uses process-wide boto3 clients; the decrypt reads through the secrets
+    cache.
+
+    For a PAYGO or admin-panel account (see the module docstring): the FREE
+    cap check first, then their own key, else a platform key of their tier
+    from the pool as PooledCredentials, else NoPlatformKey."""
+    account = paygo.account_of(customer_id)
+    tier = account.platform_tier
+    if tier is not None:
+        paygo.require_within_caps(customer_id, account)
     ddb, kms = _shared_clients()
-    return CredentialResolver(dynamodb_resource=ddb, kms_client=kms).credentials(customer_id, provider)
+    own = CredentialResolver(dynamodb_resource=ddb, kms_client=kms).credentials(customer_id, provider)
+    if own or tier is None:
+        return own
+    selection = default_pool().select(KIND_LLM, provider, tier, None, any_model=True)
+    if selection is None:
+        logger.warning("No %s platform key for customer=%s (tier %s)", provider, customer_id, tier)
+        raise paygo.NoPlatformKey(provider)
+    return PooledCredentials(
+        {f"{provider}_api_key": selection.api_key}, platform_key_id=selection.key_id, model=selection.locked_model,
+    )
 
 
 def credentials_for(state) -> dict:
@@ -176,8 +243,9 @@ def credentials_for(state) -> dict:
     Prefers request-supplied credentials carried in state (the stateless
     /retrieve path — behavior unchanged). When state carries none (the durable
     /runs path, which deliberately keeps secrets out of checkpointed state),
-    resolves them from DynamoDB by customer_id. So nothing secret is ever
-    written to a checkpoint, while /retrieve is untouched.
+    resolves the platform key the turn runs on (state["platform_key_id"]),
+    else the customer's key from DynamoDB by customer_id. So nothing secret
+    is ever written to a checkpoint, while /retrieve is untouched.
     """
     creds = state.get("llm_credentials")
     provider = state["llm_provider"]
@@ -185,4 +253,72 @@ def credentials_for(state) -> dict:
     # helper on another vendor resolves that vendor's key here.
     if creds and f"{provider}_api_key" in creds:
         return creds
-    return resolve_credentials(state["customer_id"], provider)
+    return platform_key_credentials(state.get("platform_key_id"), provider) or resolve_credentials(
+        state["customer_id"], provider
+    )
+
+
+_platform_key_rows: dict[str, tuple[float, Optional[dict]]] = {}
+_platform_key_lock = threading.Lock()
+
+
+def _platform_key_row(key_id: str) -> Optional[dict]:
+    """The SystemApiKeys row of `key_id` (kind, vendor, status, ciphertext,
+    retireAt): one GetItem on keyId per key per _PLATFORM_KEY_TTL_SEC per
+    process, a missing row cached too."""
+    now = time.monotonic()
+    with _platform_key_lock:
+        hit = _platform_key_rows.get(key_id)
+        if hit and now - hit[0] < _PLATFORM_KEY_TTL_SEC:
+            return hit[1]
+    ddb, _ = _shared_clients()
+    item = ddb.Table(PLATFORM_KEYS_TABLE_NAME).get_item(
+        Key={"keyId": key_id},
+        ProjectionExpression="#kind, aiVendor, #status, encryptedKey, retireAt",
+        ExpressionAttributeNames={"#kind": "kind", "#status": "status"},
+    ).get("Item")
+    with _platform_key_lock:
+        if len(_platform_key_rows) >= _PLATFORM_KEY_CACHE_MAX:
+            _platform_key_rows.clear()
+        _platform_key_rows[key_id] = (now, item)
+    return item
+
+
+def _retired(retire_at) -> bool:
+    if not retire_at:
+        return False
+    try:
+        when = datetime.fromisoformat(str(retire_at).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return when <= datetime.now(timezone.utc)
+
+
+def platform_key_credentials(key_id: Optional[str], provider: str) -> dict:
+    """The {f'{provider}_api_key': key} dict of the platform key `key_id`, or
+    empty when there is none, it serves another vendor, or it no longer serves
+    traffic (not ACTIVE or RETIRING, or past its retirement). The decrypt
+    reads through the secrets cache: one KMS call per ciphertext per process.
+    A read that fails logs and comes back empty, so the call falls back to
+    the customer's own credentials."""
+    if not key_id:
+        return {}
+    try:
+        row = _platform_key_row(key_id)
+    except Exception:
+        logger.exception("Failed to read platform key %s", key_id)
+        return {}
+    if not row or row.get("kind") != "LLM" or row.get("aiVendor") != provider:
+        return {}
+    if row.get("status") not in _PLATFORM_KEY_USABLE or (
+        row.get("status") == "RETIRING" and _retired(row.get("retireAt"))
+    ):
+        logger.warning("Platform key %s is %s; not used", key_id, row.get("status"))
+        return {}
+    _, kms = _shared_clients()
+    try:
+        plaintext = kms_decrypt(row["encryptedKey"], kms)
+    except Exception:
+        logger.exception("Failed to KMS-decrypt platform key %s", key_id)
+        return {}
+    return {f"{provider}_api_key": plaintext} if plaintext else {}

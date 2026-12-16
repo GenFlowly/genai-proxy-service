@@ -11,6 +11,7 @@ import os
 
 import websockets
 
+from graph.token_usage import EXTRA, from_vendor_usage
 from voice.adapters.base import VoiceAdapter
 from voice.graph_tool import KNOWLEDGE_TOOL
 
@@ -161,6 +162,8 @@ class OpenAIRealtimeAdapter(VoiceAdapter):
                         "output_tokens": usage.get("output_tokens", 0),
                         "total_tokens": usage.get("total_tokens", 0),
                         "cache_read_tokens": in_det.get("cached_tokens", 0),
+                        # The other buckets OpenAI reports (graph.token_usage).
+                        "extra": from_vendor_usage(usage).get(EXTRA, {}),
                         # Modality breakdown for exact cost computation — audio
                         # tokens are billed at different rates than text tokens.
                         # input_*_tokens include the cached_*_tokens subset.

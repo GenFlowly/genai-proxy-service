@@ -11,7 +11,17 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 
 from content_logging import LOG_USER_CONTENT, redact
 from encoding_library.observability import count, observe
-from graph.credentials import credentials_for, provider_for_vendor, provider_label, resolve_credentials
+from encoding_library.utils.paygo import PaygoRefusal
+from encoding_library.utils.platform_keys import report_failure
+from encoding_library.utils.usage_tracking import record_platform_key_llm_usage
+from graph.credentials import (
+    credentials_for,
+    platform_key_credentials,
+    provider_for_vendor,
+    provider_label,
+    resolve_credentials,
+    stored_vendor_key,
+)
 from graph import approvals, output_contract, parallel
 from graph.ask_user_tool import ASK_USER_INSTRUCTION, ASK_USER_TOOL
 from graph.llm_factory import THINKING_LEVELS, get_llm, thinking_level_for_asking
@@ -21,6 +31,7 @@ from graph.reply_text import reply_text
 from graph.image_normalize import ImageLimits, ImageNormalizationError, limits_for_request, max_images_for_request
 from graph.s3_images import image_data_url
 from graph.state import RetrievalState
+from graph.token_usage import EXTRA, add_extra, add_usage, usage_of
 from graph.tools_runtime import specs_for
 
 import durable_runtime
@@ -122,7 +133,10 @@ _LLM_TRANSIENT_MARKERS = (
 def _is_transient_llm_error(e: BaseException) -> bool:
     """should_retry predicate for the durable LLM step. Non-retriable markers win
     (checked first) so a hard quota/auth/context error never burns retries;
-    unknown errors are treated as non-transient (conservative)."""
+    unknown errors are treated as non-transient (conservative). A PAYGO
+    refusal (a FREE cap, no platform key) is never retried."""
+    if isinstance(e, PaygoRefusal):
+        return False
     low = f"{type(e).__name__}: {e}".lower()
     if any(m in low for m in _LLM_NONRETRIABLE_MARKERS):
         return False
@@ -158,17 +172,51 @@ _LLM_STEP_OPTIONS = {
 async def _llm_invoke_step(
     provider, customer_id, effective_model, max_tokens, llm_betas,
     tools_bound, tool_specs, tool_choice, response_schema, messages,
-    allow_thinking=False, thinking_level=None, temperature=None,
+    allow_thinking=False, thinking_level=None, temperature=None, platform_key_id=None,
 ):
-    credentials = resolve_credentials(customer_id, provider)
+    # The platform key the turn runs on, when it is this step's vendor's; else the customer's key.
+    credentials = platform_key_credentials(platform_key_id, provider) or resolve_credentials(customer_id, provider)
+    # A key the pool picked for a PAYGO customer runs its locked model.
+    model = getattr(credentials, "model", None) or effective_model
     llm, structured_llm = _build_llm_and_structured(
-        provider, credentials, effective_model, max_tokens, llm_betas,
+        provider, credentials, model, max_tokens, llm_betas,
         tools_bound, tool_specs, tool_choice, response_schema,
         allow_thinking=allow_thinking, thinking_level=thinking_level,
         temperature=temperature,
     )
-    response, parsed, parsing_error = await _invoke_llm(llm, structured_llm, messages)
-    return {"response": response, "parsed": parsed, "parsing_error": parsing_error}
+    try:
+        response, parsed, parsing_error = await _invoke_llm(llm, structured_llm, messages)
+    except Exception as e:
+        _pooled_call_failed(credentials, e)
+        raise
+    _record_pooled_call(credentials, provider, model, response)
+    out = {"response": response, "parsed": parsed, "parsing_error": parsing_error}
+    if model != effective_model:
+        out["model"] = model
+    return out
+
+
+def _record_pooled_call(credentials, provider: str, model: str | None, response) -> None:
+    """A call on a platform key this process's pool picked goes on that key's
+    usage (SystemApiKeyUsage): the proxy never learns which key it was. The
+    customer's usage and cap counters come from the run's usage, which the
+    proxy writes, and a key the proxy named is the proxy's to record."""
+    key_id = getattr(credentials, "platform_key_id", None)
+    if not key_id or not model:
+        return
+    usage = usage_of(response)
+    record_platform_key_llm_usage(
+        key_id, stored_vendor_key(provider), model, usage["input_tokens"], usage["output_tokens"],
+        usage["cache_read_tokens"], usage["cache_creation_tokens"],
+    )
+
+
+def _pooled_call_failed(credentials, error: BaseException) -> None:
+    """A vendor 401 on a key the pool picked marks it INVALID, a 429 cools it
+    down, so the next pick moves on. The proxy reacts for the keys it names."""
+    key_id = getattr(credentials, "platform_key_id", None)
+    if key_id:
+        report_failure(key_id, error, "a generation")
 
 
 if durable_runtime.dbos_constructed():
@@ -701,24 +749,10 @@ def filed_by_model(usage: dict, state: dict, provider: str, model: str | None) -
 def add_call_usage(usage: dict, reply) -> None:
     """Adds one more call of the step's own model to `usage`: to the totals,
     and to that model's part when it was filed under `by_model`."""
-    extra = _usage_of(reply)
+    more = usage_of(reply)
     for part in [usage, *(usage.get("by_model") or {}).values()]:
-        for key, n in extra.items():
-            part[key] = part.get(key, 0) + n
-
-
-def _usage_of(response) -> dict:
-    meta = getattr(response, "usage_metadata", None) or {}
-    details = meta.get("input_token_details") or {}
-    output_details = meta.get("output_token_details") or {}
-    return {
-        "input_tokens": meta.get("input_tokens", 0),
-        "output_tokens": meta.get("output_tokens", 0),
-        "total_tokens": meta.get("total_tokens", 0),
-        "cache_read_tokens": details.get("cache_read", 0),
-        "cache_creation_tokens": details.get("cache_creation", 0),
-        "reasoning_tokens": output_details.get("reasoning", 0),
-    }
+        for key, n in more.items():
+            part[key] = add_extra(part.get(key), n) if key == EXTRA else part.get(key, 0) + n
 
 
 async def _summarize_for_compaction(
@@ -737,12 +771,19 @@ async def _summarize_for_compaction(
         if use_durable:
             out = await _durable_llm_invoke(
                 provider, state["customer_id"], model, _COMPACTION_MAX_TOKENS,
-                [], False, [], None, None, messages,
+                [], False, [], None, None, messages, platform_key_id=state.get("platform_key_id"),
             )
             response = out["response"]
         else:
-            llm = get_llm(provider, credentials_for(state), model, _COMPACTION_MAX_TOKENS)
-            response = await llm.ainvoke(messages)
+            creds = credentials_for(state)
+            model = getattr(creds, "model", None) or model
+            llm = get_llm(provider, creds, model, _COMPACTION_MAX_TOKENS)
+            try:
+                response = await llm.ainvoke(messages)
+            except Exception as e:
+                _pooled_call_failed(creds, e)
+                raise
+            _record_pooled_call(creds, provider, model, response)
     except Exception:
         count("llm_request_total", status="error", vendor=provider, model=model,
               source=state.get("request_source") or "conversation", operation="compaction")
@@ -750,7 +791,7 @@ async def _summarize_for_compaction(
     count("llm_request_total", status="ok", vendor=provider, model=model,
           source=state.get("request_source") or "conversation", operation="compaction")
     observe("llm_request_duration_seconds", time.perf_counter() - llm_start, vendor=provider)
-    return reply_text(response.content), _usage_of(response)
+    return reply_text(response.content), usage_of(response)
 
 
 async def _compact_loop_messages(
@@ -1118,6 +1159,16 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         if provider != state["llm_provider"] and not model_override:
             raise StepConfigError("STEP_VENDOR_NO_MODEL", step=node_id or agent_type, vendor=provider_label(provider))
         step_state = state if provider == state["llm_provider"] else {**state, "llm_provider": provider}
+
+        # The key settles the model before the call is shaped: a platform key
+        # the pool picked runs its locked model. The durable path resolves
+        # inside its step (no secret in a checkpoint) and says which model ran.
+        use_durable = _dbos_active()
+        call_creds = None
+        if not use_durable:
+            call_creds = credentials_for(step_state)
+            effective_model = getattr(call_creds, "model", None) or effective_model
+        ran_on: dict = {}
         if thinking_level is None and ASK_USER_TOOL in step_tool_names and not tools_off:
             thinking_level = thinking_level_for_asking(provider, effective_model)
 
@@ -1198,12 +1249,11 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         # credentials resolved from DynamoDB so no secret is persisted. The
         # stateless /retrieve path builds the model inline and invokes it directly
         # (request-provided credentials, no DBOS involvement).
-        use_durable = _dbos_active()
         llm = None
         structured_llm = None
         if not use_durable:
             llm, structured_llm = _build_llm_and_structured(
-                provider, credentials_for(step_state), effective_model,
+                provider, call_creds, effective_model,
                 state.get("llm_max_tokens", 4096), llm_betas, tools_bound, tool_specs,
                 tool_choice, response_schema, allow_thinking=allow_thinking,
                 thinking_level=thinking_level, temperature=temperature,
@@ -1350,26 +1400,36 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                         state.get("llm_max_tokens", 4096), llm_betas, bind, specs,
                         choice, schema, call_messages)
                 kwargs = {"allow_thinking": allow_thinking, "thinking_level": thinking_level,
-                          "temperature": temperature}
+                          "temperature": temperature, "platform_key_id": state.get("platform_key_id")}
                 reserved = parallel.take_reserved_step(
                     f"{state['branch_key']}/{round_key}" if state.get("branch_key") else round_key)
                 out = await (reserved.run_async(_LLM_STEP_OPTIONS, _llm_invoke_step, *args, **kwargs)
                              if reserved else _durable_llm_invoke(*args, **kwargs))
+                if out.get("model"):
+                    ran_on["model"] = out["model"]
                 return out["response"], out["parsed"], out["parsing_error"]
             if schema is response_schema and bind == tools_bound:
-                return await _invoke_llm(llm, structured_llm, call_messages)
-            other_llm, other_structured = _build_llm_and_structured(
-                provider, credentials_for(step_state), effective_model,
-                state.get("llm_max_tokens", 4096), llm_betas, bind, specs, choice, schema,
-                allow_thinking=allow_thinking, thinking_level=thinking_level, temperature=temperature,
-            )
-            return await _invoke_llm(other_llm, other_structured, call_messages)
+                call_llm, call_structured = llm, structured_llm
+            else:
+                call_llm, call_structured = _build_llm_and_structured(
+                    provider, call_creds, effective_model,
+                    state.get("llm_max_tokens", 4096), llm_betas, bind, specs, choice, schema,
+                    allow_thinking=allow_thinking, thinking_level=thinking_level, temperature=temperature,
+                )
+            try:
+                result = await _invoke_llm(call_llm, call_structured, call_messages)
+            except Exception as e:
+                _pooled_call_failed(call_creds, e)
+                raise
+            _record_pooled_call(call_creds, provider, effective_model, result[0])
+            return result
 
         parsed = None
         parsing_error = None
         llm_start = time.perf_counter()
         try:
             response, parsed, parsing_error = await _call(messages)
+            effective_model = ran_on.get("model") or effective_model
             if response_schema:
                 logger.info("Node %s - Received structured response: parsed=%s error=%s", agent_type, parsed is not None, parsing_error)
             elif LOG_USER_CONTENT:
@@ -1384,23 +1444,13 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
               source=request_source, operation=agent_type.lower())
         observe("llm_request_duration_seconds", time.perf_counter() - llm_start, vendor=provider)
 
-        meta = getattr(response, "usage_metadata", None) or {}
-        details = meta.get("input_token_details") or {}
-        output_details = meta.get("output_token_details") or {}
-        usage = {
-            "input_tokens": meta.get("input_tokens", 0),
-            "output_tokens": meta.get("output_tokens", 0),
-            "total_tokens": meta.get("total_tokens", 0),
-            "cache_read_tokens": details.get("cache_read", 0),
-            "cache_creation_tokens": details.get("cache_creation", 0),
-            # Reasoning/thinking tokens — a subset of output_tokens (billed at
-            # the output rate), reported separately for spend granularity.
-            "reasoning_tokens": output_details.get("reasoning", 0),
-        }
+        # Every bucket the vendor reported (graph.token_usage); reasoning
+        # tokens are part of output_tokens, broken out for spend granularity.
+        usage = usage_of(response)
         if compaction_usage:
             # The compaction summarization call's spend belongs to this node's
             # turn — fold it in so the run's usage accounting stays complete.
-            usage = {k: usage.get(k, 0) + compaction_usage.get(k, 0) for k in usage}
+            usage = add_usage(usage, compaction_usage)
         # vendor+model token totals back the cost dashboards until exact
         # costUsd is emitted from the Kotlin proxy (Micrometer pass).
         if usage["input_tokens"]:

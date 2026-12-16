@@ -202,6 +202,11 @@ class RetrieveRequest(BaseModel):
     # durable runs only, so the Coding agent step can pause.
     runner_id: Optional[str] = None
     coding_preference: Optional[dict] = None
+    # The proxy's SystemApiKeys row llm_credentials came from, when a customer
+    # without a key of their own runs on a platform key: an id, never a secret.
+    # Steps that resolve credentials themselves (a helper's child run on the
+    # same vendor) use this key (graph.credentials.platform_key_credentials).
+    platform_key_id: Optional[str] = None
 
 
 class RunRequest(BaseModel):
@@ -250,3 +255,8 @@ class RunRequest(BaseModel):
     # With a runner: the level its Coding agent steps start from, and where it came from
     # ({level, source, conversationId, projectId, agentId}); see coding_jobs.capped_preference.
     coding_preference: Optional[dict] = None
+    # The proxy's SystemApiKeys row the run's LLM calls on llm_provider use,
+    # for a customer without a key of their own. Only the id travels and is
+    # checkpointed; each call resolves the key (graph.credentials
+    # .platform_key_credentials), so no secret is persisted.
+    platform_key_id: Optional[str] = None

@@ -7,7 +7,9 @@ import kotlinx.serialization.Serializable
 data class StoreSystemVendorApiKeyRequest(
     val aiVendor: String,
     val apiKey: String
-)
+) {
+    override fun toString(): String = "StoreSystemVendorApiKeyRequest(aiVendor=$aiVendor, apiKey=***)"
+}
 
 @Serializable
 data class StoreSystemVendorApiKeyResponse(
@@ -15,8 +17,8 @@ data class StoreSystemVendorApiKeyResponse(
 )
 
 /**
- * Per-vendor system key status plus the admin-selected model and failover
- * priority (1 = primary). Key material is never included.
+ * Per-vendor LLM key status plus the model and priority the old System API
+ * keys page saved, which nothing reads any more. Key material is never included.
  */
 @Serializable
 data class SystemVendorApiKeyInfo(
@@ -25,11 +27,6 @@ data class SystemVendorApiKeyInfo(
     val status: APIKeyStatus,
     val selectedModel: String? = null,
     val priority: Int? = null
-)
-
-@Serializable
-data class GetSystemVendorApiKeyStatusListResponse(
-    val apiKeyStatuses: List<SystemVendorApiKeyInfo>
 )
 
 @Serializable

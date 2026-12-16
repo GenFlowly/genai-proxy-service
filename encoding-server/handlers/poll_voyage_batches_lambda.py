@@ -2,16 +2,18 @@ import os
 import json
 import logging
 import datetime
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional, Tuple
 
 import boto3
 from botocore.exceptions import ClientError
 
+from encoding_library.utils.embedding_utils import report_platform_key_failure
+from encoding_library.utils.platform_keys import KIND_EMBEDDING, default_pool
 from encoding_library.utils.vendor_keys import get_customer_embedding_key
 from encoding_library.utils.voyage_batch import (
     get_batch,
     download_file_content,
-    parse_batch_results,
+    parse_batch_results_itemized,
 )
 from encoding_library.utils.embedding_pricing import get_embedding_cost_per_mtok
 from encoding_library.utils.usage_tracking import record_embedding_usage
@@ -150,6 +152,57 @@ def _reset_notes_to_pending(batches: List[Dict[str, Any]]) -> None:
             logger.error(f"Failed to reset note {note_key} to pending: {e}")
 
 
+def _job_api_key(job: Dict[str, Any]) -> Optional[str]:
+    """The key a job runs on: the platform key it names (whatever its status
+    now: a job started on it finishes on it), else its customer's own key."""
+    platform_key_id = job.get("platform_key_id", {}).get("S")
+    if platform_key_id:
+        return default_pool().secret_of(platform_key_id, KIND_EMBEDDING)
+    customer_id = job.get("customer_id", {}).get("S")
+    return get_customer_embedding_key(customer_id, "voyage") if customer_id else None
+
+
+def _usage_by_customer(
+    batches: List[Dict[str, Any]], per_item: Dict[int, Tuple[Optional[int], int]], job_customer: Optional[str],
+) -> Dict[str, Tuple[int, int]]:
+    """The job's tokens and requests per customer: each item's share goes to
+    the customer of its staged document (a job on a platform key holds
+    several customers' notes), an item the results can't place to the job's
+    own customer."""
+    out: Dict[str, Tuple[int, int]] = {}
+    for bi, (tokens, requests) in per_item.items():
+        customer_id = (batches[bi].get("customer_id") if 0 <= bi < len(batches) else None) or job_customer
+        if not customer_id:
+            continue
+        before_tokens, before_requests = out.get(customer_id, (0, 0))
+        out[customer_id] = (before_tokens + (tokens or 0), before_requests + requests)
+    return out
+
+
+def _record_usage(
+    batch_id: str, model_name: Optional[str], platform_key_id: Optional[str],
+    usage: Dict[str, Tuple[int, int]],
+) -> None:
+    """Each customer's share of a finished job into their usage and cap
+    counters, and onto the platform key the job ran on, at the batch rate."""
+    if not model_name:
+        return
+    realtime_rate = get_embedding_cost_per_mtok("VOYAGE", model_name)
+    for customer_id, (tokens, requests) in usage.items():
+        if not tokens:
+            continue
+        try:
+            # Voyage Batch API runs at ~50% of the realtime per-token
+            # rate — see project notes on the accumulator/poller pair.
+            cost_usd = (tokens / 1_000_000) * realtime_rate * 0.5 if realtime_rate is not None else None
+            record_embedding_usage(
+                customer_id, "VOYAGE", model_name, tokens, cost_usd,
+                request_count=requests, platform_key_id=platform_key_id,
+            )
+        except Exception:
+            logger.warning(f"Failed to record batch embedding usage for {batch_id}", exc_info=True)
+
+
 @track("voyage_batch_poll")
 def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
     """
@@ -178,17 +231,23 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         # jobs carry note_refs_json instead and leave this None.
         staging_key = job.get("payload_s3_key", {}).get("S")
         customer_id = job.get("customer_id", {}).get("S")
+        platform_key_id = job.get("platform_key_id", {}).get("S")
         model_name = job.get("model_name", {}).get("S")
         try:
-            api_key = get_customer_embedding_key(customer_id, "voyage") if customer_id else None
+            api_key = _job_api_key(job)
             if not api_key:
-                # The customer's key was removed after the job was submitted —
-                # leave it in_progress; nothing to poll until a key exists again.
-                logger.warning(f"Batch {batch_id}: customer {customer_id} has no Voyage key; skipping.")
+                # The key was removed after the job was submitted — leave it
+                # in_progress; nothing to poll until a key exists again.
+                logger.warning(f"Batch {batch_id}: no Voyage key for {platform_key_id or customer_id}; skipping.")
                 still_running += 1
                 continue
 
-            batch = get_batch(batch_id, api_key)
+            try:
+                batch = get_batch(batch_id, api_key)
+            except Exception as e:
+                if platform_key_id:
+                    report_platform_key_failure(platform_key_id, e, "a batch job")
+                raise
             status = batch.get("status", "unknown")
 
             if status == "completed":
@@ -203,22 +262,12 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                     failed += 1
                     continue
 
-                vectors_by_id, total_tokens = parse_batch_results(download_file_content(output_file_id, api_key))
+                vectors_by_id, per_item = parse_batch_results_itemized(
+                    download_file_content(output_file_id, api_key))
                 batches = _load_batches(job)
                 stored, missing = store_batch_results(batches, vectors_by_id, context)
-
-                if customer_id and model_name and total_tokens:
-                    try:
-                        realtime_rate = get_embedding_cost_per_mtok("VOYAGE", model_name)
-                        # Voyage Batch API runs at ~50% of the realtime per-token
-                        # rate — see project notes on the accumulator/poller pair.
-                        cost_usd = (
-                            (total_tokens / 1_000_000) * realtime_rate * 0.5
-                            if realtime_rate is not None else None
-                        )
-                        record_embedding_usage(customer_id, "VOYAGE", model_name, total_tokens, cost_usd)
-                    except Exception:
-                        logger.warning(f"Failed to record batch embedding usage for {batch_id}", exc_info=True)
+                _record_usage(
+                    batch_id, model_name, platform_key_id, _usage_by_customer(batches, per_item, customer_id))
 
                 _set_status(batch_id, "done", {
                     "output_file_id": {"S": output_file_id},

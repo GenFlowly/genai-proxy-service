@@ -10,8 +10,9 @@ import {
     UpdateDefaultGraphRequest,
 } from '../models/defaultGraph.models'
 import { InstructionResponse } from '../models/instructions.models'
+import type { QueryClient } from '@tanstack/react-query'
 import { AIVendor } from '../constants/vendors'
-import { getSystemVendorModels } from '../services/systemApiKeysService'
+import { queries } from '../api/queries'
 
 /** Ids the editor assigns to nodes created in the current session. */
 export const TEMP_NODE_ID_PREFIX = 'new-'
@@ -28,19 +29,13 @@ export const makeGraphVendors = (displayName: (vendorId: string) => string) =>
     }))
 
 /**
- * Model-list loader for the editor's node model preference. No system key
+ * Model-list loader for the editor's node model preference, through the
+ * shared query cache so each vendor's list is fetched once. No system key
  * for the vendor (or a failed fetch) resolves to [] — the model field then
  * stays free-text.
  */
-export function makeGetModelsForVendor(getToken: () => Promise<string>) {
-    return async (vendor: string): Promise<string[]> => {
-        try {
-            const token = await getToken()
-            return (await getSystemVendorModels(token, vendor)).models
-        } catch {
-            return []
-        }
-    }
+export function makeGetModelsForVendor(queryClient: QueryClient) {
+    return (vendor: string): Promise<string[]> => queryClient.fetchQuery(queries.systemVendorModels(vendor))
 }
 
 export const CONDITION_OPTIONS: ConditionOption[] = [
@@ -67,6 +62,7 @@ export function toEditorGraph(graph: DefaultGraphResponse): AgentGraph {
         isDefault: graph.isDefault,
         entryPoint: graph.entryPoint,
         maxIterations: graph.maxIterations,
+        inputName: graph.inputName ?? undefined,
         edges: graph.edges,
         layout: graph.layout ?? undefined,
         nodes: graph.nodes.map((node) => ({
@@ -104,6 +100,7 @@ export function diffGraphUpdate(
 ): UpdateDefaultGraphRequest {
     const payload: UpdateDefaultGraphRequest = {}
     if (edited.name !== base.name) payload.name = edited.name
+    if ((edited.inputName ?? '') !== (base.inputName ?? '')) payload.inputName = edited.inputName ?? ''
     if (edited.maxIterations !== base.maxIterations) payload.maxIterations = edited.maxIterations
     if (edited.entryPoint !== base.entryPoint) payload.entryPoint = edited.entryPoint
     if (jsonKey(edited.edges) !== jsonKey(base.edges)) payload.edges = edited.edges

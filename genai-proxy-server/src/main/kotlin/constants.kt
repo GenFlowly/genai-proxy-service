@@ -31,6 +31,19 @@ object DynamoDBConstants {
     // admin panel. PK=aiVendor so retrieval is a single O(1) GetItem.
     const val SYSTEM_VENDOR_API_KEY_TABLE = "SystemVendorApiKeys"
 
+    // Platform API keys, any number per vendor. PK keyId; kindIndex: PK kind,
+    // SK kindSort "<vendor>#<status>#<keyId>". The key is stored KMS-encrypted.
+    const val SYSTEM_API_KEYS_TABLE = "SystemApiKeys"
+    const val SYSTEM_API_KEYS_KIND_INDEX = "kindIndex"
+    // Per platform key usage, kept with ADD. PK keyId, SK usageDate (starts
+    // with the UTC day "YYYY-MM-DD").
+    const val SYSTEM_API_KEY_USAGE_TABLE = "SystemApiKeyUsage"
+
+    // One row per admin mutation. PK adminCustomerId, SK sk "<ts>#<requestId>";
+    // targetIndex: PK targetId, SK ts. TTL attribute expiresAt (epoch seconds).
+    const val ADMIN_AUDIT_LOG_TABLE = "AdminAuditLog"
+    const val ADMIN_AUDIT_LOG_TARGET_INDEX = "targetIndex"
+
     // Per-model metadata (token limits) refreshed daily from the vendors'
     // model APIs using the system keys. PK=aiVendor, SK=model.
     const val AI_MODEL_CATALOG_TABLE = "AIModelCatalog"
@@ -291,6 +304,11 @@ object DynamoDBConstants {
 
     // GSI on CustomerProfile keyed by customerId (profiles are stored under sub+client).
     const val CUSTOMER_PROFILE_CUSTOMER_ID_GSI = "customerIdIndex"
+    // Sparse GSI on CustomerProfile keyed by emailLower (email trimmed and
+    // lowercased, written only when non-blank); projects customerId, username,
+    // client and createdAt (plus the table keys sub and client).
+    const val CUSTOMER_PROFILE_EMAIL_GSI = "emailIndex"
+    const val CUSTOMER_PROFILE_EMAIL_LOWER_KEY = "emailLower"
 
     // GSI on SharedInstructions keyed by instructionId (who is an entity shared with).
     const val SHARED_INSTRUCTIONS_GSI_KEY = "instructionIdIndex"

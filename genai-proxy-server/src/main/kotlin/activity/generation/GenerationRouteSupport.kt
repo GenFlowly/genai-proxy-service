@@ -5,8 +5,10 @@ import com.genflowly.messages.ModerationMessage
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondInternalError
 import com.genflowly.messages.respondMessage
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
+import io.ktor.server.response.header
 import kotlinx.serialization.SerializationException
 import org.slf4j.Logger
 
@@ -14,7 +16,9 @@ import org.slf4j.Logger
  * Shared error handling for the generation routes: malformed request bodies and
  * request-validation failures (IllegalArgumentException from the generation
  * validator — too many/oversize PDFs, wrong type, unowned/unuploaded
- * attachment, mutually-exclusive options) become 400s; anything else a 500.
+ * attachment, mutually-exclusive options) become 400s; a FREE customer at a
+ * cap 429 LIMIT_REACHED with Retry-After until the reset; a PAYGO turn with
+ * no platform key 503 NO_PLATFORM_KEY; anything else a 500.
  * Inline so a non-local `return@post` inside [block] still exits the route
  * handler.
  */
@@ -30,6 +34,12 @@ suspend inline fun ApplicationCall.handleGenerationErrors(
         respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT, detail = e.message)
     } catch (e: com.genflowly.service.ContentBlockedException) {
         respondError(HttpStatusCode.UnprocessableEntity, e, ModerationMessage.MESSAGE_CONTENT_BLOCKED)
+    } catch (e: com.genflowly.service.PaygoLimitReachedException) {
+        val wait = java.time.Duration.between(java.time.Instant.now(), e.resetsAt).seconds.coerceAtLeast(1)
+        response.header(HttpHeaders.RetryAfter, wait.toString())
+        respondError(HttpStatusCode.TooManyRequests, e, GeneralMessage.INVALID_REQUEST)
+    } catch (e: com.genflowly.service.NoPlatformKeyException) {
+        respondError(HttpStatusCode.ServiceUnavailable, e, GeneralMessage.INVALID_REQUEST)
     } catch (e: IllegalArgumentException) {
         // A request the generation validator refused is the caller's mistake,
         // not a server fault — surface the client-facing message as a 400.

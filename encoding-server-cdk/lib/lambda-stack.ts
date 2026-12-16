@@ -44,8 +44,8 @@ export interface LambdaStackProps extends cdk.StackProps {
     vectorSyncPendingTableName: string;
     // Per-customer embedding (and vendor LLM) API keys — the proxy's
     // CustomerVendorApiKeys table, KMS-encrypted. Hosted embedding models
-    // (voyage/openai) run exclusively on the customer's own key; there is no
-    // platform-wide fallback.
+    // (voyage/openai) run on the customer's own key, or for a PAYGO customer
+    // without one on a platform key (SystemApiKeys, below).
     customerApiKeyTableName: string;
     /** Auth0 client ids allowed to call POST /purge-vectors (comma-separated; empty refuses all). */
     purgeAllowedClientIds?: string;
@@ -54,6 +54,15 @@ export interface LambdaStackProps extends cdk.StackProps {
     // UsageRollupRepository/ModelCatalogService for the owning side.
     customerApiUsageTableName: string;
     aiModelCatalogTableName: string;
+    // Platform API keys (the proxy's SystemApiKeys, read through its
+    // kindIndex) and their per-key usage (SystemApiKeyUsage, kept with ADD),
+    // for every lambda that calls a vendor with a key.
+    systemApiKeysTableName: string;
+    systemApiKeyUsageTableName: string;
+    // PAYGO: the FREE caps item (#paygo-limits, read) and the System cache
+    // versions item (SYSTEM#CACHE_VERSIONS, bumped when a vendor rejects a
+    // platform key). Grants are limited to those two items.
+    customerPreferencesTableName: string;
 }
 
 export class LambdaStack extends cdk.Stack {
@@ -102,6 +111,48 @@ export class LambdaStack extends cdk.Stack {
         const usageTrackingEnv = {
             CUSTOMER_API_USAGE_TABLE: props.customerApiUsageTableName,
             AI_MODEL_CATALOG_TABLE: props.aiModelCatalogTableName,
+        };
+        const systemApiKeysTable = dynamodb.Table.fromTableAttributes(this, 'SystemApiKeysTable', {
+            tableName: props.systemApiKeysTableName,
+            grantIndexPermissions: true,
+        });
+        const systemApiKeyUsageTable = dynamodb.Table.fromTableName(this, 'SystemApiKeyUsageTable', props.systemApiKeyUsageTableName);
+        const customerPreferencesTable = dynamodb.Table.fromTableName(this, 'CustomerPreferencesTable', props.customerPreferencesTableName);
+        // Platform keys: the pool reads the kindIndex, marks a key the vendor
+        // rejects INVALID and writes lastUsedAt (UpdateItem), and per-key
+        // usage is kept with ADD.
+        const grantSystemApiKeys = (fn: lambda.IFunction) => {
+            systemApiKeysTable.grantReadData(fn);
+            systemApiKeysTable.grant(fn, 'dynamodb:UpdateItem');
+            systemApiKeyUsageTable.grant(fn, 'dynamodb:UpdateItem');
+            fn.addToRolePolicy(new iam.PolicyStatement({
+                actions: ['dynamodb:UpdateItem'],
+                resources: [customerPreferencesTable.tableArn],
+                conditions: { 'ForAllValues:StringEquals': { 'dynamodb:LeadingKeys': ['SYSTEM#CACHE_VERSIONS'] } },
+            }));
+        };
+        // PAYGO rules (encoding_library.utils.paygo) for every lambda that
+        // picks an embedding key: the customer's class and tier (one Query on
+        // CustomerProfile.customerIdIndex), their FREE cap counters (one
+        // BatchGetItem on CustomerAIUsage) and the caps item.
+        const paygoEnv = {
+            CUSTOMER_PROFILE_TABLE_NAME: props.customerProfileTableName,
+            CUSTOMER_API_USAGE_TABLE: props.customerApiUsageTableName,
+            CUSTOMER_PREFERENCES_TABLE: props.customerPreferencesTableName,
+            SYSTEM_API_KEYS_TABLE: props.systemApiKeysTableName,
+            SYSTEM_API_KEY_USAGE_TABLE: props.systemApiKeyUsageTableName,
+        };
+        const grantPaygo = (fn: lambda.IFunction) => {
+            fn.addToRolePolicy(new iam.PolicyStatement({
+                actions: ['dynamodb:Query'],
+                resources: [`${customerProfileTable.tableArn}/index/customerIdIndex`],
+            }));
+            customerApiUsageTable.grant(fn, 'dynamodb:BatchGetItem');
+            fn.addToRolePolicy(new iam.PolicyStatement({
+                actions: ['dynamodb:GetItem'],
+                resources: [customerPreferencesTable.tableArn],
+                conditions: { 'ForAllValues:StringEquals': { 'dynamodb:LeadingKeys': ['#paygo-limits'] } },
+            }));
         };
 
         // Drives each lambda's log level and user-content gating — see
@@ -189,12 +240,16 @@ export class LambdaStack extends cdk.Stack {
                 ...modelRegistryEnv,
                 ...customerApiKeyEnv,
                 ...contentSourceEnv,
+                ...paygoEnv,
             },
         });
         embeddingModelRegistryTable.grantReadData(this.parseAndChunkLambda);
         contentSourceTables.forEach((table) => table.grant(this.parseAndChunkLambda, 'dynamodb:GetItem'));
-        // Semantic chunking (only) embeds on the customer's own hosted-provider key.
+        // Semantic chunking (only) embeds, on the customer's own hosted-provider
+        // key or a platform key; the FREE cap check and a key's lock run here.
         customerApiKeyTable.grantReadData(this.parseAndChunkLambda);
+        grantSystemApiKeys(this.parseAndChunkLambda);
+        grantPaygo(this.parseAndChunkLambda);
         this.parseAndChunkLambda.addToRolePolicy(new iam.PolicyStatement({
             actions: ['kms:Decrypt'],
             resources: ['*'],
@@ -224,12 +279,16 @@ export class LambdaStack extends cdk.Stack {
                 ...vectorSyncPendingEnv,
                 CUSTOMER_VECTOR_DB_CONFIG_TABLE: props.customerVectorDBConfigTableName,
                 ...usageTrackingEnv,
+                ...paygoEnv,
             },
         });
         contentSourceTables.forEach((table) => table.grant(this.createAndStoreLambda, 'dynamodb:GetItem'));
         customerVectorDBConfigTable.grantReadData(this.createAndStoreLambda);
-        // Embeds on the customer's own hosted-provider key (voyage/openai).
+        // Embeds on the customer's own hosted-provider key (voyage/openai), or
+        // a platform key for PAYGO customers.
         customerApiKeyTable.grantReadData(this.createAndStoreLambda);
+        grantSystemApiKeys(this.createAndStoreLambda);
+        grantPaygo(this.createAndStoreLambda);
         // Store step marks NOTE rows synced and stamps INSTRUCTION rows with
         // their milvus_ids after insertion.
         customerNotesTable.grantReadWriteData(this.createAndStoreLambda);
@@ -304,6 +363,7 @@ export class LambdaStack extends cdk.Stack {
                 ...customerApiKeyEnv,
                 ...documentsEnv,
                 ...usageTrackingEnv,
+                ...paygoEnv,
             },
         });
         props.customerDocumentsBucket.grantReadWrite(this.pollVoyageBatchesLambda);
@@ -312,8 +372,10 @@ export class LambdaStack extends cdk.Stack {
         // Poller marks notes synced (store step) and resets them on failure
         customerNotesTable.grantReadWriteData(this.pollVoyageBatchesLambda);
         vectorSyncPendingTable.grant(this.pollVoyageBatchesLambda, 'dynamodb:DeleteItem');
-        // Resolves the job's customer's Voyage key to poll/download their batch.
+        // Polls/downloads a batch on the key it ran on: the job's customer's own
+        // Voyage key, or the platform key the job names.
         customerApiKeyTable.grantReadData(this.pollVoyageBatchesLambda);
+        grantSystemApiKeys(this.pollVoyageBatchesLambda);
         // Cost and Usage: records the completed batch job's embedding usage
         // (job row already carries customer_id/model_name) against the
         // catalog's batch-discounted rate.
@@ -343,14 +405,18 @@ export class LambdaStack extends cdk.Stack {
                 ...modelRegistryEnv,
                 ...customerApiKeyEnv,
                 ...documentsEnv,
+                ...paygoEnv,
             },
         });
         embeddingModelRegistryTable.grantReadData(this.accumulateVoyageNotesLambda);
         props.customerDocumentsBucket.grantReadWrite(this.accumulateVoyageNotesLambda);
         this.voyageBatchJobsTable.grantReadWriteData(this.accumulateVoyageNotesLambda);
         customerNotesTable.grantReadWriteData(this.accumulateVoyageNotesLambda);
-        // Resolves each pending note's customer's Voyage key before grouping.
+        // Resolves each pending note's Voyage key (the customer's own, or a
+        // platform key for PAYGO) before grouping notes per key.
         customerApiKeyTable.grantReadData(this.accumulateVoyageNotesLambda);
+        grantSystemApiKeys(this.accumulateVoyageNotesLambda);
+        grantPaygo(this.accumulateVoyageNotesLambda);
         this.accumulateVoyageNotesLambda.addToRolePolicy(new iam.PolicyStatement({
             actions: ['kms:Decrypt'],
             resources: ['*'],

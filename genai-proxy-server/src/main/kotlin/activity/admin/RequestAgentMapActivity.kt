@@ -1,27 +1,23 @@
 package com.genflowly.activity.admin
 
 import com.genflowly.Routes
-import com.genflowly.config.AppConfig
 import com.genflowly.messages.AdminMessage
 import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.respondError
-import com.genflowly.messages.respondInternalError
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.RequestType
 import com.genflowly.models.api.PutRequestAgentMapRequest
-import com.genflowly.service.CustomerProfileService
+import com.genflowly.repository.CacheVersionRepository
+import com.genflowly.service.CacheVersionService
 import com.genflowly.service.RequestAgentMapAdminService
-import com.genflowly.utils.requireAdminCustomerId
 import io.github.smiley4.ktoropenapi.delete
 import io.github.smiley4.ktoropenapi.get
 import io.github.smiley4.ktoropenapi.put
 import io.ktor.http.HttpStatusCode
-import io.ktor.server.auth.authenticate
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
-import kotlinx.serialization.SerializationException
 import org.slf4j.LoggerFactory
 
 private val logger = LoggerFactory.getLogger("RequestAgentMapActivity")
@@ -30,30 +26,26 @@ private val logger = LoggerFactory.getLogger("RequestAgentMapActivity")
  * Admin-panel endpoints for the global request-type → agent mapping. The
  * agents and instructions the map points at are created through the regular
  * customer-facing APIs (POST /v1/instruction, POST /v1/agents) — only the
- * global mapping is admin-gated. JWT-only, allowlist-gated and hidden from
- * the public OpenAPI spec, same posture as the system API key endpoints.
+ * global mapping is admin-gated. Behind [adminRoutes] and hidden from the
+ * public OpenAPI spec, same posture as the system API key endpoints.
  */
 fun Route.registerRequestAgentMapRoutes(
     requestAgentMapAdminService: RequestAgentMapAdminService,
-    customerProfileService: CustomerProfileService,
-    appConfig: AppConfig
+    adminGuard: AdminGuard,
+    cacheVersionService: CacheVersionService,
 ) {
-    authenticate("auth0") {
+    adminRoutes(adminGuard) {
         get(Routes.ADMIN_REQUEST_AGENT_MAP, { hidden = true }) {
-            try {
-                call.requireAdminCustomerId(customerProfileService, appConfig)
-                call.respond(requestAgentMapAdminService.listMapEntries())
-            } catch (e: IllegalStateException) {
-                // requireAdminCustomerId already responded (403)
-            } catch (e: Exception) {
-                logger.error("Failed to list request-agent map entries", e)
-                call.respondInternalError(e)
+            call.respondingAdminErrors(logger, "Failed to list request-agent map entries") {
+                call.respondVersioned(cacheVersionService, CacheVersionRepository.Resource.REQUEST_AGENTS) {
+                    requestAgentMapAdminService.listMapEntries()
+                }
             }
         }
 
         put(Routes.ADMIN_REQUEST_AGENT_MAP_ENTRY, { hidden = true }) {
-            try {
-                val customerId = call.requireAdminCustomerId(customerProfileService, appConfig)
+            call.respondingAdminErrors(logger, "Failed to save request-agent map entry") {
+                val customerId = call.adminCustomerId
                 val requestType = call.parseRequestType() ?: return@put
                 val request = call.receive<PutRequestAgentMapRequest>()
 
@@ -63,33 +55,23 @@ fun Route.registerRequestAgentMapRoutes(
                     return@put call.respondError(HttpStatusCode.BadRequest, e, AgentMessage.AGENT_MAPPING_INVALID)
                 }
                 call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
-            } catch (e: SerializationException) {
-                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
-            } catch (e: IllegalStateException) {
-                // requireAdminCustomerId already responded (403)
-            } catch (e: Exception) {
-                logger.error("Failed to save request-agent map entry", e)
-                call.respondInternalError(e)
             }
         }
 
         delete(Routes.ADMIN_REQUEST_AGENT_MAP_ENTRY, { hidden = true }) {
-            try {
-                val customerId = call.requireAdminCustomerId(customerProfileService, appConfig)
+            call.respondingAdminErrors(logger, "Failed to disable request-agent map entry") {
+                val customerId = call.adminCustomerId
                 val requestType = call.parseRequestType() ?: return@delete
                 logger.info("Admin {} disabling request-agent map entry for {}", customerId, requestType)
                 // DISABLE, not delete: the row records admin intent, and with no
                 // bundled runtime fallback a deleted row would be resurrected by
                 // the startup seeder on the next deploy.
-                requestAgentMapAdminService.disableMapEntry(requestType, customerId)
+                try {
+                    requestAgentMapAdminService.disableMapEntry(requestType, customerId)
+                } catch (e: IllegalArgumentException) {
+                    return@delete call.respondError(HttpStatusCode.BadRequest, e, AdminMessage.ADMIN_NO_MAPPING_TO_DISABLE)
+                }
                 call.respond(HttpStatusCode.NoContent)
-            } catch (e: IllegalArgumentException) {
-                call.respondError(HttpStatusCode.BadRequest, e, AdminMessage.ADMIN_NO_MAPPING_TO_DISABLE)
-            } catch (e: IllegalStateException) {
-                // requireAdminCustomerId already responded (403)
-            } catch (e: Exception) {
-                logger.error("Failed to disable request-agent map entry", e)
-                call.respondInternalError(e)
             }
         }
     }

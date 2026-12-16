@@ -19,7 +19,9 @@ Client protocol (JSON text frames):
     {"type": "transcript.delta"|"transcript.done", "role": "user"|"assistant", "text": str}
     {"type": "tool.started"|"tool.completed", "name": str}
     {"type": "usage", "usage": {"input_tokens": int, "output_tokens": int,
-     "total_tokens": int, "cache_read_tokens": int}}   # per turn, before the
+     "total_tokens": int, "cache_read_tokens": int,
+     "reasoning_tokens": int?, "extra": {name: int}, "details": {...}}}
+                                                       # per turn, before the
                                                        # assistant transcript.done
     {"type": "interrupted"}
     {"type": "error", "message": str}

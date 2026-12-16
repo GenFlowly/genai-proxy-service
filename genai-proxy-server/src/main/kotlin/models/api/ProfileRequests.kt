@@ -29,5 +29,9 @@ data class CustomerProfileResponse(
     val email: String?,
     val username: String?,
     val picture: String?,
-    val isDiscoverable: Boolean
+    val isDiscoverable: Boolean,
+    /** BYOK or PAYGO; null until the class migration reaches the account. */
+    val accountClass: String? = null,
+    /** FREE or PAID, for PAYGO. */
+    val tier: String? = null
 )

@@ -1,12 +1,10 @@
 package com.genflowly.utils
 
 import com.genflowly.config.AppConfig
-import com.genflowly.messages.GeneralMessage
-import com.genflowly.messages.respondMessage
 import com.genflowly.service.CustomerProfileService
-import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
-import io.ktor.server.response.respond
+import io.ktor.server.auth.jwt.JWTPrincipal
+import io.ktor.server.auth.principal
 
 /**
  * Admin access is a config-driven allowlist checked after normal
@@ -16,37 +14,41 @@ import io.ktor.server.response.respond
  *  - AppConfig.adminEmails (ADMIN_EMAILS): matched case-insensitively against
  *    the customer's profile email
  *  - AppConfig.adminCustomerIds (ADMIN_CUSTOMER_IDS)
- * A customer matching either list is an admin.
+ * A customer matching either list is an admin. Both lists empty: nobody is.
  */
+fun isAdminProfile(customerId: String, email: String?, appConfig: AppConfig): Boolean {
+    if (customerId.lowercase() in appConfig.adminCustomerIds) return true
+    if (appConfig.adminEmails.isEmpty()) return false
+    val normalized = email?.trim()?.lowercase() ?: return false
+    if (normalized.substringAfterLast('@', "") != appConfig.adminEmailDomain) return false
+    return normalized in appConfig.adminEmails
+}
+
+/** [isAdminProfile] for a customer known only by id: one read of its profile through `customerIdIndex`. */
 suspend fun isAdminCustomer(
     customerId: String,
     customerProfileService: CustomerProfileService,
     appConfig: AppConfig
 ): Boolean {
     if (customerId.lowercase() in appConfig.adminCustomerIds) return true
-
     if (appConfig.adminEmails.isEmpty()) return false
-
     val profile = customerProfileService.getProfileByCustomerId(customerId) ?: return false
-    val email = profile["email"]?.s()?.trim()?.lowercase() ?: return false
-    if (email.substringAfterLast('@', "") != appConfig.adminEmailDomain) return false
-    return email in appConfig.adminEmails
+    return isAdminProfile(customerId, profile["email"]?.s(), appConfig)
 }
 
 /**
- * Resolve the authenticated customerId and require it to be an admin,
- * responding 403 otherwise.
+ * Whether the caller, already resolved to [customerId], is an admin. A signed-in
+ * caller's answer comes with its cached identity; a developer API key's needs a
+ * profile read.
  */
-suspend fun ApplicationCall.requireAdminCustomerId(
+suspend fun ApplicationCall.callerIsAdmin(
+    customerId: String,
     customerProfileService: CustomerProfileService,
     appConfig: AppConfig
-): String {
-    val customerId = requireAuthenticatedCustomerId(customerProfileService)
-
-    if (!isAdminCustomer(customerId, customerProfileService, appConfig)) {
-        respondMessage(HttpStatusCode.Forbidden, GeneralMessage.ADMIN_ACCESS_REQUIRED)
-        error("Customer $customerId is not an admin")
-    }
-
-    return customerId
+): Boolean {
+    val jwt = principal<JWTPrincipal>()
+    val sub = jwt?.payload?.getClaim("sub")?.asString()
+        ?: return isAdminCustomer(customerId, customerProfileService, appConfig)
+    val identity = customerProfileService.resolveIdentity(sub, jwt.payload.getClaim("azp").asString())
+    return identity?.customerId == customerId && identity.isAdmin
 }
