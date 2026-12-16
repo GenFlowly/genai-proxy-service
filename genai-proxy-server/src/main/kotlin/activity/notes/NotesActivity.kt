@@ -27,6 +27,7 @@ import io.ktor.server.auth.principal
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
+import kotlinx.serialization.SerializationException
 import org.slf4j.LoggerFactory
 
 private val logger = LoggerFactory.getLogger("NotesActivity")
@@ -98,6 +99,8 @@ fun Route.registerNotesRoutes(
                 val title = notesService.saveNoteAsync(customerId, request, token)
 
                 call.respond(HttpStatusCode.OK, SaveNoteResponse(status = "success", title = title))
+            } catch (e: SerializationException) {
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             } catch (e: Exception) {
                 logger.error("Error saving note", e)
                 call.respondMessage(HttpStatusCode.InternalServerError, NoteMessage.NOTE_SAVE_FAILED)

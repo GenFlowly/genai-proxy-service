@@ -33,6 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 
 /** GET and PUT /api/v1/admin/paygo-limits: the FREE caps on the Customers page. */
 class PaygoLimitsRoutesTest {
@@ -103,6 +104,22 @@ class PaygoLimitsRoutesTest {
         val entry = written.single()
         assertEquals("PUT" to "paygo-limits", entry.method to entry.targetId)
         assertEquals("ok", entry.outcome)
+    }
+
+    @Test
+    fun `a body that can't be read is a coded 400 that names no server class`() = testApplication {
+        setUp()
+        listOf(
+            """{"free":[1,2,3]}""",
+            """{"free":{"usdPerDay":"one","usdPerMonth":20,"requestsPerDay":300}}""",
+            """{"free":""",
+        ).forEach { body ->
+            val response = save(body)
+            val text = response.bodyAsText()
+            assertEquals(HttpStatusCode.BadRequest to "INVALID_REQUEST_FORMAT", response.status to response.code(), text)
+            listOf("com.genflowly", "class ", "Failed to convert", "JSON input").forEach { assertFalse(it in text, text) }
+        }
+        coVerify(exactly = 0) { repository.putLimits(any(), any(), any()) }
     }
 
     @Test

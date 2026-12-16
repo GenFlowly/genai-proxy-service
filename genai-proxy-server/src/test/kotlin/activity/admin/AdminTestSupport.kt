@@ -3,6 +3,7 @@ package com.genflowly.activity.admin
 import com.auth0.jwt.JWT
 import com.auth0.jwt.algorithms.Algorithm
 import com.genflowly.config.AppConfig
+import com.genflowly.config.configureRequestErrors
 import com.genflowly.config.configureRequestIds
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.service.AuthCache
@@ -71,7 +72,10 @@ class AdminTestWorld(
     /** ContentNegotiation, the server's X-Request-Id setup and the "auth0" provider over [tokens]. */
     fun ApplicationTestBuilder.installServerBasics() {
         install(ContentNegotiation) { json() }
-        application { configureRequestIds() }
+        application {
+            configureRequestIds()
+            configureRequestErrors()
+        }
         install(Authentication) {
             bearer("auth0") { authenticate { credential -> tokens[credential.token] } }
         }

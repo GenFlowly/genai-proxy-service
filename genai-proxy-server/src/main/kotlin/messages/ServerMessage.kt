@@ -3,7 +3,10 @@ package com.genflowly.messages
 import com.genflowly.models.api.ErrorResponse
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
+import io.ktor.server.plugins.BadRequestException
+import io.ktor.server.plugins.ContentTransformationException
 import io.ktor.server.response.respond
+import kotlinx.serialization.SerializationException
 
 /**
  * A message the server shows a person. The apps translate it by its code ([name]) from their
@@ -70,6 +73,23 @@ class ForbiddenException(
     override val params: Map<String, String> = emptyMap(),
 ) : RuntimeException(serverMessage.text(params)), HasServerMessage
 
+/**
+ * A request body that couldn't be read as the type the route asked for: malformed JSON, a
+ * missing field, a value of the wrong shape, a content type the server doesn't read. It carries
+ * INVALID_REQUEST_FORMAT and no message, so neither the parser's text (which names server
+ * classes and quotes the body) nor anything else of it goes out as a detail. A
+ * SerializationException, so routes that answer those, or IllegalArgumentException, with a 400
+ * answer this one too.
+ */
+class MalformedRequestBodyException : SerializationException(), HasServerMessage {
+    override val serverMessage: ServerMessage get() = GeneralMessage.INVALID_REQUEST_FORMAT
+    override val params: Map<String, String> get() = emptyMap()
+}
+
+/** Whether this failure is the caller's unreadable request (body or parameters) rather than the server's. */
+fun Throwable.isMalformedRequest(): Boolean =
+    this is MalformedRequestBodyException || this is BadRequestException || this is ContentTransformationException
+
 fun params(vararg pairs: Pair<String, Any?>): Map<String, String> =
     pairs.associate { (key, value) -> key to value.toString() }
 
@@ -110,6 +130,11 @@ suspend fun ApplicationCall.respondError(
     vararg fallbackValues: Pair<String, Any?>,
 ) = respond(status, errorResponseOf(e, fallback, params(*fallbackValues)))
 
-/** 500 for an unexpected failure; its text goes out as the detail, as it always has. */
+/**
+ * 500 for an unexpected failure; its text goes out as the detail, as it always has. A request
+ * the server couldn't read ([isMalformedRequest]) is the caller's: 400 INVALID_REQUEST_FORMAT,
+ * without the parser's text.
+ */
 suspend fun ApplicationCall.respondInternalError(e: Throwable) =
-    respond(HttpStatusCode.InternalServerError, errorResponseOf(e, GeneralMessage.INTERNAL_ERROR))
+    if (e.isMalformedRequest()) respond(HttpStatusCode.BadRequest, errorResponse(GeneralMessage.INVALID_REQUEST_FORMAT))
+    else respond(HttpStatusCode.InternalServerError, errorResponseOf(e, GeneralMessage.INTERNAL_ERROR))
