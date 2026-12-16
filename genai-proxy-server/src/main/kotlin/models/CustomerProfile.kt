@@ -15,5 +15,9 @@ data class CustomerProfile(
     val role: ShareRole? = null,
     val onboardingCompleted: Boolean = true,
     val aiDataConsentVersion: Int? = null,
-    val aiDataConsentAt: String? = null
+    val aiDataConsentAt: String? = null,
+    /** [AccountClass] name; null on a row the class migration has not reached. */
+    val accountClass: String? = null,
+    /** [AccountTier] name, for PAYGO. */
+    val tier: String? = null
 )

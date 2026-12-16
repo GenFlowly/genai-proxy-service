@@ -5,6 +5,7 @@ import com.genflowly.messages.AccountMessage
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.CustomerProfileResponse
 import com.genflowly.models.api.ErrorResponse
+import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.service.CustomerProfileService
 import io.github.smiley4.ktoropenapi.get
 import io.ktor.http.HttpStatusCode
@@ -56,7 +57,9 @@ fun Route.registerGetProfileRoutes(
                     email = profile["email"]?.s(),
                     username = profile["username"]?.s(),
                     picture = profile["picture"]?.s(),
-                    isDiscoverable = profile["isDiscoverable"]?.bool() ?: false
+                    isDiscoverable = profile["isDiscoverable"]?.bool() ?: false,
+                    accountClass = profile[CustomerProfileRepository.ACCOUNT_CLASS]?.s(),
+                    tier = profile[CustomerProfileRepository.ACCOUNT_TIER]?.s()
                 )
                 call.respond(HttpStatusCode.OK, response)
             } catch (e: Exception) {

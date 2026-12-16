@@ -37,7 +37,9 @@ data class AppConfig(
      * Browser origins allowed to call /api/v1/admin (ADMIN_PANEL_ORIGINS), lowercase,
      * no trailing slash. Empty: every cross-origin browser call to an admin route is refused.
      */
-    val adminPanelOrigins: Set<String> = emptySet()
+    val adminPanelOrigins: Set<String> = emptySet(),
+    /** CUSTOMER_CLASS_MIGRATION: "apply", "off", or anything else for a dry run (see CustomerClassBackfill). */
+    val customerClassMigration: String? = null
 ) {
     val isProduction: Boolean get() = environment == "production"
 
@@ -78,7 +80,8 @@ data class AppConfig(
             customerDocumentsBucket = System.getenv("CUSTOMER_DOCUMENTS_BUCKET")?.trim()?.takeIf { it.isNotEmpty() },
             auth0Management = auth0ManagementFromEnv(),
             supportTopicArn = System.getenv("SUPPORT_TOPIC_ARN")?.trim()?.takeIf { it.isNotEmpty() },
-            adminPanelOrigins = envList("ADMIN_PANEL_ORIGINS").map { it.trimEnd('/') }.toSet()
+            adminPanelOrigins = envList("ADMIN_PANEL_ORIGINS").map { it.trimEnd('/') }.toSet(),
+            customerClassMigration = System.getenv("CUSTOMER_CLASS_MIGRATION")
         )
 
         private fun auth0ManagementFromEnv(): Auth0ManagementConfig? {

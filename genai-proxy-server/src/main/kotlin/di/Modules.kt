@@ -178,6 +178,11 @@ fun appModule(): Module = module {
     single { ConversationRepository(get(), get(), get()) }
     single { CustomerProfileRepository(get(), get()) }
     single { com.genflowly.service.ProfileEmailLowerBackfill(get(), get()) }
+    single {
+        com.genflowly.service.CustomerClassBackfill(
+            get(), get(), get(), com.genflowly.service.CustomerClassBackfill.Mode.of(get<AppConfig>().customerClassMigration)
+        )
+    }
     single { ShareRepository(get(), get()) }
     single { com.genflowly.repository.CustomerBlockRepository(get(), get()) }
     single { com.genflowly.repository.ContentReportRepository(get()) }
@@ -256,7 +261,9 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.AdminAuditLogRepository(get()) }
     single { com.genflowly.service.AdminAuditService(get(), get<AppScope>()) }
     single { com.genflowly.activity.admin.AdminGuard(get(), get(), audit = get()) }
-    single { CustomerProfileService(get(), get(), get(), get(), get(), authCache = get()) }
+    single { com.genflowly.service.CustomerAccountCache(get()) }
+    single { CustomerProfileService(get(), get(), get(), get(), get(), authCache = get(), accounts = get()) }
+    single { com.genflowly.service.CustomerAccountAdminService(get(), get()) }
     single { InstructionService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { ConversationService(get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.BlockService(get(), get(), get(), get(), get(), get()) }

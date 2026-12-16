@@ -64,6 +64,7 @@ class RouteTableTest {
                 mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
                 mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
                 mockk(relaxed = true), mockk(relaxed = true), guard, mockk(relaxed = true),
+                customerAccounts = mockk(relaxed = true),
             )
             adminRoutes = leaves(plugin(RoutingRoot)).filter { it.path.startsWith("/api/v1/admin") }
         }
@@ -78,6 +79,8 @@ class RouteTableTest {
             "GET /api/v1/admin/reports",
             "POST /api/v1/admin/memories/migrate-history",
             "PUT /api/v1/admin/default-graph",
+            "GET /api/v1/admin/customers/lookup",
+            "PATCH /api/v1/admin/customers",
         ).forEach { assertTrue(it in names, "$it missing from $names") }
 
         val unhidden = adminRoutes.filter { route ->

@@ -17,6 +17,9 @@ primary_region = "iad"
   # Browser origins allowed to call /api/v1/admin (comma-separated). The
   # admin panel's dev domain; any other site's call to an admin route is 403.
   ADMIN_PANEL_ORIGINS = "https://admin-development.genflowly.com"
+  # One-time customer class migration on boot (CustomerClassBackfill): "apply"
+  # writes BYOK/PAYGO onto unclassed profiles, "dry-run" only logs the counts.
+  CUSTOMER_CLASS_MIGRATION = "apply"
 
 [http_service]
   internal_port = 8080

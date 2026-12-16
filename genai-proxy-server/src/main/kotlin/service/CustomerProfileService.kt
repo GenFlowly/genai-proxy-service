@@ -7,6 +7,9 @@ import com.genflowly.repository.CustomerProfileRepository
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import com.genflowly.models.AIConfig
+import com.genflowly.models.AccountClass
+import com.genflowly.models.AccountTier
+import com.genflowly.models.CustomerAccount
 import com.genflowly.models.generateCustomerId
 import com.genflowly.observability.Metrics
 import com.genflowly.utils.isAdminProfile
@@ -33,7 +36,8 @@ class CustomerProfileService(
     private val instructionService: InstructionService,
     private val appConfig: com.genflowly.config.AppConfig,
     private val cacheVersionService: CacheVersionService,
-    private val authCache: AuthCache = AuthCache()
+    private val authCache: AuthCache = AuthCache(),
+    private val accounts: CustomerAccountCache = CustomerAccountCache(customerProfileRepository)
 ) {
 
     suspend fun savePreferences(
@@ -99,7 +103,9 @@ class CustomerProfileService(
                 } else {
                     customerProfileRepository.queryCustomerProfileBySub(sub)
                 }
-                item?.let(::identityOf)
+                item?.let(::identityOf)?.also { identity ->
+                    accounts.remember(identity.customerId, CustomerAccount.fromStored(identity.accountClass, identity.tier))
+                }
             },
             cached = { read = !it }
         )
@@ -124,6 +130,12 @@ class CustomerProfileService(
 
     /** Forgets the cached identity of [sub] on [client]: this process just changed that profile. */
     fun forgetIdentity(sub: String, client: String) = authCache.invalidate(sub, client)
+
+    /** The class and tier of [customerId], through [CustomerAccountCache]. */
+    suspend fun accountOf(customerId: String): CustomerAccount = accounts.accountOf(customerId)
+
+    /** Forgets the cached class and tier of [customerId]: this process just changed them. */
+    fun forgetAccount(customerId: String) = accounts.forget(customerId)
 
     /**
      * Get customerId from sub claim (for JWT authentication)
@@ -165,7 +177,9 @@ class CustomerProfileService(
                 isDiscoverable = existingCustomer["isDiscoverable"]?.bool() ?: false,
                 onboardingCompleted = existingCustomer["onboardingCompleted"]?.bool() ?: true,
                 aiDataConsentVersion = existingCustomer["aiDataConsentVersion"]?.n()?.toIntOrNull(),
-                aiDataConsentAt = existingCustomer["aiDataConsentAt"]?.s()
+                aiDataConsentAt = existingCustomer["aiDataConsentAt"]?.s(),
+                accountClass = existingCustomer[CustomerProfileRepository.ACCOUNT_CLASS]?.s(),
+                tier = existingCustomer[CustomerProfileRepository.ACCOUNT_TIER]?.s()
             )
         }
 
@@ -182,13 +196,16 @@ class CustomerProfileService(
         authHeader: String?
     ): com.genflowly.models.CustomerProfile {
         val newCustomerId = generateCustomerId()
+        val tier = newAccountTier(client)
         val generatedUsername = customerProfileRepository.onboardCustomer(
             sub,
             client,
             newCustomerId,
             email,
             name,
-            picture
+            picture,
+            AccountClass.PAYGO,
+            tier
         )
         forgetIdentity(sub, client)
 
@@ -213,9 +230,19 @@ class CustomerProfileService(
             picture = picture,
             username = generatedUsername,
             isDiscoverable = false,
-            onboardingCompleted = false
+            onboardingCompleted = false,
+            accountClass = AccountClass.PAYGO.name,
+            tier = tier.name
         )
     }
+
+    /**
+     * A new sign-up runs on the platform's keys under the FREE caps. An
+     * admin-panel account runs the panel's own generations, which are the
+     * platform's to pay for, so it is never capped.
+     */
+    private fun newAccountTier(client: String): AccountTier =
+        if (client == AppConfig.CLIENT_ADMIN_PANEL) AccountTier.PAID else AccountTier.FREE
 
     /**
      * Onboards (or re-fetches) the customer and assembles the full bootstrap
@@ -262,7 +289,9 @@ class CustomerProfileService(
                 onboardingCompleted = customerProfile.onboardingCompleted,
                 aiDataConsentRequired = aiDataConsentRequired,
                 aiDataConsentAt = customerProfile.aiDataConsentAt,
-                cacheVersions = cacheVersions.await()
+                cacheVersions = cacheVersions.await(),
+                accountClass = customerProfile.accountClass,
+                tier = customerProfile.tier
             )
         }
     }

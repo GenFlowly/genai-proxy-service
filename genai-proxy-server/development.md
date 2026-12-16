@@ -96,6 +96,17 @@ Besides Auth0 JWTs, customers can authenticate with developer API keys (`gfy_...
 
 `auth_identity_total{status=cached|read|missing, source=react_app|admin_panel|sub_only}` counts every resolution; `status!="cached"` are the DynamoDB reads, so profile reads per request = `sum(rate(auth_identity_total{status!="cached"}[5m])) / sum(rate(auth_identity_total[5m]))`.
 
+### Customer class and tier
+
+Every `CustomerProfile` row carries `accountClass` (`BYOK`: brings every key, never touches the platform's; `PAYGO`: runs on the platform's keys) and, for PAYGO, `tier` (`FREE`: capped, see "FREE caps" below; `PAID`: uncapped). `models/AccountClass.kt` holds the enums and `CustomerAccount`.
+
+- **New sign-ups** are written PAYGO / FREE by onboarding; an admin-panel account is PAYGO / PAID, since the panel's own generations are the platform's to pay for.
+- **A row with no class** (one the migration has not reached) reads as unclassified and is treated as BYOK: no cap, no platform key, as before classes existed.
+- **Reading it**: the auth path already reads both on its one profile read (`AuthIdentity.accountClass`, `.tier`). Code that holds only a customer id (a developer API key, an internal generation) calls `CustomerAccountCache.accountOf(customerId)` (or `CustomerProfileService.accountOf`): 60 s in memory, filled by every auth profile read, so a signed-in customer's lookup costs nothing; a miss is one Query on `customerIdIndex`.
+- **Changing it**: only `PATCH /api/v1/admin/customers?customerId=` (body `{accountClass?, tier?}`), which writes every profile row holding that customer id with a conditional `UpdateItem` each and then drops this instance's cached identity of each row and the cached class (`forgetIdentity`, `forgetAccount`); other instances catch up within a minute. Nothing global is bumped. PAYGO sent without a tier gives a tierless row FREE; switching to BYOK keeps the stored tier.
+- `/onboard` and `GET /api/v1/profile` return `accountClass` and `tier`.
+- **Migration**: `CustomerClassBackfill` gives every row without a class its first one, on boot, in the background, once. BYOK when the customer stored any key of their own: a non-empty `apiKey` in `CustomerVendorApiKeys` (LLM or embedding; the placeholder rows onboarding writes hold none), a `CustomerVectorDBConfig` row, or `WEB_SEARCH` credentials in `CustomerToolCredentials`; else PAYGO / FREE (PAYGO / PAID for an admin-panel row). It Scans `CustomerProfile` for rows without `accountClass` (a one-time job), reads the key tables by key with filters and projections that never return a ciphertext, and writes with `attribute_not_exists(accountClass)`, so a class set by onboarding or an admin is never overwritten. A failed key read fails the run rather than reading as keyless; the marker item `SYSTEM#MIGRATION#CUSTOMER_CLASS` in `CustomerPreferences` is written only after a full applied run, and the next boot resumes otherwise. `CUSTOMER_CLASS_MIGRATION` (in `fly.toml` / `fly.production.toml`) picks the mode: `apply` writes, `off` skips, anything else (unset included) is a dry run that writes nothing and logs the counts it would write. The summary line is counts only, at WARN so production shows it.
+
 ### Admin routes (`/api/v1/admin`)
 
 Declare every admin route inside `adminRoutes(adminGuard) { ... }` (`activity/admin/AdminGuard.kt`), never inside a plain `authenticate` block, and mark it `hidden = true`. `adminRoutes` is Auth0-JWT only and installs `AdminGuardPlugin`, which runs before the handler and before the body is read:
@@ -118,6 +129,11 @@ Conventions every admin route follows:
 - **Errors are message codes**, never free text (`respondingAdminErrors`, `respondMessage`).
 - **Hidden**: `RouteTableTest` walks the route table and fails on any `/api/v1/admin` route that is in the public OpenAPI spec or outside `adminRoutes`.
 - **X-Request-Id** is on every response (`config/RequestIds.kt`): the caller's own when it is a token of up to 64 letters, digits, `.`, `_` or `-`, else a new one.
+
+Customers page endpoints:
+
+- `GET /api/v1/admin/customers/lookup?q=` finds customers by exact email (an `@` in `q`: one Query on `emailIndex`), else by customer id (`CU` and 12 hex digits in any case, or the id as typed: one Query on `customerIdIndex`) and username (one GetItem on `UsernameLookup`) at once; then one Query on `customerIdIndex` per customer found, in parallel. At most 25 customers, `Cache-Control: no-store`. There is no listing by class or tier: that would need a Scan.
+- `PATCH /api/v1/admin/customers?customerId=` changes class and tier (see "Customer class and tier"); audited with the customer id as target.
 
 CORS: `/api/v1/admin/*` accepts browser calls only from `ADMIN_PANEL_ORIGINS` (comma-separated; set per stage in `fly.toml` / `fly.production.toml`). Empty refuses every cross-origin admin call. For a local run of the admin panel (http://localhost:4000) against a local proxy, set in `genai-proxy-server/.env`:
 

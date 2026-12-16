@@ -61,6 +61,7 @@ import com.genflowly.activity.instruction.registerGetInstructionUsageRoutes
 import com.genflowly.activity.instruction.registerGetInstructionVersionRoutes
 import com.genflowly.activity.developer.registerDeveloperApiKeysRoutes
 import com.genflowly.activity.admin.registerAdminAuditRoutes
+import com.genflowly.activity.admin.registerCustomerAccountRoutes
 import com.genflowly.activity.admin.registerDefaultGraphRoutes
 import com.genflowly.activity.admin.registerRequestAgentMapRoutes
 import com.genflowly.activity.admin.registerVendorAllowlistRoutes
@@ -236,6 +237,8 @@ object Routes {
     const val ADMIN_MODEL_CATALOG_REFRESH = "$API_V1/admin/model-catalog/refresh"
     const val ADMIN_USAGE_RATE_CARD = "$API_V1/admin/usage-rate-card"
     const val ADMIN_AUDIT = "$API_V1/admin/audit"
+    const val ADMIN_CUSTOMERS = "$API_V1/admin/customers"
+    const val ADMIN_CUSTOMERS_LOOKUP = "$API_V1/admin/customers/lookup"
 
     // Cost and Usage settings pages — per-customer usage/cost summaries over
     // a date range. See repository/UsageRollupRepository.kt.
@@ -326,6 +329,7 @@ fun Application.configureRouting(
     localMcpServers: com.genflowly.service.LocalMcpServerService? = null,
     adminGuard: com.genflowly.activity.admin.AdminGuard,
     cacheVersionService: com.genflowly.service.CacheVersionService,
+    customerAccounts: com.genflowly.service.CustomerAccountAdminService? = null,
 ) {
     routing {
         get(Routes.API_ROOT) {
@@ -435,6 +439,7 @@ fun Application.configureRouting(
         registerHelperRoutes(helperService, customerProfileService)
         registerMemoryAdminRoutes(memoryService, adminGuard)
         adminGuard.audit?.let { registerAdminAuditRoutes(it, adminGuard) }
+        customerAccounts?.let { registerCustomerAccountRoutes(it, adminGuard) }
         registerVoiceSessionRoutes(customerProfileService, voiceSessionService)
         registerGetVoiceModelsRoutes(aiModelsService, customerProfileService)
         registerVoiceClientSecretRoutes(customerProfileService, voiceSessionService)

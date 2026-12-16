@@ -135,6 +135,60 @@ class CustomerCredentialsRepository(
         }
 
     /**
+     * Whether the customer stored a key for any vendor, LLM or embedding:
+     * Query on the table key (PK customerId) with a filter on a non-empty
+     * apiKey, projected to aiVendor only, so no ciphertext is read. The
+     * placeholder rows onboarding writes hold no apiKey and never count.
+     * Pages on until a match, since a filter applies after each page.
+     */
+    suspend fun hasStoredVendorKey(customerId: String): Boolean =
+        anyRowWithSecret(CUSTOMER_API_KEY_TABLE, customerId, "apiKey", AI_VENDOR_KEY)
+
+    /**
+     * Whether the customer stored credentials for the tool [toolType]: Query
+     * on the table key (PK customerId, SK toolType = [toolType]) with a
+     * filter on non-empty credentials, projected to toolType only.
+     */
+    suspend fun hasToolCredentials(customerId: String, toolType: String): Boolean =
+        anyRowWithSecret(
+            DynamoDBConstants.CUSTOMER_TOOL_CREDENTIALS_TABLE, customerId,
+            DynamoDBConstants.TOOL_CREDENTIALS_KEY, DynamoDBConstants.TOOL_TYPE_KEY, sortKeyEquals = toolType
+        )
+
+    private suspend fun anyRowWithSecret(
+        table: String,
+        customerId: String,
+        secretAttribute: String,
+        sortKey: String,
+        sortKeyEquals: String? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val values = mutableMapOf(
+            ":cid" to AttributeValue.builder().s(customerId).build(),
+            ":zero" to AttributeValue.builder().n("0").build()
+        )
+        var keyCondition = "#cid = :cid"
+        if (sortKeyEquals != null) {
+            keyCondition += " AND #sk = :sk"
+            values[":sk"] = AttributeValue.builder().s(sortKeyEquals).build()
+        }
+        var startKey: Map<String, AttributeValue>? = null
+        do {
+            val request = QueryRequest.builder()
+                .tableName(table)
+                .keyConditionExpression(keyCondition)
+                .filterExpression("attribute_exists(#secret) AND size(#secret) > :zero")
+                .projectionExpression("#sk")
+                .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY, "#sk" to sortKey, "#secret" to secretAttribute))
+                .expressionAttributeValues(values)
+            if (!startKey.isNullOrEmpty()) request.exclusiveStartKey(startKey)
+            val response = dynamoDbClient.query(request.build())
+            if (response.count() > 0) return@withContext true
+            startKey = response.lastEvaluatedKey().takeIf { response.hasLastEvaluatedKey() && it.isNotEmpty() }
+        } while (startKey != null)
+        false
+    }
+
+    /**
      * Every stored key row for the given vendors that actually holds a key —
      * across all customers. Used by the weekly embedding-model sweep to find
      * which (customerId, vendor) pairs to re-probe. Scans the whole table (a

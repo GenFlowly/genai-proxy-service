@@ -10,6 +10,9 @@ import com.genflowly.DynamoDBConstants.CUSTOMER_PREFERENCES_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_PROFILE_EMAIL_LOWER_KEY
 import com.genflowly.DynamoDBConstants.CUSTOMER_PROFILE_TABLE
 import com.genflowly.DynamoDBConstants.SUB_PARTITION_KEY
+import com.genflowly.models.AccountClass
+import com.genflowly.models.AccountTier
+import com.genflowly.models.CustomerAccount
 import com.genflowly.models.CustomerEntitlements
 import com.genflowly.models.EmbeddingModelLockedException
 import com.genflowly.models.api.AIConfigPreferences
@@ -77,7 +80,9 @@ class CustomerProfileRepository(
         customerId: String,
         email: String?,
         name: String?,
-        picture: String?
+        picture: String?,
+        accountClass: AccountClass = AccountClass.PAYGO,
+        tier: AccountTier = AccountTier.FREE
     ): String = withContext(Dispatchers.IO) {
         val generatedUsername = generateAndReserveUsername(sub, client, customerId, name)
 
@@ -95,6 +100,8 @@ class CustomerProfileRepository(
             put("username", AttributeValue.builder().s(generatedUsername).build())
             put("isDiscoverable", AttributeValue.builder().bool(false).build())
             put("onboardingCompleted", AttributeValue.builder().bool(false).build())
+            put(ACCOUNT_CLASS, AttributeValue.builder().s(accountClass.name).build())
+            put(ACCOUNT_TIER, AttributeValue.builder().s(tier.name).build())
             // A new account has no credentials yet, so every entitlement starts off.
             ENTITLEMENT_ATTRIBUTES.values.forEach { put(it, AttributeValue.builder().bool(false).build()) }
         }
@@ -196,6 +203,142 @@ class CustomerProfileRepository(
                 .build()
             dynamoDbClient.getItem(request).item().takeIf { !it.isNullOrEmpty() }
         }
+
+    /**
+     * The class and tier of [customerId]'s profile: one Query on
+     * `customerIdIndex` (PK customerId), Limit 1, projected to customerId,
+     * accountClass and tier, eventually consistent. Null when there is no
+     * profile; [CustomerAccount.UNCLASSIFIED] for a row without a class.
+     */
+    suspend fun getAccount(customerId: String): CustomerAccount? = withContext(Dispatchers.IO) {
+        val item = dynamoDbClient.query(
+            QueryRequest.builder()
+                .tableName(CUSTOMER_PROFILE_TABLE)
+                .indexName(DynamoDBConstants.CUSTOMER_PROFILE_CUSTOMER_ID_GSI)
+                .keyConditionExpression("#cid = :cid")
+                .projectionExpression("#cid, #class, #tier")
+                .expressionAttributeNames(
+                    mapOf("#cid" to CUSTOMER_ID_KEY, "#class" to ACCOUNT_CLASS, "#tier" to ACCOUNT_TIER)
+                )
+                .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
+                .limit(1)
+                .build()
+        ).items().firstOrNull() ?: return@withContext null
+        CustomerAccount.fromStored(item[ACCOUNT_CLASS]?.s(), item[ACCOUNT_TIER]?.s())
+    }
+
+    /**
+     * The profile rows of [customerId], one per app login holding that id,
+     * at most [MAX_ROWS_PER_CUSTOMER]: one Query on `customerIdIndex` (PK
+     * customerId), eventually consistent, projected to the row keys, email,
+     * username, createdAt, accountClass and tier.
+     */
+    suspend fun getProfileRows(customerId: String): List<ProfileClassRow> = withContext(Dispatchers.IO) {
+        dynamoDbClient.query(
+            QueryRequest.builder()
+                .tableName(CUSTOMER_PROFILE_TABLE)
+                .indexName(DynamoDBConstants.CUSTOMER_PROFILE_CUSTOMER_ID_GSI)
+                .keyConditionExpression("#cid = :cid")
+                .projectionExpression("#sub, #client, #cid, #email, #username, #createdAt, #class, #tier")
+                .expressionAttributeNames(
+                    mapOf(
+                        "#sub" to SUB_PARTITION_KEY,
+                        "#client" to CLIENT_SORT_KEY,
+                        "#cid" to CUSTOMER_ID_KEY,
+                        "#email" to "email",
+                        "#username" to "username",
+                        "#createdAt" to "createdAt",
+                        "#class" to ACCOUNT_CLASS,
+                        "#tier" to ACCOUNT_TIER,
+                    )
+                )
+                .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
+                .limit(MAX_ROWS_PER_CUSTOMER)
+                .build()
+        ).items().mapNotNull { item ->
+            ProfileClassRow(
+                sub = item[SUB_PARTITION_KEY]?.s() ?: return@mapNotNull null,
+                client = item[CLIENT_SORT_KEY]?.s() ?: return@mapNotNull null,
+                customerId = item[CUSTOMER_ID_KEY]?.s() ?: return@mapNotNull null,
+                email = item["email"]?.s(),
+                username = item["username"]?.s(),
+                createdAt = item["createdAt"]?.s(),
+                accountClass = item[ACCOUNT_CLASS]?.s(),
+                tier = item[ACCOUNT_TIER]?.s(),
+            )
+        }
+    }
+
+    /**
+     * Sets [accountClass] and/or [tier] on the profile row (PK sub, SK
+     * client), only while it still belongs to [customerId]: one conditional
+     * UpdateItem. A PAYGO class sent without a tier gives a row that has no
+     * tier FREE. Returns false, writing nothing, when the row is gone or
+     * holds another customer id.
+     */
+    suspend fun setAccountClass(
+        sub: String,
+        client: String,
+        customerId: String,
+        accountClass: AccountClass?,
+        tier: AccountTier?,
+    ): Boolean = withContext(Dispatchers.IO) {
+        require(accountClass != null || tier != null) { "Nothing to set" }
+        val sets = mutableListOf<String>()
+        val names = mutableMapOf("#cid" to CUSTOMER_ID_KEY)
+        val values = mutableMapOf(":cid" to AttributeValue.builder().s(customerId).build())
+        if (accountClass != null) {
+            sets += "#class = :class"
+            names["#class"] = ACCOUNT_CLASS
+            values[":class"] = AttributeValue.builder().s(accountClass.name).build()
+        }
+        if (tier != null) {
+            sets += "#tier = :tier"
+            names["#tier"] = ACCOUNT_TIER
+            values[":tier"] = AttributeValue.builder().s(tier.name).build()
+        } else if (accountClass == AccountClass.PAYGO) {
+            sets += "#tier = if_not_exists(#tier, :tier)"
+            names["#tier"] = ACCOUNT_TIER
+            values[":tier"] = AttributeValue.builder().s(AccountTier.FREE.name).build()
+        }
+        try {
+            dynamoDbClient.updateItem(
+                UpdateItemRequest.builder()
+                    .tableName(CUSTOMER_PROFILE_TABLE)
+                    .key(
+                        mapOf(
+                            SUB_PARTITION_KEY to AttributeValue.builder().s(sub).build(),
+                            CLIENT_SORT_KEY to AttributeValue.builder().s(client).build()
+                        )
+                    )
+                    .updateExpression("SET " + sets.joinToString(", "))
+                    .conditionExpression("#cid = :cid")
+                    .expressionAttributeNames(names)
+                    .expressionAttributeValues(values)
+                    .build()
+            )
+            true
+        } catch (e: ConditionalCheckFailedException) {
+            false
+        }
+    }
+
+    /**
+     * The customer id that holds [username]: one GetItem on UsernameLookup
+     * (PK username), projected to customerId and recordType. Null when the
+     * username is free or names something other than a person.
+     */
+    suspend fun getUsernameOwner(username: String): String? = withContext(Dispatchers.IO) {
+        val item = dynamoDbClient.getItem(
+            GetItemRequest.builder()
+                .tableName(DynamoDBConstants.USERNAME_LOOKUP_TABLE)
+                .key(mapOf("username" to AttributeValue.builder().s(username).build()))
+                .projectionExpression("#cid, #type")
+                .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY, "#type" to "recordType"))
+                .build()
+        ).item()?.takeIf { it.isNotEmpty() } ?: return@withContext null
+        item[CUSTOMER_ID_KEY]?.s()?.takeIf { item["recordType"]?.s() == "USER" }
+    }
 
     suspend fun getCustomerProfile(sub: String, client: String): Map<String, AttributeValue>? =
         withContext(Dispatchers.IO) {
@@ -855,6 +998,123 @@ class CustomerProfileRepository(
         }
     }
 
+    // ─── Customer class migration (one-time job) ──────────────────────────────
+
+    /**
+     * Whether the customer class migration has finished: one GetItem of the
+     * marker item in CustomerPreferences (PK customerId = [CUSTOMER_CLASS_BACKFILL_ITEM_ID]).
+     */
+    suspend fun isCustomerClassBackfillDone(): Boolean = withContext(Dispatchers.IO) {
+        dynamoDbClient.getItem(
+            GetItemRequest.builder()
+                .tableName(CUSTOMER_PREFERENCES_TABLE)
+                .key(mapOf(CUSTOMER_ID_KEY to AttributeValue.builder().s(CUSTOMER_CLASS_BACKFILL_ITEM_ID).build()))
+                .projectionExpression("#id")
+                .expressionAttributeNames(mapOf("#id" to CUSTOMER_ID_KEY))
+                .build()
+        ).item().isNotEmpty()
+    }
+
+    /**
+     * One page of CustomerProfile rows without an accountClass. A Scan with
+     * a filter, reading only sub, client and customerId: allowed because
+     * only the one-time class migration calls it, never a request path. Pass
+     * the previous page's [ProfileClassPage.nextKey] to continue.
+     */
+    suspend fun scanProfilesWithoutClass(startKey: Map<String, AttributeValue>?): ProfileClassPage =
+        withContext(Dispatchers.IO) {
+            val request = ScanRequest.builder()
+                .tableName(CUSTOMER_PROFILE_TABLE)
+                .filterExpression("attribute_not_exists(#class)")
+                .projectionExpression("#sub, #client, #cid")
+                .expressionAttributeNames(
+                    mapOf(
+                        "#sub" to SUB_PARTITION_KEY,
+                        "#client" to CLIENT_SORT_KEY,
+                        "#cid" to CUSTOMER_ID_KEY,
+                        "#class" to ACCOUNT_CLASS
+                    )
+                )
+                .limit(CLASS_SCAN_PAGE_SIZE)
+            if (!startKey.isNullOrEmpty()) request.exclusiveStartKey(startKey)
+            val response = dynamoDbClient.scan(request.build())
+            ProfileClassPage(
+                rows = response.items().mapNotNull { item ->
+                    UnclassifiedProfile(
+                        sub = item[SUB_PARTITION_KEY]?.s() ?: return@mapNotNull null,
+                        client = item[CLIENT_SORT_KEY]?.s() ?: return@mapNotNull null,
+                        customerId = item[CUSTOMER_ID_KEY]?.s()
+                    )
+                },
+                nextKey = response.lastEvaluatedKey().takeIf { response.hasLastEvaluatedKey() && it.isNotEmpty() }
+            )
+        }
+
+    /**
+     * Gives the profile row (PK sub, SK client) its first class, and [tier]
+     * when not null, unless it already has a class or the row is gone. One
+     * conditional UpdateItem; returns false when the condition failed, so a
+     * class an admin or onboarding set is never overwritten.
+     */
+    suspend fun setInitialAccountClass(sub: String, client: String, accountClass: AccountClass, tier: AccountTier?): Boolean =
+        withContext(Dispatchers.IO) {
+            val names = mutableMapOf("#sub" to SUB_PARTITION_KEY, "#class" to ACCOUNT_CLASS)
+            val values = mutableMapOf(":class" to AttributeValue.builder().s(accountClass.name).build())
+            var update = "SET #class = :class"
+            if (tier != null) {
+                update += ", #tier = :tier"
+                names["#tier"] = ACCOUNT_TIER
+                values[":tier"] = AttributeValue.builder().s(tier.name).build()
+            }
+            try {
+                dynamoDbClient.updateItem(
+                    UpdateItemRequest.builder()
+                        .tableName(CUSTOMER_PROFILE_TABLE)
+                        .key(
+                            mapOf(
+                                SUB_PARTITION_KEY to AttributeValue.builder().s(sub).build(),
+                                CLIENT_SORT_KEY to AttributeValue.builder().s(client).build()
+                            )
+                        )
+                        .updateExpression(update)
+                        .conditionExpression("attribute_exists(#sub) AND attribute_not_exists(#class)")
+                        .expressionAttributeNames(names)
+                        .expressionAttributeValues(values)
+                        .build()
+                )
+                true
+            } catch (e: ConditionalCheckFailedException) {
+                false
+            }
+        }
+
+    /**
+     * Records that the customer class migration finished, with its counts:
+     * one conditional PutItem of the marker item (PK customerId =
+     * [CUSTOMER_CLASS_BACKFILL_ITEM_ID]); an instance that finished first
+     * already wrote it, which is fine.
+     */
+    suspend fun markCustomerClassBackfillDone(byok: Int, paygo: Int): Unit = withContext(Dispatchers.IO) {
+        try {
+            dynamoDbClient.putItem(
+                PutItemRequest.builder()
+                    .tableName(CUSTOMER_PREFERENCES_TABLE)
+                    .item(
+                        mapOf(
+                            CUSTOMER_ID_KEY to AttributeValue.builder().s(CUSTOMER_CLASS_BACKFILL_ITEM_ID).build(),
+                            "completedAt" to AttributeValue.builder().s(Instant.now().toString()).build(),
+                            "byokRows" to AttributeValue.builder().n(byok.toString()).build(),
+                            "paygoRows" to AttributeValue.builder().n(paygo.toString()).build()
+                        )
+                    )
+                    .conditionExpression("attribute_not_exists(#id)")
+                    .expressionAttributeNames(mapOf("#id" to CUSTOMER_ID_KEY))
+                    .build()
+            )
+        } catch (_: ConditionalCheckFailedException) {
+        }
+    }
+
     // ─── System vendor allowlist ──────────────────────────────────────────────
     // One system-scoped item in the preferences table (the "#" makes the key
     // impossible to collide with real customer ids). null = never configured.
@@ -914,6 +1174,13 @@ class CustomerProfileRepository(
         private const val MAX_EMAIL_LENGTH = 254
         private const val EMAIL_LOWER_SCAN_PAGE_SIZE = 200
         internal const val EMAIL_LOWER_BACKFILL_ITEM_ID = "SYSTEM#MIGRATION#PROFILE_EMAIL_LOWER"
+        private const val CLASS_SCAN_PAGE_SIZE = 200
+        internal const val CUSTOMER_CLASS_BACKFILL_ITEM_ID = "SYSTEM#MIGRATION#CUSTOMER_CLASS"
+        /** Profile attributes: [AccountClass] and, for PAYGO, [AccountTier]. */
+        const val ACCOUNT_CLASS = "accountClass"
+        const val ACCOUNT_TIER = "tier"
+        /** One person holds a row per app login; more than this under one id is not a real customer. */
+        private const val MAX_ROWS_PER_CUSTOMER = 10
 
         /**
          * The emailIndex key for [email]: trimmed and lowercased, as the admin
@@ -944,6 +1211,24 @@ data class ProfileEmailRow(val sub: String, val client: String, val email: Strin
 
 /** One Scan page of [ProfileEmailRow]s; [nextKey] is null on the last page. */
 data class ProfileEmailPage(val rows: List<ProfileEmailRow>, val nextKey: Map<String, AttributeValue>?)
+
+/** A profile row without a class, as the class migration reads it. */
+data class UnclassifiedProfile(val sub: String, val client: String, val customerId: String?)
+
+/** One Scan page of [UnclassifiedProfile]s; [nextKey] is null on the last page. */
+data class ProfileClassPage(val rows: List<UnclassifiedProfile>, val nextKey: Map<String, AttributeValue>?)
+
+/** One profile row of a customer, with its class and tier as stored (null on rows from before classes). */
+data class ProfileClassRow(
+    val sub: String,
+    val client: String,
+    val customerId: String,
+    val email: String?,
+    val username: String?,
+    val createdAt: String?,
+    val accountClass: String?,
+    val tier: String?,
+)
 
 /** A profile row found by email. Older rows may lack [username] or [createdAt]. */
 data class CustomerEmailMatch(
