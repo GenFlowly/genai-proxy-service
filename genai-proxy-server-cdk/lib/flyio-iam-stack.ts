@@ -64,6 +64,22 @@ export class FlyioIamStack extends cdk.Stack {
             ],
         });
 
+        // The retrieval server re-embeds conversation exchanges itself and reads
+        // per-model chunking from EmbeddingModelRegistry, a table the encoding
+        // service's stacks own, so it is referenced by name. In production the
+        // retrieval app runs as the proxy's user, so both users get the read.
+        new iam.ManagedPolicy(this, 'FlyioEmbeddingModelRegistryRead', {
+            users: [flyioUser, retrievalServerUser],
+            statements: [
+                new iam.PolicyStatement({
+                    actions: ['dynamodb:GetItem'],
+                    resources: [
+                        `arn:${cdk.Aws.PARTITION}:dynamodb:${cdk.Aws.REGION}:${cdk.Aws.ACCOUNT_ID}:table/EmbeddingModelRegistry`,
+                    ],
+                }),
+            ],
+        });
+
         // Attachments bucket access for the Fly.io services. Both the proxy server
         // (presigns PUT/GET for browser uploads) and the retrieval server (reads
         // image bytes for LLM calls) authenticate as this same user, so one grant
