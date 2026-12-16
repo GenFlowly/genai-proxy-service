@@ -14,6 +14,11 @@ a batch with a gap refused.
 
 Every call is scoped by customer_id and, for a runner's own calls, by runner_id: a job
 or runner of another account or Mac is simply not found.
+
+A job holds the step's prompt and the runner's whole result, diff included, so it lives no
+longer than its run: the run cleanup (run_cleanup) deletes it with the run's other rows. The
+proxy's deletions remove jobs sooner: a chat's (whoever ran them), a test run's, and an
+account's, whose runners go too (delete_conversation_jobs, delete_run_jobs, delete_customer).
 """
 import asyncio
 import logging
@@ -48,6 +53,7 @@ _ALLOWED = {
 }
 
 DISCONNECTED_CODE = "CODING_AGENT_DISCONNECTED"
+STOPPED_CODE = "CODING_AGENT_STOPPED"
 
 # What a coding agent may do, from least to most (the proxy's CodingLevel).
 LEVELS = ("read", "edit", "edit_and_run")
@@ -99,6 +105,14 @@ _CREATE_STATEMENTS = (
     """,
     f"""
     CREATE UNIQUE INDEX IF NOT EXISTS {JOBS_TABLE}_turn_key ON {JOBS_TABLE} (customer_id, turn_key) WHERE turn_key IS NOT NULL
+    """,
+    # Deleting a chat deletes its jobs, and the run cleanup deletes a run's jobs with it.
+    f"""
+    CREATE INDEX IF NOT EXISTS {JOBS_TABLE}_conversation ON {JOBS_TABLE} ((preferences->>'conversationId'))
+    WHERE preferences->>'conversationId' IS NOT NULL
+    """,
+    f"""
+    CREATE INDEX IF NOT EXISTS {JOBS_TABLE}_run ON {JOBS_TABLE} (run_id)
     """,
 )
 
@@ -545,6 +559,47 @@ async def stop_run_jobs(run_id: str) -> list[str]:
             (STOPPED, run_id, QUEUED, RUNNING),
         )
         return [row["job_id"] for row in await cur.fetchall()]
+
+
+async def delete_conversation_jobs(conversation_ids: list[str]) -> int:
+    """Deletes the jobs of these chats, whoever ran them: the owner's, and those of anyone the
+    chat was shared with to edit, which are under that person's account. A job names its chat
+    in its preferences (the run's coding preference), and the proxy starts a chat's run only for
+    someone who may edit the chat. Returns how many."""
+    ids = [conversation_id for conversation_id in conversation_ids if conversation_id]
+    if not ids:
+        return 0
+    return await _delete_jobs("preferences->>'conversationId' = ANY(%s)", (ids,))
+
+
+async def delete_run_jobs(customer_id: str, run_ids: list[str]) -> int:
+    """Deletes the account's jobs of these runs (a test run's). Returns how many."""
+    ids = [run_id for run_id in run_ids if run_id]
+    if not ids:
+        return 0
+    return await _delete_jobs("customer_id = %s AND run_id = ANY(%s)", (customer_id, ids))
+
+
+async def delete_customer(customer_id: str) -> dict:
+    """Deletes every job the account ran, in its own chats and in chats others shared with it,
+    and its runners: each Mac's name, app version and coding agents."""
+    jobs = await _delete_jobs("customer_id = %s", (customer_id,))
+    async with _pool.connection() as conn:
+        cur = await conn.execute(f"DELETE FROM {RUNNERS_TABLE} WHERE customer_id = %s", (customer_id,))
+        runners = cur.rowcount
+    return {"jobs": jobs, "runners": runners}
+
+
+async def _delete_jobs(where: str, params: tuple) -> int:
+    """Deletes the jobs that match. A run still waiting on one of them is told it stopped, so it
+    goes on now rather than at its time limit; the runner learns from the 404 on its next call."""
+    async with _pool.connection() as conn:
+        cur = await conn.execute(f"DELETE FROM {JOBS_TABLE} WHERE {where} RETURNING job_id, run_id, status", params)
+        rows = await cur.fetchall()
+    for row in rows:
+        if row["status"] not in ENDED:
+            await _notify(row, {"coding_job": row["job_id"], "status": STOPPED, "code": STOPPED_CODE})
+    return len(rows)
 
 
 async def _notify(row: dict, message: dict) -> None:

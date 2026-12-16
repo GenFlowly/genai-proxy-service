@@ -12,8 +12,15 @@ their customer_id. A Mac app's runner talks to the proxy; see coding_jobs.py.
   POST /coding/mcp/tools                        the tools of the connectors a job may use
   POST /coding/jobs/{job_id}/mcp/call           one connector call for a running job (mcp_bridge.py)
   POST /coding/jobs/{job_id}/servers            the MCP servers the run dialog chose, for this run
+  POST /coding/delete-conversation-jobs         delete chats' jobs, whoever ran them
+  POST /coding/delete-run-jobs                  delete an account's jobs of some runs (test runs)
+  POST /coding/delete-customer                  delete an account's jobs and runners
+
+The deletions are the proxy's purges (ContentDeletionService, AccountDeletionService): each is
+idempotent, and a failure answers 5xx so the purge retries it.
 """
 import logging
+import re
 from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, Response
@@ -30,6 +37,10 @@ router = APIRouter(prefix="/coding")
 # The proxy's request to next-job must outlast this.
 MAX_WAIT_SEC = 25
 MAX_EVENTS_PER_BATCH = 500
+# The most chats or runs one deletion names; the proxy sends more in several.
+MAX_IDS_PER_DELETE = 500
+# The ids the proxy generates and deletes by (AccountDeletionService.isDeletableCustomerId).
+_CUSTOMER_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 
 
 class RunnerBody(BaseModel):
@@ -205,3 +216,61 @@ async def allow_servers(job_id: str, body: ServersBody):
         raise HTTPException(status_code=409, detail={"error": "job not running", "status": e.status})
     except coding_jobs.ServersAlreadySaved:
         raise HTTPException(status_code=409, detail={"error": "servers already saved"})
+
+
+class DeleteConversationJobsBody(BaseModel):
+    # The owner of the chats, who asked to delete them.
+    customer_id: str
+    conversation_ids: list[str] = Field(default_factory=list)
+
+
+class DeleteRunJobsBody(BaseModel):
+    customer_id: str
+    run_ids: list[str] = Field(default_factory=list)
+
+
+class DeleteCustomerBody(BaseModel):
+    customer_id: str
+
+
+def _may_have_rows(customer_id: str, ids: Optional[list[str]] = None) -> bool:
+    """Checks a deletion and says whether there can be anything to delete: with no run database
+    configured nothing was ever kept. One that is configured but not up answers 503, so the
+    proxy's purge retries."""
+    if not _CUSTOMER_ID.fullmatch(customer_id or ""):
+        raise HTTPException(status_code=400, detail={"error": "a valid customer_id is required"})
+    if ids is not None and len(ids) > MAX_IDS_PER_DELETE:
+        raise HTTPException(status_code=413, detail={"error": "too many ids", "max": MAX_IDS_PER_DELETE})
+    if not durable_runtime.config_present():
+        return False
+    _require_ready()
+    return True
+
+
+@router.post("/delete-conversation-jobs")
+async def delete_conversation_jobs(body: DeleteConversationJobsBody):
+    """The jobs of the chats the owner deleted, theirs and those of anyone they shared a chat with
+    to edit."""
+    if not _may_have_rows(body.customer_id, body.conversation_ids):
+        return {"deleted": 0}
+    deleted = await coding_jobs.delete_conversation_jobs(body.conversation_ids)
+    logger.info("Deleted %d coding job(s) of %d chat(s) of %s", deleted, len(body.conversation_ids), body.customer_id)
+    return {"deleted": deleted}
+
+
+@router.post("/delete-run-jobs")
+async def delete_run_jobs(body: DeleteRunJobsBody):
+    if not _may_have_rows(body.customer_id, body.run_ids):
+        return {"deleted": 0}
+    deleted = await coding_jobs.delete_run_jobs(body.customer_id, body.run_ids)
+    logger.info("Deleted %d coding job(s) of %d run(s) of %s", deleted, len(body.run_ids), body.customer_id)
+    return {"deleted": deleted}
+
+
+@router.post("/delete-customer")
+async def delete_customer(body: DeleteCustomerBody):
+    if not _may_have_rows(body.customer_id):
+        return {"jobs": 0, "runners": 0}
+    deleted = await coding_jobs.delete_customer(body.customer_id)
+    logger.info("Deleted %d coding job(s) and %d runner(s) of %s", deleted["jobs"], deleted["runners"], body.customer_id)
+    return deleted

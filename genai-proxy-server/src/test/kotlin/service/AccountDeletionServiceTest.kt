@@ -294,6 +294,59 @@ class AccountDeletionServiceTest {
     }
 
     @Test
+    fun `coding jobs go with the account's chats whoever ran them, and with the account wherever it ran them`() = runTest {
+        val audit = mockk<com.genflowly.repository.CodingAuditRepository>(relaxed = true)
+        val coding = mockk<com.genflowly.providers.CodingJobsClient>()
+        coEvery { coding.deleteConversationJobs("CU1", listOf("C1", "C2")) } returns 3
+        coEvery { coding.deleteCustomer("CU1") } returns com.genflowly.providers.CodingDeletion(jobs = 4, runners = 1)
+        val withCoding = AccountDeletionService(
+            jobs, runner, purge, profiles, s3, documents, retrieval, auth0, AppScope(), versions, audit, coding,
+        ) { now }
+
+        withCoding.run(job(stage = STAGE_DISCONNECTED))
+
+        coVerifyOrder {
+            coding.deleteConversationJobs("CU1", listOf("C1", "C2"))
+            audit.deleteJobsOfConversation("C1")
+            purge.deleteConversation("CU1", "C1")
+            audit.deleteJobsOfConversation("C2")
+            purge.deleteConversation("CU1", "C2")
+            audit.deleteAll("CU1")
+            coding.deleteCustomer("CU1")
+            jobs.recordStage(account(), STAGE_CONTENT, any())
+        }
+    }
+
+    @Test
+    fun `a retrieval server that can't delete the coding jobs fails the content stage, to be retried`() = runTest {
+        val coding = mockk<com.genflowly.providers.CodingJobsClient>()
+        coEvery { coding.deleteConversationJobs(any(), any()) } returns 0
+        coEvery { coding.deleteCustomer("CU1") } throws IllegalStateException("Coding job delete failed: 503 Service Unavailable")
+        val withCoding = AccountDeletionService(
+            jobs, runner, purge, profiles, s3, documents, retrieval, auth0, AppScope(), versions, null, coding,
+        ) { now }
+
+        assertFailsWith<IllegalStateException> { withCoding.run(job(stage = STAGE_DISCONNECTED)) }
+
+        coVerify(exactly = 0) { jobs.recordStage(account(), STAGE_CONTENT, any()) }
+        coVerify(exactly = 0) { retrieval.deleteCustomerVectors(any()) }
+    }
+
+    @Test
+    fun `the final sweep deletes coding jobs and runners again`() = runTest {
+        val coding = mockk<com.genflowly.providers.CodingJobsClient>()
+        coEvery { coding.deleteConversationJobs(any(), any()) } returns 0
+        coEvery { coding.deleteCustomer("CU1") } returns com.genflowly.providers.CodingDeletion(jobs = 0, runners = 0)
+        val withCoding = AccountDeletionService(
+            jobs, runner, purge, profiles, s3, documents, retrieval, auth0, AppScope(), versions, null, coding,
+        ) { now }
+
+        assertEquals(PurgeOutcome.Done, withCoding.run(job(stage = STAGE_LOGIN, requestedAt = now.minus(Duration.ofMinutes(16)))))
+
+        coVerify(exactly = 1) { coding.deleteCustomer("CU1") }
+    }
+
+    @Test
     fun `instruction references are found at any depth`() {
         val config = Json.parseToJsonElement(
             """{"instruction_id":"A","x":[{"y":{"instruction_id":"B","harness_instruction_id":"C"}},{"instruction_id":""}]}"""

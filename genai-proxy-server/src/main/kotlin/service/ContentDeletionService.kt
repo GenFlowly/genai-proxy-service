@@ -2,6 +2,7 @@ package com.genflowly.service
 
 import com.genflowly.di.AppScope
 import com.genflowly.observability.Metrics
+import com.genflowly.providers.CodingJobsClient
 import com.genflowly.providers.CustomerDocumentsPurger
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.S3Provider
@@ -17,7 +18,8 @@ import kotlinx.coroutines.launch
 import org.slf4j.LoggerFactory
 
 /**
- * Permanent deletion of one conversation or note, everywhere we store it.
+ * Permanent deletion of one conversation or note, everywhere we store it, and
+ * of the coding records of an agent's deleted test run.
  *
  * A request removes what makes the item reachable before it returns, so no
  * listing, link or search can show it again: a conversation's row and every
@@ -27,8 +29,12 @@ import org.slf4j.LoggerFactory
  *
  * - Conversation: the files its messages reference and its replies' step
  *   texts, then the messages and the rows about it (vector-DB queue,
- *   memory-extraction bookkeeping, instruction usage), then its vectors.
+ *   memory-extraction bookkeeping, instruction usage, the coding jobs its
+ *   runs made, whoever ran them), then its vectors.
  * - Note: its batch-mode document, every version, then its vectors.
+ * - Test run: [AgentTestRunRepository] has deleted its row and record; the
+ *   job deletes its coding jobs' audit records and the retrieval server's
+ *   copies of them.
  *
  * A reply still generating, or an encoding run still in flight, can write
  * after a stage ran, so [FINAL_SWEEP_DELAY] after the request every stage
@@ -47,8 +53,10 @@ class ContentDeletionService(
     private val documentsPurger: CustomerDocumentsPurger,
     private val retrievalServerClient: RetrievalServerClient,
     private val appScope: AppScope,
-    /** The coding jobs' audit records, deleted with the conversation whose runs made them. */
+    /** The coding jobs' audit records, deleted with the conversation or test run whose runs made them. */
     private val codingAudit: com.genflowly.repository.CodingAuditRepository? = null,
+    /** The retrieval server's copies of the coding jobs (prompt and result, diff included), deleted with them. */
+    private val codingJobs: CodingJobsClient? = null,
     private val clock: () -> Instant = Instant::now
 ) : PurgeJobHandler {
     private val logger = LoggerFactory.getLogger(ContentDeletionService::class.java)
@@ -64,6 +72,13 @@ class ContentDeletionService(
     /** Deletes the note [noteKey] of [customerId]. Returns once nothing can show it. */
     suspend fun requestNoteDeletion(customerId: String, noteKey: String) =
         request(PurgeJob(PurgeJobType.NOTE, customerId, noteKey, clock()))
+
+    /**
+     * Deletes the coding records of [customerId]'s test run [runId], whose row and record are being
+     * deleted. Returns once the job is recorded, so it is retried until done; throws if it can't be.
+     */
+    suspend fun requestTestRunDeletion(customerId: String, runId: String) =
+        request(PurgeJob(PurgeJobType.TEST_RUN, customerId, runId, clock()))
 
     private suspend fun request(requested: PurgeJob) {
         require(AccountDeletionService.isDeletableCustomerId(requested.customerId)) { "Not a deletable customer id" }
@@ -94,6 +109,8 @@ class ContentDeletionService(
 
         if (stage < STAGE_HIDDEN) { hide(job); completed(STAGE_HIDDEN) }
         if (stage < STAGE_CONTENT) { deleteContent(job); completed(STAGE_CONTENT) }
+        // A test run is listed only once it ended: no reply can add to it, and it has no vectors.
+        if (job.type == PurgeJobType.TEST_RUN) return PurgeOutcome.Done
         if (stage < STAGE_VECTORS) { deleteVectors(job); completed(STAGE_VECTORS) }
 
         val finalSweepAt = job.requestedAt.plus(FINAL_SWEEP_DELAY)
@@ -116,7 +133,7 @@ class ContentDeletionService(
                 purge.deleteNoteRow(job.customerId, itemId)
                 purge.deletePendingVectorRow(job.customerId, itemId)
             }
-            PurgeJobType.ACCOUNT -> Unit
+            PurgeJobType.TEST_RUN, PurgeJobType.ACCOUNT -> Unit
         }
     }
 
@@ -132,11 +149,16 @@ class ContentDeletionService(
                 purge.deleteMemoryUsageOfConversation(job.customerId, itemId)
                 purge.deleteInstructionUsageSeen(job.customerId, itemId)
                 purge.deleteCodingPreferenceOfConversation(job.customerId, itemId)
-                codingAudit?.deleteJobsOfConversation(job.customerId, itemId)
+                codingAudit?.deleteJobsOfConversation(itemId)
+                codingJobs?.deleteConversationJobs(job.customerId, listOf(itemId))
                 if (messages > 0) logger.info("Deleted {} message(s) of conversation {}", messages, itemId)
             }
             PurgeJobType.NOTE -> {
                 if (documentsPurger.isConfigured) documentsPurger.purgeNote(job.customerId, itemId)
+            }
+            PurgeJobType.TEST_RUN -> {
+                codingAudit?.deleteJobsOfRun(job.customerId, itemId)
+                codingJobs?.deleteRunJobs(job.customerId, listOf(itemId))
             }
             PurgeJobType.ACCOUNT -> Unit
         }
@@ -210,7 +232,7 @@ class ContentDeletionService(
                 PurgeJobType.NOTE -> check(retrievalServerClient.deleteNoteVectors(job.customerId, itemId)) {
                     "Vector delete failed"
                 }
-                PurgeJobType.ACCOUNT -> Unit
+                PurgeJobType.TEST_RUN, PurgeJobType.ACCOUNT -> Unit
             }
         } catch (e: CancellationException) {
             throw e

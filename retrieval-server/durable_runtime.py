@@ -48,8 +48,8 @@ _CHECKPOINTER_POOL_MAX = int(os.getenv("CHECKPOINTER_POOL_MAX", "3"))
 _CONNECT_TIMEOUT_SEC = float(os.getenv("DATABASE_CONNECT_TIMEOUT_SEC", "10"))
 # How long an ended run's DBOS rows and events outlive it (status reads and
 # reattach right after it ends), and how often the cleanup sweep runs. Their
-# sum bounds how long a run's content stays in Postgres after it ends, which the
-# privacy policy states as "within an hour".
+# sum bounds how long a run's content, its coding jobs included, stays in
+# Postgres after it ends, which the privacy policy states as "within an hour".
 RUN_RETENTION_SEC = int(os.getenv("RUN_RETENTION_SEC", "1800"))
 RUN_CLEANUP_INTERVAL_SEC = int(os.getenv("RUN_CLEANUP_INTERVAL_SEC", "600"))
 

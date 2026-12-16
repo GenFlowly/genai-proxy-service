@@ -139,5 +139,72 @@ class RoutesTest(unittest.TestCase):
         self.assertEqual(fail.await_args.kwargs, {"runner_id": "r"})
 
 
+class DeleteRoutesTest(unittest.TestCase):
+    """The proxy's purges: what each deletion asks of coding_jobs, and the answers that make
+    the purge retry (5xx) or stop (2xx, 4xx)."""
+
+    def setUp(self):
+        app = FastAPI()
+        app.include_router(router)
+        self.client = TestClient(app)
+        for name, value in (("is_ready", True), ("config_present", True)):
+            patcher = patch(f"durable_runtime.{name}", return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_a_chats_jobs_are_deleted_whoever_ran_them(self):
+        with patch.object(coding_jobs, "delete_conversation_jobs", AsyncMock(return_value=3)) as delete:
+            response = self.client.post("/coding/delete-conversation-jobs", json={"customer_id": "CU-1", "conversation_ids": ["C1", "C2"]})
+        self.assertEqual((response.status_code, response.json()), (200, {"deleted": 3}))
+        self.assertEqual(delete.await_args.args, (["C1", "C2"],))
+
+    def test_a_runs_jobs_are_deleted_for_the_account(self):
+        with patch.object(coding_jobs, "delete_run_jobs", AsyncMock(return_value=1)) as delete:
+            response = self.client.post("/coding/delete-run-jobs", json={"customer_id": "CU-1", "run_ids": ["test_CU-1_a"]})
+        self.assertEqual((response.status_code, response.json()), (200, {"deleted": 1}))
+        self.assertEqual(delete.await_args.args, ("CU-1", ["test_CU-1_a"]))
+
+    def test_an_accounts_jobs_and_runners_are_deleted(self):
+        with patch.object(coding_jobs, "delete_customer", AsyncMock(return_value={"jobs": 2, "runners": 1})) as delete:
+            response = self.client.post("/coding/delete-customer", json={"customer_id": "CU-1"})
+        self.assertEqual((response.status_code, response.json()), (200, {"jobs": 2, "runners": 1}))
+        self.assertEqual(delete.await_args.args, ("CU-1",))
+
+    def test_an_id_the_proxy_never_deletes_by_is_refused(self):
+        with patch.object(coding_jobs, "delete_customer", AsyncMock()) as delete:
+            for customer_id in ("", "CU/1", "a" * 65):
+                response = self.client.post("/coding/delete-customer", json={"customer_id": customer_id})
+                self.assertEqual(response.status_code, 400, customer_id)
+        delete.assert_not_awaited()
+
+    def test_too_many_ids_at_once_are_refused(self):
+        ids = [f"C{i}" for i in range(501)]
+        with patch.object(coding_jobs, "delete_conversation_jobs", AsyncMock()) as delete:
+            response = self.client.post("/coding/delete-conversation-jobs", json={"customer_id": "CU-1", "conversation_ids": ids})
+        self.assertEqual(response.status_code, 413)
+        delete.assert_not_awaited()
+
+    def test_with_no_run_database_there_is_nothing_to_delete(self):
+        with patch("durable_runtime.config_present", return_value=False), \
+                patch("durable_runtime.is_ready", return_value=False), \
+                patch.object(coding_jobs, "delete_customer", AsyncMock()) as delete:
+            response = self.client.post("/coding/delete-customer", json={"customer_id": "CU-1"})
+        self.assertEqual((response.status_code, response.json()), (200, {"jobs": 0, "runners": 0}))
+        delete.assert_not_awaited()
+
+    def test_a_run_database_that_is_not_up_answers_503_so_the_purge_retries(self):
+        with patch("durable_runtime.is_ready", return_value=False), \
+                patch.object(coding_jobs, "delete_conversation_jobs", AsyncMock()) as delete:
+            response = self.client.post("/coding/delete-conversation-jobs", json={"customer_id": "CU-1", "conversation_ids": ["C1"]})
+        self.assertEqual(response.status_code, 503)
+        delete.assert_not_awaited()
+
+    def test_a_database_error_answers_500_so_the_purge_retries(self):
+        client = TestClient(self.client.app, raise_server_exceptions=False)
+        with patch.object(coding_jobs, "delete_run_jobs", AsyncMock(side_effect=OSError("connection lost"))):
+            response = client.post("/coding/delete-run-jobs", json={"customer_id": "CU-1", "run_ids": ["r"]})
+        self.assertEqual(response.status_code, 500)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -311,11 +311,16 @@ class CodingAuditRepository(
         !old.isNullOrEmpty()
     }
 
-    /** Deletes the jobs a conversation's runs made; how many. */
-    suspend fun deleteJobsOfConversation(customerId: String, conversationId: String): Int =
-        deleteJobsByIndex(customerId, CODING_JOBS_CONVERSATION_INDEX, "conversationId", conversationId)
+    /**
+     * Deletes the jobs a conversation's runs made, for its owner's deletion; how many. Every
+     * account's: someone the chat was shared with to edit keeps their runs' records under their
+     * own account. Conversation ids are ours, and a chat's runs start only for someone who may
+     * edit it, so the id names only that chat's jobs.
+     */
+    suspend fun deleteJobsOfConversation(conversationId: String): Int =
+        deleteJobsByIndex(null, CODING_JOBS_CONVERSATION_INDEX, "conversationId", conversationId)
 
-    /** Deletes the jobs a run made (a Try it run's); how many. */
+    /** Deletes [customerId]'s jobs of a run (a Try it run's); how many. */
     suspend fun deleteJobsOfRun(customerId: String, runId: String): Int =
         deleteJobsByIndex(customerId, CODING_JOBS_RUN_INDEX, "runId", runId)
 
@@ -341,9 +346,10 @@ class CodingAuditRepository(
         return ids.size
     }
 
-    private suspend fun deleteJobsByIndex(customerId: String, index: String, attribute: String, value: String): Int {
-        val ids = withContext(Dispatchers.IO) {
-            val ids = mutableListOf<String>()
+    /** Deletes the jobs the index finds under [value]: [customerId]'s, or every account's when null. */
+    private suspend fun deleteJobsByIndex(customerId: String?, index: String, attribute: String, value: String): Int {
+        val jobs = withContext(Dispatchers.IO) {
+            val jobs = mutableListOf<Pair<String, String>>()
             var startKey: Map<String, AttributeValue>? = null
             do {
                 val builder = QueryRequest.builder().tableName(CODING_JOBS_TABLE).indexName(index)
@@ -352,14 +358,17 @@ class CodingAuditRepository(
                     .expressionAttributeValues(mapOf(":v" to s(value)))
                 if (!startKey.isNullOrEmpty()) builder.exclusiveStartKey(startKey)
                 val page = dynamoDbClient.query(builder.build())
-                page.items().filter { it[CUSTOMER_ID_KEY]?.s() == customerId }.forEach { ids.add(it.getValue(CODING_JOB_ID_KEY).s()) }
+                page.items().forEach { item ->
+                    val owner = item[CUSTOMER_ID_KEY]?.s() ?: return@forEach
+                    if (customerId == null || owner == customerId) jobs.add(owner to item.getValue(CODING_JOB_ID_KEY).s())
+                }
                 startKey = if (page.hasLastEvaluatedKey()) page.lastEvaluatedKey() else null
             } while (!startKey.isNullOrEmpty())
-            ids
+            jobs
         }
-        ids.forEach { deleteJob(customerId, it) }
-        if (ids.isNotEmpty()) logger.info("Deleted ${ids.size} coding job(s) of $attribute $value for $customerId")
-        return ids.size
+        jobs.forEach { (owner, jobId) -> deleteJob(owner, jobId) }
+        if (jobs.isNotEmpty()) logger.info("Deleted ${jobs.size} coding job(s) of $attribute $value for ${customerId ?: "every account"}")
+        return jobs.size
     }
 
     private fun deleteKeys(table: String, keys: List<Map<String, AttributeValue>>) {
