@@ -164,10 +164,9 @@ describe('pages use the typed confirm and toasts', () => {
         })
         renderApp('/usage-rate-card')
 
-        expect(await screen.findByText(
-            'Admin access required: your account is not on the admin allowlist. · Request ID req-rate-403'
-        )).toBeInTheDocument()
-        expect(screen.getByText('The rate card could not be loaded.')).toBeInTheDocument()
+        const text = 'Admin access required: your account is not on the admin allowlist. · Request ID req-rate-403'
+        expect((await screen.findAllByTestId('toast')).map((toast) => toast.textContent)).toContain(text)
+        expect(screen.getByTestId('state-error')).toHaveTextContent('The rate card could not be loaded')
     })
 
     it('reports a save as a toast instead of an inline message, and a failed one with its request id', async () => {
@@ -180,11 +179,16 @@ describe('pages use the typed confirm and toasts', () => {
         })
         const { user } = renderApp('/usage-rate-card')
 
-        const save = (await screen.findAllByRole('button', { name: 'Save' }))[0]
+        const field = await screen.findByTestId('usage-rate-web_search#basic')
+        await user.clear(field)
+        await user.type(field, '0.009')
+        const save = screen.getByTestId('usage-rate-save-web_search#basic')
         await user.click(save)
-        expect(await screen.findByText('Saved web_search / basic.')).toBeInTheDocument()
+        expect(await screen.findByText('Basic search saved at $0.0090 per credit')).toBeInTheDocument()
 
         fail = true
+        await user.clear(field)
+        await user.type(field, '0.01')
         await act(async () => {
             await user.click(save)
         })

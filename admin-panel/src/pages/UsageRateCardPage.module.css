@@ -1,0 +1,17 @@
+.edit {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.field {
+    flex: 1 1 180px;
+    width: 180px;
+    min-width: 0;
+}
+
+.mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.75rem;
+}

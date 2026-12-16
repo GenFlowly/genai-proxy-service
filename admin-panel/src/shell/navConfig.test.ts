@@ -19,6 +19,7 @@ describe('nav config', () => {
         expect(rowKeys(visible)).toEqual([
             'overview',
             'reports',
+            'maintenance',
             'keys-llm',
             'vendor-allowlist',
             'usage-rate-card',
@@ -26,7 +27,7 @@ describe('nav config', () => {
             'instructions',
             'default-actions',
         ])
-        for (const hidden of ['customers', 'maintenance', 'keys-embeddings', 'keys-vector-db', 'keys-connectors']) {
+        for (const hidden of ['customers', 'keys-embeddings', 'keys-vector-db', 'keys-connectors']) {
             expect(rowKeys(visible)).not.toContain(hidden)
         }
     })
@@ -45,6 +46,7 @@ describe('nav config', () => {
         ['/vendor-allowlist', 'vendor-allowlist', ['Providers', 'Vendor allowlist']],
         ['/usage-rate-card', 'usage-rate-card', ['Usage rate card']],
         ['/reports', 'reports', ['Reports']],
+        ['/maintenance', 'maintenance', ['Maintenance']],
         ['/default-agents', 'agents', ['Agents', 'Agents']],
         ['/default-agents/default-graph', 'agents', ['Agents', 'Agents']],
         ['/default-agents/agent/GRP123', 'agents', ['Agents', 'Agents']],

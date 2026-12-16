@@ -6,8 +6,11 @@ import ThemeToggle from './ThemeToggle'
 import AccountMenu from './AccountMenu'
 import styles from './Navbar.module.css'
 
-/** The 24px menu-bar strip, as the web app's navbar: logo, the Admin tab, the stage, theme and account. */
-export default function Navbar() {
+/**
+ * The 24px menu-bar strip, as the web app's navbar: logo, the Admin tab, the stage, theme and
+ * account. Signed out ([account] false) it has no account menu.
+ */
+export default function Navbar({ account = true }: { account?: boolean }) {
     return (
         <nav className={styles.navbar} aria-label="Admin" data-testid="navbar">
             <div className={styles.left}>
@@ -25,7 +28,7 @@ export default function Navbar() {
             </div>
             <div className={styles.right}>
                 <ThemeToggle />
-                <AccountMenu />
+                {account && <AccountMenu />}
             </div>
         </nav>
     )

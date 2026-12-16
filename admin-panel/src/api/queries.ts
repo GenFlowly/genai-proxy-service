@@ -7,6 +7,14 @@ import { getSystemApiKeyStatuses, getSystemVendorModels } from '../services/syst
 import { getUsageRateCard } from '../services/usageRateCardService'
 import { listContentReports, ReportStatus } from '../services/reportsService'
 
+/** The model catalog refresh this session ran last: what it stored per vendor, or why it failed. */
+export interface CatalogRefreshResult {
+    /** When it finished (UTC ISO-8601). */
+    at: string
+    counts?: Record<string, number>
+    error?: string
+}
+
 /**
  * Every read the panel makes, as react-query options: one cache entry per resource, shared by
  * every page and the sidebar counts, so a resource two screens need is fetched once.
@@ -42,6 +50,17 @@ export const queries = {
             queryFn: ({ pageParam }) => listContentReports(status, pageParam),
             initialPageParam: null as string | null,
             getNextPageParam: (last) => last.nextCursor ?? undefined,
+        }),
+    /**
+     * The last catalog refresh of this session; the proxy keeps no history, so it lives only in
+     * this cache (null until the first refresh) and survives moving between pages.
+     */
+    modelCatalogRefresh: () =>
+        queryOptions({
+            queryKey: ['model-catalog-refresh'],
+            queryFn: async (): Promise<CatalogRefreshResult | null> => null,
+            staleTime: Infinity,
+            gcTime: Infinity,
         }),
     /** The sidebar's open-report count: one report's worth of the list, for its openCount. */
     openReportsCount: () =>

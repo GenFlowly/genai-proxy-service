@@ -18,8 +18,9 @@ const PAGES: { path: string; title: string; crumbs: string[]; row: string }[] = 
     { path: '/overview', title: 'Overview', crumbs: ['Overview'], row: 'overview' },
     { path: '/system-api-keys', title: 'System AI Vendor API Keys', crumbs: ['System API keys', 'LLM'], row: 'keys-llm' },
     { path: '/vendor-allowlist', title: 'Allowlist AI Vendors', crumbs: ['Providers', 'Vendor allowlist'], row: 'vendor-allowlist' },
-    { path: '/usage-rate-card', title: 'Cost and Usage Rate Card', crumbs: ['Usage rate card'], row: 'usage-rate-card' },
+    { path: '/usage-rate-card', title: 'Usage rate card', crumbs: ['Usage rate card'], row: 'usage-rate-card' },
     { path: '/reports', title: 'Reports', crumbs: ['Reports'], row: 'reports' },
+    { path: '/maintenance', title: 'Maintenance', crumbs: ['Maintenance'], row: 'maintenance' },
     { path: '/default-agents', title: 'Agents', crumbs: ['Agents', 'Agents'], row: 'agents' },
     { path: '/mappings', title: 'Default Actions Mapping', crumbs: ['Agents', 'Default actions'], row: 'default-actions' },
     { path: '/instructions', title: 'Instructions', crumbs: ['Instructions'], row: 'instructions' },
@@ -80,7 +81,7 @@ describe('the admin shell', () => {
         renderApp('/system-api-keys')
         await screen.findByTestId('admin-shell')
 
-        for (const hidden of ['customers', 'maintenance', 'keys-embeddings', 'keys-vector-db', 'keys-connectors']) {
+        for (const hidden of ['customers', 'keys-embeddings', 'keys-vector-db', 'keys-connectors']) {
             expect(screen.queryByTestId(`nav-row-${hidden}`)).not.toBeInTheDocument()
         }
         expect(await screen.findByTestId('nav-count-reports')).toHaveTextContent('3')
@@ -89,7 +90,7 @@ describe('the admin shell', () => {
     it('navigates from a sidebar row, and filters rows from the search field', async () => {
         const { user } = renderApp('/system-api-keys')
         await user.click(await screen.findByTestId('nav-row-usage-rate-card'))
-        expect(await screen.findByRole('heading', { level: 1, name: 'Cost and Usage Rate Card' })).toBeInTheDocument()
+        expect(await screen.findByRole('heading', { level: 1, name: 'Usage rate card' })).toBeInTheDocument()
 
         await user.type(screen.getByTestId('admin-sidebar-search'), 'allow')
         expect(screen.getByTestId('nav-row-vendor-allowlist')).toBeInTheDocument()

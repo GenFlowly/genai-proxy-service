@@ -1,0 +1,253 @@
+.tabs {
+    display: flex;
+    gap: 20px;
+    border-bottom: 1px solid var(--color-border);
+}
+
+.tab,
+.activeTab {
+    margin-bottom: -1px;
+    padding: 8px 2px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--color-text-muted);
+    font: inherit;
+    font-size: 0.875rem;
+    cursor: pointer;
+}
+
+.activeTab {
+    border-bottom-color: var(--color-primary);
+    color: var(--color-primary);
+    font-weight: 500;
+}
+
+.layout {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 20px;
+}
+
+.listCard {
+    flex: 3 1 540px;
+    min-width: 0;
+}
+
+.detail {
+    flex: 1 1 300px;
+    min-width: 0;
+}
+
+.tableScroll {
+    overflow-x: auto;
+}
+
+.table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.78125rem;
+    color: var(--color-text-primary);
+}
+
+.table th {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--color-border-subtle);
+    color: var(--color-text-muted);
+    font-size: 0.6875rem;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    text-align: left;
+    text-transform: uppercase;
+    vertical-align: bottom;
+}
+
+.table td {
+    padding: 9px 12px;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.table tbody tr {
+    cursor: pointer;
+}
+
+.table tbody tr + tr td {
+    border-top: 1px solid var(--color-border-subtle);
+}
+
+.table tbody tr:hover td {
+    background: var(--color-overlay-hover);
+}
+
+.table tbody tr:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: -2px;
+}
+
+.table tbody tr.selected td {
+    background: var(--color-primary-subtle);
+}
+
+.itemCell {
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.more {
+    display: flex;
+    justify-content: center;
+    padding: 10px;
+    border-top: 1px solid var(--color-border-subtle);
+}
+
+/* 📱 One row per report, then the selected report's card below. */
+.phoneList {
+    display: flex;
+    flex-direction: column;
+    padding: 4px;
+}
+
+.phoneRow {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 48px;
+    padding: 6px 10px 6px 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--color-text-primary);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.phoneRowSelected {
+    background: var(--color-primary-subtle);
+}
+
+.phoneRowText {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.phoneRowTitle {
+    font-size: 0.875rem;
+    font-weight: 500;
+}
+
+.phoneRowMeta {
+    overflow: hidden;
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.chevron {
+    flex: none;
+    color: var(--color-text-muted);
+}
+
+.divider {
+    height: 1px;
+    margin: 4px 8px;
+    background: var(--color-border-subtle);
+}
+
+.kv {
+    display: grid;
+    grid-template-columns: 96px minmax(0, 1fr);
+    gap: 6px 12px;
+    margin: 0;
+    font-size: 0.8125rem;
+}
+
+.kv dt {
+    color: var(--color-text-muted);
+}
+
+.kv dd {
+    margin: 0;
+    overflow-wrap: break-word;
+}
+
+.mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.75rem;
+}
+
+.fieldLabel {
+    display: block;
+    margin-top: 4px;
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.snapshot {
+    max-height: 256px;
+    padding: 10px 12px;
+    overflow-y: auto;
+    border-radius: 8px;
+    background: var(--color-background);
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.note {
+    margin: 0;
+    font-size: 0.8125rem;
+    line-height: 1.45;
+}
+
+.textarea {
+    box-sizing: border-box;
+    width: 100%;
+    height: 60px;
+    padding: 8px 10px;
+    border: 1px solid var(--color-border);
+    border-radius: 10px;
+    background: var(--color-surface);
+    color: var(--color-text-primary);
+    font: inherit;
+    font-size: 0.8125rem;
+    resize: vertical;
+}
+
+.textarea:focus {
+    outline: 2px solid var(--color-primary);
+    outline-offset: -1px;
+}
+
+.actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.actions > * {
+    min-width: 0;
+}
+
+.last {
+    margin-left: auto;
+}
+
+.block {
+    width: 100%;
+}
+
+/* 📱 Dismiss and Make private share the row under the full-width Resolve. */
+.phoneActions > * {
+    flex: 1 1 0;
+}

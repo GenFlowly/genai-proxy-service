@@ -10,6 +10,7 @@ import RequestAgentsPage from './pages/RequestAgentsPage'
 import VendorAllowlistPage from './pages/VendorAllowlistPage'
 import UsageRateCardPage from './pages/UsageRateCardPage'
 import ReportsPage from './pages/ReportsPage'
+import MaintenancePage from './pages/MaintenancePage'
 import DesktopOnly from './shell/DesktopOnly'
 import { HOME_PATH } from './shell/navConfig'
 
@@ -38,6 +39,7 @@ export default function AdminRoutes() {
             <Route path="/default-agents/mappings" element={<Navigate to="/mappings" replace />} />
             <Route path="/usage-rate-card" element={<UsageRateCardPage />} />
             <Route path="/reports" element={<ReportsPage />} />
+            <Route path="/maintenance" element={<MaintenancePage />} />
             <Route path="/request-agents" element={<Navigate to="/default-agents" replace />} />
             <Route path="/default-graph" element={<Navigate to="/default-agents" replace />} />
             <Route path="*" element={<Navigate to={HOME_PATH} replace />} />

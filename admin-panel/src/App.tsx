@@ -8,6 +8,7 @@ import AdminShell from './shell/AdminShell'
 import { ConfirmProvider } from './shell/ConfirmContext'
 import { ToastProvider, useToast } from './shell/ToastContext'
 import AdminRoutes from './AdminRoutes'
+import SignInPage from './pages/SignInPage'
 
 /** The account this browser last onboarded; a returning admin's pages need not wait for onboarding. */
 const ONBOARDED_STORAGE_KEY = 'adminOnboardedSub'
@@ -90,40 +91,26 @@ export default function App() {
 
     if (error) {
         return (
-            <div className="centered legacy-page">
-                <h1>AI Proxy Admin Panel</h1>
-                <div className="banner error">Sign-in failed: {error.message}</div>
-                <button
-                    className="primary"
-                    onClick={() => {
-                        // Drop any stale Auth0 transaction/cache before retrying
-                        Object.keys(localStorage)
-                            .filter((k) => k.startsWith('a0.spajs') || k.startsWith('@@auth0'))
-                            .forEach((k) => localStorage.removeItem(k))
-                        // Clearing local state isn't enough after access_denied:
-                        // the rejected account's SSO session cookie survives at
-                        // the Auth0 tenant, so a plain retry silently reuses it
-                        // and is denied again. End the Auth0 session so the next
-                        // sign-in shows a fresh account prompt.
-                        void logout({ logoutParams: { returnTo: window.location.origin } })
-                    }}
-                >
-                    Sign in with a different account
-                </button>
-            </div>
+            <SignInPage
+                error={error.message}
+                onSignIn={() => {
+                    // Drop any stale Auth0 transaction/cache before retrying
+                    Object.keys(localStorage)
+                        .filter((k) => k.startsWith('a0.spajs') || k.startsWith('@@auth0'))
+                        .forEach((k) => localStorage.removeItem(k))
+                    // Clearing local state isn't enough after access_denied:
+                    // the rejected account's SSO session cookie survives at
+                    // the Auth0 tenant, so a plain retry silently reuses it
+                    // and is denied again. End the Auth0 session so the next
+                    // sign-in shows a fresh account prompt.
+                    void logout({ logoutParams: { returnTo: window.location.origin } })
+                }}
+            />
         )
     }
 
     if (!isAuthenticated || !user) {
-        return (
-            <div className="centered legacy-page">
-                <h1>AI Proxy Admin Panel</h1>
-                <p>Internal tool — sign in to continue.</p>
-                <button className="primary" onClick={() => void loginWithRedirect()}>
-                    Sign in
-                </button>
-            </div>
-        )
+        return <SignInPage onSignIn={() => void loginWithRedirect()} />
     }
 
     return (

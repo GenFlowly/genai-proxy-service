@@ -36,7 +36,7 @@ export const NAV_CARDS: NavCard[] = [
             { key: 'overview', label: 'Overview', icon: ICONS.VALID, path: '/overview', crumbs: ['Overview'] },
             { key: 'customers', label: 'Customers', icon: ICONS.USER_CIRCLE },
             { key: 'reports', label: 'Reports', icon: ICONS.CHAT_BUBBLE, path: '/reports', count: 'openReports', crumbs: ['Reports'] },
-            { key: 'maintenance', label: 'Maintenance', icon: ICONS.REFRESH },
+            { key: 'maintenance', label: 'Maintenance', icon: ICONS.REFRESH, path: '/maintenance', crumbs: ['Maintenance'] },
         ],
     },
     {
