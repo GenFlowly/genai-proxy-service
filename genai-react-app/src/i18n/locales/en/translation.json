@@ -2501,7 +2501,7 @@
         "ADMIN_PAGE_CURSOR_INVALID": "This page link is not valid; start again from the first page",
         "ADMIN_CLIENT_NOT_ALLOWED": "Sign in through the admin panel to use the admin API",
         "ADMIN_ORIGIN_NOT_ALLOWED": "Admin requests from this site are not allowed",
-        "ADMIN_RATE_LIMITED": "Too many admin requests. Try again in {{seconds}} seconds.",
+        "ADMIN_RATE_LIMITED": "Too many admin requests. Try again shortly.",
         "AGENT_SYSTEM_READ_ONLY": "Agent '{{graphId}}' is a shared System agent and is read-only — fork it to edit.",
         "AGENT_NAME_BLANK": "name must not be blank",
         "AGENT_THINKING_LEVEL_INVALID": "thinkingLevel must be one of none|low|medium|high",
