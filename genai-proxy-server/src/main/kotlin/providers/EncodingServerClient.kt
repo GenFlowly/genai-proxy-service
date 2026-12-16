@@ -1,5 +1,7 @@
 package com.genflowly.providers
 
+import com.auth0.jwt.JWT
+import com.auth0.jwt.exceptions.JWTDecodeException
 import io.ktor.client.HttpClient
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -16,6 +18,8 @@ import com.genflowly.models.encoding.EncodingSaveConversationRequest
 import com.genflowly.models.encoding.EncodingSaveInstructionRequest
 import com.genflowly.models.encoding.EncodingSaveMemoryRequest
 import com.genflowly.models.encoding.EncodingSaveNoteRequest
+import java.time.Duration
+import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import mu.KLogger
 
@@ -170,15 +174,20 @@ class EncodingServerClient(
 
     /**
      * Pushes a completed conversation exchange into the realtime embedding
-     * pipeline (/encode-conversations). Transport failures are logged, not
-     * thrown — indexing is best-effort; the Message table is the source of truth.
+     * pipeline (/encode-conversations). Returns the status the encoding API
+     * answered with, or null when it wasn't called or never answered.
+     * Transport failures are logged, not thrown — indexing is best-effort;
+     * the Message table is the source of truth.
+     *
+     * A 4xx means the API turned the exchange away before the pipeline
+     * started; the caller re-embeds it another way, so it is a warning.
      */
-    suspend fun encodeConversation(request: EncodingSaveConversationRequest, bearerToken: String) {
+    suspend fun encodeConversation(request: EncodingSaveConversationRequest, bearerToken: String): Int? {
         val baseUrl = configuredUrl
         if (baseUrl == null) {
             Metrics.count("internal_client_total", 1.0, "operation" to "/encode-conversations", "status" to "not_configured")
             logger.warn { "ENCODING_SERVER_URL is not set. Skipping conversation encoding for ${request.data.messageKey}." }
-            return
+            return null
         }
         val url = "$baseUrl/encode-conversations"
         try {
@@ -187,16 +196,44 @@ class EncodingServerClient(
                 header(HttpHeaders.Authorization, "Bearer $bearerToken")
                 setBody(request)
             }
-            if (response.status.isSuccess()) {
+            val status = response.status
+            if (status.isSuccess()) {
                 logger.info { "Successfully sent conversation exchange ${request.data.messageKey} to encoding server" }
+            } else if (status.value in 400..499) {
+                val errorBody = response.bodyAsText()
+                logger.warn {
+                    "Encoding server turned away conversation exchange ${request.data.messageKey}: $status $errorBody " +
+                        "(bearer token ${describeTokenLifetime(bearerToken)})"
+                }
             } else {
                 val errorBody = response.bodyAsText()
-                logger.error { "Failed to send conversation exchange to encoding server: ${response.status} $errorBody" }
+                logger.error { "Failed to send conversation exchange to encoding server: $status $errorBody" }
             }
+            return status.value
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             logger.error(e) { "Error sending conversation exchange to encoding server" }
+            return null
         }
+    }
+
+    /**
+     * The token's app and remaining lifetime, from its unverified claims, so a
+     * rejection's log line shows whether the token had expired. Never the
+     * token itself.
+     */
+    private fun describeTokenLifetime(bearerToken: String): String = try {
+        val jwt = JWT.decode(bearerToken)
+        val app = jwt.getClaim("azp").asString() ?: "unknown app"
+        val expiresAt = jwt.expiresAt?.toInstant()
+        if (expiresAt == null) {
+            "from $app has no exp claim"
+        } else {
+            val seconds = Duration.between(Instant.now(), expiresAt).seconds
+            if (seconds >= 0) "from $app expires in ${seconds}s" else "from $app expired ${-seconds}s ago"
+        }
+    } catch (e: JWTDecodeException) {
+        "is not a JWT"
     }
 }

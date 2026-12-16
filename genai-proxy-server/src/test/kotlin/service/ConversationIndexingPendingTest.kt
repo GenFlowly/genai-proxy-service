@@ -84,6 +84,42 @@ class ConversationIndexingPendingTest {
     }
 
     @Test
+    fun `an exchange the encoding API turns away is retried on the next sweep`() = runTest {
+        coEvery { conversations.getMessage("C1", "A1") } returns message("A1", "Home office costs.", "U1")
+        indexing(on = true)
+        coEvery { encoding.encodeConversation(any(), "token") } returns 401
+
+        index()
+
+        coVerify(timeout = 2000) {
+            pending.markPending("CU1", PendingVectorType.CONVERSATION, "A1", "C1", match { !it.isAfter(Instant.now()) })
+        }
+        coVerifyOrder {
+            pending.markPending("CU1", PendingVectorType.CONVERSATION, "A1", "C1", match { it.isAfter(Instant.now().plusSeconds(200)) })
+            encoding.encodeConversation(any(), "token")
+            pending.markPending("CU1", PendingVectorType.CONVERSATION, "A1", "C1", match { !it.isAfter(Instant.now()) })
+        }
+    }
+
+    @Test
+    fun `an exchange the encoding API took, or never answered for, keeps its later retry`() = runTest {
+        coEvery { conversations.getMessage("C1", "A1") } returns message("A1", "Home office costs.", "U1")
+        indexing(on = true)
+
+        listOf(202, 502, null).forEachIndexed { i, answer ->
+            coEvery { encoding.encodeConversation(any(), "token") } returns answer
+            index()
+            coVerify(timeout = 2000, exactly = i + 1) { encoding.encodeConversation(any(), "token") }
+            Thread.sleep(100)
+        }
+
+        coVerify(exactly = 3) { pending.markPending(any(), any(), any(), any(), any()) }
+        coVerify(exactly = 0) {
+            pending.markPending(any(), any(), any(), any(), match { !it.isAfter(Instant.now().plusSeconds(200)) })
+        }
+    }
+
+    @Test
     fun `chats aren't indexed until the customer turns indexing on`() = runTest {
         coEvery { conversations.getMessage("C1", "A1") } returns message("A1", "Home office costs.", "U1")
         indexing(on = null)

@@ -100,7 +100,7 @@ class ConversationIndexingService(
                     encodingServerClient.ensureCollections(customerId, "Bearer $bearerToken", model)
                 }
                 val now = Instant.now().toString()
-                encodingServerClient.encodeConversation(
+                val status = encodingServerClient.encodeConversation(
                     EncodingSaveConversationRequest(
                         client = client,
                         modelType = EmbeddingConstants.modelTypeFor(model),
@@ -118,6 +118,18 @@ class ConversationIndexingService(
                     ),
                     bearerToken
                 )
+                if (status != null && status in 400..499) {
+                    // Turned away before the pipeline started (e.g. the API's
+                    // JWT authorizer refused the user's token), so nothing will
+                    // store it: the next retry sweep re-embeds it through the
+                    // retrieval server, which needs no user token.
+                    vectorSyncPendingRepository.markPending(
+                        customerId, PendingVectorType.CONVERSATION, responseMessageId,
+                        conversationId = conversationId,
+                        retryAt = Instant.now()
+                    )
+                    logger.info("Exchange $responseMessageId was turned away ($status); retrying it on the next sweep")
+                }
             } catch (e: Exception) {
                 logger.warn("Conversation indexing for $conversationId/$responseMessageId failed: ${e.message}")
             }

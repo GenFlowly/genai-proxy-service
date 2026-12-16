@@ -21,7 +21,6 @@ export const endpoints = {
         `${BASE}${API_PREFIX}/admin/reports/${encodeURIComponent(entityId)}/${encodeURIComponent(reporterCustomerId)}`,
     usageRateCard: `${BASE}${API_PREFIX}/admin/usage-rate-card`,
     defaultGraph: `${BASE}${API_PREFIX}/admin/default-graph`,
-    systemAgents: `${BASE}${API_PREFIX}/admin/system-agents`,
     requestAgentMapEntry: (requestType: string) =>
         `${BASE}${API_PREFIX}/admin/request-agent-map/${requestType}`,
 }
