@@ -62,6 +62,7 @@ import com.genflowly.activity.instruction.registerGetInstructionVersionRoutes
 import com.genflowly.activity.developer.registerDeveloperApiKeysRoutes
 import com.genflowly.activity.admin.registerAdminAuditRoutes
 import com.genflowly.activity.admin.registerCustomerAccountRoutes
+import com.genflowly.activity.admin.registerPaygoLimitsRoutes
 import com.genflowly.activity.admin.registerDefaultGraphRoutes
 import com.genflowly.activity.admin.registerRequestAgentMapRoutes
 import com.genflowly.activity.admin.registerVendorAllowlistRoutes
@@ -239,6 +240,7 @@ object Routes {
     const val ADMIN_AUDIT = "$API_V1/admin/audit"
     const val ADMIN_CUSTOMERS = "$API_V1/admin/customers"
     const val ADMIN_CUSTOMERS_LOOKUP = "$API_V1/admin/customers/lookup"
+    const val ADMIN_PAYGO_LIMITS = "$API_V1/admin/paygo-limits"
 
     // Cost and Usage settings pages — per-customer usage/cost summaries over
     // a date range. See repository/UsageRollupRepository.kt.
@@ -330,6 +332,7 @@ fun Application.configureRouting(
     adminGuard: com.genflowly.activity.admin.AdminGuard,
     cacheVersionService: com.genflowly.service.CacheVersionService,
     customerAccounts: com.genflowly.service.CustomerAccountAdminService? = null,
+    paygoCaps: com.genflowly.service.PaygoCapService? = null,
 ) {
     routing {
         get(Routes.API_ROOT) {
@@ -440,6 +443,7 @@ fun Application.configureRouting(
         registerMemoryAdminRoutes(memoryService, adminGuard)
         adminGuard.audit?.let { registerAdminAuditRoutes(it, adminGuard) }
         customerAccounts?.let { registerCustomerAccountRoutes(it, adminGuard) }
+        paygoCaps?.let { registerPaygoLimitsRoutes(it, adminGuard) }
         registerVoiceSessionRoutes(customerProfileService, voiceSessionService)
         registerGetVoiceModelsRoutes(aiModelsService, customerProfileService)
         registerVoiceClientSecretRoutes(customerProfileService, voiceSessionService)

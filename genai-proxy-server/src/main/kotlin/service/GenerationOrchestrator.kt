@@ -83,6 +83,8 @@ class GenerationOrchestrator(
     private val activityDetails: com.genflowly.repository.ActivityDetailRepository? = null,
     /** Resolves a Mac app run's coding preference (chat, then project; an agent's for Try it). */
     private val codingPreferences: CodingPreferenceService? = null,
+    /** Stops a PAYGO FREE customer at a FREE cap before the run starts. */
+    private val paygoCaps: PaygoCapService? = null,
 ) {
     private val logger = LoggerFactory.getLogger("GenerationOrchestrator")
 
@@ -291,6 +293,7 @@ class GenerationOrchestrator(
         requestValidator.validateTools(tools, toolResults, aiConfig.map { it.aiVendor }, customerId)
         requireInput(responseSchema == null || tools.isEmpty(), GenerationMessage.GENERATION_SCHEMA_WITH_TOOLS)
         validateAgentAccess(agentId, customerId)
+        paygoCaps?.requireWithinCaps(customerId)
         if (agentic) recordAgentUse(customerId, agentId)
 
         // Blank instructionId means no persona — plain chat, nothing to resolve.
@@ -526,6 +529,7 @@ class GenerationOrchestrator(
         requestValidator.validateTools(tools, toolResults, aiConfig.map { it.aiVendor }, customerId)
         requireInput(responseSchema == null || tools.isEmpty(), GenerationMessage.GENERATION_SCHEMA_WITH_TOOLS)
         validateAgentAccess(agentId, customerId)
+        paygoCaps?.requireWithinCaps(customerId)
         if (agentic && !testRun) recordAgentUse(customerId, agentId)
 
         // Blank instructionId means no persona — plain chat, nothing to resolve.

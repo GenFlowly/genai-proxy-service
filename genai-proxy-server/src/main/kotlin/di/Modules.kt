@@ -254,7 +254,7 @@ fun appModule(): Module = module {
     single { com.genflowly.service.RequestAgentSeeds() }
     single { com.genflowly.service.RequestAgentSeeder(get(), get(), get(), get(), get(), get(), get()) }
     single { AgentResolutionService(get(), get(), get()) }
-    single { GenerationAgentExecutor(get(), get(), get(), get(), get()) }
+    single { GenerationAgentExecutor(get(), get(), get(), get(), get(), paygoCaps = get()) }
     single { RequestAgentMapAdminService(get(), get(), get(), get()) }
     single { com.genflowly.service.CustomerRequestAgentMapService(get(), get(), get(), get()) }
     single { com.genflowly.service.AuthCache() }
@@ -262,8 +262,10 @@ fun appModule(): Module = module {
     single { com.genflowly.service.AdminAuditService(get(), get<AppScope>()) }
     single { com.genflowly.activity.admin.AdminGuard(get(), get(), audit = get()) }
     single { com.genflowly.service.CustomerAccountCache(get()) }
-    single { CustomerProfileService(get(), get(), get(), get(), get(), authCache = get(), accounts = get()) }
-    single { com.genflowly.service.CustomerAccountAdminService(get(), get()) }
+    single { com.genflowly.repository.PaygoCapRepository(get()) }
+    single { com.genflowly.service.PaygoCapService(get(), get()) }
+    single { CustomerProfileService(get(), get(), get(), get(), get(), authCache = get(), accounts = get(), paygoCaps = get()) }
+    single { com.genflowly.service.CustomerAccountAdminService(get(), get(), paygoCaps = get()) }
     single { InstructionService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { ConversationService(get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.BlockService(get(), get(), get(), get(), get(), get()) }
@@ -309,7 +311,7 @@ fun appModule(): Module = module {
     }
     single { com.genflowly.service.ExchangeSideEffects(get(), get(), get()) }
     single { com.genflowly.service.UnifiedSearchService(get(), get(), get(), get(), get(), get()) }
-    single { GenerationOrchestrator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), testRunStore = get(), activityDetails = get(), codingPreferences = get()) }
+    single { GenerationOrchestrator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), testRunStore = get(), activityDetails = get(), codingPreferences = get(), paygoCaps = get()) }
     single { com.genflowly.service.AttachmentService(get()) }
     single { com.genflowly.service.VoiceSessionService(get(), get(), get(), get(), get(), get(), get()) }
     single { AIModelsService(get(), get()) }

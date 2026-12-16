@@ -92,6 +92,33 @@ class CustomerClassTest {
     }
 
     @Test
+    fun `onboard carries the class and tier, and usage against the caps only for FREE`() = runTest {
+        val caps = mockk<PaygoCapService>()
+        val usage = PaygoCapService.usageOf(
+            com.genflowly.repository.CapCounters(0.5, 2.0, 7), PaygoCapService.DEFAULT_FREE_CAPS,
+            java.time.Instant.parse("2026-12-16T12:00:00Z"), capped = true
+        )
+        coEvery { caps.usageFor("CU-free", CustomerAccount(AccountClass.PAYGO, AccountTier.FREE)) } returns usage
+        coEvery { caps.usageFor("CU-byok", CustomerAccount(AccountClass.BYOK, null)) } returns null
+        val withCaps = CustomerProfileService(
+            profileRepo, mockk(relaxed = true), mockk(relaxed = true), appConfig, mockk(relaxed = true), paygoCaps = caps
+        )
+        coEvery { profileRepo.getAIConfigPreferences(any()) } returns null
+        coEvery { profileRepo.getCustomerProfile("auth0|free", any()) } returns
+            mapOf("customerId" to s("CU-free"), "accountClass" to s("PAYGO"), "tier" to s("FREE"))
+        coEvery { profileRepo.getCustomerProfile("auth0|byok", any()) } returns
+            mapOf("customerId" to s("CU-byok"), "accountClass" to s("BYOK"))
+
+        val free = withCaps.onboardAndBootstrap("auth0|free", AppConfig.CLIENT_REACT_APP, null, null, null)
+        val byok = withCaps.onboardAndBootstrap("auth0|byok", AppConfig.CLIENT_REACT_APP, null, null, null)
+
+        assertEquals("PAYGO" to "FREE", free.accountClass to free.tier)
+        assertEquals(usage, free.usage)
+        assertEquals("BYOK", byok.accountClass)
+        assertNull(byok.usage)
+    }
+
+    @Test
     fun `only PAYGO without PAID is capped`() {
         assertTrue(CustomerAccount(AccountClass.PAYGO, AccountTier.FREE).isCapped)
         assertTrue(CustomerAccount(AccountClass.PAYGO, null).isCapped)

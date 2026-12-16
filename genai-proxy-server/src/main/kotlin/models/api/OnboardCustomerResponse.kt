@@ -28,7 +28,9 @@ data class OnboardCustomerResponse(
     /** BYOK or PAYGO; null until the class migration reaches the account. */
     val accountClass: String? = null,
     /** FREE or PAID, for PAYGO. */
-    val tier: String? = null
+    val tier: String? = null,
+    /** Usage against the FREE caps, for PAYGO FREE only. */
+    val usage: PaygoUsage? = null
 )
 
 @Serializable

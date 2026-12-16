@@ -6,13 +6,17 @@ import com.genflowly.messages.notFound
 import com.genflowly.messages.requireInput
 import com.genflowly.models.AccountClass
 import com.genflowly.models.AccountTier
+import com.genflowly.models.CustomerAccount
 import com.genflowly.models.api.AdminCustomer
+import com.genflowly.models.api.PaygoUsage
 import com.genflowly.models.api.AdminCustomerClassResponse
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.ProfileClassRow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import org.slf4j.LoggerFactory
 
 /**
  * The admin Customers page: find a customer by exact email, username or
@@ -22,14 +26,18 @@ import kotlinx.coroutines.coroutineScope
 class CustomerAccountAdminService(
     private val profiles: CustomerProfileRepository,
     private val profileService: CustomerProfileService,
+    /** Each match's counters against the FREE caps. */
+    private val paygoCaps: PaygoCapService? = null,
 ) {
+    private val logger = LoggerFactory.getLogger(CustomerAccountAdminService::class.java)
 
     /**
      * The customers [query] names, at most [MAX_MATCHES]. An email (it holds
      * an @) is one Query on `emailIndex`; anything else is tried as a
      * customer id (one Query on `customerIdIndex`) and as a username (one
      * GetItem on UsernameLookup) at once. Then one Query on
-     * `customerIdIndex` per customer the id lookup didn't already read, in parallel.
+     * `customerIdIndex` per customer the id lookup didn't already read, in
+     * parallel, and one BatchGetItem of every match's cap counters.
      */
     suspend fun lookup(query: String): List<AdminCustomer> = coroutineScope {
         val q = query.trim()
@@ -43,10 +51,25 @@ class CustomerAccountAdminService(
             val byUsername = async { profiles.getUsernameOwner(q)?.let { Match(it, MATCHED_USERNAME) } }
             listOfNotNull(byId.await(), byUsername.await())
         }
-        found.distinctBy { it.customerId }.take(MAX_MATCHES)
+        val customers = found.distinctBy { it.customerId }.take(MAX_MATCHES)
             .map { match -> async { (match.rows ?: profiles.getProfileRows(match.customerId)).toCustomer(match.customerId, match.matchedBy) } }
             .awaitAll()
             .filterNotNull()
+        val usage = usageOf(customers)
+        customers.map { it.copy(usage = usage[it.customerId]) }
+    }
+
+    /** The counters of every customer found, with one BatchGetItem; none when they can't be read. */
+    private suspend fun usageOf(customers: List<AdminCustomer>): Map<String, PaygoUsage> {
+        val caps = paygoCaps ?: return emptyMap()
+        return try {
+            caps.currentUsage(customers.associate { it.customerId to CustomerAccount.fromStored(it.accountClass, it.tier) })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn("FREE usage read failed for an admin lookup ({})", e.javaClass.simpleName)
+            emptyMap()
+        }
     }
 
     private data class Match(val customerId: String, val matchedBy: String, val rows: List<ProfileClassRow>? = null)

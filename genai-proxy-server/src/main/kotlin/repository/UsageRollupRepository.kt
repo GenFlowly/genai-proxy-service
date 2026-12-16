@@ -7,6 +7,8 @@ import com.genflowly.models.Message
 import com.genflowly.models.UsageCategory
 import com.genflowly.models.UsageRollupRow
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
@@ -155,6 +157,7 @@ class UsageRollupRepository(
 
         updateExpressionParts.add("ADD ${addParts.joinToString(", ")}")
 
+        launch { addCapUsage(message.customerId, date, message.costUsd) }
         dynamoDbClient.updateItem(
             UpdateItemRequest.builder()
                 .tableName(DynamoDBConstants.CUSTOMER_USAGE_TABLE)
@@ -175,6 +178,43 @@ class UsageRollupRepository(
             "$DEVELOPER_TOTAL_PREFIX$keyId"
         ).forEach { sortKey ->
             addDeveloperKeyUsage(message.customerId, sortKey, keyId, message.costUsd, message.totalTokens)
+        }
+    }
+
+    /**
+     * Adds one request and [costUsd] to the customer's FREE cap counters for
+     * the UTC day [date] and its month ([CapCounterKeys]): one UpdateItem
+     * ADD per item, the first creating it, both at once and beside the
+     * rollup write, so saving a turn takes no longer. Kept for every
+     * customer, so a class or tier change counts the day already under way.
+     * A failed write is logged, never thrown.
+     */
+    private suspend fun addCapUsage(customerId: String, date: String, costUsd: Double?) = coroutineScope {
+        val values = mutableMapOf(":one" to AttributeValue.builder().n("1").build())
+        val names = mutableMapOf("#count" to CapCounterKeys.REQUEST_COUNT)
+        var add = "#count :one"
+        if (costUsd != null) {
+            add += ", #cost :cost"
+            names["#cost"] = CapCounterKeys.COST_USD
+            values[":cost"] = AttributeValue.builder().n(java.math.BigDecimal.valueOf(costUsd).toPlainString()).build()
+        }
+        listOf(CapCounterKeys.day(date), CapCounterKeys.month(date)).forEach { sortKey ->
+            launch {
+                runCatching {
+                    dynamoDbClient.updateItem(
+                        UpdateItemRequest.builder()
+                            .tableName(DynamoDBConstants.CUSTOMER_USAGE_TABLE)
+                            .key(mapOf(
+                                CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+                                DynamoDBConstants.USAGE_DATE_SORT_KEY to AttributeValue.builder().s(sortKey).build()
+                            ))
+                            .updateExpression("ADD $add")
+                            .expressionAttributeNames(names)
+                            .expressionAttributeValues(values)
+                            .build()
+                    )
+                }.onFailure { logger.warn(it) { "Failed to add FREE cap usage to $sortKey for customer $customerId" } }
+            }
         }
     }
 

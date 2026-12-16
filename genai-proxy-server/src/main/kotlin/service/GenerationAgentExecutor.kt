@@ -16,7 +16,7 @@ import mu.KotlinLogging
 private val logger = KotlinLogging.logger {}
 
 /** Thrown when the customer has no valid AI vendor API key at all. */
-class NoCustomerAIKeyException(message: String) : RuntimeException(message)
+open class NoCustomerAIKeyException(message: String) : RuntimeException(message)
 
 /**
  * Thrown when every candidate customer provider failed for an operation.
@@ -58,7 +58,9 @@ class GenerationAgentExecutor(
     private val requestAgentSeeds: RequestAgentSeeds,
     private val systemApiKeyService: SystemApiKeyService,
     private val customerProfileRepository: CustomerProfileRepository,
-    private val retrievalServerClient: RetrievalServerClient
+    private val retrievalServerClient: RetrievalServerClient,
+    /** Skips the generation of a PAYGO FREE customer at a FREE cap. */
+    private val paygoCaps: PaygoCapService? = null,
 ) {
 
     /**
@@ -141,6 +143,7 @@ class GenerationAgentExecutor(
         responseSchema: kotlinx.serialization.json.JsonObject? = null,
         transform: (AIGenerateResult, CustomerAIProviderConfig) -> T
     ): T {
+        paygoCaps?.requireWithinCaps(customerId)
         val candidates = buildCandidates(agent, customerId)
         if (candidates.isEmpty()) {
             throw NoCustomerAIKeyException(

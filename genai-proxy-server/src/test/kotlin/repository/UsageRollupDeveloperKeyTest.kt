@@ -46,8 +46,9 @@ class UsageRollupDeveloperKeyTest {
         createdAt = "2026-11-17T19:00:00Z"
     )
 
+    /** The cap counter writes run beside the rollup write, so the list is shared across threads. */
     private fun captureUpdates(): MutableList<UpdateItemRequest> {
-        val updates = mutableListOf<UpdateItemRequest>()
+        val updates = java.util.Collections.synchronizedList(mutableListOf<UpdateItemRequest>())
         every { ddb.updateItem(capture(updates)) } returns UpdateItemResponse.builder().build()
         return updates
     }
@@ -64,9 +65,10 @@ class UsageRollupDeveloperKeyTest {
                 "2026-11-17#developer#apikey#KEY-1",
                 "total#developer#apikey#KEY-1"
             ),
-            updates.map { it.key().getValue("usageDate").s() }
+            updates.map { it.key().getValue("usageDate").s() }.filterNot { it.startsWith("cap#") }
         )
-        updates.drop(1).forEach { update ->
+        assertEquals(setOf("cap#2026-11-17", "cap#2026-11"), updates.map { it.key().getValue("usageDate").s() }.filter { it.startsWith("cap#") }.toSet())
+        updates.filter { it.key().getValue("usageDate").s().contains("developer") }.forEach { update ->
             assertEquals("developer", update.expressionAttributeValues().getValue(":cat").s())
             assertEquals("KEY-1", update.expressionAttributeValues().getValue(":d3").s())
             assertEquals("0.0021", update.expressionAttributeValues().getValue(":cost").n())
@@ -75,12 +77,40 @@ class UsageRollupDeveloperKeyTest {
     }
 
     @Test
-    fun `an app turn writes only the llm row`() = runTest {
+    fun `an app turn writes the llm row and the FREE cap counters only`() = runTest {
         val updates = captureUpdates()
 
         repo.incrementLlmUsage(message(developerKeyId = null))
 
-        assertEquals(listOf("2026-11-17#llm#OPENAI#gpt-5.4-nano"), updates.map { it.key().getValue("usageDate").s() })
+        assertEquals(
+            setOf("2026-11-17#llm#OPENAI#gpt-5.4-nano", "cap#2026-11-17", "cap#2026-11"),
+            updates.map { it.key().getValue("usageDate").s() }.toSet()
+        )
+        assertEquals(3, updates.size)
+        updates.filter { it.key().getValue("usageDate").s().startsWith("cap#") }.forEach { update ->
+            assertEquals("ADD #count :one, #cost :cost", update.updateExpression())
+            assertEquals("0.0021", update.expressionAttributeValues().getValue(":cost").n())
+            assertEquals(mapOf("#count" to "requestCount", "#cost" to "costUsd"), update.expressionAttributeNames())
+        }
+    }
+
+    @Test
+    fun `a failed cap counter write still records the developer key's rows`() = runTest {
+        val updates = java.util.Collections.synchronizedList(mutableListOf<UpdateItemRequest>())
+        every { ddb.updateItem(capture(updates)) } answers {
+            if (firstArg<UpdateItemRequest>().key().getValue("usageDate").s().startsWith("cap#")) error("throttled")
+            UpdateItemResponse.builder().build()
+        }
+
+        repo.incrementLlmUsage(message(developerKeyId = "KEY-1"))
+
+        assertEquals(
+            setOf(
+                "2026-11-17#llm#OPENAI#gpt-5.4-nano", "cap#2026-11-17", "cap#2026-11",
+                "2026-11-17#developer#apikey#KEY-1", "total#developer#apikey#KEY-1"
+            ),
+            updates.map { it.key().getValue("usageDate").s() }.toSet()
+        )
     }
 
     @Test

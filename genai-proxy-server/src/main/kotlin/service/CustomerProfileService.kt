@@ -37,7 +37,9 @@ class CustomerProfileService(
     private val appConfig: com.genflowly.config.AppConfig,
     private val cacheVersionService: CacheVersionService,
     private val authCache: AuthCache = AuthCache(),
-    private val accounts: CustomerAccountCache = CustomerAccountCache(customerProfileRepository)
+    private val accounts: CustomerAccountCache = CustomerAccountCache(customerProfileRepository),
+    /** A FREE customer's usage against the caps, for /onboard. */
+    private val paygoCaps: PaygoCapService? = null
 ) {
 
     suspend fun savePreferences(
@@ -268,6 +270,12 @@ class CustomerProfileService(
             val vectorDBConfigStatusList = async { customerCredentialsService.getCustomerVectorDBConfigStatusList(customerProfile.customerId) }
             val customerInstructions = async { instructionService.getLatestCustomerInstructions(customerProfile.customerId) }
             val cacheVersions = async { cacheVersionService.getCacheVersions(customerProfile.customerId) }
+            val usage = async {
+                paygoCaps?.usageFor(
+                    customerProfile.customerId,
+                    CustomerAccount.fromStored(customerProfile.accountClass, customerProfile.tier)
+                )
+            }
 
             val aiDataConsentRequired = client != AppConfig.CLIENT_ADMIN_PANEL &&
                 !isCurrentAiDataConsent(customerProfile.aiDataConsentVersion)
@@ -291,7 +299,8 @@ class CustomerProfileService(
                 aiDataConsentAt = customerProfile.aiDataConsentAt,
                 cacheVersions = cacheVersions.await(),
                 accountClass = customerProfile.accountClass,
-                tier = customerProfile.tier
+                tier = customerProfile.tier,
+                usage = usage.await()
             )
         }
     }

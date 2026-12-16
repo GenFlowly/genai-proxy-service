@@ -102,6 +102,7 @@ Every `CustomerProfile` row carries `accountClass` (`BYOK`: brings every key, ne
 
 - **New sign-ups** are written PAYGO / FREE by onboarding; an admin-panel account is PAYGO / PAID, since the panel's own generations are the platform's to pay for.
 - **A row with no class** (one the migration has not reached) reads as unclassified and is treated as BYOK: no cap, no platform key, as before classes existed.
+- **Enforcement**: see "FREE caps" under "DynamoDB access rules".
 - **Reading it**: the auth path already reads both on its one profile read (`AuthIdentity.accountClass`, `.tier`). Code that holds only a customer id (a developer API key, an internal generation) calls `CustomerAccountCache.accountOf(customerId)` (or `CustomerProfileService.accountOf`): 60 s in memory, filled by every auth profile read, so a signed-in customer's lookup costs nothing; a miss is one Query on `customerIdIndex`.
 - **Changing it**: only `PATCH /api/v1/admin/customers?customerId=` (body `{accountClass?, tier?}`), which writes every profile row holding that customer id with a conditional `UpdateItem` each and then drops this instance's cached identity of each row and the cached class (`forgetIdentity`, `forgetAccount`); other instances catch up within a minute. Nothing global is bumped. PAYGO sent without a tier gives a tierless row FREE; switching to BYOK keeps the stored tier.
 - `/onboard` and `GET /api/v1/profile` return `accountClass` and `tier`.
@@ -134,6 +135,7 @@ Customers page endpoints:
 
 - `GET /api/v1/admin/customers/lookup?q=` finds customers by exact email (an `@` in `q`: one Query on `emailIndex`), else by customer id (`CU` and 12 hex digits in any case, or the id as typed: one Query on `customerIdIndex`) and username (one GetItem on `UsernameLookup`) at once; then one Query on `customerIdIndex` per customer found, in parallel. At most 25 customers, `Cache-Control: no-store`. There is no listing by class or tier: that would need a Scan.
 - `PATCH /api/v1/admin/customers?customerId=` changes class and tier (see "Customer class and tier"); audited with the customer id as target.
+- `GET` / `PUT /api/v1/admin/paygo-limits` read and replace the FREE caps (see "FREE caps"); the PUT is audited with the target `paygo-limits`. Each match of the lookup carries its `usage` against the caps.
 
 CORS: `/api/v1/admin/*` accepts browser calls only from `ADMIN_PANEL_ORIGINS` (comma-separated; set per stage in `fly.toml` / `fly.production.toml`). Empty refuses every cross-origin admin call. For a local run of the admin panel (http://localhost:4000) against a local proxy, set in `genai-proxy-server/.env`:
 
@@ -323,11 +325,22 @@ One partition per customer; every item kind is told apart by its sort key (`usag
 
 - **Rollup rows**, `{YYYY-MM-DD}#{category}#{vendor}#{dim3}`: one per day, category (`llm`, `embedding`, `vector_db`, `web_search`, `developer`), vendor and model, op type or search depth. Writers `ADD` their numeric deltas and `SET` `category`, `vendor`, `dim3`. `UsageRollupRepository.queryRange` reads a date window with one `Query` (`usageDate BETWEEN from AND "to~"`).
 - **All-time developer key rows**, `total#developer#apikey#{keyId}`.
-- **Cap counters**, `cap#{YYYY-MM}` and `cap#{YYYY-MM-DD}`: `costUsd` and `requestCount`, LLM and embedding usage together, kept with `ADD` by the same writers in the same post-response write (the first `ADD` creates the item). They carry no `category`, `vendor` or `dim3`. The FREE cap check reads both with one `BatchGetItem`.
+- **Cap counters**, `cap#{YYYY-MM}` and `cap#{YYYY-MM-DD}` (UTC): `costUsd` (number, USD) and `requestCount` (number), LLM and embedding usage together, kept with `ADD` by the usage writers in the same post-response write (the first `ADD` creates the item), for every customer whatever their class, so a class or tier change counts the day already under way. One request is one LLM reply (one vendor's answer in a turn, a test run) or one embedding call. They carry no `category`, `vendor` or `dim3`. Writers: the proxy's `UsageRollupRepository.incrementLlmUsage` (`addCapUsage`, two `UpdateItem`s run beside the rollup write, `ADD #count :one, #cost :cost` with `#count` = `requestCount`, `#cost` = `costUsd`, the cost written as a plain decimal and left out when unpriced); the encoding library's embedding writer still has to add the same two `ADD`s. The FREE cap check reads both with one `BatchGetItem` (`PaygoCapRepository.getCounters`).
 - **Audio buckets** on LLM rows: `audioInputTokens`, `audioOutputTokens`, added like the other token counts.
 - **`extra.*` buckets** on LLM rows: a token count the vendor reports with no standard field is added as a top-level number attribute named `extra.<the vendor's name>` (`extra.accepted_prediction_tokens`, `extra.cache_5m`, …) in the same `UpdateItem`, always through a placeholder: `ADD #x0 :x0` with `#x0` = `extra.accepted_prediction_tokens`. `queryRange` returns them in `UsageRollupRow.metrics` under the full name.
 
 Sort keys starting with a letter (`cap#`, `total#`) sort after every date, so a date window never returns them.
+
+### FREE caps
+
+PAYGO FREE customers are stopped at a cap until it resets; PAID, BYOK and unclassified customers are never checked.
+
+- **The caps** live in one item of `CustomerPreferences`, `customerId = "#paygo-limits"`: `free` (map: `usdPerDay`, `usdPerMonth`, `requestsPerDay`, numbers), `updatedAt` (ISO-8601 UTC), `updatedBy` (admin customer id). A missing item or field means the default: $1.00 a day, $10.00 a month, 200 requests a day (`PaygoCapService.DEFAULT_FREE_CAPS`). Admins read and replace it with `GET` / `PUT /api/v1/admin/paygo-limits` (body `{"free": {"usdPerDay", "usdPerMonth", "requestsPerDay"}}`, each from 0; 0 stops every FREE request). The proxy caches it 30 s per process; a save applies at once on the instance that took it.
+- **The counters** are the `cap#` items above. Days and months are UTC: a day cap resets at the next UTC midnight, the month cap at midnight UTC on the first of the next month.
+- **The check** (`PaygoCapService.check`) runs before a chat turn starts (`GenerationOrchestrator.processTextGenerate*`, both routes, developer API keys included) and before every internal generation (`GenerationAgentExecutor`: titles, memory, personas). The customer's class comes from `CustomerAccountCache`, so a BYOK or PAID customer costs no read at all. For a FREE customer it is one `BatchGetItem` of their two counters, cached 10 s per customer and UTC day, and the caps from their 30 s cache, loaded at once on a miss. At or over any cap (`usdToday >= usdPerDay`, `usdMonth >= usdPerMonth`, `requestsToday >= requestsPerDay`; when several are reached the one that resets last is named) the request is refused: a chat route answers 429 with `LIMIT_REACHED`, params `cap` (`daily_usd` | `monthly_usd` | `daily_requests`) and `resetsAt` (ISO-8601 UTC), and `Retry-After` in seconds; an internal generation throws `PaygoLimitReachedException`, a `NoCustomerAIKeyException`, which its callers already skip silently (no title, no memory). Counters are written after each response, so a customer can pass a cap by what is in flight and by the last 10 s. A failed read lets the request through (counted as `result="error"`): a counters outage must not stop every FREE customer.
+- **`/onboard`** carries `usage` for PAYGO FREE customers only: `{usdToday, usdMonth, requestsToday, caps: {usdPerDay, usdPerMonth, requestsPerDay}, resetsAt, dayResetsAt, monthResetsAt, limitReached}`, where `resetsAt` is the reached cap's reset or else the next daily reset, and `limitReached` is the cap code or null. The admin lookup returns the same object for every customer it finds (one `BatchGetItem` for all of them), with `limitReached` only for FREE.
+- `NO_PLATFORM_KEY` is the code for a PAYGO request no platform key can serve.
+- Not yet enforced on the retrieval server and in the encoding lambdas; they read the same two items (`cap#` counters by key, `#paygo-limits`) when they are.
 
 ### Contract tests on DynamoDB Local
 
@@ -465,6 +478,7 @@ Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`,
 | `internal_client_total` / `_duration_seconds` | operation (path), status (`ok`\|`4xx`\|`5xx`\|`error`=transport failure, plus `not_configured` on skipped encoding calls) | Kotlin proxy shared HttpClient → retrieval/encoding servers |
 | `kms_decrypt_total` | result (`hit`\|`miss`\|`error`) | Kotlin proxy (`SecretsCache`), retrieval-server and encoding lambdas (`encoding_library.utils.secrets_cache`) — one per read of a KMS-encrypted secret: `hit` = served from the in-process cache (including a caller that joined an in-flight Decrypt), `miss` = a Decrypt call made, `error` = a Decrypt that failed. `miss` + `error` is the KMS traffic |
 | `secrets_cache_entries` (gauge) | — | Kotlin proxy, retrieval-server — decrypted secrets held in memory right now |
+| `paygo_cap_check_total` | result (`allowed`\|`limit_reached`\|`error`), source (`cached`\|`read`) | Kotlin proxy (`PaygoCapService`) — one per FREE cap check of a PAYGO FREE customer (other classes are never checked); `source="read"` are the counter reads, `error` a failed read that let the request through |
 
 ### Python services (retrieval-server, encoding lambdas)
 

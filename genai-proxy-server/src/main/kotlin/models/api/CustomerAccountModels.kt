@@ -18,6 +18,8 @@ data class AdminCustomer(
     val tier: String? = null,
     /** What the query matched: email, username or customerId. */
     val matchedBy: String,
+    /** Today's and this month's counters against the FREE caps; limitReached only for PAYGO FREE. Null when unreadable. */
+    val usage: PaygoUsage? = null,
 )
 
 /** GET /api/v1/admin/customers/lookup. */
