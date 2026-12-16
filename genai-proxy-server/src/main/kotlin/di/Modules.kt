@@ -2,6 +2,7 @@ package com.genflowly.di
 
 import com.genflowly.config.AppConfig
 import com.genflowly.providers.KMSProvider
+import com.genflowly.providers.SecretsCache
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerCredentialsRepository
 import com.genflowly.repository.CustomerProfileRepository
@@ -153,7 +154,13 @@ fun appModule(): Module = module {
             .build()
     }
 
-    single { KMSProvider(get(), get(), get<AppConfig>().kmsKeyId) }
+    single {
+        SecretsCache(scope = get<AppScope>()).also { cache ->
+            cache.startSweeper()
+            Metrics.gauge(SecretsCache.METRIC_ENTRIES, cache) { it.size().toDouble() }
+        }
+    }
+    single { KMSProvider(get(), get(), get<AppConfig>().kmsKeyId, get()) }
     single { S3Provider(get(), get(), get(), get<AppConfig>().attachmentsBucket) }
     single { RetrievalServerClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
     single { RunsClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
