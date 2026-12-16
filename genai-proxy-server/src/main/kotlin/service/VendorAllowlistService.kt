@@ -2,6 +2,7 @@ package com.genflowly.service
 
 import com.genflowly.models.AIVendor
 import com.genflowly.models.toProviderString
+import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.repository.CustomerProfileRepository
 import mu.KotlinLogging
 
@@ -17,7 +18,9 @@ private val logger = KotlinLogging.logger {}
  * customer must not be one unchecked box away.
  */
 class VendorAllowlistService(
-    private val customerProfileRepository: CustomerProfileRepository
+    private val customerProfileRepository: CustomerProfileRepository,
+    /** Bumps VENDOR_ALLOWLIST on save, so the admin panel's cached list goes stale. */
+    private val cacheVersionService: CacheVersionService? = null
 ) {
     @Volatile
     private var cache: Pair<Long, Set<String>?>? = null
@@ -38,6 +41,7 @@ class VendorAllowlistService(
         val normalized = providerIds.map { it.lowercase().trim() }.filter { it.isNotEmpty() }.distinct()
         customerProfileRepository.saveVendorAllowlist(normalized, updatedBy)
         cache = null
+        cacheVersionService?.bumpSystem(CacheVersionRepository.Resource.VENDOR_ALLOWLIST)
     }
 
     /** Whether a vendor (by AIVendor id or catalog id) is visible to customers. */

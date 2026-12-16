@@ -3,6 +3,7 @@ package com.genflowly.config
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.options
+import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -68,17 +69,26 @@ class CorsTest {
         header(HttpHeaders.AccessControlRequestHeaders, "authorization")
     }
 
+    private fun HttpResponse.exposed(): Set<String> =
+        headers[HttpHeaders.AccessControlExposeHeaders].orEmpty().lowercase().split(',').map { it.trim() }.toSet()
+
     @Test
-    fun `the admin panel's origin passes the admin preflight and can read the request id`() = testApplication {
+    fun `the admin panel's origin may send If-None-Match and read ETag, X-Request-Id and Retry-After`() = testApplication {
         adminApp()
-        val preflight = preflight("/api/v1/admin/system-api-keys", panel)
+        val preflight = client.options("/api/v1/admin/system-api-keys") {
+            header(HttpHeaders.Origin, panel)
+            header(HttpHeaders.AccessControlRequestMethod, "GET")
+            header(HttpHeaders.AccessControlRequestHeaders, "authorization,if-none-match")
+        }
         assertEquals(HttpStatusCode.OK, preflight.status)
         assertEquals(panel, preflight.headers[HttpHeaders.AccessControlAllowOrigin])
+        val allowed = preflight.headers[HttpHeaders.AccessControlAllowHeaders].orEmpty().lowercase()
+        assertTrue("if-none-match" in allowed, "Access-Control-Allow-Headers was: $allowed")
 
         val call = client.get("/api/v1/admin/system-api-keys") { header(HttpHeaders.Origin, panel) }
         assertEquals(HttpStatusCode.OK, call.status)
-        val exposed = call.headers[HttpHeaders.AccessControlExposeHeaders].orEmpty().lowercase()
-        assertTrue("x-request-id" in exposed && "retry-after" in exposed, "exposed: $exposed")
+        assertEquals(panel, call.headers[HttpHeaders.AccessControlAllowOrigin])
+        assertTrue(call.exposed().containsAll(setOf("etag", "x-request-id", "retry-after")), "exposed: ${call.exposed()}")
     }
 
     @Test
@@ -91,6 +101,7 @@ class CorsTest {
         listOf(preflight, call, encoded).forEach { response ->
             assertEquals(HttpStatusCode.Forbidden, response.status)
             assertNull(response.headers[HttpHeaders.AccessControlAllowOrigin])
+            assertNull(response.headers[HttpHeaders.AccessControlExposeHeaders])
             assertTrue(response.bodyAsText().contains("ADMIN_ORIGIN_NOT_ALLOWED"), response.bodyAsText())
         }
     }
@@ -108,5 +119,6 @@ class CorsTest {
         val response = client.get("/api/v1/conversations") { header(HttpHeaders.Origin, "https://genflowly.com") }
         assertEquals(HttpStatusCode.OK, response.status)
         assertEquals("https://genflowly.com", response.headers[HttpHeaders.AccessControlAllowOrigin])
+        assertTrue(response.exposed().containsAll(setOf("x-conversation-id", "x-request-id", "etag")), "exposed: ${response.exposed()}")
     }
 }

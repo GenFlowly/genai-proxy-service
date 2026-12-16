@@ -7,7 +7,10 @@ import com.genflowly.messages.respondError
 import com.genflowly.models.api.ReportStatus
 import com.genflowly.models.api.ResolveContentReportRequest
 import com.genflowly.models.api.StatusResponse
+import com.genflowly.repository.CacheVersionRepository
+import com.genflowly.service.CacheVersionService
 import com.genflowly.service.ContentReportService
+import com.genflowly.utils.PageCursor
 import com.genflowly.service.ReportAlreadyResolvedException
 import com.genflowly.service.ReportNotFoundException
 import io.github.smiley4.ktoropenapi.get
@@ -19,12 +22,16 @@ import io.ktor.server.routing.Route
 import org.slf4j.LoggerFactory
 
 private val logger = LoggerFactory.getLogger("ContentReportsActivity")
-private const val DEFAULT_PAGE_SIZE = 25
 
-/** The admin panel's Reports page. Behind [adminRoutes] and hidden from the public OpenAPI spec. */
+/**
+ * The admin panel's Reports page: reports by status, newest first, 50 a page
+ * unless ?limit= asks (at most 200), ?cursor= for the next. Behind
+ * [adminRoutes] and hidden from the public OpenAPI spec.
+ */
 fun Route.registerContentReportsAdminRoutes(
     contentReportService: ContentReportService,
     adminGuard: AdminGuard,
+    cacheVersionService: CacheVersionService,
 ) {
     adminRoutes(adminGuard) {
         get(Routes.ADMIN_REPORTS, { hidden = true }) {
@@ -32,11 +39,9 @@ fun Route.registerContentReportsAdminRoutes(
                 val status = call.request.queryParameters["status"]
                     ?.let { runCatching { ReportStatus.valueOf(it) }.getOrNull() }
                     ?: ReportStatus.OPEN
-                val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: DEFAULT_PAGE_SIZE
-                try {
-                    call.respond(contentReportService.listReports(status, limit, call.request.queryParameters["cursor"]))
-                } catch (e: IllegalArgumentException) {
-                    call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
+                val limit = PageCursor.limit(call.request.queryParameters["limit"])
+                call.respondVersioned(cacheVersionService, CacheVersionRepository.Resource.REPORTS) {
+                    contentReportService.listReports(status, limit, call.request.queryParameters["cursor"])
                 }
             }
         }

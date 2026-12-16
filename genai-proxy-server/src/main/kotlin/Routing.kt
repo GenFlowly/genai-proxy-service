@@ -325,6 +325,7 @@ fun Application.configureRouting(
     codingAudit: com.genflowly.repository.CodingAuditRepository? = null,
     localMcpServers: com.genflowly.service.LocalMcpServerService? = null,
     adminGuard: com.genflowly.activity.admin.AdminGuard,
+    cacheVersionService: com.genflowly.service.CacheVersionService,
 ) {
     routing {
         get(Routes.API_ROOT) {
@@ -425,11 +426,11 @@ fun Application.configureRouting(
         registerAccountRoutes(accountDeletionService, customerCredentialsService, customerProfileService)
         registerIndexingRoutes(conversationIndexingService, customerProfileService)
         registerDeveloperApiKeysRoutes(developerApiKeyService, customerProfileService)
-        registerSystemVendorApiKeysRoutes(systemApiKeyService, aiModelsService, modelCatalogService, adminGuard)
-        registerRequestAgentMapRoutes(requestAgentMapAdminService, adminGuard)
-        registerVendorAllowlistRoutes(vendorAllowlistService, aiModelsService, adminGuard)
-        registerUsageRateCardRoutes(usageRateCardRepository, adminGuard)
-        registerContentReportsAdminRoutes(contentReportService, adminGuard)
+        registerSystemVendorApiKeysRoutes(systemApiKeyService, aiModelsService, modelCatalogService, adminGuard, cacheVersionService)
+        registerRequestAgentMapRoutes(requestAgentMapAdminService, adminGuard, cacheVersionService)
+        registerVendorAllowlistRoutes(vendorAllowlistService, aiModelsService, adminGuard, cacheVersionService)
+        registerUsageRateCardRoutes(usageRateCardRepository, adminGuard, cacheVersionService)
+        registerContentReportsAdminRoutes(contentReportService, adminGuard, cacheVersionService)
         registerDefaultGraphRoutes(graphService, adminGuard)
         registerHelperRoutes(helperService, customerProfileService)
         registerMemoryAdminRoutes(memoryService, adminGuard)

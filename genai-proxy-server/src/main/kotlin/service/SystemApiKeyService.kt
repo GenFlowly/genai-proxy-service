@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import com.genflowly.models.AIVendor
+import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.repository.SystemApiKeyRepository
 import com.genflowly.models.SystemAIProviderConfig
 import com.genflowly.providers.KMSProvider
@@ -17,7 +18,9 @@ private val logger = KotlinLogging.logger {}
 class SystemApiKeyService(
     private val kmsProvider: KMSProvider,
     private val systemApiKeyRepository: SystemApiKeyRepository,
-    private val retrievalServerClient: com.genflowly.providers.RetrievalServerClient
+    private val retrievalServerClient: com.genflowly.providers.RetrievalServerClient,
+    /** Bumps SYSTEM_KEYS on every write, so the admin panel's cached key list goes stale. */
+    private val cacheVersionService: CacheVersionService? = null
 ) {
 
     suspend fun storeSystemApiKey(
@@ -27,6 +30,11 @@ class SystemApiKeyService(
     ) {
         val encrypted = kmsProvider.encrypt(apiKey)
         systemApiKeyRepository.saveSystemApiKey(aiVendor, encrypted, updatedBy)
+        bumpSystemKeys()
+    }
+
+    private suspend fun bumpSystemKeys() {
+        cacheVersionService?.bumpSystem(CacheVersionRepository.Resource.SYSTEM_KEYS)
     }
 
     /**
@@ -85,6 +93,7 @@ class SystemApiKeyService(
         val encrypted = systemApiKeyRepository.getSystemApiKeyItem(vendor.name)?.get("apiKey")?.s()
         if (encrypted.isNullOrBlank() || kmsProvider.decrypt(encrypted) != rejectedApiKey) return false
         return systemApiKeyRepository.markSystemApiKeyInvalid(vendor.name, encrypted)
+            .also { flagged -> if (flagged) bumpSystemKeys() }
     }
 
     /**
@@ -168,9 +177,11 @@ class SystemApiKeyService(
      */
     suspend fun updateSystemVendorConfig(aiVendor: String, model: String, priority: Int) {
         systemApiKeyRepository.updateSystemApiKeyConfig(aiVendor, model, priority)
+        bumpSystemKeys()
     }
 
     suspend fun deleteSystemApiKey(aiVendor: String) {
         systemApiKeyRepository.deleteSystemApiKey(aiVendor)
+        bumpSystemKeys()
     }
 }

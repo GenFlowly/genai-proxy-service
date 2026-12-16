@@ -66,8 +66,10 @@ class AdminAuditRoutesTest {
         val guard = AdminGuard(world.profiles, world.appConfig, audit = audit)
         with(world) { installServerBasics() }
         routing {
-            registerSystemVendorApiKeysRoutes(systemKeys, mockk<AIModelsService>(relaxed = true), mockk<ModelCatalogService>(relaxed = true), guard)
-            registerUsageRateCardRoutes(rateCard, guard)
+            registerSystemVendorApiKeysRoutes(
+                systemKeys, mockk<AIModelsService>(relaxed = true), mockk<ModelCatalogService>(relaxed = true), guard, mockk(relaxed = true)
+            )
+            registerUsageRateCardRoutes(rateCard, guard, mockk(relaxed = true))
             registerAdminAuditRoutes(audit, guard)
         }
     }
@@ -115,7 +117,8 @@ class AdminAuditRoutesTest {
         assertEquals("DELETE", entry.method)
         assertEquals("CLAUDE", entry.targetId)
         assertNull(entry.bodySha256)
-        assertEquals("generated-request-id", entry.requestId)
+        assertEquals(response.headers[HttpHeaders.XRequestId], entry.requestId)
+        assertTrue(Regex("[0-9a-f]{16}").matches(entry.requestId), entry.requestId)
     }
 
     @Test

@@ -214,7 +214,7 @@ fun appModule(): Module = module {
             get(), get(), get(), get<AppConfig>().retrievalServerUrl, localServers = get(), codingPreferences = get()
         )
     }
-    single { com.genflowly.service.VendorAllowlistService(get()) }
+    single { com.genflowly.service.VendorAllowlistService(get(), cacheVersionService = get()) }
     single {
         com.genflowly.repository.AgentTestRunRepository(get(), get(), get(), deleteCodingRecords = { customerId, runId ->
             get<com.genflowly.service.ContentDeletionService>().requestTestRunDeletion(customerId, runId)
@@ -253,7 +253,7 @@ fun appModule(): Module = module {
     single { InstructionService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { ConversationService(get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.BlockService(get(), get(), get(), get(), get(), get()) }
-    single { com.genflowly.service.ContentReportService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { com.genflowly.service.ContentReportService(get(), get(), get(), get(), get(), get(), get(), get(), get(), cacheVersionService = get()) }
     single { com.genflowly.service.InstructionUsageService(get(), get(), get()) }
     single { ConversationManagementService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.ProjectService(get(), get(), get(), get(), get()) }
@@ -301,7 +301,7 @@ fun appModule(): Module = module {
     single { AIModelsService(get(), get()) }
     single { com.genflowly.service.NotesService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.DeveloperApiKeyService(get(), get(), get(), get()) }
-    single { com.genflowly.service.SystemApiKeyService(get(), get(), get()) }
+    single { com.genflowly.service.SystemApiKeyService(get(), get(), get(), cacheVersionService = get()) }
     single { com.genflowly.service.ModelCatalogService(get(), get(), get()) }
     single { com.genflowly.service.CostCalculationService(get()) }
     single { com.genflowly.service.UsageSummaryService(get(), get()) }

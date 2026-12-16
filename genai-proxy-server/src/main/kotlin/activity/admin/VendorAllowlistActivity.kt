@@ -6,7 +6,9 @@ import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.GetVendorAllowlistResponse
 import com.genflowly.models.api.PutVendorAllowlistRequest
 import com.genflowly.models.api.VendorAllowlistEntry
+import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.service.AIModelsService
+import com.genflowly.service.CacheVersionService
 import com.genflowly.service.VendorAllowlistService
 import io.github.smiley4.ktoropenapi.get
 import io.github.smiley4.ktoropenapi.put
@@ -28,20 +30,23 @@ fun Route.registerVendorAllowlistRoutes(
     vendorAllowlistService: VendorAllowlistService,
     aiModelsService: AIModelsService,
     adminGuard: AdminGuard,
+    cacheVersionService: CacheVersionService,
 ) {
     adminRoutes(adminGuard) {
         get(Routes.ADMIN_VENDOR_ALLOWLIST, { hidden = true }) {
             call.respondingAdminErrors(logger, "Failed to load vendor allowlist") {
-                val allowed = vendorAllowlistService.getAllowedProviderIds()
-                val vendors = aiModelsService.getProviderCatalog().providers.map { provider ->
-                    VendorAllowlistEntry(
-                        id = provider.id,
-                        displayName = provider.displayName,
-                        native = provider.native,
-                        allowed = allowed == null || provider.id in allowed
-                    )
+                call.respondVersioned(cacheVersionService, CacheVersionRepository.Resource.VENDOR_ALLOWLIST) {
+                    val allowed = vendorAllowlistService.getAllowedProviderIds()
+                    val vendors = aiModelsService.getProviderCatalog().providers.map { provider ->
+                        VendorAllowlistEntry(
+                            id = provider.id,
+                            displayName = provider.displayName,
+                            native = provider.native,
+                            allowed = allowed == null || provider.id in allowed
+                        )
+                    }
+                    GetVendorAllowlistResponse(vendors = vendors, configured = allowed != null)
                 }
-                call.respond(GetVendorAllowlistResponse(vendors = vendors, configured = allowed != null))
             }
         }
 

@@ -111,6 +111,14 @@ Missing config refuses everyone. Handlers read the admin's id from `call.adminCu
 
 Audit: every POST, PUT, PATCH and DELETE the guard lets through writes one `AdminAuditLog` row after its response (`AdminAuditService.record`, in the background, failures logged and counted in `admin_audit_write_total{status}`, never thrown): admin id, route template, method, target, request id, response status, outcome (`ok` or the message code) and a SHA-256 of the JSON body with secret fields (`apiKey`, `token`, `secret`, `password`, `credentials`, …) removed. Nothing else of the body is kept. The target comes from the path (`keyId`, `customerId`, `aiVendor`, `vendor`, `requestType`, `entityId`, `graphId`); a route whose target is in the body calls `call.auditTarget(id)`. `GET /api/v1/admin/audit?admin=&target=&from=&to=&cursor=&limit=` reads it back: one Query by target on `targetIndex`, else by admin (the caller by default) on the table key, newest first, paged.
 
+Conventions every admin route follows:
+
+- **Lists are versioned.** A list of a System resource answers through `call.respondVersioned(cacheVersionService, Resource.X) { load }` (`activity/admin/AdminEtag.kt`): `ETag: "X:<version>"`, `Cache-Control: no-store`, and 304 with no body, before `load` reads anything, when `If-None-Match` names that ETag. The resources are `CacheVersionRepository.Resource.SYSTEM_KEYS`, `VENDOR_ALLOWLIST`, `RATE_CARD`, `REQUEST_AGENTS` and `REPORTS`; every write to one, admin or not (a vendor rejecting a system key, a customer filing a report), must `cacheVersionService.bumpSystem` it, or the panel keeps a stale list.
+- **Lists that grow are paged** with `utils/PageCursor`: `?cursor=` is an opaque base64url LastEvaluatedKey that must carry the queried partition, `?limit=` defaults to 50 and is capped at 200.
+- **Errors are message codes**, never free text (`respondingAdminErrors`, `respondMessage`).
+- **Hidden**: `RouteTableTest` walks the route table and fails on any `/api/v1/admin` route that is in the public OpenAPI spec or outside `adminRoutes`.
+- **X-Request-Id** is on every response (`config/RequestIds.kt`): the caller's own when it is a token of up to 64 letters, digits, `.`, `_` or `-`, else a new one.
+
 CORS: `/api/v1/admin/*` accepts browser calls only from `ADMIN_PANEL_ORIGINS` (comma-separated; set per stage in `fly.toml` / `fly.production.toml`). Empty refuses every cross-origin admin call. For a local run of the admin panel (http://localhost:4000) against a local proxy, set in `genai-proxy-server/.env`:
 
 ```

@@ -264,7 +264,8 @@ private fun routeTemplate(call: ApplicationCall): String {
     return "/" + segments.joinToString("/")
 }
 
-private class AdminRouteSelector : RouteSelector() {
+/** The transparent route [adminRoutes] installs the guard on. */
+internal class AdminRouteSelector : RouteSelector() {
     override suspend fun evaluate(context: RoutingResolveContext, segmentIndex: Int) =
         RouteSelectorEvaluation.Transparent
 

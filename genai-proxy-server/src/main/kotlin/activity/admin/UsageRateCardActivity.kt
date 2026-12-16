@@ -6,7 +6,9 @@ import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.GetUsageRateCardResponse
 import com.genflowly.models.api.PutUsageRateCardRequest
 import com.genflowly.models.api.UsageRateCardEntry
+import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.repository.UsageRateCardRepository
+import com.genflowly.service.CacheVersionService
 import io.github.smiley4.ktoropenapi.get
 import io.github.smiley4.ktoropenapi.put
 import io.ktor.http.HttpStatusCode
@@ -34,16 +36,19 @@ private val MANAGED_CATEGORIES = listOf("web_search")
 fun Route.registerUsageRateCardRoutes(
     usageRateCardRepository: UsageRateCardRepository,
     adminGuard: AdminGuard,
+    cacheVersionService: CacheVersionService,
 ) {
     adminRoutes(adminGuard) {
         get(Routes.ADMIN_USAGE_RATE_CARD, { hidden = true }) {
             call.respondingAdminErrors(logger, "Failed to load usage rate card") {
-                val rates = MANAGED_CATEGORIES.flatMap { category ->
-                    usageRateCardRepository.getRates(category).map { (rateKey, usdRate) ->
-                        UsageRateCardEntry(category = category, rateKey = rateKey, usdRate = usdRate)
+                call.respondVersioned(cacheVersionService, CacheVersionRepository.Resource.RATE_CARD) {
+                    val rates = MANAGED_CATEGORIES.flatMap { category ->
+                        usageRateCardRepository.getRates(category).map { (rateKey, usdRate) ->
+                            UsageRateCardEntry(category = category, rateKey = rateKey, usdRate = usdRate)
+                        }
                     }
+                    GetUsageRateCardResponse(rates = rates)
                 }
-                call.respond(GetUsageRateCardResponse(rates = rates))
             }
         }
 
@@ -68,6 +73,7 @@ fun Route.registerUsageRateCardRoutes(
                     customerId, request.category, request.rateKey, request.usdRate
                 )
                 usageRateCardRepository.putRate(request.category, request.rateKey, request.usdRate, customerId)
+                cacheVersionService.bumpSystem(CacheVersionRepository.Resource.RATE_CARD)
                 call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
             }
         }

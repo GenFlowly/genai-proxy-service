@@ -70,7 +70,7 @@ class AdminGuardRoutesTest {
         application {
             receivePipeline.intercept(ApplicationReceivePipeline.Before) { receives.incrementAndGet() }
         }
-        routing { registerSystemVendorApiKeysRoutes(systemKeys, aiModels, catalog, world.guard) }
+        routing { registerSystemVendorApiKeysRoutes(systemKeys, aiModels, catalog, world.guard, mockk(relaxed = true)) }
     }
 
     private suspend fun ApplicationTestBuilder.listKeys(token: String?, origin: String? = null): HttpResponse =

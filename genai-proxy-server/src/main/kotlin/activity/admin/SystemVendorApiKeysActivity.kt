@@ -4,7 +4,9 @@ import com.genflowly.Routes
 import com.genflowly.messages.AdminMessage
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.respondMessage
+import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.service.AIModelsService
+import com.genflowly.service.CacheVersionService
 import com.genflowly.service.SystemApiKeyService
 import io.github.smiley4.ktoropenapi.delete
 import io.github.smiley4.ktoropenapi.get
@@ -32,6 +34,7 @@ fun Route.registerSystemVendorApiKeysRoutes(
     aiModelsService: AIModelsService,
     modelCatalogService: com.genflowly.service.ModelCatalogService,
     adminGuard: AdminGuard,
+    cacheVersionService: CacheVersionService,
 ) {
     adminRoutes(adminGuard) {
         // Rebuild the AIModelCatalog table on demand (it also refreshes daily),
@@ -76,8 +79,9 @@ fun Route.registerSystemVendorApiKeysRoutes(
 
         get(Routes.ADMIN_SYSTEM_API_KEYS, { hidden = true }) {
             call.respondingAdminErrors(logger, "Failed to list system API key statuses") {
-                val statuses = systemApiKeyService.getSystemApiKeyStatusList()
-                call.respond(GetSystemVendorApiKeyStatusListResponse(apiKeyStatuses = statuses))
+                call.respondVersioned(cacheVersionService, CacheVersionRepository.Resource.SYSTEM_KEYS) {
+                    GetSystemVendorApiKeyStatusListResponse(apiKeyStatuses = systemApiKeyService.getSystemApiKeyStatusList())
+                }
             }
         }
 

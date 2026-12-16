@@ -24,6 +24,11 @@ class CacheVersionRepository(private val dynamoDbClient: DynamoDbClient) {
         AGENTS("cacheVersionAgents"),
         REQUEST_AGENTS("cacheVersionRequestAgents"),
         PROJECTS("cacheVersionProjects"),
+        // System-only: the admin panel's lists, served with ETag "<name>:<version>".
+        SYSTEM_KEYS("cacheVersionSystemKeys"),
+        VENDOR_ALLOWLIST("cacheVersionVendorAllowlist"),
+        RATE_CARD("cacheVersionRateCard"),
+        REPORTS("cacheVersionReports"),
     }
 
     suspend fun bump(ownerId: String, resource: Resource): Unit = withContext(Dispatchers.IO) {

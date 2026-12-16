@@ -3,6 +3,7 @@ package com.genflowly.activity.admin
 import com.auth0.jwt.JWT
 import com.auth0.jwt.algorithms.Algorithm
 import com.genflowly.config.AppConfig
+import com.genflowly.config.configureRequestIds
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.service.AuthCache
 import com.genflowly.service.CustomerProfileService
@@ -10,10 +11,8 @@ import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.auth.Authentication
 import io.ktor.server.auth.bearer
 import io.ktor.server.auth.jwt.JWTPrincipal
-import io.ktor.server.plugins.callid.CallId
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.testing.ApplicationTestBuilder
-import io.ktor.http.HttpHeaders
 import io.mockk.coEvery
 import io.mockk.mockk
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
@@ -69,14 +68,10 @@ class AdminTestWorld(
             profile(USER_ID, "someone@genflowly.com")
     }
 
-    /** ContentNegotiation, CallId (X-Request-Id) and the "auth0" provider over [tokens]. */
+    /** ContentNegotiation, the server's X-Request-Id setup and the "auth0" provider over [tokens]. */
     fun ApplicationTestBuilder.installServerBasics() {
         install(ContentNegotiation) { json() }
-        install(CallId) {
-            retrieveFromHeader(HttpHeaders.XRequestId)
-            generate { "generated-request-id" }
-            replyToHeader(HttpHeaders.XRequestId)
-        }
+        application { configureRequestIds() }
         install(Authentication) {
             bearer("auth0") { authenticate { credential -> tokens[credential.token] } }
         }

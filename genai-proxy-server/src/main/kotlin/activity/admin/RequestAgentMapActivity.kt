@@ -8,6 +8,8 @@ import com.genflowly.messages.respondError
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.RequestType
 import com.genflowly.models.api.PutRequestAgentMapRequest
+import com.genflowly.repository.CacheVersionRepository
+import com.genflowly.service.CacheVersionService
 import com.genflowly.service.RequestAgentMapAdminService
 import io.github.smiley4.ktoropenapi.delete
 import io.github.smiley4.ktoropenapi.get
@@ -30,11 +32,14 @@ private val logger = LoggerFactory.getLogger("RequestAgentMapActivity")
 fun Route.registerRequestAgentMapRoutes(
     requestAgentMapAdminService: RequestAgentMapAdminService,
     adminGuard: AdminGuard,
+    cacheVersionService: CacheVersionService,
 ) {
     adminRoutes(adminGuard) {
         get(Routes.ADMIN_REQUEST_AGENT_MAP, { hidden = true }) {
             call.respondingAdminErrors(logger, "Failed to list request-agent map entries") {
-                call.respond(requestAgentMapAdminService.listMapEntries())
+                call.respondVersioned(cacheVersionService, CacheVersionRepository.Resource.REQUEST_AGENTS) {
+                    requestAgentMapAdminService.listMapEntries()
+                }
             }
         }
 

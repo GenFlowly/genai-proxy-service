@@ -19,13 +19,15 @@ import mu.KotlinLogging
 
 private val logger = KotlinLogging.logger {}
 
-// The request headers our own clients send.
+// The request headers our own clients send. The admin panel sends
+// If-None-Match to revalidate a cached admin list (304 when unchanged).
 private val listedRequestHeaders = listOf(
     HttpHeaders.ContentType,
     HttpHeaders.Authorization,
     HttpHeaders.AccessControlAllowOrigin,
     HttpHeaders.AccessControlAllowHeaders,
     HttpHeaders.AccessControlAllowMethods,
+    HttpHeaders.IfNoneMatch,
 )
 private val listedRequestHeadersLowercase = listedRequestHeaders.map { it.lowercase() }.toSet()
 
@@ -101,9 +103,11 @@ fun Application.configureCors(adminPanelOrigins: Set<String> = emptySet()) {
         exposeHeader(ResponseHeaders.AI_VENDOR)
         exposeHeader(ResponseHeaders.INSTRUCTION_ID)
         exposeHeader(ResponseHeaders.INSTRUCTION_VERSION)
-        // The admin panel shows the request id on an error and waits out a 429.
+        // The admin panel shows the request id on an error, waits out a 429
+        // and keeps a list's ETag to send back as If-None-Match.
         exposeHeader(HttpHeaders.XRequestId)
         exposeHeader(HttpHeaders.RetryAfter)
+        exposeHeader(HttpHeaders.ETag)
 
         allowCredentials = true
         allowNonSimpleContentTypes = true
