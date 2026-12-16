@@ -119,8 +119,8 @@
 .agree {
     height: 3.125rem;
     font-size: 1rem;
-    color: #fff;
-    background-color: $color-primary;
+    color: $color-text-on-primary;
+    background-color: $color-primary-fill;
 
     &:hover:not(:disabled) {
         background-color: $color-primary-hover;
