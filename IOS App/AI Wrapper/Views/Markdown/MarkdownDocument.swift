@@ -288,6 +288,10 @@ enum MarkdownParser {
         /// math on a band, and `cite://` links drawn as citation chips. Faces and sizes follow the
         /// component library's TextContainer/TYPOGRAPHY.md.
         var reader = false
+        /// The thinking panel's text (`.markdown` in the library's Thinking.module.scss) in the reading
+        /// setting: no space between paragraphs (the panel's `.panel.panel.panel p { margin: 0 }` wins
+        /// over `.markdown p`), and inline code at 15 on the block's 28pt line.
+        var panel = false
     }
 
     /// The metrics a document is laid out with: the card's (the rules above) or a turn's.
@@ -307,6 +311,11 @@ enum MarkdownParser {
         let trimsEdges: Bool
         /// See `Options.reader`.
         let reader: Bool
+        /// Below a paragraph.
+        let paragraphGap: CGFloat
+        let inlineCodeSize: CGFloat
+        /// Inline code's own line height, a length; nil when it scales by `lineHeight`.
+        let inlineCodeLineHeight: CGFloat?
         let bodyWeight: CGFloat
         /// A blockquote's own margins (`margin: 1.2rem 0`; the reading setting's `0 0 gap`).
         let quoteMarginTop: CGFloat
@@ -314,6 +323,9 @@ enum MarkdownParser {
 
         init(_ options: Options) {
             reader = options.reader
+            let panel = options.reader && options.panel
+            inlineCodeSize = panel ? 15 : 15.2
+            inlineCodeLineHeight = panel ? 28 : nil
             if options.reader {
                 let prompt = (options.turnTextSize ?? 0) >= 17
                 paragraphSize = prompt ? 18 : 17
@@ -329,6 +341,7 @@ enum MarkdownParser {
                 trimsEdges = true
                 quoteMarginTop = 0
                 quoteMarginBottom = 24
+                paragraphGap = panel ? 0 : blockGap
                 return
             }
             bodyWeight = 400
@@ -357,6 +370,7 @@ enum MarkdownParser {
                 nestsListIndent = false
                 trimsEdges = false
             }
+            paragraphGap = blockGap
         }
 
         static let card = Typography(Options())
@@ -421,7 +435,7 @@ enum MarkdownParser {
     /// it grow; nil when it is the whole document.
     private static func segments(for markdown: String, options: Options, mathLayout: Bool?) -> [MarkdownSegment] {
         let math = mathLayout.map { $0 ? "M" : "m" } ?? ""
-        let key = "\(options.capitalizeFirstLetter ? 1 : 0)\(options.tightFirstHeading ? 1 : 0)\(options.reader ? 1 : 0)\(options.listIndent)|\(options.turnTextSize ?? 0)\(math)|\(markdown)" as NSString
+        let key = "\(options.capitalizeFirstLetter ? 1 : 0)\(options.tightFirstHeading ? 1 : 0)\(options.reader ? 1 : 0)\(options.panel ? 1 : 0)\(options.listIndent)|\(options.turnTextSize ?? 0)\(math)|\(markdown)" as NSString
         if let hit = cache.entries.object(forKey: key) { return hit.segments }
         let result = splitBuild(markdown, options: options, mathLayout: mathLayout) ?? build(markdown, options: options, mathLayout: mathLayout)
         cache.entries.setObject(Box(result), forKey: key)
@@ -840,13 +854,13 @@ enum MarkdownParser {
                 style = .paragraph
             case .html:
                 style = .paragraph
-                marginBottom = typography.blockGap
+                marginBottom = typography.paragraphGap
             default:
                 if inList && !loose {
                     style = .listItem
                 } else {
                     style = .paragraph
-                    marginBottom = typography.blockGap
+                    marginBottom = typography.paragraphGap
                 }
             }
             let isQuote = quoteDepth > 0
@@ -1249,9 +1263,11 @@ enum MarkdownParser {
             attributes[.foregroundColor] = base.color(typography)
 
             if intent.contains(.code) {
-                let codeFont = DSFont.uiMono(15.2)
+                let codeFont = DSFont.uiMono(typography.inlineCodeSize)
                 attributes[.font] = codeFont
-                attributes[.mdInlineCode] = InlineCodeBox(baselineFromTop: metrics.baselineFromTop, font: codeFont, parentLineHeight: metrics.lineHeight, lineHeight: typography.lineHeight)
+                attributes[.mdInlineCode] = InlineCodeBox(baselineFromTop: metrics.baselineFromTop, font: codeFont, parentLineHeight: metrics.lineHeight,
+                                                          lineHeight: typography.lineHeight,
+                                                          ownLineHeight: typography.inlineCodeLineHeight.map(DSFont.scaledSize))
                 // The kern on a word joiner is padding that wraps onto the next line with the code.
                 // A word joiner also forbids the break after a preceding space, except that a
                 // zero-width space always gets its break.
@@ -1337,10 +1353,12 @@ final class InlineCodeBox: NSObject {
     let growsLineAbove: CGFloat
     let growsLineBelow: CGFloat
 
-    init(baselineFromTop: CGFloat, font: UIFont, parentLineHeight: CGFloat, lineHeight: CGFloat = 1.7) {
+    /// - ownLineHeight: the code's line height as a length, when the block sets one (`line-height: 28px`
+    ///   is inherited as 28); otherwise it scales with the font by `lineHeight`.
+    init(baselineFromTop: CGFloat, font: UIFont, parentLineHeight: CGFloat, lineHeight: CGFloat = 1.7, ownLineHeight: CGFloat? = nil) {
         self.baselineFromTop = baselineFromTop
         self.font = font
-        let own = WebLineBox(font: font, lineHeight: font.pointSize * lineHeight)
+        let own = WebLineBox(font: font, lineHeight: ownLineHeight ?? font.pointSize * lineHeight)
         growsLineAbove = max(0, own.baseline - baselineFromTop)
         growsLineBelow = max(0, (own.height - own.baseline) - (parentLineHeight - baselineFromTop))
     }

@@ -342,18 +342,21 @@ private struct ErrorBox: View {
     }
 }
 
-/// A step's text as the response reads: markdown in the reading face, cut at `maxLines`.
-private struct PanelMarkdown: View {
+/// A step's text as the response reads: markdown in the reading face with the panel's spacing and
+/// code size, cut at `maxLines`.
+struct PanelMarkdown: View {
     let text: String
     var maxLines: Int?
 
+    static let options = MarkdownParser.Options(reader: true, panel: true)
+
     var body: some View {
         if let maxLines {
-            MarkdownView(text: text, options: MarkdownParser.Options(reader: true))
+            MarkdownView(text: text, options: Self.options)
                 .frame(maxHeight: CGFloat(maxLines) * DSFont.scaledSize(28), alignment: .top)
                 .clipped()
         } else {
-            MarkdownView(text: text, options: MarkdownParser.Options(reader: true))
+            MarkdownView(text: text, options: Self.options)
         }
     }
 }
