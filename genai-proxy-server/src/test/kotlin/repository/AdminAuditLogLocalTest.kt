@@ -1,66 +1,28 @@
 package com.genflowly.repository
 
 import com.genflowly.DynamoDBConstants.ADMIN_AUDIT_LOG_TABLE
-import com.genflowly.DynamoDBConstants.ADMIN_AUDIT_LOG_TARGET_INDEX
+import com.genflowly.contract.DynamoDbLocal
 import com.genflowly.models.api.AdminAuditEntry
 import kotlinx.coroutines.test.runTest
-import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeEach
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
-import software.amazon.awssdk.regions.Region
-import software.amazon.awssdk.services.dynamodb.DynamoDbClient
-import software.amazon.awssdk.services.dynamodb.model.AttributeDefinition
-import software.amazon.awssdk.services.dynamodb.model.BillingMode
-import software.amazon.awssdk.services.dynamodb.model.GlobalSecondaryIndex
-import software.amazon.awssdk.services.dynamodb.model.KeySchemaElement
-import software.amazon.awssdk.services.dynamodb.model.KeyType
-import software.amazon.awssdk.services.dynamodb.model.Projection
-import software.amazon.awssdk.services.dynamodb.model.ProjectionType
-import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException
-import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType
-import java.net.URI
+import org.junit.jupiter.api.Tag
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 /**
  * [AdminAuditLogRepository] against DynamoDB Local with the CDK key schema
- * (PK adminCustomerId, SK sk; targetIndex PK targetId, SK ts, ALL). Runs when
- * DYNAMODB_LOCAL_ENDPOINT is set, else skips:
- *   docker run -d -p 127.0.0.1:8000:8000 amazon/dynamodb-local
+ * (PK adminCustomerId, SK sk; targetIndex PK targetId, SK ts, ALL).
  */
+@Tag("contract")
 class AdminAuditLogLocalTest {
 
-    private val endpoint: String? = System.getenv("DYNAMODB_LOCAL_ENDPOINT")
     private lateinit var repository: AdminAuditLogRepository
 
     @BeforeEach
     fun setUp() {
-        assumeTrue(!endpoint.isNullOrBlank(), "DYNAMODB_LOCAL_ENDPOINT is not set")
-        val client = DynamoDbClient.builder()
-            .endpointOverride(URI(endpoint!!))
-            .region(Region.US_EAST_1)
-            .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("local", "local")))
-            .build()
-        try {
-            client.deleteTable { it.tableName(ADMIN_AUDIT_LOG_TABLE) }
-        } catch (_: ResourceNotFoundException) {
-        }
-        fun attr(name: String) = AttributeDefinition.builder().attributeName(name).attributeType(ScalarAttributeType.S).build()
-        fun key(name: String, type: KeyType) = KeySchemaElement.builder().attributeName(name).keyType(type).build()
-        client.createTable { t ->
-            t.tableName(ADMIN_AUDIT_LOG_TABLE).billingMode(BillingMode.PAY_PER_REQUEST)
-                .attributeDefinitions(attr("adminCustomerId"), attr("sk"), attr("targetId"), attr("ts"))
-                .keySchema(key("adminCustomerId", KeyType.HASH), key("sk", KeyType.RANGE))
-                .globalSecondaryIndexes(
-                    GlobalSecondaryIndex.builder().indexName(ADMIN_AUDIT_LOG_TARGET_INDEX)
-                        .keySchema(key("targetId", KeyType.HASH), key("ts", KeyType.RANGE))
-                        .projection(Projection.builder().projectionType(ProjectionType.ALL).build())
-                        .build()
-                )
-        }
-        repository = AdminAuditLogRepository(client)
+        DynamoDbLocal.recreate(ADMIN_AUDIT_LOG_TABLE)
+        repository = AdminAuditLogRepository(DynamoDbLocal.client)
     }
 
     private fun entry(admin: String, ts: String, requestId: String, target: String?) = AdminAuditEntry(
