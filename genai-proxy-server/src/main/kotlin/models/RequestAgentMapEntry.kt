@@ -3,6 +3,10 @@ package com.genflowly.models
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
+/** The label a map row carries for logs: the agent's name, or the request type when it has none. */
+fun mapKeyFor(graphName: String?, requestType: RequestType): String =
+    graphName?.takeIf { it.isNotBlank() } ?: "Custom${requestType.name}"
+
 /** One row of the RequestAgentMap table: (scope, requestType) → agent graph. */
 @Serializable
 data class RequestAgentMapEntry(

@@ -9,6 +9,7 @@ import com.genflowly.messages.invalidInput
 import com.genflowly.messages.requireInput
 import com.genflowly.models.RequestAgentMapEntry
 import com.genflowly.models.RequestType
+import com.genflowly.models.mapKeyFor
 import com.genflowly.models.api.CustomerRequestAgentStatus
 import com.genflowly.models.api.GetCustomerRequestAgentsResponse
 import com.genflowly.models.api.PutCustomerRequestAgentRequest
@@ -126,7 +127,4 @@ class CustomerRequestAgentMapService(
         logger.info { "Customer $customerId removed their $requestType mapping" }
     }
 
-    /** Customers don't manage map keys — derive one from the agent name. */
-    private fun mapKeyFor(graphName: String?, requestType: RequestType): String =
-        graphName?.takeIf { it.isNotBlank() } ?: "Custom${requestType.name}"
 }

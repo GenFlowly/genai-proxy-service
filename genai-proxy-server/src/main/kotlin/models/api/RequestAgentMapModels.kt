@@ -7,7 +7,8 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class PutRequestAgentMapRequest(
-    val mapKey: String,
+    /** Label for logs. Derived from the agent name when left out. */
+    val mapKey: String? = null,
     val graphId: String,
     val enabled: Boolean = true
 )
