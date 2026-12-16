@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
-import { useAuth0 } from '@auth0/auth0-react'
+import { useEffect, useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { AIVendor } from '../constants/vendors'
 import { useVendorDisplayNames } from '../lib/vendorNames'
 import { REQUEST_TYPE_VARIABLES, RequestType } from '../constants/requestTypes'
@@ -9,9 +9,9 @@ import {
     RequestAgentMapStatus,
 } from '../models/requestAgents.models'
 import { InstructionResponse } from '../models/instructions.models'
-import { getCustomerInstructions } from '../services/instructionsService'
-import { getSystemVendorModels } from '../services/systemApiKeysService'
+import { queries } from '../api/queries'
 import { createAgent, updateAgent } from '../services/requestAgentsService'
+import { useToast } from '../shell/ToastContext'
 
 type CreateAgentForm = {
     name: string
@@ -66,10 +66,24 @@ export default function AgentManager({
     onCancel: () => void
     onChanged: () => Promise<void> | void
 }) {
-    const { getAccessTokenSilently } = useAuth0()
     const vendorDisplayName = useVendorDisplayNames()
+    const { showToast, showError } = useToast()
+    const instructionsQuery = useQuery(queries.instructions())
 
-    const [instructions, setInstructions] = useState<InstructionResponse[]>([])
+    // Only instructions this account created (shared/public ones from other
+    // customers are not prompt-template candidates), latest version of each
+    const instructions = useMemo(() => {
+        const latestById = new Map<string, InstructionResponse>()
+        for (const instruction of instructionsQuery.data?.instructions ?? []) {
+            if (instruction.role !== 'OWNER') continue
+            const existing = latestById.get(instruction.id)
+            if (!existing || instruction.version > existing.version) {
+                latestById.set(instruction.id, instruction)
+            }
+        }
+        return [...latestById.values()].sort((a, b) => a.name.localeCompare(b.name))
+    }, [instructionsQuery.data])
+
     const [form, setForm] = useState<CreateAgentForm>(emptyCreateForm())
     const updateForm = (patch: Partial<CreateAgentForm>) =>
         setForm((prev) => ({ ...prev, ...patch }))
@@ -82,60 +96,13 @@ export default function AgentManager({
         maxTokens: number | null
     } | null>(null)
     const [creating, setCreating] = useState(false)
-    const [createMessage, setCreateMessage] = useState<string | null>(null)
-    const [createMessageKind, setCreateMessageKind] = useState<'success' | 'error' | null>(null)
-    const [vendorModels, setVendorModels] = useState<Record<string, string[]>>({})
-
-    const loadInstructions = useCallback(async () => {
-        try {
-            const token = await getAccessTokenSilently()
-            const response = await getCustomerInstructions(token)
-            // Only instructions this account created — shared/public ones from
-            // other customers are not prompt-template candidates
-            const owned = response.instructions.filter(
-                (instruction) => instruction.role === 'OWNER'
-            )
-            // Latest version per instruction id
-            const latestById = new Map<string, InstructionResponse>()
-            for (const instruction of owned) {
-                const existing = latestById.get(instruction.id)
-                if (!existing || instruction.version > existing.version) {
-                    latestById.set(instruction.id, instruction)
-                }
-            }
-            setInstructions(
-                [...latestById.values()].sort((a, b) => a.name.localeCompare(b.name))
-            )
-        } catch {
-            // The dropdown stays empty and creation is effectively disabled.
-        }
-    }, [getAccessTokenSilently])
-
-    useEffect(() => {
-        void loadInstructions()
-    }, [loadInstructions])
-
-    const loadModelsForVendor = useCallback(
-        async (vendor: string) => {
-            if (!vendor) return
-            try {
-                const token = await getAccessTokenSilently()
-                const response = await getSystemVendorModels(token, vendor)
-                setVendorModels((prev) => ({ ...prev, [vendor]: response.models }))
-            } catch {
-                // No system key for this vendor (or fetch failed) — the model
-                // field stays free-text, which is all we need.
-                setVendorModels((prev) => ({ ...prev, [vendor]: [] }))
-            }
-        },
-        [getAccessTokenSilently]
-    )
+    // No system key for the vendor (or a failed fetch) leaves the list empty:
+    // the model field stays free-text, which is all it needs.
+    const vendorModels = useQuery({ ...queries.systemVendorModels(form.vendor), enabled: form.vendor !== '' })
 
     // Sync the form with the agent the parent wants edited (or reset to
     // create mode when it clears).
     useEffect(() => {
-        setCreateMessage(null)
-        setCreateMessageKind(null)
         if (!editingAgent) {
             setEditing(null)
             setForm(emptyCreateForm())
@@ -163,8 +130,7 @@ export default function AgentManager({
             thinkingLevel: config.thinking_level ?? '',
             inputTemplate: config.input_template ?? '',
         })
-        if (config.model_preference?.vendor) void loadModelsForVendor(config.model_preference.vendor)
-    }, [editingAgent, loadModelsForVendor])
+    }, [editingAgent])
 
     /** GENERATION node config JSON for the current form (snake_case wire shape). */
     const composeNodeConfig = (): string => {
@@ -183,17 +149,13 @@ export default function AgentManager({
     const handleSubmitAgent = async () => {
         if (!form.name.trim() || !form.instructionId) return
         if (form.vendor && !form.model.trim()) {
-            setCreateMessage('Pick a model for the selected vendor (or clear the vendor)')
-            setCreateMessageKind('error')
+            showToast('Pick a model for the selected vendor (or clear the vendor)')
             return
         }
         setCreating(true)
-        setCreateMessage(null)
-        setCreateMessageKind(null)
         try {
-            const token = await getAccessTokenSilently()
             if (editing) {
-                await updateAgent(token, editing.graphId, {
+                await updateAgent(editing.graphId, {
                     name: form.name.trim(),
                     nodes: [
                         {
@@ -203,11 +165,9 @@ export default function AgentManager({
                         },
                     ],
                 })
-                setCreateMessage(
-                    `Agent ${editing.graphId} updated — mapped request types pick it up within ~1 minute`
-                )
+                showToast(`Agent ${editing.graphId} updated — mapped request types pick it up within ~1 minute`)
             } else {
-                const created = await createAgent(token, {
+                const created = await createAgent({
                     name: form.name.trim(),
                     instructionId: form.instructionId,
                     outputFormat: form.outputFormat,
@@ -217,15 +177,11 @@ export default function AgentManager({
                     thinkingLevel: form.thinkingLevel || null,
                     inputTemplate: form.inputTemplate,
                 })
-                setCreateMessage(
-                    `Agent created: ${created.graphId} — map it on the Default Actions Mapping page`
-                )
+                showToast(`Agent created: ${created.graphId} — map it on the Default Actions Mapping page`)
             }
-            setCreateMessageKind('success')
             await onChanged()
         } catch (e) {
-            setCreateMessage(e instanceof Error ? e.message : 'Failed to save agent')
-            setCreateMessageKind('error')
+            showError(e, 'Failed to save agent')
         } finally {
             setCreating(false)
         }
@@ -278,10 +234,7 @@ export default function AgentManager({
                     <select
                         value={form.vendor}
                         disabled={creating}
-                        onChange={(e) => {
-                            updateForm({ vendor: e.target.value, model: '' })
-                            if (!vendorModels[e.target.value]) void loadModelsForVendor(e.target.value)
-                        }}
+                        onChange={(e) => updateForm({ vendor: e.target.value, model: '' })}
                     >
                         <option value="">Platform default (persona: system failover)</option>
                         {Object.values(AIVendor).map((vendor) => (
@@ -318,7 +271,7 @@ export default function AgentManager({
                             onChange={(e) => updateForm({ model: e.target.value })}
                         />
                         <datalist id="request-agent-model-options">
-                            {(vendorModels[form.vendor] ?? []).map((model) => (
+                            {(vendorModels.data ?? []).map((model) => (
                                 <option key={model} value={model} />
                             ))}
                         </datalist>
@@ -366,9 +319,6 @@ export default function AgentManager({
                     Cancel
                 </button>
             </div>
-            {createMessage && (
-                <div className={`row-message ${createMessageKind ?? ''}`}>{createMessage}</div>
-            )}
         </div>
     )
 }

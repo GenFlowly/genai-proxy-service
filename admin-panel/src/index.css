@@ -1,24 +1,15 @@
+/* This stylesheet's palette, drawn from the component library's theme tokens so it follows the
+   light / dark choice. */
 :root {
-    color-scheme: light dark;
-    --bg: #f6f7f9;
-    --surface: #ffffff;
-    --border: #d9dde3;
-    --text: #1c2530;
-    --text-muted: #5c6773;
-    --accent: #2563eb;
-    --accent-hover: #1d4ed8;
-    --danger: #dc2626;
-    --success: #059669;
-}
-
-@media (prefers-color-scheme: dark) {
-    :root {
-        --bg: #12161c;
-        --surface: #1b212a;
-        --border: #313a46;
-        --text: #e7ebf0;
-        --text-muted: #9aa5b1;
-    }
+    --bg: var(--color-background);
+    --surface: var(--color-surface);
+    --border: var(--color-border);
+    --text: var(--color-text-primary);
+    --text-muted: var(--color-text-muted);
+    --accent: var(--color-primary);
+    --accent-hover: var(--color-primary-hover);
+    --danger: var(--color-danger);
+    --success: var(--color-success);
 }
 
 * {
@@ -102,7 +93,7 @@ body {
     font-weight: 600;
 }
 
-main {
+.app-body > main {
     flex: 1;
     min-width: 0;
     padding: 1.5rem;
@@ -111,7 +102,7 @@ main {
     flex-direction: column;
 }
 
-main > .page {
+.app-body > main > .page {
     flex: 1;
     display: flex;
     flex-direction: column;
@@ -277,7 +268,9 @@ main > .page {
     outline-offset: -1px;
 }
 
-button {
+/* Buttons of the pages not yet rebuilt on the shell (AdminPage wraps them in .legacy-page); the
+   shell's and the library's own buttons never see these rules. */
+:where(.legacy-page) button {
     padding: 0.5rem 1rem;
     border-radius: 8px;
     border: 1px solid var(--border);
@@ -287,22 +280,22 @@ button {
     cursor: pointer;
 }
 
-button:disabled {
+:where(.legacy-page) button:disabled {
     opacity: 0.5;
     cursor: default;
 }
 
-button.primary {
+:where(.legacy-page) button.primary {
     background: var(--accent);
     border-color: var(--accent);
     color: #fff;
 }
 
-button.primary:not(:disabled):hover {
+:where(.legacy-page) button.primary:not(:disabled):hover {
     background: var(--accent-hover);
 }
 
-button.danger {
+:where(.legacy-page) button.danger {
     color: var(--danger);
     border-color: var(--danger);
     background: transparent;

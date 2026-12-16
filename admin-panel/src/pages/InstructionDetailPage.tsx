@@ -1,74 +1,63 @@
-import { useCallback, useEffect, useState } from 'react'
-import { useAuth0 } from '@auth0/auth0-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { InstructionEditor } from '@genflowly/component-library'
+import { queries } from '../api/queries'
 import {
     createInstruction,
     deleteInstruction,
-    getCustomerInstructions,
     shareInstructionPublic,
 } from '../services/instructionsService'
-import { InstructionResponse } from '../models/instructions.models'
+import AdminPage from '../shell/AdminPage'
+import { useConfirm } from '../shell/ConfirmContext'
+import { useToast } from '../shell/ToastContext'
 
 export default function InstructionDetailPage() {
-    const { getAccessTokenSilently } = useAuth0()
     const navigate = useNavigate()
+    const queryClient = useQueryClient()
+    const confirm = useConfirm()
+    const { showToast, showError } = useToast()
     const { instructionId } = useParams<{ instructionId: string }>()
     const isNew = instructionId === 'new'
 
     const [name, setName] = useState('')
     const [instruction, setInstruction] = useState('')
     const [saving, setSaving] = useState(false)
-    const [error, setError] = useState<string | null>(null)
-    // Version history of the loaded instruction, newest first
-    const [versions, setVersions] = useState<InstructionResponse[]>([])
-    const [versionsLoading, setVersionsLoading] = useState(false)
-    const [versionsError, setVersionsError] = useState(false)
     const [selectedVersion, setSelectedVersion] = useState<number | null>(null)
+    const instructionsQuery = useQuery({ ...queries.instructions(), enabled: !isNew })
 
-    const loadVersions = useCallback(async (id: string) => {
-        setVersionsLoading(true)
-        setVersionsError(false)
-        try {
-            const token = await getAccessTokenSilently()
-            const response = await getCustomerInstructions(token)
-            const history = response.instructions
-                .filter((i) => i.id === id)
-                .sort((a, b) => b.version - a.version)
-            setVersions(history)
-            return history
-        } catch {
-            setVersionsError(true)
-            return []
-        } finally {
-            setVersionsLoading(false)
-        }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [])
+    // Version history of the loaded instruction, newest first
+    const versions = useMemo(() => {
+        if (isNew || !instructionsQuery.data) return []
+        return instructionsQuery.data.instructions
+            .filter((i) => i.id === instructionId)
+            .sort((a, b) => b.version - a.version)
+    }, [isNew, instructionsQuery.data, instructionId])
+    const latest = versions[0]
 
-    // Load the instruction (latest version) when the route changes
+    // Fill the fields from the latest version when the route or the stored latest changes
+    const filledFrom = useRef<string | null>(null)
     useEffect(() => {
-        setSelectedVersion(null)
-        setError(null)
-        if (isNew || !instructionId) {
+        if (isNew) {
+            filledFrom.current = null
+            setSelectedVersion(null)
             setName('')
             setInstruction('')
-            setVersions([])
             return
         }
-        void loadVersions(instructionId).then((history) => {
-            const latest = history[0]
-            if (latest) {
-                setName(latest.name ?? '')
-                setInstruction(latest.instruction)
-            }
-        })
-    }, [instructionId, isNew, loadVersions])
+        if (!latest) return
+        const key = `${latest.id}:${latest.version}`
+        if (filledFrom.current === key) return
+        filledFrom.current = key
+        setSelectedVersion(null)
+        setName(latest.name ?? '')
+        setInstruction(latest.instruction)
+    }, [isNew, latest])
 
     const currentVersion =
         (selectedVersion !== null
             ? versions.find((v) => v.version === selectedVersion)
-            : undefined) ?? versions[0]
+            : undefined) ?? latest
 
     const handleSelectVersion = (version: number) => {
         const match = versions.find((v) => v.version === version)
@@ -81,28 +70,26 @@ export default function InstructionDetailPage() {
     const handleSave = async () => {
         const trimmed = instruction.trim()
         if (!trimmed) {
-            setError('Instruction text is required')
+            showToast('Instruction text is required')
             return
         }
         setSaving(true)
-        setError(null)
         try {
-            const token = await getAccessTokenSilently()
-            const response = await createInstruction(token, {
+            const response = await createInstruction({
                 instruction: trimmed,
                 instructionName: name.trim() || undefined,
                 existingInstructionId: isNew ? undefined : instructionId,
             })
             // Public by default: share the new instruction with "PUBLIC"
-            await shareInstructionPublic(token, response.id)
+            await shareInstructionPublic(response.id)
             setSelectedVersion(null)
+            showToast(isNew ? 'Instruction saved' : `Saved version ${response.version}`)
+            await queryClient.invalidateQueries({ queryKey: queries.instructions().queryKey })
             if (isNew || response.id !== instructionId) {
                 navigate(`/instructions/${response.id}`, { replace: true })
-            } else {
-                void loadVersions(response.id)
             }
         } catch (e) {
-            setError(e instanceof Error ? e.message : 'Failed to save instruction')
+            showError(e, 'Failed to save instruction')
         } finally {
             setSaving(false)
         }
@@ -110,28 +97,35 @@ export default function InstructionDetailPage() {
 
     const handleDelete = async () => {
         if (!instructionId || isNew) return
-        if (!window.confirm('Delete this instruction and all its versions? This cannot be undone.')) return
+        const confirmed = await confirm({
+            title: `Delete ${currentVersion?.name || 'this instruction'}?`,
+            message: 'The instruction and all its versions are deleted. This cannot be undone.',
+            confirmWord: 'DELETE',
+            confirmLabel: 'Delete instruction',
+        })
+        if (!confirmed) return
         setSaving(true)
-        setError(null)
         try {
-            const token = await getAccessTokenSilently()
-            await deleteInstruction(token, instructionId)
+            await deleteInstruction(instructionId)
+            showToast('Instruction deleted')
+            await queryClient.invalidateQueries({ queryKey: queries.instructions().queryKey })
             navigate('/instructions')
         } catch (e) {
-            setError(e instanceof Error ? e.message : 'Failed to delete instruction')
+            showError(e, 'Failed to delete instruction')
             setSaving(false)
         }
     }
 
+    const title = isNew ? 'New public instruction' : currentVersion?.name || 'Edit public instruction'
+
     return (
-        <section className="page">
-            <div className="page-title-row">
-                <h2>{isNew ? 'New public instruction' : currentVersion?.name || 'Edit public instruction'}</h2>
-                <button onClick={() => navigate('/instructions')}>← All instructions</button>
-            </div>
-
-            {error && <div className="banner error">{error}</div>}
-
+        <AdminPage
+            title={title}
+            subtitle={currentVersion ? `Instructions · v${currentVersion.version}` : 'Instructions'}
+            crumbs={[{ label: title }]}
+            width="full"
+            data-testid="instruction-detail-page"
+        >
             <div className="instruction-editor-container">
                 <InstructionEditor
                     name={name}
@@ -150,8 +144,8 @@ export default function InstructionDetailPage() {
                     }))}
                     selectedVersion={selectedVersion ?? versions[0]?.version}
                     onSelectVersion={handleSelectVersion}
-                    versionsLoading={versionsLoading}
-                    versionsError={versionsError}
+                    versionsLoading={!isNew && instructionsQuery.isPending}
+                    versionsError={!isNew && instructionsQuery.isError}
                     icon={currentVersion?.icon || undefined}
                     color={currentVersion?.color || undefined}
                     role={currentVersion?.role}
@@ -163,6 +157,6 @@ export default function InstructionDetailPage() {
                     }}
                 />
             </div>
-        </section>
+        </AdminPage>
     )
 }

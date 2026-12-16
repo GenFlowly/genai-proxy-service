@@ -3,6 +3,10 @@ import { config } from './env'
 const BASE = config.backend.baseUrl
 const API_PREFIX = '/api/v1'
 
+/**
+ * The proxy's URLs. Path segments are encoded: a graph id comes from the page URL, so a crafted
+ * link must not steer a call, made with the admin's token, to another path.
+ */
 export const endpoints = {
     onboardCustomer: `${BASE}${API_PREFIX}/onboard`,
     createInstruction: `${BASE}${API_PREFIX}/instruction`,
@@ -10,10 +14,10 @@ export const endpoints = {
     shareInstruction: `${BASE}${API_PREFIX}/instruction/share`,
     systemApiKeys: `${BASE}${API_PREFIX}/admin/system-api-keys`,
     systemApiKeyConfig: `${BASE}${API_PREFIX}/admin/system-api-keys/config`,
-    systemApiKey: (aiVendor: string) => `${BASE}${API_PREFIX}/admin/system-api-keys/${aiVendor}`,
+    systemApiKey: (aiVendor: string) => `${BASE}${API_PREFIX}/admin/system-api-keys/${encodeURIComponent(aiVendor)}`,
     systemApiKeyModels: (aiVendor: string) => `${BASE}${API_PREFIX}/admin/system-api-keys/models?aiVendor=${encodeURIComponent(aiVendor)}`,
     agents: `${BASE}${API_PREFIX}/agents`,
-    agent: (graphId: string) => `${BASE}${API_PREFIX}/agents/${graphId}`,
+    agent: (graphId: string) => `${BASE}${API_PREFIX}/agents/${encodeURIComponent(graphId)}`,
     requestAgentMap: `${BASE}${API_PREFIX}/admin/request-agent-map`,
     vendorAllowlist: `${BASE}${API_PREFIX}/admin/vendor-allowlist`,
     adminReports: `${BASE}${API_PREFIX}/admin/reports`,
@@ -22,5 +26,5 @@ export const endpoints = {
     usageRateCard: `${BASE}${API_PREFIX}/admin/usage-rate-card`,
     defaultGraph: `${BASE}${API_PREFIX}/admin/default-graph`,
     requestAgentMapEntry: (requestType: string) =>
-        `${BASE}${API_PREFIX}/admin/request-agent-map/${requestType}`,
+        `${BASE}${API_PREFIX}/admin/request-agent-map/${encodeURIComponent(requestType)}`,
 }

@@ -1,0 +1,52 @@
+import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
+import { getCustomerInstructions } from '../services/instructionsService'
+import { getAgents, getRequestAgentMap } from '../services/requestAgentsService'
+import { getAgentGraph, getDefaultGraph } from '../services/defaultGraphService'
+import { getVendorAllowlist } from '../services/vendorAllowlistService'
+import { getSystemApiKeyStatuses, getSystemVendorModels } from '../services/systemApiKeysService'
+import { getUsageRateCard } from '../services/usageRateCardService'
+import { listContentReports, ReportStatus } from '../services/reportsService'
+
+/**
+ * Every read the panel makes, as react-query options: one cache entry per resource, shared by
+ * every page and the sidebar counts, so a resource two screens need is fetched once.
+ */
+export const queries = {
+    instructions: () => queryOptions({ queryKey: ['instructions'], queryFn: getCustomerInstructions }),
+    agents: () => queryOptions({ queryKey: ['agents'], queryFn: getAgents }),
+    requestAgentMap: () => queryOptions({ queryKey: ['request-agent-map'], queryFn: getRequestAgentMap }),
+    defaultGraph: () => queryOptions({ queryKey: ['default-graph'], queryFn: getDefaultGraph }),
+    agentGraph: (graphId: string) =>
+        queryOptions({ queryKey: ['agent-graph', graphId], queryFn: () => getAgentGraph(graphId) }),
+    /** Also the provider catalog's display names, which change rarely. */
+    vendorAllowlist: () =>
+        queryOptions({ queryKey: ['vendor-allowlist'], queryFn: getVendorAllowlist, staleTime: 5 * 60_000 }),
+    systemApiKeys: () => queryOptions({ queryKey: ['system-api-keys'], queryFn: getSystemApiKeyStatuses }),
+    /** A vendor's models under the system key; a vendor without one answers an error, read as no models. */
+    systemVendorModels: (vendor: string) =>
+        queryOptions({
+            queryKey: ['system-vendor-models', vendor],
+            queryFn: async () => {
+                try {
+                    return (await getSystemVendorModels(vendor)).models
+                } catch {
+                    return [] as string[]
+                }
+            },
+            staleTime: 5 * 60_000,
+        }),
+    usageRateCard: () => queryOptions({ queryKey: ['usage-rate-card'], queryFn: getUsageRateCard }),
+    reports: (status: ReportStatus) =>
+        infiniteQueryOptions({
+            queryKey: ['reports', status],
+            queryFn: ({ pageParam }) => listContentReports(status, pageParam),
+            initialPageParam: null as string | null,
+            getNextPageParam: (last) => last.nextCursor ?? undefined,
+        }),
+    /** The sidebar's open-report count: one report's worth of the list, for its openCount. */
+    openReportsCount: () =>
+        queryOptions({
+            queryKey: ['reports', 'open-count'],
+            queryFn: async () => (await listContentReports('OPEN', null, 1)).openCount,
+        }),
+}

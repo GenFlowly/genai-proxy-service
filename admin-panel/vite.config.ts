@@ -4,6 +4,8 @@ import react from '@vitejs/plugin-react'
 export default defineConfig({
     plugins: [react()],
     server: {
-        port: 3001,
+        // The Auth0 application lists http://localhost:4000 as a callback and web origin
+        port: 4000,
+        strictPort: true,
     },
 })

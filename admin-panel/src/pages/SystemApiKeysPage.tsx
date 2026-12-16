@@ -1,134 +1,100 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { useAuth0 } from '@auth0/auth0-react'
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { VendorApiKeysManager, VendorApiKeyRowData } from '@genflowly/component-library'
 import { AIVendor } from '../constants/vendors'
 import { useVendorDisplayNames } from '../lib/vendorNames'
-import { AIVendorAPIKeyStatus } from '../models/systemApiKeys.models'
+import { queries } from '../api/queries'
 import {
     deleteSystemApiKey,
-    getSystemApiKeyStatuses,
-    getSystemVendorModels,
     storeSystemApiKey,
     storeSystemVendorConfig,
 } from '../services/systemApiKeysService'
+import AdminPage from '../shell/AdminPage'
+import { useConfirm } from '../shell/ConfirmContext'
+import { useToast } from '../shell/ToastContext'
 
-type ModelsState = { models: string[]; loading: boolean }
+const VENDORS = Object.values(AIVendor)
 
 export default function SystemApiKeysPage() {
-    const { getAccessTokenSilently } = useAuth0()
+    const queryClient = useQueryClient()
+    const confirm = useConfirm()
+    const { showError } = useToast()
     const vendorDisplayName = useVendorDisplayNames()
-    const [statuses, setStatuses] = useState<AIVendorAPIKeyStatus[]>([])
-    const [loading, setLoading] = useState(true)
-    const [loadError, setLoadError] = useState<string | null>(null)
-    const [modelsByVendor, setModelsByVendor] = useState<Record<string, ModelsState>>({})
-    // Vendors whose model list has been requested this session (avoid refetch loops)
-    const modelsRequestedRef = useRef<Set<string>>(new Set())
+    const { data, isPending } = useQuery(queries.systemApiKeys())
+    const statuses = data?.apiKeyStatuses ?? []
+    const validVendors = new Set(statuses.filter((status) => status.isAPIKeyValid).map((status) => status.aiVendor))
+    // Each keyed vendor's models load side by side, not one after another
+    const models = useQueries({
+        queries: VENDORS.map((vendor) => ({ ...queries.systemVendorModels(vendor), enabled: validVendors.has(vendor) })),
+    })
 
-    const loadModels = useCallback(
-        async (vendor: AIVendor) => {
-            setModelsByVendor((prev) => ({
-                ...prev,
-                [vendor]: { models: prev[vendor]?.models ?? [], loading: true },
-            }))
-            try {
-                const token = await getAccessTokenSilently()
-                const response = await getSystemVendorModels(token, vendor)
-                setModelsByVendor((prev) => ({
-                    ...prev,
-                    [vendor]: { models: response.models, loading: false },
-                }))
-            } catch {
-                setModelsByVendor((prev) => ({
-                    ...prev,
-                    [vendor]: { models: prev[vendor]?.models ?? [], loading: false },
-                }))
-            }
-        },
-        [getAccessTokenSilently]
-    )
+    const refreshVendor = (vendor: string) => Promise.all([
+        queryClient.invalidateQueries({ queryKey: queries.systemApiKeys().queryKey }),
+        queryClient.invalidateQueries({ queryKey: queries.systemVendorModels(vendor).queryKey }),
+    ])
 
-    const refresh = useCallback(async () => {
-        setLoadError(null)
+    /** Reports the failure with its request id, then lets the card show it on its row. */
+    const reported = async <T,>(action: () => Promise<T>): Promise<T> => {
         try {
-            const token = await getAccessTokenSilently()
-            const response = await getSystemApiKeyStatuses(token)
-            setStatuses(response.apiKeyStatuses)
-
-            for (const status of response.apiKeyStatuses) {
-                const vendor = status.aiVendor
-                if (status.isAPIKeyValid && !modelsRequestedRef.current.has(vendor)) {
-                    modelsRequestedRef.current.add(vendor)
-                    void loadModels(vendor)
-                }
-            }
-        } catch (e) {
-            setLoadError(e instanceof Error ? e.message : 'Failed to load key statuses')
-        } finally {
-            setLoading(false)
+            return await action()
+        } catch (error) {
+            showError(error)
+            throw error
         }
-    }, [getAccessTokenSilently, loadModels])
-
-    useEffect(() => {
-        void refresh()
-    }, [refresh])
-
-    const handleSaveKey = async (vendor: string, apiKey: string) => {
-        const token = await getAccessTokenSilently()
-        const response = await storeSystemApiKey(token, { aiVendor: vendor as AIVendor, apiKey })
-        if (response.apiKeyStatus.updateSuccessful) {
-            // Reload models with the new key
-            modelsRequestedRef.current.add(vendor)
-            void loadModels(vendor as AIVendor)
-            await refresh()
-        }
-        return { success: !!response.apiKeyStatus.updateSuccessful }
     }
+
+    const handleSaveKey = (vendor: string, apiKey: string) => reported(async () => {
+        const response = await storeSystemApiKey({ aiVendor: vendor as AIVendor, apiKey })
+        if (response.apiKeyStatus.updateSuccessful) await refreshVendor(vendor)
+        return { success: !!response.apiKeyStatus.updateSuccessful }
+    })
 
     const handleDeleteKey = async (vendor: string) => {
-        if (!window.confirm(`Remove the system ${vendorDisplayName(vendor)} API key?`)) {
-            return false
-        }
-        const token = await getAccessTokenSilently()
-        await deleteSystemApiKey(token, vendor as AIVendor)
-        modelsRequestedRef.current.delete(vendor)
-        setModelsByVendor((prev) => ({ ...prev, [vendor]: { models: [], loading: false } }))
-        await refresh()
+        const name = vendorDisplayName(vendor)
+        const confirmed = await confirm({
+            title: `Remove the system ${name} API key?`,
+            message: `Customers on the platform default stop reaching ${name} until a new key is saved.`,
+            confirmWord: 'REMOVE',
+            confirmLabel: 'Remove key',
+        })
+        if (!confirmed) return false
+        await reported(() => deleteSystemApiKey(vendor as AIVendor))
+        await refreshVendor(vendor)
     }
 
-    const handleSaveConfig = async (vendor: string, model: string, priority: number) => {
-        const token = await getAccessTokenSilently()
-        await storeSystemVendorConfig(token, { aiVendor: vendor as AIVendor, model, priority })
-        await refresh()
-    }
+    const handleSaveConfig = (vendor: string, model: string, priority: number) => reported(async () => {
+        await storeSystemVendorConfig({ aiVendor: vendor as AIVendor, model, priority })
+        await queryClient.invalidateQueries({ queryKey: queries.systemApiKeys().queryKey })
+    })
 
-    const rows: VendorApiKeyRowData[] = Object.values(AIVendor).map((vendor) => {
+    const rows: VendorApiKeyRowData[] = VENDORS.map((vendor, index) => {
         const status = statuses.find((s) => s.aiVendor === vendor)
+        const keySet = status?.status === 'API key is valid'
         return {
             vendor,
             label: vendorDisplayName(vendor),
-            keySet: status?.status === 'API key is valid',
+            keySet,
             savedModel: status?.selectedModel ?? null,
             savedPriority: status?.priority ?? null,
-            models: modelsByVendor[vendor]?.models ?? [],
-            modelsLoading: modelsByVendor[vendor]?.loading ?? false,
+            models: validVendors.has(vendor) ? models[index].data ?? [] : [],
+            modelsLoading: validVendors.has(vendor) && models[index].isFetching,
         }
     })
 
-    if (loading) return <div className="centered">Loading key statuses…</div>
-
     return (
-        <section className="page">
-            <h2>System AI Vendor API Keys</h2>
-
-            {loadError && <div className="banner error">{loadError}</div>}
-
-            <VendorApiKeysManager
-                rows={rows}
-                onSaveKey={handleSaveKey}
-                onDeleteKey={handleDeleteKey}
-                onSaveConfig={handleSaveConfig}
-                data-testid="system-api-keys"
-            />
-        </section>
+        <AdminPage title="System AI Vendor API Keys" data-testid="system-api-keys-page">
+            {isPending ? (
+                <p className="page-description">Loading key statuses…</p>
+            ) : !data ? (
+                <p className="page-description">The key statuses could not be loaded.</p>
+            ) : (
+                <VendorApiKeysManager
+                    rows={rows}
+                    onSaveKey={handleSaveKey}
+                    onDeleteKey={handleDeleteKey}
+                    onSaveConfig={handleSaveConfig}
+                    data-testid="system-api-keys"
+                />
+            )}
+        </AdminPage>
     )
 }

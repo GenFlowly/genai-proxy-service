@@ -1,20 +1,17 @@
+// Stylesheets first: the panel's own CSS modules then load after the library's and win ties
+import '@genflowly/component-library/dist/main.css'
+import './index.css'
+import './shell/base.css'
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { Auth0Provider } from '@auth0/auth0-react'
 import { BrowserRouter } from 'react-router-dom'
+import './i18n'
 import App from './App'
 import { config } from './config/env'
-import '@genflowly/component-library/dist/main.css'
-import './index.css'
+import { ThemeProvider, applyStoredTheme } from './shell/ThemeContext'
 
-// The component library themes via [data-theme] on <html> while this app's
-// own styles follow prefers-color-scheme, so mirror the OS scheme onto the
-// attribute to keep both in sync.
-const scheme = window.matchMedia('(prefers-color-scheme: dark)')
-const applyTheme = () =>
-    document.documentElement.setAttribute('data-theme', scheme.matches ? 'dark' : 'light')
-applyTheme()
-scheme.addEventListener('change', applyTheme)
+applyStoredTheme()
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
@@ -27,9 +24,11 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
             }}
             cacheLocation="localstorage"
         >
-            <BrowserRouter>
-                <App />
-            </BrowserRouter>
+            <ThemeProvider>
+                <BrowserRouter>
+                    <App />
+                </BrowserRouter>
+            </ThemeProvider>
         </Auth0Provider>
     </React.StrictMode>
 )

@@ -1,10 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useAuth0 } from '@auth0/auth0-react'
-import { AgentGraph, GraphEditor, InstructionOption } from '@genflowly/component-library'
-import { DefaultGraphResponse } from '../models/defaultGraph.models'
-import { getCustomerInstructions } from '../services/instructionsService'
+import { useMemo, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { AgentGraph, GraphEditor } from '@genflowly/component-library'
+import { queries } from '../api/queries'
 import {
-    getDefaultGraph,
     publishDefaultGraph,
     updateDefaultGraph,
 } from '../services/defaultGraphService'
@@ -17,6 +15,8 @@ import {
     makeGetModelsForVendor,
 } from '../lib/agentGraph'
 import { useVendorDisplayNames } from '../lib/vendorNames'
+import AdminPage from '../shell/AdminPage'
+import { useToast } from '../shell/ToastContext'
 
 /**
  * The System default graph on the visual editor. Unpublished: a blank canvas
@@ -24,52 +24,21 @@ import { useVendorDisplayNames } from '../lib/vendorNames'
  * partial PUT.
  */
 export default function DefaultGraphPage() {
-    const { getAccessTokenSilently } = useAuth0()
-
-    const [loading, setLoading] = useState(true)
-    const [loadError, setLoadError] = useState<string | null>(null)
-    const [graph, setGraph] = useState<DefaultGraphResponse | null>(null)
-    const [instructionOptions, setInstructionOptions] = useState<InstructionOption[]>([])
+    const queryClient = useQueryClient()
+    const { showToast, showError } = useToast()
+    // The graph and the instruction options load side by side
+    const graphQuery = useQuery(queries.defaultGraph())
+    const instructionsQuery = useQuery(queries.instructions())
     const [saving, setSaving] = useState(false)
-    const [saveError, setSaveError] = useState<string | null>(null)
-    const getModelsForVendor = useMemo(
-        () => makeGetModelsForVendor(getAccessTokenSilently),
-        [getAccessTokenSilently]
-    )
+    const getModelsForVendor = useMemo(() => makeGetModelsForVendor(queryClient), [queryClient])
     const vendorDisplayName = useVendorDisplayNames()
     const graphVendors = useMemo(() => makeGraphVendors(vendorDisplayName), [vendorDisplayName])
-
-    const refresh = useCallback(async () => {
-        setLoadError(null)
-        try {
-            const token = await getAccessTokenSilently()
-            setGraph(await getDefaultGraph(token))
-        } catch (e) {
-            setLoadError(e instanceof Error ? e.message : 'Failed to load the default graph')
-        } finally {
-            setLoading(false)
-        }
-    }, [getAccessTokenSilently])
-
-    useEffect(() => {
-        void refresh()
-    }, [refresh])
-
-    useEffect(() => {
-        let cancelled = false
-        ;(async () => {
-            try {
-                const token = await getAccessTokenSilently()
-                const response = await getCustomerInstructions(token)
-                if (!cancelled) setInstructionOptions(toInstructionOptions(response.instructions))
-            } catch {
-                // Non-fatal: the editor simply shows an empty instruction list.
-            }
-        })()
-        return () => {
-            cancelled = true
-        }
-    }, [getAccessTokenSilently])
+    const graph = graphQuery.data ?? null
+    // An instruction list that fails to load leaves the editor's list empty
+    const instructionOptions = useMemo(
+        () => toInstructionOptions(instructionsQuery.data?.instructions ?? []),
+        [instructionsQuery.data]
+    )
 
     // Memoized: the editor re-initializes (dropping unsaved work) whenever the
     // graph prop reference changes.
@@ -80,16 +49,15 @@ export default function DefaultGraphPage() {
 
     const handleSave = async (edited: AgentGraph) => {
         setSaving(true)
-        setSaveError(null)
         try {
-            const token = await getAccessTokenSilently()
             if (graph) {
                 const payload = diffGraphUpdate(graph, edited)
                 if (Object.keys(payload).length > 0) {
-                    setGraph(await updateDefaultGraph(token, payload))
+                    queryClient.setQueryData(queries.defaultGraph().queryKey, await updateDefaultGraph(payload))
+                    showToast('Default graph saved')
                 }
             } else {
-                await publishDefaultGraph(token, {
+                await publishDefaultGraph({
                     name: edited.name,
                     maxIterations: edited.maxIterations,
                     entryPoint: edited.entryPoint,
@@ -102,21 +70,25 @@ export default function DefaultGraphPage() {
                         config: node.config,
                     })),
                 })
-                await refresh()
+                showToast('Default graph published')
+                await queryClient.invalidateQueries({ queryKey: queries.defaultGraph().queryKey })
             }
         } catch (e) {
-            setSaveError(e instanceof Error ? e.message : 'Saving the default graph failed')
+            showError(e, 'Saving the default graph failed')
         } finally {
             setSaving(false)
         }
     }
 
-    if (loading) return <div className="centered">Loading default graph…</div>
-    if (loadError) return <div className="banner error">{loadError}</div>
+    const title = graph?.name ?? 'Default graph'
 
     return (
-        <>
-            <div className="graph-editor-shell">
+        <AdminPage title={title} crumbs={[{ label: title }]} width="full" data-testid="default-graph-page">
+            {graphQuery.isPending ? (
+                <p className="page-description">Loading default graph…</p>
+            ) : graphQuery.isError ? (
+                <p className="page-description">The default graph could not be loaded.</p>
+            ) : (
                 <GraphEditor
                     graph={editorGraph}
                     nodeCatalog={[]}
@@ -125,10 +97,9 @@ export default function DefaultGraphPage() {
                     vendors={graphVendors}
                     getModelsForVendor={getModelsForVendor}
                     saving={saving}
-                    errorMessage={saveError}
                     onSave={(edited) => void handleSave(edited)}
                 />
-            </div>
-        </>
+            )}
+        </AdminPage>
     )
 }

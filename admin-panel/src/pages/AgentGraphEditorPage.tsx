@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
-import { useAuth0 } from '@auth0/auth0-react'
-import { AgentGraph, GraphEditor, InstructionOption } from '@genflowly/component-library'
-import { DefaultGraphResponse } from '../models/defaultGraph.models'
-import { getCustomerInstructions } from '../services/instructionsService'
-import { getAgentGraph, updateAgentGraph } from '../services/defaultGraphService'
+import { useMemo, useState } from 'react'
+import { useParams } from 'react-router-dom'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { AgentGraph, GraphEditor } from '@genflowly/component-library'
+import { queries } from '../api/queries'
+import { updateAgentGraph } from '../services/defaultGraphService'
 import {
     CONDITION_OPTIONS,
     diffGraphUpdate,
@@ -14,57 +13,27 @@ import {
     makeGetModelsForVendor,
 } from '../lib/agentGraph'
 import { useVendorDisplayNames } from '../lib/vendorNames'
+import AdminPage from '../shell/AdminPage'
+import { useToast } from '../shell/ToastContext'
 
 /** Visual editor for one admin-owned agent graph (request agents etc.). */
 export default function AgentGraphEditorPage() {
-    const { graphId } = useParams<{ graphId: string }>()
-    const { getAccessTokenSilently } = useAuth0()
-
-    const [loading, setLoading] = useState(true)
-    const [loadError, setLoadError] = useState<string | null>(null)
-    const [graph, setGraph] = useState<DefaultGraphResponse | null>(null)
-    const [instructionOptions, setInstructionOptions] = useState<InstructionOption[]>([])
+    const { graphId = '' } = useParams<{ graphId: string }>()
+    const queryClient = useQueryClient()
+    const { showToast, showError } = useToast()
+    // The graph and the instruction options load side by side
+    const graphQuery = useQuery(queries.agentGraph(graphId))
+    const instructionsQuery = useQuery(queries.instructions())
     const [saving, setSaving] = useState(false)
-    const [saveError, setSaveError] = useState<string | null>(null)
-    const getModelsForVendor = useMemo(
-        () => makeGetModelsForVendor(getAccessTokenSilently),
-        [getAccessTokenSilently]
-    )
+    const getModelsForVendor = useMemo(() => makeGetModelsForVendor(queryClient), [queryClient])
     const vendorDisplayName = useVendorDisplayNames()
     const graphVendors = useMemo(() => makeGraphVendors(vendorDisplayName), [vendorDisplayName])
-
-    const refresh = useCallback(async () => {
-        if (!graphId) return
-        setLoadError(null)
-        try {
-            const token = await getAccessTokenSilently()
-            setGraph(await getAgentGraph(token, graphId))
-        } catch (e) {
-            setLoadError(e instanceof Error ? e.message : `Failed to load agent ${graphId}`)
-        } finally {
-            setLoading(false)
-        }
-    }, [getAccessTokenSilently, graphId])
-
-    useEffect(() => {
-        void refresh()
-    }, [refresh])
-
-    useEffect(() => {
-        let cancelled = false
-        ;(async () => {
-            try {
-                const token = await getAccessTokenSilently()
-                const response = await getCustomerInstructions(token)
-                if (!cancelled) setInstructionOptions(toInstructionOptions(response.instructions))
-            } catch {
-                // Non-fatal: the editor simply shows an empty instruction list.
-            }
-        })()
-        return () => {
-            cancelled = true
-        }
-    }, [getAccessTokenSilently])
+    const graph = graphQuery.data ?? null
+    // An instruction list that fails to load leaves the editor's list empty
+    const instructionOptions = useMemo(
+        () => toInstructionOptions(instructionsQuery.data?.instructions ?? []),
+        [instructionsQuery.data]
+    )
 
     const editorGraph: AgentGraph | null = useMemo(
         () => (graph ? toEditorGraph(graph) : null),
@@ -76,29 +45,26 @@ export default function AgentGraphEditorPage() {
         const payload = diffGraphUpdate(graph, edited)
         if (Object.keys(payload).length === 0) return
         setSaving(true)
-        setSaveError(null)
         try {
-            const token = await getAccessTokenSilently()
-            setGraph(await updateAgentGraph(token, graphId, payload))
+            queryClient.setQueryData(queries.agentGraph(graphId).queryKey, await updateAgentGraph(graphId, payload))
+            showToast('Agent saved')
+            await queryClient.invalidateQueries({ queryKey: queries.agents().queryKey })
         } catch (e) {
-            setSaveError(e instanceof Error ? e.message : 'Saving the agent failed')
+            showError(e, 'Saving the agent failed')
         } finally {
             setSaving(false)
         }
     }
 
-    if (loading) return <div className="centered">Loading agent…</div>
-    if (loadError) return <div className="banner error">{loadError}</div>
-    if (!editorGraph) return null
+    const title = graph?.name ?? graphId
 
     return (
-        <>
-            <div className="editor-topbar">
-                <Link to="/default-agents" className="back-link">
-                    ← All agents
-                </Link>
-            </div>
-            <div className="graph-editor-shell">
+        <AdminPage title={title} crumbs={[{ label: title }]} width="full" data-testid="agent-graph-editor-page">
+            {graphQuery.isPending ? (
+                <p className="page-description">Loading agent…</p>
+            ) : !editorGraph ? (
+                <p className="page-description">The agent {graphId} could not be loaded.</p>
+            ) : (
                 <GraphEditor
                     graph={editorGraph}
                     nodeCatalog={[]}
@@ -107,10 +73,9 @@ export default function AgentGraphEditorPage() {
                     vendors={graphVendors}
                     getModelsForVendor={getModelsForVendor}
                     saving={saving}
-                    errorMessage={saveError}
                     onSave={(edited) => void handleSave(edited)}
                 />
-            </div>
-        </>
+            )}
+        </AdminPage>
     )
 }

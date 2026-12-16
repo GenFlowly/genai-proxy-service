@@ -1,17 +1,7 @@
-import { useCallback, useEffect, useSyncExternalStore } from 'react'
-import { useAuth0 } from '@auth0/auth0-react'
-import { getVendorAllowlist, GetVendorAllowlistResponse } from '../services/vendorAllowlistService'
+import { useCallback } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { queries } from '../api/queries'
 import { catalogIdFor, fallbackVendorDisplayName } from '../constants/vendors'
-
-let cache: GetVendorAllowlistResponse | null = null
-let inFlight: Promise<void> | null = null
-const listeners = new Set<() => void>()
-
-const subscribe = (listener: () => void): (() => void) => {
-    listeners.add(listener)
-    return () => listeners.delete(listener)
-}
-const getSnapshot = () => cache
 
 /**
  * Vendor display names from the backend provider catalog — the single
@@ -19,23 +9,11 @@ const getSnapshot = () => cache
  * to the admin panel via the vendor-allowlist endpoint). Returns a lookup
  * accepting either a stored vendor id ("OPENAI", "groq") or a catalog id
  * ("openai"); until the catalog is available it falls back to a
- * title-cased id.
+ * title-cased id. The catalog is the vendor allowlist's cached read, shared
+ * with the Vendor allowlist page.
  */
 export function useVendorDisplayNames(): (vendorId: string) => string {
-    const { getAccessTokenSilently } = useAuth0()
-    const catalog = useSyncExternalStore(subscribe, getSnapshot)
-
-    useEffect(() => {
-        if (cache || inFlight) return
-        inFlight = (async () => {
-            try {
-                cache = await getVendorAllowlist(await getAccessTokenSilently())
-                listeners.forEach((l) => l())
-            } catch { /* keep fallback names; a later mount retries */ } finally {
-                inFlight = null
-            }
-        })()
-    }, [getAccessTokenSilently])
+    const { data: catalog } = useQuery(queries.vendorAllowlist())
 
     return useCallback((vendorId: string) => {
         const catalogId = catalogIdFor(vendorId)

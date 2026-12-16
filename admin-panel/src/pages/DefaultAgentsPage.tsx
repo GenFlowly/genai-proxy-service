@@ -1,13 +1,15 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { useAuth0 } from '@auth0/auth0-react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Grid, GridCol } from '@genflowly/component-library'
-import { DefaultGraphResponse } from '../models/defaultGraph.models'
-import { AgentResponse, RequestAgentMapStatus } from '../models/requestAgents.models'
-import { getDefaultGraph } from '../services/defaultGraphService'
-import { deleteAgent, getAgents, getRequestAgentMap } from '../services/requestAgentsService'
+import { queries } from '../api/queries'
+import { AgentResponse } from '../models/requestAgents.models'
+import { deleteAgent } from '../services/requestAgentsService'
 import { REQUEST_TYPE_LABELS, RequestType } from '../constants/requestTypes'
 import AgentManager, { generationNode } from '../components/AgentManager'
+import AdminPage from '../shell/AdminPage'
+import { useConfirm } from '../shell/ConfirmContext'
+import { useToast } from '../shell/ToastContext'
 
 // ── Node type display helpers (mirrors the customer app's Agents page) ────────
 
@@ -43,40 +45,25 @@ const CATEGORY_LABELS: Record<string, string> = {
  * Actions Mapping page.
  */
 export default function DefaultAgentsPage() {
-    const { getAccessTokenSilently } = useAuth0()
-
-    const [loading, setLoading] = useState(true)
-    const [loadError, setLoadError] = useState<string | null>(null)
-    const [defaultGraph, setDefaultGraph] = useState<DefaultGraphResponse | null>(null)
-    const [mapStatuses, setMapStatuses] = useState<RequestAgentMapStatus[]>([])
-    const [agents, setAgents] = useState<AgentResponse[]>([])
+    const queryClient = useQueryClient()
+    const confirm = useConfirm()
+    const { showToast, showError } = useToast()
+    // The three reads go out together; the page waits for all of them
+    const graphQuery = useQuery(queries.defaultGraph())
+    const mapQuery = useQuery(queries.requestAgentMap())
+    const agentsQuery = useQuery(queries.agents())
     const [formOpen, setFormOpen] = useState(false)
     const [editingAgent, setEditingAgent] = useState<AgentResponse | null>(null)
-    const [actionMessage, setActionMessage] = useState<string | null>(null)
-    const [actionMessageKind, setActionMessageKind] = useState<'success' | 'error' | null>(null)
 
-    const refresh = useCallback(async () => {
-        setLoadError(null)
-        try {
-            const token = await getAccessTokenSilently()
-            const [graph, map, agentsResponse] = await Promise.all([
-                getDefaultGraph(token),
-                getRequestAgentMap(token),
-                getAgents(token),
-            ])
-            setDefaultGraph(graph)
-            setMapStatuses(map.entries)
-            setAgents(agentsResponse.agents)
-        } catch (e) {
-            setLoadError(e instanceof Error ? e.message : 'Failed to load agents')
-        } finally {
-            setLoading(false)
-        }
-    }, [getAccessTokenSilently])
+    const defaultGraph = graphQuery.data ?? null
+    const mapStatuses = mapQuery.data?.entries ?? []
+    const agents = agentsQuery.data?.agents ?? []
 
-    useEffect(() => {
-        void refresh()
-    }, [refresh])
+    // Creating, editing or deleting an agent changes the agents and what the actions map to
+    const refresh = () => Promise.all([
+        queryClient.invalidateQueries({ queryKey: queries.agents().queryKey }),
+        queryClient.invalidateQueries({ queryKey: queries.requestAgentMap().queryKey }),
+    ])
 
     /** Default-action labels this agent currently serves (via the map). */
     const servedActions = (graphId: string): string[] =>
@@ -92,8 +79,6 @@ export default function DefaultAgentsPage() {
     const startEdit = (agent: AgentResponse) => {
         setEditingAgent(agent)
         setFormOpen(true)
-        setActionMessage(null)
-        setActionMessageKind(null)
     }
 
     const closeForm = () => {
@@ -103,26 +88,32 @@ export default function DefaultAgentsPage() {
 
     const handleDelete = async (agent: AgentResponse) => {
         const mappedTo = servedActions(agent.graphId)
-        const warning = mappedTo.length
-            ? `\n\nWARNING: it currently serves ${mappedTo.join(', ')} — those fall back to the bundled defaults.`
-            : ''
-        if (!window.confirm(`Delete agent "${agent.name}" (${agent.graphId})?${warning}`)) return
-        setActionMessage(null)
-        setActionMessageKind(null)
+        const confirmed = await confirm({
+            title: `Delete agent "${agent.name}"?`,
+            message: (
+                <>
+                    <p>The agent {agent.graphId} is deleted. This cannot be undone.</p>
+                    {mappedTo.length > 0 && (
+                        <p>It currently serves {mappedTo.join(', ')}; those fall back to the bundled defaults.</p>
+                    )}
+                </>
+            ),
+            confirmWord: 'DELETE',
+            confirmLabel: 'Delete agent',
+        })
+        if (!confirmed) return
         try {
-            const token = await getAccessTokenSilently()
-            await deleteAgent(token, agent.graphId)
+            await deleteAgent(agent.graphId)
             if (editingAgent?.graphId === agent.graphId) closeForm()
-            setActionMessage(`Agent ${agent.graphId} deleted`)
-            setActionMessageKind('success')
+            showToast(`Agent ${agent.graphId} deleted`)
             await refresh()
         } catch (e) {
-            setActionMessage(e instanceof Error ? e.message : 'Failed to delete agent')
-            setActionMessageKind('error')
+            showError(e, 'Failed to delete agent')
         }
     }
 
-    if (loading) return <div className="centered">Loading agents…</div>
+    const loading = graphQuery.isPending || mapQuery.isPending || agentsQuery.isPending
+    const loadFailed = !loading && (!agentsQuery.data || !mapQuery.data || graphQuery.isError)
 
     // The customer-chat default graph is an agent too — include it as a card
     // even when the agents endpoint doesn't return it.
@@ -148,149 +139,156 @@ export default function DefaultAgentsPage() {
     }
 
     return (
-        <section className="page">
-            <div className="agents-header">
-                <div>
-                    <h1 className="agents-title">Agents</h1>
-                    <p className="agents-subtitle">
-                        System-published agents. Assign them to actions on the{' '}
-                        <Link to="/mappings">Default Actions Mapping</Link> page.
-                    </p>
-                </div>
-                <span className="agent-card-actions">
-                    <button
-                        className="primary"
-                        onClick={() => {
-                            setEditingAgent(null)
-                            setFormOpen((open) => !open || editingAgent !== null)
-                            setActionMessage(null)
-                            setActionMessageKind(null)
-                        }}
-                    >
-                        ＋ New agent
-                    </button>
-                </span>
-            </div>
+        <AdminPage
+            title="Agents"
+            subtitle={agentsQuery.data ? `${cards.length} System agents` : undefined}
+            width="wide"
+            data-testid="default-agents-page"
+        >
+            {loading ? (
+                <p className="page-description">Loading agents…</p>
+            ) : loadFailed ? (
+                <p className="page-description">The agents could not be loaded.</p>
+            ) : (
+                <section>
+                    <div className="agents-header">
+                        <div>
+                            <p className="agents-subtitle">
+                                System-published agents. Assign them to actions on the{' '}
+                                <Link to="/mappings">Default Actions Mapping</Link> page.
+                            </p>
+                        </div>
+                        <span className="agent-card-actions">
+                            <button
+                                className="primary"
+                                onClick={() => {
+                                    setEditingAgent(null)
+                                    setFormOpen((open) => !open || editingAgent !== null)
+                                }}
+                            >
+                                ＋ New agent
+                            </button>
+                        </span>
+                    </div>
 
-            {loadError && <div className="banner error">{loadError}</div>}
-            {actionMessage && (
-                <div className={`row-message ${actionMessageKind ?? ''}`}>{actionMessage}</div>
-            )}
+                    {formOpen && (
+                        <AgentManager
+                            editingAgent={editingAgent}
+                            mapEntries={mapStatuses}
+                            onCancel={closeForm}
+                            onChanged={async () => {
+                                await refresh()
+                            }}
+                        />
+                    )}
 
-            {formOpen && (
-                <AgentManager
-                    editingAgent={editingAgent}
-                    mapEntries={mapStatuses}
-                    onCancel={closeForm}
-                    onChanged={refresh}
-                />
-            )}
+                    <Grid data-testid="agents-grid">
+                        {cards.map((agent) => {
+                            const isChatDefault = agent.graphId === defaultGraphId
+                            const actions = servedActions(agent.graphId)
+                            const editable = generationNode(agent) !== null
+                            const editorTarget = isChatDefault
+                                ? '/default-agents/default-graph'
+                                : `/default-agents/agent/${agent.graphId}`
+                            return (
+                                <GridCol key={agent.graphId} span={12} md={6} lg={4}>
+                                <div
+                                    className={`agent-card ${isChatDefault ? 'is-default' : ''}`}
+                                >
+                                    <div className="agent-card-header">
+                                        <div className="agent-card-title-row">
+                                            <span className="agent-card-icon">🤖</span>
+                                            <div>
+                                                <h2 className="agent-card-name">{agent.name}</h2>
+                                                <span className="agent-card-meta">
+                                                    {agent.nodes.length} node(s) · max {agent.maxIterations}{' '}
+                                                    iteration(s)
+                                                </span>
+                                            </div>
+                                        </div>
+                                        <div className="agent-card-actions">
+                                            {isChatDefault && (
+                                                <span className="agent-badge default">Conversation Default Agent</span>
+                                            )}
+                                            <span className="agent-badge">
+                                                {CATEGORY_LABELS[agent.category ?? 'CONVERSATION'] ?? agent.category}
+                                            </span>
+                                            {actions.map((label) => (
+                                                <span className="agent-badge action" key={label}>
+                                                    {label}
+                                                </span>
+                                            ))}
+                                            {!isChatDefault && actions.length === 0 && (
+                                                <span className="agent-badge">Unassigned</span>
+                                            )}
+                                        </div>
+                                    </div>
 
-            <Grid data-testid="agents-grid">
-                {cards.map((agent) => {
-                    const isChatDefault = agent.graphId === defaultGraphId
-                    const actions = servedActions(agent.graphId)
-                    const editable = generationNode(agent) !== null
-                    const editorTarget = isChatDefault
-                        ? '/default-agents/default-graph'
-                        : `/default-agents/agent/${agent.graphId}`
-                    return (
-                        <GridCol key={agent.graphId} span={12} md={6} lg={4}>
-                        <div
-                            className={`agent-card ${isChatDefault ? 'is-default' : ''}`}
-                        >
-                            <div className="agent-card-header">
-                                <div className="agent-card-title-row">
-                                    <span className="agent-card-icon">🤖</span>
-                                    <div>
-                                        <h2 className="agent-card-name">{agent.name}</h2>
-                                        <span className="agent-card-meta">
-                                            {agent.nodes.length} node(s) · max {agent.maxIterations}{' '}
-                                            iteration(s)
+                                    <div className="agent-pipeline">
+                                        {agent.nodes.map((node, idx) => {
+                                            const meta = getNodeMeta(node.nodeType)
+                                            return (
+                                                <React.Fragment key={node.nodeId}>
+                                                    <div className="agent-pipeline-node">
+                                                        <span
+                                                            className="agent-node-icon"
+                                                            style={{
+                                                                background: `${meta.color}22`,
+                                                                borderColor: `${meta.color}55`,
+                                                            }}
+                                                        >
+                                                            {meta.icon}
+                                                        </span>
+                                                        <span className="agent-node-name">
+                                                            {node.name || meta.label}
+                                                        </span>
+                                                        <span className="agent-node-type">{meta.label}</span>
+                                                    </div>
+                                                    {idx < agent.nodes.length - 1 && (
+                                                        <div className="agent-pipeline-arrow">↓</div>
+                                                    )}
+                                                </React.Fragment>
+                                            )
+                                        })}
+                                    </div>
+
+                                    <div className="agent-card-footer">
+                                        <Link to={editorTarget} className="back-link">
+                                            Open in graph editor →
+                                        </Link>
+                                        <span className="agent-card-actions">
+                                            {editable && (
+                                                <button
+                                                    className="agent-edit-btn"
+                                                    onClick={() => startEdit(agent)}
+                                                >
+                                                    ✏️ Edit
+                                                </button>
+                                            )}
+                                            {!isChatDefault && (
+                                                <button
+                                                    className="agent-edit-btn danger"
+                                                    onClick={() => void handleDelete(agent)}
+                                                >
+                                                    Delete
+                                                </button>
+                                            )}
                                         </span>
                                     </div>
                                 </div>
-                                <div className="agent-card-actions">
-                                    {isChatDefault && (
-                                        <span className="agent-badge default">Conversation Default Agent</span>
-                                    )}
-                                    <span className="agent-badge">
-                                        {CATEGORY_LABELS[agent.category ?? 'CONVERSATION'] ?? agent.category}
-                                    </span>
-                                    {actions.map((label) => (
-                                        <span className="agent-badge action" key={label}>
-                                            {label}
-                                        </span>
-                                    ))}
-                                    {!isChatDefault && actions.length === 0 && (
-                                        <span className="agent-badge">Unassigned</span>
-                                    )}
-                                </div>
-                            </div>
+                                </GridCol>
+                            )
+                        })}
+                    </Grid>
 
-                            <div className="agent-pipeline">
-                                {agent.nodes.map((node, idx) => {
-                                    const meta = getNodeMeta(node.nodeType)
-                                    return (
-                                        <React.Fragment key={node.nodeId}>
-                                            <div className="agent-pipeline-node">
-                                                <span
-                                                    className="agent-node-icon"
-                                                    style={{
-                                                        background: `${meta.color}22`,
-                                                        borderColor: `${meta.color}55`,
-                                                    }}
-                                                >
-                                                    {meta.icon}
-                                                </span>
-                                                <span className="agent-node-name">
-                                                    {node.name || meta.label}
-                                                </span>
-                                                <span className="agent-node-type">{meta.label}</span>
-                                            </div>
-                                            {idx < agent.nodes.length - 1 && (
-                                                <div className="agent-pipeline-arrow">↓</div>
-                                            )}
-                                        </React.Fragment>
-                                    )
-                                })}
-                            </div>
-
-                            <div className="agent-card-footer">
-                                <Link to={editorTarget} className="back-link">
-                                    Open in graph editor →
-                                </Link>
-                                <span className="agent-card-actions">
-                                    {editable && (
-                                        <button
-                                            className="agent-edit-btn"
-                                            onClick={() => startEdit(agent)}
-                                        >
-                                            ✏️ Edit
-                                        </button>
-                                    )}
-                                    {!isChatDefault && (
-                                        <button
-                                            className="agent-edit-btn danger"
-                                            onClick={() => void handleDelete(agent)}
-                                        >
-                                            Delete
-                                        </button>
-                                    )}
-                                </span>
-                            </div>
-                        </div>
-                        </GridCol>
-                    )
-                })}
-            </Grid>
-
-            {!defaultGraph && (
-                <p className="agents-subtitle">
-                    No customer-chat default graph published yet —{' '}
-                    <Link to="/default-agents/default-graph">create it in the graph editor</Link>.
-                </p>
+                    {!defaultGraph && (
+                        <p className="agents-subtitle">
+                            No customer-chat default graph published yet —{' '}
+                            <Link to="/default-agents/default-graph">create it in the graph editor</Link>.
+                        </p>
+                    )}
+                </section>
             )}
-        </section>
+        </AdminPage>
     )
 }

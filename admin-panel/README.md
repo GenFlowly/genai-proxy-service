@@ -79,7 +79,7 @@ In the Auth0 dashboard (same tenant as the react app), create a new
 **Single Page Application** for the admin panel:
 
 - Allowed Callback URLs / Logout URLs / Web Origins: wherever the panel is
-  served (e.g. `http://localhost:3001`).
+  served (e.g. `http://localhost:4000`, the dev server's fixed port).
 - No client secret is used anywhere — SPAs are public clients.
 - Do **not** reuse the react-app clientId: the whole account separation hinges
   on the two apps having distinct clientIds (distinct `azp` values).
@@ -116,7 +116,10 @@ VITE_AUTH0_DOMAIN=auth.genflowly.com
 VITE_AUTH0_CLIENT_ID=<admin-panel Auth0 clientId>   # NOT the react-app one
 VITE_AUTH0_AUDIENCE=https://api-development.genflowly.com
 VITE_BACKEND_URL=http://127.0.0.1:8080
+VITE_ENV_LABEL=Local   # optional: the stage shown in the navbar pill
 ```
+
+The deploy workflows set `VITE_ENV_LABEL` per stage (`Development`, `Production`).
 
 ### 4. Configure the backend
 
@@ -172,7 +175,7 @@ All JWT-only (Auth0) and restricted to admins:
 ```bash
 npm install
 cp .env.example .env.local   # fill in Auth0 + backend URL
-npm start                    # http://localhost:3001
+npm start                    # http://localhost:4000 (strictPort: fails instead of moving)
 ```
 
 `npm run build` type-checks and produces a production bundle in `dist/`.

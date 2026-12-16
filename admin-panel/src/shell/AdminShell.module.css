@@ -1,0 +1,90 @@
+/* The web app's chat-page layout (AgentsPage.module.scss .layout/.main, AppFooter.module.scss). */
+.app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+    background-color: var(--color-background);
+    color: var(--color-text-primary);
+}
+
+.layout {
+    position: relative;
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    gap: 8px;
+    padding: 8px;
+    overflow: hidden;
+    background-color: var(--color-background);
+}
+
+.main {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid var(--color-border);
+    border-radius: var(--widget-radius);
+    background-color: var(--color-background);
+}
+
+.dock {
+    flex: none;
+    width: 300px;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.dock[hidden] {
+    display: none;
+}
+
+.footer {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 16px;
+    height: 22px;
+    padding: 0 12px;
+    border-top: 1px solid var(--color-border);
+    background-color: var(--color-background);
+    color: var(--color-text-muted);
+    font-size: 0.6875rem;
+    white-space: nowrap;
+}
+
+:global([data-theme='dark']) .footer {
+    border-top-color: rgba(255, 255, 255, 0.09);
+    background-color: var(--color-canvas);
+    color: #b9bcc2;
+}
+
+/* 📱 The page runs full screen under the floating header; content starts below its bar. */
+.phone {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    height: 100svh;
+    overflow: hidden;
+    background-color: var(--color-background);
+    color: var(--color-text-primary);
+}
+
+.phoneBody {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding-top: var(--mobile-header-height);
+    /* The pages' side gutter on a phone, as the design draws it */
+    --mobile-content-inset: 12px;
+}

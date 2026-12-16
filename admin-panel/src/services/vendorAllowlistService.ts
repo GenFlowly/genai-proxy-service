@@ -1,4 +1,5 @@
 import { endpoints } from '../config/endpoints'
+import { apiFetch } from '../api/client'
 
 export interface VendorAllowlistEntry {
     /** Provider catalog id (LiteLLM id, e.g. "openai", "xai") */
@@ -15,37 +16,10 @@ export interface GetVendorAllowlistResponse {
     configured: boolean
 }
 
-async function assertOk(response: Response, action: string): Promise<void> {
-    if (response.ok) return
-    if (response.status === 403) {
-        throw new Error('Admin access required — your account is not on the admin allowlist.')
-    }
-    if (response.status === 400) {
-        const reason = await response
-            .json()
-            .then((body) => body?.error as string | undefined)
-            .catch(() => undefined)
-        if (reason) throw new Error(reason)
-    }
-    throw new Error(`${action} failed: ${response.status} ${response.statusText}`)
+export function getVendorAllowlist(): Promise<GetVendorAllowlistResponse> {
+    return apiFetch<GetVendorAllowlistResponse>(endpoints.vendorAllowlist)
 }
 
-export async function getVendorAllowlist(token: string): Promise<GetVendorAllowlistResponse> {
-    const response = await fetch(endpoints.vendorAllowlist, {
-        headers: { Authorization: `Bearer ${token}` },
-    })
-    await assertOk(response, 'Loading vendor allowlist')
-    return response.json()
-}
-
-export async function putVendorAllowlist(token: string, allowedVendors: string[]): Promise<void> {
-    const response = await fetch(endpoints.vendorAllowlist, {
-        method: 'PUT',
-        headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ allowedVendors }),
-    })
-    await assertOk(response, 'Saving vendor allowlist')
+export async function putVendorAllowlist(allowedVendors: string[]): Promise<void> {
+    await apiFetch(endpoints.vendorAllowlist, { method: 'PUT', body: { allowedVendors } })
 }
