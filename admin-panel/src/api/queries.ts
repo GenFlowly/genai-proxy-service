@@ -2,7 +2,7 @@ import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 import { getCustomerInstructions } from '../services/instructionsService'
 import { getAgents, getRequestAgentMap } from '../services/requestAgentsService'
 import { getAgentGraph, getDefaultGraph } from '../services/defaultGraphService'
-import { getVendorAllowlist } from '../services/vendorAllowlistService'
+import { getVendorAllowlist, getVendorModels } from '../services/vendorAllowlistService'
 import { getProviderCatalog, getSystemApiKeyUsage, getSystemVendorModels, listSystemApiKeys } from '../services/systemApiKeysService'
 import { SystemKeyKind } from '../models/systemApiKeys.models'
 import { getUsageRateCard } from '../services/usageRateCardService'
@@ -31,6 +31,9 @@ export const queries = {
     /** Also the provider catalog's display names, which change rarely. */
     vendorAllowlist: () =>
         queryOptions({ queryKey: ['vendor-allowlist'], queryFn: getVendorAllowlist, staleTime: 5 * 60_000 }),
+    /** One vendor's catalog models with the model catalog's rates; a rates refresh invalidates it. */
+    vendorModels: (vendor: string) =>
+        queryOptions({ queryKey: ['vendor-models', vendor], queryFn: () => getVendorModels(vendor), staleTime: 5 * 60_000 }),
     /** The platform keys of one kind; every key change invalidates the 'system-api-keys' prefix. */
     systemApiKeys: (kind: SystemKeyKind) =>
         queryOptions({ queryKey: ['system-api-keys', kind], queryFn: () => listSystemApiKeys(kind) }),

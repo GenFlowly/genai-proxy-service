@@ -42,11 +42,13 @@ export const endpoints = {
     agent: (graphId: string) => `${BASE}${API_PREFIX}/agents/${encodeURIComponent(graphId)}`,
     requestAgentMap: `${BASE}${API_PREFIX}/admin/request-agent-map`,
     vendorAllowlist: `${BASE}${API_PREFIX}/admin/vendor-allowlist`,
+    vendorAllowlistModels: (vendor: string) => `${BASE}${API_PREFIX}/admin/vendor-allowlist/models?vendor=${encodeURIComponent(vendor)}`,
     adminReports: `${BASE}${API_PREFIX}/admin/reports`,
     adminReport: (entityId: string, reporterCustomerId: string) =>
         `${BASE}${API_PREFIX}/admin/reports/${encodeURIComponent(entityId)}/${encodeURIComponent(reporterCustomerId)}`,
     usageRateCard: `${BASE}${API_PREFIX}/admin/usage-rate-card`,
-    modelCatalogRefresh: `${BASE}${API_PREFIX}/admin/model-catalog/refresh`,
+    modelCatalogRefresh: (vendor?: string) =>
+        `${BASE}${API_PREFIX}/admin/model-catalog/refresh${vendor ? `?vendor=${encodeURIComponent(vendor)}` : ''}`,
     defaultGraph: `${BASE}${API_PREFIX}/admin/default-graph`,
     requestAgentMapEntry: (requestType: string) =>
         `${BASE}${API_PREFIX}/admin/request-agent-map/${encodeURIComponent(requestType)}`,

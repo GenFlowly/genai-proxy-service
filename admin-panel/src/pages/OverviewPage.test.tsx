@@ -36,7 +36,7 @@ describe('the Overview page', () => {
         expect(await screen.findByRole('heading', { level: 1, name: 'Overview' })).toBeInTheDocument()
         await waitFor(() => expect(tile('system-keys')).toHaveTextContent('System keys1 of 3'))
         expect(tile('system-keys')).toHaveTextContent('Anthropic, Gemini not set')
-        expect(tile('vendors')).toHaveTextContent('Vendors visible1 of 2Allowlist saved')
+        expect(tile('vendors')).toHaveTextContent('Vendors visible2 of 3Allowlist saved')
         await waitFor(() => expect(tile('open-reports')).toHaveTextContent('Open reports3'))
         expect(tile('default-actions')).toHaveTextContent('Default actions1 of 1All mapped')
         await waitFor(() => expect(tile('agents')).toHaveTextContent('Agents2'))

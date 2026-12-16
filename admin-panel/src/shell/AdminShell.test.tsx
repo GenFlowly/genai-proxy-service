@@ -19,7 +19,7 @@ const PAGES: { path: string; title: string; crumbs: string[]; row: string }[] = 
     { path: '/customers', title: 'Customers', crumbs: ['Customers'], row: 'customers' },
     { path: '/system-api-keys', title: 'LLM keys', crumbs: ['System API keys', 'LLM'], row: 'keys-llm' },
     { path: '/system-api-keys/embeddings', title: 'Embedding keys', crumbs: ['System API keys', 'Embeddings'], row: 'keys-embeddings' },
-    { path: '/vendor-allowlist', title: 'Allowlist AI Vendors', crumbs: ['Providers', 'Vendor allowlist'], row: 'vendor-allowlist' },
+    { path: '/vendor-allowlist', title: 'Vendor allowlist', crumbs: ['Providers', 'Vendor allowlist'], row: 'vendor-allowlist' },
     { path: '/usage-rate-card', title: 'Usage rate card', crumbs: ['Usage rate card'], row: 'usage-rate-card' },
     { path: '/reports', title: 'Reports', crumbs: ['Reports'], row: 'reports' },
     { path: '/maintenance', title: 'Maintenance', crumbs: ['Maintenance'], row: 'maintenance' },
@@ -203,7 +203,7 @@ describe('the admin shell on a phone', () => {
         expect(within(menu).getByTestId('phone-menu-stage')).toHaveTextContent('api-development.genflowly.com')
         await user.click(within(menu).getByTestId('nav-row-vendor-allowlist'))
         expect(screen.queryByTestId('phone-menu')).not.toBeInTheDocument()
-        await waitFor(() => expect(screen.getByTestId('mobile-header-title')).toHaveTextContent('Allowlist AI Vendors'))
+        await waitFor(() => expect(screen.getByTestId('mobile-header-title')).toHaveTextContent('Vendor allowlist'))
     })
 
     it('opens the page knowledge from the header info button', async () => {

@@ -29,6 +29,7 @@ const SERVER_MESSAGES: Record<string, string> = {
     ADMIN_RATE_CARD_CATEGORY_UNKNOWN: "Unknown category '{category}'. Expected one of: {categories}",
     ADMIN_RATE_KEY_BLANK: 'The rate key must not be blank',
     ADMIN_VENDOR_IDS_UNKNOWN: 'Unknown vendor id(s): {vendorIds}',
+    ADMIN_VENDOR_MODELS_UNKNOWN: '{vendor} doesn’t list these models: {models}',
     ADMIN_RATE_LIMITED: 'Too many admin requests. Try again shortly.',
 
     UNSUPPORTED_KIND: '{kind} keys can’t be added yet',

@@ -193,6 +193,35 @@ export function customerUsage(customerId: string, from: string, to: string) {
     }
 }
 
+/** The vendor allowlist as the proxy answers it: OpenAI visible with two of its models picked, Anthropic hidden, Groq visible with every model. */
+export const vendorAllowlist = {
+    configured: true,
+    updatedAt: '2026-12-09T10:00:00Z',
+    updatedBy: 'CUADMIN',
+    vendors: [
+        { id: 'openai', displayName: 'OpenAI', native: true, allowed: true, models: ['gpt-5.4', 'gpt-5.4-mini'], modelCount: 4, pricingUrl: 'https://openai.com/api/pricing/' },
+        { id: 'anthropic', displayName: 'Anthropic', native: true, allowed: false, models: [], modelCount: 2, pricingUrl: 'https://docs.claude.com/en/docs/about-claude/pricing' },
+        { id: 'groq', displayName: 'Groq', native: false, allowed: true, models: [], modelCount: 1, pricingUrl: null },
+    ],
+}
+
+/** Each vendor's catalog models with their rates, as GET /admin/vendor-allowlist/models answers. */
+export const vendorModels: Record<string, unknown[]> = {
+    openai: [
+        { name: 'gpt-5.4', supportsTools: true, supportsVision: true, supportsPdfInput: true, maxInputTokens: 1_050_000, inputCostPerMTok: 2.5, outputCostPerMTok: 15 },
+        { name: 'gpt-5.4-mini', supportsTools: true, supportsVision: true, supportsPdfInput: false, maxInputTokens: 400_000, inputCostPerMTok: 0.25, outputCostPerMTok: 2 },
+        { name: 'gpt-4o-2024-08-06', supportsTools: true, supportsVision: true, supportsPdfInput: false, maxInputTokens: 128_000, inputCostPerMTok: 2.5, outputCostPerMTok: 10 },
+        { name: 'gpt-4', supportsTools: true, supportsVision: false, supportsPdfInput: false, maxInputTokens: 8_192, inputCostPerMTok: 30, outputCostPerMTok: 60 },
+    ],
+    anthropic: [
+        { name: 'claude-opus-5-5', supportsTools: true, supportsVision: true, supportsPdfInput: true, maxInputTokens: 1_000_000, inputCostPerMTok: 5, outputCostPerMTok: 25 },
+        { name: 'claude-haiku-5-5', supportsTools: true, supportsVision: true, supportsPdfInput: true, maxInputTokens: 1_000_000, inputCostPerMTok: 0.1, outputCostPerMTok: 0.5 },
+    ],
+    groq: [
+        { name: 'llama-4', supportsTools: true, supportsVision: false, supportsPdfInput: false, maxInputTokens: 131_072, inputCostPerMTok: null, outputCostPerMTok: null },
+    ],
+}
+
 /** A working backend for every page the panel has today. */
 export function adminRoutes(): Record<string, MockRoute> {
     return {
@@ -210,14 +239,13 @@ export function adminRoutes(): Record<string, MockRoute> {
                 ],
             },
         },
-        'GET /api/v1/admin/vendor-allowlist': {
-            body: {
-                configured: true,
-                vendors: [
-                    { id: 'openai', displayName: 'OpenAI', native: true, allowed: true },
-                    { id: 'anthropic', displayName: 'Anthropic', native: true, allowed: false },
-                ],
-            },
+        'GET /api/v1/admin/vendor-allowlist': { body: vendorAllowlist },
+        'GET /api/v1/admin/vendor-allowlist/models': ({ url }) => {
+            const vendor = url.searchParams.get('vendor') ?? ''
+            const models = vendorModels[vendor]
+            return models
+                ? { body: { vendor, models, ratesAsOf: '2026-12-15T06:00:00Z' } }
+                : { status: 400, body: { error: `Unknown vendor id(s): ${vendor}`, code: 'ADMIN_VENDOR_IDS_UNKNOWN', params: { vendorIds: vendor } } }
         },
         'GET /api/v1/admin/paygo-limits': {
             body: { free: freeCaps, defaults: freeCaps, configured: true, updatedAt: '2026-12-15T10:00:00Z', updatedBy: 'CUADMIN' },
