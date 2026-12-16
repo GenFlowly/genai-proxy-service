@@ -118,6 +118,11 @@
     gap: 6px;
 }
 
+/* The library's PillButton may shrink below its label in a flex row; a row's buttons keep their width. */
+.acts > button {
+    flex: none;
+}
+
 .table td.wrap {
     max-width: 240px;
     white-space: normal;

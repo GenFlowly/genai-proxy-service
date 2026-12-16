@@ -1,9 +1,15 @@
-/* The heading's Export CSV sits at its right end, after the chips. */
+/* The heading's Export CSV sits at its right end, after the chips, at its full width. */
 .headActions {
     display: inline-flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     align-items: center;
     gap: 8px;
     margin-left: auto;
+}
+
+.headActions > * {
+    flex: none;
 }
 
 .mono {

@@ -1,9 +1,18 @@
-/* The heading's buttons sit at its right end, after the status pills. */
+/*
+ * The heading's buttons sit at its right end, after the status pills. The library's PillButton
+ * may shrink below its label in a flex row, so the buttons keep their width and wrap instead.
+ */
 .headActions {
     display: inline-flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     align-items: center;
     gap: 8px;
     margin-left: auto;
+}
+
+.headActions > * {
+    flex: none;
 }
 
 /* 📱 The filter field and the full-width Add key above the cards. */

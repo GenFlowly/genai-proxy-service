@@ -1,8 +1,16 @@
 /* The key pages' parts the library has no component for: inline forms, the empty line, the dock's list. */
 .cardHint {
     display: inline-flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     align-items: center;
     gap: 8px;
+}
+
+/* The library's PillButton may shrink below its label in a flex row; buttons here keep their width. */
+.cardHint > button,
+.formActions > button {
+    flex: none;
 }
 
 .empty {
@@ -78,7 +86,10 @@
 
 .formActions {
     display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: 8px;
+    margin-left: auto;
 }
 
 .retiredToggle {
