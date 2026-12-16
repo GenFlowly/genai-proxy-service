@@ -136,29 +136,61 @@ def _add_cap_usage(customer_id: str, day: str, calls: int, cost: Optional[Decima
 def _add_key_usage(
     key_id: str, day: str, model: str, total_tokens: Optional[int], calls: int, cost: Optional[Decimal]
 ) -> None:
-    """ADDs one embedding call to a platform key's day in SystemApiKeyUsage:
-    one UpdateItem on the table key (keyId, usageDate "YYYY-MM-DD"), the
-    totals and the same counters per model ("model#<model>#<counter>"),
-    every name through a placeholder, as the proxy's
-    SystemApiKeyUsageRepository.add does. Embedding tokens are input tokens."""
+    """ADDs one embedding call to a platform key's day in SystemApiKeyUsage.
+    Embedding tokens are input tokens."""
+    _add_key_counters(key_id, day, model, {
+        "requestCount": calls,
+        "inputTokens": int(total_tokens) if total_tokens else None,
+        "costUsd": cost,
+    })
+
+
+def record_platform_key_llm_usage(
+    key_id: str, vendor: str, model: str, input_tokens: int, output_tokens: int,
+    cache_read_tokens: int = 0, cache_write_tokens: int = 0,
+) -> None:
+    """ADDs one LLM call on a platform key this process picked (the proxy
+    never sees which key that was) to the key's SystemApiKeyUsage day: one
+    request, the token buckets and costUsd from the catalog with the proxy's
+    arithmetic (embedding_pricing.get_llm_cost_usd; left out when unpriced).
+    vendor is the proxy's AIVendor name (OPENAI, CLAUDE, GEMINI, else the
+    lowercase provider id). The customer's own usage and cap counters are
+    not written here: the run's usage reaches the proxy, which writes them.
+    At once in a Lambda, off the caller's thread in a server; best-effort."""
+    if not key_id or not model:
+        return
+    day = _today_iso()
+
+    def write() -> None:
+        from encoding_library.utils.embedding_pricing import get_llm_cost_usd
+        cost = get_llm_cost_usd(vendor, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
+        _add_key_counters(key_id, day, model, {
+            "requestCount": 1,
+            "inputTokens": int(input_tokens or 0),
+            "outputTokens": int(output_tokens or 0),
+            "cacheReadTokens": int(cache_read_tokens or 0),
+            "cacheWriteTokens": int(cache_write_tokens or 0),
+            "costUsd": Decimal(str(cost)) if cost is not None else None,
+        })
+
+    _after(write)
+
+
+def _add_key_counters(key_id: str, day: str, model: str, counters: dict) -> None:
+    """One UpdateItem on SystemApiKeyUsage's table key (keyId, usageDate
+    "YYYY-MM-DD") ADDing each counter that isn't None to the day's totals and
+    to the model's ("model#<model>#<counter>"), every name through a
+    placeholder, as the proxy's SystemApiKeyUsageRepository.add does."""
     model = model[:_MAX_MODEL_LENGTH]
     names: dict = {}
     values: dict = {}
     adds = []
-
-    def add(counter: str, value) -> None:
-        i = len(names) // 2
+    for i, (counter, value) in enumerate((c, v) for c, v in counters.items() if v is not None):
         names[f"#t{i}"] = counter
         names[f"#m{i}"] = f"model#{model}#{counter}"
         values[f":v{i}"] = value
         adds.append(f"#t{i} :v{i}")
         adds.append(f"#m{i} :v{i}")
-
-    add("requestCount", calls)
-    if total_tokens:
-        add("inputTokens", int(total_tokens))
-    if cost is not None:
-        add("costUsd", cost)
     try:
         system_api_key_usage_table.update_item(
             Key={'keyId': key_id, 'usageDate': day},

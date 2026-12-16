@@ -182,6 +182,11 @@ class SelectTests(unittest.TestCase):
         self.assertIsNone(unlocked.select(KIND_LLM, "openai", "FREE", None))
         self.assertEqual(unlocked.select(KIND_LLM, "openai", "FREE", "gpt-5").model, "gpt-5")
 
+    def test_a_caller_running_its_own_model_takes_an_unlocked_key_without_naming_one(self):
+        pool, _ = pool_of([row("open")])
+        selection = pool.select(KIND_LLM, "openai", "FREE", None, any_model=True)
+        self.assertEqual((selection.key_id, selection.model, selection.locked_model), ("open", None, None))
+
     def test_exact_model_skips_keys_locked_to_another_model(self):
         pool, _ = pool_of([row("lite", "voyage", KIND_EMBEDDING, locked="voyage-3.5-lite")])
         self.assertIsNone(pool.select(KIND_EMBEDDING, "voyage", "FREE", "voyage-3.5", exact_model=True))

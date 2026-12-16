@@ -251,6 +251,50 @@ class UsageWriteTests(unittest.TestCase):
         self.assertEqual(len(self.keys.update_item.call_args_list), 1)
 
 
+class LlmKeyUsageTests(unittest.TestCase):
+    def setUp(self):
+        from encoding_library.utils import embedding_pricing
+        self.pricing = embedding_pricing
+        embedding_pricing._llm_rates.clear()
+        self.addCleanup(embedding_pricing._llm_rates.clear)
+        self.catalog = mock.patch.object(embedding_pricing, "ai_model_catalog_table").start()
+        self.keys = mock.patch.object(usage_tracking, "system_api_key_usage_table").start()
+        self.usage = mock.patch.object(usage_tracking, "customer_api_usage_table").start()
+        mock.patch.object(usage_tracking, "_IN_LAMBDA", True).start()
+        mock.patch.object(usage_tracking, "_today_iso", lambda: "2026-12-16").start()
+        self.addCleanup(mock.patch.stopall)
+
+    def test_the_proxys_arithmetic(self):
+        self.catalog.get_item.return_value = {"Item": {
+            "inputCostPerMTok": Decimal("2"), "outputCostPerMTok": Decimal("8"), "cacheReadCostPerMTok": Decimal("0.5"),
+        }}
+        cost = self.pricing.get_llm_cost_usd("CLAUDE", "claude-x", 1_000_000, 500_000, 200_000, 100_000)
+        # 700k fresh at 2, 200k reads at 0.5, 100k writes at the input rate, 500k out at 8.
+        self.assertAlmostEqual(cost, 1.4 + 0.1 + 0.2 + 4.0)
+        self.assertEqual(self.catalog.get_item.call_args.kwargs["Key"], {"aiVendor": "CLAUDE", "model": "claude-x"})
+        self.pricing.get_llm_cost_usd("CLAUDE", "claude-x", 1, 1)
+        self.assertEqual(self.catalog.get_item.call_count, 1)
+
+    def test_an_unpriced_model_has_no_cost(self):
+        self.catalog.get_item.return_value = {}
+        self.assertIsNone(self.pricing.get_llm_cost_usd("xai", "grok", 10, 10))
+
+    def test_a_call_on_a_picked_key_lands_on_the_key_only(self):
+        self.catalog.get_item.return_value = {"Item": {"inputCostPerMTok": Decimal("1"), "outputCostPerMTok": Decimal("2")}}
+
+        usage_tracking.record_platform_key_llm_usage("key-1", "OPENAI", "gpt-5", 1000, 500, 100, 0)
+
+        write = self.keys.update_item.call_args.kwargs
+        self.assertEqual(write["Key"], {"keyId": "key-1", "usageDate": "2026-12-16"})
+        names, values = write["ExpressionAttributeNames"], write["ExpressionAttributeValues"]
+        added = {names[k]: values[":v" + k[2:]] for k in names if k.startswith("#t")}
+        self.assertEqual(added["requestCount"], 1)
+        self.assertEqual((added["inputTokens"], added["outputTokens"], added["cacheReadTokens"]), (1000, 500, 100))
+        self.assertEqual(added["costUsd"], Decimal(str(round((900 * 1 + 100 * 1 + 500 * 2) / 1_000_000, 10))))
+        self.assertIn("model#gpt-5#outputTokens", names.values())
+        self.usage.update_item.assert_not_called()
+
+
 class BatchSplitTests(unittest.TestCase):
     def test_a_shared_job_is_split_by_item(self):
         lines = [

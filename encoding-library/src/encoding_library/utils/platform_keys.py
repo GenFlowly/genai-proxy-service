@@ -344,14 +344,14 @@ class PlatformKeyPool:
         return False
 
     def _candidates(self, kind: str, vendor: str, tier: str, model: Optional[str],
-                    exclude: Iterable[str], exact_model: bool) -> List[_Entry]:
+                    exclude: Iterable[str], exact_model: bool, any_model: bool = False) -> List[_Entry]:
         wall, mono = self._now(), self._clock()
         excluded = set(exclude or ())
         out = []
         for entry in self.entries(kind).values():
             if entry.vendor != vendor or entry.key_id in excluded or not tier_may_use(tier, entry.tier):
                 continue
-            if not (entry.locked_model or model):
+            if not (entry.locked_model or model or any_model):
                 continue
             if exact_model and entry.locked_model not in (None, model):
                 continue
@@ -367,13 +367,16 @@ class PlatformKeyPool:
         model: Optional[str],
         exclude: Iterable[str] = (),
         exact_model: bool = False,
+        any_model: bool = False,
     ) -> Optional[PoolSelection]:
         """Picks a key of `kind` and `vendor` for a caller on `tier` (see the
-        module docstring), or None when no key fits. In memory; lastUsedAt is
-        written at most once a minute per key."""
+        module docstring), or None when no key fits. `any_model`: the caller
+        runs a model of its own choosing, so a key without a lock fits with
+        no `model` given (a locked key still names its model). In memory;
+        lastUsedAt is written at most once a minute per key."""
         if not tier:
             return None
-        candidates = self._candidates(kind, vendor, tier, model, exclude, exact_model)
+        candidates = self._candidates(kind, vendor, tier, model, exclude, exact_model, any_model)
         if not candidates:
             return None
         with self._state_lock:
