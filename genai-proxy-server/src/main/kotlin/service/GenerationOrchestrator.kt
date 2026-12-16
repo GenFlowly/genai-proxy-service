@@ -156,12 +156,15 @@ class GenerationOrchestrator(
         }
         if (active.customerId != customerId) return false
         logger.info("Cancelling generation {} for customer {}", generationId, customerId)
+        // Read before the cancel: the job's completion handler removes the run
+        // id, and on a busy machine it can run before the next line does.
+        val durableRunId = activeRunIds[active.responseMessageId]
         active.job.cancel(kotlinx.coroutines.CancellationException("Cancelled by user"))
         // Durable path: stop the background run on the retrieval-server too — the
         // job cancel only stops the proxy's relay, not the durable workflow.
         // Launched, not awaited: the client's Stop must not wait on the
         // retrieval-server (or its retries) for the generation to be stopped here.
-        activeRunIds[active.responseMessageId]?.let { runId ->
+        durableRunId?.let { runId ->
             appScope.launch {
                 runCatching { runsClient.cancelRun(runId) }
                     .onFailure { logger.warn("Failed to cancel durable run {}: {}", runId, it.message) }
