@@ -32,6 +32,19 @@ export class DynamoDBStack extends cdk.Stack {
                     },
                     projectionType: dynamodb.ProjectionType.ALL,
                 },
+                {
+                    // Admin lookup of a customer by email: one Query, no scan.
+                    // Sparse (rows without email are absent). CloudFormation
+                    // adds one GSI per table per deploy, so a deploy that adds
+                    // this index must add no other index to CustomerProfile.
+                    indexName: 'emailIndex',
+                    partitionKey: {
+                        name: 'email',
+                        type: dynamodb.AttributeType.STRING,
+                    },
+                    projectionType: dynamodb.ProjectionType.INCLUDE,
+                    nonKeyAttributes: ['customerId', 'username', 'client', 'createdAt'],
+                },
             ],
         };
 
@@ -52,6 +65,48 @@ export class DynamoDBStack extends cdk.Stack {
             partitionKey: {
                 name: 'aiVendor',
                 type: dynamodb.AttributeType.STRING
+            },
+        };
+
+        // Platform API keys managed from the admin panel, any number per
+        // vendor. PK=keyId. kindIndex: PK kind, SK kindSort
+        // "<vendor>#<status>#<keyId>", so the key pool loads one kind with one
+        // Query and the admin list narrows to a vendor or a status by prefix.
+        // The key itself is stored KMS-encrypted.
+        const systemApiKeysTableProps: CreateTableProps = {
+            tableName: 'SystemApiKeys',
+            partitionKey: {
+                name: 'keyId',
+                type: dynamodb.AttributeType.STRING,
+            },
+            globalSecondaryIndexes: [
+                {
+                    indexName: 'kindIndex',
+                    partitionKey: {
+                        name: 'kind',
+                        type: dynamodb.AttributeType.STRING,
+                    },
+                    sortKey: {
+                        name: 'kindSort',
+                        type: dynamodb.AttributeType.STRING,
+                    },
+                    projectionType: dynamodb.ProjectionType.ALL,
+                },
+            ],
+        };
+
+        // Per platform key usage, kept with ADD by the usage writers.
+        // PK=keyId, SK=usageDate (starts with the UTC day "YYYY-MM-DD"), so a
+        // key's date window is one key condition.
+        const systemApiKeyUsageTableProps: CreateTableProps = {
+            tableName: 'SystemApiKeyUsage',
+            partitionKey: {
+                name: 'keyId',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'usageDate',
+                type: dynamodb.AttributeType.STRING,
             },
         };
 
@@ -939,6 +994,38 @@ export class DynamoDBStack extends cdk.Stack {
             ],
         };
 
+        // One row per admin mutation. PK=adminCustomerId, SK=sk
+        // "<ts>#<requestId>" (ts is UTC ISO-8601), so one admin's changes in a
+        // window are one key condition. targetIndex (PK targetId, SK ts)
+        // answers who changed a key, customer or vendor. expiresAt (epoch
+        // seconds) is the TTL. Request bodies are kept only as a hash with
+        // secret fields removed.
+        const adminAuditLogTableProps: CreateTableProps = {
+            tableName: 'AdminAuditLog',
+            partitionKey: {
+                name: 'adminCustomerId',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'sk',
+                type: dynamodb.AttributeType.STRING,
+            },
+            globalSecondaryIndexes: [
+                {
+                    indexName: 'targetIndex',
+                    partitionKey: {
+                        name: 'targetId',
+                        type: dynamodb.AttributeType.STRING,
+                    },
+                    sortKey: {
+                        name: 'ts',
+                        type: dynamodb.AttributeType.STRING,
+                    },
+                    projectionType: dynamodb.ProjectionType.ALL,
+                },
+            ],
+        };
+
         const customerTable = createDefaultDynamoDbTable(this, createCustomerTableProps);
         const customerApiKeyTable = createDefaultDynamoDbTable(this, createCustomerApiKeyTableProps);
         const systemVendorApiKeyTable = createDefaultDynamoDbTable(this, systemVendorApiKeyTableProps);
@@ -979,7 +1066,17 @@ export class DynamoDBStack extends cdk.Stack {
         const purgeJobsTable = createDefaultDynamoDbTable(this, purgeJobsTableProps);
         const usageRateCardTable = createDefaultDynamoDbTable(this, usageRateCardTableProps);
         const vectorSyncPendingTable = createDefaultDynamoDbTable(this, vectorSyncPendingTableProps);
+        const systemApiKeysTable = createDefaultDynamoDbTable(this, systemApiKeysTableProps);
+        const systemApiKeyUsageTable = createDefaultDynamoDbTable(this, systemApiKeyUsageTableProps);
+        const adminAuditLogTable = createDefaultDynamoDbTable(this, adminAuditLogTableProps);
+        (adminAuditLogTable.node.defaultChild as dynamodb.CfnTable).timeToLiveSpecification = {
+            attributeName: 'expiresAt',
+            enabled: true,
+        };
 
+        // Append new tables at the end: FlyioIamStack grants this list in
+        // fixed-size groups, one managed policy per group, so appending never
+        // moves a table between policies.
         this.dynamoDbTableList.push(
             customerTable, customerApiKeyTable, systemVendorApiKeyTable, aiModelCatalogTable, customerApiUsageTable,
             conversationTable, messageTable, customerPreferencesTable,
@@ -992,7 +1089,8 @@ export class DynamoDBStack extends cdk.Stack {
             purgeJobsTable, usageRateCardTable, vectorSyncPendingTable, contentReportsTable, customerBlocksTable,
             customerHelpersTable, agentProviderStatsTable, customerAgentUsageTable,
             entityVersionsTable, agentTestRunsTable, codingPreferencesTable,
-            codingJobsTable, codingJobEventsTable, localMcpServersTable
+            codingJobsTable, codingJobEventsTable, localMcpServersTable,
+            systemApiKeysTable, systemApiKeyUsageTable, adminAuditLogTable
         );
     }
 }

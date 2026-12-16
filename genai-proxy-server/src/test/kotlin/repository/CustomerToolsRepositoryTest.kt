@@ -1,61 +1,30 @@
 package com.genflowly.repository
 
 import com.genflowly.DynamoDBConstants.CUSTOMER_TOOLS_TABLE
+import com.genflowly.contract.DynamoDbLocal
 import com.genflowly.models.api.CustomerTool
 import kotlinx.coroutines.test.runTest
 import mu.KotlinLogging
-import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeEach
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
-import software.amazon.awssdk.regions.Region
+import org.junit.jupiter.api.Tag
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
-import software.amazon.awssdk.services.dynamodb.model.AttributeDefinition
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
-import software.amazon.awssdk.services.dynamodb.model.BillingMode
-import software.amazon.awssdk.services.dynamodb.model.KeySchemaElement
-import software.amazon.awssdk.services.dynamodb.model.KeyType
-import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException
-import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType
-import java.net.URI
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
  * The CustomerTools table's reads and writes against DynamoDB Local, with the CDK table's
- * keys. Runs when DYNAMODB_LOCAL_ENDPOINT is set (e.g. http://localhost:8000), else skips:
- *   docker run -d -p 127.0.0.1:8000:8000 amazon/dynamodb-local
+ * keys ([DynamoDbLocal]).
  */
+@Tag("contract")
 class CustomerToolsRepositoryTest {
 
-    private val endpoint: String? = System.getenv("DYNAMODB_LOCAL_ENDPOINT")
-    private lateinit var client: DynamoDbClient
+    private val client: DynamoDbClient = DynamoDbLocal.client
     private lateinit var repository: CustomerToolsRepository
 
     @BeforeEach
     fun setUp() {
-        assumeTrue(!endpoint.isNullOrBlank(), "DYNAMODB_LOCAL_ENDPOINT is not set")
-        client = DynamoDbClient.builder()
-            .endpointOverride(URI(endpoint!!))
-            .region(Region.US_EAST_1)
-            .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("local", "local")))
-            .build()
-        try {
-            client.deleteTable { it.tableName(CUSTOMER_TOOLS_TABLE) }
-        } catch (_: ResourceNotFoundException) {
-        }
-        client.createTable { table ->
-            table.tableName(CUSTOMER_TOOLS_TABLE)
-                .billingMode(BillingMode.PAY_PER_REQUEST)
-                .attributeDefinitions(
-                    AttributeDefinition.builder().attributeName("customerId").attributeType(ScalarAttributeType.S).build(),
-                    AttributeDefinition.builder().attributeName("name").attributeType(ScalarAttributeType.S).build(),
-                )
-                .keySchema(
-                    KeySchemaElement.builder().attributeName("customerId").keyType(KeyType.HASH).build(),
-                    KeySchemaElement.builder().attributeName("name").keyType(KeyType.RANGE).build(),
-                )
-        }
+        DynamoDbLocal.recreate(CUSTOMER_TOOLS_TABLE)
         repository = CustomerToolsRepository(client, KotlinLogging.logger {})
     }
 

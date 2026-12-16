@@ -30,6 +30,8 @@ dependencies {
     testImplementation("io.mockk:mockk:1.13.13")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
     testImplementation("io.ktor:ktor-client-mock:3.0.0")
+    // DynamoDB contract tests: repositories against DynamoDB Local in Docker
+    testImplementation("org.testcontainers:testcontainers:2.0.5")
 
     implementation("io.ktor:ktor-server-cors:3.0.0")
     implementation("io.ktor:ktor-server-call-logging:3.0.0")

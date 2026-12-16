@@ -231,6 +231,52 @@ Rules for new code:
 - **Files are shared along forks.** A fork copies its messages' file references, so a file is deleted only once no conversation in its fork tree still references it.
 - **Agent scratch files expire.** Nothing records which conversation an agent's scratch folder belongs to. They're tagged `retention=scratch` and the attachments bucket expires them after a day; see `genai-proxy-server-cdk/lib/s3-stack.ts`.
 
+## DynamoDB access rules
+
+Every table is PAY_PER_REQUEST, so each read is paid for and adds latency. Rules for every repository, in the proxy and in the Python services:
+
+- **No `Scan` outside a scheduled job or a one-time migration.** Every read in a request path is a `GetItem`, a `BatchGetItem` or a `Query` on a table key or a GSI in the catalog below. The scans that exist are jobs: the weekly vendor-key probe over `CustomerVendorApiKeys`, the nightly Zilliz heartbeat over `CustomerVectorDBConfig`, and one-time migrations such as `MemoryRepository.scanUnversioned`.
+- **Every repository method names the key or index it uses in its KDoc** (docstring in Python), for example "One Query on `emailIndex` (PK email)". A reviewer should be able to check the access pattern without reading the request builder.
+- **List reads set a `ProjectionExpression`** naming only the attributes the caller uses.
+- **Reads are eventually consistent**, except a read whose result decides a conditional write that follows it: that read sets `consistentRead(true)`. GSI queries are always eventually consistent.
+- **Attribute names go through `#name` placeholders** when they are reserved words (`status`, `name`, `data`, …) or contain a dot (`extra.*`, see below): an unescaped dot is a map path.
+- **New tables and indexes go in `genai-proxy-server-cdk/lib/dynamodb-stack.ts`**, appended at the end of `dynamoDbTableList`. `FlyioIamStack` grants that list to the proxy and retrieval-server users in groups of 40 tables per managed policy (IAM caps a policy at 6,144 characters); appending keeps every existing table in its policy. CloudFormation adds one GSI per table per deploy, so two new indexes on one existing table ship in two deploys. Encoding lambdas get per-table grants by name in `encoding-server-cdk/lib/lambda-stack.ts`.
+- **After any table or index change**, run `npm run ddb-schema` in `genai-proxy-server-cdk` and commit `genai-proxy-server/src/test/resources/ddb-schema.json`. The proxy workflow runs `npm run ddb-schema:check` and fails on a stale file.
+
+### Access catalog (new and changed)
+
+| Table | Keys | New index or item | Access pattern it serves |
+| -- | -- | -- | -- |
+| `CustomerProfile` | PK `sub`, SK `client` | GSI `emailIndex` PK `email`, projection `customerId`, `username`, `client`, `createdAt` | admin lookup by email (Customer usage) |
+| `CustomerProfile` |  | attributes `accountClass`, `tier` on the item | read free on the per-request profile read (System API keys) |
+| `SystemApiKeys` (new) | PK `keyId` | GSI `kindIndex` PK `kind`, SK `kindSort` = `vendor#status#keyId` | pool load: four queries, one per kind, at boot and on refresh; admin list by kind (System API keys) |
+| `SystemApiKeyUsage` (new) | PK `keyId`, SK `usageDate` | — | per-key usage, one query per key for the window, run in parallel, cached 60 s (System API keys) |
+| `CustomerPreferences` | PK `customerId` | items `#paygo-limits`, `SYSTEM#VENDOR_ALLOWLIST` (exists) | one `GetItem`, cached 30 s (System API keys, Admin panel redesign) |
+| `CustomerAIUsage` | PK `customerId`, SK `usageDate` | items `cap#{YYYY-MM}` and `cap#{YYYY-MM-DD}` kept with `ADD` by the same writers | FREE cap check: one `BatchGetItem` of two keys, cached 10 s per customer (System API keys) |
+| `CustomerAIUsage` |  | attributes `audioInputTokens`, `audioOutputTokens`, `extra.*` | per-customer usage page, one range query (Customer usage) |
+| `AdminAuditLog` (new) | PK `adminCustomerId`, SK `sk` = `ts#requestId`; GSI `targetIndex` PK `targetId`, SK `ts`; TTL `expiresAt`, 400 days | — | who changed what, by admin and by target |
+| `UsernameLookup` | PK `username` | exists | admin lookup by username (Customer usage) |
+
+The table and index names are constants in `constants.kt` (`SYSTEM_API_KEYS_TABLE`, `SYSTEM_API_KEYS_KIND_INDEX`, `SYSTEM_API_KEY_USAGE_TABLE`, `ADMIN_AUDIT_LOG_TABLE`, `ADMIN_AUDIT_LOG_TARGET_INDEX`, `CUSTOMER_PROFILE_EMAIL_GSI`). `emailIndex` is sparse, and DynamoDB refuses an empty string as an index key, so a profile row never stores a blank `email`.
+
+### `CustomerAIUsage` items
+
+One partition per customer; every item kind is told apart by its sort key (`usageDate`), all UTC:
+
+- **Rollup rows**, `{YYYY-MM-DD}#{category}#{vendor}#{dim3}`: one per day, category (`llm`, `embedding`, `vector_db`, `web_search`, `developer`), vendor and model, op type or search depth. Writers `ADD` their numeric deltas and `SET` `category`, `vendor`, `dim3`. `UsageRollupRepository.queryRange` reads a date window with one `Query` (`usageDate BETWEEN from AND "to~"`).
+- **All-time developer key rows**, `total#developer#apikey#{keyId}`.
+- **Cap counters**, `cap#{YYYY-MM}` and `cap#{YYYY-MM-DD}`: `costUsd` and `requestCount`, LLM and embedding usage together, kept with `ADD` by the same writers in the same post-response write (the first `ADD` creates the item). They carry no `category`, `vendor` or `dim3`. The FREE cap check reads both with one `BatchGetItem`.
+- **Audio buckets** on LLM rows: `audioInputTokens`, `audioOutputTokens`, added like the other token counts.
+- **`extra.*` buckets** on LLM rows: a token count the vendor reports with no standard field is added as a top-level number attribute named `extra.<the vendor's name>` (`extra.accepted_prediction_tokens`, `extra.cache_5m`, …) in the same `UpdateItem`, always through a placeholder: `ADD #x0 :x0` with `#x0` = `extra.accepted_prediction_tokens`. `queryRange` returns them in `UsageRollupRow.metrics` under the full name.
+
+Sort keys starting with a letter (`cap#`, `total#`) sort after every date, so a date window never returns them.
+
+### Contract tests on DynamoDB Local
+
+`src/test/kotlin/contract/` runs repositories against DynamoDB Local (`amazon/dynamodb-local`, through Testcontainers) with the tables created from `ddb-schema.json`, so key conditions, GSIs, projections and `ADD` semantics are exercised, not mocked. The tests are tagged `contract` and run with the rest of `./gradlew test`; `./gradlew test --tests 'com.genflowly.contract.*'` runs only them. They need a Docker daemon and fail without one.
+
+To cover a repository: call `DynamoDbLocal.recreate(<tables it touches>)` in `@BeforeTest` and pass `DynamoDbLocal.client` to the repository. The container starts once per test JVM.
+
 ## Observability — metrics & logging conventions
 
 All services follow ONE set of metric-naming and dimension conventions, pinned here and implemented for Python in `encoding-library/src/encoding_library/observability/`. Dashboards and alarms live in Grafana (fed by Fly Prometheus for the Fly apps and CloudWatch for the lambdas), so a metric must mean the same thing no matter which service emitted it.

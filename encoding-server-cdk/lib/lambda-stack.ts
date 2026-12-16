@@ -54,6 +54,11 @@ export interface LambdaStackProps extends cdk.StackProps {
     // UsageRollupRepository/ModelCatalogService for the owning side.
     customerApiUsageTableName: string;
     aiModelCatalogTableName: string;
+    // Platform API keys (the proxy's SystemApiKeys, read through its
+    // kindIndex) and their per-key usage (SystemApiKeyUsage, kept with ADD),
+    // for every lambda that calls a vendor with a key.
+    systemApiKeysTableName: string;
+    systemApiKeyUsageTableName: string;
 }
 
 export class LambdaStack extends cdk.Stack {
@@ -102,6 +107,15 @@ export class LambdaStack extends cdk.Stack {
         const usageTrackingEnv = {
             CUSTOMER_API_USAGE_TABLE: props.customerApiUsageTableName,
             AI_MODEL_CATALOG_TABLE: props.aiModelCatalogTableName,
+        };
+        const systemApiKeysTable = dynamodb.Table.fromTableAttributes(this, 'SystemApiKeysTable', {
+            tableName: props.systemApiKeysTableName,
+            grantIndexPermissions: true,
+        });
+        const systemApiKeyUsageTable = dynamodb.Table.fromTableName(this, 'SystemApiKeyUsageTable', props.systemApiKeyUsageTableName);
+        const grantSystemApiKeys = (fn: lambda.IFunction) => {
+            systemApiKeysTable.grantReadData(fn);
+            systemApiKeyUsageTable.grant(fn, 'dynamodb:UpdateItem');
         };
 
         // Drives each lambda's log level and user-content gating — see
@@ -195,6 +209,7 @@ export class LambdaStack extends cdk.Stack {
         contentSourceTables.forEach((table) => table.grant(this.parseAndChunkLambda, 'dynamodb:GetItem'));
         // Semantic chunking (only) embeds on the customer's own hosted-provider key.
         customerApiKeyTable.grantReadData(this.parseAndChunkLambda);
+        grantSystemApiKeys(this.parseAndChunkLambda);
         this.parseAndChunkLambda.addToRolePolicy(new iam.PolicyStatement({
             actions: ['kms:Decrypt'],
             resources: ['*'],
@@ -230,6 +245,7 @@ export class LambdaStack extends cdk.Stack {
         customerVectorDBConfigTable.grantReadData(this.createAndStoreLambda);
         // Embeds on the customer's own hosted-provider key (voyage/openai).
         customerApiKeyTable.grantReadData(this.createAndStoreLambda);
+        grantSystemApiKeys(this.createAndStoreLambda);
         // Store step marks NOTE rows synced and stamps INSTRUCTION rows with
         // their milvus_ids after insertion.
         customerNotesTable.grantReadWriteData(this.createAndStoreLambda);
@@ -314,6 +330,7 @@ export class LambdaStack extends cdk.Stack {
         vectorSyncPendingTable.grant(this.pollVoyageBatchesLambda, 'dynamodb:DeleteItem');
         // Resolves the job's customer's Voyage key to poll/download their batch.
         customerApiKeyTable.grantReadData(this.pollVoyageBatchesLambda);
+        grantSystemApiKeys(this.pollVoyageBatchesLambda);
         // Cost and Usage: records the completed batch job's embedding usage
         // (job row already carries customer_id/model_name) against the
         // catalog's batch-discounted rate.
@@ -351,6 +368,7 @@ export class LambdaStack extends cdk.Stack {
         customerNotesTable.grantReadWriteData(this.accumulateVoyageNotesLambda);
         // Resolves each pending note's customer's Voyage key before grouping.
         customerApiKeyTable.grantReadData(this.accumulateVoyageNotesLambda);
+        grantSystemApiKeys(this.accumulateVoyageNotesLambda);
         this.accumulateVoyageNotesLambda.addToRolePolicy(new iam.PolicyStatement({
             actions: ['kms:Decrypt'],
             resources: ['*'],

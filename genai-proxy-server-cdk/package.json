@@ -9,7 +9,9 @@
     "prepare": "husky",
     "cdk": "cdk",
     "build": "tsc",
-    "watch": "tsc -w"
+    "watch": "tsc -w",
+    "ddb-schema": "ts-node scripts/export-ddb-schema.ts",
+    "ddb-schema:check": "ts-node scripts/export-ddb-schema.ts --check"
   },
   "keywords": [],
   "author": "",

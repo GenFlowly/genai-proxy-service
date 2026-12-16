@@ -84,7 +84,8 @@ class CustomerProfileRepository(
             put(CLIENT_SORT_KEY, AttributeValue.builder().s(client).build())
             put("customerId", AttributeValue.builder().s(customerId).build())
 
-            email?.let { put("email", AttributeValue.builder().s(it).build()) }
+            // An empty string is not a valid emailIndex key, so DynamoDB would refuse the row.
+            email?.takeIf { it.isNotBlank() }?.let { put("email", AttributeValue.builder().s(it).build()) }
             name?.let { put("name", AttributeValue.builder().s(it).build()) }
             picture?.let { put("picture", AttributeValue.builder().s(it).build()) }
 
@@ -133,6 +134,43 @@ class CustomerProfileRepository(
             }
             item
         }
+
+    /**
+     * The profile rows whose email is exactly [email], at most
+     * [MAX_EMAIL_MATCHES]: one person can hold a row per app and per login
+     * method. One Query on `emailIndex` (PK email), eventually consistent,
+     * reading only customerId, username, client and createdAt. The match is
+     * exact: emails are stored as onboarding received them, without case
+     * folding. A blank [email] matches nothing.
+     */
+    suspend fun findByEmail(email: String): List<CustomerEmailMatch> = withContext(Dispatchers.IO) {
+        if (email.isBlank()) return@withContext emptyList()
+        val request = QueryRequest.builder()
+            .tableName(CUSTOMER_PROFILE_TABLE)
+            .indexName(DynamoDBConstants.CUSTOMER_PROFILE_EMAIL_GSI)
+            .keyConditionExpression("#email = :email")
+            .projectionExpression("#cid, #username, #client, #createdAt")
+            .expressionAttributeNames(
+                mapOf(
+                    "#email" to "email",
+                    "#cid" to CUSTOMER_ID_KEY,
+                    "#username" to "username",
+                    "#client" to CLIENT_SORT_KEY,
+                    "#createdAt" to "createdAt"
+                )
+            )
+            .expressionAttributeValues(mapOf(":email" to AttributeValue.builder().s(email).build()))
+            .limit(MAX_EMAIL_MATCHES)
+            .build()
+        dynamoDbClient.query(request).items().mapNotNull { item ->
+            CustomerEmailMatch(
+                customerId = item[CUSTOMER_ID_KEY]?.s() ?: return@mapNotNull null,
+                client = item[CLIENT_SORT_KEY]?.s() ?: return@mapNotNull null,
+                username = item["username"]?.s(),
+                createdAt = item["createdAt"]?.s()
+            )
+        }
+    }
 
     suspend fun getCustomerProfile(sub: String, client: String): Map<String, AttributeValue>? =
         withContext(Dispatchers.IO) {
@@ -738,6 +776,7 @@ class CustomerProfileRepository(
                 .firstNotNullOfOrNull { item[it]?.s()?.takeIf { value -> value.isNotBlank() } }
 
         private const val MAX_SEARCH_RESULTS = 5
+        private const val MAX_EMAIL_MATCHES = 25
         // Read past the limit so hits dropped as blocked or undiscoverable don't empty the results.
         private const val SEARCH_SCAN_LIMIT = 10
         private const val VENDOR_ALLOWLIST_ITEM_ID = "SYSTEM#VENDOR_ALLOWLIST"
@@ -755,6 +794,14 @@ class CustomerProfileRepository(
         )
     }
 }
+
+/** A profile row found by email. Older rows may lack [username] or [createdAt]. */
+data class CustomerEmailMatch(
+    val customerId: String,
+    val client: String,
+    val username: String?,
+    val createdAt: String?,
+)
 
 /** Stored memory switches; null means the customer never set that switch. */
 data class StoredMemoryPreferences(

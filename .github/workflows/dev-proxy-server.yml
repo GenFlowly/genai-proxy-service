@@ -52,6 +52,25 @@ jobs:
         working-directory: ${{ env.CDK_APP_PATH }}
         run: npm ci
 
+      # The proxy's DynamoDB contract tests create their tables from
+      # ddb-schema.json, exported from the CDK tables; a stale export fails here.
+      - name: Check DynamoDB schema export
+        working-directory: ${{ env.CDK_APP_PATH }}
+        run: npm run ddb-schema:check
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: corretto
+          java-version: '17'
+          cache: gradle
+
+      # Includes the DynamoDB contract tests, which run DynamoDB Local in
+      # Docker (preinstalled on ubuntu runners) and fail without it.
+      - name: Test Proxy Server
+        working-directory: ${{ env.SERVICE_APP_PATH }}
+        run: ./gradlew test --no-daemon
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:

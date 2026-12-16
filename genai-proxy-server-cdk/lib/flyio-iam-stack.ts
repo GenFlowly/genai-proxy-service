@@ -7,6 +7,9 @@ import { IBucket } from 'aws-cdk-lib/aws-s3';
 import { RESOURCE_NAMES } from './constants';
 import { STAGES } from '@genflowly/cdk-commons';
 
+// IAM caps a managed policy at 6,144 characters; see FlyioDynamoDbAccess below.
+const DYNAMODB_TABLES_PER_POLICY = 40;
+
 export interface FlyioIamStackProps extends cdk.StackProps {
     stage: STAGES;
     dynamoDbTableList: ITable[];
@@ -36,33 +39,39 @@ export class FlyioIamStack extends cdk.Stack {
         // We used to call table.grantReadWriteData(flyioUser) per table, which appended
         // statements to the user's inline default policy. Inline user policies cap at
         // 2048 chars and we hit that ceiling as we added tables. Managed policies cap
-        // at 6144 chars, so we consolidate every table + its indexes into one statement.
-        const dynamoDbResources = props.dynamoDbTableList.flatMap((table) => [
-            table.tableArn,
-            `${table.tableArn}/index/*`,
-        ]);
-        new iam.ManagedPolicy(this, 'FlyioDynamoDbAccess', {
-            users: [flyioUser, retrievalServerUser],
-            statements: [
-                new iam.PolicyStatement({
-                    actions: [
-                        'dynamodb:BatchGetItem',
-                        'dynamodb:GetRecords',
-                        'dynamodb:GetShardIterator',
-                        'dynamodb:Query',
-                        'dynamodb:GetItem',
-                        'dynamodb:Scan',
-                        'dynamodb:ConditionCheckItem',
-                        'dynamodb:BatchWriteItem',
-                        'dynamodb:PutItem',
-                        'dynamodb:UpdateItem',
-                        'dynamodb:DeleteItem',
-                        'dynamodb:DescribeTable',
-                    ],
-                    resources: dynamoDbResources,
-                }),
-            ],
-        });
+        // at 6144 chars, so we consolidate every table + its indexes into one statement
+        // per policy. 40 tables come to about 5,900 chars, so each policy holds at most
+        // DYNAMODB_TABLES_PER_POLICY tables, in list order: appending a table to the list
+        // never moves another table between policies.
+        for (let start = 0; start < props.dynamoDbTableList.length; start += DYNAMODB_TABLES_PER_POLICY) {
+            const group = props.dynamoDbTableList.slice(start, start + DYNAMODB_TABLES_PER_POLICY);
+            const index = start / DYNAMODB_TABLES_PER_POLICY;
+            new iam.ManagedPolicy(this, index === 0 ? 'FlyioDynamoDbAccess' : `FlyioDynamoDbAccess${index + 1}`, {
+                users: [flyioUser, retrievalServerUser],
+                statements: [
+                    new iam.PolicyStatement({
+                        actions: [
+                            'dynamodb:BatchGetItem',
+                            'dynamodb:GetRecords',
+                            'dynamodb:GetShardIterator',
+                            'dynamodb:Query',
+                            'dynamodb:GetItem',
+                            'dynamodb:Scan',
+                            'dynamodb:ConditionCheckItem',
+                            'dynamodb:BatchWriteItem',
+                            'dynamodb:PutItem',
+                            'dynamodb:UpdateItem',
+                            'dynamodb:DeleteItem',
+                            'dynamodb:DescribeTable',
+                        ],
+                        resources: group.flatMap((table) => [
+                            table.tableArn,
+                            `${table.tableArn}/index/*`,
+                        ]),
+                    }),
+                ],
+            });
+        }
 
         // The retrieval server re-embeds conversation exchanges itself and reads
         // per-model chunking from EmbeddingModelRegistry, a table the encoding
