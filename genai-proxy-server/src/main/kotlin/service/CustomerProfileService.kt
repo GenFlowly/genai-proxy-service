@@ -106,7 +106,8 @@ class CustomerProfileService(
                     customerProfileRepository.queryCustomerProfileBySub(sub)
                 }
                 item?.let(::identityOf)?.also { identity ->
-                    accounts.remember(identity.customerId, CustomerAccount.fromStored(identity.accountClass, identity.tier))
+                    val adminPanel = (client ?: item["client"]?.s()) == AppConfig.CLIENT_ADMIN_PANEL
+                    accounts.remember(identity.customerId, CustomerAccount.fromStored(identity.accountClass, identity.tier, adminPanel))
                 }
             },
             cached = { read = !it }

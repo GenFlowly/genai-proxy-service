@@ -33,6 +33,8 @@ class CustomerClassTest {
     private val profileRepo = mockk<CustomerProfileRepository>()
     private val appConfig = mockk<AppConfig>(relaxed = true).also {
         every { it.clientAppForAzp("web") } returns AppConfig.CLIENT_REACT_APP
+        every { it.clientAppForAzp("panel") } returns AppConfig.CLIENT_ADMIN_PANEL
+        every { it.clientAppForAzp(null) } returns null
     }
     private val service = CustomerProfileService(profileRepo, mockk(relaxed = true), mockk(relaxed = true), appConfig, mockk(relaxed = true))
 
@@ -73,6 +75,21 @@ class CustomerClassTest {
         service.resolveIdentity("auth0|ada", "web")
 
         assertEquals(CustomerAccount(AccountClass.PAYGO, AccountTier.FREE), service.accountOf("CU-ada"))
+        coVerify(exactly = 0) { profileRepo.getAccount(any()) }
+    }
+
+    @Test
+    fun `the admin panel's own account is remembered as such, for its internal generations`() = runTest {
+        coEvery { profileRepo.getAuthProfile("auth0|staff", AppConfig.CLIENT_ADMIN_PANEL) } returns
+            mapOf("customerId" to s("CU-staff"), "accountClass" to s("PAYGO"), "tier" to s("PAID"))
+        coEvery { profileRepo.queryCustomerProfileBySub("auth0|legacy") } returns
+            mapOf("customerId" to s("CU-legacy"), "client" to s(AppConfig.CLIENT_ADMIN_PANEL))
+
+        service.resolveIdentity("auth0|staff", "panel")
+        service.resolveIdentity("auth0|legacy", null)
+
+        assertEquals(CustomerAccount(AccountClass.PAYGO, AccountTier.PAID, adminPanel = true), service.accountOf("CU-staff"))
+        assertEquals(CustomerAccount(null, null, adminPanel = true), service.accountOf("CU-legacy"))
         coVerify(exactly = 0) { profileRepo.getAccount(any()) }
     }
 

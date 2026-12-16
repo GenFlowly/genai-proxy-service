@@ -1,6 +1,7 @@
 package com.genflowly.repository
 
 import com.genflowly.DynamoDBConstants
+import com.genflowly.config.AppConfig
 import com.genflowly.messages.AccountMessage
 import com.genflowly.messages.invalidInput
 import com.genflowly.utils.LogSanitize
@@ -205,10 +206,11 @@ class CustomerProfileRepository(
         }
 
     /**
-     * The class and tier of [customerId]'s profile: one Query on
-     * `customerIdIndex` (PK customerId), Limit 1, projected to customerId,
-     * accountClass and tier, eventually consistent. Null when there is no
-     * profile; [CustomerAccount.UNCLASSIFIED] for a row without a class.
+     * The class and tier of [customerId]'s profile, and whether it is the
+     * admin panel's own account: one Query on `customerIdIndex` (PK
+     * customerId), Limit 1, projected to customerId, client, accountClass
+     * and tier, eventually consistent. Null when there is no profile;
+     * [CustomerAccount.UNCLASSIFIED] for a row without a class.
      */
     suspend fun getAccount(customerId: String): CustomerAccount? = withContext(Dispatchers.IO) {
         val item = dynamoDbClient.query(
@@ -216,15 +218,21 @@ class CustomerProfileRepository(
                 .tableName(CUSTOMER_PROFILE_TABLE)
                 .indexName(DynamoDBConstants.CUSTOMER_PROFILE_CUSTOMER_ID_GSI)
                 .keyConditionExpression("#cid = :cid")
-                .projectionExpression("#cid, #class, #tier")
+                .projectionExpression("#cid, #client, #class, #tier")
                 .expressionAttributeNames(
-                    mapOf("#cid" to CUSTOMER_ID_KEY, "#class" to ACCOUNT_CLASS, "#tier" to ACCOUNT_TIER)
+                    mapOf(
+                        "#cid" to CUSTOMER_ID_KEY, "#client" to CLIENT_SORT_KEY,
+                        "#class" to ACCOUNT_CLASS, "#tier" to ACCOUNT_TIER,
+                    )
                 )
                 .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
                 .limit(1)
                 .build()
         ).items().firstOrNull() ?: return@withContext null
-        CustomerAccount.fromStored(item[ACCOUNT_CLASS]?.s(), item[ACCOUNT_TIER]?.s())
+        CustomerAccount.fromStored(
+            item[ACCOUNT_CLASS]?.s(), item[ACCOUNT_TIER]?.s(),
+            adminPanel = item[CLIENT_SORT_KEY]?.s() == AppConfig.CLIENT_ADMIN_PANEL,
+        )
     }
 
     /**

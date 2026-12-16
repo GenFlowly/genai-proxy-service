@@ -38,9 +38,11 @@ enum class AccountTier {
 /**
  * A customer's class and tier as their profile stores them. A null class is
  * a row the class migration has not reached yet; it is treated as BYOK, as
- * every customer was before classes existed.
+ * every customer was before classes existed. [adminPanel]: the profile is
+ * the admin panel's own account (client ADMIN_PANEL), whose generations run
+ * on every platform key whatever its class.
  */
-data class CustomerAccount(val accountClass: AccountClass?, val tier: AccountTier?) {
+data class CustomerAccount(val accountClass: AccountClass?, val tier: AccountTier?, val adminPanel: Boolean = false) {
     /** Whether the FREE caps apply: PAYGO on FREE, or on no tier, since FREE is where PAYGO starts. */
     val isCapped: Boolean get() = accountClass == AccountClass.PAYGO && tier != AccountTier.PAID
 
@@ -48,7 +50,7 @@ data class CustomerAccount(val accountClass: AccountClass?, val tier: AccountTie
         /** A profile row with no class: never capped, never on the platform's keys. */
         val UNCLASSIFIED = CustomerAccount(null, null)
 
-        fun fromStored(accountClass: String?, tier: String?) =
-            CustomerAccount(AccountClass.fromStored(accountClass), AccountTier.fromStored(tier))
+        fun fromStored(accountClass: String?, tier: String?, adminPanel: Boolean = false) =
+            CustomerAccount(AccountClass.fromStored(accountClass), AccountTier.fromStored(tier), adminPanel)
     }
 }

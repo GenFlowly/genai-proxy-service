@@ -105,7 +105,7 @@ class CustomerClassContractTest {
         assertEquals("PAYGO", classOf("auth0|new"))
         assertEquals("FREE", tierOf("auth0|new"))
         assertEquals(CustomerAccount(AccountClass.PAYGO, AccountTier.FREE), profiles.getAccount("CU-new"))
-        assertEquals(CustomerAccount(AccountClass.PAYGO, AccountTier.PAID), profiles.getAccount("CU-staff"))
+        assertEquals(CustomerAccount(AccountClass.PAYGO, AccountTier.PAID, adminPanel = true), profiles.getAccount("CU-staff"))
         assertNull(profiles.getAccount("CU-nobody"))
     }
 
