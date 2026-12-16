@@ -78,8 +78,13 @@ describe('AISettings', () => {
         mockUseAuth.mockReturnValue(authValue());
     });
 
-    test('explains priority in the knowledge cards, not in the page body', () => {
+    /** The provider catalog has loaded: the add-vendor dropdown offers its long-tail vendors. */
+    const catalogLoaded = () =>
+        waitFor(() => expect(screen.getByTestId('add-vendor-select')).toHaveTextContent('Groq'));
+
+    test('explains priority in the knowledge cards, not in the page body', async () => {
         render(withQueryClient(<AISettings />));
+        await catalogLoaded();
 
         expect(screen.getByRole('heading', { level: 1, name: 'LLM API Keys' })).toBeInTheDocument();
         expect(screen.getByText('What priority means')).toBeInTheDocument();
@@ -87,7 +92,7 @@ describe('AISettings', () => {
         expect(screen.queryByTestId('ai-settings-primary-note')).not.toBeInTheDocument();
     });
 
-    test('the header counts the keys that are set', () => {
+    test('the header counts the keys that are set', async () => {
         mockUseAuth.mockReturnValue(authValue({
             aiVendorAPIKeyStatusList: [
                 { aiVendor: AIVendor.OPENAI, isAPIKeyValid: true, status: APIKeyStatus.VALID },
@@ -95,12 +100,15 @@ describe('AISettings', () => {
             ],
         }));
         render(withQueryClient(<AISettings />));
+        await screen.findByTestId(`ai-settings-vendors-${AIVendor.OPENAI}-model-option-gpt-5`);
+        await catalogLoaded();
 
         expect(screen.getByText('2 set')).toBeInTheDocument();
     });
 
     test('hides vendors without keys behind the add-vendor dropdown', async () => {
         render(withQueryClient(<AISettings />));
+        await catalogLoaded();
 
         // No keys set → no cards, every supported vendor is offered in the dropdown
         (Object.values(AIVendor) as AIVendor[]).forEach(vendor => {
@@ -154,10 +162,12 @@ describe('AISettings', () => {
         );
     });
 
-    test('shows model/priority config only for vendors with a valid key', () => {
+    test('shows model/priority config only for vendors with a valid key', async () => {
         mockUseAuth.mockReturnValue(authValue({ aiVendorAPIKeyStatusList: [validOpenAIStatus] }));
 
         render(withQueryClient(<AISettings />));
+        await screen.findByTestId(`ai-settings-vendors-${AIVendor.OPENAI}-model-option-gpt-5`);
+        await catalogLoaded();
 
         expect(screen.getByTestId(`ai-settings-vendors-${AIVendor.OPENAI}-status-pill`)).toHaveTextContent('Key set');
         expect(screen.getByTestId(`ai-settings-vendors-${AIVendor.OPENAI}-config`)).toBeInTheDocument();
@@ -182,17 +192,15 @@ describe('AISettings', () => {
         await userEvent.type(screen.getByTestId(`ai-settings-vendors-${AIVendor.OPENAI}-key-input`), 'test-key');
         await userEvent.click(screen.getByTestId(`ai-settings-vendors-${AIVendor.OPENAI}-save-key`));
 
-        await waitFor(() => {
-            expect(mockStoreCustomerVendorApiKey).toHaveBeenCalledWith('test-token', {
-                aiVendor: AIVendor.OPENAI,
-                apiKey: 'test-key',
-            });
-            expect(mockUpdateVendorApiKeyStatus).toHaveBeenCalledWith(
-                expect.objectContaining({ aiVendor: AIVendor.OPENAI, updateSuccessful: true })
-            );
-            expect(screen.getByTestId(`ai-settings-vendors-${AIVendor.OPENAI}-message`))
-                .toHaveTextContent(APIKeyStatus.VALID);
+        await waitFor(() => expect(screen.getByTestId(`ai-settings-vendors-${AIVendor.OPENAI}-message`))
+            .toHaveTextContent(APIKeyStatus.VALID));
+        expect(mockStoreCustomerVendorApiKey).toHaveBeenCalledWith('test-token', {
+            aiVendor: AIVendor.OPENAI,
+            apiKey: 'test-key',
         });
+        expect(mockUpdateVendorApiKeyStatus).toHaveBeenCalledWith(
+            expect.objectContaining({ aiVendor: AIVendor.OPENAI, updateSuccessful: true })
+        );
     });
 
     test('shows the rejection message when the vendor rejects the key', async () => {
@@ -221,9 +229,11 @@ describe('AISettings', () => {
         mockUseAuth.mockReturnValue(authValue({ customerId: null, isAuthenticated: false }));
 
         render(withQueryClient(<AISettings />));
+        await catalogLoaded();
         await userEvent.selectOptions(screen.getByTestId('add-vendor-select'), AIVendor.OPENAI);
         await userEvent.type(screen.getByTestId(`ai-settings-vendors-${AIVendor.OPENAI}-key-input`), 'test-key');
-        await userEvent.click(screen.getByTestId(`ai-settings-vendors-${AIVendor.OPENAI}-save-key`));
+        // Not awaited: user-event 13 clicks synchronously, and an await here lets the refused save update the page outside act.
+        userEvent.click(screen.getByTestId(`ai-settings-vendors-${AIVendor.OPENAI}-save-key`));
 
         await waitFor(() => {
             expect(screen.getByTestId(`ai-settings-vendors-${AIVendor.OPENAI}-message`))
@@ -248,19 +258,17 @@ describe('AISettings', () => {
         });
         await userEvent.click(saveConfig);
 
-        await waitFor(() => {
-            expect(mockStoreCustomerVendorConfig).toHaveBeenCalledWith('test-token', {
-                aiVendor: AIVendor.OPENAI,
-                model: 'gpt-5',
-                priority: 1,
-                thinkingLevel: '',
-            });
-            expect(mockUpdateVendorApiKeyStatus).toHaveBeenCalledWith({
-                ...validOpenAIStatus,
-                selectedModel: 'gpt-5',
-                priority: 1,
-                thinkingLevel: null,
-            });
+        await waitFor(() => expect(mockUpdateVendorApiKeyStatus).toHaveBeenCalledWith({
+            ...validOpenAIStatus,
+            selectedModel: 'gpt-5',
+            priority: 1,
+            thinkingLevel: null,
+        }));
+        expect(mockStoreCustomerVendorConfig).toHaveBeenCalledWith('test-token', {
+            aiVendor: AIVendor.OPENAI,
+            model: 'gpt-5',
+            priority: 1,
+            thinkingLevel: '',
         });
         // The preferredModels mirror is storeCustomerVendorConfig's own
         // write-through (covered in its service test) — the page must not
