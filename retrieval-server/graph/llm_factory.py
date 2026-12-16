@@ -4,6 +4,7 @@ from typing import Optional
 
 from langchain_core.language_models import BaseChatModel
 
+from graph import other_keys
 from graph.model_capabilities import MAX_TEMPERATURE, supports_temperature
 
 logger = logging.getLogger(__name__)
@@ -109,6 +110,23 @@ def get_llm(
     thinking: bool = False,
     thinking_level: Optional[str] = None,
     temperature: Optional[float] = None,
+) -> BaseChatModel:
+    """The chat model for one call. One built on a key this process's pool
+    picked (PooledCredentials) is marked, so the run reports its tokens
+    apart from the turn's own key (graph.other_keys)."""
+    llm = _new_llm(provider, credentials, model, max_tokens, betas, thinking, thinking_level, temperature)
+    return other_keys.mark(llm, credentials, provider, model or _DEFAULTS.get(provider))
+
+
+def _new_llm(
+    provider: str,
+    credentials: dict,
+    model: Optional[str],
+    max_tokens: int,
+    betas: Optional[list[str]],
+    thinking: bool,
+    thinking_level: Optional[str],
+    temperature: Optional[float],
 ) -> BaseChatModel:
     resolved_model = model or _DEFAULTS.get(provider)
     logger.info("LLM factory: provider=%s model=%s max_tokens=%d betas=%s", provider, resolved_model, max_tokens, betas)

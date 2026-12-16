@@ -505,7 +505,9 @@ class GenerationOrchestrator(
             reasoningCostUsd = costCalculationService.computeTurnReasoningCostUsd(
                 aiVendor, key.model, result.reasoningTokens, result.byModel
             ),
-            platformKeyId = key.platformKeyId
+            platformKeyId = key.platformKeyId,
+            usageOnOtherKeys = result.onOtherKeys.takeIf { key.platformKeyId != null && it.isNotEmpty() }
+                ?.let { costCalculationService.otherKeysUsage(it) },
         )
 
         conversationService.addMessageInConversation(responseMessage)
@@ -1016,6 +1018,8 @@ class GenerationOrchestrator(
                     stopReason = capturedStopReason,
                     errorJson = capturedError?.let(::errorJsonOf),
                     platformKeyId = key.platformKeyId,
+                    usageOnOtherKeys = capturedUsage?.onOtherKeys?.takeIf { key.platformKeyId != null && it.isNotEmpty() }
+                        ?.let { costCalculationService.otherKeysUsage(it) },
                 )
                 // A stopped, interrupted or failed reply is kept even with no
                 // text (stopped while thinking, after a tool-call preamble was

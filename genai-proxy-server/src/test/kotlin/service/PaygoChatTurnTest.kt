@@ -7,10 +7,12 @@ import com.genflowly.models.AccountClass
 import com.genflowly.models.AccountTier
 import com.genflowly.models.CustomerAccount
 import com.genflowly.models.Message
+import com.genflowly.models.OtherKeysUsage
 import com.genflowly.models.SystemApiKey
 import com.genflowly.models.SystemKeyKind
 import com.genflowly.models.SystemKeyStatus
 import com.genflowly.models.SystemKeyTier
+import com.genflowly.models.retrieval.ModelUsage
 import com.genflowly.models.retrieval.RetrievalResult
 import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.providers.KMSProvider
@@ -62,9 +64,11 @@ class PaygoChatTurnTest {
     private val runsClient = mockk<RunsClient>()
     private val retrieval = mockk<RetrievalServerClient>()
 
+    private val costs = mockk<CostCalculationService>(relaxed = true)
+
     private val orchestrator = GenerationOrchestrator(
         credentials, mockk(relaxed = true), conversationService, retrieval, mockk(relaxed = true),
-        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), AppScope(), runsClient,
+        mockk(relaxed = true), mockk(relaxed = true), costs, mockk(relaxed = true), AppScope(), runsClient,
         mockk(relaxed = true), entitlementServiceWith(),
         chatKeys = ChatKeyResolver(credentials, CustomerAccountCache(profiles), pool),
     )
@@ -165,6 +169,25 @@ class PaygoChatTurnTest {
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
             )
         }
+    }
+
+    @Test
+    fun `a helper that ran on another platform key is left out of the turn's key, and a BYOK turn has none`() {
+        load(key("KF", SystemKeyTier.FREE))
+        val helper = ModelUsage("xai", "grok-4.3", 400, 20)
+        val withHelper = listOf(
+            StreamChunk.Content("Hello"), StreamChunk.Usage(900, 60, 960, 0, onOtherKeys = listOf(helper)), StreamChunk.StopReason("stop"),
+        )
+        coEvery { costs.otherKeysUsage(listOf(helper)) } returns OtherKeysUsage(400, 20, 0, 0, 0.0021)
+
+        val (reply, _) = turn(FREE, true, withHelper)
+        val (own, _) = turn(BYOK, true, withHelper, withHelper)
+
+        assertEquals("KF", reply.platformKeyId)
+        assertEquals(900, reply.inputTokens)
+        assertEquals(OtherKeysUsage(400, 20, 0, 0, 0.0021), reply.usageOnOtherKeys)
+        assertNull(own.usageOnOtherKeys)
+        coVerify(exactly = 1) { costs.otherKeysUsage(any()) }
     }
 
     @Test

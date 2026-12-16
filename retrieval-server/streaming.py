@@ -14,6 +14,7 @@ from encoding_library.utils.paygo import PaygoRefusal
 from graph import messages
 from graph.image_normalize import ImageNormalizationError
 from graph import approvals, for_each, parallel
+from graph.other_keys import OtherKeyUsage
 from graph.output_contract import StepOutputError
 from graph.knowledge_references import ReferenceTail
 from graph.reply_text import StreamedReplies
@@ -267,7 +268,10 @@ async def stream_events_dicts(
     # Every bucket the vendors reported (graph.token_usage); reasoning tokens
     # are part of output_tokens, broken out for spend granularity.
     usage = empty_usage()
-    config: dict = {"recursion_limit": recursion_limit}
+    # The calls that ran on platform keys this process's pool picked, which
+    # the run reports apart (graph.other_keys).
+    on_other_keys = OtherKeyUsage()
+    config: dict = {"recursion_limit": recursion_limit, "callbacks": [on_other_keys]}
     if thread_id is not None:
         # Required by LangGraph whenever a checkpointer is attached (durable runs).
         config["configurable"] = {"thread_id": thread_id}
@@ -483,7 +487,7 @@ async def stream_events_dicts(
                 yield {"activity": activity_event}
         if by_model:
             usage["by_model"] = by_model
-        yield {"usage": usage}
+        yield {"usage": on_other_keys.add_to(usage)}
     except Exception as e:
         # The HTTP status is already 200 by now — this counter is the only
         # failure signal for errors surfaced mid-stream.

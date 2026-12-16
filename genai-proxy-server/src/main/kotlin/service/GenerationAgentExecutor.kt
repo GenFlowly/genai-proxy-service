@@ -11,6 +11,7 @@ import com.genflowly.models.SystemKeyKind
 import com.genflowly.models.SystemKeyTier
 import com.genflowly.models.toCredentialKey
 import com.genflowly.models.toProviderString
+import com.genflowly.models.retrieval.ModelUsage
 import com.genflowly.providers.RetrievalServerClient
 import kotlinx.coroutines.CancellationException
 import mu.KotlinLogging
@@ -266,10 +267,16 @@ class GenerationAgentExecutor(
             durable = !candidate.systemKey
         )
         candidate.platformKeyId?.let { keyId ->
-            if ((result.inputTokens ?: 0) > 0 || (result.outputTokens ?: 0) > 0) {
+            // Calls the retrieval server ran on keys its own pool picked are on those keys already.
+            val other = result.onOtherKeys
+            fun share(total: Int?, elsewhere: (ModelUsage) -> Int) = total?.let { (it - other.sumOf(elsewhere)).coerceAtLeast(0) }
+            val input = share(result.inputTokens) { it.inputTokens }
+            val output = share(result.outputTokens) { it.outputTokens }
+            if ((input ?: 0) > 0 || (output ?: 0) > 0) {
                 keyUsage?.record(
-                    keyId, candidate.aiVendor, candidate.model,
-                    result.inputTokens, result.outputTokens, result.tokensReadFromCache, result.tokensWrittenToCache
+                    keyId, candidate.aiVendor, candidate.model, input, output,
+                    share(result.tokensReadFromCache) { it.tokensReadFromCache },
+                    share(result.tokensWrittenToCache) { it.tokensWrittenToCache },
                 )
             }
         }

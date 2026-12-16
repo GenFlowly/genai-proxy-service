@@ -369,6 +369,21 @@ class GenerationAgentExecutorTest {
     }
 
     @Test
+    fun `a helper on a key the retrieval server picked stays off the run's key`() = runTest {
+        platformKey("SAKF", tier = SystemKeyTier.FREE)
+        coEvery { graphCalls() } returns RetrievalResult(
+            text = "ok", inputTokens = 900, outputTokens = 120, totalTokens = 1020,
+            tokensReadFromCache = 300, tokensWrittenToCache = 20,
+            onOtherKeys = listOf(com.genflowly.models.retrieval.ModelUsage("xai", "grok-4.3", 400, 20, 100, 20)),
+        )
+        paygo("CU-FREE", "FREE")
+
+        executor.executeWithCustomerKey(agent(), emptyMap(), "CU-FREE", "conv")
+
+        coVerify { keyUsage.record("SAKF", AIVendor.OPENAI, "gpt-5.6-sol", 500, 100, 200, 0) }
+    }
+
+    @Test
     fun `BYOK customers and profiles without a class never touch the pool`() = runTest {
         platformKey("SAK1")
         paygo("CU-BYOK", "FREE", accountClass = "BYOK")

@@ -33,6 +33,7 @@ import com.genflowly.models.retrieval.FileRef
 import com.genflowly.models.retrieval.ImageRef
 import com.genflowly.models.retrieval.usageByModel
 import com.genflowly.models.retrieval.usageExtras
+import com.genflowly.models.retrieval.usageOnOtherKeys
 import com.genflowly.models.retrieval.PayloadToolDefinition
 import com.genflowly.models.retrieval.PayloadToolResult
 import com.genflowly.models.retrieval.RetrievalResult
@@ -479,6 +480,7 @@ class RetrievalServerClient(
                 audioInputTokens = usageObj?.get("audio_input_tokens")?.jsonPrimitive?.intOrNull,
                 audioOutputTokens = usageObj?.get("audio_output_tokens")?.jsonPrimitive?.intOrNull,
                 extraTokens = usageExtras(usageObj),
+                onOtherKeys = usageOnOtherKeys(usageObj),
                 toolCallsJson = toolCallsElement?.toString(),
                 generatedArtifactsJson = artifactsElement?.toString(),
                 failure = (root["error"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.take(FAILURE_TEXT_LIMIT),
@@ -587,6 +589,7 @@ class RetrievalServerClient(
                 audioInputTokens = usageObj?.get("audio_input_tokens")?.jsonPrimitive?.intOrNull,
                 audioOutputTokens = usageObj?.get("audio_output_tokens")?.jsonPrimitive?.intOrNull,
                 extraTokens = usageExtras(usageObj),
+                onOtherKeys = usageOnOtherKeys(usageObj),
             )
         } catch (e: Exception) {
             logger.error(e) { "Failed to execute agent graph $graphId" }

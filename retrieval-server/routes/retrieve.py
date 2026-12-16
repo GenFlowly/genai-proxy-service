@@ -22,6 +22,7 @@ from graph.entitlements import entitled_tools
 from graph.tools_runtime import MEMORY_CONSENT_TOOLS, all_builtin_tool_names
 from graph.nodes.llm_node import make_llm_node
 from graph.nodes.memory import memory
+from graph.other_keys import OtherKeyUsage
 from graph.state import RetrievalState
 from models import ExecuteAgentGraphRequest, RetrieveRequest
 from streaming import stream_response
@@ -332,8 +333,9 @@ async def retrieve(req: RetrieveRequest, request: Request):
 
     logger.info("Invoking graph (non-streaming) for customer=%s", req.customer_id)
     try:
-        result = await graph.ainvoke(state, config=run_config)
-        usage = result.get("usage", {})
+        on_other_keys = OtherKeyUsage()
+        result = await graph.ainvoke(state, config={**run_config, "callbacks": [on_other_keys]})
+        usage = on_other_keys.add_to(result.get("usage", {}))
         logger.info(
             "Graph completed (non-streaming) — has_response=%s error=%s "
             "input_tokens=%s output_tokens=%s total_tokens=%s",
@@ -545,11 +547,12 @@ async def execute_agent_graph(req: ExecuteAgentGraphRequest):
         req.graph_id, req.customer_id, len(nodes), req.llm_provider,
     )
     try:
-        result = await graph.ainvoke(state, config={"recursion_limit": max_iterations})
+        on_other_keys = OtherKeyUsage()
+        result = await graph.ainvoke(state, config={"recursion_limit": max_iterations, "callbacks": [on_other_keys]})
         return JSONResponse({
             "generated_response": result.get("generated_response"),
             "error": result.get("error"),
-            "usage": result.get("usage", {}),
+            "usage": on_other_keys.add_to(result.get("usage", {})),
         })
     except Exception as e:
         logger.error("Agent graph %s execution failed: %s", req.graph_id, e, exc_info=True)
