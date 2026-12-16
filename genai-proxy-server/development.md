@@ -319,6 +319,15 @@ Sort keys starting with a letter (`cap#`, `total#`) sort after every date, so a 
 
 To cover a repository: call `DynamoDbLocal.recreate(<tables it touches>)` in `@BeforeTest` and pass `DynamoDbLocal.client` to the repository. The container starts once per test JVM.
 
+## Decrypting secrets (KMS)
+
+Every stored secret (customer vendor and embedding keys, vector DB endpoint and token, tool credentials, system keys) is a KMS ciphertext, and every decrypt reads through a process-local cache, so a secret costs one KMS `Decrypt` per process every 15 minutes at most instead of one per request:
+
+- **Kotlin proxy**: `KMSProvider.decrypt` goes through `providers/SecretsCache.kt`. Call `kmsProvider.decrypt(...)`; never call `KmsClient.decrypt` directly.
+- **Python (retrieval server, encoding lambdas)**: `encoding_library.utils.secrets_cache.kms_decrypt(ciphertext_b64, kms_client=None)`; never call boto3 `kms.decrypt` directly. The cache is module-level, so a warm lambda container and the retrieval server each keep theirs for the life of the process.
+
+Both caches key entries by the SHA-256 of the ciphertext and hold the plaintext in a buffer that is zeroed when the entry expires (15 minutes after its Decrypt) or is evicted (over 5,000 entries, oldest first). Concurrent misses for one ciphertext share one Decrypt; a failed Decrypt is never cached. Storing or rotating a secret writes a new ciphertext, so nothing needs invalidating. Nothing about a key (plaintext, ciphertext or its hash) is ever logged or used as a metric label. Metrics: `kms_decrypt_total{result}` and `secrets_cache_entries` (see the table below), charted in the "Secrets cache (KMS)" row of the Backend Services dashboard.
+
 ## Observability — metrics & logging conventions
 
 All services follow ONE set of metric-naming and dimension conventions, pinned here and implemented for Python in `encoding-library/src/encoding_library/observability/`. Dashboards and alarms live in Grafana (fed by Fly Prometheus for the Fly apps and CloudWatch for the lambdas), so a metric must mean the same thing no matter which service emitted it.
@@ -391,7 +400,7 @@ and commit the regenerated dashboard JSONs. The script discovers proxy routes fr
 
 ### Dimensions (labels)
 
-Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`, `data_type`, `tool`, `direction`, `source` (+ an automatic `service`). The Python util silently drops anything else.
+Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`, `data_type`, `tool`, `direction`, `source`, `result` (+ an automatic `service`). The Python util silently drops anything else.
 
 **Never add `customer_id` (or any per-customer / per-request value) as a metric dimension.** Per-customer label values explode Prometheus series cardinality and CloudWatch per-metric billing. Customer context belongs in *logs* (structured field + request id), not metrics — per-customer cost/usage questions are answered from DynamoDB, not from dashboards.
 
@@ -438,6 +447,8 @@ Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`,
 | `graph_stale_serve_total` | — | retrieval-server graph_loader (DDB failure papered over by cache) |
 | `voice_session_total` / `voice_session_duration_seconds` | vendor, status (`ok`\|`error`\|`connect_failed`) | retrieval-server voice sessions |
 | `internal_client_total` / `_duration_seconds` | operation (path), status (`ok`\|`4xx`\|`5xx`\|`error`=transport failure, plus `not_configured` on skipped encoding calls) | Kotlin proxy shared HttpClient → retrieval/encoding servers |
+| `kms_decrypt_total` | result (`hit`\|`miss`\|`error`) | Kotlin proxy (`SecretsCache`), retrieval-server and encoding lambdas (`encoding_library.utils.secrets_cache`) — one per read of a KMS-encrypted secret: `hit` = served from the in-process cache (including a caller that joined an in-flight Decrypt), `miss` = a Decrypt call made, `error` = a Decrypt that failed. `miss` + `error` is the KMS traffic |
+| `secrets_cache_entries` (gauge) | — | Kotlin proxy, retrieval-server — decrypted secrets held in memory right now |
 
 ### Python services (retrieval-server, encoding lambdas)
 
