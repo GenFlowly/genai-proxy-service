@@ -11,6 +11,7 @@ on:
       - 'genai-proxy-server-cdk/lambda/support/**'
       - 'genai-proxy-server-cdk/bin/support.ts'
       - '.github/workflows/dev-support-api.yml'
+      - '.github/actions/github-packages-token/**'
   workflow_dispatch:
 
 env:
@@ -33,6 +34,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: GitHub Packages token
+        uses: ./.github/actions/github-packages-token
+        with:
+          directory: ${{ env.CDK_APP_PATH }}
+          fallback-token: ${{ secrets.GH_PAT_TOKEN_FOR_FREE_ACCOUNT }}
+
+      - name: Install dependencies
+        working-directory: ${{ env.CDK_APP_PATH }}
+        run: npm ci
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -49,25 +65,8 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - name: Create .npmrc file
-        working-directory: ${{ env.CDK_APP_PATH }}
-        run: |
-          echo "@genflowly:registry=https://npm.pkg.github.com/" > .npmrc
-          echo "//npm.pkg.github.com/:_authToken=${{ secrets.GH_PAT_TOKEN_FOR_FREE_ACCOUNT }}" >> .npmrc
-
       - name: Install CDK
         run: npm install -g aws-cdk
-
-      - name: Install dependencies
-        working-directory: ${{ env.CDK_APP_PATH }}
-        run: npm ci
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GH_PAT_TOKEN_FOR_FREE_ACCOUNT }}
 
       - name: Deploy Support stack
         working-directory: ${{ env.CDK_APP_PATH }}

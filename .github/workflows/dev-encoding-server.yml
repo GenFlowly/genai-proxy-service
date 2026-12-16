@@ -9,6 +9,7 @@ on:
       - 'encoding-server/**'
       - 'encoding-server-cdk/**'
       - '.github/workflows/dev-encoding-server.yml'
+      - '.github/actions/github-packages-token/**'
   workflow_dispatch:
 
 env:
@@ -29,6 +30,21 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: GitHub Packages token
+        uses: ./.github/actions/github-packages-token
+        with:
+          directory: ${{ env.ENCODING_CDK_PATH }}
+          fallback-token: ${{ secrets.GH_PAT_TOKEN_FOR_FREE_ACCOUNT }}
+
+      - name: Install dependencies
+        working-directory: ${{ env.ENCODING_CDK_PATH }}
+        run: npm ci
 
       # Unit tests before any image or stack is deployed (plan 1.1); the
       # vector store is faked, so they need no AWS access or network.
@@ -79,26 +95,8 @@ jobs:
       - name: Resolve the deploying AWS principal
         run: echo "DEPLOY_PRINCIPAL_ARN=$(aws sts get-caller-identity --query Arn --output text)" >> $GITHUB_ENV
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - name: Create .npmrc file
-        working-directory: ${{ env.ENCODING_CDK_PATH }}
-        run: |
-          echo "@genflowly:registry=https://npm.pkg.github.com/" > .npmrc
-          echo "//npm.pkg.github.com/:_authToken=${{ secrets.GH_PAT_TOKEN_FOR_FREE_ACCOUNT }}" >> .npmrc
-
       - name: Install CDK
         run: npm install -g aws-cdk
-
-      - name: Install dependencies
-        working-directory: ${{ env.ENCODING_CDK_PATH }}
-        run: npm ci
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GH_PAT_TOKEN_FOR_FREE_ACCOUNT }}
-
 
       - name: Deploy ECR stack first to create repositories
         working-directory: ${{ env.ENCODING_CDK_PATH }}
