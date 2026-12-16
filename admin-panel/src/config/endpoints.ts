@@ -13,9 +13,14 @@ export const endpoints = {
     getCustomerInstructions: `${BASE}${API_PREFIX}/instructions`,
     shareInstruction: `${BASE}${API_PREFIX}/instruction/share`,
     systemApiKeys: `${BASE}${API_PREFIX}/admin/system-api-keys`,
-    systemApiKeyConfig: `${BASE}${API_PREFIX}/admin/system-api-keys/config`,
-    systemApiKey: (aiVendor: string) => `${BASE}${API_PREFIX}/admin/system-api-keys/${encodeURIComponent(aiVendor)}`,
+    systemApiKeysOfKind: (kind: string) => `${BASE}${API_PREFIX}/admin/system-api-keys?kind=${encodeURIComponent(kind)}`,
+    systemApiKey: (keyId: string) => `${BASE}${API_PREFIX}/admin/system-api-keys/${encodeURIComponent(keyId)}`,
+    systemApiKeyAction: (keyId: string, action: 'validate' | 'rotate' | 'retire') =>
+        `${BASE}${API_PREFIX}/admin/system-api-keys/${encodeURIComponent(keyId)}/${action}`,
+    systemApiKeyUsage: (keyId: string, days: number) =>
+        `${BASE}${API_PREFIX}/admin/system-api-keys/${encodeURIComponent(keyId)}/usage?days=${encodeURIComponent(String(days))}`,
     systemApiKeyModels: (aiVendor: string) => `${BASE}${API_PREFIX}/admin/system-api-keys/models?aiVendor=${encodeURIComponent(aiVendor)}`,
+    providers: `${BASE}${API_PREFIX}/providers`,
     agents: `${BASE}${API_PREFIX}/agents`,
     agentsGraph: `${BASE}${API_PREFIX}/agents/graph`,
     agentSpec: `${BASE}${API_PREFIX}/agents/spec`,

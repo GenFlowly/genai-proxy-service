@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ApiError, clearEtagCache } from '../api/client'
-import { adminRoutes } from '../test/fixtures'
+import { adminRoutes, openaiFreeKey } from '../test/fixtures'
 import { callsTo, mockApi } from '../test/fetchMock'
 import { renderApp } from '../test/renderApp'
 import { ConfirmOptions, ConfirmProvider, useConfirm } from './ConfirmContext'
@@ -102,24 +102,26 @@ describe('pages use the typed confirm and toasts', () => {
         expect(Object.keys(sources).length).toBeGreaterThan(20)
     })
 
-    it('removes a system key only after REMOVE is typed', async () => {
+    it('retires a system key only after RETIRE is typed', async () => {
         const fetchMock = mockApi({
             ...adminRoutes(),
-            'DELETE /api/v1/admin/system-api-keys/OPENAI': { body: { status: 'success' } },
+            'POST /api/v1/admin/system-api-keys/SAK0a1b2c3d4e5f/retire': {
+                body: { ...openaiFreeKey, status: 'RETIRING', retireAt: '2026-12-23T10:00:00Z' },
+            },
         })
         const browserConfirm = vi.spyOn(window, 'confirm')
         const { user } = renderApp('/system-api-keys')
 
-        const remove = await screen.findByTestId('system-api-keys-OPENAI-remove-key')
-        await user.click(remove)
-        expect(await screen.findByRole('heading', { name: 'Remove the system OpenAI API key?' })).toBeInTheDocument()
+        const retire = await screen.findByTestId('key-dock-retire')
+        await user.click(retire)
+        expect(await screen.findByRole('heading', { name: 'Retire openai-free-01?' })).toBeInTheDocument()
         await user.click(screen.getByTestId('confirm-dialog-cancel'))
-        expect(callsTo(fetchMock, 'DELETE', '/api/v1/admin/system-api-keys/OPENAI')).toHaveLength(0)
+        expect(callsTo(fetchMock, 'POST', '/api/v1/admin/system-api-keys/SAK0a1b2c3d4e5f/retire')).toHaveLength(0)
 
-        await user.click(remove)
-        await user.type(await screen.findByTestId('confirm-dialog-input'), 'REMOVE')
+        await user.click(retire)
+        await user.type(await screen.findByTestId('confirm-dialog-input'), 'RETIRE')
         await user.click(screen.getByTestId('confirm-dialog-confirm'))
-        await waitFor(() => expect(callsTo(fetchMock, 'DELETE', '/api/v1/admin/system-api-keys/OPENAI')).toHaveLength(1))
+        await waitFor(() => expect(callsTo(fetchMock, 'POST', '/api/v1/admin/system-api-keys/SAK0a1b2c3d4e5f/retire')).toHaveLength(1))
         expect(browserConfirm).not.toHaveBeenCalled()
     })
 

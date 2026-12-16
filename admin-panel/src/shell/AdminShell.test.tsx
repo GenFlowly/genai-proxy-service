@@ -16,7 +16,8 @@ import { auth0State, TEST_TOKEN } from '../test/auth0Mock'
 /** Every page the panel has, the heading or crumb it shows, and its breadcrumb. */
 const PAGES: { path: string; title: string; crumbs: string[]; row: string }[] = [
     { path: '/overview', title: 'Overview', crumbs: ['Overview'], row: 'overview' },
-    { path: '/system-api-keys', title: 'System AI Vendor API Keys', crumbs: ['System API keys', 'LLM'], row: 'keys-llm' },
+    { path: '/system-api-keys', title: 'LLM keys', crumbs: ['System API keys', 'LLM'], row: 'keys-llm' },
+    { path: '/system-api-keys/embeddings', title: 'Embedding keys', crumbs: ['System API keys', 'Embeddings'], row: 'keys-embeddings' },
     { path: '/vendor-allowlist', title: 'Allowlist AI Vendors', crumbs: ['Providers', 'Vendor allowlist'], row: 'vendor-allowlist' },
     { path: '/usage-rate-card', title: 'Usage rate card', crumbs: ['Usage rate card'], row: 'usage-rate-card' },
     { path: '/reports', title: 'Reports', crumbs: ['Reports'], row: 'reports' },
@@ -95,7 +96,7 @@ describe('the admin shell', () => {
         renderApp('/system-api-keys')
         await screen.findByTestId('admin-shell')
 
-        for (const hidden of ['customers', 'keys-embeddings', 'keys-vector-db', 'keys-connectors']) {
+        for (const hidden of ['keys-vector-db', 'keys-connectors']) {
             expect(screen.queryByTestId(`nav-row-${hidden}`)).not.toBeInTheDocument()
         }
         expect(await screen.findByTestId('nav-count-reports')).toHaveTextContent('3')
@@ -186,7 +187,7 @@ describe('the admin shell on a phone', () => {
         await screen.findByTestId('admin-shell-phone')
         expect(screen.queryByTestId('admin-sidebar')).not.toBeInTheDocument()
         expect(screen.queryByTestId('navbar')).not.toBeInTheDocument()
-        await waitFor(() => expect(screen.getByTestId('mobile-header-title')).toHaveTextContent('System AI Vendor API Keys'))
+        await waitFor(() => expect(screen.getByTestId('mobile-header-title')).toHaveTextContent('LLM keys'))
         expect(screen.getByTestId('mobile-header-subtitle')).toHaveTextContent('System API keys')
     })
 

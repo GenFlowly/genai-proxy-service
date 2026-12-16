@@ -45,7 +45,7 @@ export const NAV_CARDS: NavCard[] = [
         icon: ICONS.LOGIN,
         rows: [
             { key: 'keys-llm', label: 'LLM', icon: ICONS.MODELS, path: '/system-api-keys' },
-            { key: 'keys-embeddings', label: 'Embeddings', icon: ICONS.BRAIN },
+            { key: 'keys-embeddings', label: 'Embeddings', icon: ICONS.BRAIN, path: '/system-api-keys/embeddings' },
             { key: 'keys-vector-db', label: 'Vector DB', icon: ICONS.SAVE },
             { key: 'keys-connectors', label: 'Connectors', icon: ICONS.LINK },
         ],

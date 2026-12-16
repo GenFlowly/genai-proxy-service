@@ -1,4 +1,4 @@
-import type { MockRoute } from './fetchMock'
+import type { MockResponse, MockRoute } from './fetchMock'
 
 const generationNode = {
     nodeId: 'n1',
@@ -46,20 +46,68 @@ export const openReport = {
     createdAt: '2026-12-11T14:32:00Z',
 }
 
+const totals = (costUsd: number, inputTokens = 0, outputTokens = 0, requestCount = 0) => ({
+    inputTokens,
+    outputTokens,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    requestCount,
+    costUsd,
+})
+
+export type KeyFixture = { keyId: string; label: string; aiVendor: string } & Record<string, unknown>
+
+/** A platform key as the admin list shows it; [overrides] set what a test is about. */
+export function systemKey(overrides: KeyFixture): KeyFixture {
+    return {
+        kind: 'LLM',
+        keyLast4: '4f2a',
+        tier: 'FREE',
+        status: 'ACTIVE',
+        validatedAt: '2026-12-15T06:00:00Z',
+        lastUsedAt: '2026-12-15T09:00:00Z',
+        createdAt: '2026-12-02T10:00:00Z',
+        createdBy: 'CUADMIN',
+        usage: { last30Days: totals(84.2, 3_000_000, 600_000, 12_480), monthToDate: totals(41.05, 1_400_000, 300_000, 6_000) },
+        ...overrides,
+    }
+}
+
+export const openaiFreeKey = systemKey({ keyId: 'SAK0a1b2c3d4e5f', label: 'openai-free-01', aiVendor: 'openai', lockedModel: 'gpt-5.4-nano' })
+
+export const voyageFreeKey = systemKey({
+    keyId: 'SAK1a1b2c3d4e5f',
+    kind: 'EMBEDDING',
+    label: 'voyage-free-01',
+    aiVendor: 'voyage',
+    keyLast4: 'c81e',
+    lockedModel: 'voyage-3.5-lite',
+    usage: { last30Days: totals(2.47, 41_200_000, 0, 8_910), monthToDate: totals(1.12, 18_600_000, 0, 4_000) },
+})
+
+/** GET /admin/system-api-keys?kind=: [keys] grouped by vendor, as the proxy answers. */
+export function keyList(kind: string, keys: KeyFixture[]): MockResponse {
+    const vendors = [...new Set(keys.map((key) => key.aiVendor))].sort()
+    return { body: { kinds: [{ kind, vendors: vendors.map((aiVendor) => ({ aiVendor, keys: keys.filter((key) => key.aiVendor === aiVendor) })) }] } }
+}
+
 /** A working backend for every page the panel has today. */
 export function adminRoutes(): Record<string, MockRoute> {
     return {
         'POST /api/v1/onboard': { body: { customerId: 'CUADMIN' } },
         'GET /api/v1/admin/reports?status=OPEN&limit=1': { body: { reports: [openReport], openCount: 3 } },
         'GET /api/v1/admin/reports': { body: { reports: [openReport], openCount: 3 } },
-        'GET /api/v1/admin/system-api-keys': {
+        'GET /api/v1/admin/system-api-keys?kind=LLM': keyList('LLM', [openaiFreeKey]),
+        'GET /api/v1/admin/system-api-keys?kind=EMBEDDING': keyList('EMBEDDING', [voyageFreeKey]),
+        'GET /api/v1/admin/system-api-keys/models': { body: { aiVendor: 'OPENAI', models: ['gpt-5.4-nano'] } },
+        'GET /api/v1/providers': {
             body: {
-                apiKeyStatuses: [
-                    { aiVendor: 'OPENAI', isAPIKeyValid: true, status: 'API key is valid', selectedModel: 'gpt-5.4-nano', priority: 1 },
+                providers: [
+                    { id: 'openai', displayName: 'OpenAI', native: true, models: [{ name: 'gpt-5.4-nano' }, { name: 'gpt-5.4' }] },
+                    { id: 'anthropic', displayName: 'Anthropic', native: true, models: [{ name: 'claude-sonnet-5-5' }] },
                 ],
             },
         },
-        'GET /api/v1/admin/system-api-keys/models': { body: { aiVendor: 'OPENAI', models: ['gpt-5.4-nano'] } },
         'GET /api/v1/admin/vendor-allowlist': {
             body: {
                 configured: true,

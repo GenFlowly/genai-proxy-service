@@ -1,0 +1,71 @@
+/* Tier and class chips: an outlined label in the color the boards give each one. */
+.chip {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    padding: 4px 9.6px;
+    border: 1px solid var(--color-border);
+    border-radius: 999px;
+    background: var(--color-surface-inset);
+    color: var(--color-text-muted);
+    font-size: 0.7rem;
+    font-weight: 500;
+    line-height: 1;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+}
+
+.free {
+    border-color: var(--color-accent-teal);
+    background: transparent;
+    color: var(--color-accent-teal);
+}
+
+.paid {
+    border-color: var(--color-accent-violet);
+    background: transparent;
+    color: var(--color-accent-violet);
+}
+
+.byok {
+    border-color: var(--color-accent-green);
+    background: transparent;
+    color: var(--color-accent-green);
+}
+
+.paygo {
+    border-color: var(--color-accent-amber);
+    background: transparent;
+    color: var(--color-accent-amber);
+}
+
+/* A vendor's own bucket name and its count, in the LLM table's Other buckets column. */
+.bucket {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin: 1px 4px 1px 0;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--color-surface-inset);
+    color: var(--color-text-muted);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.6875rem;
+}
+
+.meter {
+    height: 6px;
+    overflow: hidden;
+    border-radius: 3px;
+    background: var(--color-surface-inset);
+}
+
+.meterFill {
+    display: block;
+    height: 100%;
+    background: var(--color-primary);
+}
+
+.meterWarn .meterFill {
+    background: var(--color-danger);
+}

@@ -1,9 +1,11 @@
 # Admin Panel
 
-Internal admin tool for genai-proxy-server. Currently manages the **system-wide
-AI vendor API keys** (OpenAI / Claude / Gemini) stored KMS-encrypted in the
-`SystemVendorApiKeys` DynamoDB table (PK = `aiVendor`, so server-side lookup is
-a single O(1) `GetItem`) and the **system instructions** (Instructions page).
+Internal admin tool for genai-proxy-server. Among other pages it manages the
+**platform keys** PAYGO customers run on (System API keys › LLM and ›
+Embeddings: any number of keys per vendor, each with a tier, an optional model
+lock, rotation and retirement, stored KMS-encrypted in the `SystemApiKeys`
+DynamoDB table and shown only by their last four characters) and the **system
+instructions** (Instructions page).
 
 ## Auth architecture
 
@@ -166,9 +168,12 @@ All JWT-only (Auth0) and restricted to admins:
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/api/v1/admin/system-api-keys` | Status per vendor (never key material) |
-| `POST` | `/api/v1/admin/system-api-keys` | Validate against vendor, then store encrypted |
-| `DELETE` | `/api/v1/admin/system-api-keys/{aiVendor}` | Remove a key |
+| `GET` | `/api/v1/admin/system-api-keys?kind=LLM\|EMBEDDING` | A kind's keys by vendor, with 30-day and month-to-date usage (never key material) |
+| `POST` | `/api/v1/admin/system-api-keys` | Validate a key with its vendor, then store it encrypted |
+| `PATCH` | `/api/v1/admin/system-api-keys/{keyId}` | Label, tier, lock, or ACTIVE / STANDBY |
+| `POST` | `/api/v1/admin/system-api-keys/{keyId}/validate\|rotate\|retire` | Check again, replace with a grace period, retire |
+| `GET` | `/api/v1/admin/system-api-keys/{keyId}/usage?days=` | A key's usage per day and per model |
+| `GET` | `/api/v1/providers` | The provider catalog an LLM key's model lock is picked from |
 
 ## Run
 

@@ -21,13 +21,14 @@ describe('nav config', () => {
             'reports',
             'maintenance',
             'keys-llm',
+            'keys-embeddings',
             'vendor-allowlist',
             'usage-rate-card',
             'agents',
             'instructions',
             'default-actions',
         ])
-        for (const hidden of ['customers', 'keys-embeddings', 'keys-vector-db', 'keys-connectors']) {
+        for (const hidden of ['keys-vector-db', 'keys-connectors']) {
             expect(rowKeys(visible)).not.toContain(hidden)
         }
     })
@@ -43,6 +44,7 @@ describe('nav config', () => {
     it.each([
         ['/overview', 'overview', ['Overview']],
         ['/system-api-keys', 'keys-llm', ['System API keys', 'LLM']],
+        ['/system-api-keys/embeddings', 'keys-embeddings', ['System API keys', 'Embeddings']],
         ['/vendor-allowlist', 'vendor-allowlist', ['Providers', 'Vendor allowlist']],
         ['/usage-rate-card', 'usage-rate-card', ['Usage rate card']],
         ['/reports', 'reports', ['Reports']],

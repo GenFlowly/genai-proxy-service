@@ -7,8 +7,10 @@ import { queries } from '../api/queries'
 import { config } from '../config/env'
 import { ICONS } from '../constants/icons'
 import { AIVendor, catalogIdFor } from '../constants/vendors'
+import { SystemApiKey } from '../models/systemApiKeys.models'
 import { actionLabel, isActionMapped, withDefaultGraph } from '../lib/agents'
 import { daysSince, shortDate } from '../lib/format'
+import { isLive, keysOf } from '../lib/systemKeys'
 import { handle, oldestReport, REASON_LABELS } from '../lib/reports'
 import { useVendorDisplayNames } from '../lib/vendorNames'
 import { latestOwnedInstructions } from '../lib/instructions'
@@ -17,7 +19,8 @@ import { useShell } from '../shell/ShellContext'
 import { errorToastText } from '../shell/ToastContext'
 import styles from './OverviewPage.module.css'
 
-const VENDORS = Object.values(AIVendor)
+/** The first-class chat vendors, as provider ids: the ones whose missing platform key is worth an alert. */
+const VENDORS = Object.values(AIVendor).map(catalogIdFor)
 
 const KNOWLEDGE: KnowledgeItem[] = [
     {
@@ -66,7 +69,8 @@ export default function OverviewPage() {
     const { isPhone } = useShell()
     const vendorName = useVendorDisplayNames()
 
-    const keysQuery = useQuery(queries.systemApiKeys())
+    const keysQuery = useQuery(queries.systemApiKeys('LLM'))
+    const embeddingKeysQuery = useQuery(queries.systemApiKeys('EMBEDDING'))
     const allowlistQuery = useQuery(queries.vendorAllowlist())
     const reportsQuery = useInfiniteQuery(queries.reports('OPEN'))
     const actionsQuery = useQuery(queries.requestAgentMap())
@@ -74,16 +78,21 @@ export default function OverviewPage() {
     const defaultGraphQuery = useQuery(queries.defaultGraph())
     const instructionsQuery = useQuery(queries.instructions())
 
-    const keyStatus = (vendor: AIVendor) => keysQuery.data?.apiKeyStatuses.find((status) => status.aiVendor === vendor)
-    const keySet = (vendor: AIVendor) => keyStatus(vendor)?.status === 'API key is valid'
-    const keyInvalid = (vendor: AIVendor) => keyStatus(vendor)?.status === 'API key is not valid'
+    const llmKeys = useMemo(() => keysOf(keysQuery.data, 'LLM'), [keysQuery.data])
+    const invalidKeys = useMemo<SystemApiKey[]>(
+        () => [...llmKeys, ...keysOf(embeddingKeysQuery.data, 'EMBEDDING')].filter((key) => key.status === 'INVALID'),
+        [llmKeys, embeddingKeysQuery.data]
+    )
+    const vendorKeys = (vendor: string) => llmKeys.filter((key) => key.aiVendor === vendor && isLive(key))
+    const keySet = (vendor: string) => vendorKeys(vendor).some((key) => key.status === 'ACTIVE')
+    const keyInvalid = (vendor: string) => !keySet(vendor) && vendorKeys(vendor).some((key) => key.status === 'INVALID')
 
     const allowlist = allowlistQuery.data
     const allowedCount = allowlist?.vendors.filter((vendor) => vendor.allowed).length ?? 0
     // Never saved, or saved with nothing ticked, leaves every vendor visible
     const everyVendorVisible = !allowlist?.configured || allowedCount === 0
-    const vendorVisible = (vendor: AIVendor) =>
-        everyVendorVisible || allowlist?.vendors.find((entry) => entry.id === catalogIdFor(vendor))?.allowed === true
+    const vendorVisible = (vendor: string) =>
+        everyVendorVisible || allowlist?.vendors.find((entry) => entry.id === vendor)?.allowed === true
 
     const reports = useMemo(() => reportsQuery.data?.pages.flatMap((page) => page.reports) ?? [], [reportsQuery.data])
     const pages = reportsQuery.data?.pages
@@ -165,22 +174,20 @@ export default function OverviewPage() {
     ]
 
     const attention: AttentionItem[] = []
-    if (keysQuery.data) {
-        for (const vendor of VENDORS.filter(keyInvalid)) {
-            attention.push({
-                key: `key-invalid-${vendor}`,
-                label: `The ${vendorName(vendor)} system key is invalid`,
-                description: `Customers without a key of their own cannot reach ${vendorName(vendor)} until it is replaced.`,
-                action: { label: 'Replace key', to: '/system-api-keys' },
-            })
-        }
+    for (const key of invalidKeys) {
+        attention.push({
+            key: `key-invalid-${key.keyId}`,
+            label: `The ${vendorName(key.aiVendor)} key ${key.label} is invalid`,
+            description: `${vendorName(key.aiVendor)} refused it${key.invalidAt ? ` on ${shortDate(key.invalidAt)}` : ''}. PAYGO customers can’t use it until it is replaced.`,
+            action: { label: 'Replace key', to: key.kind === 'EMBEDDING' ? '/system-api-keys/embeddings' : '/system-api-keys' },
+        })
     }
     if (keysQuery.data && allowlist) {
         for (const vendor of VENDORS.filter((v) => vendorVisible(v) && !keySet(v) && !keyInvalid(v))) {
             attention.push({
                 key: `key-missing-${vendor}`,
-                label: `${vendorName(vendor)} is visible without a system key`,
-                description: `Customers who have not added their own ${vendorName(vendor)} key cannot use it.`,
+                label: `${vendorName(vendor)} is visible without a platform key`,
+                description: `PAYGO customers cannot use ${vendorName(vendor)} until a key is added.`,
                 action: { label: 'Add key', to: '/system-api-keys' },
             })
         }
@@ -215,6 +222,7 @@ export default function OverviewPage() {
 
     const reads = [
         { what: 'System keys', query: keysQuery },
+        { what: 'Embedding keys', query: embeddingKeysQuery },
         { what: 'The vendor allowlist', query: allowlistQuery },
         { what: 'Open reports', query: reportsQuery },
         { what: 'Default actions', query: actionsQuery },
@@ -335,19 +343,19 @@ export default function OverviewPage() {
                 <SettingsCard
                     title="System keys"
                     icon={ICONS.MODELS}
-                    hint="Used when a customer has no key of their own"
+                    hint="PAYGO customers run on these"
                     data-testid="overview-keys"
                 >
                     {keysQuery.data ? VENDORS.map((vendor) => {
-                        const status = keyStatus(vendor)
+                        const active = vendorKeys(vendor).filter((key) => key.status === 'ACTIVE')
+                        const tiers = [...new Set(active.map((key) => (key.tier === 'ANY' ? 'any tier' : key.tier)))]
                         return (
                             <SettingsRow
                                 key={vendor}
                                 label={vendorName(vendor)}
                                 description={keySet(vendor)
-                                    ? [status?.selectedModel ?? 'No model picked', status?.priority != null ? `priority ${status.priority}` : null]
-                                        .filter(Boolean).join(' · ')
-                                    : keyInvalid(vendor) ? 'The stored key is invalid' : 'No system key'}
+                                    ? `${active.length} active ${active.length === 1 ? 'key' : 'keys'} · ${tiers.join(', ')}`
+                                    : keyInvalid(vendor) ? 'Every key is invalid' : 'No platform key'}
                                 action={keySet(vendor)
                                     ? <StatusPill kind="ok">Key set</StatusPill>
                                     : keyInvalid(vendor) ? <StatusPill kind="warn">Invalid</StatusPill> : <StatusPill kind="unset">Not set</StatusPill>}

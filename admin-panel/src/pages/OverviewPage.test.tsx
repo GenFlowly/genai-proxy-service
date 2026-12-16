@@ -2,21 +2,18 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import { clearEtagCache } from '../api/client'
 import { shortDate } from '../lib/format'
-import { adminRoutes, openReport } from '../test/fixtures'
+import { adminRoutes, keyList, openaiFreeKey, openReport, systemKey, voyageFreeKey } from '../test/fixtures'
 import { callsTo, failure, mockApi, pending } from '../test/fetchMock'
 import { renderApp } from '../test/renderApp'
 
-const allKeysSet = {
-    body: {
-        apiKeyStatuses: ['OPENAI', 'CLAUDE', 'GEMINI'].map((aiVendor, index) => ({
-            aiVendor,
-            isAPIKeyValid: true,
-            status: 'API key is valid',
-            selectedModel: `${aiVendor.toLowerCase()}-model`,
-            priority: index + 1,
-        })),
-    },
-}
+const LLM_KEYS = 'GET /api/v1/admin/system-api-keys?kind=LLM'
+const EMBEDDING_KEYS = 'GET /api/v1/admin/system-api-keys?kind=EMBEDDING'
+
+const allKeysSet = keyList('LLM', [
+    openaiFreeKey,
+    systemKey({ keyId: 'SAK2a1b2c3d4e5f', label: 'anthropic-any-01', aiVendor: 'anthropic', tier: 'ANY' }),
+    systemKey({ keyId: 'SAK3a1b2c3d4e5f', label: 'gemini-paid-01', aiVendor: 'gemini', tier: 'PAID' }),
+])
 
 const titleMapping = (enabled: boolean, mapped: boolean) => ({
     requestType: 'MEMORY_EXTRACTION',
@@ -57,26 +54,27 @@ describe('the Overview page', () => {
     it('lists what needs an admin: invalid and missing keys, actions that are off, open reports', async () => {
         mockApi({
             ...adminRoutes(),
-            'GET /api/v1/admin/system-api-keys': {
-                body: {
-                    apiKeyStatuses: [
-                        { aiVendor: 'OPENAI', isAPIKeyValid: true, status: 'API key is valid', selectedModel: 'gpt-5.4-nano', priority: 1 },
-                        { aiVendor: 'CLAUDE', isAPIKeyValid: false, status: 'API key is not valid' },
-                    ],
-                },
-            },
+            [LLM_KEYS]: keyList('LLM', [
+                openaiFreeKey,
+                systemKey({ keyId: 'SAK2a1b2c3d4e5f', label: 'anthropic-any-01', aiVendor: 'anthropic', status: 'INVALID', invalidAt: '2026-12-14T08:00:00Z' }),
+            ]),
+            [EMBEDDING_KEYS]: keyList('EMBEDDING', [{ ...voyageFreeKey, status: 'INVALID' }]),
             'GET /api/v1/admin/vendor-allowlist': { body: { configured: false, vendors: [{ id: 'openai', displayName: 'OpenAI', native: true, allowed: false }] } },
             'GET /api/v1/admin/request-agent-map': { body: { entries: [titleMapping(false, false)] } },
         })
         const { user } = renderApp('/overview')
 
         const card = await screen.findByTestId('overview-attention')
-        expect(await within(card).findByText('The Anthropic system key is invalid')).toBeInTheDocument()
-        expect(within(card).getByText('Gemini is visible without a system key')).toBeInTheDocument()
+        expect(await within(card).findByText('The Anthropic key anthropic-any-01 is invalid')).toBeInTheDocument()
+        expect(within(card).getByText(`Anthropic refused it on ${shortDate('2026-12-14T08:00:00Z')}. PAYGO customers can’t use it until it is replaced.`)).toBeInTheDocument()
+        expect(await within(card).findByText('The Voyage key voyage-free-01 is invalid')).toBeInTheDocument()
+        expect(within(card).getByText('Gemini is visible without a platform key')).toBeInTheDocument()
         expect(within(card).getByText('Learn about User is disabled')).toBeInTheDocument()
         expect(await within(card).findByText('3 open reports')).toBeInTheDocument()
         expect(within(card).getByText(`Oldest from @mira_k on ${shortDate(openReport.createdAt)} · Harassment or bullying`)).toBeInTheDocument()
-        expect(screen.getByTestId('overview-attention-count')).toHaveTextContent('4 need attention')
+        expect(screen.getByTestId('overview-attention-count')).toHaveTextContent('5 need attention')
+        expect(tile('system-keys')).toHaveTextContent('1 of 3Anthropic invalid')
+        expect(screen.getByTestId('overview-attention-action-key-invalid-SAK1a1b2c3d4e5f')).toBeInTheDocument()
         expect(screen.getByTestId('overview-serving-MEMORY_EXTRACTION')).toHaveTextContent('Title maker · disabled by alex@genflowly.com')
         expect(tile('default-actions')).toHaveTextContent('0 of 1Learn about User is off')
 
@@ -87,7 +85,7 @@ describe('the Overview page', () => {
     it('says all clear when nothing needs attention', async () => {
         mockApi({
             ...adminRoutes(),
-            'GET /api/v1/admin/system-api-keys': allKeysSet,
+            [LLM_KEYS]: allKeysSet,
             'GET /api/v1/admin/reports': { body: { reports: [], openCount: 0 } },
             'GET /api/v1/admin/reports?status=OPEN&limit=1': { body: { reports: [], openCount: 0 } },
         })
@@ -97,11 +95,12 @@ describe('the Overview page', () => {
         expect(screen.getByTestId('overview-attention-count')).toHaveTextContent('All clear')
         expect(tile('open-reports')).toHaveTextContent('Open reports0None open')
         expect(tile('system-keys')).toHaveTextContent('3 of 3All set')
-        expect(within(screen.getByTestId('overview-keys')).getByText('claude-model · priority 2')).toBeInTheDocument()
+        expect(within(screen.getByTestId('overview-keys')).getByText('1 active key · any tier')).toBeInTheDocument()
+        expect(within(screen.getByTestId('overview-keys')).getByText('1 active key · PAID')).toBeInTheDocument()
     })
 
     it('shows its reads in flight', async () => {
-        mockApi({ ...adminRoutes(), 'GET /api/v1/admin/system-api-keys': pending })
+        mockApi({ ...adminRoutes(), [LLM_KEYS]: pending })
         renderApp('/overview')
 
         expect(await screen.findByText('Checking…')).toBeInTheDocument()
@@ -113,7 +112,7 @@ describe('the Overview page', () => {
         let fail = true
         const fetchMock = mockApi({
             ...adminRoutes(),
-            'GET /api/v1/admin/system-api-keys': () => (fail ? failure('req-keys-500') : allKeysSet),
+            [LLM_KEYS]: () => (fail ? failure('req-keys-500') : allKeysSet),
         })
         const { user } = renderApp('/overview')
 
@@ -128,7 +127,8 @@ describe('the Overview page', () => {
         fail = false
         await user.click(within(row).getByTestId('overview-retry'))
         await waitFor(() => expect(tile('system-keys')).toHaveTextContent('3 of 3'))
-        expect(callsTo(fetchMock, 'GET', '/api/v1/admin/system-api-keys')).toHaveLength(2)
+        const llmReads = callsTo(fetchMock, 'GET', '/api/v1/admin/system-api-keys').filter((call) => call.url.searchParams.get('kind') === 'LLM')
+        expect(llmReads).toHaveLength(2)
     })
 
     it('shares its reads with the pages it links to', async () => {

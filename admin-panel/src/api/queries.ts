@@ -3,7 +3,8 @@ import { getCustomerInstructions } from '../services/instructionsService'
 import { getAgents, getRequestAgentMap } from '../services/requestAgentsService'
 import { getAgentGraph, getDefaultGraph } from '../services/defaultGraphService'
 import { getVendorAllowlist } from '../services/vendorAllowlistService'
-import { getSystemApiKeyStatuses, getSystemVendorModels } from '../services/systemApiKeysService'
+import { getProviderCatalog, getSystemApiKeyUsage, getSystemVendorModels, listSystemApiKeys } from '../services/systemApiKeysService'
+import { SystemKeyKind } from '../models/systemApiKeys.models'
 import { getUsageRateCard } from '../services/usageRateCardService'
 import { listContentReports, ReportStatus } from '../services/reportsService'
 
@@ -29,7 +30,15 @@ export const queries = {
     /** Also the provider catalog's display names, which change rarely. */
     vendorAllowlist: () =>
         queryOptions({ queryKey: ['vendor-allowlist'], queryFn: getVendorAllowlist, staleTime: 5 * 60_000 }),
-    systemApiKeys: () => queryOptions({ queryKey: ['system-api-keys'], queryFn: getSystemApiKeyStatuses }),
+    /** The platform keys of one kind; every key change invalidates the 'system-api-keys' prefix. */
+    systemApiKeys: (kind: SystemKeyKind) =>
+        queryOptions({ queryKey: ['system-api-keys', kind], queryFn: () => listSystemApiKeys(kind) }),
+    /** One key's daily usage; the proxy recomputes it once a minute. */
+    systemApiKeyUsage: (keyId: string, days: number) =>
+        queryOptions({ queryKey: ['system-api-key-usage', keyId, days], queryFn: () => getSystemApiKeyUsage(keyId, days), staleTime: 60_000 }),
+    /** The chat provider catalog with its models, which changes rarely; read only where a lock is picked. */
+    providerCatalog: () =>
+        queryOptions({ queryKey: ['provider-catalog'], queryFn: getProviderCatalog, staleTime: 5 * 60_000 }),
     /** A vendor's models under the system key; a vendor without one answers an error, read as no models. */
     systemVendorModels: (vendor: string) =>
         queryOptions({
