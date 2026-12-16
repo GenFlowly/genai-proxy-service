@@ -108,6 +108,7 @@ final class AuthStore: ObservableObject {
         onboardingCompleted = true
         aiDataConsentRequired = false
         aiDataConsentAt = nil
+        PaygoStore.shared.setCustomer(nil)
         // Tokens (Keychain)
         auth0.clearSession()
         isAuth0Authenticated = false
@@ -164,6 +165,9 @@ final class AuthStore: ObservableObject {
                 writeCache(prefs, key: preferencesCacheKey)
             }
             if let vectorConfigs = data.vectorDBConfigStatusList { vectorDBConfigStatusList = vectorConfigs }
+            if let customerId = data.customerId {
+                PaygoStore.shared.replace(customerId: customerId, accountClass: data.accountClass, tier: data.tier, usage: data.usage)
+            }
             cacheVersions = data.cacheVersions ?? [:]
             onboardingCompleted = data.onboardingCompleted ?? true
             aiDataConsentRequired = data.aiDataConsentRequired ?? false
@@ -299,6 +303,7 @@ final class AuthStore: ObservableObject {
         if let prefs: AIConfigPreferences = CacheStore.shared.read(key: StorageSuffix.customerKey(customerId, StorageSuffix.aiPreferences)) {
             aiConfigPreferences = prefs
         }
+        PaygoStore.shared.setCustomer(customerId)
         ProviderCatalog.shared.paintFromCache()
     }
 

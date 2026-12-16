@@ -201,10 +201,13 @@ struct MemoryPageView: View {
         ZStack(alignment: .top) {
             if auth.isAuthenticated {
                 ScrollView {
-                    content
-                        .padding(.horizontal, 8)
-                        .padding(.top, mobileHeaderHeight + 8)
-                        .padding(.bottom, 24)
+                    VStack(spacing: 10) {
+                        PaygoNoticeView()
+                        content
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.top, mobileHeaderHeight + 8)
+                    .padding(.bottom, 24)
                 }
                 .refreshable { await memories.load() }
             } else {

@@ -40,6 +40,7 @@ struct AccountSettingsView: View {
     @EnvironmentObject var auth: AuthStore
     @EnvironmentObject var toasts: ToastCenter
     @StateObject private var loader = ProfileLoader()
+    @ObservedObject private var paygo = PaygoStore.shared
 
     @State private var username = ""
     @State private var seeded: String?
@@ -83,11 +84,14 @@ struct AccountSettingsView: View {
                     .webText(14)
                     .foregroundStyle(AppTheme.textMuted)
             }
+            PlanCardView()
         }
         .settingsPage(knowledge: [
             KnowledgeItem(title: L("settingsPage.account.sourceTitle"), text: L("settingsPage.account.sourceText")),
             KnowledgeItem(title: L("settingsPage.account.usernameTitle"), text: L("settingsPage.account.usernameText"))
-        ])
+        ] + (paygo.isPaygo && paygo.tier != "PAID"
+            ? [KnowledgeItem(title: L("settingsPage.plan.limitsTitle"), text: L("settingsPage.plan.limitsText"))]
+            : []))
         .task { await loader.load(auth: auth) }
         .onChange(of: loader.profile?.username) { _, value in
             // Seed once per distinct server value, so a refetch never overwrites typing.

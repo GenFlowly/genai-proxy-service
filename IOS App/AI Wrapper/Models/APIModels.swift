@@ -77,6 +77,35 @@ struct OnboardCustomerResponse: Codable {
     var aiDataConsentRequired: Bool?
     /// When the customer last agreed, ISO-8601 UTC.
     var aiDataConsentAt: String?
+    /// BYOK or PAYGO; nil until the account has a class (treated like BYOK).
+    var accountClass: String?
+    /// FREE or PAID, for PAYGO.
+    var tier: String?
+    /// Usage against the FREE caps, for PAYGO FREE only.
+    var usage: PaygoUsage?
+}
+
+/// The FREE caps (PaygoModels.kt): LLM and embedding usage together, per UTC day and month.
+struct FreeCaps: Codable, Equatable {
+    var usdPerDay: Double
+    var usdPerMonth: Double
+    var requestsPerDay: Int
+}
+
+/// A PAYGO FREE customer's usage against the caps; every time is ISO-8601 UTC.
+struct PaygoUsage: Codable, Equatable {
+    var usdToday: Double
+    var usdMonth: Double
+    var requestsToday: Int
+    var caps: FreeCaps
+    /// When the customer can run again: the reached cap's reset, else the next daily reset.
+    var resetsAt: String
+    /// The next UTC midnight.
+    var dayResetsAt: String
+    /// Midnight UTC on the first of next month.
+    var monthResetsAt: String
+    /// The cap reached (daily_usd, monthly_usd or daily_requests); nil under every cap.
+    var limitReached: String?
 }
 
 struct AiDataConsentResponse: Codable {

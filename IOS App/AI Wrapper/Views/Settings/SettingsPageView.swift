@@ -50,6 +50,7 @@ extension View {
 struct SettingsSectionPageView: View {
     @EnvironmentObject var auth: AuthStore
     @EnvironmentObject var router: AppRouter
+    @ObservedObject private var paygo = PaygoStore.shared
     let section: AppRouter.SettingsSection
 
     @StateObject private var dialogs = SettingsDialogCenter()
@@ -97,6 +98,10 @@ struct SettingsSectionPageView: View {
         .rightEdgeSwipe(canOpenInfo && !infoOpen ? { infoOpen = true } : nil)
         .onPreferenceChange(SettingsHeaderKey.self) { header = $0 }
         .onChange(of: section) { _, _ in infoOpen = false }
+        // The class can arrive while a BYOK page is open: a PAYGO customer goes to Settings home.
+        .onChange(of: paygo.isPaygo, initial: true) { _, isPaygo in
+            if isPaygo, SettingsNav.isByok(section) { router.navigate(.settings(.account)) }
+        }
         #if DEBUG
         // Headless capture: `--settings-info` opens the info drawer.
         .onAppear { if CommandLine.arguments.contains("--settings-info") { infoOpen = true } }
@@ -110,7 +115,7 @@ struct SettingsSectionPageView: View {
 
     @ViewBuilder
     private var content: some View {
-        switch section {
+        switch paygo.isPaygo && SettingsNav.isByok(section) ? .account : section {
         case .account: AccountSettingsView()
         case .privacy: PrivacySettingsView()
         case .blocked: BlockedUsersSettingsView()
@@ -142,6 +147,7 @@ struct SettingsSectionPageView: View {
 struct SettingsSidebar: View {
     @EnvironmentObject var auth: AuthStore
     @EnvironmentObject var router: AppRouter
+    @ObservedObject private var paygo = PaygoStore.shared
     let onNavigate: () -> Void
 
     /// Manual open/close choices; absent = open while the current page is inside it.
@@ -179,7 +185,7 @@ struct SettingsSidebar: View {
     private var searchHits: [SearchHit] {
         let matches = { (label: String) in label.lowercased().contains(normalizedQuery) }
         var hits: [SearchHit] = []
-        for section in SettingsNav.sections {
+        for section in SettingsNav.sections(paygo: paygo.isPaygo) {
             let sectionLabel = L(section.labelKey)
             if let single = section.single {
                 if matches(sectionLabel) {
@@ -208,7 +214,7 @@ struct SettingsSidebar: View {
                     HuggingScrollView {
                         VStack(alignment: .leading, spacing: 2) {
                             if normalizedQuery.isEmpty {
-                                ForEach(SettingsNav.sections) { section in
+                                ForEach(SettingsNav.sections(paygo: paygo.isPaygo)) { section in
                                     sectionRows(section)
                                 }
                             } else if searchHits.isEmpty {

@@ -77,6 +77,7 @@ struct MemorySettingsView: View {
 
     var body: some View {
         let learning = Self.isOn(.learnFromChats, preferences: auth.aiConfigPreferences, pending: pending)
+        PaygoNoticeView()
         SettingsCard(title: L("settingsPage.deleteData.factsCard"), icon: "brain") {
             ForEach(Array(Switch.allCases.enumerated()), id: \.element) { index, key in
                 ToggleRow(
@@ -153,6 +154,7 @@ struct SearchIndexSettingsView: View {
 
     var body: some View {
         let model = EmbeddingModelChoice.chosen(auth.aiConfigPreferences)
+        PaygoNoticeView()
         SettingsCard(title: L("settingsPage.searchIndex.card")) {
             ToggleRow(
                 label: L("settingsPage.chatIndexing.indexChats"),

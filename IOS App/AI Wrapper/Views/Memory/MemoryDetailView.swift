@@ -539,6 +539,7 @@ struct NewMemoryView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
+                        PaygoNoticeView()
                         VStack(alignment: .leading, spacing: 6) {
                             WebFieldLabel(L("memoryPage.newMemory.appliesIn"), weight: 600)
                             PhoneFieldSelect(
