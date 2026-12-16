@@ -1,0 +1,208 @@
+import { beforeEach, describe, expect, it } from 'vitest'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { clearEtagCache, setAccessTokenSource } from '../api/client'
+import AdminShell from './AdminShell'
+import AdminPage from './AdminPage'
+import { ConfirmProvider } from './ConfirmContext'
+import { ThemeProvider } from './ThemeContext'
+import { ToastProvider } from './ToastContext'
+import { adminRoutes } from '../test/fixtures'
+import { callsTo, mockApi } from '../test/fetchMock'
+import { renderApp } from '../test/renderApp'
+import { auth0State, TEST_TOKEN } from '../test/auth0Mock'
+
+/** Every page the panel has, the heading or crumb it shows, and its breadcrumb. */
+const PAGES: { path: string; title: string; crumbs: string[]; row: string }[] = [
+    { path: '/system-api-keys', title: 'System AI Vendor API Keys', crumbs: ['System API keys', 'LLM'], row: 'keys-llm' },
+    { path: '/vendor-allowlist', title: 'Allowlist AI Vendors', crumbs: ['Providers', 'Vendor allowlist'], row: 'vendor-allowlist' },
+    { path: '/usage-rate-card', title: 'Cost and Usage Rate Card', crumbs: ['Usage rate card'], row: 'usage-rate-card' },
+    { path: '/reports', title: 'Reports', crumbs: ['Reports'], row: 'reports' },
+    { path: '/default-agents', title: 'Agents', crumbs: ['Agents', 'Agents'], row: 'agents' },
+    { path: '/mappings', title: 'Default Actions Mapping', crumbs: ['Agents', 'Default actions'], row: 'default-actions' },
+    { path: '/instructions', title: 'Instructions', crumbs: ['Instructions'], row: 'instructions' },
+]
+
+const EDITORS: { path: string; crumbs: string[]; row: string }[] = [
+    { path: '/instructions/INS1', crumbs: ['Instructions', 'Persona creator'], row: 'instructions' },
+    { path: '/instructions/new', crumbs: ['Instructions', 'New public instruction'], row: 'instructions' },
+    { path: '/default-agents/default-graph', crumbs: ['Agents', 'Agents', 'Agent Loop v3'], row: 'agents' },
+    { path: '/default-agents/agent/GRPTITLE', crumbs: ['Agents', 'Agents', 'Title maker'], row: 'agents' },
+]
+
+async function crumbLabels(): Promise<string[]> {
+    const nav = await screen.findByTestId('breadcrumbs')
+    return Array.from(nav.querySelectorAll('a, span > span'))
+        .map((node) => node.textContent ?? '')
+        .filter((label) => label !== '')
+}
+
+describe('the admin shell', () => {
+    beforeEach(() => {
+        clearEtagCache()
+        mockApi(adminRoutes())
+    })
+
+    it.each(PAGES)('renders $path inside the layout with its title and crumbs', async ({ path, title, crumbs, row }) => {
+        renderApp(path)
+
+        const shell = await screen.findByTestId('admin-shell')
+        expect(within(shell).getByTestId('navbar')).toBeInTheDocument()
+        expect(within(shell).getByTestId('admin-sidebar')).toBeInTheDocument()
+        const main = within(shell).getByTestId('admin-main')
+        expect(await within(main).findByRole('heading', { level: 1, name: title })).toBeInTheDocument()
+        await waitFor(async () => expect(await crumbLabels()).toEqual(crumbs))
+        expect(screen.getByTestId(`nav-row-${row}`)).toHaveAttribute('aria-current', 'page')
+    })
+
+    it.each(EDITORS)('renders the editor at $path inside the layout', async ({ path, crumbs, row }) => {
+        renderApp(path)
+
+        await screen.findByTestId('admin-shell')
+        await waitFor(async () => expect(await crumbLabels()).toEqual(crumbs))
+        expect(screen.getByTestId(`nav-row-${row}`)).toHaveAttribute('aria-current', 'page')
+    })
+
+    it('redirects old and unknown URLs where their pages live now', async () => {
+        renderApp('/default-agents/mappings')
+        expect(await screen.findByRole('heading', { level: 1, name: 'Default Actions Mapping' })).toBeInTheDocument()
+    })
+
+    it('opens on the System API keys page', async () => {
+        renderApp('/somewhere-else')
+        expect(await screen.findByRole('heading', { level: 1, name: 'System AI Vendor API Keys' })).toBeInTheDocument()
+    })
+
+    it('shows only the rows with a page, and the open report count beside Reports', async () => {
+        renderApp('/system-api-keys')
+        await screen.findByTestId('admin-shell')
+
+        for (const hidden of ['overview', 'customers', 'maintenance', 'keys-embeddings', 'keys-vector-db', 'keys-connectors']) {
+            expect(screen.queryByTestId(`nav-row-${hidden}`)).not.toBeInTheDocument()
+        }
+        expect(await screen.findByTestId('nav-count-reports')).toHaveTextContent('3')
+    })
+
+    it('navigates from a sidebar row, and filters rows from the search field', async () => {
+        const { user } = renderApp('/system-api-keys')
+        await user.click(await screen.findByTestId('nav-row-usage-rate-card'))
+        expect(await screen.findByRole('heading', { level: 1, name: 'Cost and Usage Rate Card' })).toBeInTheDocument()
+
+        await user.type(screen.getByTestId('admin-sidebar-search'), 'allow')
+        expect(screen.getByTestId('nav-row-vendor-allowlist')).toBeInTheDocument()
+        expect(screen.queryByTestId('nav-row-reports')).not.toBeInTheDocument()
+    })
+
+    it('puts Sign out behind the avatar', async () => {
+        const { user } = renderApp('/reports')
+        expect(screen.queryByTestId('sign-out')).not.toBeInTheDocument()
+        await user.click(await screen.findByTestId('user-avatar-button'))
+        expect(screen.getByTestId('account-menu')).toHaveTextContent('admin@genflowly.com')
+        await user.click(screen.getByTestId('sign-out'))
+        expect(auth0State.logout).toHaveBeenCalledWith({ logoutParams: { returnTo: window.location.origin } })
+    })
+
+    it('switches and remembers the theme the way the web app does', async () => {
+        const { user } = renderApp('/reports')
+        await user.click(await screen.findByTestId('theme-toggle-dark'))
+        expect(document.documentElement).toHaveAttribute('data-theme', 'dark')
+        expect(localStorage.getItem('theme')).toBe('dark')
+        await user.click(screen.getByTestId('theme-toggle-light'))
+        expect(document.documentElement).toHaveAttribute('data-theme', 'light')
+        expect(localStorage.getItem('theme')).toBe('light')
+    })
+
+    it('waits for onboarding on the first sign-in only', async () => {
+        const fetchMock = mockApi(adminRoutes())
+        const first = renderApp('/reports')
+        await screen.findByTestId('admin-shell')
+        const onboard = callsTo(fetchMock, 'POST', '/api/v1/onboard')
+        expect(onboard).toHaveLength(1)
+        expect(onboard[0].body).toMatchObject({ client: 'ADMIN_PANEL', sub: 'auth0|admin-test' })
+        expect(localStorage.getItem('adminOnboardedSub')).toBe('auth0|admin-test')
+        first.unmount()
+
+        renderApp('/reports')
+        expect(screen.getByTestId('admin-shell')).toBeInTheDocument()
+    })
+})
+
+describe('the right dock', () => {
+    it('holds the cards a page gives it, beside the main panel, and is gone without them', async () => {
+        mockApi(adminRoutes())
+        setAccessTokenSource(async () => TEST_TOKEN)
+        const page = (dock?: string) => (
+            <ThemeProvider>
+                <MemoryRouter initialEntries={['/reports']}>
+                    <ToastProvider>
+                        <QueryClientProvider client={new QueryClient()}>
+                            <ConfirmProvider>
+                                <AdminShell>
+                                    <AdminPage title="Docked" dock={dock ? <div>{dock}</div> : undefined}>Body</AdminPage>
+                                </AdminShell>
+                            </ConfirmProvider>
+                        </QueryClientProvider>
+                    </ToastProvider>
+                </MemoryRouter>
+            </ThemeProvider>
+        )
+        const view = render(page('Details card'))
+        const dock = screen.getByTestId('admin-dock')
+        expect(await within(dock).findByText('Details card')).toBeInTheDocument()
+        expect(dock).toBeVisible()
+        expect(within(screen.getByTestId('admin-main')).queryByText('Details card')).not.toBeInTheDocument()
+
+        view.rerender(page())
+        await waitFor(() => expect(screen.getByTestId('admin-dock')).not.toBeVisible())
+    })
+})
+
+describe('the admin shell on a phone', () => {
+    beforeEach(() => {
+        clearEtagCache()
+        mockApi(adminRoutes())
+    })
+
+    it('shows the floating header with the page title and section, not the sidebar', async () => {
+        renderApp('/system-api-keys', { phone: true })
+        await screen.findByTestId('admin-shell-phone')
+        expect(screen.queryByTestId('admin-sidebar')).not.toBeInTheDocument()
+        expect(screen.queryByTestId('navbar')).not.toBeInTheDocument()
+        await waitFor(() => expect(screen.getByTestId('mobile-header-title')).toHaveTextContent('System AI Vendor API Keys'))
+        expect(screen.getByTestId('mobile-header-subtitle')).toHaveTextContent('System API keys')
+    })
+
+    it('opens the full-screen menu with the same cards, the stage line and Sign out', async () => {
+        const { user } = renderApp('/reports', { phone: true })
+        await user.click(await screen.findByTestId('mobile-header-menu-toggle'))
+        const menu = screen.getByTestId('phone-menu')
+        for (const card of ['admin', 'system-api-keys', 'providers', 'agents']) {
+            expect(within(menu).getByTestId(`nav-card-${card}`)).toBeInTheDocument()
+        }
+        expect(within(menu).getByTestId('phone-menu-stage')).toHaveTextContent('api-development.genflowly.com')
+        await user.click(within(menu).getByTestId('nav-row-vendor-allowlist'))
+        expect(screen.queryByTestId('phone-menu')).not.toBeInTheDocument()
+        await waitFor(() => expect(screen.getByTestId('mobile-header-title')).toHaveTextContent('Allowlist AI Vendors'))
+    })
+
+    it('opens the page knowledge from the header info button', async () => {
+        const { user } = renderApp('/usage-rate-card', { phone: true })
+        await user.click(await screen.findByTestId('page-info-button'))
+        expect(await screen.findByText('Priced at read time')).toBeInTheDocument()
+    })
+
+    it.each([
+        ['/default-agents/agent/GRPTITLE', 'Agents'],
+        ['/default-agents/default-graph', 'Agents'],
+        ['/instructions/INS1', 'Instructions'],
+    ])('shows "Desktop screen needed" instead of the editor at %s', async (path, subject) => {
+        const fetchMock = mockApi(adminRoutes())
+        renderApp(path, { phone: true })
+        const notice = await screen.findByTestId('desktop-only-notice')
+        expect(notice).toHaveTextContent('Desktop screen needed')
+        expect(notice).toHaveTextContent(`${subject} are edited on a desktop-sized screen.`)
+        expect(callsTo(fetchMock, 'GET', '/api/v1/agents/GRPTITLE')).toHaveLength(0)
+        expect(callsTo(fetchMock, 'GET', '/api/v1/admin/default-graph')).toHaveLength(0)
+    })
+})

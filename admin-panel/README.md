@@ -179,3 +179,15 @@ npm start                    # http://localhost:4000 (strictPort: fails instead 
 ```
 
 `npm run build` type-checks and produces a production bundle in `dist/`.
+
+## Tests
+
+```bash
+npm test             # Vitest + Testing Library on jsdom, once
+npm run test:watch   # re-runs on change
+```
+
+`src/test/setup.ts` mocks `@auth0/auth0-react` (signed in as `admin@genflowly.com`
+by default; `src/test/auth0Mock.ts` changes that) and stubs what jsdom lacks.
+Tests stub `fetch` with `src/test/fetchMock.ts`. The deploy workflows run
+`npm test` before every build. Node 22 or later.

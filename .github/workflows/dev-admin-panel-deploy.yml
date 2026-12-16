@@ -22,13 +22,22 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # Vitest 5 and jsdom 31 (the panel's tests) need Node 22
+          node-version: 22
 
       - name: GitHub Packages token
         uses: ./.github/actions/github-packages-token
         with:
           directory: admin-panel
           fallback-token: ${{ secrets.GH_PAT_TOKEN_FOR_FREE_ACCOUNT }}
+
+      - name: Install dependencies
+        working-directory: admin-panel
+        run: npm ci
+
+      - name: Test
+        working-directory: admin-panel
+        run: npm test
 
       - name: Deploy
         env:
@@ -44,7 +53,6 @@ jobs:
           VITE_BACKEND_URL: "https://api-development.genflowly.com"
         working-directory: admin-panel
         run: |
-          npm ci
           npm run build
           # wrangler must stay pinned to v3: in v4 the `pages` commands deploy
           # to Workers instead of the classic Pages project.
