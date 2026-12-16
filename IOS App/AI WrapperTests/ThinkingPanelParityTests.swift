@@ -84,4 +84,15 @@ struct ThinkingPanelParityTests {
         let withSub = ActivityTile(label: "Sources", value: "6", sub: "2 cited", identifier: "tile")
         #expect(abs(height(withSub, width: 181) - (68.9375 + 2 + 17.390625)) < 0.5)
     }
+
+    // MARK: UA-229
+
+    @Test func aLabelWithoutChipsIs16TallAndWithChips20() {
+        #expect(SectionLabel<EmptyView>.textPadding(hasChips: false) == 0)
+        #expect(SectionLabel<EmptyView>.textPadding(hasChips: true) == 2)
+        #expect(abs(height(SectionLabel(text: "Recalled"), width: 300) - 16) < 0.01)
+        #expect(abs(height(SectionLabel(text: "Your answer"), width: 300) - 16) < 0.01)
+        let chips = [(key: "question", label: "your question", to: false)]
+        #expect(abs(height(SectionLabel(text: "Prompt", chips: chips), width: 300) - 20) < 0.01)
+    }
 }

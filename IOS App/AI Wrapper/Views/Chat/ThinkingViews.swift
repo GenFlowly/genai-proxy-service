@@ -237,22 +237,27 @@ private struct StepRowView: View {
 // MARK: - Shared pieces
 
 /// `.label`: Roboto 12/16 600, uppercase, 0.06em, muted, with its chips and an action beside it.
-private struct SectionLabel<Trailing: View>: View {
+/// A flex row centering its items: 16pt tall alone, 20pt when a chip sits beside it.
+struct SectionLabel<Trailing: View>: View {
     let text: String
     var chips: [(key: String, label: String, to: Bool)] = []
     var note: String?
     @ViewBuilder var trailing: () -> Trailing
 
+    /// Above and below the text and note: centered on a 20pt chip, nothing without one.
+    static func textPadding(hasChips: Bool) -> CGFloat { hasChips ? 2 : 0 }
+
     var body: some View {
+        let padding = Self.textPadding(hasChips: !chips.isEmpty)
         HStack(alignment: .top, spacing: 6) {
             FlowLayout(spacing: 6, lineSpacing: 6) {
                 Text(text.uppercased())
                     .webText(12, 600, lineHeight: 16)
                     .kerning(0.72)
                     .foregroundStyle(AppTheme.textMuted)
-                    .padding(.vertical, 2)
+                    .padding(.vertical, padding)
                 if let note {
-                    Text(note).webText(12, lineHeight: 16).foregroundStyle(AppTheme.textMuted).padding(.vertical, 2)
+                    Text(note).webText(12, lineHeight: 16).foregroundStyle(AppTheme.textMuted).padding(.vertical, padding)
                 }
                 ForEach(chips, id: \.key) { chip in
                     PanelChip(text: chip.label, to: chip.to)
@@ -675,7 +680,7 @@ struct StepCodingDetail: View {
         VStack(alignment: .leading, spacing: 16) {
             if !lines.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    CodingLabel(text: L("conversation.activity.coding.did"))
+                    SectionLabel(text: L("conversation.activity.coding.did"))
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(lines, id: \.seq) { CodingEventLine(event: $0) }
                     }
@@ -693,7 +698,7 @@ struct StepCodingDetail: View {
             }
             if let answer = Self.answer(coding) {
                 VStack(alignment: .leading, spacing: 6) {
-                    CodingLabel(text: L("conversation.activity.coding.answer"))
+                    SectionLabel(text: L("conversation.activity.coding.answer"))
                     PanelMarkdown(text: answer)
                 }
                 .accessibilityElement(children: .contain)
@@ -701,7 +706,7 @@ struct StepCodingDetail: View {
             }
             if !coding.filesChanged.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    CodingLabel(text: L("conversation.activity.coding.files"))
+                    SectionLabel(text: L("conversation.activity.coding.files"))
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(coding.filesChanged, id: \.path) { file in
                             FlowLayout(spacing: 8, lineSpacing: 4, fillWhenWider: true) {
@@ -720,7 +725,7 @@ struct StepCodingDetail: View {
             }
             if let usage = coding.usage {
                 VStack(alignment: .leading, spacing: 6) {
-                    CodingLabel(text: L("conversation.activity.coding.usage"))
+                    SectionLabel(text: L("conversation.activity.coding.usage"))
                     Muted(text: ActivityFormat.codingUsage(usage), secondary: true)
                     Muted(text: ActivityFormat.billedTo(coding.agent))
                 }
@@ -731,20 +736,6 @@ struct StepCodingDetail: View {
         .padding(.top, 4)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("coding-detail")
-    }
-}
-
-/// `.label` with nothing beside it: the 12/16 line alone. (SectionLabel pads its text to its chips'
-/// 20pt height; a coding section's label has no chips.)
-private struct CodingLabel: View {
-    let text: String
-
-    var body: some View {
-        Text(text.uppercased())
-            .webText(12, 600, lineHeight: 16)
-            .kerning(0.72)
-            .foregroundStyle(AppTheme.textMuted)
-            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
