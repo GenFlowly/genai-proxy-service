@@ -11,7 +11,13 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 
 from content_logging import LOG_USER_CONTENT, redact
 from encoding_library.observability import count, observe
-from graph.credentials import credentials_for, provider_for_vendor, provider_label, resolve_credentials
+from graph.credentials import (
+    credentials_for,
+    platform_key_credentials,
+    provider_for_vendor,
+    provider_label,
+    resolve_credentials,
+)
 from graph import approvals, output_contract, parallel
 from graph.ask_user_tool import ASK_USER_INSTRUCTION, ASK_USER_TOOL
 from graph.llm_factory import THINKING_LEVELS, get_llm, thinking_level_for_asking
@@ -159,9 +165,10 @@ _LLM_STEP_OPTIONS = {
 async def _llm_invoke_step(
     provider, customer_id, effective_model, max_tokens, llm_betas,
     tools_bound, tool_specs, tool_choice, response_schema, messages,
-    allow_thinking=False, thinking_level=None, temperature=None,
+    allow_thinking=False, thinking_level=None, temperature=None, platform_key_id=None,
 ):
-    credentials = resolve_credentials(customer_id, provider)
+    # The platform key the turn runs on, when it is this step's vendor's; else the customer's key.
+    credentials = platform_key_credentials(platform_key_id, provider) or resolve_credentials(customer_id, provider)
     llm, structured_llm = _build_llm_and_structured(
         provider, credentials, effective_model, max_tokens, llm_betas,
         tools_bound, tool_specs, tool_choice, response_schema,
@@ -724,7 +731,7 @@ async def _summarize_for_compaction(
         if use_durable:
             out = await _durable_llm_invoke(
                 provider, state["customer_id"], model, _COMPACTION_MAX_TOKENS,
-                [], False, [], None, None, messages,
+                [], False, [], None, None, messages, platform_key_id=state.get("platform_key_id"),
             )
             response = out["response"]
         else:
@@ -1337,7 +1344,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                         state.get("llm_max_tokens", 4096), llm_betas, bind, specs,
                         choice, schema, call_messages)
                 kwargs = {"allow_thinking": allow_thinking, "thinking_level": thinking_level,
-                          "temperature": temperature}
+                          "temperature": temperature, "platform_key_id": state.get("platform_key_id")}
                 reserved = parallel.take_reserved_step(
                     f"{state['branch_key']}/{round_key}" if state.get("branch_key") else round_key)
                 out = await (reserved.run_async(_LLM_STEP_OPTIONS, _llm_invoke_step, *args, **kwargs)

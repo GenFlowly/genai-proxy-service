@@ -219,6 +219,7 @@ async def run_subagent(
         # Request-supplied credentials are the parent vendor's; a helper on
         # another vendor resolves its own key (graph.credentials.credentials_for).
         "llm_credentials": (parent_state.get("llm_credentials") or {}) if provider == parent_provider else {},
+        "platform_key_id": parent_state.get("platform_key_id") if provider == parent_provider else None,
         "llm_provider": provider,
         "llm_model": model,
         "llm_max_tokens": _child_max_tokens(parent_state, provider, model),

@@ -64,6 +64,9 @@ class RetrievalState(TypedDict):
     # checkpointed; nodes then resolve creds from DynamoDB by customer_id via
     # graph.credentials.credentials_for(state).
     llm_credentials: dict
+    # The proxy's SystemApiKeys row of a platform key the turn runs on (an id,
+    # never the key); see graph.credentials.platform_key_credentials.
+    platform_key_id: Optional[str]
     llm_provider: str      # "openai" | "anthropic" | "gemini"
     llm_model: Optional[str]  # model name forwarded from request (e.g. "gpt-4o", "claude-sonnet-4-6")
     llm_max_tokens: Optional[int]  # max tokens for generation, defaults to 4096

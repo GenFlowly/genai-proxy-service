@@ -26,6 +26,9 @@ kms:Decrypt) can be confirmed and the path smoke-tested end to end.
 """
 import logging
 import os
+import threading
+import time
+from datetime import datetime, timezone
 from typing import Optional
 
 import boto3
@@ -36,6 +39,15 @@ logger = logging.getLogger(__name__)
 # Table holding per-customer vendor API keys. Overridable for tests/other envs;
 # defaults to the proxy's table name.
 CREDS_TABLE_NAME = os.environ.get("CUSTOMER_API_KEY_TABLE", "CustomerVendorApiKeys")
+
+# The proxy's platform keys (PK keyId). A chat turn of a PAYGO customer without
+# a key of their own carries the id of the one the proxy picked.
+PLATFORM_KEYS_TABLE_NAME = os.environ.get("SYSTEM_API_KEYS_TABLE", "SystemApiKeys")
+# How long a platform key's row is reused before it is read again: an admin's
+# change (retire, invalid) reaches running turns within this time.
+_PLATFORM_KEY_TTL_SEC = 60.0
+_PLATFORM_KEY_CACHE_MAX = 256
+_PLATFORM_KEY_USABLE = {"ACTIVE", "RETIRING"}
 
 # Legacy vendors keep uppercase names as their DynamoDB sort key; every other
 # provider is stored under its lowercase LiteLLM id. This mirrors AIVendor.of()
@@ -183,8 +195,9 @@ def credentials_for(state) -> dict:
     Prefers request-supplied credentials carried in state (the stateless
     /retrieve path — behavior unchanged). When state carries none (the durable
     /runs path, which deliberately keeps secrets out of checkpointed state),
-    resolves them from DynamoDB by customer_id. So nothing secret is ever
-    written to a checkpoint, while /retrieve is untouched.
+    resolves the platform key the turn runs on (state["platform_key_id"]),
+    else the customer's key from DynamoDB by customer_id. So nothing secret
+    is ever written to a checkpoint, while /retrieve is untouched.
     """
     creds = state.get("llm_credentials")
     provider = state["llm_provider"]
@@ -192,4 +205,72 @@ def credentials_for(state) -> dict:
     # helper on another vendor resolves that vendor's key here.
     if creds and f"{provider}_api_key" in creds:
         return creds
-    return resolve_credentials(state["customer_id"], provider)
+    return platform_key_credentials(state.get("platform_key_id"), provider) or resolve_credentials(
+        state["customer_id"], provider
+    )
+
+
+_platform_key_rows: dict[str, tuple[float, Optional[dict]]] = {}
+_platform_key_lock = threading.Lock()
+
+
+def _platform_key_row(key_id: str) -> Optional[dict]:
+    """The SystemApiKeys row of `key_id` (kind, vendor, status, ciphertext,
+    retireAt): one GetItem on keyId per key per _PLATFORM_KEY_TTL_SEC per
+    process, a missing row cached too."""
+    now = time.monotonic()
+    with _platform_key_lock:
+        hit = _platform_key_rows.get(key_id)
+        if hit and now - hit[0] < _PLATFORM_KEY_TTL_SEC:
+            return hit[1]
+    ddb, _ = _shared_clients()
+    item = ddb.Table(PLATFORM_KEYS_TABLE_NAME).get_item(
+        Key={"keyId": key_id},
+        ProjectionExpression="#kind, aiVendor, #status, encryptedKey, retireAt",
+        ExpressionAttributeNames={"#kind": "kind", "#status": "status"},
+    ).get("Item")
+    with _platform_key_lock:
+        if len(_platform_key_rows) >= _PLATFORM_KEY_CACHE_MAX:
+            _platform_key_rows.clear()
+        _platform_key_rows[key_id] = (now, item)
+    return item
+
+
+def _retired(retire_at) -> bool:
+    if not retire_at:
+        return False
+    try:
+        when = datetime.fromisoformat(str(retire_at).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return when <= datetime.now(timezone.utc)
+
+
+def platform_key_credentials(key_id: Optional[str], provider: str) -> dict:
+    """The {f'{provider}_api_key': key} dict of the platform key `key_id`, or
+    empty when there is none, it serves another vendor, or it no longer serves
+    traffic (not ACTIVE or RETIRING, or past its retirement). The decrypt
+    reads through the secrets cache: one KMS call per ciphertext per process.
+    A read that fails logs and comes back empty, so the call falls back to
+    the customer's own credentials."""
+    if not key_id:
+        return {}
+    try:
+        row = _platform_key_row(key_id)
+    except Exception:
+        logger.exception("Failed to read platform key %s", key_id)
+        return {}
+    if not row or row.get("kind") != "LLM" or row.get("aiVendor") != provider:
+        return {}
+    if row.get("status") not in _PLATFORM_KEY_USABLE or (
+        row.get("status") == "RETIRING" and _retired(row.get("retireAt"))
+    ):
+        logger.warning("Platform key %s is %s; not used", key_id, row.get("status"))
+        return {}
+    _, kms = _shared_clients()
+    try:
+        plaintext = kms_decrypt(row["encryptedKey"], kms)
+    except Exception:
+        logger.exception("Failed to KMS-decrypt platform key %s", key_id)
+        return {}
+    return {f"{provider}_api_key": plaintext} if plaintext else {}
