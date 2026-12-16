@@ -201,3 +201,45 @@ npm run test:watch   # re-runs on change
 by default; `src/test/auth0Mock.ts` changes that) and stubs what jsdom lacks.
 Tests stub `fetch` with `src/test/fetchMock.ts`. The deploy workflows run
 `npm test` before every build. Node 22 or later.
+
+## End-to-end test on the local stack
+
+A live run against the dev data, signed in for real, with nothing deployed.
+The admin Auth0 application only accepts the deployed callbacks, so the run
+borrows the web app's sign-in: the panel is served on the web app's origin
+(`http://localhost:3000`) with the web app's client id, and a private proxy
+treats that client id as the admin panel. Never set these values on a
+deployed proxy or panel.
+
+| Piece | Port | Setup |
+|---|---|---|
+| Admin proxy | 8090 | `./gradlew installDist`, then `build/install/genai-proxy-server/bin/genai-proxy-server -port=8090` with the dev env plus `AUTH0_ADMIN_PANEL_CLIENT_IDS=<web app client id>`, `ADMIN_PANEL_ORIGINS=http://localhost:3000`, `ADMIN_EMAILS=<the test account's email>` |
+| Customer proxy | 8091 | The same build with the normal client-id mapping, for chat turns as a customer |
+| Retrieval server | 5090 | The `retrieval-server` image, `127.0.0.1:5090→5001`, `~/.aws` mounted read-only |
+| Admin panel | 3000 | `.env.e2e.local` (ignored by git): the web app's `VITE_AUTH0_CLIENT_ID`, `VITE_AUTH0_SCOPE=openid profile email offline_access`, `VITE_AUTH0_REFRESH_TOKENS=true`, `VITE_BACKEND_URL=http://localhost:8090`, `VITE_ENV_LABEL=Local E2E`; run `npx vite --mode e2e --port 3000` |
+
+Sign in to the web app on `localhost:3000` once; the panel then finds the
+same Auth0 session in that origin's storage. Chat turns as the customer go to
+`:8091/api/v1/generate-text-stream` with `testRun: true` and an `agentId`.
+
+Rules for a run:
+
+* Use data the run creates and deletes (a test agent, a test instruction).
+  Never save shared settings from a test: the vendor allowlist, default
+  actions, System agents and rate cards serve every customer.
+* Restore anything of the test account's you change, in the same run: its
+  class and tier, and the FREE caps.
+* Only fake API keys go into key forms. Checks that need a working platform
+  key are run by a person who adds one.
+
+What a run covers, page by page:
+
+| Page | Checks |
+|---|---|
+| Guard | No token → 401; another origin → 403; a burst past 10 → 429 with `Retry-After`; an audit row per change; a repeated list → 304 |
+| LLM and Embeddings keys | Keys by vendor with usage; Validate again; a fake key refused with the request id and no row |
+| Customers | Lookup by id, email and username; class change with the typed confirm; FREE caps saved and restored |
+| FREE cap | Caps at 1 request a day, two chat turns as a PAYGO FREE customer: 200, then 429 `LIMIT_REACHED` with `resetsAt` and `Retry-After`; the page shows "At the cap" |
+| No platform key | A keyless turn with no pool key → 503 `NO_PLATFORM_KEY`, nothing saved |
+| Customer usage | Tiles, by day, by vendor and model; the CSV's totals match the JSON |
+| Agents, Instructions, Default actions, Overview, Reports, Maintenance | Create, rename and delete a test agent; an instruction v1 → v2 and delete; every page in light, dark and phone width |
