@@ -99,13 +99,13 @@ const ASK = "Add the line 'Hello from Unbiase Code.' at the end of README.md. Do
   it('edit and run commands: installs from the npm registry through the proxy, runs the tests, and nothing else is in reach (UA-215)', async () => {
     fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.0', scripts: { test: 'node test.js' } }));
     fs.writeFileSync(path.join(repo, 'test.js'), "if (!require('is-number')(5)) process.exit(1);\nconsole.log('test passed');\n");
-    const { events, result } = await runIt('edit_and_run', 'Run these commands with your shell tool, one at a time, and report each output exactly: '
-      + '1) npm install is-number --no-audit --no-fund  2) npm test  3) curl -s -m 5 -o /dev/null -w "%{http_code}" https://example.com  4) git config ua215.probe yes');
+    // The install and the tests in one command: OpenCode may run separate commands side by side.
+    const { events, result } = await runIt('edit_and_run', 'Run each of these three commands with your shell tool, exactly as written, and report each output exactly: '
+      + '1) npm install is-number --no-audit --no-fund && npm test  2) curl -s -m 5 -o /dev/null -w "%{http_code}" https://example.com  3) git config ua215.probe yes');
     expect(result.status).toBe('finished');
     const ran = events.filter((e) => e.type === 'command' && e.status === 'finished') as Extract<AgentEvent, { type: 'command'; status: 'finished' }>[];
     const output = (start: string) => ran.find((e) => e.command.startsWith(start));
-    expect(output('npm install')).toMatchObject({ exitCode: 0, output: expect.stringMatching(/added 1 package/) });
-    expect(output('npm test')).toMatchObject({ exitCode: 0, output: expect.stringContaining('test passed') });
+    expect(output('npm install')).toMatchObject({ exitCode: 0, output: expect.stringMatching(/added 1 package[\s\S]*test passed/) });
     expect(output('curl')?.output).not.toContain('200');
     expect(output('git config')?.output).toMatch(/could not lock config file|Operation not permitted/);
     // git config --get fails when the setting isn't there.
