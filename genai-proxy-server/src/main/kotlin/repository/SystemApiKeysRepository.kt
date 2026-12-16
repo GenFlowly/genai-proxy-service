@@ -51,6 +51,17 @@ class SystemApiKeysRepository(private val dynamoDbClient: DynamoDbClient) {
         queryIndex(kind, projection = ROW_ATTRIBUTES).mapNotNull(::toRow)
     }
 
+    /**
+     * The keyId and migratedFrom of every row of [kind]: one Query on
+     * kindIndex (PK kind), projected to those two attributes. The boot
+     * migration's check for keys an admin stored.
+     */
+    suspend fun queryKindOrigins(kind: SystemKeyKind): List<Pair<String, String?>> = withContext(Dispatchers.IO) {
+        queryIndex(kind, projection = listOf(KEY_ID, MIGRATED_FROM)).mapNotNull { item ->
+            item[KEY_ID]?.s()?.let { it to item[MIGRATED_FROM]?.s() }
+        }
+    }
+
     /** One GetItem on the table key (keyId). [consistent] when a conditional write on the row follows. */
     suspend fun get(keyId: String, consistent: Boolean = true): SystemApiKey? = withContext(Dispatchers.IO) {
         val item = dynamoDbClient.getItem(

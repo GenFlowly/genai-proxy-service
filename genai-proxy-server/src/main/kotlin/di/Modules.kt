@@ -319,6 +319,7 @@ fun appModule(): Module = module {
     single { com.genflowly.service.NotesService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.DeveloperApiKeyService(get(), get(), get(), get()) }
     single { com.genflowly.service.PlatformKeyPool(get(), get(), get(), cacheVersionService = get()) }
+    single { com.genflowly.service.SystemApiKeysMigration(get(), get(), get()) }
     single { com.genflowly.service.SystemApiKeyService(get(), get(), get(), get(), get(), cacheVersionService = get()) }
     single { com.genflowly.service.ModelCatalogService(get(), get(), get()) }
     single { com.genflowly.service.CostCalculationService(get()) }

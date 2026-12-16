@@ -13,6 +13,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
 import io.mockk.slot
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import java.time.Clock
 import java.time.Instant
@@ -75,6 +76,19 @@ class PlatformKeyPoolTest {
         coVerify(exactly = 0) { kms.decrypt("cipher-K2") }
         assertEquals(listOf("K1", "K2", "K3"), pool.keys().map { it.keyId })
         assertTrue(pool.awaitLoaded())
+    }
+
+    @Test
+    fun `the boot step runs before the first load, and its failure doesn't stop the load`() = runBlocking {
+        val order = java.util.Collections.synchronizedList(mutableListOf<String>())
+        coEvery { repository.queryKind(any()) } answers { order += "load"; emptyList() }
+
+        val job = pool.start { order += "migrate"; error("boom") }
+        assertTrue(pool.awaitLoaded(java.time.Duration.ofSeconds(10)))
+        job.cancel()
+
+        assertEquals("migrate", order.first())
+        assertTrue("load" in order)
     }
 
     @Test
