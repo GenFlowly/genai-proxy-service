@@ -11,7 +11,7 @@ from encoding_library.utils.vendor_keys import get_customer_embedding_key
 from encoding_library.utils.voyage_batch import (
     get_batch,
     download_file_content,
-    parse_batch_results,
+    parse_batch_results_counted,
 )
 from encoding_library.utils.embedding_pricing import get_embedding_cost_per_mtok
 from encoding_library.utils.usage_tracking import record_embedding_usage
@@ -203,7 +203,8 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                     failed += 1
                     continue
 
-                vectors_by_id, total_tokens = parse_batch_results(download_file_content(output_file_id, api_key))
+                vectors_by_id, total_tokens, requests = parse_batch_results_counted(
+                    download_file_content(output_file_id, api_key))
                 batches = _load_batches(job)
                 stored, missing = store_batch_results(batches, vectors_by_id, context)
 
@@ -216,7 +217,8 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                             (total_tokens / 1_000_000) * realtime_rate * 0.5
                             if realtime_rate is not None else None
                         )
-                        record_embedding_usage(customer_id, "VOYAGE", model_name, total_tokens, cost_usd)
+                        record_embedding_usage(
+                            customer_id, "VOYAGE", model_name, total_tokens, cost_usd, request_count=requests)
                     except Exception:
                         logger.warning(f"Failed to record batch embedding usage for {batch_id}", exc_info=True)
 

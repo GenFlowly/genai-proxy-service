@@ -123,8 +123,17 @@ def download_file_content(file_id: str, api_key: str) -> str:
 
 
 def parse_batch_results(jsonl_content: str) -> Tuple[Dict[str, List[float]], Optional[int]]:
+    """parse_batch_results_counted without the request count."""
+    vectors, total_tokens, _ = parse_batch_results_counted(jsonl_content)
+    return vectors, total_tokens
+
+
+def parse_batch_results_counted(jsonl_content: str) -> Tuple[Dict[str, List[float]], Optional[int], int]:
     """
-    Parse the output JSONL into ({"b{bi}c{ci}": embedding vector}, total_tokens).
+    Parse the output JSONL into ({"b{bi}c{ci}": embedding vector},
+    total_tokens, requests), requests being the lines the job served (one
+    per embeddings request it ran), which the usage rollup counts as the
+    job's calls.
 
     total_tokens sums each line's response.body.usage.total_tokens — the same
     field the (non-batch) voyageai SDK reads off a live embeddings/
@@ -146,6 +155,7 @@ def parse_batch_results(jsonl_content: str) -> Tuple[Dict[str, List[float]], Opt
     vectors: Dict[str, List[float]] = {}
     total_tokens = 0
     saw_tokens = False
+    requests = 0
     for line in jsonl_content.splitlines():
         line = line.strip()
         if not line:
@@ -160,6 +170,7 @@ def parse_batch_results(jsonl_content: str) -> Tuple[Dict[str, List[float]], Opt
         if record.get("error") or response.get("status_code") != 200:
             logger.warning(f"Batch request {custom_id} failed: {record.get('error') or response.get('status_code')}")
             continue
+        requests += 1
         body = response.get("body") or {}
         data = body.get("data") or []
         line_tokens = (body.get("usage") or {}).get("total_tokens")
@@ -176,4 +187,4 @@ def parse_batch_results(jsonl_content: str) -> Tuple[Dict[str, List[float]], Opt
                 vectors[f"{custom_id}c{ci}"] = item.get("embedding")
         else:
             vectors[custom_id] = first.get("embedding")
-    return vectors, (total_tokens if saw_tokens else None)
+    return vectors, (total_tokens if saw_tokens else None), requests

@@ -262,7 +262,7 @@ def create_chunks(
 
     return chunker.chunk(text_to_encode)
 
-def _embed_voyage_with_usage(encoder: Any, chunks: List[str]) -> Tuple[List[List[float]], Optional[int]]:
+def _embed_voyage_with_usage(encoder: Any, chunks: List[str]) -> Tuple[List[List[float]], Optional[int], int]:
     """
     Embeds via the raw voyageai client instead of the langchain_voyageai
     wrapper's embed_documents(), which discards the vendor's token-usage
@@ -271,13 +271,15 @@ def _embed_voyage_with_usage(encoder: Any, chunks: List[str]) -> Tuple[List[List
     .embeddings). Reuses the wrapper's own _build_batches() so request-size
     batching behavior is identical to going through embed_documents() —
     this is NOT a from-scratch reimplementation of its batching, just a
-    swap of which call extracts the result from each batch.
+    swap of which call extracts the result from each batch. Returns the
+    vectors, the tokens and the number of API calls made.
     """
     from encoding_library.utils.retry import retry_call
 
     vectors: List[List[float]] = []
     total_tokens = 0
     saw_tokens = False
+    calls = 0
     is_context_model = encoder._is_context_model()
     for batch, _ in encoder._build_batches(chunks):
         if is_context_model:
@@ -304,15 +306,17 @@ def _embed_voyage_with_usage(encoder: Any, chunks: List[str]) -> Tuple[List[List
                 operation="embedding",
             )
             vectors.extend(response.embeddings)
+        calls += 1
         batch_tokens = getattr(response, "total_tokens", None)
         if batch_tokens is not None:
             total_tokens += batch_tokens
             saw_tokens = True
-    return vectors, (total_tokens if saw_tokens else None)
+    return vectors, (total_tokens if saw_tokens else None), calls
 
 
 def _record_embedding_usage_safe(
-    customer_id: Optional[str], vendor: Optional[str], model: Optional[str], total_tokens: Optional[int]
+    customer_id: Optional[str], vendor: Optional[str], model: Optional[str], total_tokens: Optional[int],
+    calls: int = 1,
 ) -> None:
     if not customer_id or not vendor or not model:
         return
@@ -325,7 +329,7 @@ def _record_embedding_usage_safe(
             if total_tokens is not None and cost_per_mtok is not None
             else None
         )
-        record_embedding_usage(customer_id, vendor, model, total_tokens, cost_usd)
+        record_embedding_usage(customer_id, vendor, model, total_tokens, cost_usd, request_count=calls)
     except Exception:
         logger.warning("Failed to record embedding usage (customer=%s)", customer_id, exc_info=True)
 
@@ -355,6 +359,7 @@ def create_embeddings(
     vendor: Optional[str] = None
     model: Optional[str] = None
     total_tokens: Optional[int] = None
+    calls = 1
 
     is_voyage_langchain = False
     try:
@@ -365,7 +370,7 @@ def create_embeddings(
 
     if is_voyage_langchain:
         vendor, model = "VOYAGE", encoder.model
-        embeddings, total_tokens = _embed_voyage_with_usage(encoder, chunks)
+        embeddings, total_tokens, calls = _embed_voyage_with_usage(encoder, chunks)
     elif isinstance(encoder, VoyageContextualizedEmbeddings):
         vendor, model = "VOYAGE", encoder.model
         embeddings, total_tokens = encoder._call_with_usage([chunks], input_type="document")
@@ -375,7 +380,7 @@ def create_embeddings(
         # API, no usage capture (see docstring).
         embeddings = retry_call(encoder.embed_documents, chunks, operation="embedding")
 
-    _record_embedding_usage_safe(customer_id, vendor, model, total_tokens)
+    _record_embedding_usage_safe(customer_id, vendor, model, total_tokens, calls)
 
     # Format result
     result = []
