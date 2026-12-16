@@ -143,7 +143,8 @@ describe('MemoryDetailPage', () => {
         await userEvent.type(text, 'Prefers bullet points.')
         expect(screen.getByTestId('memory-draft-status')).toHaveTextContent('Draft · changes since v4')
         await userEvent.type(screen.getByTestId('memory-draft-message'), 'Bullets')
-        await userEvent.click(screen.getByTestId('memory-draft-commit'))
+        // Not awaited: user-event 13 clicks synchronously, and an await here lets Commit's save update the page outside act.
+        userEvent.click(screen.getByTestId('memory-draft-commit'))
 
         await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Committed as v5'))
         expect(api.last('POST')!.body).toEqual({ rev: 1, message: 'Bullets' })
@@ -160,7 +161,7 @@ describe('MemoryDetailPage', () => {
         await userEvent.click(screen.getByRole('button', { name: 'Restore as version 5' }))
         expect(await screen.findByTestId('memory-text')).toHaveValue('Prefers short answers.')
         expect(api.last('POST')!.path).toBe('/versioning/memories/MEM#m/restore')
-        await userEvent.click(screen.getByTestId('memory-draft-commit'))
+        userEvent.click(screen.getByTestId('memory-draft-commit'))
 
         await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/memory\/MEM%23m\?scope=core$/))
         expect(api.memories.find(m => m.memoryId === 'MEM#m')!.text).toBe('Prefers short answers.')
@@ -173,7 +174,7 @@ describe('MemoryDetailPage', () => {
 
         await userEvent.click(screen.getByTestId('memory-edit'))
         await userEvent.type(await screen.findByTestId('memory-text'), ' Always.')
-        await userEvent.click(screen.getByTestId('memory-draft-commit'))
+        userEvent.click(screen.getByTestId('memory-draft-commit'))
 
         expect(await screen.findByRole('alert')).toHaveTextContent('v9 was committed after your draft started from v1. Restore v9 or discard your draft to continue.')
         expect(screen.getByTestId('memory-text')).toBeInTheDocument()
@@ -266,7 +267,7 @@ describe('MemoryEditPage', () => {
         await userEvent.type(text, ' Always.')
         expect(within(screen.getByTestId('memory-change-preview')).getByText('Always.').tagName).toBe('INS')
         expect(screen.getByText(`${'Prefers concise answers with the conclusion first. Always.'.length} / 500`)).toBeInTheDocument()
-        await userEvent.click(screen.getByTestId('memory-draft-commit'))
+        userEvent.click(screen.getByTestId('memory-draft-commit'))
 
         await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/memory\/MEM%23m\?scope=core$/))
         expect(api.memories.find(m => m.memoryId === 'MEM#m')).toMatchObject({ text: 'Prefers concise answers with the conclusion first. Always.', version: 5 })

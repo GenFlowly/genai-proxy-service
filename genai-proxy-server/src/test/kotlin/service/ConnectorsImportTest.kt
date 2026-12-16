@@ -384,6 +384,29 @@ class ConnectorsImportTest {
     }
 
     @Test
+    fun `the name typed for the connection is saved and names the connector`() = runTest {
+        val service = serviceReturning(discoverResponse)
+        coEvery { repository.getCustomerTool(any(), any()) } returns null
+
+        val result = service.connectMcp("cust-1", connectRequest(" DeepWiki docs ", "https://mcp.deepwiki.com/mcp"))
+
+        assertEquals("DeepWiki docs", result.tool.label)
+        assertEquals("DeepWiki docs", result.connector.label)
+        coVerify(exactly = 1) { repository.saveCustomerTool("cust-1", match { it.label == "DeepWiki docs" }) }
+    }
+
+    @Test
+    fun `a connection saved without a name is named by its host`() = runTest {
+        val service = serviceReturning(discoverResponse)
+        coEvery { repository.getCustomerTool(any(), any()) } returns null
+
+        val result = service.connectMcp("cust-1", connectRequest("  ", "https://mcp.deepwiki.com/mcp"))
+
+        assertEquals("", result.tool.label, "The host is not stored as if someone had typed it")
+        assertEquals("mcp.deepwiki.com", result.connector.label)
+    }
+
+    @Test
     fun `connecting a server with no approved tools is refused`() = runTest {
         val service = serviceReturning(discoverResponse)
 

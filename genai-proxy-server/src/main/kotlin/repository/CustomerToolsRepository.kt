@@ -51,6 +51,7 @@ class CustomerToolsRepository(
                     AttributeValue.builder().s(tool.discoveredTools).build(),
                 DynamoDBConstants.TOOL_LAST_DRY_RUN_AT_KEY to
                     AttributeValue.builder().s(tool.lastDryRunAt).build(),
+                DynamoDBConstants.TOOL_LABEL_KEY to AttributeValue.builder().s(tool.label).build(),
                 // createdAt is preserved by the caller across an overwrite; only
                 // updatedAt is stamped here, so an upsert keeps its birth date.
                 "createdAt" to AttributeValue.builder().s(tool.createdAt ?: now).build(),
@@ -127,6 +128,7 @@ class CustomerToolsRepository(
             originRef = item[DynamoDBConstants.TOOL_ORIGIN_REF_KEY]?.s() ?: "",
             discoveredTools = item[DynamoDBConstants.TOOL_DISCOVERED_TOOLS_KEY]?.s() ?: "",
             lastDryRunAt = item[DynamoDBConstants.TOOL_LAST_DRY_RUN_AT_KEY]?.s() ?: "",
+            label = item[DynamoDBConstants.TOOL_LABEL_KEY]?.s() ?: "",
             createdAt = item["createdAt"]?.s(),
             updatedAt = item["updatedAt"]?.s(),
         )

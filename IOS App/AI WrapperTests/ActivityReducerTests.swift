@@ -1171,3 +1171,157 @@ struct ActivityCodingStepTests {
         #expect(L("conversation.activity.coding.moreFiles", ["count": 2]) == "and 2 more files")
     }
 }
+
+/// A reply stopped before its log ended: "Stopped after" is when it was stopped, not its last
+/// event's time (UA-223, the library's UA-206 fix).
+@MainActor
+struct ActivityStoppedClockTests {
+    private func events(_ lines: [String]) -> [ActivityEvent] {
+        lines.compactMap { JSONValue.parse($0).flatMap(ActivityEvent.init(json:)) }
+    }
+
+    /// The model writes from 0.4s; its last timed event is at 2.7s.
+    private var writing: [ActivityEvent] {
+        events([
+            #"{"v":2,"at":0,"type":"turn.start"}"#,
+            #"{"v":2,"at":400,"type":"step.start","id":"A:1","kind":"llm","node":"A","name":"Agent"}"#,
+            #"{"v":2,"at":2700,"type":"step.writing","id":"A:1"}"#,
+        ])
+    }
+
+    private func header(_ view: ActivityView) -> String { ActivityFormat.header(view).title }
+    private func stoppedAfter(_ ms: Int) -> String {
+        L("conversation.activity.header.stoppedAfter", ["time": ActivityFormat.duration(ms)])
+    }
+
+    @Test func runsToWhereTheClockStoodWhenTheReplyWasStopped() {
+        let log = writing
+        let view = reduceActivity(log, isLive: false, nowMs: 4100, stopReason: "cancelled")
+        let run = thinkingRun(log, view: view, isLive: false, nowMs: 4100, stopReason: "cancelled")
+        #expect(view.status == .stopped)
+        #expect(view.totalMs == 4100)
+        #expect(view.beats.map(\.durationMs) == [3700])
+        #expect(run.rows[0].status == .stopped)
+        #expect(run.rows[0].durationMs == 3700)
+        #expect(run.timeline?.totalMs == 4100)
+        #expect(header(view) == stoppedAfter(4100))
+    }
+
+    @Test func runsToItsLastEventWhenNoClockSawItStop() {
+        let log = writing
+        let view = reduceActivity(log, isLive: false, stopReason: "cancelled")
+        let run = thinkingRun(log, view: view, isLive: false, stopReason: "cancelled")
+        #expect(view.totalMs == 2700)
+        #expect(run.rows[0].durationMs == 2300)
+        #expect(run.timeline?.totalMs == 2700)
+    }
+
+    @Test func aTurnThatLoggedItsEndKeepsItsOwnTimeAndSaysThoughtFor() {
+        let log = writing + events([
+            #"{"v":2,"at":3000,"type":"step.end","id":"A:1","kind":"llm","node":"A","name":"Agent","duration_ms":2600,"outcome":"answer"}"#,
+            #"{"v":2,"at":3010,"type":"turn.end","duration_ms":3010,"outcome":"completed"}"#,
+        ])
+        let view = reduceActivity(log, isLive: false, nowMs: 4100)
+        let run = thinkingRun(log, view: view, isLive: false, nowMs: 4100)
+        #expect(view.status == .done)
+        #expect(view.totalMs == 3010)
+        #expect(run.rows[0].durationMs == 2600)
+        #expect(run.timeline?.totalMs == 3010)
+        #expect(header(view) == L("conversation.activity.header.thoughtFor", ["time": ActivityFormat.duration(3010)]))
+    }
+
+    @Test func theClockHoldsWhereItStoodWhenTheReplyStopped() {
+        let log = writing
+        let clock = TurnClock()
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        let anchor = TurnClock.Anchor(at: 2700, date: t0)
+        #expect(clock.reading(log, isLive: true, anchor: anchor, at: t0.addingTimeInterval(1.4)) == 4100)
+        // Stop: the clock holds there, and the header says so instead of jumping back to 2.7s.
+        #expect(clock.reading(log, isLive: false, anchor: anchor, at: t0.addingTimeInterval(1.4)) == 4100)
+        #expect(clock.reading(log, isLive: false, anchor: anchor, at: t0.addingTimeInterval(9)) == 4100)
+        let now = clock.reading(log, isLive: false, anchor: anchor, at: t0.addingTimeInterval(20))
+        #expect(header(reduceActivity(log, isLive: false, nowMs: now, stopReason: "cancelled")) == stoppedAfter(4100))
+    }
+
+    @Test func aPanelShownAgainForTheSameLogKeepsThatTime() {
+        let log = events([
+            #"{"v":2,"at":0,"type":"turn.start"}"#,
+            #"{"v":2,"at":500,"type":"step.start","id":"B:1","kind":"llm","node":"B","name":"Agent"}"#,
+            #"{"v":2,"at":2900,"type":"step.writing","id":"B:1"}"#,
+        ])
+        let t0 = Date(timeIntervalSince1970: 2_000)
+        let anchor = TurnClock.Anchor(at: 2900, date: t0)
+        let first = TurnClock()
+        _ = first.reading(log, isLive: true, anchor: anchor, at: t0.addingTimeInterval(6.1))
+        #expect(first.reading(log, isLive: false, anchor: anchor, at: t0.addingTimeInterval(6.1)) == 9000)
+        // Another vendor shown, then this one again: a new panel for the same log.
+        let again = TurnClock()
+        #expect(again.reading(log, isLive: false, anchor: TurnClock.Anchor(at: 0, date: t0), at: t0.addingTimeInterval(60)) == 9000)
+    }
+
+    @Test func eventsThatArriveAfterTheStopKeepTheHeldTimeAndALaterEndWins() {
+        let log = writing
+        let clock = TurnClock()
+        let t0 = Date(timeIntervalSince1970: 3_000)
+        let anchor = TurnClock.Anchor(at: 2700, date: t0)
+        _ = clock.reading(log, isLive: true, anchor: anchor, at: t0.addingTimeInterval(1.4))
+        _ = clock.reading(log, isLive: false, anchor: anchor, at: t0.addingTimeInterval(1.4))
+        // The step's end at the server's stop, a moment after the click.
+        let ended = log + events([
+            #"{"v":2,"at":4221,"type":"step.end","id":"A:1","kind":"llm","node":"A","name":"Agent","duration_ms":3821,"interrupted":true,"outcome":"empty"}"#,
+        ])
+        let now = clock.reading(ended, isLive: false, anchor: anchor, at: t0.addingTimeInterval(5))
+        #expect(now == 4100)
+        #expect(header(reduceActivity(ended, isLive: false, nowMs: now, stopReason: "cancelled")) == stoppedAfter(4221))
+    }
+
+    @Test func anotherLogHasItsOwnEnd() {
+        let log = writing
+        let clock = TurnClock()
+        let t0 = Date(timeIntervalSince1970: 4_000)
+        let anchor = TurnClock.Anchor(at: 2700, date: t0)
+        _ = clock.reading(log, isLive: true, anchor: anchor, at: t0.addingTimeInterval(1.4))
+        _ = clock.reading(log, isLive: false, anchor: anchor, at: t0.addingTimeInterval(1.4))
+        // A log the panel never saw stop, such as one the server saved differently.
+        let other = events([
+            #"{"v":2,"at":0,"type":"turn.start"}"#,
+            #"{"v":2,"at":300,"type":"step.start","id":"C:1","kind":"llm","node":"C","name":"Agent"}"#,
+            #"{"v":2,"at":2600,"type":"step.writing","id":"C:1"}"#,
+        ])
+        #expect(clock.reading(other, isLive: false, anchor: anchor, at: t0.addingTimeInterval(5)) == nil)
+        #expect(TurnClock().reading(other, isLive: false, anchor: anchor, at: t0) == nil)
+        #expect(header(reduceActivity(other, isLive: false, stopReason: "cancelled")) == stoppedAfter(2600))
+    }
+
+    @Test func stoppedWhileItWaitsOnThePersonItKeepsTheTimeTheWaitBegan() {
+        let waiting = events([
+            #"{"v":2,"at":0,"type":"turn.start"}"#,
+            #"{"v":2,"at":400,"type":"step.start","id":"A:1","kind":"llm","node":"A","name":"Agent"}"#,
+            #"{"v":2,"at":3000,"type":"step.end","id":"A:1","kind":"llm","node":"A","name":"Agent","duration_ms":2600,"interrupted":true}"#,
+        ])
+        let clock = TurnClock()
+        let t0 = Date(timeIntervalSince1970: 5_000)
+        let anchor = TurnClock.Anchor(at: 3000, date: t0)
+        // The clock stands still for the whole wait.
+        #expect(clock.reading(waiting, isLive: true, anchor: anchor, at: t0.addingTimeInterval(8)) == 3000)
+        // Stopped 9s into the wait: it says when the wait began.
+        let now = clock.reading(waiting, isLive: false, anchor: anchor, at: t0.addingTimeInterval(9))
+        #expect(now == 3000)
+        #expect(header(reduceActivity(waiting, isLive: false, nowMs: now, stopReason: "cancelled")) == stoppedAfter(3000))
+    }
+
+    @Test func aReplyThatFinishedSaysThoughtForWithItsOwnTime() {
+        let log = writing + events([
+            #"{"v":2,"at":5200,"type":"step.end","id":"A:1","kind":"llm","node":"A","name":"Agent","duration_ms":4800,"outcome":"answer"}"#,
+            #"{"v":2,"at":5210,"type":"turn.end","duration_ms":5210,"outcome":"completed"}"#,
+        ])
+        let clock = TurnClock()
+        let t0 = Date(timeIntervalSince1970: 6_000)
+        let anchor = TurnClock.Anchor(at: 5210, date: t0)
+        _ = clock.reading(log, isLive: true, anchor: anchor, at: t0.addingTimeInterval(0.2))
+        let now = clock.reading(log, isLive: false, anchor: anchor, at: t0.addingTimeInterval(0.4))
+        let view = reduceActivity(log, isLive: false, nowMs: now)
+        #expect(view.status == .done)
+        #expect(header(view) == L("conversation.activity.header.thoughtFor", ["time": ActivityFormat.duration(5210)]))
+    }
+}

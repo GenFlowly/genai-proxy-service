@@ -271,7 +271,7 @@ class ConnectorsService(
         )
         CustomerToolValidator.validate(draft)
 
-        val saved = persist(customerId, draft)
+        val saved = persist(customerId, draft, label = request.label.trim())
         logger.info {
             "Connected MCP server $serverUrl as '${saved.name}' with ${request.tools.size} approved tools " +
                 "for customer $customerId"
@@ -398,7 +398,7 @@ class ConnectorsService(
         return Connector(
             id = row.name,
             kind = "mcp",
-            label = labelFor(serverUrl).ifBlank { row.name },
+            label = row.label.trim().ifBlank { labelFor(serverUrl) }.ifBlank { row.name },
             ref = serverUrl,
             toolCount = manifestSize(row.discoveredTools),
             credentialRef = row.credentialRef,
@@ -446,7 +446,11 @@ class ConnectorsService(
      * row that already carries the same name — the same contract [saveTool]
      * honours, so importing over an earlier import updates rather than resets.
      */
-    private suspend fun persist(customerId: String, draft: UpsertCustomerToolRequest): CustomerTool {
+    private suspend fun persist(
+        customerId: String,
+        draft: UpsertCustomerToolRequest,
+        label: String = "",
+    ): CustomerTool {
         val existing = customerToolsRepository.getCustomerTool(customerId, draft.name)
         val tool = CustomerTool(
             name = draft.name,
@@ -462,6 +466,7 @@ class ConnectorsService(
             origin = draft.origin,
             originRef = draft.originRef,
             lastDryRunAt = draft.lastDryRunAt,
+            label = label,
             createdAt = existing?.createdAt ?: Instant.now().toString(),
         )
         customerToolsRepository.saveCustomerTool(customerId, tool)

@@ -250,6 +250,18 @@ class LocalMcpServerRoutesTest {
     }
 
     @Test
+    fun `a remote connector is listed, and carried on a job, by the name it was connected with`() = testApplication {
+        coEvery { customerTools.listCustomerTools("CU-A") } returns listOf(github.copy(label = "Work GitHub"))
+        setUp()
+        val connectors = client.get("/api/v1/connectors") { bearerAuth("CU-A") }.json()["connectors"]!!.jsonArray.map { it.jsonObject }
+        assertEquals("Work GitHub", connectors.single { it["kind"].text() == "mcp" }["label"].text())
+
+        savePreference("chat", "C1", """{"level":"edit","mcpServers":[{"kind":"connector","id":"mcp-github"}]}""")
+        val resolved = runBlocking { preferences.resolve("CU-A", "C1", null, testRun = false) }
+        assertEquals("Work GitHub", resolved.mcpServers.single()["name"].text())
+    }
+
+    @Test
     fun `a runner's tools report is saved and returned, and a changed command clears it`() = testApplication {
         setUp()
         val id = addServer("CU-A", fixture("local-mcp-server.request.json")).json()["id"].text()!!

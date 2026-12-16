@@ -30,7 +30,11 @@ data class Connector(
     val id: String,
     /** "openapi" | "mcp" | "local". */
     val kind: String,
-    /** Human-facing label — the host of [ref] when it parses, else [ref]. */
+    /**
+     * Human-facing label. For mcp, what the customer called the connection,
+     * else the server's host. For local, the server's name. For openapi, the
+     * host of [ref] when it parses, else [ref].
+     */
     val label: String,
     /** The spec url (openapi), the server url (mcp), or the command line (local). */
     val ref: String,

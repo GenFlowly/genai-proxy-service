@@ -176,8 +176,10 @@ describe('ConversationHistoryComponent', () => {
     })
 
     test('shows skeleton while loading', () => {
-        // Keep the promise pending so isLoading stays true
+        // Keep every load pending so isLoading stays true and nothing lands after the test
         mockGetCustomerConversations.mockReturnValue(new Promise(() => {}))
+        mockGetPinnedConversations.mockReturnValue(new Promise(() => {}))
+        mockGetProjects.mockReturnValue(new Promise(() => {}))
         render(<ConversationHistoryComponent />)
         // skeleton items rendered (5 divs from Array.from({ length: 5 }))
         // We can just check the loading state doesn't show the list
@@ -388,6 +390,7 @@ describe('ConversationHistoryComponent', () => {
             .mockRejectedValueOnce(new Error('boom'))
             .mockResolvedValueOnce({ conversations: page2, lastEvaluatedKey: null })
 
+        jest.useFakeTimers()
         const io = stubIntersectionObserver()
         try {
             render(<ConversationHistoryComponent />)
@@ -404,7 +407,8 @@ describe('ConversationHistoryComponent', () => {
             })
             expect(screen.queryByText('Load more')).not.toBeInTheDocument()
 
-            // The first backoff retry (2s) fetches the same page again
+            // The first backoff retry (2s) fetches the same page again. Timers
+            // are fake, so this waitFor moves the clock instead of waiting.
             await waitFor(() => {
                 expect(screen.getByTestId('conv-history-item-conv-3')).toBeInTheDocument()
             }, { timeout: 4000 })
@@ -412,6 +416,7 @@ describe('ConversationHistoryComponent', () => {
             expect(screen.getByTestId('conv-history-item-conv-1')).toBeInTheDocument()
         } finally {
             io.restore()
+            jest.useRealTimers()
         }
     })
 
@@ -1113,6 +1118,8 @@ describe('ConversationHistoryComponent', () => {
                     { projectId: 'proj-1', name: 'Research', createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-01T00:00:00Z' },
                 ],
             })
+            // Before the server lists it: opening the project leaves its member page pending
+            mockGetProjectConversations.mockReturnValue(new Promise(() => {}))
 
             const { rerender } = render(<ConversationHistoryComponent />)
 
@@ -1270,6 +1277,8 @@ describe('ConversationHistoryComponent', () => {
             fireEvent.click(await screen.findByTestId('conv-history-project-new-conv-proj-1'))
             expect(mockStartConversationInProject).toHaveBeenCalledWith('proj-1')
             expect(onSelect).toHaveBeenCalledTimes(1)
+            // The project stays open, and its conversations load into it
+            expect(await screen.findByTestId('conv-history-item-conv-p1')).toBeInTheDocument()
         })
 
         test('collapsing Projects hides its rows', async () => {

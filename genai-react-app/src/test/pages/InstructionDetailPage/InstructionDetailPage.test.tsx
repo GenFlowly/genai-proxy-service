@@ -110,6 +110,12 @@ function renderAt(path: string) {
     )
 }
 
+/** Waits for the desktop detail page's versions and usage to load. */
+async function detailLoaded() {
+    await screen.findByTestId('timeline-v2')
+    await within(screen.getByTestId('instruction-usage')).findByText('7')
+}
+
 beforeEach(() => {
     jest.clearAllMocks()
     queryClient.clear()
@@ -189,7 +195,8 @@ describe('InstructionDetailPage', () => {
         await userEvent.type(text, ' Be brief.')
         expect(screen.getByTestId('instruction-draft-status')).toHaveTextContent('Draft · changes since v2')
         await userEvent.type(screen.getByTestId('instruction-draft-message'), 'Shorter')
-        await userEvent.click(screen.getByTestId('instruction-draft-commit'))
+        // Not awaited: user-event 13 clicks synchronously, and an await here lets Commit's save update the page outside act.
+        userEvent.click(screen.getByTestId('instruction-draft-commit'))
 
         await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Committed as v3'))
         expect(versioningService.saveDraft).toHaveBeenLastCalledWith('tok', 'instructions', 'INS-1', {
@@ -220,7 +227,7 @@ describe('InstructionDetailPage', () => {
 
         await userEvent.click(screen.getByTestId('instruction-edit'))
         await userEvent.type(await screen.findByTestId('instruction-draft-text'), ' Be brief.')
-        await userEvent.click(screen.getByTestId('instruction-draft-commit'))
+        userEvent.click(screen.getByTestId('instruction-draft-commit'))
 
         expect(await screen.findByRole('alert')).toHaveTextContent('v3 was committed after your draft started from v2.')
         expect(screen.getByTestId('instruction-draft-text')).toBeInTheDocument()
@@ -234,7 +241,7 @@ describe('InstructionDetailPage', () => {
         await userEvent.click(screen.getByRole('button', { name: 'Restore as version 3' }))
         expect(await screen.findByTestId('instruction-draft-text')).toHaveValue(V1.instruction)
         expect(versioningService.restoreVersion).toHaveBeenCalledWith('tok', 'instructions', 'INS-1', { version: 1, rev: null })
-        await userEvent.click(screen.getByTestId('instruction-draft-commit'))
+        userEvent.click(screen.getByTestId('instruction-draft-commit'))
 
         await waitFor(() => expect(versioningService.commitDraft).toHaveBeenCalledWith('tok', 'instructions', 'INS-1', { rev: 1 }))
         await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/instructions\/INS-1$/))
@@ -285,6 +292,7 @@ describe('InstructionDetailPage', () => {
     test('view-only access shows no Edit, Share or Delete', async () => {
         auth({ customerInstructions: [{ ...V1, role: 'VIEW' }, { ...V2, role: 'VIEW' }] })
         renderAt('/instructions/INS-1')
+        await detailLoaded()
 
         expect(within(screen.getByTestId('instruction-sharing')).getByText('Shared with you · view only')).toBeInTheDocument()
         expect(screen.queryByTestId('instruction-edit')).not.toBeInTheDocument()
@@ -344,7 +352,7 @@ describe('InstructionDetailPage', () => {
         renderAt('/instructions/INS-1')
         await userEvent.click(await screen.findByTestId('instruction-edit'))
         await userEvent.type(await screen.findByTestId('instruction-draft-text'), ' badword')
-        await userEvent.click(screen.getByTestId('instruction-draft-commit'))
+        userEvent.click(screen.getByTestId('instruction-draft-commit'))
         expect(await screen.findByRole('alert')).toHaveTextContent('breaks our content rules')
     })
 
@@ -370,6 +378,7 @@ describe('InstructionDetailPage', () => {
 
         await userEvent.click(screen.getByTestId('instruction-edit'))
         expect(screen.getByTestId('location')).toHaveTextContent('/instructions/INS-1/edit')
+        expect(await screen.findByTestId('instruction-draft-text')).toHaveValue(V2.instruction)
     })
 
     test('phone: a swipe from the left edge goes back to the instructions', async () => {
@@ -395,6 +404,8 @@ describe('InstructionDetailPage', () => {
         mockBreakpoints.mockReturnValue(phone)
         auth({ customerInstructions: [{ ...V2, instruction: 'Long. '.repeat(200) }] })
         renderAt('/instructions/INS-1')
+        await screen.findByText('You and 1 other')
+        await screen.findByText(/^7 chats · last/)
 
         const toggle = screen.getByRole('button', { name: 'Show the full instruction' })
         expect(screen.getByTestId('instruction-text').className).toMatch(/clipped/)
@@ -463,11 +474,12 @@ describe('InstructionEditPage', () => {
         await waitFor(() => expect(versioningService.saveDraft).toHaveBeenCalledTimes(1))
     })
 
-    test('view-only access goes back to the instruction', () => {
+    test('view-only access goes back to the instruction', async () => {
         auth({ customerInstructions: [{ ...V2, role: 'VIEW' }] })
         renderAt('/instructions/INS-1/edit')
 
         expect(screen.getByTestId('location')).toHaveTextContent(/^\/instructions\/INS-1$/)
+        await detailLoaded()
     })
 
     test('a signed-out visitor creating one is sent to sign in', () => {

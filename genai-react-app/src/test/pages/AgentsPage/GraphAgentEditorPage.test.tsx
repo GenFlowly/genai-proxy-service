@@ -291,7 +291,7 @@ describe('GraphAgentEditorPage', () => {
 
     test("the browser tab names the agent, and follows a rename before it's saved", async () => {
         await renderLoadedEditor();
-        expect(document.title).toBe('Default Graph | Agents | Unbiase AI');
+        await waitFor(() => expect(document.title).toBe('Default Graph | Agents | Unbiase AI'));
 
         act(() => mockEditorProps.onDraftChange({ ...emittedFrom(baseAgent), name: 'Claim checker' }));
         expect(document.title).toBe('Claim checker | Agents | Unbiase AI');

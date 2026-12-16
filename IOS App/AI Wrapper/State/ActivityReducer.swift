@@ -228,7 +228,8 @@ private final class StepRecord {
 }
 
 /// - Parameters:
-///   - nowMs: milliseconds since the turn started, on the server's clock (live only).
+///   - nowMs: milliseconds since the turn started, on the server's clock: now while live, or where
+///     the clock stood when the reply stopped being live. A turn that never logged its end ends there.
 ///   - stopReason: the message's stop reason; "cancelled" means the user stopped it.
 ///   - citedFallback: cited source indices for logs whose turn.end carries none.
 ///   - knowledgeSources: sources the answer cites from the model's own knowledge. No step found
@@ -294,8 +295,14 @@ func reduceActivity(
     else if isLive { status = .live }
     else { status = .stopped }
 
-    let now: Int? = status == .live ? max(nowMs ?? lastAt, lastAt) : nil
-    let totalMs: Int? = turnEnd?.durationMs ?? (status == .live ? now : (lastAt > 0 ? lastAt : nil))
+    let clockMs = max(nowMs ?? lastAt, lastAt)
+    let now: Int? = status == .live ? clockMs : nil
+    let totalMs: Int?
+    if let turnEnd {
+        totalMs = turnEnd.durationMs ?? (lastAt > 0 ? lastAt : nil)
+    } else {
+        totalMs = status == .live || clockMs > 0 ? clockMs : nil
+    }
 
     let openStatus: ActivityStepStatus = status == .live ? .running : (status == .failed ? .failed : .stopped)
     func stepStatus(_ step: StepRecord) -> ActivityStepStatus {
