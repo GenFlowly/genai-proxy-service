@@ -3,8 +3,8 @@ import SwiftUI
 import UIKit
 @testable import AI_Wrapper
 
-/// The thinking panel's text, tiles, labels and titles against the web's computed styles at phone
-/// width (UA-227, UA-228, UA-229, UA-230).
+/// The thinking panel's text, tiles, labels, titles and done checks against the web's computed styles
+/// at phone width (UA-227, UA-228, UA-229, UA-230, UA-268).
 @MainActor
 struct ThinkingPanelParityTests {
     private func firstText(_ markdown: String, _ options: MarkdownParser.Options) throws -> NSAttributedString {
@@ -142,5 +142,39 @@ struct ThinkingPanelParityTests {
         let wrapped = try #require(firstInkRow(titleImage, fromY: 22 * 3))
         let reference = try #require(firstInkRow(aloneImage))
         #expect(abs(wrapped - 22 * 3 - reference) <= 1)
+    }
+
+    /// An image's pixels as premultiplied RGBA bytes.
+    private func pixels(_ image: UIImage) -> (width: Int, height: Int, bytes: [UInt8])? {
+        guard let cg = image.cgImage else { return nil }
+        let width = cg.width, height = cg.height
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        guard let context = CGContext(data: &bytes, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return (width, height, bytes)
+    }
+
+    // MARK: UA-268
+
+    @Test func aChecksStrokeScalesWithItsSizeAsLucidesDoes() {
+        #expect(CheckMark.strokeWidth(size: 24, lineWidth: 2) == 2)
+        #expect(CheckMark.strokeWidth(size: 11, lineWidth: 3) == 1.375)
+        #expect(CheckMark.strokeWidth(size: 14, lineWidth: 3) == 1.75)
+        #expect(CheckMark.strokeWidth(size: 10, lineWidth: 3) == 1.25)
+    }
+
+    @Test func aDrawnCheckIsAsThickAsTheWebs() throws {
+        // The web's done marks: a step's dot (11, 3), the panel header (14, 3), a done todo (10, 3).
+        for (size, lineWidth, web) in [(CGFloat(11), CGFloat(3), 1.375), (14, 3, 1.75), (10, 3, 1.25)] {
+            let image = try #require(render(CheckMark(size: size, lineWidth: lineWidth).foregroundStyle(.black)))
+            let (width, _, bytes) = try #require(pixels(image))
+            // A pixel row only the long arm crosses (8–8.7 in the 24 grid: below its top cap, above the short
+            // arm). It crosses at 45°, so the ink along the row is the stroke width × √2.
+            let row = Int(8.5 * size / 24 * 3)
+            let ink = (0..<width).reduce(0.0) { $0 + Double(bytes[(row * width + $1) * 4 + 3]) / 255 }
+            let stroke = ink / 3 / 2.squareRoot()
+            #expect(abs(stroke - web) < 0.08, "size \(size): drawn \(stroke), web \(web)")
+        }
     }
 }

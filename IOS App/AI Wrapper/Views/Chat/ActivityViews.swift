@@ -314,7 +314,7 @@ private struct ActivityHeader: View {
                 case .live:
                     PulseDot(size: 8, color: AppTheme.primary).padding(.top, 6)
                 case .done:
-                    CheckMark(size: 14, lineWidth: 2.4).foregroundStyle(AppTheme.success).padding(.top, 3)
+                    CheckMark(size: 14, lineWidth: 3).foregroundStyle(AppTheme.success).padding(.top, 3)
                 default:
                     EmptyView()
                 }
@@ -335,10 +335,14 @@ private struct ActivityHeader: View {
     }
 }
 
-/// lucide `check`, drawn: the web panel's done mark.
+/// lucide `check`, drawn: the web panel's done mark. `lineWidth` is lucide's `strokeWidth`, in the
+/// icon's 24-unit grid, so the stroke scales with `size` as lucide's does without `absoluteStrokeWidth`.
 struct CheckMark: View {
     var size: CGFloat = 14
     var lineWidth: CGFloat = 2
+
+    /// The drawn stroke in points: `lineWidth` scaled from the 24-unit grid to `size`.
+    static func strokeWidth(size: CGFloat, lineWidth: CGFloat) -> CGFloat { lineWidth * size / 24 }
 
     var body: some View {
         Path { path in
@@ -347,7 +351,8 @@ struct CheckMark: View {
             path.addLine(to: CGPoint(x: 4, y: 12))
         }
         .applying(CGAffineTransform(scaleX: size / 24, y: size / 24))
-        .stroke(style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
+        .stroke(style: StrokeStyle(lineWidth: Self.strokeWidth(size: size, lineWidth: lineWidth),
+                                   lineCap: .round, lineJoin: .round))
         .frame(width: size, height: size)
     }
 }
