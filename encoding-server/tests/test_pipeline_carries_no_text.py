@@ -47,6 +47,9 @@ class PipelineTest(unittest.TestCase):
             mock.patch.object(parse_and_chunk_lambda, "get_chunking_params", return_value=(1, 0)),
             mock.patch.object(create_and_store_lambda, "create_chunks", side_effect=word_chunks),
             mock.patch.object(create_and_store_lambda, "get_chunking_params", return_value=(1, 0)),
+            mock.patch.object(parse_and_chunk_lambda, "require_within_caps"),
+            mock.patch.object(parse_and_chunk_lambda, "effective_embedding_model",
+                              side_effect=lambda customer_id, model_type, model_name: (model_type, model_name)),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)

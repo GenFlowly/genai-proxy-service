@@ -77,17 +77,32 @@ def _reload_batch_chunks(
     return chunks[chunk_offset:end]
 
 
-def _summary(state: MemoryRequestInternalState, collection: str, inserted: int) -> Dict[str, Any]:
+def _summary(
+    state: MemoryRequestInternalState, collection: str, inserted: int, code: Optional[str] = None
+) -> Dict[str, Any]:
     """Tiny per-batch result. The Map state discards iteration output, but a
     multi-batch payload still aggregates every iteration's return into one
     array at the Map join — returning the full state there re-creates the
-    256KB problem this handler exists to kill."""
-    return {
+    256KB problem this handler exists to kill. `code` is the server message
+    a PAYGO encode stopped with (LIMIT_REACHED, NO_PLATFORM_KEY)."""
+    summary = {
         "request_id": state.request_id,
         "data_type": state.data_type,
         "collection": collection,
         "inserted": inserted,
     }
+    if code:
+        summary["code"] = code
+    return summary
+
+
+def _skip_status(e: Exception) -> str:
+    """The vector_store_skipped_total status of an encode that can't run."""
+    if isinstance(e, VectorDBNotConfigured):
+        return "missing_vector_db"
+    return {"LIMIT_REACHED": "limit_reached", "NO_PLATFORM_KEY": "no_platform_key"}.get(
+        getattr(e, "code", None), "missing_key"
+    )
 
 
 @track("create_and_store")
@@ -123,7 +138,10 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
 
         # The vector DB first, then the embedding key: without either the
         # text has nowhere to go, so it is never embedded, and the message
-        # ends here instead of failing into the dead-letter queue.
+        # ends here instead of failing into the dead-letter queue. A PAYGO
+        # customer at a FREE cap, or with no platform key to run on, stops
+        # here the same way: the record stays pending (not synced, its
+        # VectorSyncPending row kept) for a later encode.
         try:
             milvus_client = get_milvus_client(customer_id)
             encoder = get_embedding_model_for_customer(
@@ -132,10 +150,13 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                 memory_request_internal_state.model_name,
             )
         except (VectorDBNotConfigured, EmbeddingKeyMissing) as e:
-            missing = "missing_vector_db" if isinstance(e, VectorDBNotConfigured) else "missing_key"
-            count("vector_store_skipped_total", data_type=memory_request_internal_state.data_type, status=missing)
+            count(
+                "vector_store_skipped_total",
+                data_type=memory_request_internal_state.data_type,
+                status=_skip_status(e),
+            )
             logger.warning(f"Not storing {memory_request_internal_state.data_type}: {e}")
-            return _summary(memory_request_internal_state, collection="", inserted=0)
+            return _summary(memory_request_internal_state, collection="", inserted=0, code=getattr(e, "code", None))
 
         if not memory_request_internal_state.data_chunks and expected_digest:
             reloaded = _reload_batch_chunks(
