@@ -16,7 +16,6 @@ import {
     makeGraphVendors,
     makeGetModelsForVendor,
 } from '../lib/agentGraph'
-import { useNodePresetCatalog } from '../lib/useNodePresetCatalog'
 import { useVendorDisplayNames } from '../lib/vendorNames'
 
 /**
@@ -33,7 +32,6 @@ export default function DefaultGraphPage() {
     const [instructionOptions, setInstructionOptions] = useState<InstructionOption[]>([])
     const [saving, setSaving] = useState(false)
     const [saveError, setSaveError] = useState<string | null>(null)
-    const { catalog, saveNodeAsPreset, presetNotice } = useNodePresetCatalog(getAccessTokenSilently)
     const getModelsForVendor = useMemo(
         () => makeGetModelsForVendor(getAccessTokenSilently),
         [getAccessTokenSilently]
@@ -118,13 +116,10 @@ export default function DefaultGraphPage() {
 
     return (
         <>
-            {presetNotice && (
-                <div className={`row-message ${presetNotice.kind}`}>{presetNotice.text}</div>
-            )}
             <div className="graph-editor-shell">
                 <GraphEditor
                     graph={editorGraph}
-                    nodeCatalog={catalog}
+                    nodeCatalog={[]}
                     instructions={instructionOptions}
                     conditionOptions={CONDITION_OPTIONS}
                     vendors={graphVendors}
@@ -132,7 +127,6 @@ export default function DefaultGraphPage() {
                     saving={saving}
                     errorMessage={saveError}
                     onSave={(edited) => void handleSave(edited)}
-                    onSaveAsPreset={(node) => void saveNodeAsPreset(node)}
                 />
             </div>
         </>

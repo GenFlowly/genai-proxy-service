@@ -2,9 +2,7 @@ import type {
     AgentGraph,
     ConditionOption,
     InstructionOption,
-    NodeCatalogEntry,
 } from '@genflowly/component-library'
-import { DEFAULT_NODE_TYPE_INFOS } from '@genflowly/component-library'
 import {
     DefaultGraphResponse,
     PublishDefaultGraphNode,
@@ -12,7 +10,6 @@ import {
     UpdateDefaultGraphRequest,
 } from '../models/defaultGraph.models'
 import { InstructionResponse } from '../models/instructions.models'
-import { NodePresetResponse } from '../models/nodePresets.models'
 import { AIVendor } from '../constants/vendors'
 import { getSystemVendorModels } from '../services/systemApiKeysService'
 
@@ -44,27 +41,6 @@ export function makeGetModelsForVendor(getToken: () => Promise<string>) {
             return []
         }
     }
-}
-
-/**
- * Maps the server's pre-made node presets to the palette entries the visual
- * editor consumes. hasPrompt comes from the library's metadata for the
- * underlying node type; empty requiredAttributes are omitted so the entry
- * inherits the type's contract lines.
- */
-export function toCatalogEntries(presets: NodePresetResponse[]): NodeCatalogEntry[] {
-    return presets.map((preset) => ({
-        nodeType: preset.nodeType,
-        label: preset.name,
-        description: preset.description,
-        defaultConfig: preset.config,
-        ...(preset.requiredAttributes.length > 0
-            ? { requiredAttributes: preset.requiredAttributes }
-            : {}),
-        hasPrompt:
-            DEFAULT_NODE_TYPE_INFOS.find((info) => info.nodeType === preset.nodeType)?.hasPrompt ??
-            false,
-    }))
 }
 
 export const CONDITION_OPTIONS: ConditionOption[] = [

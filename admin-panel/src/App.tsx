@@ -8,7 +8,6 @@ import DefaultAgentsPage from './pages/DefaultAgentsPage'
 import DefaultGraphPage from './pages/DefaultGraphPage'
 import AgentGraphEditorPage from './pages/AgentGraphEditorPage'
 import RequestAgentsPage from './pages/RequestAgentsPage'
-import NodePresetsPage from './pages/NodePresetsPage'
 import VendorAllowlistPage from './pages/VendorAllowlistPage'
 import UsageRateCardPage from './pages/UsageRateCardPage'
 import ReportsPage from './pages/ReportsPage'
@@ -21,7 +20,6 @@ const NAV_ITEMS: { path: string; label: string }[] = [
     { path: '/instructions', label: 'Instructions' },
     { path: '/default-agents', label: 'Default Agents' },
     { path: '/mappings', label: 'Default Actions Mapping' },
-    { path: '/node-presets', label: 'Node Presets' },
     { path: '/usage-rate-card', label: 'Cost and Usage Rate Card' },
     { path: '/reports', label: 'Reports' },
 ]
@@ -154,7 +152,6 @@ export default function App() {
                         <Route path="/default-agents/agent/:graphId" element={<AgentGraphEditorPage />} />
                         <Route path="/mappings" element={<RequestAgentsPage />} />
                         <Route path="/default-agents/mappings" element={<Navigate to="/mappings" replace />} />
-                        <Route path="/node-presets" element={<NodePresetsPage />} />
                         <Route path="/usage-rate-card" element={<UsageRateCardPage />} />
                         <Route path="/reports" element={<ReportsPage onOpenCountChange={setOpenReports} />} />
                         <Route path="/request-agents" element={<Navigate to="/default-agents" replace />} />

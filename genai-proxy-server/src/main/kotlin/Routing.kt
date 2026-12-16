@@ -9,8 +9,6 @@ import com.genflowly.activity.agent.registerGetAgentRoutes
 import com.genflowly.activity.agent.registerAgentSpecRoutes
 import com.genflowly.activity.agent.registerProviderStatsRoutes
 import com.genflowly.activity.agent.registerGetCustomerAgentsRoutes
-import com.genflowly.activity.agent.registerNodePresetRoutes
-import com.genflowly.activity.helper.registerHelperAdminRoutes
 import com.genflowly.activity.helper.registerHelperRoutes
 import com.genflowly.activity.agent.registerUpdateAgentRoutes
 import com.genflowly.activity.versioning.registerVersioningRoutes
@@ -252,13 +250,9 @@ object Routes {
 
     const val HELPERS = "$API_V1/helpers"
     const val HELPER = "$API_V1/helpers/{helperId}"
-    const val ADMIN_HELPERS_MIGRATE = "$API_V1/admin/helpers/migrate"
     const val AGENT_TEST_RUNS = "$API_V1/agents/{graphId}/test-runs"
     const val AGENT_TEST_RUN = "$API_V1/agents/{graphId}/test-runs/{runId}"
     const val ADMIN_MEMORIES_MIGRATE_HISTORY = "$API_V1/admin/memories/migrate-history"
-    const val NODE_PRESETS = "$API_V1/node-presets"
-    const val ADMIN_NODE_PRESETS = "$API_V1/admin/node-presets"
-    const val ADMIN_NODE_PRESET = "$API_V1/admin/node-presets/{presetId}"
 
     const val VOICE_SESSION = "$API_V1/voice/session"
     const val GET_VOICE_MODELS = "$API_V1/voice/models"
@@ -309,7 +303,6 @@ fun Application.configureRouting(
     instructionUsageService: com.genflowly.service.InstructionUsageService,
     exchangeSideEffects: com.genflowly.service.ExchangeSideEffects,
     unifiedSearchService: com.genflowly.service.UnifiedSearchService,
-    nodePresetService: com.genflowly.service.NodePresetService,
     vendorAllowlistService: com.genflowly.service.VendorAllowlistService,
     customerToolsService: com.genflowly.service.CustomerToolsService,
     connectorsService: com.genflowly.service.ConnectorsService,
@@ -321,7 +314,6 @@ fun Application.configureRouting(
     contentReportService: com.genflowly.service.ContentReportService,
     blockService: com.genflowly.service.BlockService,
     helperService: com.genflowly.service.HelperService,
-    helperMigrationService: com.genflowly.service.HelperMigrationService,
     agentSpecService: com.genflowly.service.AgentSpecService,
     providerStatsService: com.genflowly.service.ProviderStatsService,
     appConfig: AppConfig,
@@ -441,9 +433,7 @@ fun Application.configureRouting(
         registerContentReportsAdminRoutes(contentReportService, customerProfileService, appConfig)
         registerDefaultGraphRoutes(graphService, customerProfileService, appConfig)
         registerSystemAgentsRoutes(graphService, customerProfileService, appConfig)
-        registerNodePresetRoutes(nodePresetService, customerProfileService, appConfig)
         registerHelperRoutes(helperService, customerProfileService)
-        registerHelperAdminRoutes(helperMigrationService, customerProfileService, appConfig)
         registerMemoryAdminRoutes(memoryService, customerProfileService, appConfig)
         registerVoiceSessionRoutes(customerProfileService, voiceSessionService)
         registerGetVoiceModelsRoutes(aiModelsService, customerProfileService)

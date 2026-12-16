@@ -671,15 +671,6 @@ export class DynamoDBStack extends cdk.Stack {
             ],
         };
 
-        // Admin-curated pre-made nodes for the graph editor palette.
-        const nodePresetsTableProps: CreateTableProps = {
-            tableName: 'NodePresets',
-            partitionKey: {
-                name: 'presetId',
-                type: dynamodb.AttributeType.STRING,
-            },
-        };
-
         // The helper library: helper profiles (spawn_agent subagents) an
         // account defines once and any of its agents reuses. PK=customerId
         // ("System" for the read-only built-ins every account sees),
@@ -975,7 +966,6 @@ export class DynamoDBStack extends cdk.Stack {
         const customerDeveloperApiKeyTable = createDefaultDynamoDbTable(this, customerDeveloperApiKeyTableProps);
         const requestAgentMapTable = createDefaultDynamoDbTable(this, requestAgentMapTableProps);
         const customerMemoryTable = createDefaultDynamoDbTable(this, customerMemoryTableProps);
-        const nodePresetsTable = createDefaultDynamoDbTable(this, nodePresetsTableProps);
         const customerProjectsTable = createDefaultDynamoDbTable(this, customerProjectsTableProps);
         const customerHelpersTable = createDefaultDynamoDbTable(this, customerHelpersTableProps);
         const agentProviderStatsTable = createDefaultDynamoDbTable(this, agentProviderStatsTableProps);
@@ -998,7 +988,7 @@ export class DynamoDBStack extends cdk.Stack {
             customerToolCredentialsTable, customerToolsTable, sharedInstructionsTable, sharedConversationsTable,
             instructionUsageTable, instructionUsageSeenTable,
             usernameLookupTable, customerNotesTable, customerDeveloperApiKeyTable,
-            requestAgentMapTable, customerMemoryTable, nodePresetsTable, customerProjectsTable,
+            requestAgentMapTable, customerMemoryTable, customerProjectsTable,
             purgeJobsTable, usageRateCardTable, vectorSyncPendingTable, contentReportsTable, customerBlocksTable,
             customerHelpersTable, agentProviderStatsTable, customerAgentUsageTable,
             entityVersionsTable, agentTestRunsTable, codingPreferencesTable,
