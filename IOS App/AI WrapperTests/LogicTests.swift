@@ -1985,7 +1985,7 @@ struct RefreshModelsTests {
 @Suite("Logout wipe")
 @MainActor
 struct LogoutWipeTests {
-    @Test func leavesOnlyTheTheme() async throws {
+    @Test(.timeLimit(.minutes(1))) func leavesOnlyTheTheme() async throws {
         let domain = "LogoutWipeTests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -2004,19 +2004,15 @@ struct LogoutWipeTests {
         URLCache.shared.storeCachedResponse(CachedURLResponse(response: response, data: Data("conversation".utf8)), for: URLRequest(url: url))
         #expect(URLCache.shared.cachedResponse(for: URLRequest(url: url)) != nil)
 
-        LocalSessionData.wipe(defaults: defaults, domain: domain, temporaryDirectory: temporary)
+        await withCheckedContinuation { wiped in
+            LocalSessionData.wipe(defaults: defaults, domain: domain, temporaryDirectory: temporary) { wiped.resume() }
+        }
 
         #expect(defaults.string(forKey: "theme") == "dark")
         #expect(defaults.string(forKey: "anything") == nil)
         #expect(CacheStore.shared.readString(cacheKey) == nil)
         #expect(try FileManager.default.contentsOfDirectory(atPath: temporary.path).isEmpty)
-        // `URLCache` applies changes in the background, so it gets a moment to settle.
-        var stillCached = true
-        for _ in 0..<40 where stillCached {
-            stillCached = URLCache.shared.cachedResponse(for: URLRequest(url: url)) != nil
-            if stillCached { try await Task.sleep(nanoseconds: 50_000_000) }
-        }
-        #expect(!stillCached)
+        #expect(URLCache.shared.cachedResponse(for: URLRequest(url: url)) == nil)
     }
 
     @Test func apiResponsesNeverReachTheDiskCache() {

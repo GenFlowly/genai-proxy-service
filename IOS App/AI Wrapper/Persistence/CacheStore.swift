@@ -112,10 +112,12 @@ enum LegacyDefaults {
 /// `localStorage.clear()` + `queryClient.clear()`. Theme is the one survivor: it's a device
 /// display preference (storageKeys.ts).
 enum LocalSessionData {
+    /// `completion` runs once all of it is gone, the URL cache included.
     static func wipe(
         defaults: UserDefaults = .standard,
         domain: String? = Bundle.main.bundleIdentifier,
-        temporaryDirectory: URL = FileManager.default.temporaryDirectory
+        temporaryDirectory: URL = FileManager.default.temporaryDirectory,
+        completion: @escaping @Sendable () -> Void = {}
     ) {
         let theme = defaults.string(forKey: "theme")
         if let domain { defaults.removePersistentDomain(forName: domain) }
@@ -123,8 +125,6 @@ enum LocalSessionData {
 
         CacheStore.shared.deleteAll()
 
-        // `AsyncImage` keeps images here, attachments among them.
-        URLCache.shared.removeAllCachedResponses()
         HTTPCookieStorage.shared.removeCookies(since: .distantPast)
 
         MarkdownParser.clearCache()
@@ -135,6 +135,11 @@ enum LocalSessionData {
         for file in (try? fileManager.contentsOfDirectory(at: temporaryDirectory, includingPropertiesForKeys: nil)) ?? [] {
             try? fileManager.removeItem(at: file)
         }
+
+        // `AsyncImage` keeps images in the shared session's URL cache, attachments among them.
+        // `URLCache.removeAllCachedResponses()` can return and leave a response there for good.
+        // Resetting the session empties its cache, cookies and credentials, then calls back.
+        URLSession.shared.reset(completionHandler: completion)
     }
 }
 
