@@ -29,6 +29,7 @@ import com.genflowly.models.retrieval.ConversationMessage
 import com.genflowly.models.retrieval.FileRef
 import com.genflowly.models.retrieval.ImageRef
 import com.genflowly.models.retrieval.usageByModel
+import com.genflowly.models.retrieval.usageExtras
 import com.genflowly.models.retrieval.PayloadToolDefinition
 import com.genflowly.models.retrieval.PayloadToolResult
 import com.genflowly.models.retrieval.RetrievalResult
@@ -444,6 +445,9 @@ class RetrievalServerClient(
                 tokensWrittenToCache = usageObj?.get("cache_creation_tokens")?.jsonPrimitive?.intOrNull,
                 reasoningTokens = usageObj?.get("reasoning_tokens")?.jsonPrimitive?.intOrNull,
                 byModel = usageByModel(usageObj),
+                audioInputTokens = usageObj?.get("audio_input_tokens")?.jsonPrimitive?.intOrNull,
+                audioOutputTokens = usageObj?.get("audio_output_tokens")?.jsonPrimitive?.intOrNull,
+                extraTokens = usageExtras(usageObj),
                 toolCallsJson = toolCallsElement?.toString(),
                 generatedArtifactsJson = artifactsElement?.toString(),
             )
@@ -548,6 +552,9 @@ class RetrievalServerClient(
                 tokensWrittenToCache = usageObj?.get("cache_creation_tokens")?.jsonPrimitive?.intOrNull,
                 reasoningTokens = usageObj?.get("reasoning_tokens")?.jsonPrimitive?.intOrNull,
                 byModel = usageByModel(usageObj),
+                audioInputTokens = usageObj?.get("audio_input_tokens")?.jsonPrimitive?.intOrNull,
+                audioOutputTokens = usageObj?.get("audio_output_tokens")?.jsonPrimitive?.intOrNull,
+                extraTokens = usageExtras(usageObj),
             )
         } catch (e: Exception) {
             logger.error(e) { "Failed to execute agent graph $graphId" }

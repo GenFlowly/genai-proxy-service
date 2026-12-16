@@ -164,6 +164,18 @@ class ParseRetrievalEventTest {
     }
 
     @Test
+    fun `usage carries the audio buckets and the vendor-named ones, dropping unusable names and counts`() {
+        val usage = parse(
+            """{"usage":{"input_tokens":400,"output_tokens":250,"total_tokens":650,""" +
+                """"audio_input_tokens":320,"audio_output_tokens":200,""" +
+                """"extra":{"accepted_prediction_tokens":40,"cache_1h":500,"bad.name":3,"zero":0,"neg":-1,"text":"x","frac":1.5}}}"""
+        ) as StreamChunk.Usage
+        assertEquals(320, usage.audioInputTokens)
+        assertEquals(200, usage.audioOutputTokens)
+        assertEquals(mapOf("accepted_prediction_tokens" to 40L, "cache_1h" to 500L), usage.extraTokens)
+    }
+
+    @Test
     fun `usage defaults missing buckets to zero`() {
         assertEquals(StreamChunk.Usage(0, 0, 0, 0, 0, 0), parse("""{"usage":{}}"""))
     }

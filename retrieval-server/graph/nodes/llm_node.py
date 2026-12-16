@@ -21,6 +21,7 @@ from graph.reply_text import reply_text
 from graph.image_normalize import ImageLimits, ImageNormalizationError, limits_for_request, max_images_for_request
 from graph.s3_images import image_data_url
 from graph.state import RetrievalState
+from graph.token_usage import EXTRA, add_extra, add_usage, usage_of
 from graph.tools_runtime import specs_for
 
 import durable_runtime
@@ -701,24 +702,10 @@ def filed_by_model(usage: dict, state: dict, provider: str, model: str | None) -
 def add_call_usage(usage: dict, reply) -> None:
     """Adds one more call of the step's own model to `usage`: to the totals,
     and to that model's part when it was filed under `by_model`."""
-    extra = _usage_of(reply)
+    more = usage_of(reply)
     for part in [usage, *(usage.get("by_model") or {}).values()]:
-        for key, n in extra.items():
-            part[key] = part.get(key, 0) + n
-
-
-def _usage_of(response) -> dict:
-    meta = getattr(response, "usage_metadata", None) or {}
-    details = meta.get("input_token_details") or {}
-    output_details = meta.get("output_token_details") or {}
-    return {
-        "input_tokens": meta.get("input_tokens", 0),
-        "output_tokens": meta.get("output_tokens", 0),
-        "total_tokens": meta.get("total_tokens", 0),
-        "cache_read_tokens": details.get("cache_read", 0),
-        "cache_creation_tokens": details.get("cache_creation", 0),
-        "reasoning_tokens": output_details.get("reasoning", 0),
-    }
+        for key, n in more.items():
+            part[key] = add_extra(part.get(key), n) if key == EXTRA else part.get(key, 0) + n
 
 
 async def _summarize_for_compaction(
@@ -750,7 +737,7 @@ async def _summarize_for_compaction(
     count("llm_request_total", status="ok", vendor=provider, model=model,
           source=state.get("request_source") or "conversation", operation="compaction")
     observe("llm_request_duration_seconds", time.perf_counter() - llm_start, vendor=provider)
-    return reply_text(response.content), _usage_of(response)
+    return reply_text(response.content), usage_of(response)
 
 
 async def _compact_loop_messages(
@@ -1384,23 +1371,13 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
               source=request_source, operation=agent_type.lower())
         observe("llm_request_duration_seconds", time.perf_counter() - llm_start, vendor=provider)
 
-        meta = getattr(response, "usage_metadata", None) or {}
-        details = meta.get("input_token_details") or {}
-        output_details = meta.get("output_token_details") or {}
-        usage = {
-            "input_tokens": meta.get("input_tokens", 0),
-            "output_tokens": meta.get("output_tokens", 0),
-            "total_tokens": meta.get("total_tokens", 0),
-            "cache_read_tokens": details.get("cache_read", 0),
-            "cache_creation_tokens": details.get("cache_creation", 0),
-            # Reasoning/thinking tokens — a subset of output_tokens (billed at
-            # the output rate), reported separately for spend granularity.
-            "reasoning_tokens": output_details.get("reasoning", 0),
-        }
+        # Every bucket the vendor reported (graph.token_usage); reasoning
+        # tokens are part of output_tokens, broken out for spend granularity.
+        usage = usage_of(response)
         if compaction_usage:
             # The compaction summarization call's spend belongs to this node's
             # turn — fold it in so the run's usage accounting stays complete.
-            usage = {k: usage.get(k, 0) + compaction_usage.get(k, 0) for k in usage}
+            usage = add_usage(usage, compaction_usage)
         # vendor+model token totals back the cost dashboards until exact
         # costUsd is emitted from the Kotlin proxy (Micrometer pass).
         if usage["input_tokens"]:

@@ -46,6 +46,17 @@ data class Message(
      * granularity. Null for pre-feature records and non-reasoning models.
      */
     val reasoningTokens: Int? = null,
+    /** Audio tokens of the prompt, a subset of [inputTokens]. Null when the turn reported none. */
+    val audioInputTokens: Int? = null,
+    /** Audio tokens of the reply, a subset of [outputTokens]. Null when the turn reported none. */
+    val audioOutputTokens: Int? = null,
+    /**
+     * Every other token count the vendor reported, keyed by the vendor's own
+     * name (`accepted_prediction_tokens`, `cache_1h`, ...): rolled up as
+     * `extra.<name>` beside the fixed buckets. Names are checked by
+     * [TokenBuckets.sanitize].
+     */
+    val extraTokens: Map<String, Long> = emptyMap(),
     /**
      * Exact USD cost of this turn: the vendor-reported token buckets (text /
      * audio / cached, from the API response) priced at the AIModelCatalog

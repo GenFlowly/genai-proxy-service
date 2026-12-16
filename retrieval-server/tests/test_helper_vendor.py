@@ -125,7 +125,8 @@ class HelperVendorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(usage["total_tokens"], 21)
         self.assertEqual(usage["by_model"], {"xai/grok-4.3": {
             "input_tokens": 5, "output_tokens": 2, "total_tokens": 7,
-            "cache_read_tokens": 0, "cache_creation_tokens": 0, "reasoning_tokens": 0}})
+            "cache_read_tokens": 0, "cache_creation_tokens": 0, "reasoning_tokens": 0,
+            "audio_input_tokens": 0, "audio_output_tokens": 0}})
 
     async def test_a_helper_on_the_turns_model_files_nothing_apart(self):
         profile = {"name": "checker", "description": "checks facts", "tools": ["write_todos"]}

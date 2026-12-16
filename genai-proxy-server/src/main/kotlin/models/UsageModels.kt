@@ -39,4 +39,10 @@ data class UsageRollupRow(
     val vendor: String,
     val dim3: String,
     val metrics: Map<String, Double>
-)
+) {
+    /** The vendor-named buckets on this row (its `extra.<name>` attributes), by name. */
+    fun extraBuckets(): Map<String, Long> =
+        metrics.entries
+            .filter { it.key.startsWith(TokenBuckets.EXTRA_PREFIX) }
+            .associate { it.key.removePrefix(TokenBuckets.EXTRA_PREFIX) to it.value.toLong() }
+}

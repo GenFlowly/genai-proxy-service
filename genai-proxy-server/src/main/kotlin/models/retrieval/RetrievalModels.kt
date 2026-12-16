@@ -4,6 +4,7 @@ import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.errorResponse
 import com.genflowly.models.AIVendor
 import com.genflowly.models.ModelCatalogEntry
+import com.genflowly.models.TokenBuckets
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -14,6 +15,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 
 /**
  * Exchange types for the Python retrieval-server: streaming chunks, generation
@@ -106,6 +108,12 @@ sealed class StreamChunk {
         val reasoningTokens: Int = 0,
         /** The part of these tokens spent on models other than the turn's. */
         val byModel: List<ModelUsage> = emptyList(),
+        /** Audio tokens of the prompt, a subset of [inputTokens]. */
+        val audioInputTokens: Int = 0,
+        /** Audio tokens of the reply, a subset of [outputTokens]. */
+        val audioOutputTokens: Int = 0,
+        /** Every other count the vendors reported, by the vendor's own name (see TokenBuckets). */
+        val extraTokens: Map<String, Long> = emptyMap(),
     ) : StreamChunk()
 
     /**
@@ -247,9 +255,23 @@ fun parseRetrievalEvent(jsonObj: JsonObject): StreamChunk? = when {
             tokensWrittenToCache = usageObj["cache_creation_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
             reasoningTokens = usageObj["reasoning_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
             byModel = usageByModel(usageObj),
+            audioInputTokens = usageObj["audio_input_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
+            audioOutputTokens = usageObj["audio_output_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
+            extraTokens = usageExtras(usageObj),
         )
     }
     else -> null
+}
+
+/**
+ * The usage payload's `extra` part: token counts the vendor reported under
+ * its own names, as whole positive numbers with names [TokenBuckets] accepts.
+ */
+fun usageExtras(usage: JsonObject?): Map<String, Long> {
+    val extra = usage?.get("extra") as? JsonObject ?: return emptyMap()
+    return TokenBuckets.sanitize(
+        extra.mapNotNull { (name, value) -> (value as? JsonPrimitive)?.longOrNull?.let { name to it } }.toMap()
+    )
 }
 
 /**
@@ -290,6 +312,12 @@ data class RetrievalResult(
     val reasoningTokens: Int? = null,
     /** The part of these tokens spent on models other than the turn's. */
     val byModel: List<ModelUsage> = emptyList(),
+    /** Audio tokens of the prompt, a subset of [inputTokens]. */
+    val audioInputTokens: Int? = null,
+    /** Audio tokens of the reply, a subset of [outputTokens]. */
+    val audioOutputTokens: Int? = null,
+    /** Every other count the vendors reported, by the vendor's own name (see TokenBuckets). */
+    val extraTokens: Map<String, Long> = emptyMap(),
     /** JSON array of tool calls the model made, null when it answered directly */
     val toolCallsJson: String? = null,
     /** JSON array of artifacts built-in tools produced (see StreamChunk.GeneratedArtifacts) */

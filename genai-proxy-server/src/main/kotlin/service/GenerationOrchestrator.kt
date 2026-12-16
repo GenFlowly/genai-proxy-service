@@ -458,13 +458,18 @@ class GenerationOrchestrator(
             tokensReadFromCache = result.tokensReadFromCache,
             tokensWrittenToCache = result.tokensWrittenToCache,
             reasoningTokens = result.reasoningTokens,
+            audioInputTokens = result.audioInputTokens?.takeIf { it > 0 },
+            audioOutputTokens = result.audioOutputTokens?.takeIf { it > 0 },
+            extraTokens = result.extraTokens,
             costUsd = costCalculationService.computeTurnCostUsd(
                 aiVendor, model,
                 TokenUsageBreakdown(
                     inputTokens = result.inputTokens,
                     outputTokens = result.outputTokens,
                     cacheReadTokens = result.tokensReadFromCache,
-                    tokensWrittenToCache = result.tokensWrittenToCache
+                    tokensWrittenToCache = result.tokensWrittenToCache,
+                    audioInputTokens = result.audioInputTokens,
+                    audioOutputTokens = result.audioOutputTokens,
                 ),
                 result.byModel,
             ),
@@ -916,6 +921,9 @@ class GenerationOrchestrator(
                     tokensReadFromCache = capturedUsage?.tokensReadFromCache,
                     tokensWrittenToCache = capturedUsage?.tokensWrittenToCache,
                     reasoningTokens = capturedUsage?.reasoningTokens,
+                    audioInputTokens = capturedUsage?.audioInputTokens?.takeIf { it > 0 },
+                    audioOutputTokens = capturedUsage?.audioOutputTokens?.takeIf { it > 0 },
+                    extraTokens = capturedUsage?.extraTokens.orEmpty(),
                     costUsd = capturedUsage?.let {
                         costCalculationService.computeTurnCostUsd(
                             config.aiVendor, config.model,
@@ -923,7 +931,9 @@ class GenerationOrchestrator(
                                 inputTokens = it.inputTokens,
                                 outputTokens = it.outputTokens,
                                 cacheReadTokens = it.tokensReadFromCache,
-                                tokensWrittenToCache = it.tokensWrittenToCache
+                                tokensWrittenToCache = it.tokensWrittenToCache,
+                                audioInputTokens = it.audioInputTokens,
+                                audioOutputTokens = it.audioOutputTokens,
                             ),
                             it.byModel,
                         )

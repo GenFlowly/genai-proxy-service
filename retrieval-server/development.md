@@ -36,6 +36,15 @@ A turn with N selected models is N independent graph runs of the same user messa
 - State is in-process (`BoundedCache`, 10-minute TTL); with more than one retrieval machine, siblings landing on different machines simply search as before.
 - Metrics: `lookup_pool_total{tool,status}` (outcomes above), `lookup_pool_wait_duration_seconds{tool}`, and `web_search_total` now counts only calls that reached Tavily. Backend Services dashboard → "Web search, tools, streaming, voice" row: *Web search*, *Web search pool*, *Searches avoided 24h*.
 
+## Token usage: every bucket a vendor reports
+
+`graph/token_usage.py` is the one place an LLM call's usage is read. `usage_of(reply)` takes LangChain's `usage_metadata` (streamed and non-streamed replies both carry it) and, when a non-streamed reply kept the vendor's own usage object in `response_metadata` (OpenAI-compatible `token_usage`, Anthropic `usage`), adds what LangChain leaves out. `from_vendor_usage(raw)` reads a vendor's own object directly (the voice adapters use it). Both give:
+
+- fixed buckets `input_tokens`, `output_tokens`, `total_tokens`, `cache_read_tokens`, `cache_creation_tokens`, `reasoning_tokens`, `audio_input_tokens`, `audio_output_tokens` (cache, reasoning and audio are parts of input or output, never added to them);
+- `extra`: every other integer count, under the vendor's own field name (`accepted_prediction_tokens`, `num_sources_used`, `web_search_requests`); Anthropic's cache writes by lifetime as `cache_5m` / `cache_1h`, Gemini's `toolUsePromptTokenCount` as `tool_use_prompt_tokens` and its non-text, non-audio modalities as `<modality>_input_tokens` / `<modality>_output_tokens`. Counts that restate a bucket (`text_tokens`, `prompt_cache_miss_tokens`) and non-integers (Groq timings, LiteLLM's cost) are left out. Names match `^[A-Za-z][A-Za-z0-9_]{0,63}$`, at most 32 per call.
+
+`add_usage` sums two usage dicts (and `extra` name by name); `graph.state._merge_usage`, `merge_by_model`, the tool executor and the stream all use it. The proxy rolls `audio_*` and each `extra` name up per customer (see "CustomerAIUsage items" in `genai-proxy-server/development.md`). A new vendor bucket needs no code change; a new bucket that belongs in a fixed column does (`tests/test_token_usage.py` holds one recorded payload per vendor and modality).
+
 ## Activity log (the thinking panel's data)
 
 Every turn streams an activity log next to its content: `{"activity": <event>}` from `stream_events_dicts`, relayed by the proxy as the `{"t":"ac","v":<event>}` NDJSON frame and persisted, in stream order, as `Message.activityJson`. The response card's thinking panel (component library `ActivityPanel`, iOS `ActivityViews.swift`) renders nothing else.

@@ -4,6 +4,7 @@ import com.genflowly.DynamoDBConstants
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
 import com.genflowly.models.DeveloperKeyUsage
 import com.genflowly.models.Message
+import com.genflowly.models.TokenBuckets
 import com.genflowly.models.UsageCategory
 import com.genflowly.models.UsageRollupRow
 import kotlinx.coroutines.Dispatchers
@@ -157,6 +158,7 @@ class UsageRollupRepository(
         addNumeric("cacheReadTokens", message.tokensReadFromCache)
         addNumeric("cacheWriteTokens", message.tokensWrittenToCache)
         addNumeric("reasoningTokens", message.reasoningTokens)
+        addTokenBuckets(message, addParts, names, values)
 
         updateExpressionParts.add("ADD ${addParts.joinToString(", ")}")
 
@@ -201,6 +203,33 @@ class UsageRollupRepository(
             "$DEVELOPER_TOTAL_PREFIX$keyId"
         ).forEach { sortKey ->
             addDeveloperKeyUsage(message.customerId, sortKey, keyId, message.costUsd, message.totalTokens)
+        }
+    }
+
+    /**
+     * The audio and vendor-named buckets of [message], as more ADD clauses on
+     * its LLM rollup row's one UpdateItem: `audioInputTokens`,
+     * `audioOutputTokens`, and each extra bucket as a top-level number
+     * attribute `extra.<name>` named through a `#xN` placeholder (an
+     * unescaped dot would be a map path). Names pass [TokenBuckets.sanitize]
+     * again here, the last stop before they become attribute names.
+     */
+    private fun addTokenBuckets(
+        message: Message,
+        addParts: MutableList<String>,
+        names: MutableMap<String, String>,
+        values: MutableMap<String, AttributeValue>,
+    ) {
+        fun add(attribute: String, placeholder: String, value: Long?) {
+            if (value == null || value <= 0) return
+            names[placeholder] = attribute
+            addParts.add("$placeholder :${placeholder.removePrefix("#")}")
+            values[":${placeholder.removePrefix("#")}"] = AttributeValue.builder().n(value.toString()).build()
+        }
+        add("audioInputTokens", "#ai", message.audioInputTokens?.toLong())
+        add("audioOutputTokens", "#ao", message.audioOutputTokens?.toLong())
+        TokenBuckets.sanitize(message.extraTokens).entries.forEachIndexed { i, (name, count) ->
+            add("${TokenBuckets.EXTRA_PREFIX}$name", "#x$i", count)
         }
     }
 

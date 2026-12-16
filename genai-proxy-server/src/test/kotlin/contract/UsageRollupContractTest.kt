@@ -151,6 +151,26 @@ class UsageRollupContractTest {
     }
 
     @Test
+    fun `the writer adds a turn's audio and vendor-named buckets to its row`() = runTest {
+        val audioTurn = turn("2026-03-31T12:00:00Z").copy(
+            audioInputTokens = 320,
+            audioOutputTokens = 200,
+            extraTokens = mapOf("cache_1h" to 500L, "accepted_prediction_tokens" to 40L, "bad.name" to 9L),
+        )
+        repo.incrementLlmUsage(audioTurn)
+        repo.incrementLlmUsage(audioTurn.copy(extraTokens = mapOf("cache_1h" to 25L)))
+        repo.incrementLlmUsage(turn("2026-04-01T00:00:00Z"))
+
+        val (march, april) = repo.queryRange(CUSTOMER, "2026-03-31", "2026-04-01")
+        assertEquals(640.0, march.metrics["audioInputTokens"])
+        assertEquals(400.0, march.metrics["audioOutputTokens"])
+        assertEquals(mapOf("accepted_prediction_tokens" to 40L, "cache_1h" to 525L), march.extraBuckets())
+        assertEquals(null, march.metrics["extra.bad.name"])
+        assertEquals(emptyMap(), april.extraBuckets())
+        assertEquals(null, april.metrics["audioInputTokens"])
+    }
+
+    @Test
     fun `an extra bucket written without an attribute name is a map path and fails`() {
         assertFailsWith<DynamoDbException> {
             ddb.updateItem(

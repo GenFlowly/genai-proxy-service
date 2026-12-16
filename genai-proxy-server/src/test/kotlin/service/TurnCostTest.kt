@@ -19,6 +19,10 @@ class TurnCostTest {
         coEvery { c.getCatalogEntry(AIVendor.of("xai"), "grok-4.3") } returns
             ModelCatalogEntry("grok-4.3", null, null, inputCostPerMTok = 10.0, outputCostPerMTok = 20.0)
         coEvery { c.getCatalogEntry(AIVendor.of("xai"), "grok-unpriced") } returns null
+        coEvery { c.getCatalogEntry(AIVendor.OPENAI, "gpt-audio") } returns ModelCatalogEntry(
+            "gpt-audio", null, null, inputCostPerMTok = 2.0, outputCostPerMTok = 8.0,
+            cacheReadCostPerMTok = 0.5, inputAudioCostPerMTok = 32.0, outputAudioCostPerMTok = 64.0,
+        )
     }
     private val costs = CostCalculationService(catalog)
     private val turn = TokenUsageBreakdown(inputTokens = 3_000_000, outputTokens = 1_000_000)
@@ -43,6 +47,21 @@ class TurnCostTest {
     fun `reasoning on a part with no pricing leaves the reasoning cost unpriced too`() = runTest {
         val part = ModelUsage("xai", "grok-unpriced", 0, 0, reasoningTokens = 10)
         assertNull(costs.computeTurnReasoningCostUsd(AIVendor.OPENAI, "gpt-5.4-nano", 500, listOf(part)))
+    }
+
+    @Test
+    fun `a chat turn's audio share of each side is priced at the audio rates`() = runTest {
+        val audioTurn = TokenUsageBreakdown(
+            inputTokens = 3_000_000, outputTokens = 2_000_000, cacheReadTokens = 1_000_000,
+            audioInputTokens = 1_000_000, audioOutputTokens = 1_000_000,
+        )
+        // In: 1M text × $2 + 1M audio × $32 + 1M cached × $0.5; out: 1M text × $8 + 1M audio × $64.
+        assertEquals(106.5, costs.computeTurnCostUsd(AIVendor.OPENAI, "gpt-audio", audioTurn, emptyList()))
+        // Without audio buckets the same turn is all at the text rates.
+        assertEquals(
+            20.5,
+            costs.computeTurnCostUsd(AIVendor.OPENAI, "gpt-audio", audioTurn.copy(audioInputTokens = null, audioOutputTokens = null), emptyList())
+        )
     }
 
     @Test
