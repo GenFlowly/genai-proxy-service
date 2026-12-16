@@ -586,11 +586,7 @@ private struct StepMemoryDetail: View {
                             SectionLabel(text: label)
                             VStack(alignment: .leading, spacing: 10) {
                                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                                    HStack(alignment: .top, spacing: 0) {
-                                        Text("•").webText(14, lineHeight: 28).foregroundStyle(AppTheme.textMuted)
-                                            .frame(width: 24, alignment: .trailing).padding(.trailing, 4)
-                                        Prose(text: item)
-                                    }
+                                    StepMemoryItem(text: item)
                                 }
                             }
                         }
@@ -602,6 +598,32 @@ private struct StepMemoryDetail: View {
             Muted(text: L("conversation.activity.beat.memoryRedacted"))
                 .accessibilityIdentifier("activity-memory-redacted")
         }
+    }
+}
+
+/// One memory in a Memory step, laid out as the web's `li` in a `disc` list whose padding the panel
+/// removes: the text 2pt in from the label above it, and the marker hanging in the margin to its left,
+/// where Chrome draws an outside disc for its Roboto 14 marker (a 4pt disc, its center 15pt left of
+/// the text and 16pt below the item's top) in the muted text color.
+struct StepMemoryItem: View {
+    let text: String
+
+    /// The `li`'s `padding-left`.
+    static let textInset: CGFloat = 2
+    static let bulletSize: CGFloat = 4
+    /// The disc's center from the item's top-left corner, the label's x.
+    static let bulletCenter = CGPoint(x: textInset - 15, y: 16)
+
+    var body: some View {
+        Prose(text: text)
+            .padding(.leading, Self.textInset)
+            .overlay(alignment: .topLeading) {
+                Circle()
+                    .fill(AppTheme.textMuted)
+                    .frame(width: Self.bulletSize, height: Self.bulletSize)
+                    .offset(x: Self.bulletCenter.x - Self.bulletSize / 2, y: Self.bulletCenter.y - Self.bulletSize / 2)
+                    .accessibilityHidden(true)
+            }
     }
 }
 
