@@ -145,6 +145,10 @@ CORS: `/api/v1/admin/*` accepts browser calls only from `ADMIN_PANEL_ORIGINS` (c
 ADMIN_PANEL_ORIGINS=http://localhost:4000
 ```
 
+### Admin e2e
+
+A live run of the admin panel against the dev data needs four local pieces: an admin proxy, a customer proxy, the retrieval server and the panel. The recipe (ports, env, how the run signs in, the rules that keep it off shared settings, and the checks per page) is in `admin-panel/README.md` under "End-to-end test on the local stack". Env files for it stay in a scratch folder at mode 600, never in the repo.
+
 ## API Documentation (OpenAPI / Swagger)
 
 The OpenAPI spec is **generated from code at runtime** by the [Smiley4 ktor-openapi](https://github.com/SMILEY4/ktor-openapi-tools) plugin (installed in `Application.kt`). There is no separate YAML file to maintain and no codegen step:
