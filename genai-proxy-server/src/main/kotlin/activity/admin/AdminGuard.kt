@@ -12,14 +12,22 @@ import com.genflowly.messages.NotFoundException
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.errorResponse
 import com.genflowly.messages.respondMessage
+import com.genflowly.models.api.AdminAuditEntry
+import com.genflowly.models.api.ErrorResponse
 import com.genflowly.observability.Metrics
+import com.genflowly.service.AdminAuditService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.utils.LogSanitize
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.auth.HttpAuthHeader
 import io.ktor.server.application.ApplicationCall
+import io.ktor.server.application.ApplicationCallPipeline
+import io.ktor.server.application.call
+import io.ktor.server.application.Hook
 import io.ktor.server.application.createRouteScopedPlugin
+import io.ktor.server.application.hooks.ResponseSent
 import io.ktor.server.auth.AuthenticationChecked
 import io.ktor.server.auth.UnauthorizedResponse
 import io.ktor.server.auth.authenticate
@@ -27,16 +35,26 @@ import io.ktor.server.auth.jwt.JWTPrincipal
 import io.ktor.server.auth.principal
 import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.plugins.ContentTransformationException
+import io.ktor.server.plugins.callid.callId
+import io.ktor.server.request.ApplicationReceivePipeline
 import io.ktor.server.request.header
 import io.ktor.server.request.httpMethod
 import io.ktor.server.request.path
+import io.ktor.server.response.ApplicationSendPipeline
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
+import io.ktor.server.routing.PathSegmentConstantRouteSelector
+import io.ktor.server.routing.PathSegmentParameterRouteSelector
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.RouteSelector
 import io.ktor.server.routing.RouteSelectorEvaluation
+import io.ktor.server.routing.RoutingNode
+import io.ktor.server.routing.RoutingPipelineCall
 import io.ktor.server.routing.RoutingResolveContext
 import io.ktor.util.AttributeKey
+import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.toByteArray
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerializationException
 import org.slf4j.Logger
@@ -69,6 +87,8 @@ class AdminGuard(
     private val customerProfileService: CustomerProfileService,
     private val appConfig: AppConfig,
     private val rateLimiter: AdminRateLimiter = AdminRateLimiter(),
+    /** Where every admin mutation the guard let through is recorded, after its response. */
+    val audit: AdminAuditService? = null,
 ) {
     suspend fun decide(call: ApplicationCall): AdminDecision {
         val origin = call.request.header(HttpHeaders.Origin)
@@ -107,13 +127,65 @@ class AdminGuardConfig {
 }
 
 private val ADMIN_CUSTOMER_ID = AttributeKey<String>("AdminCustomerId")
+private val AUDIT_BODY_SHA256 = AttributeKey<String>("AdminAuditBodySha256")
+private val AUDIT_OUTCOME = AttributeKey<String>("AdminAuditOutcome")
+private val AUDIT_TARGET = AttributeKey<String>("AdminAuditTarget")
+
+private val MUTATIONS = setOf(HttpMethod.Post, HttpMethod.Put, HttpMethod.Patch, HttpMethod.Delete)
+
+/** Well under DynamoDB's 2 KB limit on an index partition key. */
+private const val MAX_TARGET_LENGTH = 256
+
+/** Path parameters that name what an admin route changes, most specific first. */
+private val TARGET_PARAMETERS = listOf("keyId", "customerId", "aiVendor", "vendor", "requestType", "entityId", "graphId")
+
+/** The raw request body, when a route handler receives it and before anything parses it. */
+private object RequestBodyReceived : Hook<suspend (ApplicationCall, ByteReadChannel) -> ByteReadChannel> {
+    override fun install(
+        pipeline: ApplicationCallPipeline,
+        handler: suspend (ApplicationCall, ByteReadChannel) -> ByteReadChannel,
+    ) {
+        pipeline.receivePipeline.intercept(ApplicationReceivePipeline.Before) { body ->
+            if (body !is ByteReadChannel) return@intercept
+            proceedWith(handler(call, body))
+        }
+    }
+}
+
+/** What a route responds with, before anything renders it. */
+private object ResponseBodyPrepared : Hook<(ApplicationCall, Any) -> Unit> {
+    override fun install(pipeline: ApplicationCallPipeline, handler: (ApplicationCall, Any) -> Unit) {
+        pipeline.sendPipeline.intercept(ApplicationSendPipeline.Before) { body -> handler(call, body) }
+    }
+}
 
 /**
  * Runs [AdminGuard] once authentication has run and before the route
  * handler, so a refused request is answered without its body being read.
+ * With [AdminGuard.audit] set, every mutation the guard let through is
+ * recorded after its response: the body is hashed with its secret fields
+ * removed when the handler receives it, and nothing else of it is kept.
  */
 val AdminGuardPlugin = createRouteScopedPlugin("AdminGuard", ::AdminGuardConfig) {
     val guard = requireNotNull(pluginConfig.guard) { "AdminGuardPlugin installed without a guard" }
+    val audit = guard.audit
+    if (audit != null) {
+        on(RequestBodyReceived) { call, body ->
+            if (call.request.httpMethod !in MUTATIONS || AUDIT_BODY_SHA256 in call.attributes) return@on body
+            val bytes = body.toByteArray()
+            AdminAuditService.redactedBodyHash(bytes)?.let { call.attributes.put(AUDIT_BODY_SHA256, it) }
+            ByteReadChannel(bytes)
+        }
+        on(ResponseBodyPrepared) { call, body ->
+            if (body is ErrorResponse) call.attributes.put(AUDIT_OUTCOME, body.code)
+        }
+        on(ResponseSent) { call ->
+            if (call.request.httpMethod !in MUTATIONS) return@on
+            val adminId = call.attributes.getOrNull(ADMIN_CUSTOMER_ID) ?: return@on
+            runCatching { audit.record(auditEntry(call, adminId, audit.now())) }
+                .onFailure { logger.error("Admin audit entry not built for {}", call.request.path(), it) }
+        }
+    }
     on(AuthenticationChecked) { call ->
         if (call.response.isCommitted) return@on
         when (val decision = guard.decide(call)) {
@@ -150,6 +222,47 @@ suspend fun ApplicationCall.respondJwtChallenge(scheme: String, realm: String) {
 /** The admin the guard let through. Only set on routes inside [adminRoutes]. */
 val ApplicationCall.adminCustomerId: String
     get() = attributes[ADMIN_CUSTOMER_ID]
+
+/**
+ * Names what this admin request changes in its audit row, for a route whose
+ * target is in the body rather than the path (a vendor, a rate-card key).
+ */
+fun ApplicationCall.auditTarget(targetId: String) {
+    attributes.put(AUDIT_TARGET, targetId)
+}
+
+private fun auditEntry(call: ApplicationCall, adminId: String, ts: String): AdminAuditEntry {
+    val status = call.response.status()?.value ?: HttpStatusCode.OK.value
+    return AdminAuditEntry(
+        adminCustomerId = adminId,
+        ts = ts,
+        requestId = call.callId ?: UUID.randomUUID().toString().replace("-", "").take(16),
+        route = routeTemplate(call),
+        method = call.request.httpMethod.value,
+        targetId = (call.attributes.getOrNull(AUDIT_TARGET)
+            ?: TARGET_PARAMETERS.firstNotNullOfOrNull { call.parameters[it]?.takeIf(String::isNotBlank) })
+            ?.take(MAX_TARGET_LENGTH),
+        bodySha256 = call.attributes.getOrNull(AUDIT_BODY_SHA256),
+        status = status,
+        outcome = if (status < 400) "ok" else call.attributes.getOrNull(AUDIT_OUTCOME) ?: "error",
+    )
+}
+
+/** The path the request matched, with its parameters as `{name}`, e.g. /api/v1/admin/system-api-keys/{aiVendor}. */
+private fun routeTemplate(call: ApplicationCall): String {
+    val node = (call as? RoutingPipelineCall)?.route ?: return call.request.path()
+    val segments = generateSequence<RoutingNode>(node) { it.parent }
+        .mapNotNull { route ->
+            when (val selector = route.selector) {
+                is PathSegmentConstantRouteSelector -> selector.value
+                is PathSegmentParameterRouteSelector -> "{${selector.name}}"
+                else -> null
+            }
+        }
+        .toList()
+        .asReversed()
+    return "/" + segments.joinToString("/")
+}
 
 private class AdminRouteSelector : RouteSelector() {
     override suspend fun evaluate(context: RoutingResolveContext, segmentIndex: Int) =

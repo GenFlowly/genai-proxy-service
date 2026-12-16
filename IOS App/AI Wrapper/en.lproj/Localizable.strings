@@ -2170,6 +2170,9 @@
 "serverMessages.ADMIN_RATE_CARD_CATEGORY_UNKNOWN" = "Unknown category '{{category}}' — expected one of [{{categories}}]";
 "serverMessages.ADMIN_RATE_KEY_BLANK" = "rateKey must not be blank";
 "serverMessages.ADMIN_VENDOR_IDS_UNKNOWN" = "Unknown vendor id(s): {{vendorIds}}";
+"serverMessages.ADMIN_AUDIT_DATE_INVALID" = "{{name}} must be an ISO-8601 date or time, such as 2026-12-01 or 2026-12-01T09:30:00Z";
+"serverMessages.ADMIN_AUDIT_RANGE_INVALID" = "The start of the range must not be after its end";
+"serverMessages.ADMIN_PAGE_CURSOR_INVALID" = "This page link is not valid; start again from the first page";
 "serverMessages.ADMIN_CLIENT_NOT_ALLOWED" = "Sign in through the admin panel to use the admin API";
 "serverMessages.ADMIN_ORIGIN_NOT_ALLOWED" = "Admin requests from this site are not allowed";
 "serverMessages.ADMIN_RATE_LIMITED" = "Too many admin requests. Try again in {{seconds}} seconds.";

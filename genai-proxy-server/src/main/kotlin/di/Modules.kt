@@ -246,7 +246,9 @@ fun appModule(): Module = module {
     single { RequestAgentMapAdminService(get(), get(), get(), get()) }
     single { com.genflowly.service.CustomerRequestAgentMapService(get(), get(), get(), get()) }
     single { com.genflowly.service.AuthCache() }
-    single { com.genflowly.activity.admin.AdminGuard(get(), get()) }
+    single { com.genflowly.repository.AdminAuditLogRepository(get()) }
+    single { com.genflowly.service.AdminAuditService(get(), get<AppScope>()) }
+    single { com.genflowly.activity.admin.AdminGuard(get(), get(), audit = get()) }
     single { CustomerProfileService(get(), get(), get(), get(), get(), authCache = get()) }
     single { InstructionService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { ConversationService(get(), get(), get(), get(), get(), get()) }

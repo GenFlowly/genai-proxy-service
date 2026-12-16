@@ -109,6 +109,8 @@ Declare every admin route inside `adminRoutes(adminGuard) { ... }` (`activity/ad
 
 Missing config refuses everyone. Handlers read the admin's id from `call.adminCustomerId` and wrap their body in `call.respondingAdminErrors(logger, "...") { }`, which answers every failure with a message code and never sends or logs exception text a request body could have put there. A failure that may quote a key goes through `Throwable.redacting(secret)` before it is rethrown. `admin_guard_total{status}` counts the guard's decisions.
 
+Audit: every POST, PUT, PATCH and DELETE the guard lets through writes one `AdminAuditLog` row after its response (`AdminAuditService.record`, in the background, failures logged and counted in `admin_audit_write_total{status}`, never thrown): admin id, route template, method, target, request id, response status, outcome (`ok` or the message code) and a SHA-256 of the JSON body with secret fields (`apiKey`, `token`, `secret`, `password`, `credentials`, …) removed. Nothing else of the body is kept. The target comes from the path (`keyId`, `customerId`, `aiVendor`, `vendor`, `requestType`, `entityId`, `graphId`); a route whose target is in the body calls `call.auditTarget(id)`. `GET /api/v1/admin/audit?admin=&target=&from=&to=&cursor=&limit=` reads it back: one Query by target on `targetIndex`, else by admin (the caller by default) on the table key, newest first, paged.
+
 CORS: `/api/v1/admin/*` accepts browser calls only from `ADMIN_PANEL_ORIGINS` (comma-separated; set per stage in `fly.toml` / `fly.production.toml`). Empty refuses every cross-origin admin call. For a local run of the admin panel (http://localhost:4000) against a local proxy, set in `genai-proxy-server/.env`:
 
 ```

@@ -57,6 +57,7 @@ fun Route.registerSystemVendorApiKeysRoutes(
                     )
                 }
 
+                call.auditTarget(aiVendor.name)
                 logger.info("Admin {} storing system API key for vendor {}", customerId, aiVendor)
 
                 // Validate against the vendor before storing; invalid keys are rejected
@@ -127,6 +128,7 @@ fun Route.registerSystemVendorApiKeysRoutes(
                     )
                 }
 
+                call.auditTarget(aiVendor.name)
                 if (request.model.isBlank()) {
                     return@post call.respondMessage(HttpStatusCode.BadRequest, AdminMessage.ADMIN_MODEL_BLANK)
                 }

@@ -60,6 +60,7 @@ import com.genflowly.activity.instruction.registerGetInstructionSharedUsersRoute
 import com.genflowly.activity.instruction.registerGetInstructionUsageRoutes
 import com.genflowly.activity.instruction.registerGetInstructionVersionRoutes
 import com.genflowly.activity.developer.registerDeveloperApiKeysRoutes
+import com.genflowly.activity.admin.registerAdminAuditRoutes
 import com.genflowly.activity.admin.registerDefaultGraphRoutes
 import com.genflowly.activity.admin.registerRequestAgentMapRoutes
 import com.genflowly.activity.admin.registerVendorAllowlistRoutes
@@ -234,6 +235,7 @@ object Routes {
     const val ADMIN_SYSTEM_API_KEY_MODELS = "$API_V1/admin/system-api-keys/models"
     const val ADMIN_MODEL_CATALOG_REFRESH = "$API_V1/admin/model-catalog/refresh"
     const val ADMIN_USAGE_RATE_CARD = "$API_V1/admin/usage-rate-card"
+    const val ADMIN_AUDIT = "$API_V1/admin/audit"
 
     // Cost and Usage settings pages — per-customer usage/cost summaries over
     // a date range. See repository/UsageRollupRepository.kt.
@@ -431,6 +433,7 @@ fun Application.configureRouting(
         registerDefaultGraphRoutes(graphService, adminGuard)
         registerHelperRoutes(helperService, customerProfileService)
         registerMemoryAdminRoutes(memoryService, adminGuard)
+        adminGuard.audit?.let { registerAdminAuditRoutes(it, adminGuard) }
         registerVoiceSessionRoutes(customerProfileService, voiceSessionService)
         registerGetVoiceModelsRoutes(aiModelsService, customerProfileService)
         registerVoiceClientSecretRoutes(customerProfileService, voiceSessionService)

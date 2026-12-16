@@ -51,6 +51,7 @@ fun Route.registerUsageRateCardRoutes(
             call.respondingAdminErrors(logger, "Failed to save usage rate card") {
                 val customerId = call.adminCustomerId
                 val request = call.receive<PutUsageRateCardRequest>()
+                call.auditTarget("${request.category}/${request.rateKey}")
                 if (request.category !in MANAGED_CATEGORIES) {
                     return@put call.respondMessage(
                         HttpStatusCode.BadRequest,

@@ -15,4 +15,7 @@ enum class AdminMessage(override val english: String) : ServerMessage {
     ADMIN_CLIENT_NOT_ALLOWED("Sign in through the admin panel to use the admin API"),
     ADMIN_ORIGIN_NOT_ALLOWED("Admin requests from this site are not allowed"),
     ADMIN_RATE_LIMITED("Too many admin requests. Try again in {seconds} seconds."),
+    ADMIN_AUDIT_DATE_INVALID("{name} must be an ISO-8601 date or time, such as 2026-12-01 or 2026-12-01T09:30:00Z"),
+    ADMIN_AUDIT_RANGE_INVALID("The start of the range must not be after its end"),
+    ADMIN_PAGE_CURSOR_INVALID("This page link is not valid; start again from the first page"),
 }
