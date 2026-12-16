@@ -8,6 +8,7 @@ import com.genflowly.activity.generation.registerGetTextGenerationModelsRoutes
 import com.genflowly.config.configureRequestIds
 import com.genflowly.models.AIVendor
 import com.genflowly.models.ModelCatalogEntry
+import com.genflowly.models.VendorPricingUrls
 import com.genflowly.models.api.AdminAuditEntry
 import com.genflowly.models.api.EmbeddingProviderCatalogResponse
 import com.genflowly.models.api.GetTextGenerationModelsResponse
@@ -174,7 +175,7 @@ class VendorAllowlistRoutesTest {
         assertEquals(listOf(true, true, true, true), body.vendors.map { it.allowed })
         assertEquals(listOf(3, 1, 1, 1), body.vendors.map { it.modelCount })
         assertEquals(emptyList(), body.vendors.flatMap { it.models })
-        assertEquals("https://openai.com/api/pricing/", body.vendors[0].pricingUrl)
+        assertEquals(VendorPricingUrls.of("openai"), body.vendors[0].pricingUrl)
         assertNull(body.vendors.single { it.id == "tinyvendor" }.pricingUrl)
 
         assertEquals(HttpStatusCode.NotModified, read("/api/v1/admin/vendor-allowlist", ifNoneMatch = "\"VENDOR_ALLOWLIST:4\"").status)
@@ -335,7 +336,7 @@ class VendorAllowlistRoutesTest {
         assertEquals(listOf("openai", "anthropic"), catalog.providers.map { it.id })
         assertEquals(listOf("gpt-5.4"), catalog.providers[0].models.map { it.name })
         assertEquals(listOf("claude-opus-5-5"), catalog.providers[1].models.map { it.name })
-        assertEquals("https://openai.com/api/pricing/", catalog.providers[0].pricingUrl)
+        assertEquals(VendorPricingUrls.of("openai"), catalog.providers[0].pricingUrl)
     }
 
     @Test
