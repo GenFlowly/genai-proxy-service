@@ -1,11 +1,12 @@
 import hashlib
 import os
 import logging
+import re
 import threading
 from collections import OrderedDict
 
 import boto3
-from typing import Tuple
+from typing import List, Optional, Tuple
 
 from encoding_library.observability import count
 from encoding_library.utils.retry import RetryingProxy, retry_call
@@ -20,35 +21,70 @@ kms_client = boto3.client('kms', region_name=region_name)
 VECTOR_DB_TABLE_NAME = os.environ.get('CUSTOMER_VECTOR_DB_CONFIG_TABLE', 'CustomerVectorDBConfig')
 vector_db_table = dynamodb.Table(VECTOR_DB_TABLE_NAME)
 
+# The platform cluster assignment on a CustomerVectorDBConfig row (see
+# utils.platform_vector_db).
+PLATFORM_CLUSTER_ATTRIBUTE = "platformClusterId"
+
 
 class VectorDBNotConfigured(Exception):
-    """The customer has no (or an incomplete) CustomerVectorDBConfig row — a
-    customer state, not an infrastructure failure. There is no platform-wide
-    fallback vector DB; a real DynamoDB/KMS failure propagates as its own
-    exception instead of being folded into this one."""
+    """The customer has no (or an incomplete) CustomerVectorDBConfig row and
+    no platform cluster — a customer state, not an infrastructure failure.
+    `platform_cluster_id` is the platform cluster assignment the row holds
+    instead of an endpoint and token, if any. A real DynamoDB/KMS failure
+    propagates as its own exception instead of being folded into this one."""
+
+    def __init__(self, customer_id: str, platform_cluster_id: Optional[str] = None):
+        self.customer_id = customer_id
+        self.platform_cluster_id = platform_cluster_id
+        super().__init__(f"No vector DB configured for customer '{customer_id}'.")
+
+
+class NoPlatformVectorDB(VectorDBNotConfigured):
+    """A PAYGO customer no platform cluster can serve right now (none of
+    their tier, or their assigned one unavailable). Carries the proxy's
+    NO_PLATFORM_KEY code; callers that handle VectorDBNotConfigured treat it
+    the same way."""
+
+    code = "NO_PLATFORM_KEY"
+    params: dict = {}
 
     def __init__(self, customer_id: str):
-        self.customer_id = customer_id
-        super().__init__(f"No vector DB configured for customer '{customer_id}'.")
+        super().__init__(customer_id)
+        self.args = ("No platform vector database is available for this account right now.",)
+
+
+class TenantIsolationError(Exception):
+    """A call on a platform cluster that isn't scoped to the customer the
+    client was issued to. Raised before anything reaches Milvus."""
+
+
+def _config_item(customer_id: str) -> dict:
+    """The customer's CustomerVectorDBConfig row: one GetItem on the table
+    key (customerId), eventually consistent. Empty when there is none."""
+    response = vector_db_table.get_item(Key={'customerId': customer_id})
+    return response.get('Item') or {}
+
+
+def _own_credentials(customer_id: str, item: dict) -> Tuple[str, str]:
+    if not item.get('endpoint') or not item.get('token'):
+        cluster_id = item.get(PLATFORM_CLUSTER_ATTRIBUTE) or None
+        if cluster_id is None:
+            count("vector_db_not_configured_total")
+        raise VectorDBNotConfigured(customer_id, cluster_id)
+    return kms_decrypt(item['endpoint'], kms_client), kms_decrypt(item['token'], kms_client)
 
 
 def get_zilliz_credentials(customer_id: str) -> Tuple[str, str]:
     """
-    Fetches this customer's Zilliz endpoint and token from DynamoDB and
-    decrypts them through the process-wide secrets cache (one KMS Decrypt per
-    ciphertext per TTL per process). Raises VectorDBNotConfigured when the
-    customer has no (or an incomplete) config row; any other failure
-    (DynamoDB/KMS unreachable) propagates as-is.
+    The customer's own Zilliz endpoint and token: one GetItem on their
+    CustomerVectorDBConfig row, decrypted through the process-wide secrets
+    cache (one KMS Decrypt per ciphertext per TTL per process). Raises
+    VectorDBNotConfigured when the row holds no endpoint and token of the
+    customer's own, naming the platform cluster assignment it holds
+    instead, if any; any other failure (DynamoDB/KMS unreachable)
+    propagates as-is.
     """
-    response = vector_db_table.get_item(Key={'customerId': customer_id})
-    item = response.get('Item')
-    if not item or not item.get('endpoint') or not item.get('token'):
-        count("vector_db_not_configured_total")
-        raise VectorDBNotConfigured(customer_id)
-
-    decrypted_endpoint = kms_decrypt(item['endpoint'], kms_client)
-    decrypted_token = kms_decrypt(item['token'], kms_client)
-    return decrypted_endpoint, decrypted_token
+    return _own_credentials(customer_id, _config_item(customer_id))
 
 
 # MilvusClient methods that never reach the cluster: building a schema or
@@ -124,24 +160,26 @@ def _cached_milvus_client(endpoint: str, token: str):
     return client
 
 
-def get_milvus_client(customer_id: str, record_usage: bool = True):
-    """
-    Authenticated Milvus client for the given customer. Credentials are
-    fetched per call via get_zilliz_credentials; the underlying connection is
-    shared through _cached_milvus_client.
+def _normalized_endpoint(endpoint: str) -> str:
+    endpoint = endpoint.rstrip('/')
+    if endpoint.startswith("https://") and endpoint.count(":") == 1:
+        endpoint = f"{endpoint}:443"
+    return endpoint
 
-    record_usage=False keeps the client's calls out of the customer's Cost
-    and Usage rollup: for platform-initiated traffic the customer never asked
-    for (the scheduled Zilliz heartbeat).
-    """
-    zilliz_endpoint, zilliz_token = get_zilliz_credentials(customer_id)
 
-    zilliz_endpoint = zilliz_endpoint.rstrip('/')
-    if zilliz_endpoint.startswith("https://") and zilliz_endpoint.count(":") == 1:
-        zilliz_endpoint = f"{zilliz_endpoint}:443"
-
+def _record_cluster_op(cluster_id: str, op_name: str) -> None:
+    if op_name in _LOCAL_CALLS:
+        return
     try:
-        client = _cached_milvus_client(zilliz_endpoint, zilliz_token)
+        from encoding_library.utils.usage_tracking import record_vector_db_cluster_op
+        record_vector_db_cluster_op(cluster_id, op_name)
+    except Exception:
+        logger.warning("Failed to record platform cluster op=%s", op_name, exc_info=True)
+
+
+def _own_client(customer_id: str, endpoint: str, token: str, record_usage: bool):
+    try:
+        client = _cached_milvus_client(_normalized_endpoint(endpoint), token)
         # Every Milvus call (search/insert/delete/...) retries with backoff
         # and is counted in the Cost and Usage rollup under its method name
         # (both on success and on failed-after-retries, by design).
@@ -151,8 +189,274 @@ def get_milvus_client(customer_id: str, record_usage: bool = True):
         )
         return RetryingProxy(client, operation="milvus", on_complete=on_complete)
     except Exception as e:
-        logger.error(f"Failed to connect to Milvus for customer {customer_id}: {e}")
+        logger.error(f"Failed to connect to Milvus for customer {customer_id}: {type(e).__name__}")
         raise
+
+
+def _platform_client(customer_id: str, cluster, record_usage: bool):
+    """A TenantGuardedClient on platform cluster `cluster`
+    (platform_vector_db.ClusterTarget) for one customer. Each operation is
+    counted for the customer (unless record_usage=False) and for the
+    cluster."""
+    try:
+        client = _cached_milvus_client(_normalized_endpoint(cluster.endpoint), cluster.token)
+    except Exception as e:
+        logger.error(
+            "Failed to connect to platform vector DB cluster %s for customer %s: %s",
+            cluster.cluster_id, customer_id, type(e).__name__,
+        )
+        raise
+
+    def on_complete(op_name, ok):
+        if record_usage:
+            _record_vector_db_op(customer_id, op_name, ok)
+        _record_cluster_op(cluster.cluster_id, op_name)
+
+    return TenantGuardedClient(
+        RetryingProxy(client, operation="milvus", on_complete=on_complete), customer_id, cluster.cluster_id,
+    )
+
+
+def get_milvus_client(customer_id: str, record_usage: bool = True, assign: bool = True):
+    """
+    Authenticated Milvus client for the given customer: their own cluster
+    when their CustomerVectorDBConfig row holds an endpoint and token (read
+    per call, as before, so a rotation takes effect at once), else for a
+    PAYGO customer their platform cluster (utils.platform_vector_db), as a
+    TenantGuardedClient that refuses anything not scoped to them. A
+    platform assignment is cached per customer, so those calls make no
+    DynamoDB or KMS call while it lives. The underlying connection is
+    shared through _cached_milvus_client.
+
+    assign=False never assigns a platform cluster: for calls that only
+    need one the customer already has (creating collections ahead of use).
+
+    record_usage=False keeps the client's calls out of the customer's Cost
+    and Usage rollup: for platform-initiated traffic the customer never asked
+    for (the scheduled Zilliz heartbeat).
+    """
+    from encoding_library.utils import platform_vector_db
+
+    cluster = platform_vector_db.cached_cluster(customer_id)
+    if cluster is None:
+        try:
+            endpoint, token = get_zilliz_credentials(customer_id)
+        except VectorDBNotConfigured as missing:
+            cluster = platform_vector_db.assigned_cluster(customer_id, missing.platform_cluster_id, assign)
+        else:
+            return _own_client(customer_id, endpoint, token, record_usage)
+    return _platform_client(customer_id, cluster, record_usage)
+
+
+def get_milvus_clients_for_delete(customer_id: str) -> list:
+    """
+    Every cluster that may hold the customer's vectors, for deleting them:
+    their own (endpoint and token on their row) and the platform cluster
+    their row is assigned to, which keeps the vectors they wrote while on
+    PAYGO after they connect their own. One GetItem on their row; never
+    assigns a cluster. Raises VectorDBNotConfigured when there is neither,
+    platform_vector_db.PlatformClusterUnavailable (not a
+    VectorDBNotConfigured) when the assigned cluster can't be reached, so a
+    purge fails and retries instead of leaving the vectors behind.
+    """
+    from encoding_library.utils import platform_vector_db
+
+    item = _config_item(customer_id)
+    clients = []
+    if item.get('endpoint') and item.get('token'):
+        endpoint, token = _own_credentials(customer_id, item)
+        clients.append(_own_client(customer_id, endpoint, token, record_usage=True))
+    cluster = platform_vector_db.deletable_cluster(customer_id, item.get(PLATFORM_CLUSTER_ATTRIBUTE))
+    if cluster is not None:
+        clients.append(_platform_client(customer_id, cluster, record_usage=True))
+    if not clients:
+        raise VectorDBNotConfigured(customer_id)
+    return clients
+
+
+def platform_cluster_admin_client(cluster):
+    """A plain client on platform cluster `cluster` (a
+    platform_vector_db.ClusterTarget) for platform jobs that read no
+    customer's rows (the heartbeat's capacity read): no tenant guard, not
+    counted as anyone's usage. Never hand it to customer code."""
+    return RetryingProxy(
+        _cached_milvus_client(_normalized_endpoint(cluster.endpoint), cluster.token), operation="milvus",
+    )
+
+
+def is_platform_client(client) -> bool:
+    """Whether `client` was issued for a platform cluster."""
+    return isinstance(client, TenantGuardedClient)
+
+
+# ── Tenant guard for platform clusters ───────────────────────────────────────
+#
+# A platform cluster holds many customers' rows in the same shared
+# collections, so a single unscoped search, query or delete would read or
+# remove other customers' vectors. Every client issued for one wraps the
+# Milvus client in a TenantGuardedClient bound to the customer it was issued
+# to. Default deny: only the methods below exist on it.
+#
+#   * search, query, delete: `filter` must be exactly customer_filter(cid),
+#     or customer_filter(cid, extra) with `extra` one parenthesized group
+#     (string literals skipped, the group closing at the very end), so the
+#     customer term is AND-ed with everything else. `ids`, `expr`,
+#     `partition_names` are refused. search also takes a key allow-list on
+#     the instructions collections (`instruction_key in ["…", …]`): the
+#     unified search's shared-instruction lookup, whose keys the proxy has
+#     already checked the caller may read.
+#   * insert, upsert: every row must carry customer_id == cid.
+#   * create_collection: only a shared '{type}_{model}' name, with a schema
+#     whose customer_id field is the partition key.
+#   * list_collections, has_collection, describe_collection: metadata only.
+#   * get, drop_collection, flush, iterators and everything else: refused.
+
+_GUARD_METADATA_CALLS = frozenset({"list_collections", "has_collection", "describe_collection"})
+_GUARD_LOCAL_CALLS = frozenset({"create_schema", "create_field_schema", "prepare_index_params"})
+_REFUSED_KWARGS = ("ids", "pks", "expr", "partition_names", "partition_name")
+_MAX_FILTER_LENGTH = 65_536
+_KEYED_INSTRUCTIONS_FILTER = re.compile(
+    r'instruction_key in \["(?:[^"\\]|\\.)*"(?:, "(?:[^"\\]|\\.)*")*\]'
+)
+
+
+def _group_closes_at_end(text: str, open_index: int) -> bool:
+    """Whether the '(' at open_index closes exactly at the end of `text`
+    and not before, skipping string literals ("…" or '…', backslash
+    escapes) as Milvus's expression lexer does."""
+    depth = 0
+    i = open_index
+    end = len(text) - 1
+    while i <= end:
+        ch = text[i]
+        if ch in ('"', "'"):
+            i += 1
+            while i <= end and text[i] != ch:
+                if text[i] in ("\n", "\r"):
+                    return False
+                i += 2 if text[i] == "\\" else 1
+            if i > end:
+                return False
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i == end
+            if depth < 0:
+                return False
+        i += 1
+    return False
+
+
+class TenantGuardedClient:
+    """A Milvus client for one customer on a platform cluster; see the
+    comment above for what it lets through."""
+
+    __slots__ = ("_inner", "_customer_id", "_cluster_id", "_base_filter")
+
+    def __init__(self, inner, customer_id: str, cluster_id: str):
+        from encoding_library.utils.platform_vector_db import CUSTOMER_ID_PATTERN
+
+        if not CUSTOMER_ID_PATTERN.match(customer_id or ""):
+            raise TenantIsolationError("A platform vector DB client needs a valid customer id")
+        object.__setattr__(self, "_inner", inner)
+        object.__setattr__(self, "_customer_id", customer_id)
+        object.__setattr__(self, "_cluster_id", cluster_id)
+        object.__setattr__(self, "_base_filter", customer_filter(customer_id))
+
+    @property
+    def platform_cluster_id(self) -> str:
+        return self._cluster_id
+
+    def __setattr__(self, name, value):
+        raise AttributeError("TenantGuardedClient is read-only")
+
+    def __getattr__(self, name: str):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        if name in _GUARD_METADATA_CALLS or name in _GUARD_LOCAL_CALLS:
+            return getattr(self._inner, name)
+        self._refuse(name, "not allowed on a platform cluster")
+
+    def __repr__(self) -> str:
+        return f"TenantGuardedClient(cluster={self._cluster_id}, customer={self._customer_id})"
+
+    def _refuse(self, op: str, reason: str):
+        count("vector_db_tenant_refused_total", operation=op)
+        logger.error(
+            "Refused %s on platform vector DB cluster %s for customer %s: %s",
+            op, self._cluster_id, self._customer_id, reason,
+        )
+        raise TenantIsolationError(f"Refused {op} on a platform vector DB cluster: {reason}")
+
+    def _check_kwargs(self, op: str, kwargs: dict) -> None:
+        for name in _REFUSED_KWARGS:
+            if name in kwargs:
+                self._refuse(op, f"'{name}' is not allowed")
+
+    def _scoped(self, text) -> bool:
+        if not isinstance(text, str) or len(text) > _MAX_FILTER_LENGTH:
+            return False
+        base = self._base_filter
+        if text == base:
+            return True
+        prefix = f"{base} and ("
+        return text.startswith(prefix) and text.endswith(")") and _group_closes_at_end(text, len(prefix) - 1)
+
+    def _check_filter(self, op: str, text, collection_name=None, keyed: bool = False) -> None:
+        if self._scoped(text):
+            return
+        if (keyed and isinstance(text, str) and len(text) <= _MAX_FILTER_LENGTH
+                and collection_data_type(str(collection_name)) == "instructions"
+                and _KEYED_INSTRUCTIONS_FILTER.fullmatch(text)):
+            return
+        self._refuse(op, "the filter is not scoped to the customer")
+
+    def _check_rows(self, op: str, data) -> list:
+        rows = [data] if isinstance(data, dict) else list(data or [])
+        if not rows:
+            self._refuse(op, "no rows")
+        for row in rows:
+            if not isinstance(row, dict) or row.get(CUSTOMER_ID_FIELD) != self._customer_id:
+                self._refuse(op, "a row's customer_id is not the customer's")
+        return rows
+
+    def search(self, collection_name, data, filter=None, **kwargs):
+        self._check_kwargs("search", kwargs)
+        self._check_filter("search", filter, collection_name, keyed=True)
+        return self._inner.search(collection_name=collection_name, data=data, filter=filter, **kwargs)
+
+    def query(self, collection_name, filter=None, **kwargs):
+        self._check_kwargs("query", kwargs)
+        self._check_filter("query", filter)
+        return self._inner.query(collection_name=collection_name, filter=filter, **kwargs)
+
+    def delete(self, collection_name, filter=None, **kwargs):
+        self._check_kwargs("delete", kwargs)
+        self._check_filter("delete", filter)
+        return self._inner.delete(collection_name=collection_name, filter=filter, **kwargs)
+
+    def insert(self, collection_name, data, **kwargs):
+        self._check_kwargs("insert", kwargs)
+        rows = self._check_rows("insert", data)
+        return self._inner.insert(collection_name=collection_name, data=rows, **kwargs)
+
+    def upsert(self, collection_name, data, **kwargs):
+        self._check_kwargs("upsert", kwargs)
+        rows = self._check_rows("upsert", data)
+        return self._inner.upsert(collection_name=collection_name, data=rows, **kwargs)
+
+    def create_collection(self, collection_name, *args, schema=None, **kwargs):
+        if args:
+            self._refuse("create_collection", "quick-setup collections are not allowed")
+        if collection_data_type(str(collection_name)) is None:
+            self._refuse("create_collection", "only shared '{type}_{model}' collections are allowed")
+        fields = getattr(schema, "fields", None) or []
+        if not any(getattr(f, "name", None) == CUSTOMER_ID_FIELD and getattr(f, "is_partition_key", False)
+                   for f in fields):
+            self._refuse("create_collection", "the schema has no customer_id partition key")
+        return self._inner.create_collection(collection_name=collection_name, schema=schema, **kwargs)
 
 
 # ── Shared multi-tenant collections ──────────────────────────────────────────

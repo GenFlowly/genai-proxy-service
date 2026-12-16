@@ -290,6 +290,30 @@ def record_vector_db_op(customer_id: str, op_type: str) -> None:
 def flush_vector_db_ops() -> None:
     """Writes the operations counted in process so far (a no-op in a Lambda)."""
     _vector_db_ops.flush()
+    _vector_db_cluster_ops.flush()
+
+
+def record_vector_db_cluster_op(cluster_id: str, op_type: str) -> None:
+    """
+    Counts one Milvus operation on a platform vector DB cluster in its
+    SystemApiKeyUsage day (keyId = the cluster's id): requestCount and the
+    op's own "model#<op>#requestCount", no tokens and no dollars. The
+    customer's own count is record_vector_db_op's. Written like it: at once
+    in a Lambda, added up in process and written in the background in a
+    server. Best-effort.
+    """
+    if not cluster_id or not op_type:
+        return
+    if _IN_LAMBDA:
+        _write_cluster_ops(cluster_id, _today_iso(), op_type, 1)
+    else:
+        _vector_db_cluster_ops.add(cluster_id, _today_iso(), op_type)
+
+
+def _write_cluster_ops(cluster_id: str, day: str, op_type: str, n: int) -> None:
+    """ADDs n operations to the cluster's day in SystemApiKeyUsage (one
+    UpdateItem on the table key, keyId and usageDate)."""
+    _add_key_counters(cluster_id, day, op_type, {"requestCount": n})
 
 
 def _write_vector_db_ops(customer_id: str, day: str, op_type: str, n: int) -> None:
@@ -364,6 +388,7 @@ class _VectorDbOpCounter:
 
 
 _vector_db_ops = _VectorDbOpCounter()
+_vector_db_cluster_ops = _VectorDbOpCounter(write=_write_cluster_ops)
 atexit.register(flush_vector_db_ops)
 _background_writes = _BackgroundWrites()
 atexit.register(_background_writes.drain)

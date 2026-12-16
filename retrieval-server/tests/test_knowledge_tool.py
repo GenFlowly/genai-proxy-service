@@ -103,6 +103,21 @@ class SearchKnowledgeBaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Knowledge base search failed", out.content)
         self.assertNotIn("zilliz down", out.content)  # no infra detail leaks to the model
 
+    async def test_no_vector_db_sends_the_user_to_settings(self):
+        from encoding_library.utils.vector_db import VectorDBNotConfigured
+
+        out, _ = await self._run({"query": "q"}, error=VectorDBNotConfigured("cust-1"))
+
+        self.assertIn("until one is connected", out.content)
+
+    async def test_no_platform_cluster_does_not_send_a_paygo_user_to_settings(self):
+        from encoding_library.utils.vector_db import NoPlatformVectorDB
+
+        out, _ = await self._run({"query": "q"}, error=NoPlatformVectorDB("cust-1"))
+
+        self.assertIn("unavailable right now", out.content)
+        self.assertNotIn("connected", out.content)
+
 
 if __name__ == "__main__":
     unittest.main()
