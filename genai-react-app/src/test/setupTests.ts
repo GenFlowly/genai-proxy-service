@@ -2,8 +2,8 @@
 import '@testing-library/jest-dom';
 // Initialize i18next so components using useTranslation render real English strings in tests.
 import '../i18n';
-import React from 'react';
 import { TextEncoder, TextDecoder } from 'util';
+import { notifyManager } from '@tanstack/react-query';
 
 global.TextEncoder = TextEncoder;
 global.TextDecoder = TextDecoder;
@@ -60,6 +60,16 @@ Object.defineProperty(window, 'ResizeObserver', {
 // Mock scrollIntoView
 window.HTMLElement.prototype.scrollIntoView = jest.fn();
 
+// jsdom's Range has no getClientRects or getBoundingClientRect, and the
+// library's CodeMirror measures text with them. Answer as jsdom answers for an
+// element: no layout, so no boxes.
+if (typeof Range.prototype.getClientRects !== 'function') {
+    Range.prototype.getClientRects = () => document.createElement('span').getClientRects();
+}
+if (typeof Range.prototype.getBoundingClientRect !== 'function') {
+    Range.prototype.getBoundingClientRect = () => document.createElement('span').getBoundingClientRect();
+}
+
 // Global Auth0 Mock
 // This ensures components that useAuth0 don't crash in tests.
 // Individual test files can override this mock if they need specific states.
@@ -100,5 +110,4 @@ jest.mock('@auth0/auth0-react', () => ({
 // `await act(...)` never flushes — queries would resolve but components
 // wouldn't re-render inside tests. A synchronous scheduler keeps the
 // pre-react-query test timing semantics.
-import { notifyManager } from '@tanstack/react-query'
 notifyManager.setScheduler((cb) => cb())
