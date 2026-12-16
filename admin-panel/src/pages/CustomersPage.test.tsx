@@ -33,6 +33,18 @@ describe('the Customers page', () => {
         expect(screen.getByTestId('customer-search-submit')).toBeDisabled()
     })
 
+    it('runs the search on Enter in the search box', async () => {
+        const fetchMock = mockApi(adminRoutes())
+        const { user } = renderApp('/customers')
+
+        const field = await screen.findByTestId('customer-search')
+        await user.type(field, `${freeCustomer.email}{Enter}`)
+
+        expect(await screen.findByTestId(`customer-row-${freeCustomer.customerId}`)).toBeInTheDocument()
+        expect(callsTo(fetchMock, 'GET', LOOKUP)).toHaveLength(1)
+        expect(callsTo(fetchMock, 'GET', LOOKUP)[0].url.searchParams.get('q')).toBe(freeCustomer.email)
+    })
+
     it('finds a customer by email with their class, tier and FREE usage against the caps', async () => {
         const fetchMock = mockApi(adminRoutes())
         const { user } = renderApp('/customers')

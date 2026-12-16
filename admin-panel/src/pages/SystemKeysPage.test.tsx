@@ -232,8 +232,8 @@ describe('the LLM keys page', () => {
         await waitFor(() => expect(screen.queryByTestId('add-key-form')).not.toBeInTheDocument())
     })
 
-    it('keeps the form open with the vendor’s reason when it rejects a key', async () => {
-        mockApi(routes({
+    it('keeps the form open with the vendor’s reason when it rejects a key, and the key field ready for another', async () => {
+        const fetchMock = mockApi(routes({
             'POST /api/v1/admin/system-api-keys': {
                 status: 400,
                 body: { error: 'openai rejected this key', code: 'ADMIN_KEY_REJECTED', params: { vendor: 'openai' }, detail: 'Incorrect API key provided' },
@@ -244,12 +244,60 @@ describe('the LLM keys page', () => {
 
         await user.click(await screen.findByTestId('add-key-openai'))
         const form = screen.getByTestId('add-key-form')
-        await user.type(within(form).getByTestId('add-key-api-key'), 'sk-wrong-key')
+        const field = within(form).getByTestId('add-key-api-key')
+        await user.type(field, 'sk-wrong-key')
         await user.click(within(form).getByTestId('add-key-save'))
 
         expect(await screen.findByText('openai rejected this key: Incorrect API key provided · Request ID req-add')).toBeInTheDocument()
         expect(screen.getByTestId('add-key-form')).toBeInTheDocument()
-        expect(within(form).getByTestId('add-key-api-key')).toHaveValue('sk-wrong-key')
+        await waitFor(() => expect(field).toHaveFocus())
+        expect(field).toBeEnabled()
+        expect(field).toHaveValue('')
+        expect(within(form).getByTestId('add-key-save')).toBeDisabled()
+
+        await user.keyboard('sk-another-key')
+        expect(field).toHaveValue('sk-another-key')
+        await user.click(within(form).getByTestId('add-key-save'))
+        await waitFor(() => expect(callsTo(fetchMock, 'POST', '/api/v1/admin/system-api-keys')).toHaveLength(2))
+        expect(callsTo(fetchMock, 'POST', '/api/v1/admin/system-api-keys')[1].body).toMatchObject({ apiKey: 'sk-another-key' })
+    })
+
+    it('keeps the pasted key when the vendor check could not run', async () => {
+        mockApi(routes({
+            'POST /api/v1/admin/system-api-keys': failure('req-down', 503, 'ADMIN_KEY_VALIDATION_UNAVAILABLE'),
+        }))
+        const { user } = renderApp('/system-api-keys')
+
+        await user.click(await screen.findByTestId('add-key-openai'))
+        const form = screen.getByTestId('add-key-form')
+        await user.type(within(form).getByTestId('add-key-api-key'), 'sk-maybe-good-key')
+        await user.click(within(form).getByTestId('add-key-save'))
+
+        expect(await screen.findByText('The key can’t be checked right now. Try again shortly. · Request ID req-down')).toBeInTheDocument()
+        expect(within(form).getByTestId('add-key-api-key')).toHaveValue('sk-maybe-good-key')
+        expect(within(form).getByTestId('add-key-api-key')).toBeEnabled()
+    })
+
+    it('clears a rejected replacement key in the Rotate form', async () => {
+        mockApi(routes({
+            [`POST /api/v1/admin/system-api-keys/${xaiInvalid.keyId}/rotate`]: {
+                status: 400,
+                body: { error: 'xai rejected this key', code: 'ADMIN_KEY_REJECTED', params: { vendor: 'xai' } },
+            },
+        }))
+        const { user } = renderApp('/system-api-keys')
+
+        const xai = await screen.findByTestId('vendor-card-xai')
+        await user.click(within(xai).getByTestId(`key-primary-${xaiInvalid.keyId}`))
+        const form = within(xai).getByTestId(`rotate-form-${xaiInvalid.keyId}`)
+        const field = within(form).getByTestId('rotate-key-api-key')
+        await user.type(field, 'xai-refused-key-123')
+        await user.click(within(form).getByTestId('rotate-key-save'))
+
+        expect(await screen.findByText('xai rejected this key')).toBeInTheDocument()
+        await waitFor(() => expect(field).toHaveFocus())
+        expect(field).toBeEnabled()
+        expect(field).toHaveValue('')
     })
 
     it('adds a key from the heading, for any vendor of the catalog', async () => {

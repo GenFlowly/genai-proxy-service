@@ -7,6 +7,7 @@ import { useShell } from '../../shell/ShellContext'
 import { useToast } from '../../shell/ToastContext'
 import LockField from './LockField'
 import { useRefreshKeys } from './useKeyActions'
+import { isRefusedKey, useKeyFieldReset } from './useKeyFieldReset'
 import styles from './keys.module.css'
 
 /** The proxy refuses shorter keys (SystemApiKeyService.MIN_KEY_LENGTH); the button waits for one this long. */
@@ -25,7 +26,8 @@ interface AddKeyFormProps {
 /**
  * The inline Add key form: the key, an optional label, the tier and the lock. The vendor checks
  * the key before it is stored, so "Validate and save" either adds an active key or says why the
- * vendor refused it. The key lives only in this form's state and the request body.
+ * vendor refused it; a refused key is cleared and the field is ready for the next one. The key
+ * lives only in this form's state and the request body.
  */
 export default function AddKeyForm({ kind, vendor, vendorChoices = [], vendorName, onCancel, onAdded }: AddKeyFormProps) {
     const { isPhone } = useShell()
@@ -37,6 +39,7 @@ export default function AddKeyForm({ kind, vendor, vendorChoices = [], vendorNam
     const [tier, setTier] = useState<SystemKeyTier>('FREE')
     const [lock, setLock] = useState('')
     const [saving, setSaving] = useState(false)
+    const { formRef, refused } = useKeyFieldReset(saving, 'add-key-api-key')
 
     const target = vendor ?? chosenVendor
     const name = target ? vendorName(target) : ''
@@ -61,6 +64,10 @@ export default function AddKeyForm({ kind, vendor, vendorChoices = [], vendorNam
             await refresh()
             onAdded(created)
         } catch (error) {
+            if (isRefusedKey(error)) {
+                setApiKey('')
+                refused()
+            }
             showError(error, `Could not add the ${name} key`)
         } finally {
             setSaving(false)
@@ -68,7 +75,7 @@ export default function AddKeyForm({ kind, vendor, vendorChoices = [], vendorNam
     }
 
     return (
-        <form className={`${styles.inform} ${isPhone ? styles.phoneForm : ''}`} onSubmit={(event) => void submit(event)} data-testid="add-key-form">
+        <form ref={formRef} className={`${styles.inform} ${isPhone ? styles.phoneForm : ''}`} onSubmit={(event) => void submit(event)} data-testid="add-key-form">
             <span className={styles.formTitle}>{name ? `Add ${/^[aeiou]/i.test(name) ? 'an' : 'a'} ${name} key` : 'Add a key'}</span>
             <div className={styles.formRow}>
                 {vendor == null && (

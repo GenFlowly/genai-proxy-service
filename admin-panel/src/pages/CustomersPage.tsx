@@ -1,4 +1,4 @@
-import { FormEvent, KeyboardEvent, useState } from 'react'
+import { FormEvent, KeyboardEvent, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { MenuSearchField, PillButton, SettingsCard } from '@genflowly/component-library'
@@ -38,6 +38,7 @@ export default function CustomersPage() {
     const submitted = lastSearch.data ?? ''
     const [typed, setTyped] = useState<string | null>(null)
     const [selectedId, setSelectedId] = useState<string | null>(null)
+    const searchForm = useRef<HTMLFormElement>(null)
     const results = useQuery({ ...queries.customerLookup(submitted), enabled: submitted !== '' })
 
     const text = typed ?? submitted
@@ -53,6 +54,13 @@ export default function CustomersPage() {
         if (query === submitted) void results.refetch()
     }
 
+    // The library's search field blurs itself on Enter, which cancels the form's implicit submit.
+    const onSearchKey = (event: KeyboardEvent) => {
+        if (event.key !== 'Enter' || event.nativeEvent.isComposing || !(event.target instanceof HTMLInputElement)) return
+        event.preventDefault()
+        searchForm.current?.requestSubmit()
+    }
+
     const onRowKey = (event: KeyboardEvent, customer: AdminCustomer) => {
         if (event.target !== event.currentTarget) return
         if (event.key !== 'Enter' && event.key !== ' ') return
@@ -61,8 +69,8 @@ export default function CustomersPage() {
     }
 
     const searchRow = (
-        <form className={`${styles.searchRow} ${isPhone ? styles.searchPhone : ''}`} onSubmit={search} role="search" data-testid="customer-search-form">
-            <div className={styles.searchField}>
+        <form ref={searchForm} className={`${styles.searchRow} ${isPhone ? styles.searchPhone : ''}`} onSubmit={search} role="search" data-testid="customer-search-form">
+            <div className={styles.searchField} onKeyDownCapture={onSearchKey}>
                 <MenuSearchField
                     value={text}
                     onChange={setTyped}
