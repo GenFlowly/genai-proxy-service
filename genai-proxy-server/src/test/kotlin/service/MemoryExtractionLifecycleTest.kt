@@ -150,6 +150,19 @@ class MemoryExtractionLifecycleTest {
     }
 
     @Test
+    fun `a memory refused at a FREE cap is retried when the cap resets`() = runTest {
+        baseline()
+        executorReturns("""{"operations":[{"op":"ADD","text":"Is named Alex.","kind":"EPISODIC","category":"profile"}]}""")
+        val resetsAt = Instant.now().plusSeconds(6 * 3600)
+        coEvery { retrievalClient.encodeMemoryVector(any(), any(), any(), any(), any(), any(), any()) } throws
+            com.genflowly.providers.VectorEncodeException(429, "LIMIT_REACHED", retryAt = resetsAt)
+
+        service.processDuePendingExtractions()
+
+        coVerify { vectorPending.markPending("CU1", PendingVectorType.MEMORY, "MEM#new", null, resetsAt) }
+    }
+
+    @Test
     fun `a memory that can never be embedded is not retried`() = runTest {
         baseline()
         executorReturns("""{"operations":[{"op":"ADD","text":"Is named Alex.","kind":"EPISODIC","category":"profile"}]}""")

@@ -16,7 +16,8 @@ import org.slf4j.LoggerFactory
 /**
  * Keeps a memory's vector in step with its text, for semantic recall. Every
  * call is best effort: a failed embed is recorded in VectorSyncPending and
- * retried by [VectorRetryService]; a permanent failure is not. Nothing is
+ * retried by [VectorRetryService] (one refused at a FREE cap, after the cap
+ * resets); a permanent failure is not. Nothing is
  * sent for a customer whose entitlements say they can't index (no vector DB
  * or embedding key).
  */
@@ -42,13 +43,20 @@ class MemoryVectorService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Metrics.count("memory_vector_failure_total", 1.0, "operation" to "encode")
-            logger.error("Failed to encode memory ${memory.memoryId} for $customerId", e)
-            if ((e as? VectorEncodeException)?.permanent == true) return
+            val refusal = e as? VectorEncodeException
+            val now = Instant.now()
+            val retryAt = refusal?.retryAt?.let { VectorRetryService.limitRetryAt(it, now) }
+            if (retryAt != null) {
+                logger.info("Memory ${memory.memoryId} of $customerId refused until ${refusal.retryAt}; retrying at $retryAt")
+            } else {
+                Metrics.count("memory_vector_failure_total", 1.0, "operation" to "encode")
+                logger.error("Failed to encode memory ${memory.memoryId} for $customerId", e)
+            }
+            if (refusal?.permanent == true) return
             try {
                 vectorSyncPendingRepository.markPending(
                     customerId, PendingVectorType.MEMORY, memory.memoryId,
-                    retryAt = Instant.now().plusSeconds(FIRST_RETRY_DELAY_SECONDS)
+                    retryAt = retryAt ?: now.plusSeconds(FIRST_RETRY_DELAY_SECONDS)
                 )
             } catch (markError: Exception) {
                 logger.warn("Could not schedule a vector retry for memory ${memory.memoryId}: ${markError.message}")

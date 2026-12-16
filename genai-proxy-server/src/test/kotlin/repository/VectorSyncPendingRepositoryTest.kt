@@ -80,4 +80,22 @@ class VectorSyncPendingRepositoryTest {
 
         assertNull(repository.startAttempt(item, 300))
     }
+
+    @Test
+    fun `a retry moves to the reset only while its row is still scheduled`() = runTest {
+        val update = slot<UpdateItemRequest>()
+        every { dynamo.updateItem(capture(update)) } returns UpdateItemResponse.builder().build()
+        val item = PendingVectorItem("CU1", PendingVectorType.MEMORY, "MEM#a", null, "t0", 1, "d")
+
+        repository.rescheduleRetry(item, Instant.parse("2026-12-17T00:00:00Z"))
+
+        assertEquals("memory#MEM#a", update.captured.key()["itemKey"]?.s())
+        assertEquals("SET dueAt = :due", update.captured.updateExpression())
+        assertEquals("attribute_exists(retryShard)", update.captured.conditionExpression())
+        assertEquals("2026-12-17T00:00:00Z", update.captured.expressionAttributeValues()[":due"]?.s())
+
+        every { dynamo.updateItem(any<UpdateItemRequest>()) } throws
+            ConditionalCheckFailedException.builder().message("stored meanwhile").build()
+        repository.rescheduleRetry(item, Instant.parse("2026-12-17T00:00:00Z"))
+    }
 }

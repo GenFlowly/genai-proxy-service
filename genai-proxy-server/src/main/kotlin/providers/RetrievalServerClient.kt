@@ -1,5 +1,6 @@
 package com.genflowly.providers
 
+import com.genflowly.messages.PaygoMessage
 import com.genflowly.messages.params
 import com.genflowly.messages.TurnMessage
 import com.genflowly.models.AIVendor
@@ -20,6 +21,8 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -40,6 +43,7 @@ import com.genflowly.models.aiVendorFromProviderString
 import com.genflowly.models.toProviderString
 import com.genflowly.utils.SecretRedaction
 import mu.KLogger
+import java.time.Instant
 
 /**
  * Where, and for which reply, memories are used. The MEMORY node applies
@@ -1191,7 +1195,10 @@ class RetrievalServerClient(
         }
         if (!response.status.isSuccess()) {
             val errorBody = response.bodyAsText()
-            throw VectorEncodeException(response.status.value, "encode-memory failed for $memoryKey: ${response.status} $errorBody")
+            throw VectorEncodeException(
+                response.status.value, "encode-memory failed for $memoryKey: ${response.status} $errorBody",
+                retryAtOf(response.status, errorBody, response.headers[HttpHeaders.RetryAfter]),
+            )
         }
         logger.info { "Encoded memory $memoryKey into the vector store" }
     }
@@ -1234,7 +1241,10 @@ class RetrievalServerClient(
         }
         if (!response.status.isSuccess()) {
             val errorBody = response.bodyAsText()
-            throw VectorEncodeException(response.status.value, "encode-conversation failed for $messageId: ${response.status} $errorBody")
+            throw VectorEncodeException(
+                response.status.value, "encode-conversation failed for $messageId: ${response.status} $errorBody",
+                retryAtOf(response.status, errorBody, response.headers[HttpHeaders.RetryAfter]),
+            )
         }
         logger.info { "Encoded exchange $messageId into the vector store" }
     }
@@ -1379,10 +1389,31 @@ class SearchNotConfiguredException(val reason: SearchSetupReason, message: Strin
 /**
  * The retrieval-server refused to embed a record with HTTP [status].
  * [permanent] failures (a missing customer setting, a malformed record) won't
- * succeed on retry.
+ * succeed on retry. [retryAt] is when a refusal that names one can succeed:
+ * a FREE cap's reset.
  */
-class VectorEncodeException(val status: Int, message: String) : IllegalStateException(message) {
+class VectorEncodeException(
+    val status: Int,
+    message: String,
+    val retryAt: Instant? = null,
+) : IllegalStateException(message) {
     val permanent: Boolean get() = status == 409 || status == 400
+}
+
+/**
+ * When an encode route's 429 can succeed: a FREE cap refusal's
+ * `params.resetsAt` (body `{"error", "code": "LIMIT_REACHED", "params": {"cap", "resetsAt"}}`,
+ * the proxy's own shape), else its `Retry-After` seconds from [now]. Null for any other
+ * status, or a 429 that names neither.
+ */
+internal fun retryAtOf(status: HttpStatusCode, errorBody: String, retryAfter: String?, now: Instant = Instant.now()): Instant? {
+    if (status != HttpStatusCode.TooManyRequests) return null
+    val body = runCatching { Json.parseToJsonElement(errorBody) as? JsonObject }.getOrNull()
+    if ((body?.get("code") as? JsonPrimitive)?.contentOrNull == PaygoMessage.LIMIT_REACHED.name) {
+        val resetsAt = ((body["params"] as? JsonObject)?.get("resetsAt") as? JsonPrimitive)?.contentOrNull
+        resetsAt?.let { runCatching { Instant.parse(it) }.getOrNull() }?.let { return it }
+    }
+    return retryAfter?.trim()?.toLongOrNull()?.takeIf { it >= 0 }?.let(now::plusSeconds)
 }
 
 /** The retrieval-server failed the search with HTTP [status]. */

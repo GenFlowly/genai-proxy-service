@@ -174,6 +174,28 @@ class VectorSyncPendingRepository(
         }
 
     /**
+     * Moves a scheduled row's next attempt to [at]: one UpdateItem on the
+     * table key (customerId, itemKey) setting dueAt, conditional on the row
+     * still being scheduled (retryShard present). No-op when the row is gone
+     * or no longer scheduled (stored or given up meanwhile).
+     */
+    suspend fun rescheduleRetry(item: PendingVectorItem, at: Instant) = withContext(Dispatchers.IO) {
+        try {
+            dynamoDbClient.updateItem(
+                UpdateItemRequest.builder()
+                    .tableName(DynamoDBConstants.VECTOR_SYNC_PENDING_TABLE)
+                    .key(rowKey(item.customerId, item.type, item.key))
+                    .updateExpression("SET $VECTOR_SYNC_DUE_AT_KEY = :due")
+                    .conditionExpression("attribute_exists($VECTOR_SYNC_RETRY_SHARD_KEY)")
+                    .expressionAttributeValues(mapOf(":due" to s(at.toString())))
+                    .build()
+            )
+        } catch (e: ConditionalCheckFailedException) {
+            logger.debug { "Pending row for ${item.type.token} ${item.key} no longer scheduled" }
+        }
+    }
+
+    /**
      * Stops retrying but keeps the row, so the record stays findable by
      * keyword search. No-op when the row is gone.
      */

@@ -4,10 +4,12 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from encoding_library.observability import count
 from encoding_library.utils.model_registry import build_collection_description, resolve_model
+from encoding_library.utils.paygo import LimitReached
 from encoding_library.utils.vector_db import (
     CUSTOMER_ID_MAX_LENGTH,
     VectorDBNotConfigured,
@@ -36,6 +38,21 @@ def _encode_model(customer_id: str, model_type: Optional[str], model_name: Optio
     except Exception as e:
         logger.warning("Embedding model lock not read for customer=%s (%s)", customer_id, type(e).__name__)
         return resolved
+
+
+def _limit_reached(e: LimitReached, customer_id: str) -> JSONResponse:
+    """A PAYGO FREE customer at a FREE cap: 429 with the proxy's error body
+    ({"error", "code": "LIMIT_REACHED", "params": {"cap", "resetsAt"}}) and
+    Retry-After until the reset, so the proxy keeps the record queued and
+    retries it after the reset instead of giving up as on a 409."""
+    wait = max(int((e.resets_at - datetime.now(timezone.utc)).total_seconds()), 1)
+    logger.info("Encode for customer=%s refused at the FREE cap %s until %s", customer_id, e.cap, e.params["resetsAt"])
+    return JSONResponse(
+        status_code=429,
+        content={"error": str(e), "code": e.code, "params": e.params},
+        headers={"Retry-After": str(wait)},
+    )
+
 
 # Customer ids are generated ids; anything else could widen the legacy
 # '{customer_id}_' collection prefix to other tenants' collections.
@@ -270,6 +287,8 @@ def encode_memory(req: EncodeMemoryRequest):
         return {"status": "success", "collection": collection_name}
     except HTTPException:
         raise
+    except LimitReached as e:
+        return _limit_reached(e, req.customer_id)
     except (EmbeddingKeyMissing, VectorDBNotConfigured) as e:
         # Customer state, not an infrastructure failure — 409 so the caller's
         # retry machinery treats it as permanent rather than retrying a 500.
@@ -391,6 +410,8 @@ def encode_conversation(req: EncodeConversationRequest):
         return {"status": "success", "collection": collection_name, "chunks": len(records)}
     except HTTPException:
         raise
+    except LimitReached as e:
+        return _limit_reached(e, req.customer_id)
     except (EmbeddingKeyMissing, VectorDBNotConfigured) as e:
         # Customer state — 409 so the proxy's retry treats it as permanent.
         logger.warning("Cannot encode conversation for customer=%s: %s", req.customer_id, e)

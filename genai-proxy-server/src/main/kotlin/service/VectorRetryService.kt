@@ -6,6 +6,7 @@ import com.genflowly.providers.VectorEncodeException
 import com.genflowly.repository.PendingVectorItem
 import com.genflowly.repository.PendingVectorType
 import com.genflowly.repository.VectorSyncPendingRepository
+import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -19,8 +20,9 @@ import org.slf4j.LoggerFactory
  * mechanism as the memory-extraction reconciler: every
  * [SWEEP_INTERVAL_SECONDS] it claims each due row (bumping attempts and
  * pushing dueAt out before running, so a crash re-dispatches later), backs
- * off between attempts and gives up after [MAX_ATTEMPTS]. A row that stops
- * retrying stays in the table, so its record remains keyword-findable.
+ * off between attempts and gives up after [MAX_ATTEMPTS]. An embed refused at a
+ * FREE cap (429 LIMIT_REACHED) waits for the cap's reset ([limitRetryAt]). A row
+ * that stops retrying stays in the table, so its record remains keyword-findable.
  * Safe on every instance: the claim is conditional on the dueAt it read.
  */
 class VectorRetryService(
@@ -79,7 +81,9 @@ class VectorRetryService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val permanent = (e as? VectorEncodeException)?.permanent == true
+            val refusal = e as? VectorEncodeException
+            val permanent = refusal?.permanent == true
+            val retryAt = refusal?.retryAt
             if (permanent || attempt >= MAX_ATTEMPTS) {
                 vectorSyncPendingRepository.stopRetrying(item)
                 Metrics.count(
@@ -87,6 +91,16 @@ class VectorRetryService(
                     "type" to item.type.token, "status" to if (permanent) "permanent_failure" else "attempts_exhausted"
                 )
                 logger.warn("Giving up on vector retry for $label after attempt $attempt: ${e.message}")
+            } else if (retryAt != null) {
+                val next = limitRetryAt(retryAt, Instant.now())
+                Metrics.count("vector_retry_total", 1.0, "type" to item.type.token, "status" to "limit_reached")
+                try {
+                    vectorSyncPendingRepository.rescheduleRetry(item, next)
+                    logger.info("Vector retry for $label refused until $retryAt (attempt $attempt); next attempt at $next")
+                } catch (rescheduleError: Exception) {
+                    // The claim already pushed the row out by the backoff, so it still comes back.
+                    logger.warn("Could not move the vector retry for $label to $next: ${rescheduleError.message}")
+                }
             } else {
                 Metrics.count("vector_retry_total", 1.0, "type" to item.type.token, "status" to "failed")
                 logger.warn("Vector retry for $label failed (attempt $attempt): ${e.message}")
@@ -103,5 +117,17 @@ class VectorRetryService(
         private val BACKOFF_SECONDS = listOf(60L, 300L, 1800L, 7200L)
 
         fun retryDelaySeconds(attempt: Int): Long = BACKOFF_SECONDS[(attempt - 1).coerceIn(0, BACKOFF_SECONDS.lastIndex)]
+
+        /** The longest a refusal can postpone a retry: a monthly cap resets within a month. */
+        private val MAX_LIMIT_WAIT: Duration = Duration.ofDays(32)
+
+        /**
+         * When to retry an embed refused until [resetsAt] (a FREE cap's reset): at the reset,
+         * but never sooner than the first backoff from [now] (the servers' clocks may disagree
+         * about the reset, and a reset already past must not loop) and never later than
+         * [MAX_LIMIT_WAIT].
+         */
+        fun limitRetryAt(resetsAt: Instant, now: Instant): Instant =
+            resetsAt.coerceIn(now.plusSeconds(BACKOFF_SECONDS.first()), now.plus(MAX_LIMIT_WAIT))
     }
 }
