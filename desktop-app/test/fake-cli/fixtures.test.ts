@@ -86,10 +86,17 @@ describe('Claude Code fixtures', () => {
   });
 
   it('stopped: on SIGTERM it reports the killed command and exits 143, as Claude Code does', async () => {
-    const child = spawn(process.execPath, [FAKE_CLI_PATH], { cwd: dir, env: { ...process.env, FAKE_CLI_FIXTURE: fixturePath(AGENT, 'stopped') } });
+    const child = spawn(process.execPath, [FAKE_CLI_PATH], {
+      cwd: dir, env: { ...process.env, FAKE_CLI_FIXTURE: fixturePath(AGENT, 'stopped'), FAKE_CLI_SAY_ON_STOP: '1' },
+    });
     let out = '';
     child.stdout.on('data', (d) => (out += d));
-    await new Promise((resolve) => setTimeout(resolve, 6000));
+    // Stopped once SIGTERM does what the recording says, not after a fixed time from the start.
+    let err = '';
+    await new Promise<void>((resolve) => child.stderr.on('data', (d) => {
+      err += d;
+      if (err.includes('{"onStop":true}')) resolve();
+    }));
     child.kill('SIGTERM');
     const code = await new Promise((resolve) => child.on('close', resolve));
     expect(code).toBe(143);

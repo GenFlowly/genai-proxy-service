@@ -58,6 +58,10 @@ async function connect(server: McpStdioServer): Promise<Client> {
   return client;
 }
 
+// A test starts node for the local server and for each relay: on a busy Mac that takes more than
+// Jest's 5 s default. 30 s, as the other tests that start MCP servers have.
+jest.setTimeout(30_000);
+
 const textOf = (result: unknown) => ((result as { content: { text: string }[] }).content ?? []).map((c) => c.text).join('');
 
 describe('McpHost', () => {
@@ -98,7 +102,7 @@ describe('McpHost', () => {
     expect(textOf(await cli.callTool({ name: 'search_code', arguments: { q: 'still up' } }))).toBe('3 results for still up');
   });
 
-  it('starts a local server with its secret from the Keychain, in its environment only, and reports its tools once', async () => {
+  it('starts a local server with its kept secret, in its environment only, and reports its tools once', async () => {
     const t = setup({ servers: [local] });
     await t.secrets.set('lms_1', 'FAKE_TOKEN', SECRET);
     host = await McpHost.start(t.options);
@@ -118,7 +122,7 @@ describe('McpHost', () => {
     expect(t.api.reportLocalTools).toHaveBeenCalledTimes(1);
   });
 
-  it('asks once for a missing secret and keeps it in the Keychain; a server whose secret isn\'t given is left out', async () => {
+  it('asks once for a missing secret and keeps it; a server whose secret isn\'t given is left out', async () => {
     const asked = setup({ servers: [local], askSecret: jest.fn(async () => SECRET) });
     host = await McpHost.start(asked.options);
     expect(asked.options.askSecret).toHaveBeenCalledWith({ server: 'Fake local', name: 'FAKE_TOKEN' });

@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import net from 'net';
 import { FakeServer } from '../fake-server/fakeServer';
-import { externalOpens, launchApp, LaunchedApp, LIVE, recordExternalOpens, screenshotOnFailure } from './app';
+import { closeApp, externalOpens, launchApp, LaunchedApp, LIVE, recordExternalOpens, screenshotOnFailure } from './app';
 
 function freePort(): Promise<number> {
   return new Promise((resolve) => {
@@ -37,7 +37,7 @@ test.describe('Signing in through the browser, CI mode', () => {
 
   test.afterEach(async ({}, testInfo) => {
     await screenshotOnFailure(launched?.window, testInfo);
-    await launched?.app.close();
+    await closeApp(launched?.app);
     launched = undefined;
     await server.stop();
   });

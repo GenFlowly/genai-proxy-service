@@ -65,12 +65,12 @@ describe('the Preferences window', () => {
       expect(page).not.toContain('data-testid="workspaces"');
     });
 
-    it('lists the local servers, whether each secret is in the Keychain, and the last Test', () => {
+    it('lists the local servers, whether each secret is set, and the last Test', () => {
       const page = html(preferencesPage({ kind: 'loaded', preferences: [], locals: [
         { server: local, secrets: [{ name: 'TOKEN', set: true }, { name: 'PROFILE', set: false }], test: { tools: ['navigate', 'click'], reported: true } },
       ] }, []));
       expect(page).toContain('<strong>Browser</strong><br><small>npx @playwright/mcp</small>');
-      expect(page).toMatch(/data-secret="TOKEN">TOKEN: in the Keychain[\s\S]*?Change…[\s\S]*?Remove/);
+      expect(page).toMatch(/data-secret="TOKEN">TOKEN: set[\s\S]*?Change…[\s\S]*?Remove/);
       expect(page).toMatch(/data-secret="PROFILE">PROFILE: <strong>not set<\/strong>[\s\S]*?Set…/);
       expect(page).toContain('Test passed: 2 tools (navigate, click), shown in Settings → Connectors.');
       expect(page).toContain(`${PREFERENCES_URL}test?server=lms_1`);

@@ -26,13 +26,26 @@
  *
  * Lines starting with // are comments: where the recording came from.
  *
+ * OpenCode runs as a server and a client (UA-215), and the fake does too:
+ *
+ *   serve --stdio --port <n>     listens on 127.0.0.1:<n>, asking for OPENCODE_PASSWORD as OpenCode's
+ *                                server does, prints {"url": "http://127.0.0.1:<n>"} and ends when its
+ *                                input closes. It does what the client asks of it: its file writes,
+ *                                commands (spawnChild) and MCP calls, which OpenCode's server makes,
+ *                                not its client.
+ *   run --server <url> ...       replays the fixture as the client, sending each write, spawnChild
+ *                                and mcpCall step to the server.
+ *
  * The fixture comes from FAKE_CLI_FIXTURE. FAKE_CLI_ANSWERS, a JSON object of argument prefixes to
  * fixtures (such as {"--version": "version.jsonl", "auth status": "auth-signed-in.jsonl"}), answers
  * those commands from their own fixtures, for an adapter's check. Every argument it was started
  * with is printed first, on stderr, as {"argv": [...]}, so tests can check the command line an
- * adapter built.
+ * adapter built. With FAKE_CLI_SAY_ON_STOP set, an onStop step prints {"onStop": true} on stderr once
+ * SIGTERM does what it says, so a test can stop it then, not after a guessed time.
  */
+const { Buffer } = require('buffer');
 const fs = require('fs');
+const http = require('http');
 const path = require('path');
 const { spawn } = require('child_process');
 
@@ -55,8 +68,9 @@ async function mcpCall({ server, tool, arguments: input = {}, id, format }) {
   const config = mcpServer(server, format);
   if (!config) throw new Error(`no MCP server ${server} in the setup`);
   const name = `mcp__${server}__${tool}`;
+  const lines = [];
   if (format !== 'opencode') {
-    process.stdout.write(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } }) + '\n');
+    lines.push(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } }));
   }
   const client = new Client({ name: 'fake-cli', version: '1.0.0' });
   const start = Date.now();
@@ -73,17 +87,85 @@ async function mcpCall({ server, tool, arguments: input = {}, id, format }) {
     const text = (result.content ?? []).map((part) => part.text ?? '').join('');
     const time = { start, end: Date.now() };
     const state = result.isError ? { status: 'error', input, error: text, time } : { status: 'completed', input, output: text, title: `${server}_${tool}`, time };
-    process.stdout.write(JSON.stringify({ type: 'tool_use', timestamp: time.end, part: { type: 'tool', id, tool: `${server}_${tool}`, state } }) + '\n');
-    return;
+    lines.push(JSON.stringify({ type: 'tool_use', timestamp: time.end, part: { type: 'tool', id, tool: `${server}_${tool}`, state } }));
+    return lines;
   }
-  process.stdout.write(JSON.stringify({
+  lines.push(JSON.stringify({
     type: 'user',
     message: { content: [{ type: 'tool_result', tool_use_id: id, content: result.content, ...(result.isError && { is_error: true }) }] },
-  }) + '\n');
+  }));
+  return lines;
+}
+
+/** Starts a child that would outlive the CLI, as a command left running does. Returns what to print. */
+function spawnChild(step) {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: step.detached === true });
+  if (step.pidFile) {
+    fs.writeFileSync(path.resolve(process.cwd(), step.pidFile), String(child.pid));
+    return [];
+  }
+  return [JSON.stringify({ childPid: child.pid })];
+}
+
+/** Appends to a file in the working folder, as a CLI's edit tool does. */
+function write(step) {
+  const target = path.resolve(process.cwd(), step.path);
+  if (!target.startsWith(process.cwd() + path.sep)) throw new Error(`refusing to write outside the folder: ${target}`);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.appendFileSync(target, step.append ?? '');
+}
+
+const argv = process.argv.slice(2);
+const flag = (name) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined);
+const authorized = (request) => request.headers.authorization === `Basic ${Buffer.from(`opencode:${process.env.OPENCODE_PASSWORD}`).toString('base64')}`;
+
+/** OpenCode's server: does the client's writes and MCP calls, for the password only, until its input closes. */
+function serve() {
+  const port = Number(flag('--port'));
+  if (!process.env.OPENCODE_PASSWORD || !port) {
+    process.stderr.write('serve needs --port and OPENCODE_PASSWORD\n');
+    process.exit(2);
+  }
+  const server = http.createServer((request, response) => {
+    if (!authorized(request)) return response.writeHead(401).end();
+    let body = '';
+    request.on('data', (chunk) => { body += chunk; });
+    request.on('end', async () => {
+      try {
+        const step = JSON.parse(body);
+        const lines = step.mcpCall ? await mcpCall(step.mcpCall) : step.spawnChild ? spawnChild(step.spawnChild) : (write(step.write), []);
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ lines }));
+      } catch (error) {
+        response.writeHead(500).end(String(error.message));
+      }
+    });
+  });
+  server.listen(port, '127.0.0.1', () => process.stdout.write(JSON.stringify({ url: `http://127.0.0.1:${port}` }) + '\n'));
+  process.stdin.on('end', () => process.exit(0));
+  process.stdin.on('close', () => process.exit(0));
+  process.stdin.resume();
+}
+
+/** A step the server does for the client: what it prints comes back to the client. */
+function onServer(step) {
+  return new Promise((resolve, reject) => {
+    const request = http.request(`${flag('--server')}/fake/step`, {
+      method: 'POST',
+      headers: { authorization: `Basic ${Buffer.from(`opencode:${process.env.OPENCODE_PASSWORD}`).toString('base64')}` },
+    }, (response) => {
+      let body = '';
+      response.on('data', (chunk) => { body += chunk; });
+      response.on('end', () => (response.statusCode === 200 ? resolve(JSON.parse(body).lines) : reject(new Error(`the server answered ${response.statusCode}`))));
+    });
+    request.on('error', reject);
+    request.end(JSON.stringify(step));
+  });
 }
 
 async function main() {
   process.stderr.write(JSON.stringify({ argv: process.argv.slice(2) }) + '\n');
+  if (argv[0] === 'serve') return serve();
+  const viaServer = flag('--server') !== undefined;
   const args = process.argv.slice(2).join(' ');
   const answers = JSON.parse(process.env.FAKE_CLI_ANSWERS || '{}');
   const answer = Object.keys(answers).find((prefix) => args === prefix || args.startsWith(prefix + ' '));
@@ -105,22 +187,22 @@ async function main() {
         for (const line of step.onStop.stdout ?? []) process.stdout.write(line + '\n');
         process.exit(step.onStop.exit ?? 143);
       });
+      if (process.env.FAKE_CLI_SAY_ON_STOP) process.stderr.write(JSON.stringify({ onStop: true }) + '\n');
     }
     if (step.delayMs) await sleep(step.delayMs);
     if (step.stdout !== undefined) process.stdout.write(step.stdout + '\n');
     if (step.stderr !== undefined) process.stderr.write(step.stderr + '\n');
     if (step.write) {
-      const target = path.resolve(process.cwd(), step.write.path);
-      if (!target.startsWith(process.cwd() + path.sep)) throw new Error(`refusing to write outside the folder: ${target}`);
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.appendFileSync(target, step.write.append ?? '');
+      if (viaServer) await onServer({ write: step.write });
+      else write(step.write);
     }
     if (step.spawnChild) {
-      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: step.spawnChild.detached === true });
-      if (step.spawnChild.pidFile) fs.writeFileSync(path.resolve(process.cwd(), step.spawnChild.pidFile), String(child.pid));
-      else process.stdout.write(JSON.stringify({ childPid: child.pid }) + '\n');
+      const options = step.spawnChild === true ? {} : step.spawnChild;
+      for (const line of viaServer ? await onServer({ spawnChild: options }) : spawnChild(options)) process.stdout.write(line + '\n');
     }
-    if (step.mcpCall) await mcpCall(step.mcpCall);
+    if (step.mcpCall) {
+      for (const line of viaServer ? await onServer({ mcpCall: step.mcpCall }) : await mcpCall(step.mcpCall)) process.stdout.write(line + '\n');
+    }
     if (step.sleepMs) await sleep(step.sleepMs);
     if (step.exit !== undefined) process.exit(step.exit);
   }

@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import fs from 'fs';
 import path from 'path';
 import { FakeServer, STUB_TOKEN } from '../fake-server/fakeServer';
-import { filesContaining, launchApp, LaunchedApp, LIVE, runnerState, screenshotOnFailure } from './app';
+import { closeApp, filesContaining, launchApp, LaunchedApp, LIVE, runnerState, screenshotOnFailure } from './app';
 
 /** The heartbeat a packaged app keeps (UA-120). Written out, not imported, so a changed interval fails here. */
 const HEARTBEAT_MS = 15_000;
@@ -35,7 +35,7 @@ test.describe('The runner, CI mode', () => {
 
   test.afterEach(async ({}, testInfo) => {
     await screenshotOnFailure(launched?.window, testInfo);
-    await launched?.app.close();
+    await closeApp(launched?.app);
     launched = undefined;
     await server.stop();
   });

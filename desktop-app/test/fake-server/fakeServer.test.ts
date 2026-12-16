@@ -61,6 +61,17 @@ describe('FakeServer', () => {
     expect(heartbeats.map((r) => r.params.runnerId)).toEqual([register.runnerId]);
   });
 
+  it('hands a queued job to the next jobs/next call, and records when', async () => {
+    const job = server.queueJob(contractJob({ jobId: 'job_claimed' }));
+    const next = `${server.url}/api/v1/desktop/runners/r-1/jobs/next`;
+    const before = Date.now();
+    expect((await (await fetch(next)).json()).jobId).toBe('job_claimed');
+    expect(job.status).toBe('running');
+    expect(job.claimedAt).toBeGreaterThanOrEqual(before);
+    expect(job.claimedAt).toBeLessThanOrEqual(Date.now());
+    expect((await fetch(next)).status).toBe(204);
+  });
+
   it("answers the MCP bridge in the contract's shapes for a running job, and records each call", async () => {
     const job = server.queueJob(contractJob({ jobId: 'job_bridge' }));
     const base = `${server.url}/api/v1/desktop/runners/r-1/jobs/job_bridge/mcp`;

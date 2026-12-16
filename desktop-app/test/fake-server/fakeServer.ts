@@ -64,6 +64,8 @@ fetch('/api/ping', { headers: { Authorization: 'Bearer ' + ${JSON.stringify(STUB
 export interface FakeJob {
   job: Record<string, unknown> & { jobId: string };
   status: 'queued' | 'running' | 'finished' | 'failed' | 'stopped';
+  /** When the runner's jobs/next call was handed this job, on this server's clock. */
+  claimedAt?: number;
   events: { seq: number; type: string; [key: string]: unknown }[];
   result?: Record<string, unknown>;
   failure?: { code: string; params: Record<string, string> };
@@ -126,6 +128,7 @@ export class FakeServer {
         return { status: 204 };
       }
       next.status = 'running';
+      next.claimedAt = Date.now();
       return { json: this.resolved(next.job) };
     });
     this.route('POST /api/v1/desktop/runners/:runnerId/jobs/:jobId/events', (req) => {
