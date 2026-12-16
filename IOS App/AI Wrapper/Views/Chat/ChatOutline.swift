@@ -178,7 +178,7 @@ struct OutlineSheet: View {
                     .webText(11, 500)
                     .foregroundStyle(isCurrent ? AppTheme.textOnPrimary : AppTheme.textMuted)
                     .frame(width: 20, height: 20)
-                    .background(isCurrent ? AppTheme.primary : AppTheme.surfaceInset)
+                    .background(isCurrent ? AppTheme.primaryFill : AppTheme.surfaceInset)
                     .clipShape(Circle())
                     .padding(.top, 1)
                 VStack(alignment: .leading, spacing: 2) {

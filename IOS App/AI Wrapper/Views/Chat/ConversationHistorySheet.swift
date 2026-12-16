@@ -514,7 +514,7 @@ struct ConversationHistoryPanel: View {
                 .foregroundStyle(AppTheme.textOnPrimary)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 7.2)
-                .background(AppTheme.primary)
+                .background(AppTheme.primaryFill)
                 .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
         }
         .buttonStyle(WebPressStyle())

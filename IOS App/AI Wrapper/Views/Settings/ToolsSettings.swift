@@ -45,7 +45,7 @@ struct DashedAddButton: View {
 struct SettingsChip: View {
     let text: String
     var foreground: Color = AppTheme.textMuted
-    var background: Color = AppTheme.border
+    var background: Color = AppTheme.surfaceInset
 
     var body: some View {
         WebTruncatedLine(text)
@@ -518,7 +518,7 @@ struct ToolsSettingsView: View {
         case .draft:
             return SettingsChip(text: label, foreground: AppTheme.textPrimary)
         case .disabled:
-            return SettingsChip(text: label, foreground: AppTheme.textDisabled)
+            return SettingsChip(text: label, foreground: AppTheme.textMuted)
         }
     }
 

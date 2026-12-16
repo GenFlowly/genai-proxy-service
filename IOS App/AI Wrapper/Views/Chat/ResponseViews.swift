@@ -685,7 +685,7 @@ private struct ActionPill: View {
 
     private var background: Color {
         guard style == .primary else { return .clear }
-        return disabled ? AppTheme.surfaceInset : AppTheme.primary
+        return disabled ? AppTheme.surfaceInset : AppTheme.primaryFill
     }
 }
 

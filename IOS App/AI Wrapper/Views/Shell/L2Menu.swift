@@ -486,7 +486,7 @@ struct SwipeableRow<Content: View>: View {
     private func background(_ tone: SwipeAction.Tone) -> Color {
         switch tone {
         case .neutral: return AppTheme.surfaceInset
-        case .primary: return AppTheme.primary
+        case .primary: return AppTheme.primaryFill
         case .muted: return AppTheme.canvas
         }
     }

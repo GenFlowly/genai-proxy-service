@@ -264,8 +264,8 @@
     @include interactive-base;
     margin-top: 0.25rem;
     padding: 0.5rem 1.25rem;
-    background: $color-primary;
-    color: #fff;
+    background: $color-primary-fill;
+    color: $color-text-on-primary;
     border: none;
     border-radius: $radius-md;
     font-size: 0.9375rem;

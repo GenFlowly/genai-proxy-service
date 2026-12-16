@@ -97,7 +97,7 @@
     font-size: 0.75rem;
     font-weight: 500;
     color: $color-text-muted;
-    background: $color-border;
+    background: $color-surface-inset;
     border-radius: 999px;
     padding: 0.15rem 0.6rem;
     white-space: nowrap;
@@ -113,7 +113,7 @@
 }
 
 .pill_disabled {
-    color: $color-text-disabled;
+    color: $color-text-muted;
 }
 
 .toolActions {

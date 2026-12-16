@@ -49,8 +49,8 @@
     align-items: center;
     gap: 0.3rem;
     padding: 0.3rem 0.875rem;
-    background: $color-primary;
-    color: #fff;
+    background: $color-primary-fill;
+    color: $color-text-on-primary;
     border: none;
     border-radius: $radius-md;
     font-size: 0.8125rem;
@@ -173,8 +173,8 @@
     align-items: center;
     margin-top: 0.5rem;
     padding: 0.5rem 1.25rem;
-    background: $color-primary;
-    color: #fff;
+    background: $color-primary-fill;
+    color: $color-text-on-primary;
     border: none;
     border-radius: $radius-md;
     font-size: 0.9375rem;
@@ -184,7 +184,7 @@
     &:hover {
         background: $color-primary-hover;
         box-shadow: $shadow-md;
-        color: #fff;
+        color: $color-text-on-primary;
     }
 
     &:active {

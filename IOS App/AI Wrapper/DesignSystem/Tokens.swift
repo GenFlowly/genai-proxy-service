@@ -444,7 +444,7 @@ extension Text {
         VStack(alignment: .leading, spacing: DSSpacing.lg) {
             Text("Colors").webText(20, 600)
             let swatches: [(String, Color)] = [
-                ("primary", AppTheme.primary), ("buttonPrimary", AppTheme.primary),
+                ("primary", AppTheme.primary), ("buttonPrimary", AppTheme.primaryFill),
                 ("success", AppTheme.success), ("error", AppTheme.danger),
                 ("background", AppTheme.background), ("backgroundSecondary", AppTheme.surface),
                 ("backgroundTertiary", AppTheme.surfaceInset),

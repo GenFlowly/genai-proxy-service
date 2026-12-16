@@ -204,7 +204,7 @@ struct EditAgentView: View {
                 .foregroundStyle(AppTheme.textOnPrimary)
                 .padding(.horizontal, 20)
                 .frame(height: 30)
-                .background(AppTheme.primary)
+                .background(AppTheme.primaryFill)
                 .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
         }
         .buttonStyle(WebPressStyle())
@@ -776,7 +776,7 @@ struct NodeConfigEditor: View {
                     .foregroundStyle(AppTheme.textOnPrimary)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 6)
-                    .background(AppTheme.primary)
+                    .background(AppTheme.primaryFill)
                     .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
             }
             .buttonStyle(WebPressStyle())

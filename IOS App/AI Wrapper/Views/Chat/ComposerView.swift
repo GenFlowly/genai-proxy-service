@@ -224,7 +224,7 @@ struct ComposerView: View {
         Button(action: generate) {
             WebIcon(name: "send-icon", size: 20, color: canSend ? AppTheme.textOnPrimary : AppTheme.textMuted)
                 .frame(width: 44, height: 44)
-                .background(canSend ? AppTheme.primary : AppTheme.surfaceInset)
+                .background(canSend ? AppTheme.primaryFill : AppTheme.surfaceInset)
                 .clipShape(Circle())
         }
         .buttonStyle(WebPressStyle())

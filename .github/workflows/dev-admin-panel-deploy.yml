@@ -7,6 +7,7 @@ on:
     paths:
       - 'admin-panel/**'
       - '.github/workflows/dev-admin-panel-deploy.yml'
+      - '.github/actions/github-packages-token/**'
   workflow_dispatch:
 
 jobs:
@@ -23,11 +24,11 @@ jobs:
         with:
           node-version: 20
 
-      - name: Create .npmrc file
-        working-directory: admin-panel
-        run: |
-          echo "@genflowly:registry=https://npm.pkg.github.com/" > .npmrc
-          echo "//npm.pkg.github.com/:_authToken=${{ secrets.GH_PAT_TOKEN_FOR_FREE_ACCOUNT }}" >> .npmrc
+      - name: GitHub Packages token
+        uses: ./.github/actions/github-packages-token
+        with:
+          directory: admin-panel
+          fallback-token: ${{ secrets.GH_PAT_TOKEN_FOR_FREE_ACCOUNT }}
 
       - name: Deploy
         env:

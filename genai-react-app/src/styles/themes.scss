@@ -10,7 +10,7 @@
     --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
     --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
     --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
-    --shadow-focus: 0 0 6px rgba(0, 107, 232, 0.4);
+    --shadow-focus: 0 0 6px rgba(0, 103, 225, 0.4);
 
     // Spacing
     --spacing-xs: 0.25rem;
@@ -72,11 +72,12 @@
     --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.3);
     --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.4);
     --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.5);
-    --shadow-focus: 0 0 6px rgba(10, 132, 255, 0.6);
+    --shadow-focus: 0 0 6px rgba(62, 149, 255, 0.6);
 }
 
 // SCSS aliases of the colour tokens
 $color-primary: var(--color-primary);
+$color-primary-fill: var(--color-primary-fill);
 $color-primary-hover: var(--color-primary-hover);
 $color-primary-pressed: var(--color-primary-pressed);
 $color-primary-subtle: var(--color-primary-subtle);

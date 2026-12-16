@@ -3,8 +3,8 @@ import SwiftUI
 import UIKit
 @testable import AI_Wrapper
 
-/// The thinking panel's text, tiles, labels and titles against the web's computed styles at phone
-/// width (UA-227, UA-228, UA-229, UA-230).
+/// The thinking panel's text, tiles, labels, titles, done checks and memory items against the web's
+/// computed styles at phone width (UA-227, UA-228, UA-229, UA-230, UA-267, UA-268).
 @MainActor
 struct ThinkingPanelParityTests {
     private func firstText(_ markdown: String, _ options: MarkdownParser.Options) throws -> NSAttributedString {
@@ -142,5 +142,94 @@ struct ThinkingPanelParityTests {
         let wrapped = try #require(firstInkRow(titleImage, fromY: 22 * 3))
         let reference = try #require(firstInkRow(aloneImage))
         #expect(abs(wrapped - 22 * 3 - reference) <= 1)
+    }
+
+    /// An image's pixels as premultiplied RGBA bytes.
+    private func pixels(_ image: UIImage) -> (width: Int, height: Int, bytes: [UInt8])? {
+        guard let cg = image.cgImage else { return nil }
+        let width = cg.width, height = cg.height
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        guard let context = CGContext(data: &bytes, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return (width, height, bytes)
+    }
+
+    // MARK: UA-268
+
+    @Test func aChecksStrokeScalesWithItsSizeAsLucidesDoes() {
+        #expect(CheckMark.strokeWidth(size: 24, lineWidth: 2) == 2)
+        #expect(CheckMark.strokeWidth(size: 11, lineWidth: 3) == 1.375)
+        #expect(CheckMark.strokeWidth(size: 14, lineWidth: 3) == 1.75)
+        #expect(CheckMark.strokeWidth(size: 10, lineWidth: 3) == 1.25)
+    }
+
+    @Test func aDrawnCheckIsAsThickAsTheWebs() throws {
+        // The web's done marks: a step's dot (11, 3), the panel header (14, 3), a done todo (10, 3).
+        for (size, lineWidth, web) in [(CGFloat(11), CGFloat(3), 1.375), (14, 3, 1.75), (10, 3, 1.25)] {
+            let image = try #require(render(CheckMark(size: size, lineWidth: lineWidth).foregroundStyle(.black)))
+            let (width, _, bytes) = try #require(pixels(image))
+            // A pixel row only the long arm crosses (8–8.7 in the 24 grid: below its top cap, above the short
+            // arm). It crosses at 45°, so the ink along the row is the stroke width × √2.
+            let row = Int(8.5 * size / 24 * 3)
+            let ink = (0..<width).reduce(0.0) { $0 + Double(bytes[(row * width + $1) * 4 + 3]) / 255 }
+            let stroke = ink / 3 / 2.squareRoot()
+            #expect(abs(stroke - web) < 0.08, "size \(size): drawn \(stroke), web \(web)")
+        }
+    }
+
+    // MARK: UA-267
+
+    @Test func aMemoryHangsItsBulletWhereTheWebsDiscMarkerGoes() {
+        #expect(StepMemoryItem.textInset == 2)
+        #expect(StepMemoryItem.bulletSize == 4)
+        #expect(StepMemoryItem.bulletCenter == CGPoint(x: -13, y: 16))
+    }
+
+    @Test func aMemorysTextStartsTwoPointsInAndItsBulletIsAMutedDiscInTheMargin() throws {
+        // The item 20pt in from the picture's edge so its hanging bullet is in the picture: the web's disc is
+        // 35–39 wide and 14–18 down when the item starts at 50, so 5–9 here, and the text starts at 22.
+        let text = "Lives in Tucson."
+        for (scheme, style) in [(ColorScheme.light, UIUserInterfaceStyle.light), (.dark, .dark)] {
+            // The web's marker is in --color-text-muted, iOS's textMuted.
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            AppTheme.UI.textMuted.resolvedColor(with: UITraitCollection(userInterfaceStyle: style)).getRed(&r, green: &g, blue: &b, alpha: &a)
+            let muted = [r, g, b].map { Int(($0 * 255).rounded()) }
+            let item = StepMemoryItem(text: text).padding(.leading, 20).frame(width: 352, alignment: .leading)
+                .environment(\.colorScheme, scheme)
+            let itemImage = try #require(render(item))
+            let (width, height, bytes) = try #require(pixels(itemImage))
+            let alpha = { (x: Int, y: Int) in bytes[(y * width + x) * 4 + 3] }
+            let margin = 20 * 3
+            var columns: [Int] = [], rows: [Int] = []
+            for y in 0..<height {
+                for x in 0..<margin where alpha(x, y) > 127 { columns.append(x); rows.append(y) }
+            }
+            #expect(columns.min() == 15 && columns.max() == 26, "\(scheme): disc columns \(columns.min() ?? -1)–\(columns.max() ?? -1)")
+            #expect(rows.min() == 42 && rows.max() == 53, "\(scheme): disc rows \(rows.min() ?? -1)–\(rows.max() ?? -1)")
+            let center = (48 * width + 21) * 4
+            let drawn = [bytes[center], bytes[center + 1], bytes[center + 2], bytes[center + 3]].map(Int.init)
+            #expect(zip(drawn, muted + [255]).allSatisfy { abs($0 - $1) <= 1 }, "\(scheme): disc colour \(drawn), textMuted \(muted)")
+
+            // The text's ink starts 2pt right of the same text drawn at the item's edge.
+            let plain = Text(text).webText(serif: 17, lineHeight: 28).padding(.leading, 20)
+                .frame(width: 352, alignment: .leading).environment(\.colorScheme, scheme)
+            let plainImage = try #require(render(plain))
+            let (plainWidth, plainHeight, plainBytes) = try #require(pixels(plainImage))
+            func firstInkColumn(_ bytes: [UInt8], _ width: Int, _ height: Int) -> Int? {
+                (margin..<width).first { x in (0..<height).contains { bytes[($0 * width + x) * 4 + 3] > 127 } }
+            }
+            let itemText = try #require(firstInkColumn(bytes, width, height))
+            let plainText = try #require(firstInkColumn(plainBytes, plainWidth, plainHeight))
+            #expect(itemText - plainText == 6, "\(scheme): text ink at \(itemText) vs \(plainText)")
+        }
+    }
+
+    @Test func aMemoryWrapsWhereTheWebsDoesAtPhoneWidth() {
+        // The web's memory column at 402 is 332 wide with the text 2 in. This first line of the web's first
+        // memory is 313.45 wide there: it fits beside a hanging bullet and wraps when the bullet takes 28pt.
+        #expect(abs(height(StepMemoryItem(text: "Prefers the assistant to ask their favorite"), width: 332) - 28) < 0.01)
+        #expect(abs(height(StepMemoryItem(text: "Prefers the assistant to ask their favorite genre before recommending a movie when it is unknown."), width: 332) - 84) < 0.01)
+        #expect(abs(height(StepMemoryItem(text: "Prefers the assistant to ask which neighborhood they are starting from before planning trips or planning their day."), width: 332) - 112) < 0.01)
     }
 }

@@ -1,0 +1,28 @@
+name: GitHub Packages token
+description: >-
+  Points the @genflowly npm scope at GitHub Packages in <directory>/.npmrc and
+  exports NODE_AUTH_TOKEN for the job's later steps: the job's own GITHUB_TOKEN
+  when it can read every @genflowly package the directory installs, else the
+  fallback token. Fails at once when neither can.
+
+inputs:
+  directory:
+    description: Directory whose package.json the job installs
+    required: true
+  fallback-token:
+    description: Token to use when GITHUB_TOKEN can't read a package
+    required: true
+  fallback-name:
+    description: The fallback token's secret name, for the log
+    default: GH_PAT_TOKEN_FOR_FREE_ACCOUNT
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        JOB_TOKEN: ${{ github.token }}
+        FALLBACK_TOKEN: ${{ inputs.fallback-token }}
+        FALLBACK_NAME: ${{ inputs.fallback-name }}
+      run: bash "$GITHUB_ACTION_PATH/pick-token.sh"

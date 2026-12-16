@@ -296,7 +296,7 @@ struct ChatView: View {
             .foregroundStyle(AppTheme.textOnPrimary)
             .padding(.horizontal, 19.2)
             .padding(.vertical, 9.6)
-            .background(AppTheme.primary)
+            .background(AppTheme.primaryFill)
             .clipShape(Capsule())
             .shadow(color: .black.opacity(0.3), radius: 6, y: 4)
         }
@@ -500,7 +500,7 @@ struct TurnCrumb: View {
                 .foregroundStyle(AppTheme.textOnPrimary)
                 .padding(.horizontal, 5)
                 .frame(height: 16)
-                .background(AppTheme.primary)
+                .background(AppTheme.primaryFill)
                 .clipShape(Capsule())
                 .fixedSize()
             WebTruncatedLine(turn.prompt)

@@ -53,8 +53,8 @@
 
 .submitButton {
   align-self: flex-start;
-  background-color: $color-primary;
-  color: white;
+  background-color: $color-primary-fill;
+  color: $color-text-on-primary;
   padding: 0.6rem 1.2rem;
   border-radius: 6px;
   border: none;

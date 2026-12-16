@@ -24,8 +24,8 @@ const getInitialThemeMode = (): ThemeMode => {
 // name="theme-color"> tag, which can't reference a CSS variable, so the
 // value is kept in sync here instead.
 const PRIMARY_COLOR: Record<EffectiveTheme, string> = {
-    light: '#006BE8',
-    dark: '#0a84ff',
+    light: '#0067E1',
+    dark: '#3E95FF',
 }
 
 // data-color-mode drives third-party @uiw components (markdown editor/preview),
