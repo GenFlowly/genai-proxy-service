@@ -198,7 +198,7 @@ struct WebFontModifier: ViewModifier {
                 .font(Font(uiFont as CTFont))
                 .environment(\.webUIFont, uiFont)
                 .lineHeight(.exact(points: box.height))
-                .textRenderer(WebTextRenderer(glyphOffset: box.glyphOffset, overflow: uiFont.pointSize))
+                .textRenderer(WebTextRenderer(glyphOffset: box.glyphOffset, overflow: uiFont.pointSize, pointSize: uiFont.pointSize))
         }
     }
 }
@@ -237,9 +237,11 @@ struct PlainTextRenderer: TextRenderer {
 
 /// Paints at Chrome's baseline. Without a renderer that declares `displayPadding`, an exact
 /// line height clips whatever passes the text's frame, which is most descenders.
-private struct WebTextRenderer: TextRenderer {
+struct WebTextRenderer: TextRenderer {
     let glyphOffset: CGFloat
     let overflow: CGFloat
+    /// The block's own font size.
+    let pointSize: CGFloat
 
     var displayPadding: EdgeInsets {
         EdgeInsets(top: overflow, leading: 0, bottom: overflow, trailing: 0)
@@ -247,7 +249,24 @@ private struct WebTextRenderer: TextRenderer {
 
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {
         context.translateBy(x: 0, y: glyphOffset)
-        for line in layout { context.draw(line) }
+        for line in layout {
+            let shift = Self.strutShift(lineAscent: line.typographicBounds.ascent, pointSize: pointSize)
+            guard shift > 0.01 else {
+                context.draw(line)
+                continue
+            }
+            var moved = context
+            moved.translateBy(x: 0, y: shift)
+            moved.draw(line)
+        }
+    }
+
+    /// An exact line height puts a line's baseline one point size of its largest font below the
+    /// line's top (that's the line's ascent), so a line holding only smaller text (a title's
+    /// summary run wrapped onto a line of its own) sits high. CSS keeps the block's strut on every
+    /// line: the baseline stays where the block's own font puts it.
+    static func strutShift(lineAscent: CGFloat, pointSize: CGFloat) -> CGFloat {
+        max(0, pointSize - lineAscent)
     }
 }
 

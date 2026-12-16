@@ -95,4 +95,52 @@ struct ThinkingPanelParityTests {
         let chips = [(key: "question", label: "your question", to: false)]
         #expect(abs(height(SectionLabel(text: "Prompt", chips: chips), width: 300) - 20) < 0.01)
     }
+
+    // MARK: UA-230
+
+    @Test func aLineHoldingOnlySmallerTextKeepsTheBlocksStrut() {
+        #expect(WebTextRenderer.strutShift(lineAscent: 14, pointSize: 16) == 2)
+        #expect(WebTextRenderer.strutShift(lineAscent: 16, pointSize: 16) == 0)
+        #expect(WebTextRenderer.strutShift(lineAscent: 18, pointSize: 16) == 0)
+    }
+
+    /// The first row of ink at or below `fromY` (pixels), in an image rendered on a clear background.
+    private func firstInkRow(_ image: UIImage, fromY: Int = 0) -> Int? {
+        guard let cg = image.cgImage else { return nil }
+        let width = cg.width, height = cg.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let space = CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                      space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+        for y in fromY..<height {
+            for x in 0..<width where pixels[(y * width + x) * 4 + 3] > 96 { return y }
+        }
+        return nil
+    }
+
+    private func render<V: View>(_ view: V) -> UIImage? {
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 3
+        return renderer.uiImage
+    }
+
+    @Test func aWrappedTitlesSummaryOnlyLineSitsWhereTheWebsDoes() throws {
+        // An open step's title: its name bold at 16, then its summary at 14, on 22pt lines. The
+        // name fills the first line, so the summary wraps onto a line of its own.
+        let name = Text("Wwwwww ").font(DSFont.roboto(16, 600))
+        let summary = Text("changed").font(DSFont.roboto(14))
+        let title = (name + summary).webText(16, lineHeight: 22).foregroundStyle(.black)
+            .frame(width: 110, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+        // The same word alone in a 14pt block on a 22pt line: Chrome puts Roboto 14's baseline
+        // there where Roboto 16's goes (16pt down), the place a 16pt strut keeps it.
+        let alone = Text("changed").webText(14, lineHeight: 22).foregroundStyle(.black)
+            .frame(width: 110, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+        let titleImage = try #require(render(title))
+        let aloneImage = try #require(render(alone))
+        #expect(abs(titleImage.size.height - 44) < 0.5)
+        let wrapped = try #require(firstInkRow(titleImage, fromY: 22 * 3))
+        let reference = try #require(firstInkRow(aloneImage))
+        #expect(abs(wrapped - 22 * 3 - reference) <= 1)
+    }
 }
