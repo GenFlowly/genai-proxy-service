@@ -72,14 +72,17 @@ export function defaultGraphAgent(graph: DefaultGraphResponse): AgentResponse {
 }
 
 /**
- * Every agent the panel manages: the account's list, with the conversation default first.
- * The default graph is listed by its own endpoint, so it joins the list when the agents
- * endpoint leaves it out.
+ * Every agent the panel manages: the account's list, with the conversation default first. The
+ * default graph is listed by its own endpoint, so it joins the list when the agents endpoint
+ * leaves it out. Here "default" means the System's conversation default only: an agent this
+ * admin account made its own default is an ordinary agent on this page.
  */
 export function withDefaultGraph(agents: AgentResponse[], defaultGraph: DefaultGraphResponse | null | undefined): AgentResponse[] {
-    if (!defaultGraph) return agents
+    const rest = agents
+        .filter((agent) => agent.graphId !== defaultGraph?.graphId)
+        .map((agent) => (agent.isDefault ? { ...agent, isDefault: false } : agent))
+    if (!defaultGraph) return rest
     const listed = agents.find((agent) => agent.graphId === defaultGraph.graphId)
-    const rest = agents.filter((agent) => agent.graphId !== defaultGraph.graphId)
     return [listed ? { ...listed, isDefault: true } : defaultGraphAgent(defaultGraph), ...rest]
 }
 

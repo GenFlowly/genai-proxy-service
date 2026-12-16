@@ -50,5 +50,6 @@ export function downloadSpec(text: string, agentName: string, format: SpecFormat
     document.body.appendChild(link)
     link.click()
     link.remove()
-    URL.revokeObjectURL(url)
+    // After the click has handed the file to the browser
+    setTimeout(() => URL.revokeObjectURL(url), 0)
 }
