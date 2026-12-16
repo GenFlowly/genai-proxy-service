@@ -101,4 +101,38 @@ class SystemApiKeysRepositoryContractTest {
         assertEquals(SystemKeyStatus.RETIRED, repository.get("SAK000000000001")?.status)
         assertNull(repository.get("SAK0000000000ff"))
     }
+
+    @Test
+    fun `a rotation writes the new row and retires the old one together, or neither`() = runTest {
+        repository.putIfAbsent(row("SAK000000000001"))
+        val retiring = SystemKeyTransition(
+            from = setOf(SystemKeyStatus.ACTIVE),
+            to = SystemKeyStatus.RETIRING,
+            set = mapOf(SystemApiKeysRepository.RETIRE_AT to "2026-12-23T00:00:00Z"),
+        )
+
+        assertTrue(repository.rotate(row("SAK000000000002"), "SAK000000000001", "openai", retiring))
+        assertEquals(SystemKeyStatus.RETIRING, repository.get("SAK000000000001")?.status)
+        assertEquals("2026-12-23T00:00:00Z", repository.get("SAK000000000001")?.retireAt)
+        assertEquals(SystemKeyStatus.ACTIVE, repository.get("SAK000000000002")?.status)
+
+        assertFalse(repository.rotate(row("SAK000000000003"), "SAK000000000001", "openai", retiring))
+        assertNull(repository.get("SAK000000000003"))
+        assertFalse(repository.rotate(row("SAK000000000002"), "SAK000000000002", "openai", retiring))
+        assertEquals(
+            listOf("openai#ACTIVE#SAK000000000002", "openai#RETIRING#SAK000000000001"),
+            indexSortKeys("LLM")
+        )
+    }
+
+    @Test
+    fun `the sweep query finds RETIRING rows past their date and nothing else`() = runTest {
+        repository.putIfAbsent(row("SAK000000000001", status = SystemKeyStatus.RETIRING).copy(retireAt = "2026-12-16T09:00:00Z"))
+        repository.putIfAbsent(row("SAK000000000002", status = SystemKeyStatus.RETIRING).copy(retireAt = "2026-12-17T09:00:00Z"))
+        repository.putIfAbsent(row("SAK000000000003", status = SystemKeyStatus.RETIRED).copy(retireAt = "2026-12-01T09:00:00Z"))
+        repository.putIfAbsent(row("SAK000000000004", kind = SystemKeyKind.EMBEDDING, vendor = "voyage", status = SystemKeyStatus.RETIRING).copy(retireAt = "2026-12-10T00:00:00Z"))
+
+        assertEquals(listOf("SAK000000000001" to "openai"), repository.queryRetiringDue(SystemKeyKind.LLM, "2026-12-16T10:00:00Z"))
+        assertEquals(listOf("SAK000000000004" to "voyage"), repository.queryRetiringDue(SystemKeyKind.EMBEDDING, "2026-12-16T10:00:00Z"))
+    }
 }

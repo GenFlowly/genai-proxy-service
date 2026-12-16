@@ -2516,6 +2516,8 @@
         "ADMIN_KEY_RETIRED": "Key {{keyId}} is retired",
         "ADMIN_KEY_CHANGED": "This key changed since it was read. Reload and try again.",
         "ADMIN_KEY_PATCH_EMPTY": "Name at least one of label, tier, lockedModel or status to change",
+        "ADMIN_KEY_NOT_ROTATABLE": "A {{status}} key can't be rotated",
+        "ADMIN_KEY_GRACE_DAYS_INVALID": "graceDays must be between 0 and {{max}}",
         "AGENT_SYSTEM_READ_ONLY": "Agent '{{graphId}}' is a shared System agent and is read-only — fork it to edit.",
         "AGENT_NAME_BLANK": "name must not be blank",
         "AGENT_THINKING_LEVEL_INVALID": "thinkingLevel must be one of none|low|medium|high",

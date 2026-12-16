@@ -7,6 +7,8 @@ import com.genflowly.messages.InvalidInputException
 import com.genflowly.models.AIVendor
 import com.genflowly.models.APIKeyStatus
 import com.genflowly.models.CreateSystemApiKeyRequest
+import com.genflowly.models.RetireSystemApiKeyRequest
+import com.genflowly.models.RotateSystemApiKeyRequest
 import com.genflowly.models.SystemApiKey
 import com.genflowly.models.SystemApiKeyPatch
 import com.genflowly.models.SystemKeyKind
@@ -276,6 +278,84 @@ class SystemApiKeyServiceTest {
         val keys = service.catalogKeys()
         assertEquals(listOf(AIVendor.OPENAI), keys.map { it.vendor })
         assertEquals("SAK00000000000a", keys.single().keyId)
+    }
+
+    @Test
+    fun `a rotation stores the new key ACTIVE with the old one's tier, lock and next label, and the old one keeps serving for the grace period`() = runTest {
+        val old = create(tier = "PAID", label = "openai-paid-01", lockedModel = "gpt-5-mini")
+
+        val rotated = service.rotate(old.keyId, RotateSystemApiKeyRequest("sk-good-rotated"), "CU-2")
+
+        assertEquals(SystemKeyStatus.ACTIVE, rotated.key.status)
+        assertEquals(SystemKeyTier.PAID, rotated.key.tier)
+        assertEquals("gpt-5-mini", rotated.key.lockedModel)
+        assertEquals("openai-paid-02", rotated.key.label)
+        assertEquals("ated", rotated.key.keyLast4)
+        assertEquals(SystemKeyStatus.RETIRING, rotated.previous.status)
+        assertEquals("2026-12-23T10:00:00Z", rotated.previous.retireAt)
+        assertEquals(SystemKeyStatus.RETIRING, table.rows.getValue(old.keyId).status)
+        assertEquals("sk-good-rotated", pool.select(SystemKeyKind.LLM, "openai", SystemKeyTier.PAID, null)?.apiKey)
+        assertEquals(
+            old.keyId,
+            pool.select(SystemKeyKind.LLM, "openai", SystemKeyTier.PAID, null, exclude = setOf(rotated.key.keyId))?.keyId
+        )
+
+        val third = service.rotate(rotated.key.keyId, RotateSystemApiKeyRequest("sk-good-third", graceDays = 0), "CU-2")
+        assertEquals("openai-paid-03", third.key.label)
+        assertEquals(SystemKeyStatus.RETIRED, third.previous.status)
+    }
+
+    @Test
+    fun `replacing an INVALID or STANDBY key retires it at once`() = runTest {
+        table.rows["SAK00000000000a"] = stored("SAK00000000000a", SystemKeyStatus.INVALID)
+        table.rows["SAK00000000000b"] = stored("SAK00000000000b", SystemKeyStatus.STANDBY)
+
+        assertEquals(SystemKeyStatus.RETIRED, service.rotate("SAK00000000000a", RotateSystemApiKeyRequest("sk-good-new-a"), "CU").previous.status)
+        assertEquals(SystemKeyStatus.RETIRED, service.rotate("SAK00000000000b", RotateSystemApiKeyRequest("sk-good-new-b", 7), "CU").previous.status)
+    }
+
+    @Test
+    fun `a rotation the vendor refuses, or of a retired key, changes nothing`() = runTest {
+        val old = create()
+        assertFailsWith<SystemKeyRejectedException> { service.rotate(old.keyId, RotateSystemApiKeyRequest("sk-bad-aaaaaaaa"), "CU") }
+        assertEquals(1, table.rows.size)
+        assertEquals(SystemKeyStatus.ACTIVE, table.rows.getValue(old.keyId).status)
+
+        service.retire(old.keyId, RetireSystemApiKeyRequest(now = true), "CU")
+        assertEquals("ADMIN_KEY_NOT_ROTATABLE", code { service.rotate(old.keyId, RotateSystemApiKeyRequest("sk-good-later"), "CU") })
+        assertEquals("ADMIN_KEY_GRACE_DAYS_INVALID", code { service.rotate(old.keyId, RotateSystemApiKeyRequest("sk-good-later", 91), "CU") })
+    }
+
+    @Test
+    fun `retire puts an ACTIVE key into its grace period, now ends it, and a parked key retires at once`() = runTest {
+        val active = create().keyId
+        table.rows["SAK00000000000b"] = stored("SAK00000000000b", SystemKeyStatus.STANDBY)
+
+        val retiring = service.retire(active, RetireSystemApiKeyRequest(graceDays = 3), "CU")
+        assertEquals(SystemKeyStatus.RETIRING, retiring.status)
+        assertEquals("2026-12-19T10:00:00Z", retiring.retireAt)
+        assertEquals(retiring, service.retire(active, RetireSystemApiKeyRequest(), "CU"))
+
+        val retired = service.retire(active, RetireSystemApiKeyRequest(now = true), "CU")
+        assertEquals(SystemKeyStatus.RETIRED, retired.status)
+        assertEquals("2026-12-16T10:00:00Z", retired.retireAt)
+        assertEquals(retired, service.retire(active, RetireSystemApiKeyRequest(now = true), "CU"))
+
+        assertEquals(SystemKeyStatus.RETIRED, service.retire("SAK00000000000b", RetireSystemApiKeyRequest(), "CU").status)
+    }
+
+    @Test
+    fun `the sweep retires RETIRING keys past their date and leaves the rest`() = runTest {
+        table.rows["SAK00000000000a"] = stored("SAK00000000000a", SystemKeyStatus.RETIRING).copy(retireAt = "2026-12-16T09:59:59Z")
+        table.rows["SAK00000000000b"] = stored("SAK00000000000b", SystemKeyStatus.RETIRING).copy(retireAt = "2026-12-17T00:00:00Z")
+        table.rows["SAK00000000000c"] = stored("SAK00000000000c", SystemKeyStatus.ACTIVE)
+
+        assertEquals(1, service.sweepRetired())
+
+        assertEquals(SystemKeyStatus.RETIRED, table.rows.getValue("SAK00000000000a").status)
+        assertEquals("system", table.rows.getValue("SAK00000000000a").updatedBy)
+        assertEquals(SystemKeyStatus.RETIRING, table.rows.getValue("SAK00000000000b").status)
+        assertEquals(0, service.sweepRetired())
     }
 
     private fun stored(

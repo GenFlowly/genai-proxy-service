@@ -8,6 +8,9 @@ import com.genflowly.models.AIVendor
 import com.genflowly.models.AIVendorAPIKeyStatus
 import com.genflowly.models.APIKeyStatus
 import com.genflowly.models.CreateSystemApiKeyRequest
+import com.genflowly.models.RetireSystemApiKeyRequest
+import com.genflowly.models.RotateSystemApiKeyRequest
+import com.genflowly.models.RotateSystemApiKeyResponse
 import com.genflowly.models.SystemApiKey
 import com.genflowly.models.SystemApiKeyKindGroup
 import com.genflowly.models.SystemApiKeyListResponse
@@ -21,6 +24,8 @@ import com.genflowly.models.SystemVendorApiKeyInfo
 import com.genflowly.models.ValidateSystemApiKeyResponse
 import com.genflowly.models.toProviderString
 import com.genflowly.models.toView
+import com.genflowly.di.AppScope
+import com.genflowly.observability.Metrics
 import com.genflowly.providers.KMSProvider
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.repository.CacheVersionRepository
@@ -29,6 +34,7 @@ import com.genflowly.repository.SystemApiKeysRepository.Companion.INVALID_AT
 import com.genflowly.repository.SystemApiKeysRepository.Companion.INVALID_REASON
 import com.genflowly.repository.SystemApiKeysRepository.Companion.LABEL
 import com.genflowly.repository.SystemApiKeysRepository.Companion.LOCKED_MODEL
+import com.genflowly.repository.SystemApiKeysRepository.Companion.RETIRE_AT
 import com.genflowly.repository.SystemApiKeysRepository.Companion.TIER
 import com.genflowly.repository.SystemApiKeysRepository.Companion.UPDATED_AT
 import com.genflowly.repository.SystemApiKeysRepository.Companion.UPDATED_BY
@@ -37,8 +43,12 @@ import com.genflowly.repository.SystemKeyTransition
 import com.genflowly.repository.SystemVendorApiKeysRepository
 import java.time.Clock
 import java.time.Duration
+import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import mu.KotlinLogging
 
 private val logger = KotlinLogging.logger {}
@@ -231,6 +241,125 @@ class SystemApiKeyService(
         return ValidateSystemApiKeyResponse(updated.toView(), result.valid, if (result.valid) null else detail)
     }
 
+    // ─── Rotation and retirement ─────────────────────────────────────────────
+
+    /**
+     * Replaces [keyId] with a new key: the new one is checked against the
+     * vendor, then stored ACTIVE with the old key's kind, vendor, tier and
+     * lock and the next "-nn" label, while the old one becomes RETIRING for
+     * [RotateSystemApiKeyRequest.graceDays] (default 7), so traffic moves to
+     * the new key at once and calls already running on the old one finish.
+     * A STANDBY or INVALID key, or a grace period of 0, is RETIRED at once.
+     * Both writes happen in one transaction.
+     */
+    suspend fun rotate(keyId: String, request: RotateSystemApiKeyRequest, adminId: String): RotateSystemApiKeyResponse {
+        val graceDays = graceDays(request.graceDays)
+        val apiKey = cleanApiKey(request.apiKey)
+        val old = load(keyId)
+        requireStorable(old.kind)
+        if (old.status !in ROTATABLE) conflict(AdminMessage.ADMIN_KEY_NOT_ROTATABLE, "status" to old.status.name)
+        checkWithVendor(old.aiVendor, apiKey)
+
+        val now = clock.instant()
+        val newRow = SystemApiKey(
+            keyId = newKeyId(),
+            kind = old.kind,
+            aiVendor = old.aiVendor,
+            label = nextLabel(old.kind, old.aiVendor, old.label.replace(NUMBERED_LABEL, "")),
+            keyLast4 = apiKey.takeLast(4),
+            encryptedKey = kmsProvider.encrypt(apiKey),
+            tier = old.tier,
+            status = SystemKeyStatus.ACTIVE,
+            lockedModel = old.lockedModel,
+            validatedAt = now.toString(),
+            createdAt = now.toString(),
+            createdBy = adminId,
+            updatedAt = now.toString(),
+            updatedBy = adminId,
+        )
+        val retirement = retirement(old, graceDays, immediately = false, now, adminId)
+        if (!repository.rotate(newRow, old.keyId, old.aiVendor, retirement)) conflict(AdminMessage.ADMIN_KEY_CHANGED)
+        val previous = old.copy(
+            status = retirement.to,
+            retireAt = retirement.set[RETIRE_AT],
+            updatedAt = now.toString(),
+            updatedBy = adminId,
+        )
+        pool.upsert(newRow, apiKey)
+        pool.upsert(previous)
+        bump()
+        logger.info { "Admin $adminId rotated platform key ${old.keyId} to ${newRow.keyId} (${previous.status})" }
+        return RotateSystemApiKeyResponse(newRow.toView(), previous.toView())
+    }
+
+    /**
+     * Retires [keyId]: an ACTIVE key becomes RETIRING for the grace period
+     * (default 7 days) and keeps serving until the sweep retires it; with
+     * [RetireSystemApiKeyRequest.now], a grace period of 0, or a key that
+     * serves nothing (STANDBY, INVALID), it is RETIRED at once. Retiring a
+     * retired key, or a RETIRING one without `now`, changes nothing.
+     */
+    suspend fun retire(keyId: String, request: RetireSystemApiKeyRequest, adminId: String): SystemApiKeyView {
+        val graceDays = graceDays(request.graceDays)
+        val row = load(keyId)
+        if (row.status == SystemKeyStatus.RETIRED) return row.toView()
+        if (row.status == SystemKeyStatus.RETIRING && !request.now) return row.toView()
+        val change = retirement(row, graceDays, immediately = request.now, clock.instant(), adminId)
+        val updated = repository.transition(keyId, row.aiVendor, change) ?: conflict(AdminMessage.ADMIN_KEY_CHANGED)
+        pool.upsert(updated)
+        bump()
+        return updated.toView()
+    }
+
+    /**
+     * Moves every RETIRING key past its retireAt to RETIRED: one kindIndex
+     * Query per kind, then one conditional write per due key. Returns how
+     * many it retired. Until it runs, the pool already skips such keys.
+     */
+    suspend fun sweepRetired(): Int {
+        val now = clock.instant().toString()
+        var retired = 0
+        for (kind in SystemKeyKind.entries) {
+            for ((keyId, vendor) in repository.queryRetiringDue(kind, now)) {
+                val updated = repository.transition(
+                    keyId, vendor,
+                    SystemKeyTransition(
+                        from = setOf(SystemKeyStatus.RETIRING),
+                        to = SystemKeyStatus.RETIRED,
+                        set = mapOf(UPDATED_AT to now, UPDATED_BY to PlatformKeyPool.SYSTEM_ACTOR),
+                    ),
+                ) ?: continue
+                pool.upsert(updated)
+                retired++
+            }
+        }
+        if (retired > 0) {
+            bump()
+            logger.info { "Retirement sweep: $retired platform key(s) RETIRED" }
+        }
+        Metrics.count("platform_key_retired_total", retired.toDouble())
+        return retired
+    }
+
+    /** Runs [sweepRetired] a few minutes after boot, then every [interval]. A failed run only logs. */
+    fun startRetirementSweep(
+        appScope: AppScope,
+        interval: Duration = Duration.ofHours(24),
+        firstRunAfter: Duration = Duration.ofMinutes(5),
+    ): Job = appScope.launch {
+        delay(firstRunAfter.toMillis())
+        while (isActive) {
+            try {
+                sweepRetired()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warn { "Retirement sweep failed (${e.javaClass.simpleName}); the next run tries again" }
+            }
+            delay(interval.toMillis())
+        }
+    }
+
     // ─── Model catalog ───────────────────────────────────────────────────────
 
     /**
@@ -338,18 +467,38 @@ class SystemApiKeyService(
     private suspend fun retireNow(keyId: String, adminId: String): SystemApiKey? {
         val row = repository.get(keyId) ?: return null
         if (row.status == SystemKeyStatus.RETIRED) return null
-        val now = clock.instant().toString()
-        val updated = repository.transition(
-            keyId, row.aiVendor,
-            SystemKeyTransition(
-                from = setOf(row.status),
-                to = SystemKeyStatus.RETIRED,
-                set = mapOf(UPDATED_AT to now, UPDATED_BY to adminId),
-            ),
-        ) ?: conflict(AdminMessage.ADMIN_KEY_CHANGED)
+        val change = retirement(row, graceDays = 0, immediately = true, clock.instant(), adminId)
+        val updated = repository.transition(keyId, row.aiVendor, change) ?: conflict(AdminMessage.ADMIN_KEY_CHANGED)
         pool.upsert(updated)
         bump()
         return updated
+    }
+
+    /**
+     * How [row] leaves service: an ACTIVE key with a grace period becomes
+     * RETIRING until now + [graceDays]; anything else is RETIRED now. retireAt
+     * records when it retires or retired.
+     */
+    private fun retirement(
+        row: SystemApiKey,
+        graceDays: Int,
+        immediately: Boolean,
+        now: Instant,
+        adminId: String,
+    ): SystemKeyTransition {
+        val grace = !immediately && graceDays > 0 && row.status == SystemKeyStatus.ACTIVE
+        val retireAt = if (grace) now.plus(Duration.ofDays(graceDays.toLong())) else now
+        return SystemKeyTransition(
+            from = setOf(row.status),
+            to = if (grace) SystemKeyStatus.RETIRING else SystemKeyStatus.RETIRED,
+            set = mapOf(RETIRE_AT to retireAt.toString(), UPDATED_AT to now.toString(), UPDATED_BY to adminId),
+        )
+    }
+
+    private fun graceDays(value: Int?): Int {
+        val days = value ?: DEFAULT_GRACE_DAYS
+        if (days !in 0..MAX_GRACE_DAYS) invalidInput(AdminMessage.ADMIN_KEY_GRACE_DAYS_INVALID, "max" to MAX_GRACE_DAYS)
+        return days
     }
 
     private suspend fun load(keyId: String): SystemApiKey {
@@ -433,14 +582,18 @@ class SystemApiKeyService(
         return label
     }
 
-    /** "<stem>-<nn>", one past the highest number the vendor's keys of [kind] use with [stem]. */
+    /**
+     * "<stem>-<nn>", one past the highest number the vendor's keys of [kind]
+     * use with [stem]; a key labelled [stem] alone counts as 01.
+     */
     private fun nextLabel(kind: SystemKeyKind, vendor: String, stem: String): String {
         val pattern = Regex("^${Regex.escape(stem)}-(\\d{1,4})$")
-        val highest = pool.keys(kind)
-            .filter { it.aiVendor == vendor }
-            .mapNotNull { pattern.find(it.label)?.groupValues?.get(1)?.toIntOrNull() }
-            .maxOrNull() ?: 0
-        return "%s-%02d".format(stem, highest + 1)
+        val labels = pool.keys(kind).filter { it.aiVendor == vendor }.map { it.label }
+        val highest = maxOf(
+            labels.mapNotNull { pattern.find(it)?.groupValues?.get(1)?.toIntOrNull() }.maxOrNull() ?: 0,
+            if (stem in labels) 1 else 0,
+        )
+        return "%s-%02d".format(stem, highest + 1).take(MAX_LABEL_LENGTH)
     }
 
     /** The vendor's message with the key masked, trimmed to one short line. */
@@ -456,6 +609,8 @@ class SystemApiKeyService(
         const val MIN_KEY_LENGTH = 8
         const val MAX_KEY_LENGTH = 1024
         const val MAX_LABEL_LENGTH = 64
+        const val DEFAULT_GRACE_DAYS = 7
+        const val MAX_GRACE_DAYS = 90
         private const val MAX_MODEL_LENGTH = 200
         private const val MAX_DETAIL_LENGTH = 200
         private const val MAX_ECHO = 64
@@ -466,6 +621,8 @@ class SystemApiKeyService(
         private val STORABLE_KINDS = setOf(SystemKeyKind.LLM, SystemKeyKind.EMBEDDING)
         private val SETTABLE = setOf(SystemKeyStatus.ACTIVE, SystemKeyStatus.STANDBY)
         private val REPLACEABLE = setOf(SystemKeyStatus.ACTIVE, SystemKeyStatus.STANDBY, SystemKeyStatus.INVALID)
+        private val ROTATABLE = REPLACEABLE
+        private val NUMBERED_LABEL = Regex("-\\d{1,4}$")
 
         private val LIST_LOAD_WAIT: Duration = Duration.ofSeconds(5)
         private val CATALOG_LOAD_WAIT: Duration = Duration.ofSeconds(30)

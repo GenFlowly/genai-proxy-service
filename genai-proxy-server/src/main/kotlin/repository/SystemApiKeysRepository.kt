@@ -11,11 +11,17 @@ import kotlinx.coroutines.withContext
 import mu.KotlinLogging
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.CancellationReason
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.Put
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.ReturnValue
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
+import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
+import software.amazon.awssdk.services.dynamodb.model.Update
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 
 private val logger = KotlinLogging.logger {}
@@ -62,6 +68,27 @@ class SystemApiKeysRepository(private val dynamoDbClient: DynamoDbClient) {
         }
     }
 
+    /**
+     * The keyId and aiVendor of [kind]'s RETIRING rows whose retireAt is at
+     * or before [nowIso]: one Query on kindIndex (PK kind) with a filter on
+     * status and retireAt, projected to those two attributes. For the daily
+     * retirement sweep.
+     */
+    suspend fun queryRetiringDue(kind: SystemKeyKind, nowIso: String): List<Pair<String, String>> =
+        withContext(Dispatchers.IO) {
+            queryIndex(
+                kind,
+                projection = listOf(KEY_ID, AI_VENDOR),
+                filter = "#fStatus = :retiring AND #fRetireAt <= :now",
+                filterNames = mapOf("#fStatus" to STATUS, "#fRetireAt" to RETIRE_AT),
+                filterValues = mapOf(":retiring" to s(SystemKeyStatus.RETIRING.name), ":now" to s(nowIso)),
+            ).mapNotNull { item ->
+                val keyId = item[KEY_ID]?.s() ?: return@mapNotNull null
+                val vendor = item[AI_VENDOR]?.s() ?: return@mapNotNull null
+                keyId to vendor
+            }
+        }
+
     /** One GetItem on the table key (keyId). [consistent] when a conditional write on the row follows. */
     suspend fun get(keyId: String, consistent: Boolean = true): SystemApiKey? = withContext(Dispatchers.IO) {
         val item = dynamoDbClient.getItem(
@@ -102,6 +129,44 @@ class SystemApiKeysRepository(private val dynamoDbClient: DynamoDbClient) {
      */
     suspend fun transition(keyId: String, aiVendor: String, change: SystemKeyTransition): SystemApiKey? =
         update(keyId, change.from, change.to, aiVendor, change.set, change.remove)
+
+    /**
+     * Rotation in one TransactWriteItems: a PutItem of [newRow]
+     * (attribute_not_exists(keyId)) and an UpdateItem moving [oldKeyId] by
+     * [oldChange] (conditional on its status). Both happen or neither does.
+     * False when a condition failed.
+     */
+    suspend fun rotate(newRow: SystemApiKey, oldKeyId: String, oldVendor: String, oldChange: SystemKeyTransition): Boolean =
+        withContext(Dispatchers.IO) {
+            val update = updateParts(oldKeyId, oldChange.from, oldChange.to, oldVendor, oldChange.set, oldChange.remove)
+            try {
+                dynamoDbClient.transactWriteItems(
+                    TransactWriteItemsRequest.builder().transactItems(
+                        TransactWriteItem.builder().put(
+                            Put.builder()
+                                .tableName(SYSTEM_API_KEYS_TABLE)
+                                .item(toItem(newRow))
+                                .conditionExpression("attribute_not_exists($KEY_ID)")
+                                .build()
+                        ).build(),
+                        TransactWriteItem.builder().update(
+                            Update.builder()
+                                .tableName(SYSTEM_API_KEYS_TABLE)
+                                .key(key(oldKeyId))
+                                .updateExpression(update.expression)
+                                .conditionExpression(update.condition)
+                                .expressionAttributeNames(update.names)
+                                .expressionAttributeValues(update.values)
+                                .build()
+                        ).build(),
+                    ).build()
+                )
+                true
+            } catch (e: TransactionCanceledException) {
+                if (e.cancellationReasons().orEmpty().none { it.isConditionalFailure() }) throw e
+                false
+            }
+        }
 
     private suspend fun update(
         keyId: String,
@@ -178,7 +243,13 @@ class SystemApiKeysRepository(private val dynamoDbClient: DynamoDbClient) {
         )
     }
 
-    private fun queryIndex(kind: SystemKeyKind, projection: List<String>): List<Map<String, AttributeValue>> {
+    private fun queryIndex(
+        kind: SystemKeyKind,
+        projection: List<String>,
+        filter: String? = null,
+        filterNames: Map<String, String> = emptyMap(),
+        filterValues: Map<String, AttributeValue> = emptyMap(),
+    ): List<Map<String, AttributeValue>> {
         val projected = projection.mapIndexed { i, attribute -> "#p$i" to attribute }.toMap()
         val items = mutableListOf<Map<String, AttributeValue>>()
         var startKey: Map<String, AttributeValue>? = null
@@ -188,8 +259,9 @@ class SystemApiKeysRepository(private val dynamoDbClient: DynamoDbClient) {
                 .indexName(SYSTEM_API_KEYS_KIND_INDEX)
                 .keyConditionExpression("#kind = :kind")
                 .projectionExpression(projected.keys.joinToString(", "))
-                .expressionAttributeNames(projected + ("#kind" to KIND))
-                .expressionAttributeValues(mapOf(":kind" to s(kind.name)))
+                .expressionAttributeNames(projected + filterNames + ("#kind" to KIND))
+                .expressionAttributeValues(mapOf(":kind" to s(kind.name)) + filterValues)
+            filter?.let { builder.filterExpression(it) }
             if (!startKey.isNullOrEmpty()) builder.exclusiveStartKey(startKey)
             val response = dynamoDbClient.query(builder.build())
             items += response.items()
@@ -255,6 +327,8 @@ class SystemApiKeysRepository(private val dynamoDbClient: DynamoDbClient) {
         row.updatedAt?.let { put(UPDATED_AT, s(it)) }
         row.updatedBy?.let { put(UPDATED_BY, s(it)) }
     }
+
+    private fun CancellationReason.isConditionalFailure() = code() == "ConditionalCheckFailed"
 
     private fun key(keyId: String) = mapOf(KEY_ID to s(keyId))
 

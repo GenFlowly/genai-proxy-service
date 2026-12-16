@@ -27,6 +27,23 @@ class FakeSystemKeyTable {
             val change = thirdArg<SystemKeyTransition>()
             applyTransition(firstArg(), change)
         }
+        coEvery { repository.rotate(any(), any(), any(), any()) } answers {
+            val newRow = arg<SystemApiKey>(0)
+            val oldKeyId = arg<String>(1)
+            val change = arg<SystemKeyTransition>(3)
+            val old = rows[oldKeyId]
+            if (newRow.keyId in rows || old == null || old.status !in change.from) false
+            else true.also {
+                rows[newRow.keyId] = newRow
+                applyTransition(oldKeyId, change)
+            }
+        }
+        coEvery { repository.queryRetiringDue(any(), any()) } answers {
+            val kind = firstArg<SystemKeyKind>()
+            val now = secondArg<String>()
+            rows.values.filter { it.kind == kind && it.status == com.genflowly.models.SystemKeyStatus.RETIRING && (it.retireAt ?: "~") <= now }
+                .map { it.keyId to it.aiVendor }
+        }
     }
 
     fun applyTransition(keyId: String, change: SystemKeyTransition): SystemApiKey? {

@@ -2190,6 +2190,8 @@
 "serverMessages.ADMIN_KEY_RETIRED" = "Key {{keyId}} is retired";
 "serverMessages.ADMIN_KEY_CHANGED" = "This key changed since it was read. Reload and try again.";
 "serverMessages.ADMIN_KEY_PATCH_EMPTY" = "Name at least one of label, tier, lockedModel or status to change";
+"serverMessages.ADMIN_KEY_NOT_ROTATABLE" = "A {{status}} key can't be rotated";
+"serverMessages.ADMIN_KEY_GRACE_DAYS_INVALID" = "graceDays must be between 0 and {{max}}";
 "serverMessages.AGENT_SYSTEM_READ_ONLY" = "Agent '{{graphId}}' is a shared System agent and is read-only — fork it to edit.";
 "serverMessages.AGENT_NAME_BLANK" = "name must not be blank";
 "serverMessages.AGENT_THINKING_LEVEL_INVALID" = "thinkingLevel must be one of none|low|medium|high";

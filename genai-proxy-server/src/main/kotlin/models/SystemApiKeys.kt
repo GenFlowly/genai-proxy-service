@@ -181,6 +181,30 @@ data class SystemApiKeyPatch(
 }
 
 @Serializable
+data class RotateSystemApiKeyRequest(
+    val apiKey: String,
+    /** Days the replaced key keeps serving as RETIRING; 0 retires it at once. Defaults to 7. */
+    val graceDays: Int? = null,
+) {
+    override fun toString(): String = "RotateSystemApiKeyRequest(apiKey=***, graceDays=$graceDays)"
+}
+
+@Serializable
+data class RetireSystemApiKeyRequest(
+    /** RETIRED at once instead of RETIRING for the grace period. */
+    val now: Boolean = false,
+    val graceDays: Int? = null,
+)
+
+@Serializable
+data class RotateSystemApiKeyResponse(
+    /** The new ACTIVE key. */
+    val key: SystemApiKeyView,
+    /** The key it replaced: RETIRING until the grace period ends, or RETIRED. */
+    val previous: SystemApiKeyView,
+)
+
+@Serializable
 data class ValidateSystemApiKeyResponse(
     val key: SystemApiKeyView,
     val valid: Boolean,

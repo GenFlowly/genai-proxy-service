@@ -260,4 +260,29 @@ class SystemApiKeysRoutesTest {
         assertTrue(response.bodyAsText().contains("\"updateSuccessful\":true"), response.bodyAsText())
         assertEquals("openai", table.rows.values.single().aiVendor)
     }
+
+    @Test
+    fun `rotate returns the new key and the retiring one, and retire works without a body`() = testApplication {
+        setUp()
+        val keyId = json.decodeFromString<SystemApiKeyView>(create().bodyAsText()).keyId
+        val newKey = "sk-good-NEXT-aaaaaaaa"
+
+        val rotated = send("POST", "/api/v1/admin/system-api-keys/$keyId/rotate", """{"apiKey":"$newKey","graceDays":2}""")
+        assertEquals(HttpStatusCode.Created, rotated.status)
+        assertFalse(newKey in rotated.bodyAsText())
+        val body = json.decodeFromString<com.genflowly.models.RotateSystemApiKeyResponse>(rotated.bodyAsText())
+        assertEquals(SystemKeyStatus.RETIRING, body.previous.status)
+        assertEquals(SystemKeyStatus.ACTIVE, body.key.status)
+
+        val retired = send("POST", "/api/v1/admin/system-api-keys/$keyId/retire", """{"now":true}""")
+        assertEquals(SystemKeyStatus.RETIRED, json.decodeFromString<SystemApiKeyView>(retired.bodyAsText()).status)
+        val parked = send("POST", "/api/v1/admin/system-api-keys/${body.key.keyId}/retire")
+        assertEquals(SystemKeyStatus.RETIRING, json.decodeFromString<SystemApiKeyView>(parked.bodyAsText()).status)
+
+        val again = send("POST", "/api/v1/admin/system-api-keys/$keyId/rotate", """{"apiKey":"$newKey"}""")
+        assertEquals(HttpStatusCode.Conflict, again.status)
+        assertEquals("ADMIN_KEY_NOT_ROTATABLE", again.code())
+        assertEquals("ADMIN_KEY_GRACE_DAYS_INVALID", send("POST", "/api/v1/admin/system-api-keys/$keyId/retire", """{"graceDays":-1}""").code())
+        assertEquals(HttpStatusCode.Forbidden, send("POST", "/api/v1/admin/system-api-keys/$keyId/rotate", """{"apiKey":"$newKey"}""", token = USER_TOKEN).status)
+    }
 }

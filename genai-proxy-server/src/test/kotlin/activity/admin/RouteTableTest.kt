@@ -77,6 +77,8 @@ class RouteTableTest {
             "DELETE /api/v1/admin/system-api-keys/{aiVendor}",
             "PATCH /api/v1/admin/system-api-keys/{keyId}",
             "POST /api/v1/admin/system-api-keys/{keyId}/validate",
+            "POST /api/v1/admin/system-api-keys/{keyId}/rotate",
+            "POST /api/v1/admin/system-api-keys/{keyId}/retire",
             "GET /api/v1/admin/audit",
             "GET /api/v1/admin/reports",
             "POST /api/v1/admin/memories/migrate-history",

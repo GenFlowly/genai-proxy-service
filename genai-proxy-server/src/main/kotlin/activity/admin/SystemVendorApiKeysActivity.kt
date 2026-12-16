@@ -8,6 +8,8 @@ import com.genflowly.messages.errorResponse
 import com.genflowly.messages.params
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.CreateSystemApiKeyRequest
+import com.genflowly.models.RetireSystemApiKeyRequest
+import com.genflowly.models.RotateSystemApiKeyRequest
 import com.genflowly.models.StoreSystemVendorApiKeyRequest
 import com.genflowly.models.StoreSystemVendorApiKeyResponse
 import com.genflowly.models.StoreSystemVendorConfigRequest
@@ -27,6 +29,7 @@ import io.github.smiley4.ktoropenapi.post
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.receive
+import io.ktor.server.request.receiveText
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import kotlinx.coroutines.CancellationException
@@ -117,6 +120,25 @@ fun Route.registerSystemVendorApiKeysRoutes(
             call.respondingKeyErrors("Failed to validate system API key") {
                 val keyId = call.parameters["keyId"].orEmpty()
                 call.respond(systemApiKeyService.validate(keyId, call.adminCustomerId))
+            }
+        }
+
+        post(Routes.ADMIN_SYSTEM_API_KEY_ROTATE, { hidden = true }) {
+            call.respondingKeyErrors("Failed to rotate system API key") {
+                val keyId = call.parameters["keyId"].orEmpty()
+                val request = call.receive<RotateSystemApiKeyRequest>()
+                val rotated = withKeyRedacted(request.apiKey) { systemApiKeyService.rotate(keyId, request, call.adminCustomerId) }
+                call.respond(HttpStatusCode.Created, rotated)
+            }
+        }
+
+        post(Routes.ADMIN_SYSTEM_API_KEY_RETIRE, { hidden = true }) {
+            call.respondingKeyErrors("Failed to retire system API key") {
+                val keyId = call.parameters["keyId"].orEmpty()
+                val text = call.receiveText()
+                val request = if (text.isBlank()) RetireSystemApiKeyRequest()
+                else bodyJson.decodeFromString(RetireSystemApiKeyRequest.serializer(), text)
+                call.respond(systemApiKeyService.retire(keyId, request, call.adminCustomerId))
             }
         }
 

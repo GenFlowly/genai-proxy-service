@@ -395,6 +395,8 @@ fun Application.module() {
     // after the one-time move of the old SystemVendorApiKeys rows.
     val systemApiKeysMigration = get<com.genflowly.service.SystemApiKeysMigration>()
     get<com.genflowly.service.PlatformKeyPool>().start { systemApiKeysMigration.run() }
+    // RETIRING platform keys past their grace period become RETIRED, daily.
+    systemApiKeyService.startRetirementSweep(get())
 
     // Refresh the AIModelCatalog table (per-model token limits, fetched from the
     // vendors with the system API keys) once at startup, then every 24 hours.
