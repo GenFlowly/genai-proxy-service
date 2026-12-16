@@ -1,0 +1,41 @@
+{
+  "about": "Which AIModelCatalog row prices a model id. Read by two tests that must agree: genai-proxy-server ModelCatalogLookupCasesTest (ModelCatalogService.getCatalogEntry) and encoding-library test_llm_pricing.py (embedding_pricing.get_llm_cost_usd). catalog: the rows each vendor (stored AIVendor name) has. catalogModel: the row the lookup lands on, null when none prices the model.",
+  "catalog": {
+    "CLAUDE": [
+      "claude-opus-4-5-20250801",
+      "claude-opus-4-5-20251101",
+      "claude-opus-4-5-latest",
+      "claude-sonnet-4-5",
+      "claude-sonnet-4-5-20250929"
+    ],
+    "OPENAI": [
+      "gpt-4.1-20250414",
+      "gpt-4o",
+      "gpt-4o-2024-08-06",
+      "gpt-4o-mini-2024-07-18",
+      "gpt-5.4-nano",
+      "gpt-5.4-nano-2026-03-01"
+    ],
+    "GEMINI": [
+      "gemini-2.5-flash"
+    ],
+    "xai": [
+      "grok-4-20250709"
+    ]
+  },
+  "cases": [
+    {"vendor": "CLAUDE", "model": "claude-opus-4-5", "catalogModel": "claude-opus-4-5-20251101"},
+    {"vendor": "CLAUDE", "model": "claude-opus-4-5-20250801", "catalogModel": "claude-opus-4-5-20250801"},
+    {"vendor": "CLAUDE", "model": "claude-sonnet-4-5", "catalogModel": "claude-sonnet-4-5"},
+    {"vendor": "CLAUDE", "model": "claude-opus-4", "catalogModel": null},
+    {"vendor": "OPENAI", "model": "gpt-5.4-nano-2026-03-01", "catalogModel": "gpt-5.4-nano-2026-03-01"},
+    {"vendor": "OPENAI", "model": "gpt-5.4-nano-2026-04-01", "catalogModel": null},
+    {"vendor": "OPENAI", "model": "gpt-4.1", "catalogModel": "gpt-4.1-20250414"},
+    {"vendor": "OPENAI", "model": "gpt-4o", "catalogModel": "gpt-4o"},
+    {"vendor": "OPENAI", "model": "gpt-4o-mini", "catalogModel": null},
+    {"vendor": "OPENAI", "model": "claude-opus-4-5", "catalogModel": null},
+    {"vendor": "GEMINI", "model": "gemini-2.5-flash", "catalogModel": "gemini-2.5-flash"},
+    {"vendor": "GEMINI", "model": "gemini-2.5-pro", "catalogModel": null},
+    {"vendor": "xai", "model": "grok-4", "catalogModel": "grok-4-20250709"}
+  ]
+}
