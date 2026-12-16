@@ -135,11 +135,22 @@ class VectorDbWriteTests(unittest.TestCase):
 
 
 class EmbeddingCallTests(unittest.TestCase):
+    def setUp(self):
+        patch = mock.patch.object(usage_tracking, "_IN_LAMBDA", True)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    @staticmethod
+    def rollup_write(table):
+        writes = [c.kwargs for c in table.update_item.call_args_list if "#embedding#" in c.kwargs["Key"]["usageDate"]]
+        assert len(writes) == 1, writes
+        return writes[0]
+
     def test_the_rollup_row_gets_the_calls_beside_tokens_and_cost(self):
         with mock.patch.object(usage_tracking, "customer_api_usage_table") as table:
             usage_tracking.record_embedding_usage("CU1", "VOYAGE", "voyage-3.5", 120, 0.0001, request_count=3)
 
-        kwargs = table.update_item.call_args.kwargs
+        kwargs = self.rollup_write(table)
         self.assertIn("requestCount :calls", kwargs["UpdateExpression"])
         self.assertIn("totalTokens :tokens", kwargs["UpdateExpression"])
         self.assertEqual(kwargs["ExpressionAttributeValues"][":calls"], 3)
@@ -148,7 +159,7 @@ class EmbeddingCallTests(unittest.TestCase):
     def test_one_call_by_default(self):
         with mock.patch.object(usage_tracking, "customer_api_usage_table") as table:
             usage_tracking.record_embedding_usage("CU1", "VOYAGE", "voyage-3.5", 5, None)
-        self.assertEqual(table.update_item.call_args.kwargs["ExpressionAttributeValues"][":calls"], 1)
+        self.assertEqual(self.rollup_write(table)["ExpressionAttributeValues"][":calls"], 1)
 
     def test_voyage_counts_every_api_call_of_an_embedding(self):
         responses = [SimpleNamespace(embeddings=[[0.1]], total_tokens=n) for n in (10, 20, 30)]
@@ -170,7 +181,8 @@ class EmbeddingCallTests(unittest.TestCase):
                 mock.patch("encoding_library.utils.embedding_pricing.get_embedding_cost_per_mtok", return_value=None):
             embedding_utils.create_embeddings(["a", "b"], encoder, customer_id="CU1")
 
-        record.assert_called_once_with("CU1", "VOYAGE", "voyage-context-3", 40, None, request_count=1)
+        record.assert_called_once_with(
+            "CU1", "VOYAGE", "voyage-context-3", 40, None, request_count=1, platform_key_id=None)
 
 
 class VoyageBatchTests(unittest.TestCase):

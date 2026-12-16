@@ -1,10 +1,11 @@
 import atexit
 import os
 import logging
+import queue
 import threading
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Optional
+from typing import Callable, Optional
 
 import boto3
 
@@ -15,6 +16,15 @@ dynamodb = boto3.resource('dynamodb', region_name=region_name)
 
 CUSTOMER_API_USAGE_TABLE_NAME = os.environ.get('CUSTOMER_API_USAGE_TABLE', 'CustomerAIUsage')
 customer_api_usage_table = dynamodb.Table(CUSTOMER_API_USAGE_TABLE_NAME)
+
+SYSTEM_API_KEY_USAGE_TABLE_NAME = os.environ.get('SYSTEM_API_KEY_USAGE_TABLE', 'SystemApiKeyUsage')
+system_api_key_usage_table = dynamodb.Table(SYSTEM_API_KEY_USAGE_TABLE_NAME)
+
+# The FREE cap counter items (see utils.paygo): "cap#YYYY-MM-DD" and
+# "cap#YYYY-MM", costUsd and requestCount, kept with ADD.
+_CAP_PREFIX = "cap#"
+# The proxy's SystemApiKeyUsageRepository cuts model names at this length.
+_MAX_MODEL_LENGTH = 200
 
 
 def _today_iso() -> str:
@@ -28,6 +38,7 @@ def record_embedding_usage(
     total_tokens: Optional[int],
     cost_usd: Optional[float],
     request_count: int = 1,
+    platform_key_id: Optional[str] = None,
 ) -> None:
     """
     Fans one embedding call's usage into the CustomerAIUsage rollup — the
@@ -35,12 +46,33 @@ def record_embedding_usage(
     UsageRollupRepository.incrementLlmUsage, same composite-sort-key scheme:
     "{date}#embedding#{vendor}#{model}". request_count is how many requests
     the vendor served: the API calls a create_embeddings made, or the items
-    of a finished batch job. Best-effort: never let a usage write failure
-    break the embedding call it's instrumenting.
+    of a finished batch job.
+
+    The same requests and cost also go to the customer's FREE cap counters
+    ("cap#YYYY-MM-DD", "cap#YYYY-MM"), for every customer whatever their
+    class, and, when a platform key served the call, to that key's
+    SystemApiKeyUsage day (the shapes the proxy writes). The rollup row is
+    written at once; the other writes too in a Lambda, and off the caller's
+    thread in a long-running server. Best-effort: never let a usage write
+    failure break the embedding call it's instrumenting.
     """
     if not customer_id or not vendor or not model:
         return
-    sort_key = f"{_today_iso()}#embedding#{vendor}#{model}"
+    day = _today_iso()
+    calls = max(int(request_count), 1)
+    cost = Decimal(str(cost_usd)) if cost_usd is not None else None
+    _write_embedding_rollup(customer_id, day, vendor, model, total_tokens, cost, calls)
+    _after(lambda: _add_cap_usage(customer_id, day, calls, cost))
+    if platform_key_id:
+        _after(lambda: _add_key_usage(platform_key_id, day, model, total_tokens, calls, cost))
+
+
+def _write_embedding_rollup(
+    customer_id: str, day: str, vendor: str, model: str, total_tokens: Optional[int],
+    cost: Optional[Decimal], calls: int,
+) -> None:
+    """One UpdateItem on the table key (customerId, "{day}#embedding#{vendor}#{model}")."""
+    sort_key = f"{day}#embedding#{vendor}#{model}"
 
     update_expression_parts = ["SET #cat = :cat, #ven = :ven, #d3 = :d3"]
     add_parts = ["requestCount :calls"]
@@ -49,17 +81,17 @@ def record_embedding_usage(
         ":cat": "embedding",
         ":ven": vendor,
         ":d3": model,
-        ":calls": max(int(request_count), 1),
+        ":calls": calls,
     }
     if total_tokens:
         add_parts.append("totalTokens :tokens")
         values[":tokens"] = int(total_tokens)
-    if cost_usd is not None:
+    if cost is not None:
         add_parts.append("costUsd :cost")
         # boto3's resource-level Table API rejects native floats for Number
         # attributes ("Float types are not supported. Use Decimal types
         # instead.") — str() first avoids binary-float representation noise.
-        values[":cost"] = Decimal(str(cost_usd))
+        values[":cost"] = cost
 
     update_expression_parts.append(f"ADD {', '.join(add_parts)}")
 
@@ -75,6 +107,121 @@ def record_embedding_usage(
             "Failed to record embedding usage for customer=%s vendor=%s model=%s",
             customer_id, vendor, model, exc_info=True,
         )
+
+
+def _add_cap_usage(customer_id: str, day: str, calls: int, cost: Optional[Decimal]) -> None:
+    """ADDs the requests (and the cost, when priced) to the customer's two
+    cap counters: one UpdateItem each on the table key (customerId,
+    "cap#{day}") and (customerId, "cap#{month}"), as the proxy's
+    UsageRollupRepository.addCapUsage does. The first ADD creates the item."""
+    add = "#count :n"
+    names = {"#count": "requestCount"}
+    values: dict = {":n": calls}
+    if cost is not None:
+        add += ", #cost :cost"
+        names["#cost"] = "costUsd"
+        values[":cost"] = cost
+    for sort_key in (f"{_CAP_PREFIX}{day}", f"{_CAP_PREFIX}{day[:7]}"):
+        try:
+            customer_api_usage_table.update_item(
+                Key={'customerId': customer_id, 'usageDate': sort_key},
+                UpdateExpression=f"ADD {add}",
+                ExpressionAttributeNames=names,
+                ExpressionAttributeValues=values,
+            )
+        except Exception:
+            logger.warning("Failed to add FREE cap usage to %s for customer=%s", sort_key, customer_id, exc_info=True)
+
+
+def _add_key_usage(
+    key_id: str, day: str, model: str, total_tokens: Optional[int], calls: int, cost: Optional[Decimal]
+) -> None:
+    """ADDs one embedding call to a platform key's day in SystemApiKeyUsage:
+    one UpdateItem on the table key (keyId, usageDate "YYYY-MM-DD"), the
+    totals and the same counters per model ("model#<model>#<counter>"),
+    every name through a placeholder, as the proxy's
+    SystemApiKeyUsageRepository.add does. Embedding tokens are input tokens."""
+    model = model[:_MAX_MODEL_LENGTH]
+    names: dict = {}
+    values: dict = {}
+    adds = []
+
+    def add(counter: str, value) -> None:
+        i = len(names) // 2
+        names[f"#t{i}"] = counter
+        names[f"#m{i}"] = f"model#{model}#{counter}"
+        values[f":v{i}"] = value
+        adds.append(f"#t{i} :v{i}")
+        adds.append(f"#m{i} :v{i}")
+
+    add("requestCount", calls)
+    if total_tokens:
+        add("inputTokens", int(total_tokens))
+    if cost is not None:
+        add("costUsd", cost)
+    try:
+        system_api_key_usage_table.update_item(
+            Key={'keyId': key_id, 'usageDate': day},
+            UpdateExpression="ADD " + ", ".join(adds),
+            ExpressionAttributeNames=names,
+            ExpressionAttributeValues=values,
+        )
+    except Exception:
+        logger.warning("Usage of platform key %s not recorded", key_id, exc_info=True)
+
+
+class _BackgroundWrites:
+    """Usage writes a long-running server makes off the caller's thread: one
+    daemon thread drains a bounded queue in order. A full queue runs the
+    write on the caller's thread instead of dropping it; what is queued at
+    exit is written by an atexit hook."""
+
+    def __init__(self, max_pending: int = 10_000):
+        self._queue: "queue.Queue[Callable[[], None]]" = queue.Queue(maxsize=max_pending)
+        self._lock = threading.Lock()
+        self._thread: Optional[threading.Thread] = None
+
+    def submit(self, write: Callable[[], None]) -> None:
+        try:
+            self._queue.put_nowait(write)
+        except queue.Full:
+            write()
+            return
+        with self._lock:
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._run, name="usage-writes", daemon=True)
+                self._thread.start()
+
+    def _run(self) -> None:
+        while True:
+            write = self._queue.get()
+            try:
+                write()
+            except Exception:
+                logger.warning("A usage write failed", exc_info=True)
+            finally:
+                self._queue.task_done()
+
+    def drain(self) -> None:
+        while True:
+            try:
+                write = self._queue.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                write()
+            except Exception:
+                logger.warning("A usage write failed", exc_info=True)
+            finally:
+                self._queue.task_done()
+
+
+def _after(write: Callable[[], None]) -> None:
+    """Runs a usage write at once in a Lambda, else off the caller's thread."""
+    if _IN_LAMBDA:
+        write()
+    else:
+        _background_writes.submit(write)
 
 
 # Vector DB rows have no real per-request vendor price (the customer's own
@@ -186,6 +333,8 @@ class _VectorDbOpCounter:
 
 _vector_db_ops = _VectorDbOpCounter()
 atexit.register(flush_vector_db_ops)
+_background_writes = _BackgroundWrites()
+atexit.register(_background_writes.drain)
 
 
 # Web search credits (Tavily) have no real per-request vendor price exposed

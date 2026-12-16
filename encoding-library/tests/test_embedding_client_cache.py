@@ -144,7 +144,7 @@ def test_missing_key_still_raises():
 def test_for_customer_fetches_hf_token_for_standard_voyage(monkeypatch, fake_tokenizer_loads):
     hf_calls = []
     monkeypatch.setattr(
-        vendor_keys, "get_customer_embedding_key", lambda cid, mt: "pa-key-1"
+        vendor_keys, "resolve_embedding_key", lambda cid, mt, mn=None: vendor_keys.EmbeddingKey("pa-key-1")
     )
     monkeypatch.setattr(
         vendor_keys,
@@ -158,7 +158,7 @@ def test_for_customer_fetches_hf_token_for_standard_voyage(monkeypatch, fake_tok
 
 def test_for_customer_skips_hf_token_for_openai(monkeypatch):
     monkeypatch.setattr(
-        vendor_keys, "get_customer_embedding_key", lambda cid, mt: "sk-key-1"
+        vendor_keys, "resolve_embedding_key", lambda cid, mt, mn=None: vendor_keys.EmbeddingKey("sk-key-1")
     )
 
     def fail(cid):

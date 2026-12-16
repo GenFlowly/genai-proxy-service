@@ -3,15 +3,24 @@ import logging
 import math
 import threading
 from collections import OrderedDict
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
+
+from encoding_library.utils.paygo import LimitReached, NoPlatformKey
+from encoding_library.utils.platform_keys import report_failure as report_platform_key_failure
 
 logger = logging.getLogger(__name__)
 
 
 class EmbeddingKeyMissing(Exception):
     """A hosted embedding model was requested without an API key for its
-    provider. Hosted embeddings run exclusively on the customer's own key
-    (CustomerVendorApiKeys) — there is no platform-wide fallback."""
+    provider: the customer stored none and may not use platform keys, or
+    (the subclasses) a PAYGO customer is at a FREE cap or no platform key
+    serves them. `code` and `params` name the subclasses' server message;
+    None for a plain missing key."""
+
+    code: Optional[str] = None
+    params: Dict[str, str] = {}
 
     def __init__(self, provider: str):
         self.provider = provider
@@ -19,6 +28,26 @@ class EmbeddingKeyMissing(Exception):
             f"No API key available for embedding provider '{provider}' — "
             "the customer has not stored one."
         )
+
+
+class EmbeddingLimitReached(EmbeddingKeyMissing, LimitReached):
+    """A PAYGO FREE customer at a FREE cap: nothing is embedded until it resets."""
+
+    code = LimitReached.code
+
+    def __init__(self, provider: str, cap: str, resets_at: datetime):
+        LimitReached.__init__(self, cap, resets_at)
+        self.provider = provider
+
+
+class EmbeddingNoPlatformKey(EmbeddingKeyMissing, NoPlatformKey):
+    """A PAYGO embedding no platform key of the provider, tier and model serves."""
+
+    code = NoPlatformKey.code
+
+    def __init__(self, provider: str):
+        NoPlatformKey.__init__(self, provider)
+        self.provider = provider
 
 
 class VoyageContextualizedEmbeddings:
@@ -99,13 +128,18 @@ class VoyageContextualizedEmbeddings:
 _CLIENT_CACHE_MAX = 32
 _client_cache: "OrderedDict[tuple, Any]" = OrderedDict()
 _client_cache_lock = threading.Lock()
+# id(client) -> (client, platform key id) for the cached clients built on a
+# platform key, kept in step with _client_cache (an evicted client leaves it
+# too), so create_embeddings can attribute a call's usage to the key. The
+# stored client is compared by identity, so a reused id never matches.
+_platform_key_of_client: Dict[int, Tuple[Any, str]] = {}
 
 
 def _sha256(value: Optional[str]) -> str:
     return hashlib.sha256((value or "").encode("utf-8")).hexdigest()
 
 
-def _cached_client(cache_key: tuple, build) -> Any:
+def _cached_client(cache_key: tuple, build, platform_key_id: Optional[str] = None) -> Any:
     with _client_cache_lock:
         client = _client_cache.get(cache_key)
         if client is not None:
@@ -119,9 +153,20 @@ def _cached_client(cache_key: tuple, build) -> Any:
         if existing is not None:
             return existing
         _client_cache[cache_key] = client
+        if platform_key_id:
+            _platform_key_of_client[id(client)] = (client, platform_key_id)
         while len(_client_cache) > _CLIENT_CACHE_MAX:
-            _client_cache.popitem(last=False)
+            _, evicted = _client_cache.popitem(last=False)
+            _platform_key_of_client.pop(id(evicted), None)
     return client
+
+
+def platform_key_of(encoder: Any) -> Optional[str]:
+    """The platform key id an encoder from get_embedding_model_for_customer
+    embeds on, or None for a customer's own key or a local model."""
+    with _client_cache_lock:
+        entry = _platform_key_of_client.get(id(encoder))
+    return entry[1] if entry is not None and entry[0] is encoder else None
 
 
 def _attach_voyage_tokenizer(embeddings: Any, model: str, hf_token: Optional[str]) -> None:
@@ -160,6 +205,7 @@ def get_embedding_model(
     model_name_str: Optional[str] = None,
     api_key: Optional[str] = None,
     hf_token: Optional[str] = None,
+    platform_key_id: Optional[str] = None,
 ) -> Any:
     """
     Returns the appropriate Langchain embedding model, cached per
@@ -167,11 +213,13 @@ def get_embedding_model(
     sentence-transformer / all-MiniLM-L6-v2 if not specified.
 
     Hosted providers (voyage/openai) embed on the given api_key — the
-    customer's own, never an environment variable; raises EmbeddingKeyMissing
-    without one. hf_token (optional, also the customer's own) authenticates
-    Voyage tokenizer downloads from the HF Hub. Local sentence-transformer
-    models ignore both and are not cached here — consumers cache those per
-    model, they are keyless so cross-customer reuse is safe.
+    customer's own or a platform key (then `platform_key_id` names it and
+    platform_key_of reads it back off the client), never an environment
+    variable; raises EmbeddingKeyMissing without one. hf_token (optional,
+    the customer's own) authenticates Voyage tokenizer downloads from the HF
+    Hub. Local sentence-transformer models ignore all three and are not
+    cached here — consumers cache those per model, they are keyless so
+    cross-customer reuse is safe.
     """
     from encoding_library.utils.model_registry import resolve_model, is_contextualized_model
     model_type, model_name = resolve_model(model_type_str, model_name_str)
@@ -184,16 +232,16 @@ def get_embedding_model(
     if not api_key:
         raise EmbeddingKeyMissing(model_type)
 
-    cache_key = (model_type, model_name, _sha256(api_key), _sha256(hf_token))
+    cache_key = (model_type, model_name, _sha256(api_key), _sha256(hf_token), platform_key_id)
 
     if model_type == "openai":
         from langchain_openai import OpenAIEmbeddings
         return _cached_client(
-            cache_key, lambda: OpenAIEmbeddings(model=model_name, api_key=api_key)
+            cache_key, lambda: OpenAIEmbeddings(model=model_name, api_key=api_key), platform_key_id
         )
     if is_contextualized_model(model_name):
         return _cached_client(
-            cache_key, lambda: VoyageContextualizedEmbeddings(model=model_name, api_key=api_key)
+            cache_key, lambda: VoyageContextualizedEmbeddings(model=model_name, api_key=api_key), platform_key_id
         )
     from langchain_voyageai import VoyageAIEmbeddings
 
@@ -202,7 +250,7 @@ def get_embedding_model(
         _attach_voyage_tokenizer(client, model_name, hf_token)
         return client
 
-    return _cached_client(cache_key, _build_voyage)
+    return _cached_client(cache_key, _build_voyage, platform_key_id)
 
 
 def get_embedding_model_for_customer(
@@ -211,23 +259,31 @@ def get_embedding_model_for_customer(
     model_name_str: Optional[str] = None,
 ) -> Any:
     """
-    get_embedding_model with credentials resolved per call from the customer's
-    stored rows (CustomerVendorApiKeys, KMS-decrypted): the provider api_key,
-    plus the optional Hugging Face token for standard Voyage models (the only
-    path that downloads a tokenizer). Per-call resolution keeps rotation
-    immediate — a changed key simply misses the client cache. Raises
-    EmbeddingKeyMissing when a hosted model is requested and the customer has
-    no key for its provider.
+    get_embedding_model with credentials resolved per call
+    (vendor_keys.resolve_embedding_key): the customer's own key, or for a
+    PAYGO customer without one an EMBEDDING platform key of their tier for
+    exactly this model; plus the customer's optional Hugging Face token for
+    standard Voyage models (the only path that downloads a tokenizer).
+    Per-call resolution keeps rotation immediate — a changed key simply
+    misses the client cache. Raises EmbeddingKeyMissing when a hosted model
+    is requested and no key serves it: EmbeddingLimitReached for a PAYGO
+    FREE customer at a FREE cap, EmbeddingNoPlatformKey when no platform key
+    fits.
     """
     from encoding_library.utils.model_registry import is_contextualized_model, resolve_model
-    from encoding_library.utils.vendor_keys import get_customer_embedding_key, get_customer_hf_token
+    from encoding_library.utils.vendor_keys import get_customer_hf_token, resolve_embedding_key
 
     model_type, model_name = resolve_model(model_type_str, model_name_str)
-    api_key = get_customer_embedding_key(customer_id, model_type)
+    key = resolve_embedding_key(customer_id, model_type, model_name)
     hf_token = None
     if model_type == "voyage" and not is_contextualized_model(model_name):
         hf_token = get_customer_hf_token(customer_id)
-    return get_embedding_model(model_type, model_name, api_key=api_key, hf_token=hf_token)
+    return get_embedding_model(
+        model_type, model_name,
+        api_key=key.api_key if key else None,
+        hf_token=hf_token,
+        platform_key_id=key.platform_key_id if key else None,
+    )
 
 def create_chunks(
     text_to_encode: str,
@@ -316,7 +372,7 @@ def _embed_voyage_with_usage(encoder: Any, chunks: List[str]) -> Tuple[List[List
 
 def _record_embedding_usage_safe(
     customer_id: Optional[str], vendor: Optional[str], model: Optional[str], total_tokens: Optional[int],
-    calls: int = 1,
+    calls: int = 1, platform_key_id: Optional[str] = None,
 ) -> None:
     if not customer_id or not vendor or not model:
         return
@@ -329,7 +385,10 @@ def _record_embedding_usage_safe(
             if total_tokens is not None and cost_per_mtok is not None
             else None
         )
-        record_embedding_usage(customer_id, vendor, model, total_tokens, cost_usd, request_count=calls)
+        record_embedding_usage(
+            customer_id, vendor, model, total_tokens, cost_usd,
+            request_count=calls, platform_key_id=platform_key_id,
+        )
     except Exception:
         logger.warning("Failed to record embedding usage (customer=%s)", customer_id, exc_info=True)
 
@@ -349,7 +408,8 @@ def create_embeddings(
     length-safe batching (_get_len_safe_embeddings) that would be risky to
     reimplement just for usage capture; a future pass could add tiktoken-based
     estimation instead of bypassing it. Local sentence-transformer models have
-    no cost and are never instrumented.
+    no cost and are never instrumented. An encoder built on a platform key
+    (platform_key_of) adds the call to that key's usage too.
     """
     if not chunks:
         return []
@@ -368,19 +428,25 @@ def create_embeddings(
     except ImportError:
         pass
 
-    if is_voyage_langchain:
-        vendor, model = "VOYAGE", encoder.model
-        embeddings, total_tokens, calls = _embed_voyage_with_usage(encoder, chunks)
-    elif isinstance(encoder, VoyageContextualizedEmbeddings):
-        vendor, model = "VOYAGE", encoder.model
-        embeddings, total_tokens = encoder._call_with_usage([chunks], input_type="document")
-        embeddings = embeddings[0]
-    else:
-        # OpenAI hosted + local sentence-transformer path: native langchain
-        # API, no usage capture (see docstring).
-        embeddings = retry_call(encoder.embed_documents, chunks, operation="embedding")
+    platform_key_id = platform_key_of(encoder)
+    try:
+        if is_voyage_langchain:
+            vendor, model = "VOYAGE", encoder.model
+            embeddings, total_tokens, calls = _embed_voyage_with_usage(encoder, chunks)
+        elif isinstance(encoder, VoyageContextualizedEmbeddings):
+            vendor, model = "VOYAGE", encoder.model
+            embeddings, total_tokens = encoder._call_with_usage([chunks], input_type="document")
+            embeddings = embeddings[0]
+        else:
+            # OpenAI hosted + local sentence-transformer path: native langchain
+            # API, no usage capture (see docstring).
+            embeddings = retry_call(encoder.embed_documents, chunks, operation="embedding")
+    except Exception as e:
+        if platform_key_id:
+            report_platform_key_failure(platform_key_id, e, "an embedding")
+        raise
 
-    _record_embedding_usage_safe(customer_id, vendor, model, total_tokens, calls)
+    _record_embedding_usage_safe(customer_id, vendor, model, total_tokens, calls, platform_key_id)
 
     # Format result
     result = []

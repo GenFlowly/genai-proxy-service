@@ -10,6 +10,7 @@ never a platform-wide environment variable.
 """
 import json
 import logging
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
@@ -129,19 +130,35 @@ def parse_batch_results(jsonl_content: str) -> Tuple[Dict[str, List[float]], Opt
 
 
 def parse_batch_results_counted(jsonl_content: str) -> Tuple[Dict[str, List[float]], Optional[int], int]:
+    """parse_batch_results_itemized summed over the job's items: (vectors,
+    total_tokens or None when no line carried any, requests)."""
+    vectors, per_item = parse_batch_results_itemized(jsonl_content)
+    tokens = [t for t, _ in per_item.values() if t is not None]
+    return vectors, (sum(tokens) if tokens else None), sum(r for _, r in per_item.values())
+
+
+_ITEM_INDEX = re.compile(r"^b(\d+)")
+
+
+def parse_batch_results_itemized(
+    jsonl_content: str,
+) -> Tuple[Dict[str, List[float]], Dict[int, Tuple[Optional[int], int]]]:
     """
     Parse the output JSONL into ({"b{bi}c{ci}": embedding vector},
-    total_tokens, requests), requests being the lines the job served (one
-    per embeddings request it ran), which the usage rollup counts as the
-    job's calls.
+    {bi: (tokens, requests)}): per item of the job (the bi of its custom_id),
+    the tokens its lines used (None when none of them carried a count) and
+    its requests, the lines the job served for it (one per embeddings
+    request it ran), which the usage rollup counts as calls. A job on a
+    platform key holds several customers' items, so their usage is split by
+    item.
 
-    total_tokens sums each line's response.body.usage.total_tokens — the same
+    Tokens are each line's response.body.usage.total_tokens — the same
     field the (non-batch) voyageai SDK reads off a live embeddings/
     contextualized-embeddings response, since a batch line's body is that same
     per-request API response shape. Not verified against a live batch
     response at the time this was written: if a line's body has no "usage"
-    field, it's simply not counted (total_tokens may end up None if NO line
-    carries one) rather than raising — a missing token count must never
+    field, it's simply not counted (an item's tokens stay None if none of
+    its lines carries one) rather than raising — a missing token count must never
     break result parsing.
 
     Lines with a non-200 response or an error are skipped (and logged).
@@ -153,9 +170,7 @@ def parse_batch_results_counted(jsonl_content: str) -> Tuple[Dict[str, List[floa
       "b{bi}c{ci}" keys so downstream mapping is identical for both.
     """
     vectors: Dict[str, List[float]] = {}
-    total_tokens = 0
-    saw_tokens = False
-    requests = 0
+    per_item: Dict[int, Tuple[Optional[int], int]] = {}
     for line in jsonl_content.splitlines():
         line = line.strip()
         if not line:
@@ -170,13 +185,15 @@ def parse_batch_results_counted(jsonl_content: str) -> Tuple[Dict[str, List[floa
         if record.get("error") or response.get("status_code") != 200:
             logger.warning(f"Batch request {custom_id} failed: {record.get('error') or response.get('status_code')}")
             continue
-        requests += 1
         body = response.get("body") or {}
         data = body.get("data") or []
         line_tokens = (body.get("usage") or {}).get("total_tokens")
+        match = _ITEM_INDEX.match(custom_id or "")
+        bi = int(match.group(1)) if match else -1
+        tokens, requests = per_item.get(bi, (None, 0))
         if line_tokens is not None:
-            total_tokens += line_tokens
-            saw_tokens = True
+            tokens = (tokens or 0) + line_tokens
+        per_item[bi] = (tokens, requests + 1)
         if not custom_id or not data:
             continue
         first = data[0]
@@ -187,4 +204,4 @@ def parse_batch_results_counted(jsonl_content: str) -> Tuple[Dict[str, List[floa
                 vectors[f"{custom_id}c{ci}"] = item.get("embedding")
         else:
             vectors[custom_id] = first.get("embedding")
-    return vectors, (total_tokens if saw_tokens else None), requests
+    return vectors, per_item
