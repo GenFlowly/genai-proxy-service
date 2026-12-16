@@ -1,23 +1,31 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { InstructionEditor } from '@genflowly/component-library'
+import { InstructionEditor, PillButton, StatusPill } from '@genflowly/component-library'
 import { queries } from '../api/queries'
-import {
-    createInstruction,
-    deleteInstruction,
-    shareInstructionPublic,
-} from '../services/instructionsService'
+import { versionsOf } from '../lib/instructions'
+import { createInstruction, deleteInstruction, shareInstructionPublic } from '../services/instructionsService'
+import { ErrorCard, LoadingCard } from '../components/LoadState'
 import AdminPage from '../shell/AdminPage'
+import SubBar from '../shell/SubBar'
 import { useConfirm } from '../shell/ConfirmContext'
+import { useShell } from '../shell/ShellContext'
 import { useToast } from '../shell/ToastContext'
+import styles from './InstructionDetailPage.module.css'
 
+/**
+ * One public instruction in the library's InstructionEditor: its versions on the left (a
+ * dropdown on a phone, where the board draws the editor editable), the name and the text. Saving
+ * stores a new version and shares it with everyone; earlier versions stay readable and keep
+ * working for agents pinned to them.
+ */
 export default function InstructionDetailPage() {
     const navigate = useNavigate()
     const queryClient = useQueryClient()
     const confirm = useConfirm()
+    const { isPhone } = useShell()
     const { showToast, showError } = useToast()
-    const { instructionId } = useParams<{ instructionId: string }>()
+    const { instructionId = '' } = useParams<{ instructionId: string }>()
     const isNew = instructionId === 'new'
 
     const [name, setName] = useState('')
@@ -26,14 +34,12 @@ export default function InstructionDetailPage() {
     const [selectedVersion, setSelectedVersion] = useState<number | null>(null)
     const instructionsQuery = useQuery({ ...queries.instructions(), enabled: !isNew })
 
-    // Version history of the loaded instruction, newest first
-    const versions = useMemo(() => {
-        if (isNew || !instructionsQuery.data) return []
-        return instructionsQuery.data.instructions
-            .filter((i) => i.id === instructionId)
-            .sort((a, b) => b.version - a.version)
-    }, [isNew, instructionsQuery.data, instructionId])
+    const versions = useMemo(
+        () => (isNew ? [] : versionsOf(instructionsQuery.data?.instructions, instructionId)),
+        [isNew, instructionsQuery.data, instructionId]
+    )
     const latest = versions[0]
+    const shown = (selectedVersion !== null ? versions.find((v) => v.version === selectedVersion) : undefined) ?? latest
 
     // Fill the fields from the latest version when the route or the stored latest changes
     const filledFrom = useRef<string | null>(null)
@@ -54,12 +60,11 @@ export default function InstructionDetailPage() {
         setInstruction(latest.instruction)
     }, [isNew, latest])
 
-    const currentVersion =
-        (selectedVersion !== null
-            ? versions.find((v) => v.version === selectedVersion)
-            : undefined) ?? latest
+    const dirty = isNew
+        ? name.trim() !== '' || instruction.trim() !== ''
+        : !!shown && (name !== (shown.name ?? '') || instruction !== shown.instruction)
 
-    const handleSelectVersion = (version: number) => {
+    const showVersion = (version: number) => {
         const match = versions.find((v) => v.version === version)
         if (!match) return
         setSelectedVersion(version)
@@ -67,39 +72,38 @@ export default function InstructionDetailPage() {
         setInstruction(match.instruction)
     }
 
-    const handleSave = async () => {
-        const trimmed = instruction.trim()
-        if (!trimmed) {
-            showToast('Instruction text is required')
-            return
-        }
+    const discard = () => {
+        setName(isNew ? '' : shown?.name ?? '')
+        setInstruction(isNew ? '' : shown?.instruction ?? '')
+    }
+
+    const save = async () => {
+        const text = instruction.trim()
+        if (!text) return
         setSaving(true)
         try {
-            const response = await createInstruction({
-                instruction: trimmed,
+            const saved = await createInstruction({
+                instruction: text,
                 instructionName: name.trim() || undefined,
                 existingInstructionId: isNew ? undefined : instructionId,
             })
-            // Public by default: share the new instruction with "PUBLIC"
-            await shareInstructionPublic(response.id)
+            await shareInstructionPublic(saved.id)
             setSelectedVersion(null)
-            showToast(isNew ? 'Instruction saved' : `Saved version ${response.version}`)
+            showToast(isNew ? 'Instruction saved and public' : `Saved version ${saved.version}`)
             await queryClient.invalidateQueries({ queryKey: queries.instructions().queryKey })
-            if (isNew || response.id !== instructionId) {
-                navigate(`/instructions/${response.id}`, { replace: true })
-            }
+            if (isNew || saved.id !== instructionId) navigate(`/instructions/${encodeURIComponent(saved.id)}`, { replace: true })
         } catch (e) {
-            showError(e, 'Failed to save instruction')
+            showError(e, 'Failed to save the instruction')
         } finally {
             setSaving(false)
         }
     }
 
-    const handleDelete = async () => {
-        if (!instructionId || isNew) return
+    const remove = async () => {
+        if (isNew) return
         const confirmed = await confirm({
-            title: `Delete ${currentVersion?.name || 'this instruction'}?`,
-            message: 'The instruction and all its versions are deleted. This cannot be undone.',
+            title: `Delete ${shown?.name || 'this instruction'}?`,
+            message: 'The instruction and every version of it are deleted for everyone, including agents whose steps use it. This cannot be undone.',
             confirmWord: 'DELETE',
             confirmLabel: 'Delete instruction',
         })
@@ -111,22 +115,24 @@ export default function InstructionDetailPage() {
             await queryClient.invalidateQueries({ queryKey: queries.instructions().queryKey })
             navigate('/instructions')
         } catch (e) {
-            showError(e, 'Failed to delete instruction')
+            showError(e, 'Failed to delete the instruction')
             setSaving(false)
         }
     }
 
-    const title = isNew ? 'New public instruction' : currentVersion?.name || 'Edit public instruction'
+    const title = isNew ? 'New public instruction' : shown?.name || 'Public instruction'
+    const versionBadge = shown && (shown.version === latest?.version ? `v${shown.version} · latest` : `v${shown.version} of ${versions.length}`)
 
-    return (
-        <AdminPage
-            title={title}
-            subtitle={currentVersion ? `Instructions · v${currentVersion.version}` : 'Instructions'}
-            crumbs={[{ label: title }]}
-            width="full"
-            data-testid="instruction-detail-page"
-        >
-            <div className="instruction-editor-container">
+    let body
+    if (!isNew && instructionsQuery.isPending) {
+        body = <LoadingCard label="Loading the instruction…" />
+    } else if (!isNew && !instructionsQuery.data) {
+        body = <ErrorCard title="The instruction could not be loaded" error={instructionsQuery.error} onRetry={() => void instructionsQuery.refetch()} />
+    } else if (!isNew && !latest) {
+        body = <ErrorCard title="This instruction is not one of yours" error={new Error('It may have been deleted, or it belongs to another account.')} />
+    } else {
+        body = (
+            <div className={isPhone ? styles.phoneEditor : styles.editor}>
                 <InstructionEditor
                     name={name}
                     onNameChange={setName}
@@ -134,29 +140,56 @@ export default function InstructionDetailPage() {
                     onInstructionTextChange={setInstruction}
                     isNew={isNew}
                     isLoading={saving}
-                    canDelete={currentVersion?.role === 'OWNER'}
-                    onSave={() => void handleSave()}
-                    onDelete={() => void handleDelete()}
+                    canDelete={shown?.role === 'OWNER'}
+                    onSave={() => void save()}
+                    onDelete={() => void remove()}
                     editorId="admin-instruction-editor"
-                    versions={versions.map((v) => ({
-                        version: v.version,
-                        details: v.name || undefined,
-                    }))}
-                    selectedVersion={selectedVersion ?? versions[0]?.version}
-                    onSelectVersion={handleSelectVersion}
+                    versions={versions.map((v) => ({ version: v.version, details: v.name || undefined }))}
+                    selectedVersion={shown?.version}
+                    onSelectVersion={showVersion}
                     versionsLoading={!isNew && instructionsQuery.isPending}
                     versionsError={!isNew && instructionsQuery.isError}
-                    icon={currentVersion?.icon || undefined}
-                    color={currentVersion?.color || undefined}
-                    role={currentVersion?.role}
-                    category={currentVersion?.category || undefined}
-                    tags={currentVersion?.tags || undefined}
+                    icon={shown?.icon || undefined}
+                    color={shown?.color || undefined}
+                    category={shown?.category || undefined}
+                    tags={shown?.tags || undefined}
                     labels={{
                         save: isNew ? 'Save as public instruction' : 'Save new version',
+                        delete: 'Delete instruction',
                         namePlaceholder: 'e.g. Marketing copy editor',
                     }}
+                    data-testid="instruction-editor"
                 />
             </div>
+        )
+    }
+
+    return (
+        <AdminPage
+            title={title}
+            subtitle={shown ? `Instructions · v${shown.version}` : 'Instructions'}
+            crumbs={[{ label: title }]}
+            width="full"
+            legacy={false}
+            subBar={(
+                <SubBar
+                    title="Instructions"
+                    crumb={title}
+                    badges={!isNew && shown ? (
+                        <>
+                            <StatusPill kind="ok">Public</StatusPill>
+                            <StatusPill kind="locked" data-testid="instruction-version-badge">{versionBadge}</StatusPill>
+                        </>
+                    ) : undefined}
+                    actions={dirty ? [
+                        <PillButton key="discard" label="Discard changes" variant="secondary" size="sm" disabled={saving} onClick={discard} data-testid="instruction-discard" />,
+                    ] : []}
+                    data-testid="instruction-sub-bar"
+                />
+            )}
+            data-testid="instruction-detail-page"
+        >
+            {body}
         </AdminPage>
     )
 }

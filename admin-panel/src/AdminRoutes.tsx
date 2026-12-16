@@ -10,7 +10,6 @@ import VendorAllowlistPage from './pages/VendorAllowlistPage'
 import UsageRateCardPage from './pages/UsageRateCardPage'
 import ReportsPage from './pages/ReportsPage'
 import MaintenancePage from './pages/MaintenancePage'
-import DesktopOnly from './shell/DesktopOnly'
 import { HOME_PATH } from './shell/navConfig'
 
 /** Every page's URL. Old URLs redirect to where their page lives now. */
@@ -21,10 +20,7 @@ export default function AdminRoutes() {
             <Route path="/system-api-keys" element={<SystemApiKeysPage />} />
             <Route path="/vendor-allowlist" element={<VendorAllowlistPage />} />
             <Route path="/instructions" element={<InstructionsPage />} />
-            <Route
-                path="/instructions/:instructionId"
-                element={<DesktopOnly title="Instruction" subject="Instructions"><InstructionDetailPage /></DesktopOnly>}
-            />
+            <Route path="/instructions/:instructionId" element={<InstructionDetailPage />} />
             <Route path="/default-agents" element={<AgentsPage />} />
             <Route path="/default-agents/default-graph" element={<AgentEditorRoute kind="default" />} />
             <Route path="/default-agents/agent/:graphId" element={<AgentEditorRoute kind="agent" />} />

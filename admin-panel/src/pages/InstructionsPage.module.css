@@ -1,0 +1,51 @@
+.search {
+    width: 220px;
+}
+
+/* The selected tile, outlined in the primary color around the library's tile. */
+.tile {
+    height: 100%;
+    border-radius: 12px;
+}
+
+.tile > * {
+    height: 100%;
+}
+
+.selected {
+    outline: 2px solid var(--color-primary);
+    outline-offset: -1px;
+}
+
+.kv {
+    display: grid;
+    grid-template-columns: 96px minmax(0, 1fr);
+    gap: 6px 12px;
+    margin: 0;
+    font-size: 0.8125rem;
+}
+
+.kv dt {
+    color: var(--color-text-muted);
+}
+
+.kv dd {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: break-word;
+}
+
+.mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.75rem;
+}
+
+.buttons {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.block {
+    width: 100%;
+}

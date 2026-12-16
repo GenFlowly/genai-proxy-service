@@ -22,12 +22,12 @@ const PAGES: { path: string; title: string; crumbs: string[]; row: string }[] = 
     { path: '/reports', title: 'Reports', crumbs: ['Reports'], row: 'reports' },
     { path: '/maintenance', title: 'Maintenance', crumbs: ['Maintenance'], row: 'maintenance' },
     { path: '/mappings', title: 'Default actions', crumbs: ['Agents', 'Default actions'], row: 'default-actions' },
-    { path: '/instructions', title: 'Instructions', crumbs: ['Instructions'], row: 'instructions' },
 ]
 
 /** List pages: a sub-bar under the crumbs takes the heading's place. */
 const SUB_BAR_PAGES: { path: string; subBar: string; crumbs: string[]; row: string }[] = [
     { path: '/default-agents', subBar: 'agents-sub-bar', crumbs: ['Agents', 'Agents'], row: 'agents' },
+    { path: '/instructions', subBar: 'instructions-sub-bar', crumbs: ['Instructions'], row: 'instructions' },
 ]
 
 const EDITORS: { path: string; crumbs: string[]; row: string }[] = [
@@ -212,7 +212,6 @@ describe('the admin shell on a phone', () => {
     it.each([
         ['/default-agents/agent/GRPTITLE', 'Agents'],
         ['/default-agents/default-graph', 'Agents'],
-        ['/instructions/INS1', 'Instructions'],
     ])('shows "Desktop screen needed" instead of the editor at %s', async (path, subject) => {
         const fetchMock = mockApi(adminRoutes())
         renderApp(path, { phone: true })
