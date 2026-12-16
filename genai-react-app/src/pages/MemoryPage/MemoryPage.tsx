@@ -10,6 +10,7 @@ import {
     ScrollArea,
 } from '@genflowly/component-library'
 import Navbar from '../../components/navbar/Navbar'
+import { PaygoNotice } from '../../components/common/PaygoNotice/PaygoNotice'
 import MobileHeader from '../../components/widgets/MobileHeader/MobileHeader'
 import { useLayout } from '../../context/LayoutContext'
 import { useDocumentTitle } from '../../hooks/useDocumentTitle'
@@ -157,6 +158,7 @@ export default function MemoryPage(): React.ReactElement {
                 )}
 
                 <ScrollArea className={styles.main} data-testid="memory-list">
+                    <PaygoNotice />
                     {loading && (
                         <div className={styles.stateContainer}>
                             <div className={styles.spinner} aria-label={t('memoryPage.list.loading')} />

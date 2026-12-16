@@ -1,4 +1,5 @@
 import type { ActivityEvent } from '@genflowly/component-library'
+import { parseServerDate } from '@genflowly/component-library'
 import i18n from '../i18n'
 
 /**
@@ -22,10 +23,39 @@ export interface ServerMessage {
 export function serverMessageText(message: ServerMessage | null | undefined, fallback = ''): string {
     const key = message?.code ? `serverMessages.${message.code}` : undefined
     if (key && i18n.exists(key)) {
-        const text = i18n.t(key, message?.params ?? {})
+        const text = i18n.t(key, localParams(message?.params))
         return message?.detail ? `${text}: ${message.detail}` : text
     }
     return message?.error || fallback
+}
+
+/** Params that carry a UTC instant (ISO-8601), shown in the person's local time. */
+const INSTANT_PARAMS = ['resetsAt']
+
+function localParams(params: Record<string, string> | null | undefined): Record<string, string> {
+    if (!params) return {}
+    let local = params
+    for (const name of INSTANT_PARAMS) {
+        const value = params[name]
+        if (value) local = { ...local, [name]: localTime(value) }
+    }
+    return local
+}
+
+/**
+ * A UTC instant in the device's time zone and locale: the time alone when it
+ * falls on today's local date ("4:00 PM"), else the date and time
+ * ("Jan 1, 4:00 PM"). Unparseable input comes back as is.
+ */
+export function localTime(value: string, now: Date = new Date()): string {
+    const date = parseServerDate(value)
+    if (!date) return value
+    const sameDay = date.getFullYear() === now.getFullYear()
+        && date.getMonth() === now.getMonth()
+        && date.getDate() === now.getDate()
+    return date.toLocaleString(undefined, sameDay
+        ? { hour: 'numeric', minute: '2-digit' }
+        : { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
 }
 
 /** An issue the server found in an agent or a spec: `message` is its English, `code` and `params` name it. */

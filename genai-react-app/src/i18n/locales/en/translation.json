@@ -2058,6 +2058,23 @@
             "updateUsername": "Update username",
             "saving": "Saving…"
         },
+        "plan": {
+            "card": "Plan",
+            "byok": "Your own keys",
+            "byokText": "Chats, memories and search run on the keys you add in BYOK Settings.",
+            "paygo": "Pay as you go",
+            "free": "Free",
+            "paid": "Paid",
+            "freeText": "Chats, memories and search are included up to the free plan's daily and monthly limits.",
+            "paidText": "Chats, memories and search are included, with no usage limits.",
+            "today": "Today",
+            "month": "This month",
+            "requestsToday": "Requests today",
+            "ofCap": "{{used}} of {{cap}}",
+            "resets": "Resets {{time}}",
+            "limitsTitle": "The free plan's limits",
+            "limitsText": "Chats, memories and search count together. Each limit resets on its own, at the time shown in your time zone."
+        },
         "privacy": {
             "discoverableTitle": "Discoverable",
             "discoverableText": "When on, other people can find you by your username. Blocked users never can.",

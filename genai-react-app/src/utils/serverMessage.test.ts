@@ -2,7 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import en from '../i18n/locales/en/translation.json'
 import type { ActivityEvent } from '@genflowly/component-library'
-import { serverMessageText, translatedActivity, translatedIssue } from './serverMessage'
+import { localTime, serverMessageText, translatedActivity, translatedIssue } from './serverMessage'
 
 const repo = path.resolve(__dirname, '../../..')
 
@@ -58,6 +58,39 @@ describe('serverMessageText', () => {
                 params: { field: 'query', key: 'limit', argsLimitExample: '{{args.limit}}' },
             })
         ).toBe('Tool request \'query.limit\' must be a text value — templates such as "{{args.limit}}" are strings.')
+    })
+})
+
+describe('PAYGO refusals', () => {
+    const resetsAt = '2026-12-17T00:00:00Z'
+
+    it('shows a FREE limit with its reset in local time', () => {
+        expect(serverMessageText({ error: 'x', code: 'LIMIT_REACHED', params: { cap: 'daily_usd', resetsAt } }))
+            .toBe(`You've reached the free plan's usage limit. It resets at ${localTime(resetsAt)}.`)
+    })
+
+    it('shows no provider available in the app\'s wording', () => {
+        expect(serverMessageText({ error: 'x', code: 'NO_PLATFORM_KEY' }))
+            .toBe('No AI provider is available for this request right now. Try again later.')
+    })
+})
+
+describe('localTime', () => {
+    const at = (iso: string) => new Date(iso)
+
+    it('shows the time alone on the same local day, and the date too on another', () => {
+        const instant = at('2026-12-17T00:00:00Z')
+        const sameDay = new Date(instant.getFullYear(), instant.getMonth(), instant.getDate(), 12)
+        const dayBefore = new Date(instant.getFullYear(), instant.getMonth(), instant.getDate() - 1, 12)
+
+        expect(localTime('2026-12-17T00:00:00Z', sameDay)).toBe(instant.toLocaleString(undefined, { hour: 'numeric', minute: '2-digit' }))
+        expect(localTime('2026-12-17T00:00:00Z', dayBefore))
+            .toBe(instant.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))
+    })
+
+    it('reads a zone-less server time as UTC, and keeps text that is no time', () => {
+        expect(localTime('2026-12-17T00:00:00', at('2026-12-01T00:00:00Z'))).toBe(localTime('2026-12-17T00:00:00Z', at('2026-12-01T00:00:00Z')))
+        expect(localTime('soon')).toBe('soon')
     })
 })
 

@@ -3,6 +3,7 @@ import { render, screen, fireEvent, within } from '@testing-library/react';
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router';
 import SettingsPage from './SettingsPage';
 import { useSettingsShell } from './SettingsShellContext';
+import { replacePaygoAccount, setPaygoCustomer } from '../../stores/paygoStore';
 
 jest.mock('../../components/navbar/Navbar', () => () => <div data-testid="navbar">Navbar</div>);
 // The real MobileHeader drives the hamburger overlay via LayoutContext and is
@@ -102,6 +103,42 @@ describe('SettingsPage', () => {
 
         expect(screen.getByTestId('current-path')).toHaveTextContent(to);
         expect(screen.getByTestId(page)).toBeInTheDocument();
+    });
+
+    describe('by account class', () => {
+        afterEach(() => setPaygoCustomer(null));
+
+        test.each([
+            '/settings/byok/llm-keys',
+            '/settings/byok/embedding-keys',
+            '/settings/byok/vector-db',
+            '/settings/byok/web-search',
+            '/settings/byok',
+            '/settings/ai/vector-db',
+        ])('a PAYGO customer opening %s lands on Settings home', (from) => {
+            replacePaygoAccount('CU-1', { accountClass: 'PAYGO', tier: 'FREE' });
+            renderAt(from);
+
+            expect(screen.getByTestId('current-path')).toHaveTextContent('/settings/profile/account');
+            expect(screen.getByTestId('page-account')).toBeInTheDocument();
+            expect(screen.queryByTestId('settings-section-byok')).not.toBeInTheDocument();
+        });
+
+        test('a PAYGO customer keeps the Defaults pages', () => {
+            replacePaygoAccount('CU-1', { accountClass: 'PAYGO', tier: 'PAID' });
+            renderAt('/settings/defaults/embedding-models');
+
+            expect(screen.getByTestId('page-embedding-models')).toBeInTheDocument();
+            expect(screen.getByTestId('settings-section-defaults')).toBeInTheDocument();
+        });
+
+        test.each([['BYOK'], [null]])('a %s customer opens the BYOK pages as before', (accountClass) => {
+            replacePaygoAccount('CU-1', { accountClass });
+            renderAt('/settings/byok/vector-db');
+
+            expect(screen.getByTestId('page-vector-db')).toBeInTheDocument();
+            expect(screen.getByTestId('settings-section-byok')).toBeInTheDocument();
+        });
     });
 
     test('Tools and Connectors keep their routes though they are not in the menu', () => {

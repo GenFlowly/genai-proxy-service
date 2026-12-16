@@ -1,0 +1,19 @@
+@import '../../../styles/themes.scss';
+
+.notice {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 12px 14px;
+    border-radius: 14px;
+    background: $color-danger-subtle;
+    color: $color-text-primary;
+    font-size: 0.875rem;
+    line-height: 1.45;
+}
+
+.icon {
+    flex: none;
+    margin-top: 2px;
+    color: $color-danger;
+}

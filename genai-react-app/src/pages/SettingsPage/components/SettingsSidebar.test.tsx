@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { SettingsSidebar } from './SettingsSidebar';
 import { useAuth } from '../../../context/AuthContext';
+import { replacePaygoAccount, setPaygoCustomer } from '../../../stores/paygoStore';
 
 jest.mock('../../../context/AuthContext');
 
@@ -42,6 +43,24 @@ describe('SettingsSidebar', () => {
             expect(screen.queryByText('Privacy policy')).not.toBeInTheDocument();
             expect(screen.queryByText('Tools')).not.toBeInTheDocument();
             expect(screen.queryByText('Connectors')).not.toBeInTheDocument();
+        });
+
+        test('a PAYGO customer has no BYOK section, nor its pages in search; a BYOK one has both', async () => {
+            replacePaygoAccount('CU-1', { accountClass: 'PAYGO', tier: 'FREE' });
+            const { unmount } = renderAt('/settings/profile/account');
+
+            expect(screen.queryByText('BYOK Settings')).not.toBeInTheDocument();
+            for (const label of ['Profile', 'Defaults', 'Cost and Usage', 'Developer']) {
+                expect(screen.getByText(label)).toBeInTheDocument();
+            }
+            await userEvent.type(screen.getByTestId('settings-sidebar-search'), 'keys');
+            expect(screen.queryByText('LLM API Keys')).not.toBeInTheDocument();
+            unmount();
+
+            replacePaygoAccount('CU-1', { accountClass: 'BYOK' });
+            renderAt('/settings/profile/account');
+            expect(screen.getByText('BYOK Settings')).toBeInTheDocument();
+            setPaygoCustomer(null);
         });
 
         test('the current page is open and marked', () => {

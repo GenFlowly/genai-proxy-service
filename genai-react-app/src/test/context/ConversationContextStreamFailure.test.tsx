@@ -10,6 +10,9 @@ import {
 import { getConversation } from '../../services/conversationService';
 import { reattachRun } from '../../services/reattachRunService';
 import { createConversationTitle } from '../../services/createConversationTitleService';
+import { fetchWithRetry } from '../../utils/apiUtils';
+import { localTime } from '../../utils/serverMessage';
+import { getPaygo, setPaygoCustomer } from '../../stores/paygoStore';
 
 jest.mock('../../context/AuthContext', () => ({
     useAuth: () => ({
@@ -54,11 +57,17 @@ jest.mock('../../services/cancelGenerationService');
 jest.mock('../../services/generateTextService');
 jest.mock('../../services/getAIUsageService');
 jest.mock('../../services/createConversationTitleService');
+jest.mock('../../utils/apiUtils', () => ({
+    ...jest.requireActual('../../utils/apiUtils'),
+    fetchWithRetry: jest.fn(),
+}));
 
 const mockGenerate = generateTextStream as jest.Mock;
 const mockGetConversation = getConversation as jest.Mock;
 const mockReattach = reattachRun as jest.Mock;
 const mockCreateTitle = createConversationTitle as jest.Mock;
+const mockFetchWithRetry = fetchWithRetry as jest.Mock;
+const { generateTextStream: realGenerateTextStream } = jest.requireActual('../../services/generateTextStreamService');
 
 const Tester = () => {
     const conversation = useConversation();
@@ -196,6 +205,58 @@ describe('ConversationContext after a failed stream', () => {
         await pollIntervals(1);
 
         expect(getByTestId('activity')).toHaveTextContent('turn.start');
+    });
+
+    describe('a PAYGO refusal', () => {
+        beforeEach(() => {
+            setPaygoCustomer(null);
+            mockGenerate.mockImplementation(realGenerateTextStream);
+        });
+
+        test('a FREE limit refused before the reply shows in its place, with the local reset time', async () => {
+            const resetsAt = '2099-12-17T00:00:00Z';
+            mockFetchWithRetry.mockResolvedValue({
+                ok: false,
+                status: 429,
+                statusText: 'Too Many Requests',
+                text: jest.fn().mockResolvedValue(JSON.stringify({
+                    error: `You've reached the free plan's usage limit. It resets at ${resetsAt}.`,
+                    code: 'LIMIT_REACHED',
+                    params: { cap: 'daily_usd', resetsAt },
+                })),
+            });
+
+            const { getByTestId } = renderTester();
+            await act(async () => { getByTestId('stream').click(); });
+            await act(async () => {});
+
+            expect(getByTestId('error').textContent)
+                .toBe(`You've reached the free plan's usage limit. It resets at ${localTime(resetsAt)}.`);
+            expect(getByTestId('loading')).toHaveTextContent('false');
+            expect(getPaygo().refusal?.code).toBe('LIMIT_REACHED');
+            await pollIntervals(2);
+            expect(mockGetConversation).not.toHaveBeenCalled();
+        });
+
+        test('no provider for the plan, said in the stream, shows in place of the reply', async () => {
+            const read = jest.fn()
+                .mockResolvedValueOnce({ done: false, value: new TextEncoder().encode('{"t":"err","v":"x","c":"NO_PLATFORM_KEY"}\n') })
+                .mockResolvedValueOnce({ done: true });
+            mockFetchWithRetry.mockResolvedValue({
+                ok: true,
+                status: 200,
+                headers: new Map([['X-Conversation-Id', 'c1'], ['X-Response-Message-Id', 'rm1']]),
+                body: { getReader: () => ({ read, releaseLock: jest.fn() }) },
+            });
+
+            const { getByTestId } = renderTester();
+            await act(async () => { getByTestId('stream').click(); });
+            await act(async () => {});
+
+            expect(getByTestId('error').textContent)
+                .toBe('No AI provider is available for this request right now. Try again later.');
+            expect(getPaygo().refusal?.code).toBe('NO_PLATFORM_KEY');
+        });
     });
 
     test('a pending run that turns out to have failed shows why, without polling', async () => {

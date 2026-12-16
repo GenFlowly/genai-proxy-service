@@ -121,6 +121,34 @@ describe('fetchWithRetry', () => {
         await expect(promise).rejects.toThrow();
         expect(global.fetch).toHaveBeenCalledTimes(1);
     });
+
+    const coded = (status: number, body: object) => {
+        const response = { ok: false, status, json: async () => body, clone: () => response };
+        return response;
+    };
+
+    it.each([
+        [429, { error: 'limit', code: 'LIMIT_REACHED', params: { cap: 'daily_usd', resetsAt: '2026-12-17T00:00:00Z' } }],
+        [503, { error: 'no provider', code: 'NO_PLATFORM_KEY' }],
+    ])('returns a %s PAYGO refusal at once, since a retry cannot change it', async (status, body) => {
+        (global.fetch as jest.Mock).mockResolvedValue(coded(status, body));
+
+        const response = await fetchWithRetry('https://api.example.com/data', { retries: 3, backoff: 1 });
+
+        expect(response.status).toBe(status);
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('still retries a 503 that is not a PAYGO refusal', async () => {
+        (global.fetch as jest.Mock)
+            .mockResolvedValueOnce(coded(503, { error: 'busy', code: 'SOMETHING_ELSE' }))
+            .mockResolvedValueOnce({ ok: true, status: 200 });
+
+        const response = await fetchWithRetry('https://api.example.com/data', { retries: 2, backoff: 1 });
+
+        expect(response.status).toBe(200);
+        expect(global.fetch).toHaveBeenCalledTimes(2);
+    });
 });
 // Trigger coverage run
 // Trigger coverage run
