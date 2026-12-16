@@ -162,6 +162,7 @@ class EncoderTests(Base):
         self.account = FREE
         encoder = self.encoder("CU1")
         with mock.patch.object(encoder, "_call_with_usage", return_value=([[[0.1]]], 40)), \
+                mock.patch.object(usage_tracking, "_IN_LAMBDA", True), \
                 mock.patch.object(usage_tracking, "record_embedding_usage") as record, \
                 mock.patch("encoding_library.utils.embedding_pricing.get_embedding_cost_per_mtok", return_value=None):
             embedding_utils.create_embeddings(["a"], encoder, customer_id="CU1")

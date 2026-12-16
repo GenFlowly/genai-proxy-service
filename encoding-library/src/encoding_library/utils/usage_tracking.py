@@ -62,9 +62,9 @@ def record_embedding_usage(
     calls = max(int(request_count), 1)
     cost = Decimal(str(cost_usd)) if cost_usd is not None else None
     _write_embedding_rollup(customer_id, day, vendor, model, total_tokens, cost, calls)
-    _after(lambda: _add_cap_usage(customer_id, day, calls, cost))
+    submit_usage_write(lambda: _add_cap_usage(customer_id, day, calls, cost))
     if platform_key_id:
-        _after(lambda: _add_key_usage(platform_key_id, day, model, total_tokens, calls, cost))
+        submit_usage_write(lambda: _add_key_usage(platform_key_id, day, model, total_tokens, calls, cost))
 
 
 def _write_embedding_rollup(
@@ -173,7 +173,7 @@ def record_platform_key_llm_usage(
             "costUsd": Decimal(str(cost)) if cost is not None else None,
         })
 
-    _after(write)
+    submit_usage_write(write)
 
 
 def _add_key_counters(key_id: str, day: str, model: str, counters: dict) -> None:
@@ -248,7 +248,7 @@ class _BackgroundWrites:
                 self._queue.task_done()
 
 
-def _after(write: Callable[[], None]) -> None:
+def submit_usage_write(write: Callable[[], None]) -> None:
     """Runs a usage write at once in a Lambda, else off the caller's thread."""
     if _IN_LAMBDA:
         write()
