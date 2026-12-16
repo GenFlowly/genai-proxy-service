@@ -18,10 +18,10 @@ private val logger = KotlinLogging.logger {}
  * Keeps the AIModelCatalog DDB table in sync with the vendors' model APIs and
  * answers "what is this model's real output-token cap?" at request time.
  *
- * Refresh path (daily + on startup): for every vendor with a system API key,
- * ask the retrieval-server's /models/metadata endpoint (which calls the
- * vendor's own model-listing API) and upsert the per-model token limits into
- * DDB. Lookup path (hot): in-memory cache -> DDB GetItem, with negative
+ * Refresh path (daily + on startup): for every vendor with an ACTIVE
+ * platform LLM key in the key pool, ask the retrieval-server's
+ * /models/metadata endpoint (which calls the vendor's own model-listing API)
+ * and upsert the per-model token limits into DDB. Lookup path (hot): in-memory cache -> DDB GetItem, with negative
  * caching so unknown models don't hit DDB on every request.
  */
 class ModelCatalogService(
@@ -67,24 +67,23 @@ class ModelCatalogService(
     }
 
     /**
-     * Fetches per-model metadata for every vendor that has a system API key
-     * and upserts it into the AIModelCatalog table.
+     * Fetches per-model metadata for every vendor with an ACTIVE platform LLM
+     * key and upserts it into the AIModelCatalog table.
      * Returns models-stored count per vendor.
      */
     suspend fun refreshCatalog(): Map<String, Int> {
-        val vendorKeys = AIVendor.entries.mapNotNull { vendor ->
-            systemApiKeyService.getSystemApiKeyForVendor(vendor)?.let { vendor to it }
+        val catalogKeys = systemApiKeyService.catalogKeys()
+        if (catalogKeys.isEmpty()) {
+            logger.warn { "Model catalog refresh: no ACTIVE platform LLM keys — vendor metadata skipped" }
         }
-        if (vendorKeys.isEmpty()) {
-            logger.warn { "Model catalog refresh: no system API keys configured — legacy vendors skipped" }
-        }
+        val keysByVendor = catalogKeys.associateBy { it.vendor }
 
         val counts = mutableMapOf<String, Int>()
-        for (vendorMetadata in retrievalServerClient.fetchModelMetadata(vendorKeys)) {
+        for (vendorMetadata in retrievalServerClient.fetchModelMetadata(catalogKeys.map { it.vendor to it.apiKey })) {
             val vendor = vendorMetadata.vendor
             if (vendorMetadata.error != null) {
                 if (vendorMetadata.authFailed) {
-                    flagRejectedSystemKey(vendor, vendorKeys.toMap()[vendor], vendorMetadata.error)
+                    flagRejectedSystemKey(vendor, keysByVendor[vendor], vendorMetadata.error)
                 } else {
                     logger.warn {
                         "Model metadata fetch failed for ${vendor.name}: ${vendorMetadata.error} — keeping existing catalog rows"
@@ -151,19 +150,20 @@ class ModelCatalogService(
     }
 
     /**
-     * The vendor rejected a system key outright. Flag it INVALID so the admin
-     * panel shows it needs rotating — otherwise the panel keeps reporting it
-     * VALID and the only trace is a WARN on every boot.
+     * The vendor rejected a platform key outright. Flag it INVALID so the
+     * admin panel shows it needs rotating and the pool stops handing it out.
      */
-    private suspend fun flagRejectedSystemKey(vendor: AIVendor, apiKey: String?, error: String) {
-        val flagged = apiKey != null && try {
-            systemApiKeyService.markSystemApiKeyInvalid(vendor, apiKey)
+    private suspend fun flagRejectedSystemKey(vendor: AIVendor, key: CatalogKey?, error: String) {
+        val flagged = key != null && try {
+            systemApiKeyService.markRejected(key.keyId, "Rejected by the vendor during the model catalog refresh")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             logger.warn(e) { "Could not mark the ${vendor.name} system API key invalid" }
             false
         }
         logger.error {
-            "System ${vendor.name} API key rejected by the vendor: $error" +
+            "Platform ${vendor.name} key ${key?.keyId} rejected by the vendor: $error" +
                     if (flagged) " — marked INVALID, rotate it in the admin panel" else ""
         }
     }

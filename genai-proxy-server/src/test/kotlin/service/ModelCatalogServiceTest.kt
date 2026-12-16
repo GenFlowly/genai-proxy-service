@@ -21,13 +21,20 @@ class ModelCatalogServiceTest {
     private val service = ModelCatalogService(systemKeys, catalogRepo, retrieval)
 
     private fun givenSystemKeys(vararg keys: Pair<AIVendor, String>) {
-        val byVendor = keys.toMap()
-        AIVendor.entries.forEach { vendor ->
-            coEvery { systemKeys.getSystemApiKeyForVendor(vendor) } returns byVendor[vendor]
-        }
-        coEvery { systemKeys.markSystemApiKeyInvalid(any(), any()) } returns true
+        coEvery { systemKeys.catalogKeys() } returns keys.map { (vendor, key) -> CatalogKey(vendor, "SAK-$key", key) }
+        coEvery { systemKeys.markRejected(any(), any()) } returns true
         coEvery { retrieval.getProviderCatalog() } returns ProviderCatalogResponse(emptyList())
         coEvery { retrieval.getEmbeddingProviderCatalog() } returns EmbeddingProviderCatalogResponse(emptyList())
+    }
+
+    @Test
+    fun `the refresh runs on one pool key per vendor`() = runTest {
+        givenSystemKeys(AIVendor.CLAUDE to "sk-ant", AIVendor.OPENAI to "sk-oai")
+        coEvery { retrieval.fetchModelMetadata(any()) } returns emptyList()
+
+        service.refreshCatalog()
+
+        coVerify { retrieval.fetchModelMetadata(listOf(AIVendor.CLAUDE to "sk-ant", AIVendor.OPENAI to "sk-oai")) }
     }
 
     @Test
@@ -40,14 +47,14 @@ class ModelCatalogServiceTest {
 
         service.refreshCatalog()
 
-        coVerify(exactly = 1) { systemKeys.markSystemApiKeyInvalid(AIVendor.CLAUDE, "sk-ant") }
-        coVerify(exactly = 0) { systemKeys.markSystemApiKeyInvalid(AIVendor.OPENAI, any()) }
+        coVerify(exactly = 1) { systemKeys.markRejected("SAK-sk-ant", any()) }
+        coVerify(exactly = 0) { systemKeys.markRejected("SAK-sk-oai", any()) }
     }
 
     @Test
     fun `failing to mark a key invalid doesn't abort the refresh`() = runTest {
         givenSystemKeys(AIVendor.CLAUDE to "sk-ant")
-        coEvery { systemKeys.markSystemApiKeyInvalid(any(), any()) } throws RuntimeException("ddb down")
+        coEvery { systemKeys.markRejected(any(), any()) } throws RuntimeException("ddb down")
         coEvery { retrieval.fetchModelMetadata(any()) } returns listOf(
             VendorModelMetadata(AIVendor.CLAUDE, emptyList(), error = "401 Unauthorized", authFailed = true)
         )

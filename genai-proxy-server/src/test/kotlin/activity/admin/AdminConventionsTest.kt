@@ -1,5 +1,6 @@
 package com.genflowly.activity.admin
 
+import com.genflowly.models.SystemApiKeyListResponse
 import com.genflowly.activity.admin.AdminTestWorld.Companion.ADMIN_TOKEN
 import com.genflowly.activity.admin.AdminTestWorld.Companion.USER_TOKEN
 import com.genflowly.models.api.ContentReportResponse
@@ -73,7 +74,7 @@ class AdminConventionsTest {
 
     init {
         coEvery { versions.systemVersion(any()) } returns 7
-        coEvery { systemKeys.getSystemApiKeyStatusList() } returns emptyList()
+        coEvery { systemKeys.listKeys(any()) } returns SystemApiKeyListResponse(emptyList())
         coEvery { aiModels.getProviderCatalog() } returns ProviderCatalogResponse(providers = emptyList())
         coEvery { requestAgents.listMapEntries() } returns GetRequestAgentMapResponse(entries = emptyList())
         every { reportsDb.queryPaginator(any<QueryRequest>()) } answers { QueryIterable(reportsDb, firstArg()) }
@@ -108,13 +109,13 @@ class AdminConventionsTest {
         assertEquals(HttpStatusCode.NotModified, again.status)
         assertEquals("", again.bodyAsText())
         assertEquals("\"SYSTEM_KEYS:7\"", again.headers[HttpHeaders.ETag])
-        coVerify(exactly = 1) { systemKeys.getSystemApiKeyStatusList() }
+        coVerify(exactly = 1) { systemKeys.listKeys(any()) }
 
         coEvery { versions.systemVersion(Resource.SYSTEM_KEYS) } returns 8
         val changed = read("/api/v1/admin/system-api-keys", ifNoneMatch = "\"SYSTEM_KEYS:7\"")
         assertEquals(HttpStatusCode.OK, changed.status)
         assertEquals("\"SYSTEM_KEYS:8\"", changed.headers[HttpHeaders.ETag])
-        coVerify(exactly = 2) { systemKeys.getSystemApiKeyStatusList() }
+        coVerify(exactly = 2) { systemKeys.listKeys(any()) }
     }
 
     @Test
@@ -193,7 +194,7 @@ class AdminConventionsTest {
     @Test
     fun `an unexpected failure is a 500 with a code and no exception text`() = testApplication {
         setUp()
-        coEvery { systemKeys.getSystemApiKeyStatusList() } throws IllegalStateException("table SystemVendorApiKeys is gone")
+        coEvery { systemKeys.listKeys(any()) } throws IllegalStateException("table SystemVendorApiKeys is gone")
 
         val response = read("/api/v1/admin/system-api-keys")
 

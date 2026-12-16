@@ -1,0 +1,189 @@
+package com.genflowly.models
+
+import kotlinx.serialization.Serializable
+
+/** What a platform key is for. Each kind is one partition of the SystemApiKeys kindIndex. */
+@Serializable
+enum class SystemKeyKind {
+    LLM,
+    EMBEDDING,
+    VECTOR_DB,
+    CONNECTOR;
+
+    companion object {
+        fun parse(value: String): SystemKeyKind? = entries.firstOrNull { it.name.equals(value.trim(), ignoreCase = true) }
+    }
+}
+
+/**
+ * Who a platform key serves. A PAYGO FREE customer uses FREE or ANY keys, a
+ * PAID one PAID or ANY. As a selection tier, ANY (the admin panel's own
+ * account) may use every key.
+ */
+@Serializable
+enum class SystemKeyTier {
+    FREE,
+    PAID,
+    ANY;
+
+    /** Whether a customer on this tier may use a key of tier [keyTier]. */
+    fun mayUse(keyTier: SystemKeyTier): Boolean = this == ANY || keyTier == ANY || keyTier == this
+
+    companion object {
+        fun parse(value: String): SystemKeyTier? = entries.firstOrNull { it.name.equals(value.trim(), ignoreCase = true) }
+    }
+}
+
+/**
+ * A platform key's lifecycle. ACTIVE and RETIRING keys serve traffic, ACTIVE
+ * first. STANDBY is parked by an admin, INVALID was rejected by the vendor,
+ * RETIRED is never used again and keeps its usage history.
+ */
+@Serializable
+enum class SystemKeyStatus {
+    ACTIVE,
+    STANDBY,
+    RETIRING,
+    RETIRED,
+    INVALID;
+
+    val selectable: Boolean get() = this == ACTIVE || this == RETIRING
+}
+
+/**
+ * One row of SystemApiKeys. [encryptedKey] is the KMS ciphertext and never
+ * leaves the server; [keyLast4] is the only visible part of the key.
+ * Timestamps are UTC ISO-8601.
+ */
+data class SystemApiKey(
+    val keyId: String,
+    val kind: SystemKeyKind,
+    /** The provider id: lowercase, as the retrieval server names it (openai, anthropic, voyage, ...). */
+    val aiVendor: String,
+    val label: String,
+    val keyLast4: String,
+    val encryptedKey: String,
+    val tier: SystemKeyTier,
+    val status: SystemKeyStatus,
+    val retireAt: String? = null,
+    val lockedModel: String? = null,
+    val validatedAt: String? = null,
+    val lastUsedAt: String? = null,
+    val invalidAt: String? = null,
+    val invalidReason: String? = null,
+    /** Set on rows the boot migration copied from SystemVendorApiKeys. */
+    val migratedFrom: String? = null,
+    val createdAt: String? = null,
+    val createdBy: String? = null,
+    val updatedAt: String? = null,
+    val updatedBy: String? = null,
+) {
+    val kindSort: String get() = kindSortOf(aiVendor, status, keyId)
+
+    override fun toString(): String =
+        "SystemApiKey(keyId=$keyId, kind=$kind, aiVendor=$aiVendor, label=$label, tier=$tier, status=$status, " +
+            "lockedModel=$lockedModel, retireAt=$retireAt)"
+
+    companion object {
+        /** The kindIndex sort key: vendor, then status, then id. */
+        fun kindSortOf(aiVendor: String, status: SystemKeyStatus, keyId: String) = "$aiVendor#${status.name}#$keyId"
+    }
+}
+
+/** A platform key as the admin API shows it: never the key, only its last four characters. */
+@Serializable
+data class SystemApiKeyView(
+    val keyId: String,
+    val kind: SystemKeyKind,
+    val aiVendor: String,
+    val label: String,
+    val keyLast4: String,
+    val tier: SystemKeyTier,
+    val status: SystemKeyStatus,
+    val lockedModel: String? = null,
+    val retireAt: String? = null,
+    val validatedAt: String? = null,
+    val lastUsedAt: String? = null,
+    val invalidAt: String? = null,
+    val invalidReason: String? = null,
+    val createdAt: String? = null,
+    val createdBy: String? = null,
+    val updatedAt: String? = null,
+    val updatedBy: String? = null,
+)
+
+fun SystemApiKey.toView() = SystemApiKeyView(
+    keyId = keyId,
+    kind = kind,
+    aiVendor = aiVendor,
+    label = label,
+    keyLast4 = keyLast4,
+    tier = tier,
+    status = status,
+    lockedModel = lockedModel,
+    retireAt = retireAt,
+    validatedAt = validatedAt,
+    lastUsedAt = lastUsedAt,
+    invalidAt = invalidAt,
+    invalidReason = invalidReason,
+    createdAt = createdAt,
+    createdBy = createdBy,
+    updatedAt = updatedAt,
+    updatedBy = updatedBy,
+)
+
+@Serializable
+data class SystemApiKeyVendorGroup(
+    val aiVendor: String,
+    val keys: List<SystemApiKeyView>,
+)
+
+@Serializable
+data class SystemApiKeyKindGroup(
+    val kind: SystemKeyKind,
+    val vendors: List<SystemApiKeyVendorGroup>,
+)
+
+/**
+ * GET /admin/system-api-keys: the keys grouped by kind, then vendor. Without
+ * `?kind=` every kind is listed and [apiKeyStatuses] carries the per-vendor
+ * LLM status the old System API keys page reads; it goes with that page.
+ */
+@Serializable
+data class SystemApiKeyListResponse(
+    val kinds: List<SystemApiKeyKindGroup>,
+    val apiKeyStatuses: List<SystemVendorApiKeyInfo>? = null,
+)
+
+/** POST /admin/system-api-keys. The kind decides which vendors and models are accepted. */
+@Serializable
+data class CreateSystemApiKeyRequest(
+    val kind: String,
+    val aiVendor: String,
+    val apiKey: String,
+    val label: String? = null,
+    val tier: String = SystemKeyTier.ANY.name,
+    val lockedModel: String? = null,
+) {
+    override fun toString(): String =
+        "CreateSystemApiKeyRequest(kind=$kind, aiVendor=$aiVendor, apiKey=***, label=$label, tier=$tier, lockedModel=$lockedModel)"
+}
+
+/** PATCH /admin/system-api-keys/{keyId}: only the fields present change; `lockedModel: null` removes the lock. */
+data class SystemApiKeyPatch(
+    val label: String? = null,
+    val tier: String? = null,
+    val lockedModelSet: Boolean = false,
+    val lockedModel: String? = null,
+    val status: String? = null,
+) {
+    val isEmpty: Boolean get() = label == null && tier == null && !lockedModelSet && status == null
+}
+
+@Serializable
+data class ValidateSystemApiKeyResponse(
+    val key: SystemApiKeyView,
+    val valid: Boolean,
+    /** The vendor's reason when it rejected the key. */
+    val detail: String? = null,
+)

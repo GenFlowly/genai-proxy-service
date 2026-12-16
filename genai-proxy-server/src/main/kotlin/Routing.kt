@@ -235,6 +235,8 @@ object Routes {
     const val ADMIN_SYSTEM_API_KEY_CONFIG = "$API_V1/admin/system-api-keys/config"
     const val ADMIN_SYSTEM_API_KEY = "$API_V1/admin/system-api-keys/{aiVendor}"
     const val ADMIN_SYSTEM_API_KEY_MODELS = "$API_V1/admin/system-api-keys/models"
+    const val ADMIN_SYSTEM_API_KEY_BY_ID = "$API_V1/admin/system-api-keys/{keyId}"
+    const val ADMIN_SYSTEM_API_KEY_VALIDATE = "$API_V1/admin/system-api-keys/{keyId}/validate"
     const val ADMIN_MODEL_CATALOG_REFRESH = "$API_V1/admin/model-catalog/refresh"
     const val ADMIN_USAGE_RATE_CARD = "$API_V1/admin/usage-rate-card"
     const val ADMIN_AUDIT = "$API_V1/admin/audit"

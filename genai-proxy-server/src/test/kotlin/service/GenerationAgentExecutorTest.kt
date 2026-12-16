@@ -6,7 +6,10 @@ import com.genflowly.models.AgentOutputFormat
 import com.genflowly.models.PrimaryAIProvider
 import com.genflowly.models.RequestType
 import com.genflowly.models.ResolvedAgent
-import com.genflowly.models.SystemAIProviderConfig
+import com.genflowly.models.SystemApiKey
+import com.genflowly.models.SystemKeyKind
+import com.genflowly.models.SystemKeyStatus
+import com.genflowly.models.SystemKeyTier
 import com.genflowly.models.retrieval.RetrievalResult
 import com.genflowly.repository.CustomerProfileRepository
 import io.mockk.MockKMatcherScope
@@ -30,20 +33,24 @@ import kotlin.test.assertFailsWith
  *    defect that silently killed memory extraction) or a parse failure ends
  *    the attempt
  *  * the customer's own agent keeps its model on the primary vendor
- *  * customer-key candidates run durable; the admin-panel system-key fallback
- *    runs plain (durable resolves creds from the customer's stored keys)
- *  * keyless non-admin customers degrade to empty output, never system keys
+ *  * customer-key candidates run durable; the admin-panel platform-key
+ *    fallback runs plain (durable resolves creds from the customer's stored keys)
+ *  * keyless non-admin customers degrade to empty output, never platform keys
  */
 class GenerationAgentExecutorTest {
 
     private val credentials = mockk<CustomerCredentialsService>()
-    private val systemKeys = mockk<SystemApiKeyService>()
+    private val keyTable = FakeSystemKeyTable()
+    private val kms = mockk<com.genflowly.providers.KMSProvider> {
+        coEvery { decrypt(any()) } answers { firstArg<String>().removePrefix("cipher:") }
+    }
+    private val pool = PlatformKeyPool(keyTable.repository, kms, com.genflowly.di.AppScope())
     private val profiles = mockk<CustomerProfileRepository> {
         coEvery { getCustomerProfileByCustomerId(any()) } returns null
     }
     private val retrievalClient = mockk<com.genflowly.providers.RetrievalServerClient>()
     private val executor =
-        GenerationAgentExecutor(credentials, RequestAgentSeeds(), systemKeys, profiles, retrievalClient)
+        GenerationAgentExecutor(credentials, RequestAgentSeeds(), pool, profiles, retrievalClient)
 
     private fun agent(
         modelPreference: AIConfig? = AIConfig(AIVendor.OPENAI, "gpt-5"),
@@ -208,8 +215,22 @@ class GenerationAgentExecutorTest {
         coVerify(exactly = 0) { graphCalls() }
     }
 
+    private suspend fun platformKey(
+        keyId: String,
+        vendor: String = "openai",
+        tier: SystemKeyTier = SystemKeyTier.ANY,
+        lockedModel: String? = null,
+    ) {
+        keyTable.rows[keyId] = SystemApiKey(
+            keyId = keyId, kind = SystemKeyKind.LLM, aiVendor = vendor, label = keyId, keyLast4 = "-key",
+            encryptedKey = "cipher:$keyId-key", tier = tier, status = SystemKeyStatus.ACTIVE, lockedModel = lockedModel,
+        )
+        pool.refresh()
+    }
+
     @Test
-    fun `keyless non-admin customers degrade to empty output, never system keys`() = runTest {
+    fun `keyless non-admin customers degrade to empty output, never platform keys`() = runTest {
+        platformKey("SAK1")
         coEvery { credentials.getPrimaryProvider("CU1") } returns null
 
         val out = executor.executeWithCustomerKey(
@@ -217,17 +238,15 @@ class GenerationAgentExecutorTest {
         )
 
         assertEquals("", out.text)
-        coVerify(exactly = 0) { systemKeys.getPrioritizedProviderConfigs() }
+        coVerify(exactly = 0) { graphCalls() }
     }
 
     @Test
-    fun `admin-panel accounts fall back to system keys and run NON-durable`() = runTest {
+    fun `admin-panel accounts fall back to platform keys and run NON-durable`() = runTest {
+        platformKey("SAK1")
         coEvery { credentials.getPrimaryProvider("ADM1") } returns null
         coEvery { profiles.getCustomerProfileByCustomerId("ADM1") } returns mapOf(
             "client" to AttributeValue.builder().s(com.genflowly.config.AppConfig.CLIENT_ADMIN_PANEL).build()
-        )
-        coEvery { systemKeys.getPrioritizedProviderConfigs() } returns listOf(
-            SystemAIProviderConfig(AIVendor.OPENAI, "gpt-5", "sys-key", 1)
         )
         coEvery {
             retrievalClient.executeAgentGraph(
@@ -242,8 +261,37 @@ class GenerationAgentExecutorTest {
         assertEquals("system ok", out.text)
         coVerify {
             retrievalClient.executeAgentGraph(
-                any(), any(), any(), llmCredentials = mapOf("openai_api_key" to "sys-key"),
-                any(), any(), any(), any(), any(), any(), any(), durable = false
+                any(), any(), any(), llmCredentials = mapOf("openai_api_key" to "SAK1-key"),
+                any(), llmModel = "gpt-5.6-sol", any(), any(), any(), any(), any(), durable = false
+            )
+        }
+    }
+
+    @Test
+    fun `a platform key locked to a model runs that model, and other vendors are tried after a failure`() = runTest {
+        platformKey("SAK1", lockedModel = "gpt-5-nano")
+        platformKey("SAK2", vendor = "anthropic")
+        coEvery { credentials.getPrimaryProvider("ADM1") } returns null
+        coEvery { profiles.getCustomerProfileByCustomerId("ADM1") } returns mapOf(
+            "client" to AttributeValue.builder().s(com.genflowly.config.AppConfig.CLIENT_ADMIN_PANEL).build()
+        )
+        coEvery { graphCalls() } returns graphResult("")
+        coEvery {
+            retrievalClient.executeAgentGraph(
+                any(), any(), any(), any(), llmProvider = "anthropic", llmModel = "claude-haiku-4-5",
+                any(), any(), any(), any(), any(), durable = false
+            )
+        } returns graphResult("from claude")
+
+        val out = executor.executeWithCustomerKey(
+            agent = agent(), variables = emptyMap(), customerId = "ADM1", conversationId = "conv"
+        )
+
+        assertEquals("from claude", out.text)
+        coVerify {
+            retrievalClient.executeAgentGraph(
+                any(), any(), any(), mapOf("openai_api_key" to "SAK1-key"), "openai", "gpt-5-nano",
+                any(), any(), any(), any(), any(), durable = false
             )
         }
     }

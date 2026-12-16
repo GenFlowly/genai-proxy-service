@@ -1,5 +1,6 @@
 package com.genflowly.activity.admin
 
+import com.genflowly.models.SystemApiKeyListResponse
 import com.genflowly.activity.admin.AdminTestWorld.Companion.ADMIN_ID
 import com.genflowly.activity.admin.AdminTestWorld.Companion.ADMIN_TOKEN
 import com.genflowly.activity.admin.AdminTestWorld.Companion.USER_TOKEN
@@ -59,6 +60,7 @@ class AdminAuditRoutesTest {
         coEvery { auditRepo.put(any(), any()) } answers { written += firstArg<AdminAuditEntry>() to secondArg<Long>() }
         coEvery { systemKeys.validateAndStoreSystemKey(AIVendor.OPENAI, secret, ADMIN_ID) } returns
             AIVendorAPIKeyStatus(AIVendor.OPENAI, true, APIKeyStatus.VALID, true)
+        coEvery { systemKeys.listKeys(any()) } returns SystemApiKeyListResponse(emptyList())
     }
 
     private fun ApplicationTestBuilder.setUp() {

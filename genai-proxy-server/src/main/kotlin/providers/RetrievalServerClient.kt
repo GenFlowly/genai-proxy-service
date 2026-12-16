@@ -213,8 +213,11 @@ private data class ValidateKeyResponse(
     val error: String? = null
 )
 
-/** Outcome of a provider key check, with the provider's rejection message. */
-data class KeyValidationResult(val valid: Boolean, val error: String? = null)
+/**
+ * Outcome of a provider key check, with the provider's rejection message.
+ * [unavailable] when the check itself couldn't run, so nothing is known about the key.
+ */
+data class KeyValidationResult(val valid: Boolean, val error: String? = null, val unavailable: Boolean = false)
 
 // --- /voice/calls/* wire types ---
 
@@ -833,7 +836,7 @@ class RetrievalServerClient(
             }
             if (!response.status.isSuccess()) {
                 logger.warn { "Retrieval server /validate-key returned ${response.status}" }
-                return KeyValidationResult(valid = false, error = "Key validation service unavailable")
+                return KeyValidationResult(valid = false, error = "Key validation service unavailable", unavailable = true)
             }
             val parsed = json.decodeFromString<ValidateKeyResponse>(response.bodyAsText())
             if (!parsed.valid) {
@@ -842,7 +845,7 @@ class RetrievalServerClient(
             KeyValidationResult(valid = parsed.valid, error = parsed.error)
         } catch (e: Exception) {
             logger.warn { "Failed to validate API key for provider $provider: ${e.message}" }
-            KeyValidationResult(valid = false, error = "Key validation service unavailable")
+            KeyValidationResult(valid = false, error = "Key validation service unavailable", unavailable = true)
         }
     }
 

@@ -391,6 +391,8 @@ fun Application.module() {
 
 
     val systemApiKeyService = get<com.genflowly.service.SystemApiKeyService>()
+    // Platform keys in memory: loaded in the background, refreshed every minute.
+    get<com.genflowly.service.PlatformKeyPool>().start()
 
     // Refresh the AIModelCatalog table (per-model token limits, fetched from the
     // vendors with the system API keys) once at startup, then every 24 hours.

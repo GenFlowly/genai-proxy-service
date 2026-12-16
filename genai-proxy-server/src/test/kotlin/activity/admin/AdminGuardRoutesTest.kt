@@ -1,5 +1,6 @@
 package com.genflowly.activity.admin
 
+import com.genflowly.models.SystemApiKeyListResponse
 import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.classic.spi.ThrowableProxyUtil
@@ -62,7 +63,7 @@ class AdminGuardRoutesTest {
     private val receives = AtomicInteger()
 
     init {
-        coEvery { systemKeys.getSystemApiKeyStatusList() } returns emptyList()
+        coEvery { systemKeys.listKeys(any()) } returns SystemApiKeyListResponse(emptyList())
     }
 
     private fun ApplicationTestBuilder.setUp(world: AdminTestWorld = AdminTestWorld()) {
@@ -87,7 +88,7 @@ class AdminGuardRoutesTest {
         setUp()
         val response = listKeys(ADMIN_TOKEN, origin = PANEL_ORIGIN)
         assertEquals(HttpStatusCode.OK, response.status)
-        coVerify(exactly = 1) { systemKeys.getSystemApiKeyStatusList() }
+        coVerify(exactly = 1) { systemKeys.listKeys(any()) }
     }
 
     @Test
@@ -95,7 +96,7 @@ class AdminGuardRoutesTest {
         setUp()
         assertEquals(HttpStatusCode.Unauthorized, listKeys(null).status)
         assertEquals(HttpStatusCode.Unauthorized, listKeys("forged").status)
-        coVerify(exactly = 0) { systemKeys.getSystemApiKeyStatusList() }
+        coVerify(exactly = 0) { systemKeys.listKeys(any()) }
     }
 
     @Test
@@ -104,7 +105,7 @@ class AdminGuardRoutesTest {
         val response = listKeys(USER_TOKEN)
         assertEquals(HttpStatusCode.Forbidden, response.status)
         assertEquals("ADMIN_ACCESS_REQUIRED", response.code())
-        coVerify(exactly = 0) { systemKeys.getSystemApiKeyStatusList() }
+        coVerify(exactly = 0) { systemKeys.listKeys(any()) }
     }
 
     @Test
@@ -161,7 +162,7 @@ class AdminGuardRoutesTest {
         val response = listKeys(ADMIN_TOKEN, origin = "https://evil.example")
         assertEquals(HttpStatusCode.Forbidden, response.status)
         assertEquals("ADMIN_ORIGIN_NOT_ALLOWED", response.code())
-        coVerify(exactly = 0) { systemKeys.getSystemApiKeyStatusList() }
+        coVerify(exactly = 0) { systemKeys.listKeys(any()) }
     }
 
     @Test
@@ -176,7 +177,7 @@ class AdminGuardRoutesTest {
         assertEquals("1", limited.headers[HttpHeaders.RetryAfter])
         assertEquals("ADMIN_RATE_LIMITED", limited.code())
         assertTrue(limited.bodyAsText().contains("\"seconds\":\"1\""), limited.bodyAsText())
-        coVerify(exactly = 10) { systemKeys.getSystemApiKeyStatusList() }
+        coVerify(exactly = 10) { systemKeys.listKeys(any()) }
 
         now += 1_000_000_000L
         assertEquals(HttpStatusCode.OK, listKeys(ADMIN_TOKEN).status)
