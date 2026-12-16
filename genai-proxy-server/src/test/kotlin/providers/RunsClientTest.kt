@@ -108,6 +108,25 @@ class RunsClientTest {
     }
 
     @Test
+    fun `startRun carries a platform key's id and never a key, and no id on a customer's own key`() = runTest {
+        val (runs, captured) = client {
+            respond(
+                content = """{"run_id":"r"}""",
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, "application/json")
+            )
+        }
+
+        runs.startRun(customerId = "c", client = "x", query = "q", llmProvider = "openai", llmModel = "m", platformKeyId = "SK-1")
+        runs.startRun(customerId = "c", client = "x", query = "q", llmProvider = "openai", llmModel = "m")
+
+        val platform = (captured[0].body as TextContent).text
+        assertTrue(platform.contains("\"platform_key_id\":\"SK-1\""), platform)
+        assertFalse(platform.contains("llm_credentials"), platform)
+        assertFalse((captured[1].body as TextContent).text.contains("platform_key_id"))
+    }
+
+    @Test
     fun `startRun tells the retrieval server a test run is one`() = runTest {
         val (runs, captured) = client {
             respond(

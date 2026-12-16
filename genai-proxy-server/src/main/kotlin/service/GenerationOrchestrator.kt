@@ -29,10 +29,11 @@ import com.genflowly.DynamoDBConstants.LATEST_VERSION_KEY
 import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
 import com.genflowly.di.AppScope
 import com.genflowly.messages.GenerationMessage
-import com.genflowly.messages.invalidInput
+import com.genflowly.messages.PaygoMessage
 import com.genflowly.messages.requireInput
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AttachmentRef
@@ -61,7 +62,7 @@ import kotlinx.coroutines.coroutineScope
  * UtilityGenerationService and its callers.
  */
 class GenerationOrchestrator(
-    private val customerCredentialsService: CustomerCredentialsService,
+    customerCredentialsService: CustomerCredentialsService,
     private val instructionService: InstructionService,
     private val conversationService: ConversationService,
     private val retrievalService: RetrievalServerClient,
@@ -85,6 +86,8 @@ class GenerationOrchestrator(
     private val codingPreferences: CodingPreferenceService? = null,
     /** Stops a PAYGO FREE customer at a FREE cap before the run starts. */
     private val paygoCaps: PaygoCapService? = null,
+    /** The key each turn runs on: the customer's own, else a platform key for PAYGO customers. */
+    private val chatKeys: ChatKeyResolver = ChatKeyResolver(customerCredentialsService),
 ) {
     private val logger = LoggerFactory.getLogger("GenerationOrchestrator")
 
@@ -286,7 +289,9 @@ class GenerationOrchestrator(
         useLearnedPreferences: Boolean = true,
         agentId: String? = null,
         projectId: String? = null,
-        developerKeyId: String? = null
+        developerKeyId: String? = null,
+        /** The request came on the admin panel's token: its own account runs on any platform key. */
+        adminPanel: Boolean = false,
     ): List<Message> {
 
         requestValidator.validateAttachments(attachments, customerId)
@@ -294,6 +299,10 @@ class GenerationOrchestrator(
         requireInput(responseSchema == null || tools.isEmpty(), GenerationMessage.GENERATION_SCHEMA_WITH_TOOLS)
         validateAgentAccess(agentId, customerId)
         paygoCaps?.requireWithinCaps(customerId)
+        // Every vendor's key before anything is saved: no key refuses the whole turn.
+        val keys = coroutineScope {
+            aiConfig.map { async { chatKeys.resolve(customerId, it.aiVendor, it.model, adminPanel) } }.awaitAll()
+        }
         if (agentic) recordAgentUse(customerId, agentId)
 
         // Blank instructionId means no persona — plain chat, nothing to resolve.
@@ -345,7 +354,7 @@ class GenerationOrchestrator(
             instructionService.trackInstructionUsage(customerId, activeConversationId, effectiveInstructionId)
         }
         val responseMessageList = coroutineScope {
-            message.aiConfig.map { aiConfig ->
+            message.aiConfig.mapIndexed { index, aiConfig ->
                 async {
                     fetchResponseFromAIVendor(
                         aiVendor = aiConfig.aiVendor,
@@ -361,7 +370,8 @@ class GenerationOrchestrator(
                         memoryEnabled = memoryEnabled,
                         agentId = agentId,
                         memoryProjectId = memoryProjectId,
-                        turnStartedAt = turnStartedAt
+                        turnStartedAt = turnStartedAt,
+                        chatKey = keys[index]
                     )
                 }
             }.awaitAll()
@@ -386,10 +396,11 @@ class GenerationOrchestrator(
         memoryEnabled: Boolean = false,
         agentId: String? = null,
         memoryProjectId: String? = null,
-        turnStartedAt: String? = null
+        turnStartedAt: String? = null,
+        /** The key the turn runs on; resolved here when the caller has none. */
+        chatKey: ChatKey? = null
     ): Message {
-        val apiKey = customerCredentialsService.getCustomerApiKeyForVendor(aiVendor, message.customerId)
-            ?: invalidInput(GenerationMessage.GENERATION_API_KEY_NOT_FOUND, "vendor" to aiVendor)
+        var key = chatKey ?: chatKeys.resolve(message.customerId, aiVendor, model)
         // Chosen before the call so the MEMORY node can log which reply used each memory.
         val responseMessageId = java.util.UUID.randomUUID().toString()
 
@@ -400,18 +411,18 @@ class GenerationOrchestrator(
         }
         val conversationHistory = thread.map { it.toConversationMessage() }
 
-        val resolvedMaxTokens = modelCatalogService.resolveMaxTokens(
-            vendor = aiVendor, model = model, requested = maxTokens, streaming = false
-        )
+        val entitlements = customerEntitlementService.getOrNull(message.customerId)
 
-        val result = retrievalService.retrieveAndGenerate(
+        suspend fun generateOn(key: ChatKey) = retrievalService.retrieveAndGenerate(
             customerId = message.customerId,
             client = message.client,
             query = message.text,
-            llmCredentials = mapOf(aiVendor.toCredentialKey() to apiKey),
+            llmCredentials = mapOf(aiVendor.toCredentialKey() to key.apiKey),
             llmProvider = aiVendor.toProviderString(),
-            llmModel = model,
-            llmMaxTokens = resolvedMaxTokens,
+            llmModel = key.model,
+            llmMaxTokens = modelCatalogService.resolveMaxTokens(
+                vendor = aiVendor, model = key.model, requested = maxTokens, streaming = false
+            ),
             conversationHistory = conversationHistory,
             systemPrompt = ResponseFormatting.decorateSystemPrompt(
                 message.systemPrompt, message.client, structuredOutput = responseSchema != null
@@ -432,8 +443,23 @@ class GenerationOrchestrator(
                 response_message_id = responseMessageId,
                 turn_started_at = turnStartedAt ?: java.time.Instant.now().toString(),
             ),
-            entitlements = customerEntitlementService.getOrNull(message.customerId)
+            entitlements = entitlements,
+            platformKeyId = key.platformKeyId
         )
+
+        var result = generateOn(key)
+        while (result.text == null && result.toolCallsJson == null) {
+            // A platform key the vendor refused or limited gives way to the vendor's next one.
+            val failure = chatKeys.failureOf(key, result.failure)
+            if (failure == KeyFailure.OTHER) break
+            val next = chatKeys.next(key, failure)
+            if (next == null) {
+                result = result.copy(errorMessage = PaygoMessage.NO_PLATFORM_KEY.text())
+                break
+            }
+            key = next
+            result = generateOn(key)
+        }
 
         val responseMessage = Message(
             messageId = responseMessageId,
@@ -450,7 +476,7 @@ class GenerationOrchestrator(
             // download through the existing attachment endpoint.
             attachments = parseGeneratedArtifacts(result.generatedArtifactsJson),
             previousMessageId = message.messageId,
-            aiConfig = listOf(AIConfig(aiVendor = aiVendor, model = model)),
+            aiConfig = listOf(AIConfig(aiVendor = aiVendor, model = key.model)),
             systemPrompt = message.systemPrompt,
             inputTokens = result.inputTokens,
             outputTokens = result.outputTokens,
@@ -462,7 +488,7 @@ class GenerationOrchestrator(
             audioOutputTokens = result.audioOutputTokens?.takeIf { it > 0 },
             extraTokens = result.extraTokens,
             costUsd = costCalculationService.computeTurnCostUsd(
-                aiVendor, model,
+                aiVendor, key.model,
                 TokenUsageBreakdown(
                     inputTokens = result.inputTokens,
                     outputTokens = result.outputTokens,
@@ -474,8 +500,9 @@ class GenerationOrchestrator(
                 result.byModel,
             ),
             reasoningCostUsd = costCalculationService.computeTurnReasoningCostUsd(
-                aiVendor, model, result.reasoningTokens, result.byModel
-            )
+                aiVendor, key.model, result.reasoningTokens, result.byModel
+            ),
+            platformKeyId = key.platformKeyId
         )
 
         conversationService.addMessageInConversation(responseMessage)
@@ -521,6 +548,8 @@ class GenerationOrchestrator(
         testRun: Boolean = false,
         /** The Mac app that sent the request (see DesktopUserAgent); it runs Coding agent steps. */
         runnerId: String? = null,
+        /** The request came on the admin panel's token: its own account runs on any platform key. */
+        adminPanel: Boolean = false,
     ): StreamExecutionResult {
 
         if (testRun) {
@@ -535,6 +564,8 @@ class GenerationOrchestrator(
         requireInput(responseSchema == null || tools.isEmpty(), GenerationMessage.GENERATION_SCHEMA_WITH_TOOLS)
         validateAgentAccess(agentId, customerId)
         paygoCaps?.requireWithinCaps(customerId)
+        // The key before anything is saved: a turn with none is refused whole.
+        val chatKey = aiConfig.firstOrNull()?.let { chatKeys.resolve(customerId, it.aiVendor, it.model, adminPanel) }
         if (agentic && !testRun) recordAgentUse(customerId, agentId)
 
         // Blank instructionId means no persona — plain chat, nothing to resolve.
@@ -650,11 +681,7 @@ class GenerationOrchestrator(
             )
         }
 
-        // Fetch API key before building the flow so auth errors surface immediately
-        val apiKey = customerCredentialsService.getCustomerApiKeyForVendor(config.aiVendor, customerId)
-            ?: invalidInput(GenerationMessage.GENERATION_API_KEY_NOT_FOUND, "vendor" to config.aiVendor)
-
-        val llmCredentials = mapOf(config.aiVendor.toCredentialKey() to apiKey)
+        val firstKey = chatKey ?: chatKeys.resolve(customerId, config.aiVendor, config.model, adminPanel)
         val llmProvider = config.aiVendor.toProviderString()
 
         // Fetch conversation thread so the LLM sees full history (message is already saved above)
@@ -718,159 +745,198 @@ class GenerationOrchestrator(
             val startedAt = java.time.Instant.now()
             // The agent version a test run runs, known before it starts: the person's draft, else the published one.
             val testRunVersion = if (testRun) testRunVersionOf(customerId, agentId) else null
-            try {
-                val resolvedMaxTokens = modelCatalogService.resolveMaxTokens(
-                    vendor = config.aiVendor,
-                    model = config.model,
-                    requested = config.maxTokens,
-                    streaming = true
-                )
-                // Stateless /retrieve stream (the default path). Credentials are
-                // sent in the request body.
-                fun statelessStream(): Flow<StreamChunk> = retrievalService.retrieveAndGenerateStream(
-                    customerId = customerId,
-                    client = client,
-                    query = userRequestRawPrompt,
-                    llmCredentials = llmCredentials,
-                    llmProvider = llmProvider,
-                    llmModel = config.model,
-                    llmMaxTokens = resolvedMaxTokens,
-                    conversationHistory = conversationHistory,
-                    systemPrompt = vendorSystemPrompt,
-                    agentic = agentic,
-                    queryImages = attachments.toImageRefs(),
-                    queryFiles = attachments.toFileRefs(),
-                    tools = tools.toPayloadTools(),
-                    toolChoice = toolChoice,
-                    toolResults = toolResults.toPayloadToolResults(),
-                    responseSchema = responseSchema,
-                    memoryEnabled = memoryEnabled,
-                    graphId = agentId,
-                    thinkingLevel = config.thinkingLevel,
-                    memoryContext = memoryContext,
-                    entitlements = entitlements,
-                    turnId = turnId
-                )
-                // Durable /runs path: every agentic chat starts a durable background
-                // run and reattaches to its event stream. Credentials are NOT sent —
-                // the retrieval-server resolves them from DynamoDB by customer_id, so
-                // no secret is checkpointed (DURABLE_AGENTS_DBOS_PLAN §5.5). A start
-                // failure (including a retrieval-server without DATABASE_URL, which
-                // answers 503) degrades to the stateless stream so a chat is never lost.
-                val generationFlow: Flow<StreamChunk> =
-                    if (agentic) {
-                        val startedRunId = runsClient.startRun(
-                            customerId = customerId,
-                            client = client,
-                            query = userRequestRawPrompt,
-                            llmProvider = llmProvider,
-                            llmModel = config.model,
-                            llmMaxTokens = resolvedMaxTokens,
-                            conversationHistory = conversationHistory,
-                            systemPrompt = vendorSystemPrompt,
-                            agentic = agentic,
-                            queryImages = attachments.toImageRefs(),
-                    queryFiles = attachments.toFileRefs(),
-                            tools = tools.toPayloadTools(),
-                            toolChoice = toolChoice,
-                            toolResults = toolResults.toPayloadToolResults(),
-                            responseSchema = responseSchema,
-                            memoryEnabled = memoryEnabled,
-                            graphId = agentId,
-                            thinkingLevel = config.thinkingLevel,
-                            memoryContext = memoryContext,
-                            entitlements = entitlements,
-                            turnId = turnId,
-                            runId = if (testRun) TestRuns.newRunId(customerId) else null,
-                            testRun = testRun,
-                            graphSnapshot = if (testRun) draftToRun(customerId, agentId) else null,
-                            runnerId = runnerId,
-                            codingPreference = runnerId?.let { codingPreferenceOf(customerId, activeConversationId, agentId, testRun) },
+            // The key this attempt runs on: a platform key the vendor refuses or
+            // limits gives way to the vendor's next one, and the turn starts over.
+            var key = firstKey
+            // The request's vendor on the key's model: a locked platform key pins it.
+            var turnConfig = config.copy(model = key.model)
+
+            /** Captures [received] for persistence and relays its frame to the client. */
+            suspend fun relay(received: StreamChunk) {
+                val chunk = if (key.platformKeyId != null) ChatKeyResolver.scrub(received) else received
+                // Capture for persistence; the client frame is produced by the
+                // shared StreamChunk.toNdjsonFrame() so the live and reattach
+                // streams emit an identical wire protocol.
+                when (chunk) {
+                    is StreamChunk.Content -> sb.append(chunk.text)
+                    // The round that just streamed ended in in-graph tool
+                    // calls — its text was a preamble, not the answer.
+                    // Drop it so the persisted message text holds only the
+                    // final round; the preamble is kept in the activity
+                    // log (the llm step's reasoning) inside capturedActivity.
+                    is StreamChunk.ContentReset -> sb.setLength(0)
+                    is StreamChunk.RunRestarted -> {
+                        sb.setLength(0)
+                        capturedActivity.clear()
+                        activityClockOffsetMs = null
+                        capturedDetails.clear()
+                        capturedStopReason = null
+                        capturedToolCallsJson = null
+                        capturedWebSourcesJson = null
+                        capturedGeneratedArtifactsJson = null
+                        capturedUsage = null
+                        capturedErrorMessage = null
+                        capturedErrorType = null
+                        capturedError = null
+                    }
+                    // Last writer wins: only the terminal round emits this,
+                    // and after a content_reset any earlier round's reason is
+                    // moot — so the final value is the turn's real stop reason.
+                    is StreamChunk.StopReason -> capturedStopReason = chunk.reason
+                    is StreamChunk.Activity -> {
+                        ActivityLog.atOf(chunk.json)?.let { at ->
+                            val offset = System.currentTimeMillis() - at
+                            activityClockOffsetMs = minOf(activityClockOffsetMs ?: offset, offset)
+                        }
+                        if (!chunk.liveOnly) capturedActivity.add(chunk.json)
+                    }
+                    is StreamChunk.ActivityDetail -> capturedDetails.add(chunk.json)
+                    is StreamChunk.ToolCalls -> capturedToolCallsJson = chunk.json
+                    is StreamChunk.WebSources -> capturedWebSourcesJson = chunk.json
+                    is StreamChunk.GeneratedArtifacts ->
+                        // Multiple TOOL_EXECUTOR completions per turn are possible; accumulate.
+                        capturedGeneratedArtifactsJson = mergeJsonArrays(capturedGeneratedArtifactsJson, chunk.json)
+                    is StreamChunk.Usage -> capturedUsage = chunk
+                    is StreamChunk.Error -> {
+                        // Vendor failure surfaced mid-stream — the concise reason is
+                        // relayed (below) and any partial text is kept and persisted.
+                        capturedErrorMessage = chunk.message
+                        capturedErrorType = chunk.errorType ?: "provider_error"
+                        capturedError = chunk.copy(errorType = capturedErrorType)
+                        logger.warn(
+                            "Generation {} failed mid-stream ({}): {}",
+                            responseMessageId, capturedErrorType, chunk.message
                         )
-                        durableRunId = startedRunId
-                        if (startedRunId != null) {
-                            // Register for durable cancel FIRST — addPendingRun below
-                            // suspends, and a user cancel landing in that gap would
-                            // otherwise stop only the relay, leaking the background run.
-                            activeRunIds[responseMessageId] = startedRunId
-                            // Add this run to the conversation's pending set (one entry
-                            // per vendor) for reload rediscovery ("assistant is mid-run");
-                            // best-effort. Carries the deterministic responseMessageId +
-                            // vendor/model so a reload renders and reattaches this card.
-                            if (!testRun) {
-                                val entry = com.genflowly.repository.PendingRun(responseMessageId, startedRunId, config.aiVendor.name, config.model)
-                                pendingRunEntry = entry
-                                runCatching { conversationService.addPendingRun(customerId, activeConversationId, entry) }
-                                    .onFailure { logger.warn("Failed to persist pending run {} on conversation {}: {}", startedRunId, activeConversationId, it.message) }
+                    }
+                    is StreamChunk.AwaitingInput ->
+                        logger.info("Generation {} awaiting input: {}", responseMessageId, chunk.logSummary())
+                    is StreamChunk.RunStarted, is StreamChunk.Position, is StreamChunk.KeepAlive -> {}
+                }
+                framer.frame(chunk)?.let { emit(it) }
+            }
+
+            try {
+                while (true) {
+                    val resolvedMaxTokens = modelCatalogService.resolveMaxTokens(
+                        vendor = config.aiVendor,
+                        model = key.model,
+                        requested = config.maxTokens,
+                        streaming = true
+                    )
+                    // Stateless /retrieve stream (the default path). Credentials are
+                    // sent in the request body.
+                    fun statelessStream(): Flow<StreamChunk> = retrievalService.retrieveAndGenerateStream(
+                        customerId = customerId,
+                        client = client,
+                        query = userRequestRawPrompt,
+                        llmCredentials = mapOf(config.aiVendor.toCredentialKey() to key.apiKey),
+                        llmProvider = llmProvider,
+                        llmModel = key.model,
+                        llmMaxTokens = resolvedMaxTokens,
+                        conversationHistory = conversationHistory,
+                        systemPrompt = vendorSystemPrompt,
+                        agentic = agentic,
+                        queryImages = attachments.toImageRefs(),
+                        queryFiles = attachments.toFileRefs(),
+                        tools = tools.toPayloadTools(),
+                        toolChoice = toolChoice,
+                        toolResults = toolResults.toPayloadToolResults(),
+                        responseSchema = responseSchema,
+                        memoryEnabled = memoryEnabled,
+                        graphId = agentId,
+                        thinkingLevel = config.thinkingLevel,
+                        memoryContext = memoryContext,
+                        entitlements = entitlements,
+                        turnId = turnId,
+                        platformKeyId = key.platformKeyId
+                    )
+                    // Durable /runs path: every agentic chat starts a durable background
+                    // run and reattaches to its event stream. Credentials are NOT sent —
+                    // the retrieval-server resolves them from DynamoDB by customer_id, so
+                    // no secret is checkpointed (DURABLE_AGENTS_DBOS_PLAN §5.5); a run on
+                    // a platform key carries only its id. A start failure (including a
+                    // retrieval-server without DATABASE_URL, which answers 503) degrades
+                    // to the stateless stream so a chat is never lost.
+                    val generationFlow: Flow<StreamChunk> =
+                        if (agentic) {
+                            val startedRunId = runsClient.startRun(
+                                customerId = customerId,
+                                client = client,
+                                query = userRequestRawPrompt,
+                                llmProvider = llmProvider,
+                                llmModel = key.model,
+                                llmMaxTokens = resolvedMaxTokens,
+                                conversationHistory = conversationHistory,
+                                systemPrompt = vendorSystemPrompt,
+                                agentic = agentic,
+                                queryImages = attachments.toImageRefs(),
+                                queryFiles = attachments.toFileRefs(),
+                                tools = tools.toPayloadTools(),
+                                toolChoice = toolChoice,
+                                toolResults = toolResults.toPayloadToolResults(),
+                                responseSchema = responseSchema,
+                                memoryEnabled = memoryEnabled,
+                                graphId = agentId,
+                                thinkingLevel = config.thinkingLevel,
+                                memoryContext = memoryContext,
+                                entitlements = entitlements,
+                                turnId = turnId,
+                                runId = if (testRun) TestRuns.newRunId(customerId) else null,
+                                testRun = testRun,
+                                graphSnapshot = if (testRun) draftToRun(customerId, agentId) else null,
+                                runnerId = runnerId,
+                                codingPreference = runnerId?.let { codingPreferenceOf(customerId, activeConversationId, agentId, testRun) },
+                                platformKeyId = key.platformKeyId,
+                            )
+                            durableRunId = startedRunId
+                            if (startedRunId != null) {
+                                // Register for durable cancel FIRST — addPendingRun below
+                                // suspends, and a user cancel landing in that gap would
+                                // otherwise stop only the relay, leaking the background run.
+                                activeRunIds[responseMessageId] = startedRunId
+                                // Add this run to the conversation's pending set (one entry
+                                // per vendor) for reload rediscovery ("assistant is mid-run");
+                                // best-effort. Carries the deterministic responseMessageId +
+                                // vendor/model so a reload renders and reattaches this card.
+                                if (!testRun) {
+                                    val entry = com.genflowly.repository.PendingRun(responseMessageId, startedRunId, config.aiVendor.name, key.model)
+                                    pendingRunEntry = entry
+                                    runCatching { conversationService.addPendingRun(customerId, activeConversationId, entry) }
+                                        .onFailure { logger.warn("Failed to persist pending run {} on conversation {}: {}", startedRunId, activeConversationId, it.message) }
+                                }
+                                runsClient.streamRun(startedRunId)
+                            } else {
+                                logger.warn("Durable run start failed for conversation {} — falling back to stateless stream", activeConversationId)
+                                statelessStream()
                             }
-                            runsClient.streamRun(startedRunId)
                         } else {
-                            logger.warn("Durable run start failed for conversation {} — falling back to stateless stream", activeConversationId)
                             statelessStream()
                         }
-                    } else {
-                        statelessStream()
+                    // A platform key's 401 or 429 ends the attempt there; the
+                    // error is not relayed, since the turn goes on on another key.
+                    var keyFailure = KeyFailure.OTHER
+                    generationFlow
+                        .takeWhile { chunk ->
+                            keyFailure = (chunk as? StreamChunk.Error)?.let { chatKeys.failureOf(key, it) } ?: KeyFailure.OTHER
+                            keyFailure == KeyFailure.OTHER
+                        }
+                        .collect { relay(it) }
+                    if (keyFailure == KeyFailure.OTHER) break
+                    // The attempt's run is over; the next attempt registers its own.
+                    activeRunIds.remove(responseMessageId)
+                    pendingRunEntry?.let { entry ->
+                        runCatching { conversationService.removePendingRun(customerId, activeConversationId, entry) }
                     }
-                generationFlow.collect { chunk ->
-                    // Capture for persistence; the client frame is produced by the
-                    // shared StreamChunk.toNdjsonFrame() so the live and reattach
-                    // streams emit an identical wire protocol.
-                    when (chunk) {
-                        is StreamChunk.Content -> sb.append(chunk.text)
-                        // The round that just streamed ended in in-graph tool
-                        // calls — its text was a preamble, not the answer.
-                        // Drop it so the persisted message text holds only the
-                        // final round; the preamble is kept in the activity
-                        // log (the llm step's reasoning) inside capturedActivity.
-                        is StreamChunk.ContentReset -> sb.setLength(0)
-                        is StreamChunk.RunRestarted -> {
-                            sb.setLength(0)
-                            capturedActivity.clear()
-                            activityClockOffsetMs = null
-                            capturedDetails.clear()
-                            capturedStopReason = null
-                            capturedToolCallsJson = null
-                            capturedWebSourcesJson = null
-                            capturedGeneratedArtifactsJson = null
-                            capturedUsage = null
-                            capturedErrorMessage = null
-                            capturedErrorType = null
-                            capturedError = null
-                        }
-                        // Last writer wins: only the terminal round emits this,
-                        // and after a content_reset any earlier round's reason is
-                        // moot — so the final value is the turn's real stop reason.
-                        is StreamChunk.StopReason -> capturedStopReason = chunk.reason
-                        is StreamChunk.Activity -> {
-                            ActivityLog.atOf(chunk.json)?.let { at ->
-                                val offset = System.currentTimeMillis() - at
-                                activityClockOffsetMs = minOf(activityClockOffsetMs ?: offset, offset)
-                            }
-                            if (!chunk.liveOnly) capturedActivity.add(chunk.json)
-                        }
-                        is StreamChunk.ActivityDetail -> capturedDetails.add(chunk.json)
-                        is StreamChunk.ToolCalls -> capturedToolCallsJson = chunk.json
-                        is StreamChunk.WebSources -> capturedWebSourcesJson = chunk.json
-                        is StreamChunk.GeneratedArtifacts ->
-                            // Multiple TOOL_EXECUTOR completions per turn are possible; accumulate.
-                            capturedGeneratedArtifactsJson = mergeJsonArrays(capturedGeneratedArtifactsJson, chunk.json)
-                        is StreamChunk.Usage -> capturedUsage = chunk
-                        is StreamChunk.Error -> {
-                            // Vendor failure surfaced mid-stream — the concise reason is
-                            // relayed (below) and any partial text is kept and persisted.
-                            capturedErrorMessage = chunk.message
-                            capturedErrorType = chunk.errorType ?: "provider_error"
-                            capturedError = chunk.copy(errorType = capturedErrorType)
-                            logger.warn(
-                                "Generation {} failed mid-stream ({}): {}",
-                                responseMessageId, capturedErrorType, chunk.message
-                            )
-                        }
-                        is StreamChunk.AwaitingInput ->
-                            logger.info("Generation {} awaiting input: {}", responseMessageId, chunk.logSummary())
-                        is StreamChunk.RunStarted, is StreamChunk.Position, is StreamChunk.KeepAlive -> {}
+                    pendingRunEntry = null
+                    val next = chatKeys.next(key, keyFailure)
+                    if (next == null) {
+                        relay(ChatKeyResolver.noPlatformKeyError())
+                        break
                     }
-                    framer.frame(chunk)?.let { emit(it) }
+                    logger.warn("Generation {} starts over on platform key {} ({})", responseMessageId, next.platformKeyId, keyFailure)
+                    relay(StreamChunk.RunRestarted)
+                    key = next
+                    turnConfig = config.copy(model = key.model)
                 }
                 success = true
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -913,7 +979,7 @@ class GenerationOrchestrator(
                     webSourcesJson = capturedWebSourcesJson,
                     attachments = parseGeneratedArtifacts(capturedGeneratedArtifactsJson),
                     previousMessageId = message.messageId,
-                    aiConfig = listOf(config),
+                    aiConfig = listOf(turnConfig),
                     systemPrompt = message.systemPrompt,
                     inputTokens = capturedUsage?.inputTokens,
                     outputTokens = capturedUsage?.outputTokens,
@@ -926,7 +992,7 @@ class GenerationOrchestrator(
                     extraTokens = capturedUsage?.extraTokens.orEmpty(),
                     costUsd = capturedUsage?.let {
                         costCalculationService.computeTurnCostUsd(
-                            config.aiVendor, config.model,
+                            turnConfig.aiVendor, turnConfig.model,
                             TokenUsageBreakdown(
                                 inputTokens = it.inputTokens,
                                 outputTokens = it.outputTokens,
@@ -940,12 +1006,13 @@ class GenerationOrchestrator(
                     },
                     reasoningCostUsd = capturedUsage?.let {
                         costCalculationService.computeTurnReasoningCostUsd(
-                            config.aiVendor, config.model, it.reasoningTokens, it.byModel
+                            turnConfig.aiVendor, turnConfig.model, it.reasoningTokens, it.byModel
                         )
                     },
                     activityJson = ActivityLog.toPersistedJson(capturedActivity),
                     stopReason = capturedStopReason,
                     errorJson = capturedError?.let(::errorJsonOf),
+                    platformKeyId = key.platformKeyId,
                 )
                 // A stopped, interrupted or failed reply is kept even with no
                 // text (stopped while thinking, after a tool-call preamble was
@@ -975,7 +1042,7 @@ class GenerationOrchestrator(
                                     version = testRunVersion?.first ?: 1,
                                     draft = testRunVersion?.second ?: false,
                                     vendor = config.aiVendor.name,
-                                    model = config.model,
+                                    model = turnConfig.model,
                                     startedAt = startedAt.toString(),
                                     durationMs = turnDurationMs(activity) ?: java.time.Duration.between(startedAt, java.time.Instant.now()).toMillis(),
                                     status = when {
@@ -1029,7 +1096,7 @@ class GenerationOrchestrator(
                             else -> doneStatus
                         },
                         "vendor" to config.aiVendor.metricVendor(),
-                        "model" to config.model,
+                        "model" to turnConfig.model,
                     )
                     runCatching { emit(framer.done(doneStatus, capturedError)) }
                     // Close AFTER persistence so a connected client's stream end

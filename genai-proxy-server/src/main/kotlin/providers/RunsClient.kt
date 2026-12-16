@@ -35,7 +35,9 @@ import mu.KLogger
  * to the /retrieve agent payload MINUS `llm_credentials` and `stream`: durable
  * runs resolve BYOK keys server-side from DynamoDB by customer_id (so no secret
  * is ever sent or checkpointed — DURABLE_AGENTS_DBOS_PLAN §5.5), and are always
- * streamed via the reattachable /runs/{id}/stream.
+ * streamed via the reattachable /runs/{id}/stream. A run on a platform key
+ * carries only the key's id ([platform_key_id]); the retrieval server
+ * resolves the key itself, so the persisted run input holds no secret.
  */
 @Serializable
 private data class RunStartPayload(
@@ -72,6 +74,11 @@ private data class RunStartPayload(
     val runner_id: String? = null,
     /** With a runner: the level its Coding agent steps start from (see CodingPreferenceService.resolve). */
     val coding_preference: com.genflowly.models.api.ResolvedCodingPreference? = null,
+    /**
+     * The SystemApiKeys row the run's LLM calls on [llm_provider] use, for a
+     * customer without a key of their own: an id, never the key.
+     */
+    val platform_key_id: String? = null,
 )
 
 @Serializable
@@ -142,6 +149,7 @@ class RunsClient(
         graphSnapshot: JsonObject? = null,
         runnerId: String? = null,
         codingPreference: com.genflowly.models.api.ResolvedCodingPreference? = null,
+        platformKeyId: String? = null,
     ): String? {
         val payload = json.encodeToString(
             RunStartPayload(
@@ -171,6 +179,7 @@ class RunsClient(
                 graph_snapshot = graphSnapshot,
                 runner_id = runnerId,
                 coding_preference = codingPreference,
+                platform_key_id = platformKeyId,
             )
         )
         return try {
@@ -185,7 +194,7 @@ class RunsClient(
                 return null
             }
             val id = json.parseToJsonElement(response.bodyAsText()).jsonObject["run_id"]?.jsonPrimitive?.content
-            logger.info { "Started durable run $id for customer $customerId (provider $llmProvider, graphId $graphId)" }
+            logger.info { "Started durable run $id for customer $customerId (provider $llmProvider, graphId $graphId, platformKey $platformKeyId)" }
             id
         } catch (e: Exception) {
             logger.error(e) { "Error starting durable run for customer $customerId" }

@@ -117,7 +117,14 @@ private data class RetrievalAgentPayload(
      * tool lookups (web search) once per message. Null for regenerations and
      * internal generations, which then share nothing.
      */
-    val turn_id: String? = null
+    val turn_id: String? = null,
+    /**
+     * The SystemApiKeys row [llm_credentials] came from, when the turn runs
+     * on a platform key: never a secret. Steps the retrieval server runs on
+     * credentials it resolves itself (a helper's child run) resolve this key
+     * for the same vendor.
+     */
+    val platform_key_id: String? = null
 )
 
 @Serializable
@@ -215,7 +222,7 @@ private data class ValidateKeyResponse(
     val error: String? = null
 )
 
-/** How much of a failed agent-graph run's error text [RetrievalResult.failure] keeps. */
+/** How much of a failed run's error text [RetrievalResult.failure] keeps. */
 private const val FAILURE_TEXT_LIMIT = 500
 
 /**
@@ -360,7 +367,8 @@ class RetrievalServerClient(
         thinkingLevel: String? = null,
         memoryContext: MemoryContext? = null,
         entitlements: com.genflowly.models.CustomerEntitlements? = null,
-        turnId: String? = null
+        turnId: String? = null,
+        platformKeyId: String? = null
     ): String = json.encodeToString(
         RetrievalAgentPayload(
             customer_id = customerId,
@@ -385,7 +393,8 @@ class RetrievalServerClient(
             graph_id = graphId,
             thinking_level = thinkingLevel,
             entitlements = entitlements?.let(EntitlementsPayload::of),
-            turn_id = turnId
+            turn_id = turnId,
+            platform_key_id = platformKeyId
         )
     )
 
@@ -411,10 +420,12 @@ class RetrievalServerClient(
         graphId: String? = null,
         thinkingLevel: String? = null,
         memoryContext: MemoryContext? = null,
-        entitlements: com.genflowly.models.CustomerEntitlements? = null
+        entitlements: com.genflowly.models.CustomerEntitlements? = null,
+        /** The platform key [llmCredentials] came from; see RetrievalAgentPayload.platform_key_id. */
+        platformKeyId: String? = null
     ): RetrievalResult {
         logger.info { "Calling retrieval-server (non-streaming) for customer $customerId, provider $llmProvider, model $llmModel, maxTokens $llmMaxTokens, history=${conversationHistory.size}, agentic=$agentic, images=${queryImages.size}, tools=${tools.size}, toolResults=${toolResults.size}, hasSystemPrompt=${!systemPrompt.isNullOrBlank()}, structured=${responseSchema != null}, graphId=$graphId" }
-        val payload = buildPayload(customerId, client, query, llmCredentials, llmProvider, llmModel, llmMaxTokens, conversationHistory, systemPrompt, stream = false, agentic = agentic, queryImages = queryImages, queryFiles = queryFiles, tools = tools, toolChoice = toolChoice, toolResults = toolResults, responseSchema = responseSchema, memoryEnabled = memoryEnabled, requestSource = requestSource, graphId = graphId, thinkingLevel = thinkingLevel, memoryContext = memoryContext, entitlements = entitlements)
+        val payload = buildPayload(customerId, client, query, llmCredentials, llmProvider, llmModel, llmMaxTokens, conversationHistory, systemPrompt, stream = false, agentic = agentic, queryImages = queryImages, queryFiles = queryFiles, tools = tools, toolChoice = toolChoice, toolResults = toolResults, responseSchema = responseSchema, memoryEnabled = memoryEnabled, requestSource = requestSource, graphId = graphId, thinkingLevel = thinkingLevel, memoryContext = memoryContext, entitlements = entitlements, platformKeyId = platformKeyId)
         return try {
             val response: HttpResponse = httpClient.post("$retrievalServerUrl/retrieve") {
                 contentType(ContentType.Application.Json)
@@ -427,7 +438,11 @@ class RetrievalServerClient(
             if (!response.status.isSuccess()) {
                 val errorBody = response.bodyAsText()
                 logger.error { "Retrieval server error ${response.status}: $errorBody" }
-                return RetrievalResult(null, null, null, null, null, errorMessage = attachmentErrorMessage(errorBody))
+                return RetrievalResult(
+                    null, null, null, null, null,
+                    errorMessage = attachmentErrorMessage(errorBody),
+                    failure = "${response.status.value} $errorBody".take(FAILURE_TEXT_LIMIT),
+                )
             }
             val body = response.bodyAsText()
             val root = json.parseToJsonElement(body).jsonObject
@@ -450,6 +465,7 @@ class RetrievalServerClient(
                 extraTokens = usageExtras(usageObj),
                 toolCallsJson = toolCallsElement?.toString(),
                 generatedArtifactsJson = artifactsElement?.toString(),
+                failure = (root["error"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.take(FAILURE_TEXT_LIMIT),
             )
         } catch (e: Exception) {
             logger.error(e) { "Failed to call retrieval server (non-streaming)" }
@@ -585,10 +601,12 @@ class RetrievalServerClient(
         thinkingLevel: String? = null,
         memoryContext: MemoryContext? = null,
         entitlements: com.genflowly.models.CustomerEntitlements? = null,
-        turnId: String? = null
+        turnId: String? = null,
+        /** The platform key [llmCredentials] came from; see RetrievalAgentPayload.platform_key_id. */
+        platformKeyId: String? = null
     ): Flow<StreamChunk> = channelFlow {
         logger.info { "Calling retrieval-server (streaming) for customer $customerId, provider $llmProvider, model $llmModel, maxTokens $llmMaxTokens, history=${conversationHistory.size}, agentic=$agentic, images=${queryImages.size}, tools=${tools.size}, toolResults=${toolResults.size}, hasSystemPrompt=${!systemPrompt.isNullOrBlank()}, structured=${responseSchema != null}, graphId=$graphId" }
-        val payload = buildPayload(customerId, client, query, llmCredentials, llmProvider, llmModel, llmMaxTokens, conversationHistory, systemPrompt, stream = true, agentic = agentic, queryImages = queryImages, queryFiles = queryFiles, tools = tools, toolChoice = toolChoice, toolResults = toolResults, responseSchema = responseSchema, memoryEnabled = memoryEnabled, requestSource = requestSource, graphId = graphId, thinkingLevel = thinkingLevel, memoryContext = memoryContext, entitlements = entitlements, turnId = turnId)
+        val payload = buildPayload(customerId, client, query, llmCredentials, llmProvider, llmModel, llmMaxTokens, conversationHistory, systemPrompt, stream = true, agentic = agentic, queryImages = queryImages, queryFiles = queryFiles, tools = tools, toolChoice = toolChoice, toolResults = toolResults, responseSchema = responseSchema, memoryEnabled = memoryEnabled, requestSource = requestSource, graphId = graphId, thinkingLevel = thinkingLevel, memoryContext = memoryContext, entitlements = entitlements, turnId = turnId, platformKeyId = platformKeyId)
         try {
             httpClient.preparePost("$retrievalServerUrl/retrieve") {
                 contentType(ContentType.Application.Json)

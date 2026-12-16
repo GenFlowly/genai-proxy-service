@@ -329,9 +329,9 @@ data class RetrievalResult(
      */
     val errorMessage: String? = null,
     /**
-     * Why an agent-graph run produced nothing: the retrieval server's or the
-     * vendor's error text, cut short. Only for telling a rejected or
-     * rate-limited key apart; never shown.
+     * Why a run produced nothing (an agent-graph run, or a non-streamed
+     * turn): the retrieval server's or the vendor's error text, cut short.
+     * Only for telling a rejected or rate-limited key apart; never shown.
      */
     val failure: String? = null,
 )

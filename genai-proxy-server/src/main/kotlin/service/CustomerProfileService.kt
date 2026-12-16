@@ -130,6 +130,13 @@ class CustomerProfileService(
         )
     }
 
+    /**
+     * Whether a token with this azp was issued to the admin panel. Its
+     * account is the admin panel's own (accounts resolve per app), which
+     * runs on any platform key.
+     */
+    fun isAdminPanelToken(azp: String?): Boolean = appConfig.clientAppForAzp(azp) == AppConfig.CLIENT_ADMIN_PANEL
+
     /** Forgets the cached identity of [sub] on [client]: this process just changed that profile. */
     fun forgetIdentity(sub: String, client: String) = authCache.invalidate(sub, client)
 
