@@ -247,7 +247,7 @@ Every table is PAY_PER_REQUEST, so each read is paid for and adds latency. Rules
 
 | Table | Keys | New index or item | Access pattern it serves |
 | -- | -- | -- | -- |
-| `CustomerProfile` | PK `sub`, SK `client` | GSI `emailIndex` PK `email`, projection `customerId`, `username`, `client`, `createdAt` | admin lookup by email (Customer usage) |
+| `CustomerProfile` | PK `sub`, SK `client` | GSI `emailIndex` PK `emailLower`, projection `customerId`, `username`, `client`, `createdAt` | admin lookup by email (Customer usage) |
 | `CustomerProfile` |  | attributes `accountClass`, `tier` on the item | read free on the per-request profile read (System API keys) |
 | `SystemApiKeys` (new) | PK `keyId` | GSI `kindIndex` PK `kind`, SK `kindSort` = `vendor#status#keyId` | pool load: four queries, one per kind, at boot and on refresh; admin list by kind (System API keys) |
 | `SystemApiKeyUsage` (new) | PK `keyId`, SK `usageDate` | — | per-key usage, one query per key for the window, run in parallel, cached 60 s (System API keys) |
@@ -257,7 +257,14 @@ Every table is PAY_PER_REQUEST, so each read is paid for and adds latency. Rules
 | `AdminAuditLog` (new) | PK `adminCustomerId`, SK `sk` = `ts#requestId`; GSI `targetIndex` PK `targetId`, SK `ts`; TTL `expiresAt`, 400 days | — | who changed what, by admin and by target |
 | `UsernameLookup` | PK `username` | exists | admin lookup by username (Customer usage) |
 
-The table and index names are constants in `constants.kt` (`SYSTEM_API_KEYS_TABLE`, `SYSTEM_API_KEYS_KIND_INDEX`, `SYSTEM_API_KEY_USAGE_TABLE`, `ADMIN_AUDIT_LOG_TABLE`, `ADMIN_AUDIT_LOG_TARGET_INDEX`, `CUSTOMER_PROFILE_EMAIL_GSI`). `emailIndex` is sparse, and DynamoDB refuses an empty string as an index key, so a profile row never stores a blank `email`.
+The table and index names are constants in `constants.kt` (`SYSTEM_API_KEYS_TABLE`, `SYSTEM_API_KEYS_KIND_INDEX`, `SYSTEM_API_KEY_USAGE_TABLE`, `ADMIN_AUDIT_LOG_TABLE`, `ADMIN_AUDIT_LOG_TARGET_INDEX`, `CUSTOMER_PROFILE_EMAIL_GSI`, `CUSTOMER_PROFILE_EMAIL_LOWER_KEY`).
+
+`emailIndex` keys on `emailLower`, the email trimmed and lowercased (`CustomerProfileRepository.emailLowerOf`, the same comparison the admin allowlist makes), never on `email`:
+
+- DynamoDB refuses an empty string as an index key, so an item whose key attribute is `""` takes no write at all. Legacy rows may hold `email = ""`; keyed on `email`, they would stop accepting updates once the index exists.
+- Every writer that sets `email` also sets `emailLower`, and only when it is non-blank. Today that is onboarding alone. `email` itself is never written blank.
+- `findByEmail` normalizes its input the same way, so the lookup ignores case and surrounding spaces.
+- `ProfileEmailLowerBackfill` gives rows written before `emailLower` existed their value: on boot, in the background, once. It checks the marker item `SYSTEM#MIGRATION#PROFILE_EMAIL_LOWER` in `CustomerPreferences`, scans `CustomerProfile` (allowed: a one-time job), sets `emailLower` with `attribute_not_exists(emailLower)` and writes the marker. Instances racing are harmless, and a failure retries on the next boot.
 
 ### `CustomerAIUsage` items
 

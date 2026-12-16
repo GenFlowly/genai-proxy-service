@@ -7,6 +7,7 @@ import com.genflowly.utils.LogSanitize
 import com.genflowly.DynamoDBConstants.CLIENT_SORT_KEY
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
 import com.genflowly.DynamoDBConstants.CUSTOMER_PREFERENCES_TABLE
+import com.genflowly.DynamoDBConstants.CUSTOMER_PROFILE_EMAIL_LOWER_KEY
 import com.genflowly.DynamoDBConstants.CUSTOMER_PROFILE_TABLE
 import com.genflowly.DynamoDBConstants.SUB_PARTITION_KEY
 import com.genflowly.models.CustomerEntitlements
@@ -25,6 +26,7 @@ import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.ReturnValuesOnConditionCheckFailure
+import software.amazon.awssdk.services.dynamodb.model.ScanRequest
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 
 /**
@@ -84,8 +86,9 @@ class CustomerProfileRepository(
             put(CLIENT_SORT_KEY, AttributeValue.builder().s(client).build())
             put("customerId", AttributeValue.builder().s(customerId).build())
 
-            // An empty string is not a valid emailIndex key, so DynamoDB would refuse the row.
             email?.takeIf { it.isNotBlank() }?.let { put("email", AttributeValue.builder().s(it).build()) }
+            // The emailIndex key; never blank, since DynamoDB refuses an empty index key.
+            emailLowerOf(email)?.let { put(CUSTOMER_PROFILE_EMAIL_LOWER_KEY, AttributeValue.builder().s(it).build()) }
             name?.let { put("name", AttributeValue.builder().s(it).build()) }
             picture?.let { put("picture", AttributeValue.builder().s(it).build()) }
 
@@ -136,15 +139,14 @@ class CustomerProfileRepository(
         }
 
     /**
-     * The profile rows whose email is exactly [email], at most
-     * [MAX_EMAIL_MATCHES]: one person can hold a row per app and per login
-     * method. One Query on `emailIndex` (PK email), eventually consistent,
-     * reading only customerId, username, client and createdAt. The match is
-     * exact: emails are stored as onboarding received them, without case
-     * folding. A blank [email] matches nothing.
+     * The profile rows whose email matches [email] ignoring case and
+     * surrounding spaces, at most [MAX_EMAIL_MATCHES]: one person can hold a
+     * row per app and per login method. One Query on `emailIndex` (PK
+     * emailLower), eventually consistent, reading only customerId, username,
+     * client and createdAt. A blank [email] matches nothing.
      */
     suspend fun findByEmail(email: String): List<CustomerEmailMatch> = withContext(Dispatchers.IO) {
-        if (email.isBlank()) return@withContext emptyList()
+        val emailLower = emailLowerOf(email) ?: return@withContext emptyList()
         val request = QueryRequest.builder()
             .tableName(CUSTOMER_PROFILE_TABLE)
             .indexName(DynamoDBConstants.CUSTOMER_PROFILE_EMAIL_GSI)
@@ -152,14 +154,14 @@ class CustomerProfileRepository(
             .projectionExpression("#cid, #username, #client, #createdAt")
             .expressionAttributeNames(
                 mapOf(
-                    "#email" to "email",
+                    "#email" to CUSTOMER_PROFILE_EMAIL_LOWER_KEY,
                     "#cid" to CUSTOMER_ID_KEY,
                     "#username" to "username",
                     "#client" to CLIENT_SORT_KEY,
                     "#createdAt" to "createdAt"
                 )
             )
-            .expressionAttributeValues(mapOf(":email" to AttributeValue.builder().s(email).build()))
+            .expressionAttributeValues(mapOf(":email" to AttributeValue.builder().s(emailLower).build()))
             .limit(MAX_EMAIL_MATCHES)
             .build()
         dynamoDbClient.query(request).items().mapNotNull { item ->
@@ -722,6 +724,114 @@ class CustomerProfileRepository(
             }
         }
 
+    // ─── emailLower backfill (one-time job) ───────────────────────────────────
+
+    /**
+     * Whether the emailLower backfill has finished: one GetItem of the marker
+     * item in CustomerPreferences (PK customerId = [EMAIL_LOWER_BACKFILL_ITEM_ID]).
+     */
+    suspend fun isEmailLowerBackfillDone(): Boolean = withContext(Dispatchers.IO) {
+        dynamoDbClient.getItem(
+            GetItemRequest.builder()
+                .tableName(CUSTOMER_PREFERENCES_TABLE)
+                .key(mapOf(CUSTOMER_ID_KEY to AttributeValue.builder().s(EMAIL_LOWER_BACKFILL_ITEM_ID).build()))
+                .projectionExpression("#id")
+                .expressionAttributeNames(mapOf("#id" to CUSTOMER_ID_KEY))
+                .build()
+        ).item().isNotEmpty()
+    }
+
+    /**
+     * One page of CustomerProfile rows that have an email and no emailLower.
+     * A Scan with a filter, reading only sub, client, email and emailLower:
+     * allowed because only the one-time emailLower backfill calls it, never a
+     * request path. Pass the previous page's [ProfileEmailPage.nextKey] to continue.
+     */
+    suspend fun scanProfilesWithoutEmailLower(startKey: Map<String, AttributeValue>?): ProfileEmailPage =
+        withContext(Dispatchers.IO) {
+            val request = ScanRequest.builder()
+                .tableName(CUSTOMER_PROFILE_TABLE)
+                .filterExpression("attribute_exists(#email) AND attribute_not_exists(#emailLower)")
+                .projectionExpression("#sub, #client, #email, #emailLower")
+                .expressionAttributeNames(
+                    mapOf(
+                        "#sub" to SUB_PARTITION_KEY,
+                        "#client" to CLIENT_SORT_KEY,
+                        "#email" to "email",
+                        "#emailLower" to CUSTOMER_PROFILE_EMAIL_LOWER_KEY
+                    )
+                )
+                .limit(EMAIL_LOWER_SCAN_PAGE_SIZE)
+            if (!startKey.isNullOrEmpty()) request.exclusiveStartKey(startKey)
+            val response = dynamoDbClient.scan(request.build())
+            ProfileEmailPage(
+                rows = response.items().mapNotNull { item ->
+                    ProfileEmailRow(
+                        sub = item[SUB_PARTITION_KEY]?.s() ?: return@mapNotNull null,
+                        client = item[CLIENT_SORT_KEY]?.s() ?: return@mapNotNull null,
+                        email = item["email"]?.s()
+                    )
+                },
+                nextKey = response.lastEvaluatedKey().takeIf { response.hasLastEvaluatedKey() && it.isNotEmpty() }
+            )
+        }
+
+    /**
+     * Sets emailLower on the profile row (PK sub, SK client) unless it already
+     * has one or the row is gone. One conditional UpdateItem; returns false
+     * when the condition failed, which a concurrent backfill makes harmless.
+     */
+    suspend fun setEmailLower(sub: String, client: String, emailLower: String): Boolean =
+        withContext(Dispatchers.IO) {
+            try {
+                dynamoDbClient.updateItem(
+                    UpdateItemRequest.builder()
+                        .tableName(CUSTOMER_PROFILE_TABLE)
+                        .key(
+                            mapOf(
+                                SUB_PARTITION_KEY to AttributeValue.builder().s(sub).build(),
+                                CLIENT_SORT_KEY to AttributeValue.builder().s(client).build()
+                            )
+                        )
+                        .updateExpression("SET #emailLower = :emailLower")
+                        .conditionExpression("attribute_exists(#sub) AND attribute_not_exists(#emailLower)")
+                        .expressionAttributeNames(
+                            mapOf("#sub" to SUB_PARTITION_KEY, "#emailLower" to CUSTOMER_PROFILE_EMAIL_LOWER_KEY)
+                        )
+                        .expressionAttributeValues(mapOf(":emailLower" to AttributeValue.builder().s(emailLower).build()))
+                        .build()
+                )
+                true
+            } catch (e: ConditionalCheckFailedException) {
+                false
+            }
+        }
+
+    /**
+     * Records that the emailLower backfill finished: one conditional PutItem
+     * of the marker item (PK customerId = [EMAIL_LOWER_BACKFILL_ITEM_ID]); an
+     * instance that finished first already wrote it, which is fine.
+     */
+    suspend fun markEmailLowerBackfillDone(updated: Int): Unit = withContext(Dispatchers.IO) {
+        try {
+            dynamoDbClient.putItem(
+                PutItemRequest.builder()
+                    .tableName(CUSTOMER_PREFERENCES_TABLE)
+                    .item(
+                        mapOf(
+                            CUSTOMER_ID_KEY to AttributeValue.builder().s(EMAIL_LOWER_BACKFILL_ITEM_ID).build(),
+                            "completedAt" to AttributeValue.builder().s(Instant.now().toString()).build(),
+                            "updatedRows" to AttributeValue.builder().n(updated.toString()).build()
+                        )
+                    )
+                    .conditionExpression("attribute_not_exists(#id)")
+                    .expressionAttributeNames(mapOf("#id" to CUSTOMER_ID_KEY))
+                    .build()
+            )
+        } catch (_: ConditionalCheckFailedException) {
+        }
+    }
+
     // ─── System vendor allowlist ──────────────────────────────────────────────
     // One system-scoped item in the preferences table (the "#" makes the key
     // impossible to collide with real customer ids). null = never configured.
@@ -777,6 +887,17 @@ class CustomerProfileRepository(
 
         private const val MAX_SEARCH_RESULTS = 5
         private const val MAX_EMAIL_MATCHES = 25
+        // The longest valid email address (RFC 5321); longer values get no emailLower.
+        private const val MAX_EMAIL_LENGTH = 254
+        private const val EMAIL_LOWER_SCAN_PAGE_SIZE = 200
+        internal const val EMAIL_LOWER_BACKFILL_ITEM_ID = "SYSTEM#MIGRATION#PROFILE_EMAIL_LOWER"
+
+        /**
+         * The emailIndex key for [email]: trimmed and lowercased, as the admin
+         * allowlist compares emails. Null when blank or longer than a valid address.
+         */
+        fun emailLowerOf(email: String?): String? =
+            email?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it.length <= MAX_EMAIL_LENGTH }
         // Read past the limit so hits dropped as blocked or undiscoverable don't empty the results.
         private const val SEARCH_SCAN_LIMIT = 10
         private const val VENDOR_ALLOWLIST_ITEM_ID = "SYSTEM#VENDOR_ALLOWLIST"
@@ -794,6 +915,12 @@ class CustomerProfileRepository(
         )
     }
 }
+
+/** A profile row's keys and email, as the emailLower backfill reads them. */
+data class ProfileEmailRow(val sub: String, val client: String, val email: String?)
+
+/** One Scan page of [ProfileEmailRow]s; [nextKey] is null on the last page. */
+data class ProfileEmailPage(val rows: List<ProfileEmailRow>, val nextKey: Map<String, AttributeValue>?)
 
 /** A profile row found by email. Older rows may lack [username] or [createdAt]. */
 data class CustomerEmailMatch(

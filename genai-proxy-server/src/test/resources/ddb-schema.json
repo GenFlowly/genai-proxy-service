@@ -825,7 +825,7 @@
           "AttributeType": "S"
         },
         {
-          "AttributeName": "email",
+          "AttributeName": "emailLower",
           "AttributeType": "S"
         },
         {
@@ -860,7 +860,7 @@
           "IndexName": "emailIndex",
           "KeySchema": [
             {
-              "AttributeName": "email",
+              "AttributeName": "emailLower",
               "KeyType": "HASH"
             }
           ],

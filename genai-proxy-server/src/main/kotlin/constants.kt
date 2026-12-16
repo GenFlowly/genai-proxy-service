@@ -304,9 +304,11 @@ object DynamoDBConstants {
 
     // GSI on CustomerProfile keyed by customerId (profiles are stored under sub+client).
     const val CUSTOMER_PROFILE_CUSTOMER_ID_GSI = "customerIdIndex"
-    // Sparse GSI on CustomerProfile keyed by email; projects customerId,
-    // username, client and createdAt (plus the table keys sub and client).
+    // Sparse GSI on CustomerProfile keyed by emailLower (email trimmed and
+    // lowercased, written only when non-blank); projects customerId, username,
+    // client and createdAt (plus the table keys sub and client).
     const val CUSTOMER_PROFILE_EMAIL_GSI = "emailIndex"
+    const val CUSTOMER_PROFILE_EMAIL_LOWER_KEY = "emailLower"
 
     // GSI on SharedInstructions keyed by instructionId (who is an entity shared with).
     const val SHARED_INSTRUCTIONS_GSI_KEY = "instructionIdIndex"

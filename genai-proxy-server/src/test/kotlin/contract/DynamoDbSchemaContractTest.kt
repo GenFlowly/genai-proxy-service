@@ -58,7 +58,7 @@ class DynamoDbSchemaContractTest {
         val schema = DynamoDbLocal.schema
 
         val profileEmail = schema.getValue(DynamoDBConstants.CUSTOMER_PROFILE_TABLE).index(DynamoDBConstants.CUSTOMER_PROFILE_EMAIL_GSI)
-        assertEquals(listOf("email"), profileEmail.keySchema.map { it.attributeName })
+        assertEquals(listOf(DynamoDBConstants.CUSTOMER_PROFILE_EMAIL_LOWER_KEY), profileEmail.keySchema.map { it.attributeName })
         assertEquals("INCLUDE", profileEmail.projection.projectionType)
         assertEquals(setOf("customerId", "username", "client", "createdAt"), profileEmail.projection.nonKeyAttributes?.toSet())
 

@@ -34,12 +34,15 @@ export class DynamoDBStack extends cdk.Stack {
                 },
                 {
                     // Admin lookup of a customer by email: one Query, no scan.
-                    // Sparse (rows without email are absent). CloudFormation
+                    // Keyed on emailLower (email trimmed and lowercased, never
+                    // blank), not on email: a legacy row whose email is "" would
+                    // otherwise refuse every later write once the index exists.
+                    // Sparse (rows without emailLower are absent). CloudFormation
                     // adds one GSI per table per deploy, so a deploy that adds
                     // this index must add no other index to CustomerProfile.
                     indexName: 'emailIndex',
                     partitionKey: {
-                        name: 'email',
+                        name: 'emailLower',
                         type: dynamodb.AttributeType.STRING,
                     },
                     projectionType: dynamodb.ProjectionType.INCLUDE,

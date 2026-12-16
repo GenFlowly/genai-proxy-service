@@ -16,7 +16,10 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
-/** CustomerProfile's emailIndex on DynamoDB Local, through [CustomerProfileRepository.findByEmail]. */
+/**
+ * CustomerProfile's emailIndex (PK emailLower) on DynamoDB Local, through
+ * [CustomerProfileRepository.onboardCustomer] and [CustomerProfileRepository.findByEmail].
+ */
 @Tag("contract")
 class CustomerProfileEmailIndexContractTest {
 
@@ -28,13 +31,18 @@ class CustomerProfileEmailIndexContractTest {
         DynamoDbLocal.recreate(CUSTOMER_PROFILE_TABLE, USERNAME_LOOKUP_TABLE)
     }
 
+    private fun s(value: String) = AttributeValue.builder().s(value).build()
+
     private suspend fun onboard(sub: String, client: String, customerId: String, email: String?) =
         repo.onboardCustomer(sub, client, customerId, email, name = "Ada Lovelace", picture = "https://example.com/a.png")
 
+    private fun profile(sub: String, client: String = "REACT_APP") =
+        ddb.getItem { it.tableName(CUSTOMER_PROFILE_TABLE).key(mapOf("sub" to s(sub), "client" to s(client))) }.item()
+
     @Test
     fun `every row with the email is found, with its id, username, app and sign-up time`() = runTest {
-        val webUsername = onboard("auth0|ada", "REACT_APP", "CU-ada-web", "ada@example.com")
-        val adminUsername = onboard("auth0|ada", "ADMIN_PANEL", "CU-ada-admin", "ada@example.com")
+        val webUsername = onboard("auth0|ada", "REACT_APP", "CU-ada-web", "Ada@Example.com")
+        val adminUsername = onboard("auth0|ada", "ADMIN_PANEL", "CU-ada-admin", "ada@example.com ")
         onboard("google|grace", "REACT_APP", "CU-grace", "grace@example.com")
         onboard("apple|anon", "REACT_APP", "CU-anon", null)
 
@@ -47,12 +55,22 @@ class CustomerProfileEmailIndexContractTest {
     }
 
     @Test
-    fun `an unknown, differently cased or blank email matches nothing`() = runTest {
+    fun `onboarding keeps the email as given and adds its lowercase form`() = runTest {
+        onboard("auth0|ada", "REACT_APP", "CU-ada-web", " Ada@Example.com")
+
+        val item = profile("auth0|ada")
+        assertEquals(" Ada@Example.com", item["email"]?.s())
+        assertEquals("ada@example.com", item["emailLower"]?.s())
+    }
+
+    @Test
+    fun `the lookup ignores case and surrounding spaces, and a blank or unknown email matches nothing`() = runTest {
         onboard("auth0|ada", "REACT_APP", "CU-ada-web", "ada@example.com")
 
+        assertEquals(listOf("CU-ada-web"), repo.findByEmail("  ADA@Example.COM ").map { it.customerId })
         assertEquals(emptyList(), repo.findByEmail("nobody@example.com"))
-        assertEquals(emptyList(), repo.findByEmail("Ada@Example.com"))
         assertEquals(emptyList(), repo.findByEmail(""))
+        assertEquals(emptyList(), repo.findByEmail("   "))
     }
 
     @Test
@@ -62,20 +80,35 @@ class CustomerProfileEmailIndexContractTest {
         val item = ddb.query {
             it.tableName(CUSTOMER_PROFILE_TABLE)
                 .indexName(CUSTOMER_PROFILE_EMAIL_GSI)
-                .keyConditionExpression("email = :email")
-                .expressionAttributeValues(mapOf(":email" to AttributeValue.builder().s("ada@example.com").build()))
+                .keyConditionExpression("emailLower = :email")
+                .expressionAttributeValues(mapOf(":email" to s("ada@example.com")))
         }.items().single()
 
-        assertEquals(setOf("email", "sub", "client", "customerId", "username", "createdAt"), item.keys)
+        assertEquals(setOf("emailLower", "sub", "client", "customerId", "username", "createdAt"), item.keys)
     }
 
     @Test
     fun `a blank email is not stored, so onboarding still saves the profile`() = runTest {
-        onboard("auth0|blank", "REACT_APP", "CU-blank", "")
+        onboard("auth0|blank", "REACT_APP", "CU-blank", "  ")
 
-        val profile = repo.getCustomerProfile("auth0|blank", "REACT_APP")
-        assertEquals("CU-blank", profile?.get("customerId")?.s())
-        assertNull(profile?.get("email"))
+        val item = profile("auth0|blank")
+        assertEquals("CU-blank", item["customerId"]?.s())
+        assertNull(item["email"])
+        assertNull(item["emailLower"])
+    }
+
+    @Test
+    fun `a legacy row with an empty email and no emailLower still takes writes`() = runTest {
+        ddb.putItem {
+            it.tableName(CUSTOMER_PROFILE_TABLE).item(
+                mapOf("sub" to s("auth0|legacy"), "client" to s("REACT_APP"), "customerId" to s("CU-legacy"), "email" to s(""))
+            )
+        }
+
+        repo.markOnboardingCompleted("auth0|legacy", "REACT_APP")
+
+        assertEquals(true, profile("auth0|legacy")["onboardingCompleted"]?.bool())
+        assertEquals(emptyList(), repo.findByEmail(""))
     }
 
     @Test
@@ -83,12 +116,7 @@ class CustomerProfileEmailIndexContractTest {
         assertFailsWith<DynamoDbException> {
             ddb.putItem {
                 it.tableName(CUSTOMER_PROFILE_TABLE).item(
-                    mapOf(
-                        "sub" to AttributeValue.builder().s("auth0|empty").build(),
-                        "client" to AttributeValue.builder().s("REACT_APP").build(),
-                        "customerId" to AttributeValue.builder().s("CU-empty").build(),
-                        "email" to AttributeValue.builder().s("").build()
-                    )
+                    mapOf("sub" to s("auth0|empty"), "client" to s("REACT_APP"), "customerId" to s("CU-empty"), "emailLower" to s(""))
                 )
             }
         }

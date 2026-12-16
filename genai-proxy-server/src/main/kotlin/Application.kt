@@ -437,6 +437,8 @@ fun Application.module() {
     // Deletion job sweep: resumes account, conversation and note deletions a
     // restart or failure interrupted, and runs each one's final sweep.
     get<com.genflowly.service.PurgeJobWorker>().start()
+    // One-time: emailLower (the emailIndex key) on profiles written before onboarding set it.
+    get<com.genflowly.service.ProfileEmailLowerBackfill>().start()
     val exchangeSideEffects = get<com.genflowly.service.ExchangeSideEffects>()
     val unifiedSearchService = get<com.genflowly.service.UnifiedSearchService>()
 

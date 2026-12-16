@@ -170,6 +170,7 @@ fun appModule(): Module = module {
     // Per-domain repositories (the dissolved DynamoDBProvider)
     single { ConversationRepository(get(), get(), get()) }
     single { CustomerProfileRepository(get(), get()) }
+    single { com.genflowly.service.ProfileEmailLowerBackfill(get(), get()) }
     single { ShareRepository(get(), get()) }
     single { com.genflowly.repository.CustomerBlockRepository(get(), get()) }
     single { com.genflowly.repository.ContentReportRepository(get()) }
