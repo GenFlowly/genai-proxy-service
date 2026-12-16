@@ -23,13 +23,14 @@ describe('nav config', () => {
             'maintenance',
             'keys-llm',
             'keys-embeddings',
+            'keys-vector-db',
             'vendor-allowlist',
             'usage-rate-card',
             'agents',
             'instructions',
             'default-actions',
         ])
-        for (const hidden of ['keys-vector-db', 'keys-connectors']) {
+        for (const hidden of ['keys-connectors']) {
             expect(rowKeys(visible)).not.toContain(hidden)
         }
     })

@@ -98,7 +98,7 @@ describe('the admin shell', () => {
         renderApp('/system-api-keys')
         await screen.findByTestId('admin-shell')
 
-        for (const hidden of ['keys-vector-db', 'keys-connectors']) {
+        for (const hidden of ['keys-connectors']) {
             expect(screen.queryByTestId(`nav-row-${hidden}`)).not.toBeInTheDocument()
         }
         expect(await screen.findByTestId('nav-count-reports')).toHaveTextContent('3')

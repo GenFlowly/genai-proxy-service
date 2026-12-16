@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
 import OverviewPage from './pages/OverviewPage'
 import SystemKeysPage from './pages/SystemKeysPage'
+import VectorDbPage from './pages/VectorDbPage'
 import InstructionsPage from './pages/InstructionsPage'
 import InstructionDetailPage from './pages/InstructionDetailPage'
 import AgentsPage from './pages/AgentsPage'
@@ -23,6 +24,7 @@ export default function AdminRoutes() {
             <Route path="/customers/:customerId" element={<CustomerUsagePage />} />
             <Route path="/system-api-keys" element={<SystemKeysPage key="LLM" kind="LLM" />} />
             <Route path="/system-api-keys/embeddings" element={<SystemKeysPage key="EMBEDDING" kind="EMBEDDING" />} />
+            <Route path="/system-api-keys/vector-db" element={<VectorDbPage />} />
             <Route path="/vendor-allowlist" element={<VendorAllowlistPage />} />
             <Route path="/instructions" element={<InstructionsPage />} />
             <Route path="/instructions/:instructionId" element={<InstructionDetailPage />} />
