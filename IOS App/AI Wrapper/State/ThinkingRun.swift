@@ -298,7 +298,8 @@ private func callDetail(_ call: ThinkingCall) -> String? {
 /// The run's step rows and its time series, from its activity log.
 /// - Parameters:
 ///   - isLive: the reply is still streaming; once it isn't, the run is over even without a turn.end.
-///   - nowMs: milliseconds since the turn started (live only).
+///   - nowMs: milliseconds since the turn started: now while live, or where the clock stood when
+///     the reply stopped being live.
 ///   - stopReason: the message's stop reason; "cancelled" means the person stopped it.
 func thinkingRun(
     _ events: [ActivityEvent],
@@ -365,6 +366,9 @@ func thinkingRun(
         }
     }
 
+    // Steps still open run to the clock: now while live, or when the reply stopped. A turn that
+    // logged its end needs no clock.
+    let clockMs: Int? = turnOver ? nil : nowMs.map { max($0, lastAt) }
     if isLive == false { turnOver = true }
     let stopped = stopReason == "cancelled"
     var viewsByStep: [String: [ActivityCallView]] = [:]
@@ -395,7 +399,7 @@ func thinkingRun(
             // The model's round is over but its calls still run: the step runs.
             if step.end == nil, !turnOver { rows[owner].status = .running }
             if step.end == nil, turnOver, stopped, rows[owner].status == .done { rows[owner].status = .stopped }
-            if let span = step.span(now: nowMs, lastAt: lastAt), let startAt = rows[owner].startAt {
+            if let span = step.span(now: clockMs, lastAt: lastAt), let startAt = rows[owner].startAt {
                 rows[owner].durationMs = max(rows[owner].durationMs ?? 0, span.end - startAt)
             }
             if let used = step.end?.budgetUsed, let max = step.end?.budgetMax {
@@ -414,7 +418,7 @@ func thinkingRun(
             round: end?.round,
             maxRounds: end?.maxRounds,
             status: status,
-            durationMs: step.duration(now: nowMs, lastAt: lastAt),
+            durationMs: step.duration(now: clockMs, lastAt: lastAt),
             outcome: end?.outcome,
             reasoning: end?.reasoning,
             requests: end?.toolCalls ?? [],
@@ -435,7 +439,7 @@ func thinkingRun(
             rows[open].rounds.append(round)
             rows[open].status = round.status
             if let openStart = rows[open].startAt, let stepStart = step.startAt {
-                rows[open].durationMs = (step.span(now: nowMs, lastAt: lastAt)?.end ?? stepStart) - openStart
+                rows[open].durationMs = (step.span(now: clockMs, lastAt: lastAt)?.end ?? stepStart) - openStart
             } else {
                 rows[open].durationMs = (rows[open].durationMs ?? 0) + (round.durationMs ?? 0)
             }
@@ -511,7 +515,7 @@ func thinkingRun(
     return ThinkingRun(
         rows: rows,
         timeline: timelineOf(steps, rows: rows, rowOfStep: rowOfStep, viewsByStep: viewsByStep,
-                             nowMs: nowMs, lastAt: lastAt, turnOver: turnOver),
+                             nowMs: clockMs, lastAt: lastAt, turnOver: turnOver),
         pending: pending
     )
 }
@@ -597,7 +601,7 @@ private func timelineOf(
 ) -> ThinkingTimeline? {
     var segments: [ThinkingSegment] = []
     for (index, step) in steps.enumerated() {
-        guard let span = step.span(now: turnOver ? nil : nowMs, lastAt: lastAt) else { continue }
+        guard let span = step.span(now: nowMs, lastAt: lastAt) else { continue }
         let running = step.end == nil && !turnOver
         let failed = !(step.end?.error ?? "").isEmpty
         if step.kind == "tools" {
@@ -629,7 +633,7 @@ private func timelineOf(
     }
     guard !segments.isEmpty else { return nil }
     let merged = mergeSegments(segments)
-    let totalMs = ([Double(lastAt), turnOver ? 0 : Double(nowMs ?? 0)] + merged.map(\.endMs)).max() ?? 0
+    let totalMs = ([Double(lastAt), Double(nowMs ?? 0)] + merged.map(\.endMs)).max() ?? 0
     var order: [ThinkingLane] = []
     for s in merged where !order.contains(s.lane) { order.append(s.lane) }
     return ThinkingTimeline(

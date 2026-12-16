@@ -31,7 +31,9 @@ struct ActivityPanel: View {
     @State private var reader: ReaderTarget?
     /// The newest event's `at` and when it arrived, so the live clock runs on the
     /// server's timeline and never behind the events it shows.
-    @State private var anchor: (at: Int, date: Date) = (0, Date())
+    @State private var anchor = TurnClock.Anchor(at: 0, date: Date())
+    /// Ticks while live, then holds where it stood when the reply stopped.
+    @State private var turnClock = TurnClock()
 
     enum Mode { case story, evidence }
 
@@ -72,8 +74,8 @@ struct ActivityPanel: View {
     private var lastAt: Int { events.compactMap(\.at).max() ?? 0 }
 
     /// Whichever is later now: the newest event, or the server's clock for the turn.
-    private func freshAnchor(_ date: Date = Date()) -> (at: Int, date: Date) {
-        (max(lastAt, clock?.now(date) ?? 0), date)
+    private func freshAnchor(_ date: Date = Date()) -> TurnClock.Anchor {
+        TurnClock.Anchor(at: max(lastAt, clock?.now(date) ?? 0), date: date)
     }
 
     private func reduce(now: Int?) -> ActivityView {
@@ -86,14 +88,12 @@ struct ActivityPanel: View {
         Group {
             // The clock stands still while the run waits on the person: that wait isn't the
             // agent's time.
-            if isLive, isWaitingOnPerson(events) {
-                content(now: lastAt)
-            } else if isLive {
+            if isLive, !isWaitingOnPerson(events) {
                 SwiftUI.TimelineView(.periodic(from: .now, by: 0.25)) { context in
-                    content(now: anchor.at + Int(context.date.timeIntervalSince(anchor.date) * 1000))
+                    content(now: turnClock.reading(events, isLive: true, anchor: anchor, at: context.date))
                 }
             } else {
-                content(now: nil)
+                content(now: turnClock.reading(events, isLive: isLive, anchor: anchor, at: Date()))
             }
         }
         .onAppear {
@@ -111,8 +111,9 @@ struct ActivityPanel: View {
             }
         }
         .sheet(item: $reader) { target in
-            let view = reduce(now: nil)
-            let rows = thinkingRun(events, view: view, isLive: isLive, stopReason: stopReason).rows
+            let now = turnClock.held(events)
+            let view = reduce(now: now)
+            let rows = thinkingRun(events, view: view, isLive: isLive, nowMs: now, stopReason: stopReason).rows
             if !rows.isEmpty {
                 StepReaderSheet(rows: rows, texts: texts, loading: textsLoading,
                                 rowIndex: min(target.rowIndex, rows.count - 1), part: target.part) { reader = nil }
@@ -224,6 +225,61 @@ struct ActivityPanel: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+    }
+}
+
+/// The panel's clock (the library's useTurnClock): milliseconds since the turn started on the
+/// server's clock, ticking while live, then held where it stood when the reply stopped being live.
+/// A reply stopped while a model thinks or writes got no timed event for a while, so its last
+/// event's time would read short. The held time is kept per log, so a panel shown again for the
+/// same log still knows when the reply stopped; a new log, such as the saved copy, has its own end.
+@MainActor
+final class TurnClock {
+    /// The newest event's `at` and when it arrived.
+    struct Anchor: Equatable {
+        var at: Int
+        var date: Date
+    }
+
+    /// Logs whose reply stopped while a panel showed them, newest last.
+    private static var stops: [(log: [ActivityEvent], ms: Int)] = []
+    private static let kept = 16
+
+    private var sawLive = false
+    private var stopped: (log: [ActivityEvent], ms: Int)?
+
+    /// Where the clock stands: now while live, then where it stood when the reply stopped; nil for a
+    /// log no panel saw stop.
+    func reading(_ events: [ActivityEvent], isLive: Bool, anchor: Anchor, at date: Date) -> Int? {
+        // It stands still while the run waits on the person. On Stop the reply is no longer live,
+        // so the pause is judged from the log alone: otherwise the held time would count the wait.
+        let now = isWaitingOnPerson(events)
+            ? (events.compactMap(\.at).max() ?? 0)
+            : anchor.at + Int((date.timeIntervalSince(anchor.date) * 1000).rounded())
+        if isLive {
+            sawLive = true
+            return now
+        }
+        if sawLive {
+            sawLive = false
+            stopped = (events, now)
+            Self.remember(events, now)
+        }
+        return held(events)
+    }
+
+    /// Where the clock stood when this log's reply stopped. Events that reached this panel's log
+    /// after the stop keep it; another log doesn't.
+    func held(_ events: [ActivityEvent]) -> Int? {
+        if let stopped, events.count >= stopped.log.count, events.starts(with: stopped.log) { return stopped.ms }
+        return Self.stops.last { $0.log == events }?.ms
+    }
+
+    private static func remember(_ log: [ActivityEvent], _ ms: Int) {
+        guard !log.isEmpty else { return }
+        stops.removeAll { $0.log == log }
+        stops.append((log, ms))
+        if stops.count > kept { stops.removeFirst(stops.count - kept) }
     }
 }
 
