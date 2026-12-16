@@ -41,7 +41,11 @@ class UsageRollupRepository(
      * [fromDate, toDate] (both inclusive, "YYYY-MM-DD"), for one customer.
      * "~" (0x7E) sorts after any "#..." suffix a bare date could have, so the
      * upper bound catches every row stamped on [toDate] regardless of
-     * category/vendor/dim3.
+     * category/vendor/dim3. One Query on the table key (PK customerId, SK
+     * usageDate BETWEEN), every page read, eventually consistent. No
+     * ProjectionExpression: a rollup row holds only its key, category,
+     * vendor, dim3 and numbers, all of which callers read, and its
+     * `extra.<name>` attributes are open-ended, so they couldn't be listed.
      */
     suspend fun queryRange(customerId: String, fromDate: String, toDate: String): List<UsageRollupRow> =
         withContext(Dispatchers.IO) {

@@ -326,6 +326,7 @@ fun appModule(): Module = module {
     single { com.genflowly.service.ModelCatalogService(get(), get(), get()) }
     single { com.genflowly.service.CostCalculationService(get()) }
     single { com.genflowly.service.UsageSummaryService(get(), get()) }
+    single { com.genflowly.service.CustomerUsageAdminService(get(), get()) }
 }
 
 fun provideJson(): Json {

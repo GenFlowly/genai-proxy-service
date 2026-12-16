@@ -130,6 +130,7 @@ private val ADMIN_CUSTOMER_ID = AttributeKey<String>("AdminCustomerId")
 private val AUDIT_BODY_SHA256 = AttributeKey<String>("AdminAuditBodySha256")
 private val AUDIT_OUTCOME = AttributeKey<String>("AdminAuditOutcome")
 private val AUDIT_TARGET = AttributeKey<String>("AdminAuditTarget")
+private val AUDIT_READ = AttributeKey<String>("AdminAuditRead")
 
 private val MUTATIONS = setOf(HttpMethod.Post, HttpMethod.Put, HttpMethod.Patch, HttpMethod.Delete)
 
@@ -164,7 +165,8 @@ private object ResponseBodyPrepared : Hook<(ApplicationCall, Any) -> Unit> {
  * handler, so a refused request is answered without its body being read.
  * With [AdminGuard.audit] set, every mutation the guard let through is
  * recorded after its response: the body is hashed with its secret fields
- * removed when the handler receives it, and nothing else of it is kept.
+ * removed when the handler receives it, and nothing else of it is kept. A
+ * read is recorded too when its handler called [auditRead].
  */
 val AdminGuardPlugin = createRouteScopedPlugin("AdminGuard", ::AdminGuardConfig) {
     val guard = requireNotNull(pluginConfig.guard) { "AdminGuardPlugin installed without a guard" }
@@ -180,7 +182,7 @@ val AdminGuardPlugin = createRouteScopedPlugin("AdminGuard", ::AdminGuardConfig)
             if (body is ErrorResponse) call.attributes.put(AUDIT_OUTCOME, body.code)
         }
         on(ResponseSent) { call ->
-            if (call.request.httpMethod !in MUTATIONS) return@on
+            if (call.request.httpMethod !in MUTATIONS && AUDIT_READ !in call.attributes) return@on
             val adminId = call.attributes.getOrNull(ADMIN_CUSTOMER_ID) ?: return@on
             runCatching { audit.record(auditEntry(call, adminId, audit.now())) }
                 .onFailure { logger.error("Admin audit entry not built for {}", call.request.path(), it) }
@@ -231,6 +233,16 @@ fun ApplicationCall.auditTarget(targetId: String) {
     attributes.put(AUDIT_TARGET, targetId)
 }
 
+/**
+ * Audits this read like a mutation, after its response, refused or not:
+ * for a read that hands data out in bulk (a usage export). [detail] says
+ * what it covered; a later call replaces an earlier one's values.
+ */
+fun ApplicationCall.auditRead(detail: String, targetId: String? = null) {
+    targetId?.takeIf { it.isNotBlank() }?.let { attributes.put(AUDIT_TARGET, it) }
+    attributes.put(AUDIT_READ, detail)
+}
+
 private fun auditEntry(call: ApplicationCall, adminId: String, ts: String): AdminAuditEntry {
     val status = call.response.status()?.value ?: HttpStatusCode.OK.value
     return AdminAuditEntry(
@@ -245,6 +257,7 @@ private fun auditEntry(call: ApplicationCall, adminId: String, ts: String): Admi
         bodySha256 = call.attributes.getOrNull(AUDIT_BODY_SHA256),
         status = status,
         outcome = if (status < 400) "ok" else call.attributes.getOrNull(AUDIT_OUTCOME) ?: "error",
+        detail = call.attributes.getOrNull(AUDIT_READ)?.take(MAX_TARGET_LENGTH),
     )
 }
 

@@ -33,6 +33,7 @@ class AdminAuditLogRepository(private val dynamoDbClient: DynamoDbClient) {
             put(METHOD, s(entry.method))
             entry.targetId?.let { put(ADMIN_AUDIT_TARGET_KEY, s(it)) }
             entry.bodySha256?.let { put(BODY_SHA256, s(it)) }
+            entry.detail?.let { put(DETAIL, s(it)) }
             put(STATUS, n(entry.status.toLong()))
             put(OUTCOME, s(entry.outcome))
             put(ADMIN_AUDIT_TTL_KEY, n(expiresAtEpochSeconds))
@@ -150,6 +151,7 @@ class AdminAuditLogRepository(private val dynamoDbClient: DynamoDbClient) {
             bodySha256 = item[BODY_SHA256]?.s(),
             status = item[STATUS]?.n()?.toIntOrNull() ?: 0,
             outcome = item[OUTCOME]?.s().orEmpty(),
+            detail = item[DETAIL]?.s(),
         )
     }
 
@@ -168,10 +170,11 @@ class AdminAuditLogRepository(private val dynamoDbClient: DynamoDbClient) {
         const val BODY_SHA256 = "bodySha256"
         const val STATUS = "status"
         const val OUTCOME = "outcome"
+        const val DETAIL = "detail"
 
         val PROJECTED_NAMES = listOf(
             ADMIN_AUDIT_ADMIN_KEY, ADMIN_AUDIT_TS_KEY, REQUEST_ID, ROUTE, METHOD,
-            ADMIN_AUDIT_TARGET_KEY, BODY_SHA256, STATUS, OUTCOME,
+            ADMIN_AUDIT_TARGET_KEY, BODY_SHA256, STATUS, OUTCOME, DETAIL,
         ).withIndex().associate { (index, name) -> "#a$index" to name }
         val PROJECTION = PROJECTED_NAMES.keys.joinToString(", ")
     }

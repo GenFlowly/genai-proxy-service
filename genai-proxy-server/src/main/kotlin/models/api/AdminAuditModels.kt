@@ -22,6 +22,8 @@ data class AdminAuditEntry(
     val status: Int,
     /** "ok", or the message code the route answered with. */
     val outcome: String,
+    /** What an audited read covered, e.g. the date range of a usage export; absent on mutations. */
+    val detail: String? = null,
 )
 
 /** A page of the audit log, newest first. [nextCursor] asks for the next page; absent on the last. */

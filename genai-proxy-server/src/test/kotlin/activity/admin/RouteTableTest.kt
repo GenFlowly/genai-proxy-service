@@ -65,6 +65,7 @@ class RouteTableTest {
                 mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
                 mockk(relaxed = true), mockk(relaxed = true), guard, mockk(relaxed = true),
                 customerAccounts = mockk(relaxed = true), paygoCaps = mockk(relaxed = true),
+                customerUsage = mockk(relaxed = true),
             )
             adminRoutes = leaves(plugin(RoutingRoot)).filter { it.path.startsWith("/api/v1/admin") }
         }
@@ -85,6 +86,8 @@ class RouteTableTest {
             "POST /api/v1/admin/memories/migrate-history",
             "PUT /api/v1/admin/default-graph",
             "GET /api/v1/admin/customers/lookup",
+            "GET /api/v1/admin/customers/usage",
+            "GET /api/v1/admin/customers/usage.csv",
             "PATCH /api/v1/admin/customers",
             "GET /api/v1/admin/paygo-limits",
             "PUT /api/v1/admin/paygo-limits",

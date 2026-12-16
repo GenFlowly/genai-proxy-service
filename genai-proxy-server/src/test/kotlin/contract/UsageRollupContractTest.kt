@@ -7,7 +7,11 @@ import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
 import com.genflowly.models.Message
 import com.genflowly.models.UsageRollupRow
+import com.genflowly.repository.UsageRateCardRepository
 import com.genflowly.repository.UsageRollupRepository
+import com.genflowly.service.UsageSummaryService
+import io.mockk.coEvery
+import io.mockk.mockk
 import com.genflowly.repository.batchGetWithRetry
 import kotlinx.coroutines.test.runTest
 import mu.KotlinLogging
@@ -171,6 +175,28 @@ class UsageRollupContractTest {
     }
 
     @Test
+    fun `the admin report reads every category of a window across a month end with one query`() = runTest {
+        repo.incrementLlmUsage(turn("2026-03-31T23:00:00Z").copy(extraTokens = mapOf("cache_5m" to 10L)))
+        repo.incrementLlmUsage(turn("2026-04-01T01:00:00Z"))
+        repo.incrementLlmUsage(turn("2026-04-02T01:00:00Z"))
+        libraryRow("2026-03-31#vector_db#milvus#describe_collection", "vector_db", "milvus", "describe_collection", "opCount" to 3)
+        libraryRow("2026-04-01#embedding#VOYAGE#voyage-3.5", "embedding", "VOYAGE", "voyage-3.5",
+            "requestCount" to 2, "totalTokens" to 300, "costUsd" to 0.000018)
+        libraryRow("2026-04-01#web_search#tavily#basic", "web_search", "tavily", "basic", "requestCount" to 1, "creditCount" to 1)
+        val rates = mockk<UsageRateCardRepository> { coEvery { getRates("web_search") } returns mapOf("basic" to 0.008) }
+
+        val report = UsageSummaryService(repo, rates).getCustomerUsageReport(CUSTOMER, "2026-03-31", "2026-04-01").toResponse()
+
+        assertEquals(2L, report.totals.llmRequests)
+        assertEquals(0.02, report.totals.llmCostUsd)
+        assertEquals(mapOf("cache_5m" to 10L), report.llm.single().extra)
+        assertEquals(listOf("describe_collection" to 3L), report.vectorDb.map { it.operation to it.count })
+        assertEquals(2L to 300L, report.embeddings.single().let { it.calls to it.tokens })
+        assertEquals(0.008, report.totals.webSearchCostUsd)
+        assertEquals(listOf("2026-03-31", "2026-04-01"), report.byDay.map { it.date }.distinct())
+    }
+
+    @Test
     fun `an extra bucket written without an attribute name is a map path and fails`() {
         assertFailsWith<DynamoDbException> {
             ddb.updateItem(
@@ -182,6 +208,28 @@ class UsageRollupContractTest {
                     .build()
             )
         }
+    }
+
+    /** A row as the encoding library's writers leave it. */
+    private fun libraryRow(sortKey: String, category: String, vendor: String, dim3: String, vararg counts: Pair<String, Number>) {
+        ddb.updateItem(
+            UpdateItemRequest.builder()
+                .tableName(CUSTOMER_USAGE_TABLE)
+                .key(key(sortKey))
+                .updateExpression(
+                    "SET #cat = :cat, #ven = :ven, #d3 = :d3 ADD " +
+                        counts.indices.joinToString(", ") { "#c$it :c$it" }
+                )
+                .expressionAttributeNames(
+                    mapOf("#cat" to "category", "#ven" to "vendor", "#d3" to "dim3") +
+                        counts.withIndex().associate { (i, c) -> "#c$i" to c.first }
+                )
+                .expressionAttributeValues(
+                    mapOf(":cat" to s(category), ":ven" to s(vendor), ":d3" to s(dim3)) +
+                        counts.withIndex().associate { (i, c) -> ":c$i" to n(c.second) }
+                )
+                .build()
+        )
     }
 
     private fun addCap(sortKey: String, costUsd: Double) {

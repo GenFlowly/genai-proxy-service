@@ -2950,6 +2950,7 @@
         "REPORT_BLOCK_NOT_A_USER": "That isn't a user.",
         "SEARCH_INDEXED_CHATS_DELETE_FAILED": "Failed to delete indexed chats",
         "SEARCH_USAGE_DATE_INVALID": "from/to must be YYYY-MM-DD",
+        "USAGE_RANGE_INVALID": "from and to must be dates (YYYY-MM-DD), from no later than to, at most {{max}} days apart",
         "TOOL_DRY_RUN_RUNNER_FAILED": "The tool runner could not complete the test call ({{status}}).",
         "TOOL_DRY_RUN_RUNNER_UNREACHABLE": "The tool runner is unreachable right now. Please try again.",
         "TOOL_NOT_FOUND": "Tool '{{name}}' not found.",
