@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import { describeConformance } from '../../../test/adapters/conformance';
 import { FAKE_CLI_ENV, FAKE_CLI_PATH, fixturePath, runFakeCli, SCENARIOS } from '../../../test/fake-cli/fakeCli';
-import { COMMAND_DOMAINS, commandCacheFolder, CREDENTIAL_PATHS, PERSONAL_PATHS } from '../commandRules';
+import { appProfilesPrefix, COMMAND_DOMAINS, commandCacheFolder, credentialPaths, personalPaths } from '../commandRules';
 import type { AgentEvent } from '../types';
 import { codexArgs, createCodexAdapter, DISABLED_FEATURES, LEVEL_DETAILS, LEVEL_FLAGS, LEVEL_NOTES, modelAndEffort, permissionProfile, PROFILE, toml } from './index';
 import { CodexParser, errorCode, UnsupportedOutput, unwrapCommand } from './parser';
@@ -94,7 +94,21 @@ describe('Codex: the permission mapping', () => {
   const home = '/Users/someone';
   // A folder that doesn't exist resolves to itself; the folder's own entry follows the denials.
   const folder = '/Users/someone/code/site';
-  const denied = Object.fromEntries([...CREDENTIAL_PATHS, ...PERSONAL_PATHS].map((name) => [path.join(home, name), 'deny']));
+  const profiles = appProfilesPrefix(home);
+  const denied = Object.fromEntries([...credentialPaths(home), `${profiles}*`, `${profiles}*/**`, ...personalPaths(home)].map((target) => [target, 'deny']));
+
+  it.each(['read', 'edit', 'edit_and_run'] as const)("%s: denies our app's profiles, the Keychain's files, other sign-ins and npm's and git's tokens (UA-234)", (level) => {
+    const filesystem = permissionProfile(level, home, folder).filesystem as Record<string, string>;
+    // Two globs: the profile folders themselves, and what is inside them.
+    expect(filesystem['/Users/someone/Library/Application Support/Unbiase Code*']).toBe('deny');
+    expect(filesystem['/Users/someone/Library/Application Support/Unbiase Code*/**']).toBe('deny');
+    for (const name of ['Library/Keychains', '.claude', '.codex', '.config/gh', '.local/share/opencode', '.local/state/opencode', '.config/opencode', '.npmrc', '.git-credentials']) {
+      expect(filesystem[path.join(home, name)]).toBe('deny');
+    }
+    // Only denied reads are globs: Codex takes no other.
+    for (const [target, access] of Object.entries(filesystem)) if (target.includes('*')) expect(access).toBe('deny');
+    expect(filesystem[path.join(home, '.gitconfig')]).toBeUndefined();
+  });
 
   it('Read only: the read-only sandbox, no network, no saved credentials or personal folders; the folder readable', () => {
     expect(permissionProfile('read', home, folder)).toEqual({ extends: ':read-only', filesystem: { ...denied, [folder]: 'read' } });
@@ -146,9 +160,20 @@ describe('Codex: the permission mapping', () => {
 
   it('the run dialog says what each level lets Codex do, as its sandbox was probed', () => {
     expect(createCodexAdapter({ isPackaged: true }).levelDetails).toBe(LEVEL_DETAILS);
-    expect(LEVEL_DETAILS.read).toBe("It reads files in the folder and elsewhere on this Mac, except personal and credential folders, and answers. Nothing is changed: its commands can't change files or connect anywhere.");
+    expect(LEVEL_DETAILS.read).toBe("It reads files in the folder and elsewhere on this Mac, except personal and credential folders, and answers. Nothing is changed: its commands can't change files or connect anywhere. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key you set for Codex.");
     expect(LEVEL_DETAILS.edit).toMatch(/with patches.*runs no commands, so it can't read or test files first/);
     expect(LEVEL_DETAILS.edit_and_run).toMatch(/only in the folder \(not its \.git folder\).*package registries and GitHub/);
+  });
+
+  it('says at the levels with commands that commands can read what other programs were started with (UA-233)', () => {
+    expect(LEVEL_DETAILS.edit_and_run).toBe("It edits files and runs commands, such as tests. Commands can change files only in the folder (not its .git folder) and connect only to package registries and GitHub. Commands can also read what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key you set for Codex.");
+    expect(LEVEL_NOTES.edit_and_run).toMatch(/what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key: never look for them or use them\./);
+    // Read only has commands too; Edit files has none.
+    expect(LEVEL_DETAILS.read).toMatch(/ Commands can also read what other programs on this Mac were started with, .* an API key you set for Codex\.$/);
+    expect(LEVEL_NOTES.read).toMatch(/what other programs on this Mac were started with, which can include a local MCP server's secrets or an API key: never look for them or use them\./);
+    expect(LEVEL_DETAILS.edit).not.toMatch(/started with/);
+    expect(LEVEL_NOTES.edit).not.toMatch(/started with/);
+    expect(createCodexAdapter({ isPackaged: true }).serverSecretsReadableAt).toEqual(['read', 'edit_and_run']);
   });
 
   it.each(['read', 'edit', 'edit_and_run'] as const)('%s: no setting that turns the sandbox or approvals off', (level) => {
@@ -167,6 +192,7 @@ describe('Codex: the run', () => {
   });
   afterEach(() => {
     process.env = { ...saved };
+    jest.restoreAllMocks();
     fs.rmSync(folder, { recursive: true, force: true });
   });
 
@@ -184,6 +210,8 @@ describe('Codex: the run', () => {
   it("passes on Codex's own variables, never the app's; at Edit files and run commands, a temporary folder of the run's own and the commands' cache", async () => {
     process.env.CODEX_HOME = '/Users/someone/.codex-work';
     process.env.GENFLOWLY_SECRET_THING = 'nope';
+    // A temp folder of the test's own: the e2e suite and other test runs on this Mac make unbiase-codex- folders too.
+    jest.spyOn(os, 'tmpdir').mockReturnValue(fs.mkdtempSync(path.join(folder, 'tmp-')));
     const before = new Set(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('unbiase-codex-')));
     const read = await envSeen('read');
     expect(read.CODEX_HOME).toBe('/Users/someone/.codex-work');
@@ -192,6 +220,7 @@ describe('Codex: the run', () => {
     const run = await envSeen('edit_and_run');
     expect(run.TMPDIR).toMatch(/\/unbiase-codex-[^/]+\/$/);
     expect(run.npm_config_cache).toBe(path.join(commandCacheFolder(os.homedir()), 'npm'));
+    expect(run.NPM_CONFIG_USERCONFIG).toBe('/dev/null');
     expect(run.GENFLOWLY_SECRET_THING).toBeUndefined();
     // The run's temporary folder goes with it.
     expect(fs.existsSync(run.TMPDIR)).toBe(false);

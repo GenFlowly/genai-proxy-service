@@ -1,9 +1,11 @@
-import { _electron as electron, ElectronApplication, expect, Page, TestInfo } from '@playwright/test';
+import { _electron as electron, ElectronApplication, expect, Page, test, TestInfo } from '@playwright/test';
+import { ChildProcess, execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { CLEAN_SHELL_ENV } from '../cleanShell';
 import { FAKE_CLI_ENV, FAKE_CLI_PATH, fixturePath } from '../fake-cli/fakeCli';
+import type { FakeJob } from '../fake-server/fakeServer';
 
 export const APP_DIR = path.join(__dirname, '..', '..');
 export const LIVE = process.env.E2E_TARGET === 'local';
@@ -45,11 +47,21 @@ export interface LaunchedApp {
   userDataDir: string;
 }
 
+/**
+ * The test's launches, and the temp profiles launchApp made for them, for closeApp to clean up. The
+ * app's process is kept as launched: Playwright's handle to it is gone once the app is closed.
+ */
+const launches: { profile: string; app?: ElectronApplication; process?: ChildProcess }[] = [];
+const tempProfiles = new Set<string>();
+
 /** Starts the built app. In CI mode pass the fake server's page as startUrl. */
 export async function launchApp(
   options: { startUrl?: string; userDataDir?: string; env?: Record<string, string> } = {},
 ): Promise<LaunchedApp> {
   const userDataDir = options.userDataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-e2e-'));
+  if (!options.userDataDir) tempProfiles.add(userDataDir);
+  const launch: (typeof launches)[number] = { profile: userDataDir };
+  launches.push(launch);
   const env: Record<string, string> = {
     ...(process.env as Record<string, string>),
     GENFLOWLY_USER_DATA_DIR: userDataDir,
@@ -59,8 +71,98 @@ export async function launchApp(
   delete env.ELECTRON_RUN_AS_NODE;
   if (options.startUrl) env.GENFLOWLY_TEST_START_URL = options.startUrl;
   const app = await electron.launch({ args: [APP_DIR], env });
+  launch.app = app;
+  launch.process = app.process();
   const window = await app.firstWindow();
   return { app, window, userDataDir };
+}
+
+/**
+ * How long the app may take to quit after a test. Idle it takes under 1 s. On a busy Mac, Electron's
+ * exit waits for its GPU and utility processes to end and for macOS's analytics daemon to answer:
+ * mostly 10 to 30 s at load averages of 50 to 500, but 50 to 80 s a few times.
+ */
+export const QUIT_MS = 120_000;
+/** How long Playwright may take to see a killed app gone. */
+const KILLED_MS = 10_000;
+
+/** Whether the promise settles within ms. */
+async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<false>((resolve) => { timer = setTimeout(resolve, ms, false); });
+  return Promise.race([promise.then(() => true, () => true), late]).finally(() => clearTimeout(timer));
+}
+
+/** What still runs in the app's process group: the app leads it, and what it starts joins it. */
+function processesOf(pid: number): string {
+  return execFileSync('ps', ['-A', '-o', 'pid=,ppid=,pgid=,stat=,etime=,command=']).toString().split('\n')
+    .filter((line) => line.trim().split(/\s+/)[2] === String(pid)).join('\n');
+}
+
+/** Whether a process has ended. */
+function exited(child: ChildProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+/**
+ * After a test: quits its app, and any other it launched and left running, then deletes what they
+ * left in the temp folder (see removeLeftovers), even when the test failed.
+ */
+export async function closeApp(app: ElectronApplication | undefined): Promise<void> {
+  const info = test.info();
+  try {
+    const running = launches.filter((launch) => launch.app && launch.process && !exited(launch.process)).map((launch) => launch.app!);
+    if (app && !launches.some((launch) => launch.app === app)) running.push(app);
+    for (const left of running) await quit(left, info);
+  } finally {
+    await removeLeftovers(info);
+  }
+}
+
+/**
+ * Quits the app in time of its own: the after-hook's limit grows by QUIT_MS, whatever the test
+ * used. An app still running after QUIT_MS is killed with its process group, so the next test
+ * starts clean, and the test fails: quitting is the app's to do.
+ */
+async function quit(app: ElectronApplication, info: TestInfo): Promise<void> {
+  info.setTimeout(info.timeout + QUIT_MS + KILLED_MS);
+  const started = Date.now();
+  const closing = app.close();
+  const quit = await settlesWithin(closing, QUIT_MS);
+  const tookMs = Date.now() - started;
+  info.annotations.push({ type: 'quit', description: `${tookMs} ms` });
+  if (!quit) {
+    const pid = app.process().pid!;
+    await info.attach('still running.txt', { body: processesOf(pid), contentType: 'text/plain' });
+    try {
+      process.kill(-pid, 'SIGKILL');
+    } catch {
+      // Gone already.
+    }
+    await settlesWithin(closing, KILLED_MS);
+  }
+  // Soft, so the rest of the after-hook still runs.
+  expect.soft(tookMs, `the app quits within ${QUIT_MS / 1000} s`).toBeLessThan(QUIT_MS);
+}
+
+/**
+ * Deletes the temp profiles launchApp made for the test, and its apps' run folders, once the apps
+ * are gone. With E2E_KEEP_PROFILE set, a failed test's stay, named in an attachment, for a look.
+ * A profile given to launchApp, such as live mode's, is never deleted.
+ */
+async function removeLeftovers(info: TestInfo): Promise<void> {
+  const done = launches.splice(0);
+  const profiles = [...tempProfiles];
+  tempProfiles.clear();
+  const folders = [
+    ...done.flatMap((launch) => (launch.process ? runFolders(runnerIdOf(launch.profile), launch.process.pid) : [])).map((name) => path.join(os.tmpdir(), name)),
+    ...profiles,
+  ];
+  if (process.env.E2E_KEEP_PROFILE && (info.status !== info.expectedStatus || info.errors.length > 0)) {
+    await info.attach('kept folders.txt', { body: folders.join('\n'), contentType: 'text/plain' });
+    return;
+  }
+  for (const folder of folders) fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
 }
 
 interface OpenRecorder {
@@ -83,13 +185,63 @@ export function externalOpens(app: ElectronApplication): Promise<string[]> {
 }
 
 /** The app's window with this title, once it is open. */
-export async function windowTitled(app: ElectronApplication, title: string): Promise<Page> {
+export async function windowTitled(app: ElectronApplication, title: string, timeout = 15_000): Promise<Page> {
   let found: Page | undefined;
   await expect.poll(async () => {
     for (const page of app.windows()) if ((await page.title().catch(() => '')) === title) found = page;
     return !!found;
-  }, { timeout: 15_000 }).toBe(true);
+  }, { timeout }).toBe(true);
   return found!;
+}
+
+/**
+ * From launch to the runner claiming a queued job: the window, the page's call that signs the
+ * runner in, its CLI checks and the first jobs/next. Idle this takes 1 to 5 s.
+ */
+export const CLAIM_MS = 30_000;
+/** From the claim to the run dialog: the CLI's checks again and the workspace folder. Idle, under 1 s. */
+export const DIALOG_MS = 20_000;
+/**
+ * From the claim, or from answering the run dialog, to the job's end: the CLI's checks, git before
+ * and after, the MCP setup and the recording's own waits, up to 12.8 s (OpenCode's edit-files).
+ * Idle this takes 2 to 15 s.
+ */
+export const JOB_RUN_MS = 45_000;
+/** A test with one job: launch and the claim, the run dialog, the run, and the test's own checks. */
+export const JOB_TEST_MS = CLAIM_MS + DIALOG_MS + JOB_RUN_MS + 25_000;
+
+/** What's left of `ms` counted from `from`; at least 1 ms, as expect.poll reads 0 as no limit. */
+function left(from: number, ms: number): number {
+  return Math.max(from + ms - Date.now(), 1);
+}
+
+/**
+ * What's left of `ms` counted from when the fake server handed the job to the runner, once it has.
+ * Launch and connect count against CLAIM_MS instead, so a busy Mac's slow start isn't the job's.
+ */
+export async function sinceClaim(job: FakeJob, ms = JOB_RUN_MS): Promise<number> {
+  await expect.poll(() => job.claimedAt, { timeout: CLAIM_MS, message: `the runner claims ${job.job.jobId}` }).toBeDefined();
+  return left(job.claimedAt!, ms);
+}
+
+/**
+ * Waits for the job to end with this status, within JOB_RUN_MS of the claim, or of `answeredAt` when
+ * the test answered the job's run dialog then.
+ */
+export async function jobEnded(job: FakeJob, status: FakeJob['status'], answeredAt?: number): Promise<void> {
+  const timeout = answeredAt ? left(answeredAt, JOB_RUN_MS) : await sinceClaim(job);
+  try {
+    await expect.poll(() => job.status, { timeout, message: `${job.job.jobId} ends ${status}` }).toBe(status);
+  } catch (error) {
+    // How far it got: what the runner sent for it.
+    await test.info().attach(`${job.job.jobId}.json`, { body: JSON.stringify({ ...job, job: undefined }, null, 2), contentType: 'application/json' });
+    throw error;
+  }
+}
+
+/** The job's run dialog, within DIALOG_MS of the claim. */
+export async function runDialog(app: ElectronApplication, job: FakeJob, title: string): Promise<Page> {
+  return windowTitled(app, title, await sinceClaim(job, DIALOG_MS));
 }
 
 /** On a failure, keeps a screenshot of the window with the test's results. */
@@ -112,6 +264,39 @@ export async function runnerState(app: ElectronApplication): Promise<{ kind: str
     const probe = (globalThis as unknown as RunnerProbe).__unbiaseRunner!;
     return { kind: probe.state().kind, label: probe.label(), logs: probe.logs };
   });
+}
+
+/**
+ * The run folders this app has in the temp folder: its MCP setups, named for its runner, and its
+ * OpenCode homes, whose owner file holds its pid. Others there aren't its own: test:coverage, run
+ * beside the suite, makes folders of both kinds.
+ */
+export function runFoldersOf(launched: LaunchedApp): string[] {
+  const runnerId = runnerIdOf(launched.userDataDir);
+  if (!runnerId) throw new Error(`no runner id in ${launched.userDataDir}`);
+  return runFolders(runnerId, launched.app.process().pid);
+}
+
+/** The runner id in a profile's runner.json, if the app got as far as writing it. */
+function runnerIdOf(userDataDir: string): string | null {
+  try {
+    return (JSON.parse(fs.readFileSync(path.join(userDataDir, 'runner.json'), 'utf8')) as { runnerId: string }).runnerId;
+  } catch {
+    return null;
+  }
+}
+
+/** The names of the run folders of this runner (MCP setups) and of the app with this pid (OpenCode homes). */
+function runFolders(runnerId: string | null, pid: number | undefined): string[] {
+  const owner = (name: string) => {
+    try {
+      return fs.readFileSync(path.join(os.tmpdir(), name, 'owner'), 'utf8');
+    } catch {
+      return null;
+    }
+  };
+  return fs.readdirSync(os.tmpdir()).filter((name) => (runnerId !== null && name.startsWith(`unbiase-mcp-${runnerId.slice(0, 8)}-`))
+    || (pid !== undefined && name.startsWith('unbiase-opencode-') && owner(name) === String(pid)));
 }
 
 /** Every file under a folder that contains the text, for checking a secret never reached disk. */

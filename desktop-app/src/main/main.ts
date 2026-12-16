@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, nativeImage, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, Menu, nativeImage, safeStorage, session, shell, Tray } from 'electron';
 import os from 'os';
 import path from 'path';
 import { createClaudeCodeAdapter } from '../adapters/claude-code';
@@ -11,7 +11,7 @@ import { JsonFile } from '../runner/jsonFile';
 import { McpHost, sweepRunFolders } from '../runner/mcp-bridge/host';
 import { testLocalServer } from '../runner/mcp-bridge/localServer';
 import { localServers, serverOptions } from '../runner/mcpServers';
-import { KeychainSecrets, MemorySecrets, SecretStore } from '../runner/secrets';
+import { after, EncryptedSecrets, keychainOnly, LegacyKeychainSecrets, MemorySecrets, moveLegacySecrets, SecretStore } from '../runner/secrets';
 import { cliEnv } from '../adapters/cliProcess';
 import { loginShellPath } from '../adapters/shellPath';
 import { RunnerLog } from '../runner/log';
@@ -69,13 +69,31 @@ function showRunnerState(state: RunnerState, logsFolder: string, openPreferences
 
 /**
  * An unpackaged app under test keeps local MCP servers' secrets in memory, from
- * GENFLOWLY_TEST_SECRETS ({"<server id>/<NAME>": "<value>"}), never in the Mac's Keychain.
+ * GENFLOWLY_TEST_SECRETS ({"<server id>/<NAME>": "<value>"}), never on the Mac.
  */
 function testSecrets(): SecretStore | null {
   if (app.isPackaged || process.env.GENFLOWLY_TEST_SECRETS === undefined) return null;
   const secrets = new MemorySecrets();
   for (const [key, value] of Object.entries(JSON.parse(process.env.GENFLOWLY_TEST_SECRETS) as Record<string, string>)) secrets.values.set(key, value);
   return secrets;
+}
+
+/**
+ * Local MCP servers' secrets, locked with the app's own key in its profile (UA-232). The Keychain
+ * items earlier versions kept are moved in first; a profile made for tests leaves them where they
+ * are, unless GENFLOWLY_TEST_MOVE_SECRETS asks (a live check).
+ */
+function localSecrets(log: RunnerLog): SecretStore {
+  const test = testSecrets();
+  if (test) return test;
+  const mockKeychain = app.isPackaged && app.commandLine.hasSwitch('use-mock-keychain');
+  const store = new EncryptedSecrets(path.join(app.getPath('userData'), 'mcp-secrets.json'), keychainOnly(safeStorage, mockKeychain));
+  const testProfile = !app.isPackaged && !!process.env.GENFLOWLY_USER_DATA_DIR && process.env.GENFLOWLY_TEST_MOVE_SECRETS !== '1';
+  if (testProfile) return store;
+  const moving = moveLegacySecrets(new LegacyKeychainSecrets(), store).then(({ moved, remaining }) => {
+    if (moved || remaining) log.write('mcp secrets moved out of the shared Keychain items', { moved, remaining });
+  });
+  return after(moving, store);
 }
 
 /**
@@ -103,7 +121,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const swept = sweepRunFolders(runnerId);
   if (swept) log.write('mcp leftovers deleted', { folders: swept });
   const reported = new JsonFile<string[]>(path.join(app.getPath('userData'), 'mcp-reported.json'), () => []);
-  const secrets = testSecrets() ?? new KeychainSecrets();
+  const secrets = localSecrets(log);
   const jobs = new JobLoop({
     api,
     runnerId,
@@ -230,7 +248,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       job: () => jobs.running?.jobId ?? null,
       workspaces: () => workspaces.list(),
       openPreferences,
-      // Tests run with GENFLOWLY_TEST_SECRETS: in-memory secrets, never the Keychain.
+      // Tests run with GENFLOWLY_TEST_SECRETS: in-memory secrets, never on the Mac.
       secret: (serverId: string, name: string) => secrets.get(serverId, name),
     };
   }

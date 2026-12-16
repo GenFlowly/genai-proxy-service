@@ -38,6 +38,8 @@ export interface ConformanceSpec {
      * when it prints nothing more once stopped).
      */
     stoppedCommandExit?: number | null;
+    /** False when the CLI prints a command only once it has ended, never while it runs. */
+    reportsRunningCommand?: boolean;
   };
 }
 
@@ -237,8 +239,8 @@ export function describeConformance(spec: ConformanceSpec): void {
       const events: AgentEvent[] = [];
       const reading = (async () => { for await (const e of run.events) events.push(e); })();
       // The command has started, so the CLI is replaying: after the recording's waits it can give its way-out lines.
-      // A CLI that runs no commands at its top level (Adapter.levels) shows none to wait for.
-      if (runsCommands) while (!events.some((e) => e.type === 'command' && e.status === 'started')) await sleep(50);
+      // A CLI that runs no commands at its top level (Adapter.levels), or prints them only once ended, shows none to wait for.
+      if (runsCommands && spec.differences?.reportsRunningCommand !== false) while (!events.some((e) => e.type === 'command' && e.status === 'started')) await sleep(50);
       await sleep(waitsBeforeOnStop(fixturePath(spec.agent, 'stopped')) + 1_000);
       await run.stop();
       await reading;

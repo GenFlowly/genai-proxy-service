@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { parseMarker } from '../../src/main/userAgent';
 import { FakeServer, STUB_TOKEN } from '../fake-server/fakeServer';
-import { externalOpens, launchApp, LaunchedApp, LIVE, recordExternalOpens, screenshotOnFailure } from './app';
+import { closeApp, externalOpens, launchApp, LaunchedApp, LIVE, recordExternalOpens, screenshotOnFailure } from './app';
 
 test.describe('Mac app shell, CI mode', () => {
   test.skip(LIVE, 'CI mode only');
@@ -15,7 +15,7 @@ test.describe('Mac app shell, CI mode', () => {
 
   test.afterEach(async ({}, testInfo) => {
     await screenshotOnFailure(launched?.window, testInfo);
-    await launched?.app.close();
+    await closeApp(launched?.app);
     launched = undefined;
     await server.stop();
   });

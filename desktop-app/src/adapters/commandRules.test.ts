@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { COMMAND_DOMAINS, CREDENTIAL_PATHS, PERSONAL_PATHS, personalPaths, workspaceInPersonalFolder } from './commandRules';
+import { APP_PROFILES, appProfilesPrefix, COMMAND_DOMAINS, commandCacheEnv, CREDENTIAL_PATHS, credentialPaths, PERSONAL_PATHS, personalPaths, workspaceInPersonalFolder } from './commandRules';
 
 describe('the command rules', () => {
   it("names the person's own folders, which no command may read", () => {
@@ -9,11 +9,46 @@ describe('the command rules', () => {
     expect(PERSONAL_PATHS).toEqual(expect.arrayContaining(['Library/Mail', 'Library/Messages', 'Library/Safari', 'Library/Application Support/AddressBook', 'Library/Calendars', 'Library/Photos']));
   });
 
+  it("names the saved credentials, the Keychain's files and the coding CLIs' sign-ins, which no command may read", () => {
+    expect(CREDENTIAL_PATHS).toEqual(expect.arrayContaining(['.ssh', '.aws', '.config/gh', '.gnupg', '.netrc', '.docker', '.kube']));
+    // UA-234: the Keychain's files, npm's and git's saved tokens, and every coding CLI's sign-in.
+    expect(CREDENTIAL_PATHS).toEqual(expect.arrayContaining(['Library/Keychains', '.npmrc', '.npmrcs', '.git-credentials']));
+    expect(CREDENTIAL_PATHS).toEqual(expect.arrayContaining(['.claude', '.codex', '.local/share/opencode', '.local/state/opencode', '.config/opencode']));
+  });
+
+  it("names our app's own profiles by the start of their folders' name", () => {
+    expect(APP_PROFILES).toBe('Library/Application Support/Unbiase Code');
+    expect(appProfilesPrefix('/Users/someone')).toBe('/Users/someone/Library/Application Support/Unbiase Code');
+  });
+
   it('keeps out of what git, node, npm, python and pip read: their settings and caches stay readable', () => {
-    // Where they read from on a Mac (asked of each tool inside Codex's sandbox, UA-126).
-    const toolPaths = ['.gitconfig', '.config/git', '.npmrc', '.npm', '.nvm', '.config/pip', '.pip', 'Library/Python', 'Library/Caches', 'Library/Application Support/pip', '.node_modules'];
+    // Where they read from on a Mac (asked of each tool inside Codex's sandbox, UA-126). npm's
+    // ~/.npmrc is denied (UA-234): commands get an empty one instead, and npm runs without it.
+    const toolPaths = ['.gitconfig', '.config/git', '.npm', '.nvm', '.config/pip', '.pip', 'Library/Python', 'Library/Caches', 'Library/Application Support/pip', '.node_modules'];
     for (const tool of toolPaths) {
-      for (const denied of [...PERSONAL_PATHS, ...CREDENTIAL_PATHS]) expect(`${tool}/`.startsWith(`${denied}/`)).toBe(false);
+      for (const denied of [...PERSONAL_PATHS, ...CREDENTIAL_PATHS, APP_PROFILES]) expect(`${tool}/`.startsWith(denied)).toBe(false);
+    }
+    expect(commandCacheEnv('/Users/someone').NPM_CONFIG_USERCONFIG).toBe('/dev/null');
+  });
+
+  it('names each saved credential in this home folder, and where a link among them leads', () => {
+    expect(credentialPaths('/Users/someone', {})).toEqual(CREDENTIAL_PATHS.map((name) => path.join('/Users/someone', name)));
+    // A sign-in folder moved with the CLI's own variable, never the home folder or one around it.
+    expect(credentialPaths('/Users/someone', { CODEX_HOME: '/Volumes/work/codex', CLAUDE_CONFIG_DIR: '/Users' })).toEqual([
+      ...CREDENTIAL_PATHS.map((name) => path.join('/Users/someone', name)), '/Volumes/work/codex',
+    ]);
+    const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rules-home-')));
+    try {
+      // The npmrc tool keeps ~/.npmrc as a link into ~/.npmrcs.
+      fs.mkdirSync(path.join(home, '.npmrcs'));
+      fs.writeFileSync(path.join(home, '.npmrcs', 'work'), '//registry.example.invalid/:_authToken=decoy\n');
+      fs.symlinkSync(path.join(home, '.npmrcs', 'work'), path.join(home, '.npmrc'));
+      const paths = credentialPaths(home, {});
+      expect(paths).toEqual(expect.arrayContaining([path.join(home, '.npmrc'), path.join(home, '.npmrcs', 'work'), path.join(home, '.git-credentials')]));
+      expect(paths.indexOf(path.join(home, '.npmrcs', 'work'))).toBe(paths.indexOf(path.join(home, '.npmrc')) + 1);
+      expect(new Set(paths).size).toBe(paths.length);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
     }
   });
 

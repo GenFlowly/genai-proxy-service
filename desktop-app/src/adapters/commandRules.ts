@@ -16,8 +16,48 @@ export const COMMAND_DOMAINS = [
   'github.com', '*.github.com', '*.githubusercontent.com',
 ];
 
-/** Saved credentials in the home folder that a command may not read. */
-export const CREDENTIAL_PATHS = ['.ssh', '.aws', '.config/gh', '.gnupg', '.netrc', '.docker', '.kube'];
+/**
+ * Saved credentials in the home folder that a command may not read (UA-234): keys and tokens; the
+ * login Keychain's files, without which a command can't open the Keychain at all (probed: the
+ * `security` tool then finds nothing in it, and TLS still works); npm's and git's saved tokens
+ * (`.npmrcs` is where the npmrc tool keeps the files `.npmrc` links to); and the sign-ins of the
+ * coding CLIs, Claude Code's, Codex's and OpenCode's data, state and settings.
+ */
+export const CREDENTIAL_PATHS = [
+  '.ssh', '.aws', '.config/gh', '.gnupg', '.netrc', '.docker', '.kube',
+  'Library/Keychains',
+  '.npmrc', '.npmrcs', '.git-credentials',
+  '.claude', '.codex', '.local/share/opencode', '.local/state/opencode', '.config/opencode',
+];
+
+/**
+ * Our app's own profiles (UA-234), by the start of their folder's name: "Unbiase Code", "Unbiase
+ * Code E2E" and any other. They hold the person's sign-in to Unbiase AI and the local MCP servers'
+ * encrypted secrets. Each adapter matches every folder whose name starts with it.
+ */
+export const APP_PROFILES = 'Library/Application Support/Unbiase Code';
+
+/** The start of the app's profile folders' paths in this home folder. */
+export function appProfilesPrefix(home: string): string {
+  return path.join(home, APP_PROFILES);
+}
+
+/**
+ * The coding CLIs' own variables that move their sign-in folders elsewhere (the adapters pass them
+ * on to their CLI): those folders are denied too.
+ */
+export const SIGN_IN_FOLDER_ENV = ['CLAUDE_CONFIG_DIR', 'CODEX_HOME'];
+
+/**
+ * The saved credentials, as full paths in this home folder, plus a CLI's sign-in folder moved with
+ * SIGN_IN_FOLDER_ENV (never the home folder or one around it), each followed by the real path a
+ * link leads to (`.npmrc` is often a link): the sandboxes check the path a file is opened by.
+ */
+export function credentialPaths(home: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const moved = SIGN_IN_FOLDER_ENV.map((name) => env[name])
+    .filter((folder): folder is string => !!folder && path.isAbsolute(folder) && !within(home, folder));
+  return [...new Set([...CREDENTIAL_PATHS.map((name) => path.join(home, name)), ...moved].flatMap((target) => [target, realPath(target)]))];
+}
 
 /**
  * Folders in the home folder that hold the person's own files and data, which a command may not
@@ -71,10 +111,15 @@ export function commandCacheFolder(home: string): string {
   return path.join(home, 'Library', 'Caches', 'Unbiase Code', 'commands');
 }
 
-/** The package managers' cache settings, pointed into commandCacheFolder. */
+/**
+ * The package managers' cache settings, pointed into commandCacheFolder. npm's own settings file is
+ * an empty one: ~/.npmrc may hold tokens and is denied (UA-234). /dev/null is always empty, so a
+ * command can't leave settings there for the next run.
+ */
 export function commandCacheEnv(home: string): Record<string, string> {
   const at = (name: string) => path.join(commandCacheFolder(home), name);
   return {
+    NPM_CONFIG_USERCONFIG: '/dev/null',
     npm_config_cache: at('npm'),
     npm_config_store_dir: at('pnpm'),
     YARN_CACHE_FOLDER: at('yarn'),

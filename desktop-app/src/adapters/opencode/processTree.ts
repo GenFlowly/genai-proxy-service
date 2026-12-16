@@ -8,10 +8,16 @@ export interface ProcessInfo {
   started: string;
 }
 
-/** Every process of this user, from ps. Empty when ps can't be run. */
-export function listProcesses(): Promise<ProcessInfo[]> {
+/** How long one ps may take before it's killed and the list counts as empty. */
+export const PS_TIMEOUT_MS = 5_000;
+
+/**
+ * Every process of this user, from ps. Empty when ps can't be run or takes longer than the
+ * timeout: it's then killed outright, so a ps stuck on a busy Mac doesn't linger.
+ */
+export function listProcesses(ps = '/bin/ps', timeoutMs = PS_TIMEOUT_MS): Promise<ProcessInfo[]> {
   return new Promise((resolve) => {
-    execFile('/bin/ps', ['-x', '-o', 'pid=,ppid=,pgid=,lstart='], { timeout: 5_000, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
+    execFile(ps, ['-x', '-o', 'pid=,ppid=,pgid=,lstart='], { timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
       if (error) return resolve([]);
       resolve(stdout.split('\n').flatMap((line) => {
         const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
@@ -19,6 +25,56 @@ export function listProcesses(): Promise<ProcessInfo[]> {
       }));
     });
   });
+}
+
+type List = () => Promise<ProcessInfo[]>;
+
+/**
+ * The process list for a run's trackers, one ps at a time. `current` answers with the ps under
+ * way, or starts one: scans asked for together share it. `fresh` is a list begun after it was
+ * asked for, for signalling, so nothing started in the meantime is missed: it waits for the ps
+ * under way to end first, and freshes asked for together share one ps too.
+ */
+export function sharedList(list: List = listProcesses): { current: List; fresh: List } {
+  let running: Promise<ProcessInfo[]> | undefined;
+  let waiting: Promise<ProcessInfo[]> | undefined;
+  const current = () => {
+    running ??= list().finally(() => {
+      running = undefined;
+    });
+    return running;
+  };
+  const fresh = () => {
+    waiting ??= (running ?? Promise.resolve([])).catch(() => []).then(() => {
+      waiting = undefined;
+      return current();
+    });
+    return waiting;
+  };
+  return { current, fresh };
+}
+
+/**
+ * Scans the trackers now and again while a run goes on: each scan starts once the one before has
+ * ended and `everyMs` has passed, so on a busy Mac they never pile up. Returns a stop function.
+ */
+export function trackEvery(trackers: ProcessTracker[], everyMs: number): () => void {
+  let timer: NodeJS.Timeout | undefined;
+  let stopped = false;
+  const tick = () => {
+    void Promise.all(trackers.map((tracker) => tracker.scan())).catch(() => undefined).finally(() => {
+      if (!stopped) {
+        timer = setTimeout(tick, everyMs);
+        timer.unref();
+      }
+    });
+  };
+  timer = setTimeout(tick, everyMs);
+  timer.unref();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
 }
 
 /**
@@ -30,7 +86,8 @@ export function listProcesses(): Promise<ProcessInfo[]> {
 export class ProcessTracker {
   private readonly seen = new Map<number, ProcessInfo>();
 
-  constructor(private readonly rootPid: number, private readonly list: () => Promise<ProcessInfo[]> = listProcesses) {}
+  /** `list` for scanning; `freshList` for signalling, a list begun once it's asked for. */
+  constructor(private readonly rootPid: number, private readonly list: List = listProcesses, private readonly freshList: List = list) {}
 
   /** Adds what runs under the CLI now. */
   async scan(): Promise<void> {
@@ -64,7 +121,7 @@ export class ProcessTracker {
    * groups is the run's even when the group's leader has ended.
    */
   async signal(signal: NodeJS.Signals): Promise<number> {
-    const all = await this.list();
+    const all = await this.freshList();
     const now = new Map(all.map((info) => [info.pid, info]));
     const groups = new Set([...this.seen.values()].filter((info) => info.pgid === info.pid).map((info) => info.pid));
     let sent = 0;
