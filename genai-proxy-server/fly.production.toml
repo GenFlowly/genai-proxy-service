@@ -18,9 +18,13 @@ primary_region = "iad"
   # Browser origins allowed to call /api/v1/admin (comma-separated). The
   # admin panel's domain; any other site's call to an admin route is 403.
   ADMIN_PANEL_ORIGINS = "https://admin.genflowly.com"
+  # Customer classes (PAYGO on platform keys, FREE caps): off, so every
+  # customer runs on their own keys with no limits. "true" turns them on.
+  PAYGO_ENABLED = "false"
   # One-time customer class migration on boot (CustomerClassBackfill): "dry-run"
-  # only logs the counts it would write; set "apply" once they look right.
-  CUSTOMER_CLASS_MIGRATION = "dry-run"
+  # only logs the counts it would write, "apply" writes them, "off" skips it.
+  # It never runs while PAYGO_ENABLED is off.
+  CUSTOMER_CLASS_MIGRATION = "off"
 
 [http_service]
   internal_port = 8080

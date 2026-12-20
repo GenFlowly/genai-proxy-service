@@ -159,12 +159,13 @@ class ChatKeyResolver(
     /**
      * The tier a customer without their own key runs on: ANY for the admin
      * panel's own account, PAID or FREE for PAYGO, null (never the pool) for
-     * BYOK and unclassified customers.
+     * BYOK and unclassified customers, and for everyone but the admin panel
+     * while PAYGO is off, with no lookup.
      */
     private suspend fun platformTier(customerId: String, adminPanel: Boolean): SystemKeyTier? {
         if (platformKeys == null) return null
         if (adminPanel) return SystemKeyTier.ANY
-        val account = accounts?.accountOf(customerId) ?: return null
+        val account = accounts?.takeIf { it.paygoEnabled }?.accountOf(customerId) ?: return null
         if (account.accountClass != AccountClass.PAYGO) return null
         return if (account.tier == AccountTier.PAID) SystemKeyTier.PAID else SystemKeyTier.FREE
     }

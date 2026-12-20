@@ -1,5 +1,5 @@
 import type { KnowledgeItem } from '@genflowly/component-library'
-import { AccountClass, AccountTier, AdminCustomer, CapName, FreeCaps } from '../models/customers.models'
+import { AccountClass, AccountTier, AdminCustomer, CapName, FreeCaps, PaygoLimitsResponse } from '../models/customers.models'
 import { ConfirmOptions } from '../shell/ConfirmContext'
 import { plural, usd } from './format'
 
@@ -22,7 +22,13 @@ export const CAP_NAMES: Record<CapName, string> = {
     daily_requests: 'daily request cap',
 }
 
-/** Whether the FREE caps apply to [customer]. */
+/** The line the Customers page shows in place of the PAYGO cards while PAYGO is off. */
+export const PAYGO_OFF_TEXT = 'PAYGO is off: every customer uses their own keys with no limits.'
+
+/** Whether PAYGO is on, as the caps read says; off until that read says otherwise. */
+export const isPaygoOn = (limits: PaygoLimitsResponse | undefined): boolean => limits?.enabled === true
+
+/** Whether the FREE caps apply to [customer]'s stored class and tier (only while PAYGO is on). */
 export const isCapped = (customer: AdminCustomer): boolean => customer.accountClass === 'PAYGO' && (customer.tier ?? 'FREE') === 'FREE'
 
 /** "PAYGO FREE", "PAYGO PAID", "BYOK", or "No class" before the class migration reaches the account. */
@@ -31,7 +37,12 @@ export function classLabel(accountClass?: AccountClass | null, tier?: AccountTie
     return accountClass ?? 'No class'
 }
 
-export function customersKnowledge(caps: FreeCaps | undefined): KnowledgeItem[] {
+export function customersKnowledge(caps: FreeCaps | undefined, paygoOn: boolean): KnowledgeItem[] {
+    if (!paygoOn) {
+        return [
+            { title: 'PAYGO is off', text: 'Every customer uses their own keys with no limits. The class a customer shows is what their profile stores; it changes nothing while PAYGO is off.' },
+        ]
+    }
     return [
         {
             title: 'Classes',

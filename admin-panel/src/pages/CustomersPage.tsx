@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { MenuSearchField, PillButton, SettingsCard } from '@genflowly/component-library'
 import { queries } from '../api/queries'
 import { AdminCustomer } from '../models/customers.models'
-import { customerName, customerPath, customersKnowledge } from '../lib/customers'
+import { customerName, customerPath, customersKnowledge, isPaygoOn, PAYGO_OFF_TEXT } from '../lib/customers'
 import { errorToastText } from '../shell/ToastContext'
 import { ClassChip, TierChip } from '../components/Chips'
 import CustomerDock from '../components/customers/CustomerDock'
@@ -27,13 +27,15 @@ const MATCHED_BY: Record<AdminCustomer['matchedBy'], string> = {
 /**
  * Admin › Customers: the PAYGO tiers card with the FREE caps, a lookup by exact email, username or
  * customer id, the customers it finds with their class, tier and FREE usage, and the selected one
- * in the dock with their details, usage and the class and tier change.
+ * in the dock with their details, usage and the class and tier change. While PAYGO is off one
+ * line says so in place of the tiers card, and nothing PAYGO can be changed.
  */
 export default function CustomersPage() {
     const queryClient = useQueryClient()
     const navigate = useNavigate()
     const { isPhone } = useShell()
     const limits = useQuery(queries.paygoLimits())
+    const paygoOn = isPaygoOn(limits.data)
     const lastSearch = useQuery(queries.lastCustomerSearch())
     const submitted = lastSearch.data ?? ''
     const [typed, setTyped] = useState<string | null>(null)
@@ -123,7 +125,7 @@ export default function CustomersPage() {
                                 </td>
                                 <td><ClassChip accountClass={customer.accountClass} /></td>
                                 <td>{customer.accountClass === 'PAYGO' ? <TierChip tier={customer.tier ?? 'FREE'} /> : <span className={table.muted}>—</span>}</td>
-                                <td><FreeUsage customer={customer} /></td>
+                                <td><FreeUsage customer={customer} paygoOn={paygoOn} /></td>
                                 <td className={table.muted}>{MATCHED_BY[customer.matchedBy] ?? customer.matchedBy}</td>
                                 <td>
                                     <span className={table.acts}>
@@ -166,7 +168,7 @@ export default function CustomersPage() {
                     <span className={table.phoneMeta}>
                         <span className={table.mono}>{customer.customerId}</span>
                         <span>·</span>
-                        <FreeUsage customer={customer} compact />
+                        <FreeUsage customer={customer} paygoOn={paygoOn} compact />
                     </span>
                 </button>
             ))}
@@ -191,12 +193,16 @@ export default function CustomersPage() {
             title="Customers"
             subtitle={results.data ? `${customers.length} found` : 'Admin'}
             width="wide"
-            knowledge={customersKnowledge(limits.data?.free)}
+            knowledge={customersKnowledge(limits.data?.free, paygoOn)}
             legacy={false}
             dock={!isPhone && selected ? <CustomerDock customer={selected} onOpen={() => navigate(customerPath(selected.customerId))} /> : undefined}
             data-testid="customers-page"
         >
-            <PaygoTiersCard />
+            {limits.data && !paygoOn ? (
+                <p className={styles.searchState} data-testid="paygo-off">{PAYGO_OFF_TEXT}</p>
+            ) : (
+                <PaygoTiersCard />
+            )}
             <SettingsCard aria-label="Customers" flush data-testid="customer-results">
                 {searchRow}
                 {list}

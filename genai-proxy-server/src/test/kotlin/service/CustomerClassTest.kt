@@ -31,12 +31,16 @@ import kotlin.test.assertTrue
 class CustomerClassTest {
 
     private val profileRepo = mockk<CustomerProfileRepository>()
-    private val appConfig = mockk<AppConfig>(relaxed = true).also {
+    private fun appConfig(paygoEnabled: Boolean) = mockk<AppConfig>(relaxed = true).also {
         every { it.clientAppForAzp("web") } returns AppConfig.CLIENT_REACT_APP
         every { it.clientAppForAzp("panel") } returns AppConfig.CLIENT_ADMIN_PANEL
         every { it.clientAppForAzp(null) } returns null
+        every { it.paygoEnabled } returns paygoEnabled
     }
+    private val appConfig = appConfig(paygoEnabled = true)
     private val service = CustomerProfileService(profileRepo, mockk(relaxed = true), mockk(relaxed = true), appConfig, mockk(relaxed = true))
+    private val offConfig = appConfig(paygoEnabled = false)
+    private val offService = CustomerProfileService(profileRepo, mockk(relaxed = true), mockk(relaxed = true), offConfig, mockk(relaxed = true))
 
     private fun s(v: String): AttributeValue = AttributeValue.builder().s(v).build()
 
@@ -52,6 +56,46 @@ class CustomerClassTest {
         assertEquals("PAYGO" to "PAID", panel.accountClass to panel.tier)
         coVerify { profileRepo.onboardCustomer("auth0|web", AppConfig.CLIENT_REACT_APP, any(), any(), any(), any(), AccountClass.PAYGO, AccountTier.FREE) }
         coVerify { profileRepo.onboardCustomer("auth0|staff", AppConfig.CLIENT_ADMIN_PANEL, any(), any(), any(), any(), AccountClass.PAYGO, AccountTier.PAID) }
+    }
+
+    @Test
+    fun `with PAYGO off a sign-up on either app gets no class or tier`() = runTest {
+        coEvery { profileRepo.getCustomerProfile(any(), any()) } returns null
+        coEvery { profileRepo.onboardCustomer(any(), any(), any(), any(), any(), any(), any(), any()) } returns "user-abc123"
+
+        val web = offService.onboardCustomer("auth0|web", AppConfig.CLIENT_REACT_APP, "a@example.com", "A", null)
+        val panel = offService.onboardCustomer("auth0|staff", AppConfig.CLIENT_ADMIN_PANEL, "s@genflowly.com", "S", null)
+
+        assertEquals(null to null, web.accountClass to web.tier)
+        assertEquals(null to null, panel.accountClass to panel.tier)
+        coVerify { profileRepo.onboardCustomer("auth0|web", AppConfig.CLIENT_REACT_APP, any(), any(), any(), any(), null, null) }
+        coVerify { profileRepo.onboardCustomer("auth0|staff", AppConfig.CLIENT_ADMIN_PANEL, any(), any(), any(), any(), null, null) }
+    }
+
+    @Test
+    fun `with PAYGO off a stored PAYGO row is unclassified to the auth path, the account cache and onboard`() = runTest {
+        val caps = mockk<PaygoCapService>()
+        val off = CustomerProfileService(
+            profileRepo, mockk(relaxed = true), mockk(relaxed = true), offConfig, mockk(relaxed = true), paygoCaps = caps
+        )
+        val stored = mapOf("customerId" to s("CU-free"), "accountClass" to s("PAYGO"), "tier" to s("FREE"))
+        coEvery { profileRepo.getAuthProfile("auth0|free", AppConfig.CLIENT_REACT_APP) } returns stored
+        coEvery { profileRepo.getAuthProfile("auth0|staff", AppConfig.CLIENT_ADMIN_PANEL) } returns
+            mapOf("customerId" to s("CU-staff"), "accountClass" to s("PAYGO"), "tier" to s("PAID"))
+        coEvery { profileRepo.getAccount("CU-other") } returns CustomerAccount(AccountClass.PAYGO, AccountTier.FREE)
+        coEvery { profileRepo.getCustomerProfile("auth0|free", any()) } returns stored
+        coEvery { profileRepo.getAIConfigPreferences(any()) } returns null
+
+        val identity = off.resolveIdentity("auth0|free", "web")
+        off.resolveIdentity("auth0|staff", "panel")
+
+        assertEquals(null to null, identity?.accountClass to identity?.tier)
+        assertEquals(CustomerAccount.UNCLASSIFIED, off.accountOf("CU-free"))
+        assertEquals(CustomerAccount(null, null, adminPanel = true), off.accountOf("CU-staff"))
+        assertEquals(CustomerAccount.UNCLASSIFIED, off.accountOf("CU-other"))
+        val onboard = off.onboardAndBootstrap("auth0|free", AppConfig.CLIENT_REACT_APP, null, null, null)
+        assertEquals(Triple(null, null, null), Triple(onboard.accountClass, onboard.tier, onboard.usage))
+        coVerify(exactly = 0) { caps.usageFor(any(), any()) }
     }
 
     @Test
@@ -174,8 +218,17 @@ class CustomerClassTest {
 
     @Test
     fun `off never starts`() {
-        assertNull(CustomerClassBackfill(profileRepo, mockk(), AppScope(), CustomerClassBackfill.Mode.OFF).start())
+        assertNull(CustomerClassBackfill(profileRepo, mockk(), AppScope(), CustomerClassBackfill.Mode.OFF, paygoEnabled = true).start())
         coVerify(exactly = 0) { profileRepo.isCustomerClassBackfillDone() }
+    }
+
+    @Test
+    fun `with PAYGO off the migration never starts, whatever its mode`() {
+        CustomerClassBackfill.Mode.entries.forEach { mode ->
+            assertNull(CustomerClassBackfill(profileRepo, mockk(), AppScope(), mode).start(), "$mode")
+        }
+        coVerify(exactly = 0) { profileRepo.isCustomerClassBackfillDone() }
+        coVerify(exactly = 0) { profileRepo.scanProfilesWithoutClass(any()) }
     }
 
     @Test

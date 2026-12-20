@@ -41,6 +41,11 @@ def n(value):
 
 
 class Base(unittest.TestCase):
+    def setUp(self):
+        switch = mock.patch.object(paygo, "PAYGO_ENABLED", True)
+        switch.start()
+        self.addCleanup(switch.stop)
+
     def install(self, dynamo):
         paygo.clear_caches()
         patch = mock.patch.object(paygo, "_client", lambda: dynamo)
@@ -178,6 +183,41 @@ class CheckTests(Base):
         with mock.patch.object(paygo, "_utcnow", lambda: NOW), self.assertRaises(paygo.LimitReached) as raised:
             paygo.require_within_caps("CU1", self.free)
         self.assertEqual(raised.exception.cap, "daily_usd")
+
+
+class SwitchOffTests(unittest.TestCase):
+    """PAYGO_ENABLED off: a profile that says PAYGO FREE is unclassified,
+    never capped, and nothing is read."""
+
+    def setUp(self):
+        paygo.clear_caches()
+        self.dynamo = mock.Mock(side_effect=AssertionError("no DynamoDB call while PAYGO is off"))
+        for patcher in (
+            mock.patch.object(paygo, "PAYGO_ENABLED", False),
+            mock.patch.object(paygo, "_client", self.dynamo),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.addCleanup(paygo.clear_caches)
+
+    def test_off_unless_the_env_says_true(self):
+        self.assertFalse(paygo.enabled())
+        self.assertFalse(paygo._env_enabled({}))
+        for value, expected in (("true", True), (" TRUE ", True), ("false", False), ("", False), ("1", False)):
+            self.assertEqual(paygo._env_enabled({"PAYGO_ENABLED": value}), expected, value)
+
+    def test_every_customer_is_unclassified_with_no_read(self):
+        self.assertEqual(paygo.account_of("CU1"), paygo.UNCLASSIFIED)
+        self.assertIsNone(paygo.account_of("CU1").platform_tier)
+        self.dynamo.assert_not_called()
+
+    def test_no_one_is_capped_with_no_read(self):
+        free = CustomerAccount("PAYGO", "FREE")
+        self.assertIsNone(paygo.check_caps("CU1", free, NOW))
+        self.assertIsNone(paygo.check_caps("CU1"))
+        paygo.require_within_caps("CU1", free)
+        paygo.require_within_caps("CU1")
+        self.dynamo.assert_not_called()
 
 
 if __name__ == "__main__":

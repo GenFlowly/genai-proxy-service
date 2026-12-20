@@ -8,7 +8,7 @@ that key's usage, and its 401 / 429 mark it INVALID / cool it down; a key the
 proxy named is the proxy's to record and to react to."""
 import unittest
 from datetime import datetime, timezone
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from langchain_core.messages import AIMessage
 
@@ -57,6 +57,7 @@ class Base(unittest.TestCase):
         platform_keys.set_default_pool(self.pool)
         self.addCleanup(platform_keys.set_default_pool, None)
         for patcher in (
+            patch.object(paygo, "PAYGO_ENABLED", True),
             patch.object(paygo, "account_of", lambda customer_id: self.account),
             patch.object(paygo, "check_caps", lambda customer_id, account=None, now=None: self.reached),
             patch.object(credentials, "_shared_clients", lambda: (None, None)),
@@ -123,6 +124,43 @@ class ResolveTest(Base):
             self.assertEqual(credentials.credentials_for(state), {"openai_api_key": "sk-named"})
         with patch.object(credentials, "platform_key_credentials", return_value={}):
             self.assertEqual(credentials.credentials_for(state).platform_key_id, "pooled")
+
+
+class SwitchOffTest(unittest.TestCase):
+    """PAYGO_ENABLED off: a customer whose profile says PAYGO FREE runs on
+    their own key or none, never on the pool, with no account or cap read."""
+
+    def setUp(self):
+        self.own = {}
+        self.rows = [key_row("any", tier="ANY"), key_row("free", tier="FREE")]
+        self.pool = PlatformKeyPool(dynamodb_client=_Dynamo(self.rows), decrypt=lambda c: f"plain-{c}",
+                                    background=False)
+        platform_keys.set_default_pool(self.pool)
+        self.addCleanup(platform_keys.set_default_pool, None)
+        self.addCleanup(paygo.clear_caches)
+        self.profiles = Mock(side_effect=AssertionError("no DynamoDB call while PAYGO is off"))
+        for patcher in (
+            patch.object(paygo, "PAYGO_ENABLED", False),
+            patch.object(paygo, "_client", self.profiles),
+            patch.object(credentials, "_shared_clients", lambda: (None, None)),
+            patch.object(credentials.CredentialResolver, "credentials",
+                         lambda resolver, customer_id, provider: dict(self.own.get(provider) or {})),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_no_own_key_is_no_key_not_the_pool(self):
+        with patch.object(self.pool, "select") as select:
+            self.assertEqual(credentials.resolve_credentials("CU1", "openai"), {})
+        select.assert_not_called()
+        self.profiles.assert_not_called()
+
+    def test_an_own_key_runs_as_ever(self):
+        self.own["openai"] = {"openai_api_key": "own"}
+        creds = credentials.resolve_credentials("CU1", "openai")
+        self.assertEqual(creds, {"openai_api_key": "own"})
+        self.assertIsNone(getattr(creds, "platform_key_id", None))
+        self.profiles.assert_not_called()
 
 
 class _Reply:

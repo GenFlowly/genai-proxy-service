@@ -47,6 +47,7 @@ class Base(unittest.TestCase):
         self.reached = None
         self.rows = []
         patches = [
+            mock.patch.object(paygo, "PAYGO_ENABLED", True),
             mock.patch.object(vendor_keys, "_get_decrypted_key",
                               lambda customer_id, vendor: self.own_keys.get((customer_id, vendor))),
             mock.patch.object(vendor_keys, "_has_own_key",
@@ -62,6 +63,46 @@ class Base(unittest.TestCase):
         )
         platform_keys.set_default_pool(self.pool)
         self.addCleanup(platform_keys.set_default_pool, None)
+
+
+class SwitchOffTests(unittest.TestCase):
+    """PAYGO_ENABLED off: embedding keys resolve BYOK only, with no account
+    or cap read, whatever the customer's profile says."""
+
+    def setUp(self):
+        self.own_keys = {}
+        self.rows = [key_row("free", tier="FREE"), key_row("any", tier="ANY"), key_row("lite", tier="ANY", locked="voyage-3.5-lite")]
+        self.dynamo = mock.Mock(side_effect=AssertionError("no DynamoDB call while PAYGO is off"))
+        paygo.clear_caches()
+        self.addCleanup(paygo.clear_caches)
+        for patch in (
+            mock.patch.object(paygo, "PAYGO_ENABLED", False),
+            mock.patch.object(paygo, "_client", self.dynamo),
+            mock.patch.object(vendor_keys, "_get_decrypted_key",
+                              lambda customer_id, vendor: self.own_keys.get((customer_id, vendor))),
+            mock.patch.object(vendor_keys, "_has_own_key",
+                              lambda customer_id, vendor: (customer_id, vendor) in self.own_keys),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.pool = PlatformKeyPool(
+            dynamodb_client=FakeKeysDynamo(self.rows), decrypt=lambda c: f"plain-{c}", background=False,
+        )
+        platform_keys.set_default_pool(self.pool)
+        self.addCleanup(platform_keys.set_default_pool, None)
+
+    def test_own_key_or_none_never_the_pool(self):
+        with mock.patch.object(self.pool, "select") as select:
+            self.assertIsNone(vendor_keys.resolve_embedding_key("CU1", "voyage", "voyage-3.5"))
+            self.own_keys[("CU1", "VOYAGE")] = "own"
+            key = vendor_keys.resolve_embedding_key("CU1", "voyage", "voyage-3.5")
+        self.assertEqual((key.api_key, key.platform_key_id), ("own", None))
+        select.assert_not_called()
+        self.dynamo.assert_not_called()
+
+    def test_an_encode_keeps_the_model_asked_for(self):
+        self.assertEqual(vendor_keys.effective_embedding_model("CU1", "voyage", "voyage-3.5"), ("voyage", "voyage-3.5"))
+        self.dynamo.assert_not_called()
 
 
 class ResolveTests(Base):

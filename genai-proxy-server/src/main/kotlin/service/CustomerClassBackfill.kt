@@ -26,6 +26,8 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
  *
  * Runs on boot in the background, as [Mode] says (CUSTOMER_CLASS_MIGRATION):
  * APPLY writes, DRY_RUN only counts what it would write, OFF does nothing.
+ * Never runs while PAYGO is off ([paygoEnabled], PAYGO_ENABLED), whatever
+ * the mode: classes don't apply then.
  * Reads the marker item first (one GetItem) and stops when it exists;
  * otherwise Scans CustomerProfile, allowed because it is a one-time job and
  * not a request path. Safe on every instance at once. A failure leaves the
@@ -37,6 +39,7 @@ class CustomerClassBackfill(
     private val credentials: CustomerCredentialsRepository,
     private val appScope: AppScope,
     private val mode: Mode = Mode.DRY_RUN,
+    private val paygoEnabled: Boolean = false,
 ) {
     private val logger = LoggerFactory.getLogger(CustomerClassBackfill::class.java)
 
@@ -65,6 +68,10 @@ class CustomerClassBackfill(
     )
 
     fun start(): Job? {
+        if (!paygoEnabled) {
+            logger.warn("Customer class migration skipped: PAYGO is off")
+            return null
+        }
         if (mode == Mode.OFF) return null
         return appScope.launch {
             try {

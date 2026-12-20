@@ -33,6 +33,9 @@ own vector DB" only when it has an endpoint. Rules:
     or rows.
   * Customers that are neither PAYGO nor admin-panel accounts are never
     assigned, and an assignment they still hold only serves deletes.
+  * While PAYGO is off (paygo.enabled()) no customer is assigned a cluster
+    or served from one, whatever their row holds; an assignment made while
+    it was on still serves deletes, so a purge reaches those vectors.
 
 Reads: an assignment is held in memory for ASSIGNMENT_TTL_SECONDS per
 customer, and the cluster's credentials come from the in-process key pool
@@ -108,7 +111,10 @@ def forget(customer_id: str) -> None:
 
 def cached_cluster(customer_id: str) -> Optional[ClusterTarget]:
     """The customer's platform cluster while their assignment is in memory,
-    else None (the caller then reads their row)."""
+    else None (the caller then reads their row). Always None while PAYGO is
+    off."""
+    if not paygo.enabled():
+        return None
     hit, cluster_id = _assignments.get(customer_id)
     if not hit:
         return None
@@ -138,11 +144,11 @@ def assigned_cluster(customer_id: str, cluster_id: Optional[str], assign: bool) 
     assignment on that row (None without one). With `assign`, a PAYGO
     customer without one gets one (see the module docstring). Raises
     VectorDBNotConfigured when the customer has none and gets none (or is
-    neither PAYGO nor an admin-panel account), NoPlatformVectorDB when no
-    cluster can serve them."""
+    neither PAYGO nor an admin-panel account, or PAYGO is off, with no read),
+    NoPlatformVectorDB when no cluster can serve them."""
     from encoding_library.utils.vector_db import NoPlatformVectorDB, VectorDBNotConfigured
 
-    if not CUSTOMER_ID_PATTERN.match(customer_id or "") or not (cluster_id or assign):
+    if not paygo.enabled() or not CUSTOMER_ID_PATTERN.match(customer_id or "") or not (cluster_id or assign):
         raise VectorDBNotConfigured(customer_id)
     tier = paygo.account_of(customer_id).platform_tier
     if tier is None:

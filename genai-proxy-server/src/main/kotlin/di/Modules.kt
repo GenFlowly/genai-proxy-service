@@ -180,7 +180,8 @@ fun appModule(): Module = module {
     single { com.genflowly.service.ProfileEmailLowerBackfill(get(), get()) }
     single {
         com.genflowly.service.CustomerClassBackfill(
-            get(), get(), get(), com.genflowly.service.CustomerClassBackfill.Mode.of(get<AppConfig>().customerClassMigration)
+            get(), get(), get(), com.genflowly.service.CustomerClassBackfill.Mode.of(get<AppConfig>().customerClassMigration),
+            paygoEnabled = get<AppConfig>().paygoEnabled,
         )
     }
     single { ShareRepository(get(), get()) }
@@ -263,7 +264,7 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.AdminAuditLogRepository(get()) }
     single { com.genflowly.service.AdminAuditService(get(), get<AppScope>()) }
     single { com.genflowly.activity.admin.AdminGuard(get(), get(), audit = get()) }
-    single { com.genflowly.service.CustomerAccountCache(get()) }
+    single { com.genflowly.service.CustomerAccountCache(get(), paygoEnabled = get<AppConfig>().paygoEnabled) }
     single { com.genflowly.repository.PaygoCapRepository(get()) }
     single { com.genflowly.service.PaygoCapService(get(), get()) }
     single { CustomerProfileService(get(), get(), get(), get(), get(), authCache = get(), accounts = get(), paygoCaps = get()) }

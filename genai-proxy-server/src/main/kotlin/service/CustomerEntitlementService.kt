@@ -41,12 +41,13 @@ class CustomerEntitlementService(
      * PAYGO customer indexes and searches on the platform's embedding keys
      * and vector DB clusters, so those two flags are on for them whatever
      * they stored (the stored flags stay what their own credentials allow).
+     * While PAYGO is off everyone gets the stored flags, with no class lookup.
      */
     suspend fun get(customerId: String): CustomerEntitlements =
         withPlatform(customerId, customerProfileRepository.getEntitlements(customerId) ?: refresh(customerId))
 
     private suspend fun withPlatform(customerId: String, stored: CustomerEntitlements): CustomerEntitlements {
-        val account = accounts?.accountOf(customerId) ?: return stored
+        val account = accounts?.takeIf { it.paygoEnabled }?.accountOf(customerId) ?: return stored
         if (account.accountClass != AccountClass.PAYGO) return stored
         return stored.copy(isVectorDbStoringEnabled = true, isEmbeddingCreationEnabled = true)
     }

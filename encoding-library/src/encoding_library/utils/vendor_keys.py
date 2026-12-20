@@ -20,7 +20,8 @@ customer at a FREE cap is refused before any key is picked
 (EmbeddingLimitReached), and a PAYGO request no platform key serves gets
 EmbeddingNoPlatformKey; both are EmbeddingKeyMissing, so every caller that
 already stops on a missing key stops on them too. BYOK and unclassified
-customers never touch the pool.
+customers never touch the pool, and while PAYGO is off (utils.paygo) every
+customer is unclassified: their own key or none, with no account or cap read.
 
 There is deliberately no environment-variable fallback: a customer without a
 stored key and without a platform tier cannot embed with hosted models

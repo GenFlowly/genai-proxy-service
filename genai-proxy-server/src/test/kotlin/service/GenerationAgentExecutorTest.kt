@@ -53,7 +53,7 @@ class GenerationAgentExecutorTest {
     private val profiles = mockk<CustomerProfileRepository> {
         coEvery { getAccount(any()) } returns null
     }
-    private val accounts = CustomerAccountCache(profiles)
+    private val accounts = CustomerAccountCache(profiles, paygoEnabled = true)
     private val retrievalClient = mockk<com.genflowly.providers.RetrievalServerClient>()
     private val executor =
         GenerationAgentExecutor(credentials, RequestAgentSeeds(), pool, accounts, retrievalClient, keyUsage = keyUsage)
@@ -381,6 +381,25 @@ class GenerationAgentExecutorTest {
         executor.executeWithCustomerKey(agent(), emptyMap(), "CU-FREE", "conv")
 
         coVerify { keyUsage.record("SAKF", AIVendor.OPENAI, "gpt-5.6-sol", 500, 100, 200, 0) }
+    }
+
+    @Test
+    fun `with PAYGO off a PAYGO profile runs as BYOK, and the admin panel's own account keeps the pool`() = runTest {
+        platformKey("SAKF", tier = SystemKeyTier.FREE)
+        platformKey("SAKA", tier = SystemKeyTier.ANY)
+        coEvery { graphCalls() } returns graphResult("ok")
+        val off = GenerationAgentExecutor(credentials, RequestAgentSeeds(), pool, CustomerAccountCache(profiles), retrievalClient, keyUsage = keyUsage)
+        paygo("CU-FREE", "FREE")
+        paygo("CU-PAID", "PAID")
+
+        assertEquals("", off.executeWithCustomerKey(agent(), emptyMap(), "CU-FREE", "conv").text)
+        assertEquals("", off.executeWithCustomerKey(agent(), emptyMap(), "CU-PAID", "conv").text)
+        coVerify(exactly = 0) { graphCalls() }
+
+        coEvery { credentials.getPrimaryProvider("ADM1") } returns null
+        coEvery { profiles.getAccount("ADM1") } returns CustomerAccount(AccountClass.PAYGO, AccountTier.PAID, adminPanel = true)
+        assertEquals("ok", off.executeWithCustomerKey(agent(), emptyMap(), "ADM1", "conv").text)
+        assertEquals("SAKA-key", keyUsed())
     }
 
     @Test

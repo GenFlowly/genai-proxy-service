@@ -18,7 +18,7 @@ import { queries } from '../api/queries'
 import { ICONS } from '../constants/icons'
 import { AdminCustomer, AdminCustomerUsageResponse } from '../models/customers.models'
 import { downloadCustomerUsageCsv } from '../services/customersService'
-import { classLabel, customerName, isCapped } from '../lib/customers'
+import { classLabel, customerName, isCapped, isPaygoOn } from '../lib/customers'
 import { saveFile, usageCsvName } from '../lib/download'
 import { addUtcDays, chartUsd, longDate, plural, usd, utcDateText, utcDaysBetween, utcToday } from '../lib/format'
 import { useVendorDisplayNames } from '../lib/vendorNames'
@@ -50,10 +50,10 @@ const trailing = (days: number): DateRange => {
 const isEmpty = (usage: AdminCustomerUsageResponse) =>
     usage.llm.length === 0 && usage.embeddings.length === 0 && usage.webSearch.length === 0 && usage.vectorDb.length === 0
 
-/** The FREE cap state beside the date range: reached, or today against the daily cap. */
-function capPill(customer: AdminCustomer) {
+/** The FREE cap state beside the date range: reached, or today against the daily cap; none while PAYGO is off. */
+function capPill(customer: AdminCustomer, paygoOn: boolean) {
     const usage = customer.usage
-    if (!usage || !isCapped(customer)) return null
+    if (!usage || !paygoOn || !isCapped(customer)) return null
     if (usage.limitReached) {
         return <StatusPill kind="warn" data-testid="usage-cap-state">FREE cap reached · {usd(usage.usdToday)} of {usd(usage.caps.usdPerDay)} today · resets {utcDateText(usage.resetsAt.slice(0, 10))} 00:00 UTC</StatusPill>
     }
@@ -78,6 +78,7 @@ export default function CustomerUsagePage() {
     const rangeOk = days >= 1 && days <= MAX_DAYS
     const customerQuery = useQuery({ ...queries.customer(customerId), enabled: customerId !== '' })
     const usageQuery = useQuery({ ...queries.customerUsage(customerId, range.from, range.to), enabled: customerId !== '' && rangeOk })
+    const paygoOn = isPaygoOn(useQuery(queries.paygoLimits()).data)
     const customer = customerQuery.data ?? null
     const usage = usageQuery.data
     const name = customer ? customerName(customer) : customerId
@@ -146,7 +147,7 @@ export default function CustomerUsagePage() {
                     className={styles.picker}
                     data-testid="usage-range-picker"
                 />
-                {customer && capPill(customer)}
+                {customer && capPill(customer, paygoOn)}
             </div>
             <div className={styles.facts}>
                 {customer?.username && <span>Username <span className={styles.mono}>{customer.username}</span></span>}

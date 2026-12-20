@@ -50,7 +50,7 @@ class ChatKeyResolverTest {
     )
     private val credentials = mockk<CustomerCredentialsService>()
     private val profiles = mockk<CustomerProfileRepository>()
-    private val resolver = ChatKeyResolver(credentials, CustomerAccountCache(profiles), pool)
+    private val resolver = ChatKeyResolver(credentials, CustomerAccountCache(profiles, paygoEnabled = true), pool)
     private var rows = listOf<SystemApiKey>()
 
     init {
@@ -102,6 +102,21 @@ class ChatKeyResolverTest {
             assertEquals(GenerationMessage.GENERATION_API_KEY_NOT_FOUND, refused.serverMessage)
         }
         verify(exactly = 0) { pool.select(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `with PAYGO off a PAYGO customer without a key gets the BYOK answer, with no class read, and the admin panel keeps the pool`() = runTest {
+        load(key("KA"))
+        val off = ChatKeyResolver(credentials, CustomerAccountCache(profiles), pool)
+
+        listOf(FREE, PAID).forEach { customerId ->
+            val refused = assertFailsWith<InvalidInputException> { off.resolve(customerId, AIVendor.OPENAI, "gpt-5") }
+            assertEquals(GenerationMessage.GENERATION_API_KEY_NOT_FOUND, refused.serverMessage)
+        }
+        assertEquals("sk-own", off.resolve(OWN_KEY, AIVendor.OPENAI, "gpt-5").apiKey)
+        assertEquals("KA", off.resolve(BYOK, AIVendor.OPENAI, "gpt-5", adminPanel = true).platformKeyId)
+        verify(exactly = 1) { pool.select(any(), any(), any(), any(), any()) }
+        coVerify(exactly = 0) { profiles.getAccount(any()) }
     }
 
     @Test

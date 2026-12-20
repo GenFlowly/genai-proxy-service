@@ -41,6 +41,12 @@ data class AppConfig(
     /** CUSTOMER_CLASS_MIGRATION: "apply", "off", or anything else for a dry run (see CustomerClassBackfill). */
     val customerClassMigration: String? = null,
     /**
+     * PAYGO_ENABLED: whether customer classes are in force (PAYGO on platform
+     * keys, the FREE caps). Off unless set to "true": every customer then runs
+     * as BYOK, on their own keys with no limits, whatever their profile says.
+     */
+    val paygoEnabled: Boolean = false,
+    /**
      * PLATFORM_VECTOR_DB_HOST_SUFFIXES: host suffixes a platform vector DB
      * cluster's endpoint may have; null keeps Zilliz Cloud's (ZillizRestClient).
      */
@@ -87,6 +93,7 @@ data class AppConfig(
             supportTopicArn = System.getenv("SUPPORT_TOPIC_ARN")?.trim()?.takeIf { it.isNotEmpty() },
             adminPanelOrigins = envList("ADMIN_PANEL_ORIGINS").map { it.trimEnd('/') }.toSet(),
             customerClassMigration = System.getenv("CUSTOMER_CLASS_MIGRATION"),
+            paygoEnabled = System.getenv("PAYGO_ENABLED")?.trim().equals("true", ignoreCase = true),
             vectorDbHostSuffixes = envList("PLATFORM_VECTOR_DB_HOST_SUFFIXES").toList().takeIf { it.isNotEmpty() },
         )
 

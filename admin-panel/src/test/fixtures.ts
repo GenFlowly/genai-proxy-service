@@ -248,7 +248,7 @@ export function adminRoutes(): Record<string, MockRoute> {
                 : { status: 400, body: { error: `Unknown vendor id(s): ${vendor}`, code: 'ADMIN_VENDOR_IDS_UNKNOWN', params: { vendorIds: vendor } } }
         },
         'GET /api/v1/admin/paygo-limits': {
-            body: { free: freeCaps, defaults: freeCaps, configured: true, updatedAt: '2026-12-15T10:00:00Z', updatedBy: 'CUADMIN' },
+            body: { enabled: true, free: freeCaps, defaults: freeCaps, configured: true, updatedAt: '2026-12-15T10:00:00Z', updatedBy: 'CUADMIN' },
         },
         'GET /api/v1/admin/customers/lookup': ({ url }) => {
             const q = (url.searchParams.get('q') ?? '').toLowerCase()

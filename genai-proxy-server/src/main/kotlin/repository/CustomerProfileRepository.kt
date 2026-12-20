@@ -75,6 +75,11 @@ class CustomerProfileRepository(
         throw IllegalStateException("Failed to generate unique username after 3 attempts")
     }
 
+    /**
+     * Writes a new profile row (PK sub, SK client) after reserving a
+     * username. [accountClass] and [tier] are written only when given; a row
+     * without them is unclassified (BYOK).
+     */
     suspend fun onboardCustomer(
         sub: String,
         client: String,
@@ -82,8 +87,8 @@ class CustomerProfileRepository(
         email: String?,
         name: String?,
         picture: String?,
-        accountClass: AccountClass = AccountClass.PAYGO,
-        tier: AccountTier = AccountTier.FREE
+        accountClass: AccountClass? = null,
+        tier: AccountTier? = null
     ): String = withContext(Dispatchers.IO) {
         val generatedUsername = generateAndReserveUsername(sub, client, customerId, name)
 
@@ -101,8 +106,8 @@ class CustomerProfileRepository(
             put("username", AttributeValue.builder().s(generatedUsername).build())
             put("isDiscoverable", AttributeValue.builder().bool(false).build())
             put("onboardingCompleted", AttributeValue.builder().bool(false).build())
-            put(ACCOUNT_CLASS, AttributeValue.builder().s(accountClass.name).build())
-            put(ACCOUNT_TIER, AttributeValue.builder().s(tier.name).build())
+            accountClass?.let { put(ACCOUNT_CLASS, AttributeValue.builder().s(it.name).build()) }
+            tier?.let { put(ACCOUNT_TIER, AttributeValue.builder().s(it.name).build()) }
             // A new account has no credentials yet, so every entitlement starts off.
             ENTITLEMENT_ATTRIBUTES.values.forEach { put(it, AttributeValue.builder().bool(false).build()) }
         }

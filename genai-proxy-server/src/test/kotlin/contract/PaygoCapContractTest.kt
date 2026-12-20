@@ -122,11 +122,11 @@ class PaygoCapContractTest {
 
     @Test
     fun `a FREE customer is stopped at the cap the writer reached and runs again the next UTC day`() = runTest {
-        profiles.onboardCustomer("auth0|ada", "REACT_APP", ADA, "ada@example.com", "Ada", null)
+        profiles.onboardCustomer("auth0|ada", "REACT_APP", ADA, "ada@example.com", "Ada", null, AccountClass.PAYGO, AccountTier.FREE)
         caps.putLimits(FreeCaps(usdPerDay = 1.0, usdPerMonth = 10.0, requestsPerDay = 3), "CU-ADMIN", "2026-12-16T08:00:00Z")
         var now = Instant.parse("2026-12-16T10:00:00Z")
         var nanos = 0L
-        val service = PaygoCapService(caps, CustomerAccountCache(profiles), clock = { now }, nanoTime = { nanos })
+        val service = PaygoCapService(caps, CustomerAccountCache(profiles, paygoEnabled = true), clock = { now }, nanoTime = { nanos })
 
         repeat(3) { rollup.incrementLlmUsage(turn(ADA, "2026-12-16T09:0$it:00Z", costUsd = 0.01)) }
 
@@ -141,13 +141,13 @@ class PaygoCapContractTest {
         val profileService = CustomerProfileService(
             profiles, mockk(relaxed = true), mockk(relaxed = true), mockk<AppConfig>(relaxed = true), mockk(relaxed = true)
         )
-        profiles.onboardCustomer("auth0|ada", "REACT_APP", ADA, "ada@example.com", "Ada", null)
+        profiles.onboardCustomer("auth0|ada", "REACT_APP", ADA, "ada@example.com", "Ada", null, AccountClass.PAYGO, AccountTier.FREE)
         profiles.onboardCustomer("google|ada", "REACT_APP", GRACE, "ada@example.com", "Ada", null, AccountClass.BYOK, AccountTier.FREE)
         val now = Instant.parse("2026-12-16T12:00:00Z")
         rollup.incrementLlmUsage(turn(ADA, now.toString(), costUsd = 1.0))
         rollup.incrementLlmUsage(turn(GRACE, now.toString(), costUsd = 2.0))
         val lookup = CustomerAccountAdminService(
-            profiles, profileService, PaygoCapService(caps, CustomerAccountCache(profiles), clock = { now })
+            profiles, profileService, PaygoCapService(caps, CustomerAccountCache(profiles, paygoEnabled = true), clock = { now })
         )
 
         val found = lookup.lookup("ada@example.com").associateBy { it.customerId }

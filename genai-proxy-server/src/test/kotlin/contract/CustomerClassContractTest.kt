@@ -16,6 +16,7 @@ import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.service.CustomerAccountAdminService
 import com.genflowly.service.CustomerClassBackfill
 import com.genflowly.service.CustomerProfileService
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import mu.KotlinLogging
@@ -43,7 +44,8 @@ class CustomerClassContractTest {
     private val credentials = CustomerCredentialsRepository(ddb, logger)
     private val appScope = AppScope()
     private val profileService = CustomerProfileService(
-        profiles, mockk(relaxed = true), mockk(relaxed = true), mockk<AppConfig>(relaxed = true), mockk(relaxed = true)
+        profiles, mockk(relaxed = true), mockk(relaxed = true),
+        mockk<AppConfig>(relaxed = true) { every { paygoEnabled } returns true }, mockk(relaxed = true)
     )
     private val admin = CustomerAccountAdminService(profiles, profileService)
 
@@ -96,7 +98,7 @@ class CustomerClassContractTest {
 
     @Test
     fun `onboarding writes PAYGO FREE and the class reads back by customer id`() = runTest {
-        profiles.onboardCustomer("auth0|new", "REACT_APP", "CU-new", "new@example.com", "New", null)
+        profiles.onboardCustomer("auth0|new", "REACT_APP", "CU-new", "new@example.com", "New", null, AccountClass.PAYGO, AccountTier.FREE)
         profiles.onboardCustomer(
             "auth0|staff", "ADMIN_PANEL", "CU-staff", "staff@genflowly.com", "Staff", null,
             AccountClass.PAYGO, AccountTier.PAID
@@ -107,6 +109,16 @@ class CustomerClassContractTest {
         assertEquals(CustomerAccount(AccountClass.PAYGO, AccountTier.FREE), profiles.getAccount("CU-new"))
         assertEquals(CustomerAccount(AccountClass.PAYGO, AccountTier.PAID, adminPanel = true), profiles.getAccount("CU-staff"))
         assertNull(profiles.getAccount("CU-nobody"))
+    }
+
+    @Test
+    fun `onboarding without a class writes neither class nor tier, and reads back unclassified`() = runTest {
+        profiles.onboardCustomer("auth0|plain", "REACT_APP", "CU-plain", "plain@example.com", "Plain", null)
+
+        assertTrue(row("auth0|plain").isNotEmpty())
+        assertNull(classOf("auth0|plain"))
+        assertNull(tierOf("auth0|plain"))
+        assertEquals(CustomerAccount.UNCLASSIFIED, profiles.getAccount("CU-plain"))
     }
 
     @Test
@@ -156,7 +168,9 @@ class CustomerClassContractTest {
 
     @Test
     fun `lookup finds a customer by email, username and id on the real indexes`() = runTest {
-        val username = profiles.onboardCustomer("auth0|ada", "REACT_APP", "CUABCDEF012345", "Ada@Example.com", "Ada", null)
+        val username = profiles.onboardCustomer(
+            "auth0|ada", "REACT_APP", "CUABCDEF012345", "Ada@Example.com", "Ada", null, AccountClass.PAYGO, AccountTier.FREE
+        )
         profiles.onboardCustomer("auth0|ada", "ADMIN_PANEL", "CUFEDCBA543210", "ada@example.com", "Ada", null, AccountClass.PAYGO, AccountTier.PAID)
 
         val byEmail = admin.lookup(" ADA@example.com ").sortedBy { it.customerId }

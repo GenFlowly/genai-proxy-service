@@ -236,6 +236,7 @@ class ResolutionTestBase(unittest.TestCase):
             if Key["customerId"] in self.config else {}
         self.table = table
         patches = [
+            mock.patch.object(paygo, "PAYGO_ENABLED", True),
             mock.patch.object(platform_keys, "_pool", pool),
             mock.patch.object(paygo, "_client", lambda: self.dynamo),
             mock.patch.object(paygo, "account_of", lambda customer_id: self.account),
@@ -251,6 +252,48 @@ class ResolutionTestBase(unittest.TestCase):
             self.addCleanup(patch.stop)
         self.addCleanup(vector_db._milvus_cache.clear)
         self.addCleanup(platform_vector_db.clear_cache)
+
+
+class SwitchOffTests(ResolutionTestBase):
+    """PAYGO_ENABLED off: no customer is assigned or served a platform
+    cluster, with no account read; their own cluster still serves, and an
+    assignment made while PAYGO was on still serves deletes."""
+
+    def setUp(self):
+        super().setUp()
+        self.account_of = mock.Mock(return_value=PAYGO_FREE)
+        for patch in (
+            mock.patch.object(paygo, "PAYGO_ENABLED", False),
+            mock.patch.object(paygo, "account_of", self.account_of),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_no_row_is_never_assigned(self):
+        with self.assertRaises(VectorDBNotConfigured) as raised:
+            get_milvus_client("CU1")
+        self.assertNotIsInstance(raised.exception, NoPlatformVectorDB)
+        self.assertEqual(self.dynamo.transactions, [])
+        self.account_of.assert_not_called()
+
+    def test_an_assignment_or_a_cached_one_never_serves(self):
+        self.config["CU1"] = {"customerId": "CU1", "platformClusterId": "SAKfree00000001"}
+        platform_vector_db._assignments.put("CU1", "SAKfree00000001")
+        with self.assertRaises(VectorDBNotConfigured):
+            get_milvus_client("CU1")
+        self.assertIsNone(platform_vector_db.cached_cluster("CU1"))
+        self.assertEqual(self.dynamo.transactions, [])
+        self.account_of.assert_not_called()
+
+    def test_an_own_cluster_still_serves(self):
+        self.config["CU1"] = {"customerId": "CU1", "endpoint": "e", "token": "t"}
+        self.assertFalse(is_platform_client(get_milvus_client("CU1")))
+
+    def test_deletes_still_reach_an_assignment(self):
+        self.config["CU1"] = {"customerId": "CU1", "platformClusterId": "SAKfree00000001"}
+        clients = get_milvus_clients_for_delete("CU1")
+        self.assertEqual([c.platform_cluster_id for c in clients], ["SAKfree00000001"])
+        self.assertEqual(self.dynamo.transactions, [])
 
 
 class ResolutionTests(ResolutionTestBase):

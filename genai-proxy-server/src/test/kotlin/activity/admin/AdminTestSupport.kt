@@ -28,6 +28,7 @@ class AdminTestWorld(
     adminEmails: Set<String> = setOf(ADMIN_EMAIL),
     adminPanelOrigins: Set<String> = setOf(PANEL_ORIGIN),
     rateLimiter: AdminRateLimiter = AdminRateLimiter(),
+    paygoEnabled: Boolean = false,
 ) {
     val appConfig = AppConfig(
         awsRegion = "us-east-1",
@@ -44,6 +45,7 @@ class AdminTestWorld(
         adminEmailDomain = "genflowly.com",
         environment = "development",
         adminPanelOrigins = adminPanelOrigins,
+        paygoEnabled = paygoEnabled,
     )
     val profileRepo = mockk<CustomerProfileRepository>()
     val authCache = AuthCache()

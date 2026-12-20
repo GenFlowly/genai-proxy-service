@@ -57,6 +57,7 @@ const SERVER_MESSAGES: Record<string, string> = {
     PAYGO_TIER_INVALID: 'The tier must be FREE or PAID',
     PAYGO_CHANGE_EMPTY: 'Pick a class or a tier to change',
     PAYGO_LOOKUP_QUERY_INVALID: 'Search by an email, a username or a customer id of at most {max} characters',
+    PAYGO_DISABLED: 'PAYGO is off: every customer uses their own keys with no limits.',
     USAGE_RANGE_INVALID: 'Pick a range of at most {max} days that ends on or after it starts',
 
     REPORT_NOT_FOUND: 'Report not found',

@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import com.genflowly.messages.PaygoMessage
+import com.genflowly.messages.conflict
 import com.genflowly.messages.invalidInput
 import com.genflowly.messages.notFound
 import com.genflowly.messages.requireInput
@@ -30,6 +31,9 @@ class CustomerAccountAdminService(
     private val paygoCaps: PaygoCapService? = null,
 ) {
     private val logger = LoggerFactory.getLogger(CustomerAccountAdminService::class.java)
+
+    /** Whether PAYGO is on; off, a lookup still shows each stored class, but no class or tier can be set. */
+    val paygoEnabled: Boolean get() = profileService.paygoEnabled
 
     /**
      * The customers [query] names, at most [MAX_MATCHES]. An email (it holds
@@ -79,9 +83,11 @@ class CustomerAccountAdminService(
      * [customerId]: one Query on `customerIdIndex`, then one conditional
      * UpdateItem per row. This process forgets the cached identity of each
      * row and the customer's cached class at once; other instances pick the
-     * change up within a minute. Nothing global is bumped.
+     * change up within a minute. Nothing global is bumped. Refused with
+     * PAYGO_DISABLED, writing nothing, while PAYGO is off.
      */
     suspend fun setClass(customerId: String, accountClass: String?, tier: String?): AdminCustomerClassResponse {
+        if (!paygoEnabled) conflict(PaygoMessage.PAYGO_DISABLED)
         requireInput(
             customerId.isNotBlank() && customerId.length <= MAX_CUSTOMER_ID_LENGTH,
             PaygoMessage.PAYGO_CUSTOMER_ID_INVALID, "max" to MAX_CUSTOMER_ID_LENGTH

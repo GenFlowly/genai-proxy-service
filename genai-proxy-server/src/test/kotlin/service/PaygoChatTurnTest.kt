@@ -70,7 +70,7 @@ class PaygoChatTurnTest {
         credentials, mockk(relaxed = true), conversationService, retrieval, mockk(relaxed = true),
         mockk(relaxed = true), mockk(relaxed = true), costs, mockk(relaxed = true), AppScope(), runsClient,
         mockk(relaxed = true), entitlementServiceWith(),
-        chatKeys = ChatKeyResolver(credentials, CustomerAccountCache(profiles), pool),
+        chatKeys = ChatKeyResolver(credentials, CustomerAccountCache(profiles, paygoEnabled = true), pool),
     )
 
     private val startedKeys = mutableListOf<String?>()
