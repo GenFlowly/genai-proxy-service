@@ -60,7 +60,6 @@ fun Route.registerGetAgentRoutes(
                 logger.warn("Agent not found for graphId=$graphId: ${e.message}")
                 call.respondError(HttpStatusCode.NotFound, e, AgentMessage.AGENT_NOT_FOUND)
             } catch (e: Exception) {
-                logger.error("Failed to get agent graphId=$graphId", e)
                 call.respondInternalError(e)
             }
         }
@@ -93,7 +92,6 @@ fun Route.registerGetAgentRoutes(
             } catch (e: IllegalStateException) {
                 call.respondError(HttpStatusCode.NotFound, e, AgentMessage.AGENT_NOT_FOUND)
             } catch (e: Exception) {
-                logger.error("Failed to check agent graphId=$graphId", e)
                 call.respondInternalError(e)
             }
         }

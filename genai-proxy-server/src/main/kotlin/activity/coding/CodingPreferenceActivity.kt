@@ -12,6 +12,7 @@ import com.genflowly.models.api.SaveCodingPreferenceRequest
 import com.genflowly.service.CodingPreferenceService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.utils.requireAuthenticatedCustomerId
+import com.genflowly.utils.redactedForLog
 import io.github.smiley4.ktoropenapi.delete
 import io.github.smiley4.ktoropenapi.get
 import io.github.smiley4.ktoropenapi.put
@@ -118,7 +119,7 @@ private suspend fun handle(
     } catch (e: IllegalStateException) {
         call.respondError(HttpStatusCode.NotFound, e, CodingMessage.CODING_PREFERENCE_NOT_FOUND, "scope" to call.parameters["scope"])
     } catch (e: Exception) {
-        logger.error("Coding preference request failed for $customerId", e)
+        logger.error("Coding preference request failed for $customerId", e.redactedForLog())
         call.respondMessage(HttpStatusCode.InternalServerError, GeneralMessage.INTERNAL_ERROR)
     }
 }

@@ -10,6 +10,7 @@ import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.InstructionNotFoundException
 import com.genflowly.service.InstructionUsageService
 import com.genflowly.utils.requireAuthenticatedCustomerId
+import com.genflowly.utils.redactedForLog
 import io.github.smiley4.ktoropenapi.get
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.auth.authenticate
@@ -56,7 +57,7 @@ fun Route.registerGetInstructionUsageRoutes(
             } catch (e: InstructionNotFoundException) {
                 call.respondError(HttpStatusCode.NotFound, e, InstructionMessage.INSTRUCTION_NOT_FOUND)
             } catch (e: Exception) {
-                logger.error("Failed to read usage of instruction {}", instructionId, e)
+                logger.error("Failed to read usage of instruction {}", instructionId, e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, InstructionMessage.INSTRUCTION_USAGE_READ_FAILED)
             }
         }

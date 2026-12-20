@@ -38,9 +38,6 @@ import io.ktor.server.auth.authenticate
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
-import org.slf4j.LoggerFactory
-
-private val logger = LoggerFactory.getLogger("VersioningActivity")
 
 /**
  * The versioning system's API, the same for every versioned item
@@ -196,7 +193,6 @@ private suspend fun ApplicationCall.versioning(
     } catch (e: ContentBlockedException) {
         respondError(HttpStatusCode.UnprocessableEntity, e, ModerationMessage.CONTENT_BLOCKED)
     } catch (e: Exception) {
-        logger.error("Versioning request on ${type.path}/$id failed", e)
         respondInternalError(e)
     }
 }

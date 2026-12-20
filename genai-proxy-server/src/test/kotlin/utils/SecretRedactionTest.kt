@@ -149,4 +149,32 @@ class SecretRedactionTest {
         val out = SecretRedaction.redact(body, maxLength = 10_000)
         assertNoSliceOf(key, out)
     }
+
+    @Test
+    fun `a throwable for the log keeps every class and stack and redacts every message`() {
+        val key = fakeKey("sk-", 48, seed = 61)
+        val root = IllegalArgumentException("vendor said: invalid api key $key")
+        val failure = IllegalStateException("call failed with Bearer $key", RuntimeException("wrapped", root))
+
+        val logged = failure.redactedForLog()
+
+        assertEquals("java.lang.IllegalStateException: call failed with Bearer $marker", logged.message)
+        assertEquals(failure.stackTrace.toList(), logged.stackTrace.toList())
+        val chain = generateSequence(logged) { it.cause }.toList()
+        assertEquals(
+            listOf("java.lang.IllegalStateException", "java.lang.RuntimeException", "java.lang.IllegalArgumentException"),
+            chain.map { it.message!!.substringBefore(":") },
+        )
+        assertEquals(root.stackTrace.toList(), chain.last().stackTrace.toList())
+        chain.forEach { assertNoSliceOf(key, it.message) }
+    }
+
+    @Test
+    fun `a throwable without a message, or with a deep cause chain, is logged within bounds`() {
+        val bare = IllegalStateException()
+        assertEquals("java.lang.IllegalStateException", bare.redactedForLog().message)
+        var deep: Throwable = RuntimeException("bottom")
+        repeat(50) { deep = RuntimeException("level $it", deep) }
+        assertTrue(generateSequence(deep.redactedForLog()) { it.cause }.count() <= 9)
+    }
 }

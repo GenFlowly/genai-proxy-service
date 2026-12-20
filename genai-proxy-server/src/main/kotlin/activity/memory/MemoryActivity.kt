@@ -31,6 +31,7 @@ import com.genflowly.activity.admin.adminCustomerId
 import com.genflowly.activity.admin.adminRoutes
 import com.genflowly.activity.admin.respondingAdminErrors
 import com.genflowly.utils.requireAuthenticatedCustomerId
+import com.genflowly.utils.redactedForLog
 import io.github.smiley4.ktoropenapi.config.RequestConfig
 import io.github.smiley4.ktoropenapi.config.ResponsesConfig
 import io.github.smiley4.ktoropenapi.delete
@@ -107,7 +108,7 @@ fun Route.registerMemoryRoutes(
                     call.respond(LearnedFactsResponse(status = "done", facts = facts))
                 }
             } catch (e: Exception) {
-                logger.error("Error fetching learned facts for $messageId", e)
+                logger.error("Error fetching learned facts for $messageId", e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, MemoryMessage.MEMORY_LEARNED_FACTS_FETCH_FAILED)
             }
         }
@@ -406,7 +407,7 @@ private suspend fun ApplicationCall.handleMemoryErrors(failure: MemoryMessage, b
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        logger.error(failure.english, e)
+        logger.error(failure.english, e.redactedForLog())
         respondMessage(HttpStatusCode.InternalServerError, failure)
     }
 }

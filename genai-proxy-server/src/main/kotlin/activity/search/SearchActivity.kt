@@ -16,9 +16,6 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.auth.authenticate
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
-import org.slf4j.LoggerFactory
-
-private val logger = LoggerFactory.getLogger("SearchRoute")
 
 private const val DEFAULT_LIMIT = 10
 private const val MAX_LIMIT = 50
@@ -82,7 +79,6 @@ fun Route.registerSearchRoutes(
                 call.respond(HttpStatusCode.OK, SearchResponse(results = results))
             } catch (e: Exception) {
                 if (call.respondSearchFailure(e)) return@get
-                logger.error("Unexpected error in Search controller: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }

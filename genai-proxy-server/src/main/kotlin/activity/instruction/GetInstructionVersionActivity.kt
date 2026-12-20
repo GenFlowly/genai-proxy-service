@@ -14,9 +14,6 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.auth.authenticate
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
-import org.slf4j.LoggerFactory
-
-private val logger = LoggerFactory.getLogger("GetInstructionVersionRoute")
 
 fun Route.registerGetInstructionVersionRoutes(
     instructionService: InstructionService,
@@ -75,11 +72,6 @@ fun Route.registerGetInstructionVersionRoutes(
                     call.respondMessage(HttpStatusCode.NotFound, InstructionMessage.INSTRUCTION_VERSION_NOT_FOUND)
                 }
             } catch (e: Exception) {
-                logger.error(
-                    "Unexpected error in Get Instruction Version controller: {}",
-                    e.message,
-                    e
-                )
                 call.respondInternalError(e)
             }
         }

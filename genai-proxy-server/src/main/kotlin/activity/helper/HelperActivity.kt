@@ -15,6 +15,7 @@ import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.HelperInUseException
 import com.genflowly.service.HelperService
 import com.genflowly.utils.requireAuthenticatedCustomerId
+import com.genflowly.utils.redactedForLog
 import io.github.smiley4.ktoropenapi.delete
 import io.github.smiley4.ktoropenapi.get
 import io.github.smiley4.ktoropenapi.post
@@ -133,7 +134,7 @@ private suspend fun handle(
     } catch (e: IllegalStateException) {
         call.respondError(HttpStatusCode.NotFound, e, HelperMessage.HELPER_NOT_FOUND, "helperId" to call.parameters["helperId"])
     } catch (e: Exception) {
-        logger.error("Helper request failed for $customerId", e)
+        logger.error("Helper request failed for $customerId", e.redactedForLog())
         call.respondMessage(HttpStatusCode.InternalServerError, GeneralMessage.INTERNAL_ERROR)
     }
 }

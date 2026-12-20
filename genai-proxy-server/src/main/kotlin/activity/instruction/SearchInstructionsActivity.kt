@@ -10,6 +10,7 @@ import com.genflowly.models.api.GetCustomerInstructionListResponse
 import com.genflowly.models.api.SearchErrorResponse
 import com.genflowly.utils.ensureAiDataConsent
 import com.genflowly.utils.getAuthenticatedCustomerId
+import com.genflowly.utils.redactedForLog
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.InstructionService
 import io.github.smiley4.ktoropenapi.get
@@ -82,7 +83,7 @@ fun Route.registerSearchInstructionsRoutes(
                 call.respond(response)
             } catch (e: Exception) {
                 if (call.respondSearchFailure(e)) return@get
-                logger.error("Error searching instructions", e)
+                logger.error("Error searching instructions", e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, InstructionMessage.INSTRUCTION_SEARCH_FAILED)
             }
         }

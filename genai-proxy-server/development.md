@@ -441,6 +441,7 @@ Rules for every log line you add:
 - **Auth subs are masked in production** — a sub is a pseudonymous *user* identifier, one step closer to a person than a customerId. In any WARN/ERROR line (they survive the production level cut), pass it through `LogSanitize.sub(...)` (Kotlin) or `mask_sub(...)` (lambdas) — production then shows `auth0|ab…`.
 - **Write WARN/ERROR lines to stand alone** without the surrounding INFO story — in production they are all you get.
 - INFO lines are dev-only by construction, but still gate any that embed user content: they must stay safe under a temporary `LOG_LEVEL=INFO` in production.
+- **A route's unexpected failure goes to `call.respondInternalError(e)`** (`messages/ServerMessage.kt`), and a failure no route caught reaches it through `config/RequestErrors.kt`. It answers 500 with the code and `requestId` (the X-Request-Id) and logs the failure once, at ERROR, under that request id, with `Throwable.redactedForLog()` (every message down the cause chain through `SecretRedaction.redact`, stack traces kept). Don't log the failure again at the call site. No 5xx body carries a `detail` or any exception text (`respondMessage` and `respondError` drop it for a 5xx); log a failure you answer with your own 5xx code with `e.redactedForLog()`.
 
 ### API metrics & dashboards (proxy server)
 

@@ -45,6 +45,7 @@ import com.genflowly.observability.metricVendor
 import org.slf4j.LoggerFactory
 import com.genflowly.utils.ActivityLog
 import com.genflowly.utils.ActivityDetails
+import com.genflowly.utils.redactedForLog
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -954,10 +955,11 @@ class GenerationOrchestrator(
                 }
                 logger.info("Generation {} cancelled — persisting {} streamed char(s)", responseMessageId, sb.length)
             } catch (e: Exception) {
-                logger.error("Error during streaming", e)
-                capturedErrorMessage = capturedErrorMessage ?: e.message
+                // The failure's text stays in the log: the client and the saved reply get the code.
+                logger.error("Error during streaming", e.redactedForLog())
+                val failure = StreamChunk.Error.of(TurnMessage.TURN_FAILED, "exception")
+                capturedErrorMessage = capturedErrorMessage ?: failure.message
                 capturedErrorType = capturedErrorType ?: "exception"
-                val failure = StreamChunk.Error.of(TurnMessage.TURN_FAILED, "exception", detail = e.message)
                 capturedError = capturedError ?: failure
                 runCatching { framer.frame(failure)?.let { emit(it) } }
             } finally {

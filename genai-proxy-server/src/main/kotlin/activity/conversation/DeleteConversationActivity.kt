@@ -76,7 +76,6 @@ fun Route.registerDeleteConversationRoutes(
                 logger.warn("Unauthorized conversation delete attempt: {}", e.message)
                 call.respondError(HttpStatusCode.Forbidden, e, GeneralMessage.FORBIDDEN)
             } catch (e: Exception) {
-                logger.error("Unexpected error in Delete Conversation controller: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }

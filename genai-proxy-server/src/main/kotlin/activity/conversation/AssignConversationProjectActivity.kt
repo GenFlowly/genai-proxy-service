@@ -90,7 +90,6 @@ fun Route.registerAssignConversationProjectRoutes(
             } catch (e: ProjectNotFoundException) {
                 call.respondError(HttpStatusCode.NotFound, e, ProjectMessage.PROJECT_NOT_FOUND)
             } catch (e: Exception) {
-                logger.error("Unexpected error in Assign Conversation Project controller: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }
@@ -147,7 +146,6 @@ fun Route.registerAssignConversationProjectRoutes(
                 logger.warn("Unauthorized conversation unassign-project attempt: {}", e.message)
                 call.respondError(HttpStatusCode.Forbidden, e, GeneralMessage.FORBIDDEN)
             } catch (e: Exception) {
-                logger.error("Unexpected error in Unassign Conversation Project controller: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }

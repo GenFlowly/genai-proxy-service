@@ -15,9 +15,6 @@ import io.ktor.server.auth.authenticate
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import kotlinx.serialization.json.JsonObject
-import org.slf4j.LoggerFactory
-
-private val logger = LoggerFactory.getLogger("GetActivityDetailRoute")
 
 /**
  * The full texts of a reply's llm steps (system message, prompt, response),
@@ -68,7 +65,6 @@ fun Route.registerGetActivityDetailRoutes(
                 val record = message?.let { activityDetails.get(it.customerId, conversationId, messageId) }
                 if (record == null) notFound() else call.respond(record)
             } catch (e: Exception) {
-                logger.error("Activity detail of message {} failed: {}", messageId, e.message, e)
                 call.respondInternalError(e)
             }
         }

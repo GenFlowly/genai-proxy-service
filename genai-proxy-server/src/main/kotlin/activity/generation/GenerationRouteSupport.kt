@@ -48,7 +48,6 @@ suspend inline fun ApplicationCall.handleGenerationErrors(
         logger.warn("Rejected {} request: {}", routeName, e.message)
         respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
     } catch (e: Exception) {
-        logger.error("Unexpected error in {} controller: {}", routeName, e.message, e)
         respondInternalError(e)
     }
 }

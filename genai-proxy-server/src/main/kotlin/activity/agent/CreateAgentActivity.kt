@@ -19,9 +19,6 @@ import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import kotlinx.serialization.SerializationException
-import org.slf4j.LoggerFactory
-
-private val logger = LoggerFactory.getLogger("CreateAgentActivity")
 
 fun Route.registerCreateAgentRoutes(
     graphService: GraphService,
@@ -67,7 +64,6 @@ fun Route.registerCreateAgentRoutes(
             } catch (e: SerializationException) {
                 call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             } catch (e: Exception) {
-                logger.error("Unexpected error creating agent: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }

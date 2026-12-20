@@ -67,3 +67,30 @@ object SecretRedaction {
         return out.replace(WHITESPACE, " ").trim().take(maxLength).trim().takeIf { it.isNotEmpty() }
     }
 }
+
+/** Longest message kept per throwable in [redactedForLog]. */
+private const val LOGGED_MESSAGE_LENGTH = 500
+
+/** Causes followed by [redactedForLog]; deeper ones are dropped. */
+private const val LOGGED_CAUSE_DEPTH = 8
+
+/**
+ * A copy of this throwable for a log line: each throwable down the cause chain keeps its class
+ * name and stack trace, and its message goes through [SecretRedaction.redact]. A failure's
+ * message can quote a key, a vendor's reply or the request; where it was thrown is what the log
+ * needs. Suppressed throwables are left out.
+ */
+fun Throwable.redactedForLog(): Throwable = LoggedFailure(this, 0)
+
+private class LoggedFailure(original: Throwable, depth: Int) : RuntimeException(
+    listOfNotNull(original.javaClass.name, SecretRedaction.redact(original.message, maxLength = LOGGED_MESSAGE_LENGTH))
+        .joinToString(": "),
+    original.cause?.takeIf { it !== original && depth < LOGGED_CAUSE_DEPTH }?.let { LoggedFailure(it, depth + 1) },
+) {
+    init {
+        stackTrace = original.stackTrace
+    }
+
+    /** The original's trace is copied in; capturing this constructor's own would be wasted work. */
+    override fun fillInStackTrace(): Throwable = this
+}

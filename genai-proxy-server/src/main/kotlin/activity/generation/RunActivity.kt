@@ -10,6 +10,7 @@ import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.models.retrieval.NdjsonFramer
 import com.genflowly.providers.RunsClient
 import com.genflowly.utils.MemoryRedaction
+import com.genflowly.utils.redactedForLog
 import com.genflowly.service.ConversationAccessDeniedException
 import com.genflowly.service.ConversationService
 import com.genflowly.service.RunAnswerForbiddenException
@@ -122,8 +123,8 @@ fun Route.registerRunRoutes(
                 } catch (e: java.io.IOException) {
                     logger.warn("Reattach stream closed by client: {}", e.message)
                 } catch (e: Exception) {
-                    logger.error("Error during reattach stream for run {}", runId, e)
-                    runCatching { write(framer.done("error", StreamChunk.Error.of(TurnMessage.TURN_FAILED, "exception", detail = e.message))); flush() }
+                    logger.error("Error during reattach stream for run {}", runId, e.redactedForLog())
+                    runCatching { write(framer.done("error", StreamChunk.Error.of(TurnMessage.TURN_FAILED, "exception"))); flush() }
                 }
             }
         }

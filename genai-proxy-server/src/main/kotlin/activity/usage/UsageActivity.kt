@@ -14,9 +14,6 @@ import io.ktor.server.auth.authenticate
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import java.time.LocalDate
-import org.slf4j.LoggerFactory
-
-private val logger = LoggerFactory.getLogger("UsageActivity")
 
 /**
  * Cost and Usage settings pages: per-customer usage/cost summaries over a
@@ -48,7 +45,6 @@ fun Route.registerUsageRoutes(
             } catch (e: IllegalStateException) {
                 // requireAuthenticatedCustomerId already responded (403)
             } catch (e: Exception) {
-                logger.error("Failed to fetch LLM usage", e)
                 call.respondInternalError(e)
             }
         }
@@ -67,7 +63,6 @@ fun Route.registerUsageRoutes(
             } catch (e: IllegalStateException) {
                 // requireAuthenticatedCustomerId already responded (403)
             } catch (e: Exception) {
-                logger.error("Failed to fetch embedding usage", e)
                 call.respondInternalError(e)
             }
         }
@@ -86,7 +81,6 @@ fun Route.registerUsageRoutes(
             } catch (e: IllegalStateException) {
                 // requireAuthenticatedCustomerId already responded (403)
             } catch (e: Exception) {
-                logger.error("Failed to fetch vector DB usage", e)
                 call.respondInternalError(e)
             }
         }
@@ -105,7 +99,6 @@ fun Route.registerUsageRoutes(
             } catch (e: IllegalStateException) {
                 // requireAuthenticatedCustomerId already responded (403)
             } catch (e: Exception) {
-                logger.error("Failed to fetch web search usage", e)
                 call.respondInternalError(e)
             }
         }

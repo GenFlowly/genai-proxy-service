@@ -17,11 +17,8 @@ import io.ktor.server.auth.authenticate
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
-import org.slf4j.LoggerFactory
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.InstructionService
-
-private val logger = LoggerFactory.getLogger("CreateInstructionShareRoute")
 
 fun Route.registerCreateInstructionShareRoutes(
     instructionService: InstructionService,
@@ -66,7 +63,6 @@ fun Route.registerCreateInstructionShareRoutes(
             } catch (e: com.genflowly.service.UserBlockedException) {
                 call.respondError(HttpStatusCode.Forbidden, e, ModerationMessage.BLOCKED)
             } catch (e: Exception) {
-                logger.error("Unexpected error in Create Instruction Share controller: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }
@@ -121,7 +117,6 @@ fun Route.registerCreateInstructionShareRoutes(
                 call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
 
             } catch (e: Exception) {
-                logger.error("Unexpected error in Delete Instruction Share controller: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }

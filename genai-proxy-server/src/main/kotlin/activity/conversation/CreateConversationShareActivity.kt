@@ -81,7 +81,6 @@ fun Route.registerCreateConversationShareRoutes(
             } catch (e: com.genflowly.service.UserBlockedException) {
                 call.respondError(HttpStatusCode.Forbidden, e, ModerationMessage.BLOCKED)
             } catch (e: Exception) {
-                logger.error("Unexpected error in Create Conversation Share controller: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }
@@ -143,7 +142,6 @@ fun Route.registerCreateConversationShareRoutes(
                 logger.warn("Unauthorized conversation unshare attempt: {}", e.message)
                 call.respondError(HttpStatusCode.Forbidden, e, GeneralMessage.FORBIDDEN)
             } catch (e: Exception) {
-                logger.error("Unexpected error in Delete Conversation Share controller: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }

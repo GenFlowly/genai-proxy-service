@@ -1,12 +1,23 @@
 package com.genflowly.messages
 
 import com.genflowly.models.api.ErrorResponse
+import com.genflowly.utils.redactedForLog
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.plugins.ContentTransformationException
+import io.ktor.server.plugins.callid.callId
+import io.ktor.server.request.httpMethod
+import io.ktor.server.request.path
 import io.ktor.server.response.respond
 import kotlinx.serialization.SerializationException
+import org.slf4j.LoggerFactory
+import org.slf4j.MDC
+
+private val internalErrorLogger = LoggerFactory.getLogger("com.genflowly.messages.InternalError")
+
+/** The MDC key of the request id on every log line (CallLogging's `callIdMdc`). */
+private const val REQUEST_ID_MDC = "request_id"
 
 /**
  * A message the server shows a person. The apps translate it by its code ([name]) from their
@@ -30,8 +41,14 @@ interface ServerMessage {
 }
 
 /** Builds the body of an error response. [detail] is text the server didn't write — an
- *  exception's or a vendor's — which the apps show after the message as it is. */
-fun errorResponse(message: ServerMessage, params: Map<String, String> = emptyMap(), detail: String? = null): ErrorResponse {
+ *  exception's or a vendor's — which the apps show after the message as it is. [requestId]
+ *  goes on a 5xx only (see [respondInternalError]). */
+fun errorResponse(
+    message: ServerMessage,
+    params: Map<String, String> = emptyMap(),
+    detail: String? = null,
+    requestId: String? = null,
+): ErrorResponse {
     val shownDetail = detail?.takeIf { it.isNotBlank() }
     val allParams = message.literals + params
     return ErrorResponse(
@@ -39,6 +56,7 @@ fun errorResponse(message: ServerMessage, params: Map<String, String> = emptyMap
         code = message.name,
         params = allParams.ifEmpty { null },
         detail = shownDetail,
+        requestId = requestId,
     )
 }
 
@@ -116,25 +134,78 @@ fun errorResponseOf(e: Throwable, fallback: ServerMessage, fallbackParams: Map<S
     if (e is HasServerMessage) errorResponse(e.serverMessage, e.params)
     else errorResponse(fallback, fallbackParams, detail = e.message)
 
+/** A 5xx is the server's own failure: see [respondInternalError]. */
+private fun HttpStatusCode.isServerError(): Boolean = value >= 500
+
+/** A 5xx's body: [e]'s own code when it carries one, else [fallback]; the request id; never a detail. */
+private fun ApplicationCall.serverErrorResponse(
+    e: Throwable?,
+    fallback: ServerMessage,
+    fallbackParams: Map<String, String> = emptyMap(),
+): ErrorResponse =
+    if (e is HasServerMessage) errorResponse(e.serverMessage, e.params, requestId = callId)
+    else errorResponse(fallback, fallbackParams, requestId = callId)
+
+/** A 5xx carries no [detail] and carries the request id; see [respondInternalError]. */
 suspend fun ApplicationCall.respondMessage(
     status: HttpStatusCode,
     message: ServerMessage,
     vararg values: Pair<String, Any?>,
     detail: String? = null,
-) = respond(status, errorResponse(message, params(*values), detail))
+) = respond(
+    status,
+    if (status.isServerError()) serverErrorResponse(null, message, params(*values))
+    else errorResponse(message, params(*values), detail),
+)
 
+/** A 5xx carries no exception text and carries the request id; see [respondInternalError]. */
 suspend fun ApplicationCall.respondError(
     status: HttpStatusCode,
     e: Throwable,
     fallback: ServerMessage,
     vararg fallbackValues: Pair<String, Any?>,
-) = respond(status, errorResponseOf(e, fallback, params(*fallbackValues)))
+) = respond(
+    status,
+    if (status.isServerError()) serverErrorResponse(e, fallback, params(*fallbackValues))
+    else errorResponseOf(e, fallback, params(*fallbackValues)),
+)
 
 /**
- * 500 for an unexpected failure; its text goes out as the detail, as it always has. A request
- * the server couldn't read ([isMalformedRequest]) is the caller's: 400 INVALID_REQUEST_FORMAT,
- * without the parser's text.
+ * 500 for an unexpected failure: INTERNAL_ERROR (or the failure's own code) and the request id,
+ * which is also the X-Request-Id header. Never the failure's text: it can name tables and
+ * classes, carry an SDK's or a vendor's words, or quote the request. That text goes to the log
+ * instead, here, once ([logInternalError]); callers don't log it themselves. A request the
+ * server couldn't read ([isMalformedRequest]) is the caller's: 400 INVALID_REQUEST_FORMAT,
+ * without the parser's text, and not logged as a failure. A failure after the response went
+ * out (`requireAuthenticatedCustomerId` answers 403 and then throws) answers nothing more and
+ * is logged at WARN.
  */
-suspend fun ApplicationCall.respondInternalError(e: Throwable) =
-    if (e.isMalformedRequest()) respond(HttpStatusCode.BadRequest, errorResponse(GeneralMessage.INVALID_REQUEST_FORMAT))
-    else respond(HttpStatusCode.InternalServerError, errorResponseOf(e, GeneralMessage.INTERNAL_ERROR))
+suspend fun ApplicationCall.respondInternalError(e: Throwable) {
+    when {
+        response.isCommitted -> logInternalError(e, answered = true)
+        e.isMalformedRequest() -> respond(HttpStatusCode.BadRequest, errorResponse(GeneralMessage.INVALID_REQUEST_FORMAT))
+        else -> {
+            logInternalError(e)
+            respond(HttpStatusCode.InternalServerError, serverErrorResponse(e, GeneralMessage.INTERNAL_ERROR))
+        }
+    }
+}
+
+/**
+ * The one ERROR line of a 500 (WARN when the response had already gone out, [answered]): method,
+ * path (no query string, which can hold search terms and emails), the request id in the
+ * `request_id` field, and the failure with every message down its cause chain redacted
+ * ([redactedForLog]) and its stack traces kept. The request id is put in the MDC when the caller
+ * runs outside CallLogging's (Ktor's CallFailed hook does).
+ */
+private fun ApplicationCall.logInternalError(e: Throwable, answered: Boolean = false) {
+    val requestId = callId
+    val method = request.httpMethod.value
+    val path = request.path()
+    val log = {
+        if (answered) internalErrorLogger.warn("Request failed after its response: {} {}", method, path, e.redactedForLog())
+        else internalErrorLogger.error("Request failed: {} {}", method, path, e.redactedForLog())
+    }
+    if (requestId == null || MDC.get(REQUEST_ID_MDC) != null) log()
+    else MDC.putCloseable(REQUEST_ID_MDC, requestId).use { log() }
+}

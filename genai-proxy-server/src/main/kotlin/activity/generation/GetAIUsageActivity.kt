@@ -11,12 +11,9 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.auth.authenticate
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
-import org.slf4j.LoggerFactory
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.ConversationService
 import com.genflowly.utils.requireAuthenticatedCustomerId
-
-private val logger = LoggerFactory.getLogger("GetAIUsageActivity")
 
 fun Route.registerGetAIUsageActivityRoutes(
     conversationService: ConversationService,
@@ -80,11 +77,6 @@ fun Route.registerGetAIUsageActivityRoutes(
                 }
 
             } catch (e: Exception) {
-                logger.error(
-                    "Unexpected error in Get AI Usage Activity controller: {}",
-                    e.message,
-                    e
-                )
                 call.respondInternalError(e)
             }
         }

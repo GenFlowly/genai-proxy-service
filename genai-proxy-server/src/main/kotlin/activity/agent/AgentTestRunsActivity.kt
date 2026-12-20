@@ -19,9 +19,6 @@ import io.ktor.server.application.ApplicationCall
 import io.ktor.server.auth.authenticate
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
-import org.slf4j.LoggerFactory
-
-private val logger = LoggerFactory.getLogger("AgentTestRunsRoutes")
 
 private val GRAPH_ID = Regex("^[A-Za-z0-9_-]{1,64}$")
 private val RUN_ID = Regex("^[0-9TZ:.\\-]{10,40}#[A-Za-z0-9_-]{1,120}$")
@@ -94,7 +91,6 @@ private suspend fun ApplicationCall.withRun(
     try {
         block(requireAuthenticatedCustomerId(customerProfileService), graphId, runId)
     } catch (e: Exception) {
-        logger.error("Test run request on agent $graphId failed", e)
         respondInternalError(e)
     }
 }

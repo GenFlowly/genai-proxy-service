@@ -16,6 +16,7 @@ import com.genflowly.service.CustomerProfileService
 import com.genflowly.utils.bearerToken
 import com.genflowly.utils.ensureAiDataConsent
 import com.genflowly.utils.requireAuthenticatedCustomerId
+import com.genflowly.utils.redactedForLog
 import io.github.smiley4.ktoropenapi.delete
 import io.github.smiley4.ktoropenapi.get
 import io.github.smiley4.ktoropenapi.post
@@ -58,7 +59,7 @@ fun Route.registerNotesRoutes(
                 val response = notesService.getNotes(customerId)
                 call.respond(HttpStatusCode.OK, response)
             } catch (e: Exception) {
-                logger.error("Error fetching notes", e)
+                logger.error("Error fetching notes", e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, NoteMessage.NOTE_FETCH_FAILED)
             }
         }
@@ -102,7 +103,7 @@ fun Route.registerNotesRoutes(
             } catch (e: SerializationException) {
                 call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             } catch (e: Exception) {
-                logger.error("Error saving note", e)
+                logger.error("Error saving note", e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, NoteMessage.NOTE_SAVE_FAILED)
             }
         }
@@ -150,7 +151,7 @@ fun Route.registerNotesRoutes(
             } catch (e: NoteNotFoundException) {
                 call.respondError(HttpStatusCode.NotFound, e, NoteMessage.NOTE_NOT_FOUND)
             } catch (e: Exception) {
-                logger.error("Error deleting note", e)
+                logger.error("Error deleting note", e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, NoteMessage.NOTE_DELETE_FAILED)
             }
         }

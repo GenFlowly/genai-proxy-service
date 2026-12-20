@@ -78,7 +78,6 @@ fun Route.registerGetConversationSharedUsersRoutes(
                 logger.warn("Unauthorized access to conversation share list: {}", e.message)
                 call.respondError(HttpStatusCode.Forbidden, e, GeneralMessage.FORBIDDEN)
             } catch (e: Exception) {
-                logger.error("Unexpected error in Get Conversation Shared Users controller: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }

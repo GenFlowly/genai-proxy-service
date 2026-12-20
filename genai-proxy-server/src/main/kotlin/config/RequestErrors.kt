@@ -4,15 +4,18 @@ import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.MalformedRequestBodyException
 import com.genflowly.messages.errorResponse
 import com.genflowly.messages.isMalformedRequest
+import com.genflowly.messages.respondInternalError
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
 import io.ktor.server.application.createApplicationPlugin
 import io.ktor.server.application.hooks.CallFailed
 import io.ktor.server.application.install
+import io.ktor.server.engine.defaultExceptionStatusCode
 import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.plugins.ContentTransformationException
 import io.ktor.server.request.ApplicationReceivePipeline
 import io.ktor.server.response.respond
+import kotlinx.coroutines.CancellationException
 import mu.KotlinLogging
 
 private val logger = KotlinLogging.logger {}
@@ -27,6 +30,11 @@ private val logger = KotlinLogging.logger {}
  * bad request. A request failure no route caught (a parameter's BadRequestException, or the
  * body's exception escaping a route without a try) is answered here, instead of with Ktor's
  * bare status.
+ *
+ * Any other failure no route caught, one Ktor would answer with a bare 500, is answered here
+ * too, before anything was sent, as every route's own catch-all answers it
+ * ([respondInternalError]): 500 INTERNAL_ERROR with the request id, logged once, redacted. A
+ * cancelled call, and a failure Ktor maps to its own status (404, 413, 415, 504), are left to Ktor.
  */
 fun Application.configureRequestErrors() {
     receivePipeline.intercept(ApplicationReceivePipeline.Before) {
@@ -48,8 +56,10 @@ private fun unreadableBody(e: Exception): MalformedRequestBodyException {
 
 private val RequestErrors = createApplicationPlugin("RequestErrors") {
     on(CallFailed) { call, cause ->
-        if (cause.isMalformedRequest()) {
-            call.respond(HttpStatusCode.BadRequest, errorResponse(GeneralMessage.INVALID_REQUEST_FORMAT))
+        when {
+            cause.isMalformedRequest() -> call.respond(HttpStatusCode.BadRequest, errorResponse(GeneralMessage.INVALID_REQUEST_FORMAT))
+            cause is CancellationException || call.response.isCommitted || defaultExceptionStatusCode(cause) != null -> Unit
+            else -> call.respondInternalError(cause)
         }
     }
 }

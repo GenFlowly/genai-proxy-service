@@ -72,7 +72,6 @@ fun Route.registerCreateGraphAgentRoutes(
                 logger.warn("Graph agent creation validation failed: ${e.message}")
                 call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             } catch (e: Exception) {
-                logger.error("Failed to create graph agent", e)
                 call.respondInternalError(e)
             }
         }

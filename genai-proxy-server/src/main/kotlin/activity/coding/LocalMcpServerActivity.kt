@@ -14,6 +14,7 @@ import com.genflowly.models.api.SaveLocalMcpServerRequest
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.LocalMcpServerService
 import com.genflowly.utils.requireAuthenticatedCustomerId
+import com.genflowly.utils.redactedForLog
 import io.github.smiley4.ktoropenapi.delete
 import io.github.smiley4.ktoropenapi.get
 import io.github.smiley4.ktoropenapi.post
@@ -153,7 +154,7 @@ private suspend fun handle(
     } catch (e: IllegalStateException) {
         call.respondError(HttpStatusCode.NotFound, e, CodingMessage.LOCAL_MCP_SERVER_NOT_FOUND, "id" to call.parameters["serverId"])
     } catch (e: Exception) {
-        logger.error("Local MCP server request failed for $customerId", e)
+        logger.error("Local MCP server request failed for $customerId", e.redactedForLog())
         call.respondMessage(HttpStatusCode.InternalServerError, GeneralMessage.INTERNAL_ERROR)
     }
 }

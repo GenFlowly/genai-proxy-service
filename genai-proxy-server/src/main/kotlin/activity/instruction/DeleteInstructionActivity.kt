@@ -68,7 +68,6 @@ fun Route.registerDeleteInstructionRoutes(
                 logger.warn("Unauthorized delete attempt: {}", e.message)
                 call.respondMessage(HttpStatusCode.Forbidden, InstructionMessage.INSTRUCTION_DELETE_FORBIDDEN)
             } catch (e: Exception) {
-                logger.error("Unexpected error in Delete Instruction controller: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }

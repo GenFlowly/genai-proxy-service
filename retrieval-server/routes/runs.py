@@ -80,9 +80,9 @@ async def start_run(req: RunRequest):
     run_input = req.model_dump(exclude={"run_id"})
     try:
         await runs_module.start_run(run_id, run_input)
-    except Exception as e:
+    except Exception:
         logger.exception("Failed to start run %s", run_id)
-        raise HTTPException(status_code=500, detail=f"could not start run: {e}")
+        raise HTTPException(status_code=500, detail="could not start run")
     logger.info("Started durable run %s (customer=%s graph_id=%s)", run_id, req.customer_id, req.graph_id)
     return {"run_id": run_id}
 
@@ -173,9 +173,9 @@ async def resume_run(run_id: str, body: dict):
         raise HTTPException(status_code=404, detail="run not found")
     try:
         await DBOS.send_async(run_id, body, topic="resume")
-    except Exception as e:
+    except Exception:
         logger.exception("Failed to deliver resume to run %s", run_id)
-        raise HTTPException(status_code=500, detail=f"could not resume run: {e}")
+        raise HTTPException(status_code=500, detail="could not resume run")
     return {"run_id": run_id, "status": "resume_delivered"}
 
 
@@ -193,9 +193,9 @@ async def cancel_run(run_id: str):
         # cancel_children: spawn_agent's subagents run as child workflows;
         # without it they would keep calling (and billing) the vendor.
         await DBOS.cancel_workflow_async(run_id, cancel_children=True)
-    except Exception as e:
+    except Exception:
         logger.exception("Failed to cancel run %s", run_id)
-        raise HTTPException(status_code=500, detail=f"could not cancel run: {e}")
+        raise HTTPException(status_code=500, detail="could not cancel run")
     runs_module.signal_cancel(run_id)
     try:
         stopped = await coding_jobs.stop_run_jobs(run_id)
@@ -224,9 +224,9 @@ async def list_runs(status: str | None = None, limit: int = 50):
             load_input=False,
             load_output=False,
         )
-    except Exception as e:
+    except Exception:
         logger.exception("list_runs failed")
-        raise HTTPException(status_code=500, detail=f"could not list runs: {e}")
+        raise HTTPException(status_code=500, detail="could not list runs")
     return {"runs": [
         {"run_id": w.workflow_id, "status": w.status, "created_at": w.created_at, "updated_at": w.updated_at}
         for w in wfs

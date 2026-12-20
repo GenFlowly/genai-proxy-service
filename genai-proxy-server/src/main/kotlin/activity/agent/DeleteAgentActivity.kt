@@ -15,9 +15,6 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.auth.authenticate
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
-import org.slf4j.LoggerFactory
-
-private val logger = LoggerFactory.getLogger("DeleteAgentActivity")
 
 fun Route.registerDeleteAgentRoutes(
     graphService: GraphService,
@@ -63,7 +60,6 @@ fun Route.registerDeleteAgentRoutes(
                 }
                 call.respond(HttpStatusCode.NoContent)
             } catch (e: Exception) {
-                logger.error("Unexpected error deleting agent {}: {}", graphId, e.message, e)
                 call.respondInternalError(e)
             }
         }

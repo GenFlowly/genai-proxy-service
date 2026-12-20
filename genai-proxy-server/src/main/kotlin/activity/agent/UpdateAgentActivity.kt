@@ -119,7 +119,6 @@ fun Route.registerUpdateAgentRoutes(
                 logger.warn("Agent update not found for graphId=$graphId: ${e.message}")
                 call.respondError(HttpStatusCode.NotFound, e, AgentMessage.AGENT_NOT_FOUND)
             } catch (e: Exception) {
-                logger.error("Failed to update agent graphId=$graphId", e)
                 call.respondInternalError(e)
             }
         }

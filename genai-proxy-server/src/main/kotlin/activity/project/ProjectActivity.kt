@@ -26,9 +26,6 @@ import io.ktor.server.auth.authenticate
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
-import org.slf4j.LoggerFactory
-
-private val logger = LoggerFactory.getLogger("ProjectActivity")
 
 fun Route.registerProjectRoutes(
     projectService: ProjectService,
@@ -71,7 +68,6 @@ fun Route.registerProjectRoutes(
             } catch (e: IllegalArgumentException) {
                 call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             } catch (e: Exception) {
-                logger.error("Unexpected error creating project: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }
@@ -132,7 +128,6 @@ fun Route.registerProjectRoutes(
                     )
                 )
             } catch (e: Exception) {
-                logger.error("Unexpected error listing project conversations: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }
@@ -169,7 +164,6 @@ fun Route.registerProjectRoutes(
                 val exclusiveStartKey = call.request.queryParameters["lastEvaluatedKey"]?.takeIf { it.isNotBlank() }
                 call.respond(HttpStatusCode.OK, projectService.getProjects(customerId, pageSize, exclusiveStartKey))
             } catch (e: Exception) {
-                logger.error("Unexpected error listing projects: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }
@@ -222,7 +216,6 @@ fun Route.registerProjectRoutes(
             } catch (e: ProjectNotFoundException) {
                 call.respondError(HttpStatusCode.NotFound, e, ProjectMessage.PROJECT_NOT_FOUND)
             } catch (e: Exception) {
-                logger.error("Unexpected error renaming project: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }
@@ -269,7 +262,6 @@ fun Route.registerProjectRoutes(
             } catch (e: ProjectNotFoundException) {
                 call.respondError(HttpStatusCode.NotFound, e, ProjectMessage.PROJECT_NOT_FOUND)
             } catch (e: Exception) {
-                logger.error("Unexpected error deleting project: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }
