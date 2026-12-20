@@ -512,7 +512,7 @@ and commit the regenerated dashboard JSONs. The script discovers proxy routes fr
 
 ### Dimensions (labels)
 
-Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`, `data_type`, `tool`, `direction`, `source`, `result` (+ an automatic `service`). The Python util silently drops anything else.
+Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`, `data_type`, `tool`, `direction`, `source`, `result` (+ an automatic `service`). The Kotlin util also allows `kind` (a platform key's kind) and `category` (a usage category); the Python util silently drops anything not in the first list.
 
 **Never add `customer_id` (or any per-customer / per-request value) as a metric dimension.** Per-customer label values explode Prometheus series cardinality and CloudWatch per-metric billing. Customer context belongs in *logs* (structured field + request id), not metrics — per-customer cost/usage questions are answered from DynamoDB, not from dashboards.
 
@@ -568,6 +568,11 @@ Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`,
 | `platform_key_invalidated_total` | kind (Kotlin only) | Kotlin proxy, retrieval-server and encoding lambdas — platform keys marked INVALID after the vendor rejected them (a generation, an embedding, a batch job or the catalog refresh) |
 | `platform_key_rate_limited_total` | — | Kotlin proxy, retrieval-server and encoding lambdas — platform keys put in a 30 s cool-down after a vendor rate limit |
 | `platform_key_retired_total` | — | Kotlin proxy — RETIRING platform keys the daily sweep retired |
+| `usage_rollup_write_total` | category (`llm`\|`cap`\|`developer`\|`platform_key`), result (`ok`\|`error`) | Kotlin proxy (`UsageRollupRepository.incrementLlmUsage`) — one per usage write after a reply: the `CustomerAIUsage` rollup row, a cap counter, a developer key's row, a platform key's `SystemApiKeyUsage` day. An `error` is usage lost (the reply is unaffected); alerted on |
+| `admin_guard_total` | status (`allowed` or the refusal reason) | Kotlin proxy (`AdminGuardPlugin`) — one per admin request, before its handler |
+| `admin_audit_write_total` | status (`ok`\|`error`) | Kotlin proxy (`AdminAuditService`) — one per audit row written after an admin mutation |
+
+The admin and secrets paths reuse these names rather than add their own: admin request counts and latency are `ktor_http_server_requests_seconds` narrowed to `route=~".*/api/v1/admin/.*"` (count by `status`, p95 from the `_bucket` series, by `method`); auth cache hits are `auth_identity_total{status="cached"}` (see "Resolving a token is cached"); KMS decrypts are `kms_decrypt_total{result}`; a platform key a vendor rejected is `platform_key_invalidated_total` (401) and `platform_key_rate_limited_total` (429). They are charted in the "Admin and platform keys" and "Secrets cache (KMS)" rows of the Backend Services dashboard (`fly-backend-*.json`), with the latency budgets as threshold lines: admin GETs 250 ms, admin writes 300 ms (adding, validating and rotating a key and the catalog refresh, which wait on a vendor, are left out), customer usage 400 ms (p95, server time). `observability/grafana/alerts/alerts-production.json` alerts on a platform key going INVALID, any KMS decrypt failure or usage write failure in 5 minutes, and an admin class over its p95 budget for 10 minutes.
 
 ### Python services (retrieval-server, encoding lambdas)
 
