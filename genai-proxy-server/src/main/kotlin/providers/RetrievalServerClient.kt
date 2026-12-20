@@ -874,11 +874,10 @@ class RetrievalServerClient(
         validateProviderKeyDetailed(provider, apiKey).valid
 
     /**
-     * Like [validateProviderKey] but keeps the provider's rejection message —
-     * "account suspended, recharge" and "key not valid" both fail the probe,
-     * and the customer can only tell them apart from the actual error. The
-     * message is redacted ([SecretRedaction]) before it is returned or
-     * logged, since vendors quote part of the key they refused.
+     * Like [validateProviderKey] but keeps the provider's rejection message,
+     * redacted ([SecretRedaction]) since vendors quote part of the key they
+     * refused, for the admin key pages. Customer routes send only a code.
+     * The log keeps the provider and the outcome, never the message.
      */
     suspend fun validateProviderKeyDetailed(provider: String, apiKey: String): KeyValidationResult {
         val payload = json.encodeToString(
@@ -896,11 +895,11 @@ class RetrievalServerClient(
             val parsed = json.decodeFromString<ValidateKeyResponse>(response.bodyAsText())
             val error = SecretRedaction.redact(parsed.error, apiKey)
             if (!parsed.valid) {
-                logger.info { "API key invalid for provider $provider: $error" }
+                logger.info { "API key invalid for provider $provider" }
             }
             KeyValidationResult(valid = parsed.valid, error = error)
         } catch (e: Exception) {
-            logger.warn { "Failed to validate API key for provider $provider: ${e.javaClass.simpleName} ${loggable(e.message, listOf(apiKey))}" }
+            logger.warn { "Failed to validate API key for provider $provider: ${e.javaClass.simpleName}" }
             KeyValidationResult(valid = false, error = "Key validation service unavailable", unavailable = true)
         }
     }

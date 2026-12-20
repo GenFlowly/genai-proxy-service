@@ -203,13 +203,14 @@ describe('AISettings', () => {
         );
     });
 
-    test('shows the rejection message when the vendor rejects the key', async () => {
+    test('shows the coded rejection when the vendor rejects the key', async () => {
         mockStoreCustomerVendorApiKey.mockResolvedValue({
             apiKeyStatus: {
                 aiVendor: AIVendor.OPENAI,
                 updateSuccessful: false,
                 status: APIKeyStatus.INVALID,
                 isAPIKeyValid: false,
+                code: 'KEY_REJECTED',
             },
         });
 
@@ -220,7 +221,7 @@ describe('AISettings', () => {
 
         await waitFor(() => {
             expect(screen.getByTestId(`ai-settings-vendors-${AIVendor.OPENAI}-message`))
-                .toHaveTextContent(APIKeyStatus.INVALID);
+                .toHaveTextContent('The provider rejected this key. Check the key and your account with the provider, then try again.');
         });
         expect(mockUpdateVendorApiKeyStatus).not.toHaveBeenCalled();
     });

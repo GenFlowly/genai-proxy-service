@@ -1804,10 +1804,11 @@ struct KeySettingsTests {
         #expect(AISettingsView.modelOptions(vendor: "GEMINI", live: [.gemini: []], catalog: catalog) == ["gemini-chat"])
     }
 
-    @Test func anEmptyDetailFallsBackToTheStatus() {
-        #expect(VendorKeySaveResult(success: false, detail: "Account suspended", status: "invalid").message == "Account suspended")
-        #expect(VendorKeySaveResult(success: false, detail: "", status: "invalid").message == "invalid")
-        #expect(VendorKeySaveResult(success: false, detail: nil, status: "invalid").message == "invalid")
+    @Test func aKeyRefusalShowsItsCodeElseTheStatus() {
+        #expect(VendorKeySaveResult(success: false, code: "KEY_REJECTED", params: nil, status: "invalid").message
+            == L("serverMessages.KEY_REJECTED"))
+        #expect(VendorKeySaveResult(success: false, code: nil, params: nil, status: "invalid").message == "invalid")
+        #expect(VendorKeySaveResult(success: false, code: nil, params: nil, status: nil).message == nil)
     }
 
     @Test func statusTextReadsLikeTheBrowsers() {

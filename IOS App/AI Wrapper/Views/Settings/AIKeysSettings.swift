@@ -30,9 +30,10 @@ struct VendorKeySaveResult {
         self.message = message
     }
 
-    /// The provider's own rejection beats the generic status, unless it's empty.
-    init(success: Bool, detail: String?, status: String?) {
-        self.init(success: success, message: detail?.isEmpty == false ? detail : status)
+    /// The app's wording of the code the server gave (never the provider's own words), else the status.
+    init(success: Bool, code: String?, params: [String: String]?, status: String?) {
+        let text = serverMessageText(ServerMessage(code: code, params: params), fallback: status ?? "")
+        self.init(success: success, message: text.isEmpty ? nil : text)
     }
 }
 
@@ -390,7 +391,9 @@ struct AISettingsView: View {
             // The live lists are key-scoped, so a new key makes them stale.
             Task { await ai.fetchModels(token: token, vendors: Self.liveModelVendors) }
         }
-        return VendorKeySaveResult(success: success, detail: response.apiKeyStatus.detail, status: response.apiKeyStatus.status)
+        return VendorKeySaveResult(
+            success: success, code: response.apiKeyStatus.code, params: response.apiKeyStatus.params, status: response.apiKeyStatus.status
+        )
     }
 
     private func saveConfig(_ vendor: String, _ model: String, _ priority: Int, _ thinkingLevel: String) async throws {
@@ -468,8 +471,10 @@ struct EmbeddingKeysSettingsView: View {
                 onDeleteKey: deleteKey
             )
 
-            ForEach(statuses.filter { $0.detail?.isEmpty == false }) { status in
-                Text("\(vendorLabel(status.vendor)): \(status.detail ?? "")")
+            ForEach(statuses.filter { $0.code?.isEmpty == false }) { status in
+                Text(serverMessageText(ServerMessage(
+                    code: status.code, params: (status.params ?? [:]).merging(["vendor": vendorLabel(status.vendor)]) { _, label in label }
+                )))
                     .webText(13)
                     .foregroundStyle(AppTheme.textMuted)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -500,12 +505,14 @@ struct EmbeddingKeysSettingsView: View {
                 auth.updateVendorApiKeyStatus(response.apiKeyStatus)
                 setStatus(EmbeddingKeyStatus(vendor: vendor, isAPIKeyValid: true, status: APIKeyStatus.valid))
             }
-            return VendorKeySaveResult(success: success, detail: response.apiKeyStatus.detail, status: response.apiKeyStatus.status)
+            return VendorKeySaveResult(
+                success: success, code: response.apiKeyStatus.code, params: response.apiKeyStatus.params, status: response.apiKeyStatus.status
+            )
         }
         let status = try await EmbeddingService.storeKey(token: token, vendor: vendor, apiKey: apiKey)
         let success = status.updateSuccessful == true
         if success { setStatus(status) }
-        return VendorKeySaveResult(success: success, detail: status.detail, status: status.status)
+        return VendorKeySaveResult(success: success, code: status.code, params: status.params, status: status.status)
     }
 
     private func deleteKey(_ vendor: String) async throws {

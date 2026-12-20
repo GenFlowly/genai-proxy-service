@@ -176,9 +176,12 @@ describe('OnboardingWizard', () => {
         expect(updateVendorApiKeyStatus).toHaveBeenCalled()
     })
 
-    test('LLM step shows the vendor rejection message and stays on step 1', async () => {
+    test('LLM step shows the coded rejection, never vendor text, and stays on step 1', async () => {
         ;(storeCustomerVendorApiKey as jest.Mock).mockResolvedValueOnce({
-            apiKeyStatus: { aiVendor: 'CLAUDE', isAPIKeyValid: false, status: 'API key is not valid', updateSuccessful: false, detail: 'invalid key' },
+            apiKeyStatus: {
+                aiVendor: 'CLAUDE', isAPIKeyValid: false, status: 'API key is not valid', updateSuccessful: false,
+                code: 'KEY_REJECTED', detail: 'invalid x-api-key sk-ant-...-key',
+            },
         })
         render(withQueryClient(<OnboardingWizard onDone={jest.fn()} />))
 
@@ -186,7 +189,9 @@ describe('OnboardingWizard', () => {
         fireEvent.change(screen.getByTestId('onboarding-llm-key-input'), { target: { value: 'sk-bad-key' } })
         fireEvent.click(screen.getByTestId('onboarding-continue'))
 
-        await waitFor(() => expect(screen.getByTestId('onboarding-step-message')).toHaveTextContent('invalid key'))
+        await waitFor(() => expect(screen.getByTestId('onboarding-step-message')).toHaveTextContent('The provider rejected this key'))
+        expect(screen.getByTestId('onboarding-step-message')).not.toHaveTextContent('x-api-key')
+        expect(screen.getByTestId('onboarding-step-message')).not.toHaveTextContent('sk-')
         expect(screen.getByTestId('onboarding-llm-vendor-select')).toBeInTheDocument()
     })
 
@@ -293,15 +298,19 @@ describe('OnboardingWizard', () => {
             expect(storeEmbeddingKey).toHaveBeenCalledWith('token', 'VOYAGE', 'pa-voyage-key')
         })
 
-        test('shows the rejection detail when the vendor rejects the key', async () => {
+        test('shows the coded refusal when the key can not be checked, never vendor text', async () => {
             ;(storeEmbeddingKey as jest.Mock).mockResolvedValueOnce({
-                keyStatus: { vendor: 'VOYAGE', isAPIKeyValid: false, status: 'API key is not valid', updateSuccessful: false, detail: 'voyage says no' },
+                keyStatus: {
+                    vendor: 'VOYAGE', isAPIKeyValid: false, status: 'API key is not valid', updateSuccessful: false,
+                    code: 'KEY_VALIDATION_UNAVAILABLE', detail: 'voyage says no',
+                },
             })
             await goToVoyageStep()
             fireEvent.change(screen.getByTestId('onboarding-voyage-key-input'), { target: { value: 'pa-bad-key' } })
             fireEvent.click(screen.getByTestId('onboarding-continue'))
 
-            await waitFor(() => expect(screen.getByTestId('onboarding-step-message')).toHaveTextContent('voyage says no'))
+            await waitFor(() => expect(screen.getByTestId('onboarding-step-message')).toHaveTextContent("The key couldn't be checked with the provider right now"))
+            expect(screen.getByTestId('onboarding-step-message')).not.toHaveTextContent('voyage says no')
         })
 
         test('renders the optional Hugging Face token field', async () => {
@@ -343,13 +352,13 @@ describe('OnboardingWizard', () => {
 
         test('shows the error and stays when the Hugging Face token save fails', async () => {
             ;(storeEmbeddingKey as jest.Mock).mockResolvedValueOnce({
-                keyStatus: { vendor: 'HUGGINGFACE', isAPIKeyValid: false, status: 'API key is not valid', updateSuccessful: false, detail: 'hub says no' },
+                keyStatus: { vendor: 'HUGGINGFACE', isAPIKeyValid: false, status: 'API key is not valid', updateSuccessful: false, code: 'KEY_REJECTED' },
             })
             await goToVoyageStep()
             fireEvent.change(screen.getByTestId('onboarding-hf-token-input'), { target: { value: 'hf_bad' } })
             fireEvent.click(screen.getByTestId('onboarding-continue'))
 
-            await waitFor(() => expect(screen.getByTestId('onboarding-step-message')).toHaveTextContent('hub says no'))
+            await waitFor(() => expect(screen.getByTestId('onboarding-step-message')).toHaveTextContent('The provider rejected this key'))
             expect(screen.getByTestId('onboarding-hf-token-input')).toBeInTheDocument()
         })
     })

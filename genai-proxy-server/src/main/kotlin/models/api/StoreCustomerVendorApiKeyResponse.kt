@@ -35,8 +35,11 @@ data class AIVendorAPIKeyStatus(
     val priority: Int? = null,
     // Stored default reasoning effort for this vendor; null = vendor default.
     val thinkingLevel: String? = null,
-    // Provider's own rejection message when validation fails (e.g. "account
-    // suspended, insufficient balance") — a bad key and a suspended account
-    // both fail the probe, and only this tells the customer which it was.
-    val detail: String? = null
+    /**
+     * Why a key was refused, as a server message code (KEY_REJECTED,
+     * KEY_VALIDATION_UNAVAILABLE) the apps translate, with its params. Never
+     * the provider's own words: they can quote the key.
+     */
+    val code: String? = null,
+    val params: Map<String, String>? = null
 )

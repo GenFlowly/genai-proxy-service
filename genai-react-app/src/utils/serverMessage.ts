@@ -29,6 +29,16 @@ export function serverMessageText(message: ServerMessage | null | undefined, fal
     return message?.error || fallback
 }
 
+/**
+ * The text for a key's save or status: the app's wording of the code the
+ * server sent (a rejected key, a provider that couldn't be reached, a key
+ * that can't embed), else the key's status. The server never sends the
+ * provider's own words for a customer's key, and none are shown.
+ */
+export function keyStatusText(status: { code?: string | null; params?: Record<string, string> | null; status: string }): string {
+    return serverMessageText({ code: status.code, params: status.params }, status.status)
+}
+
 /** Params that carry a UTC instant (ISO-8601), shown in the person's local time. */
 const INSTANT_PARAMS = ['resetsAt']
 

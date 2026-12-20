@@ -9,6 +9,7 @@ import { storeCustomerVendorApiKey } from '../../services/storeCustomerVendorApi
 import { useProviderCatalog } from '../../hooks/queries/useProviderCatalog'
 import { OnboardingStepShell } from './OnboardingStepShell'
 import { OnboardingStepProps } from './OnboardingStep.types'
+import { keyStatusText } from '../../utils/serverMessage'
 
 const SETUP_URL_BY_CATALOG_ID: Record<string, string> = {
     openai: 'https://platform.openai.com/api-keys',
@@ -69,7 +70,7 @@ export function StepLlmApiKey({ onBack, onNext, isLastStep, finishing }: Onboard
                 updateVendorApiKeyStatus(response.apiKeyStatus)
                 onNext()
             } else {
-                setMessage(response.apiKeyStatus.detail || response.apiKeyStatus.status)
+                setMessage(keyStatusText(response.apiKeyStatus))
                 setMessageKind('error')
             }
         } catch (err) {

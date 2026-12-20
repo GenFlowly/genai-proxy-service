@@ -173,7 +173,7 @@ class EmbeddingModelCatalogService(
             return EmbeddingCatalog.KeyCannotEmbed
         }
         if (result.error != null) {
-            logger.warn { "Embedding probe for $customerId/$vendor errored: ${result.error} — keeping prior list" }
+            logger.warn { "Embedding probe for $customerId/$vendor errored — keeping prior list" }
             return null
         }
 

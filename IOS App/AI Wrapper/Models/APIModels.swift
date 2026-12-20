@@ -40,8 +40,10 @@ struct AIVendorAPIKeyStatus: Codable, Equatable {
     var priority: Int?
     /// Stored default reasoning effort (none|low|medium|high); nil = vendor default.
     var thinkingLevel: String?
-    /// Provider's own rejection message when validation fails.
-    var detail: String?
+    /// Why the key was refused, as a server message code (KEY_REJECTED, KEY_VALIDATION_UNAVAILABLE),
+    /// and its params. Never the provider's own words: they can quote the key.
+    var code: String?
+    var params: [String: String]?
 
     var isValid: Bool { status == APIKeyStatus.valid || isAPIKeyValid == true }
 }

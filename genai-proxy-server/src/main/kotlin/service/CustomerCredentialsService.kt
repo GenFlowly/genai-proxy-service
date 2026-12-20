@@ -10,6 +10,7 @@ import com.genflowly.models.api.StoreToolCredentialsResponse
 import com.genflowly.models.api.ToolCredentialStatus
 import com.genflowly.providers.EncodingServerClient
 import com.genflowly.providers.KMSProvider
+import com.genflowly.providers.KeyValidationResult
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.repository.CustomerCredentialsRepository
 import com.genflowly.repository.CustomerProfileRepository
@@ -25,10 +26,6 @@ private val logger = KotlinLogging.logger {}
  * credentials and vector-DB configs. All values are KMS-encrypted
  * before they reach the repository, and decrypted here — never anywhere else.
  */
-// Provider rejection messages can embed whole JSON error bodies — cap what
-// is echoed back to the client.
-private const val VALIDATION_DETAIL_MAX_CHARS = 300
-
 /** WEB_SEARCH settings key: hard per-message web-search limit. Name and the
  * 1..20 bounds must stay in sync with the retrieval-server's tool_executor
  * and the react app's WebSearchToolSettings card. */
@@ -59,7 +56,8 @@ class CustomerCredentialsService(
     /**
      * Validates the key against the vendor (one cheap authenticated call via
      * the retrieval-server) and stores it encrypted only when valid. Returns
-     * the resulting status either way — invalid keys are never stored.
+     * the resulting status either way — invalid keys are never stored, and a
+     * refusal carries only its code ([refusalOf]).
      */
     suspend fun validateAndStoreVendorKey(
         customerId: String,
@@ -88,16 +86,24 @@ class CustomerCredentialsService(
                 updateSuccessful = true
             )
         } else {
-            logger.warn { "Invalid API Key provided for vendor $vendor. Not saving." }
+            logger.warn { "API key for vendor $vendor not saved: ${refusalOf(result).name}" }
             com.genflowly.models.AIVendorAPIKeyStatus(
                 aiVendor = vendor,
                 isAPIKeyValid = false,
                 status = com.genflowly.models.APIKeyStatus.INVALID,
                 updateSuccessful = false,
-                detail = result.error?.take(VALIDATION_DETAIL_MAX_CHARS)
+                code = refusalOf(result).name
             )
         }
     }
+
+    /**
+     * Why a key check refused the key, as the code the customer sees: the
+     * provider could not be reached, or it rejected the key. The provider's
+     * own words never go out or into the log: they can quote the key.
+     */
+    private fun refusalOf(result: KeyValidationResult): KeyMessage =
+        if (result.unavailable) KeyMessage.KEY_VALIDATION_UNAVAILABLE else KeyMessage.KEY_REJECTED
 
     suspend fun getCustomerApiKeyForVendor(
         vendor: AIVendor,
@@ -281,13 +287,13 @@ class CustomerCredentialsService(
                 updateSuccessful = true
             )
         } else {
-            logger.warn { "Invalid embedding API key provided for vendor $vendor. Not saving." }
+            logger.warn { "Embedding key for vendor $vendor not saved: ${refusalOf(result).name}" }
             com.genflowly.models.EmbeddingKeyStatus(
                 vendor = vendor,
                 isAPIKeyValid = false,
                 status = com.genflowly.models.APIKeyStatus.INVALID,
                 updateSuccessful = false,
-                detail = result.error?.take(VALIDATION_DETAIL_MAX_CHARS)
+                code = refusalOf(result).name
             )
         }
     }
@@ -360,9 +366,8 @@ class CustomerCredentialsService(
                     isValid -> com.genflowly.models.APIKeyStatus.VALID
                     else -> com.genflowly.models.APIKeyStatus.INVALID
                 },
-                detail = if (cannotEmbed) {
-                    "This key cannot access embedding models — update its permissions, or save a key that can."
-                } else null
+                code = KeyMessage.KEY_EMBEDDING_KEY_CANNOT_EMBED.name.takeIf { cannotEmbed },
+                params = mapOf("vendor" to vendor.name).takeIf { cannotEmbed }
             )
         }
     }

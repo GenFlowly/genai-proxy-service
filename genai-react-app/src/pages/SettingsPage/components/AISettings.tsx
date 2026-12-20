@@ -11,6 +11,7 @@ import { VendorBrandName } from '../../../components/common/BrandName/BrandName'
 import { useVendorDisplayNames } from '../../../hooks/useVendorDisplayNames'
 import { SettingsFrame } from './SettingsFrame'
 import { useSettingsShell } from '../SettingsShellContext'
+import { keyStatusText } from '../../../utils/serverMessage'
 import styles from './AISettings.module.scss'
 
 const ALL_VENDOR_IDS = Object.values(AIVendor) as string[]
@@ -114,9 +115,7 @@ export function AISettings(): React.ReactElement {
         }
         return {
             success: response.apiKeyStatus.updateSuccessful,
-            // The provider's own rejection ("account suspended, recharge")
-            // beats the generic invalid-key status when validation fails
-            message: response.apiKeyStatus.detail || response.apiKeyStatus.status,
+            message: keyStatusText(response.apiKeyStatus),
         }
     }
 

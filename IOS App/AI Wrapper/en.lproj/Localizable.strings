@@ -2590,6 +2590,8 @@
 "serverMessages.KEY_TOOL_SETTING_OUT_OF_RANGE" = "{{setting}} must be an integer between 1 and 20";
 "serverMessages.KEY_DEVELOPER_NAME_LENGTH_INVALID" = "Key name must be between 1 and 100 characters";
 "serverMessages.KEY_DEVELOPER_NOT_FOUND" = "API key not found";
+"serverMessages.KEY_REJECTED" = "The provider rejected this key. Check the key and your account with the provider, then try again.";
+"serverMessages.KEY_VALIDATION_UNAVAILABLE" = "The key couldn't be checked with the provider right now. Try again shortly.";
 "serverMessages.MEMORY_MESSAGE_NOT_FOUND" = "Message not found";
 "serverMessages.MEMORY_LEARNED_FACTS_FETCH_FAILED" = "Failed to fetch learned facts";
 "serverMessages.MEMORY_LIST_FAILED" = "Failed to list memories";

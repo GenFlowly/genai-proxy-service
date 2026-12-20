@@ -19,6 +19,7 @@ import { VendorBrandName } from '../../../components/common/BrandName/BrandName'
 import { chosenEmbeddingModel, embeddingVendorFor } from '../../../utils/embeddingModel'
 import { SettingsFrame } from './SettingsFrame'
 import { useSettingsShell } from '../SettingsShellContext'
+import { keyStatusText } from '../../../utils/serverMessage'
 import styles from './EmbeddingKeysSettings.module.scss'
 
 const keySet = (status?: EmbeddingKeyStatus): boolean =>
@@ -134,7 +135,7 @@ export function EmbeddingKeysSettings(): React.ReactElement {
             }
             return {
                 success: response.apiKeyStatus.updateSuccessful,
-                message: response.apiKeyStatus.detail || response.apiKeyStatus.status,
+                message: keyStatusText(response.apiKeyStatus),
             }
         }
 
@@ -144,7 +145,7 @@ export function EmbeddingKeysSettings(): React.ReactElement {
         }
         return {
             success: !!response.keyStatus.updateSuccessful,
-            message: response.keyStatus.detail || response.keyStatus.status,
+            message: keyStatusText(response.keyStatus),
         }
     }
 
@@ -161,7 +162,7 @@ export function EmbeddingKeysSettings(): React.ReactElement {
         })
     }
 
-    const problems = statuses.filter(s => s.detail)
+    const problems = statuses.filter(s => s.code)
 
     const setCount = rows.filter(row => row.keySet).length
     const statusText = t('settingsPage.llmKeys.setCount', { count: setCount })
@@ -214,7 +215,7 @@ export function EmbeddingKeysSettings(): React.ReactElement {
                 />
                 {problems.map(s => (
                     <p key={s.vendor} className={styles.keyProblem} data-testid={`embedding-key-problem-${s.vendor}`}>
-                        {vendorLabel(s.vendor)}: {s.detail}
+                        {keyStatusText({ ...s, params: { ...s.params, vendor: vendorLabel(s.vendor) } })}
                     </p>
                 ))}
         </SettingsFrame>
