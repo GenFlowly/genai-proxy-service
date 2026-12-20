@@ -9,7 +9,7 @@ from unittest import mock
 
 from langchain_openai import OpenAIEmbeddings
 
-from encoding_library.utils import embedding_utils, usage_tracking
+from encoding_library.utils import embedding_utils, paygo, usage_tracking
 
 
 class _WordEncoding:
@@ -30,6 +30,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         for patch in (
             mock.patch("tiktoken.encoding_for_model", return_value=_WordEncoding()),
+            mock.patch.object(paygo, "PAYGO_ENABLED", True),
             mock.patch.object(usage_tracking, "_IN_LAMBDA", True),
             mock.patch.object(usage_tracking, "_today_iso", lambda: "2026-12-16"),
         ):

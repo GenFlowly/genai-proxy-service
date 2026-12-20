@@ -43,7 +43,7 @@ class PaygoCapContractTest {
 
     private val ddb = DynamoDbLocal.client
     private val logger = KotlinLogging.logger("PaygoCapContractTest")
-    private val rollup = UsageRollupRepository(ddb, logger)
+    private val rollup = UsageRollupRepository(ddb, logger, paygoEnabled = true)
     private val caps = PaygoCapRepository(ddb)
     private val profiles = CustomerProfileRepository(ddb, logger)
 

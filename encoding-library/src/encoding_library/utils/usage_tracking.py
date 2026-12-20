@@ -48,9 +48,9 @@ def record_embedding_usage(
     the vendor served: the API calls a create_embeddings made, or the items
     of a finished batch job.
 
-    The same requests and cost also go to the customer's FREE cap counters
-    ("cap#YYYY-MM-DD", "cap#YYYY-MM"), for every customer whatever their
-    class, and, when a platform key served the call, to that key's
+    While PAYGO is on, the same requests and cost also go to the customer's
+    FREE cap counters ("cap#YYYY-MM-DD", "cap#YYYY-MM"), for every customer
+    whatever their class, and, when a platform key served the call, to that key's
     SystemApiKeyUsage day (the shapes the proxy writes). The rollup row is
     written at once; the other writes too in a Lambda, and off the caller's
     thread in a long-running server. Best-effort: never let a usage write
@@ -62,7 +62,10 @@ def record_embedding_usage(
     calls = max(int(request_count), 1)
     cost = Decimal(str(cost_usd)) if cost_usd is not None else None
     _write_embedding_rollup(customer_id, day, vendor, model, total_tokens, cost, calls)
-    submit_usage_write(lambda: _add_cap_usage(customer_id, day, calls, cost))
+    from encoding_library.utils import paygo
+
+    if paygo.enabled():
+        submit_usage_write(lambda: _add_cap_usage(customer_id, day, calls, cost))
     if platform_key_id:
         submit_usage_write(lambda: _add_key_usage(platform_key_id, day, model, total_tokens, calls, cost))
 

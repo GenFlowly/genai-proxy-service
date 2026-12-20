@@ -197,7 +197,7 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.SystemApiKeysRepository(get()) }
     single { ModelCatalogRepository(get(), get()) }
     single { com.genflowly.repository.SystemApiKeyUsageRepository(get()) }
-    single { com.genflowly.repository.UsageRollupRepository(get(), get(), keyUsage = get()) }
+    single { com.genflowly.repository.UsageRollupRepository(get(), get(), keyUsage = get(), paygoEnabled = get<AppConfig>().paygoEnabled) }
     single { com.genflowly.repository.UsageRateCardRepository(get(), get()) }
     single { NotesRepository(get(), get()) }
     single { com.genflowly.repository.MemoryRepository(get(), get(), get()) }

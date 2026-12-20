@@ -37,6 +37,8 @@ class UsageRollupRepository(
     private val logger: KLogger,
     /** Where a turn that ran on a platform key is also added, per key. */
     private val keyUsage: SystemApiKeyUsageRepository? = null,
+    /** PAYGO_ENABLED: the FREE cap counters are kept only while PAYGO is on. */
+    private val paygoEnabled: Boolean = false,
 ) {
 
     /**
@@ -170,7 +172,7 @@ class UsageRollupRepository(
 
         updateExpressionParts.add("ADD ${addParts.joinToString(", ")}")
 
-        launch { addCapUsage(message.customerId, date, message.costUsd) }
+        if (paygoEnabled) launch { addCapUsage(message.customerId, date, message.costUsd) }
         counted(UsageCategory.LLM.storageKey) {
             dynamoDbClient.updateItem(
                 UpdateItemRequest.builder()

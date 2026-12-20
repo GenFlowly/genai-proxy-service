@@ -8,6 +8,7 @@ import io.micrometer.prometheusmetrics.PrometheusConfig
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.test.runTest
 import mu.KotlinLogging
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
@@ -26,7 +27,7 @@ import kotlin.test.assertFailsWith
 class UsageRollupWriteMetricTest {
 
     private val ddb = mockk<DynamoDbClient>()
-    private val repo = UsageRollupRepository(ddb, KotlinLogging.logger("UsageRollupWriteMetricTest"))
+    private val repo = UsageRollupRepository(ddb, KotlinLogging.logger("UsageRollupWriteMetricTest"), paygoEnabled = true)
 
     private fun message(developerKeyId: String? = null) = Message(
         conversationId = "conv-1",
@@ -61,6 +62,18 @@ class UsageRollupWriteMetricTest {
         assertEquals(2.0, registry.writes("cap", "ok"))
         assertEquals(2.0, registry.writes("developer", "ok"))
         assertEquals(0.0, registry.writes("llm", "error"))
+    }
+
+    @Test
+    fun `with PAYGO off a turn writes no FREE cap counter`() = runTest {
+        val registry = registry()
+        every { ddb.updateItem(any<UpdateItemRequest>()) } returns UpdateItemResponse.builder().build()
+
+        UsageRollupRepository(ddb, KotlinLogging.logger("UsageRollupWriteMetricTest")).incrementLlmUsage(message())
+
+        assertEquals(1.0, registry.writes("llm", "ok"))
+        assertEquals(0.0, registry.writes("cap", "ok"))
+        verify(exactly = 0) { ddb.updateItem(match<UpdateItemRequest> { it.key().getValue("usageDate").s().startsWith("cap#") }) }
     }
 
     @Test

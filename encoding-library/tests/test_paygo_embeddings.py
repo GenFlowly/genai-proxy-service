@@ -236,6 +236,7 @@ class EncoderTests(Base):
 class UsageWriteTests(unittest.TestCase):
     def setUp(self):
         patches = [
+            mock.patch.object(paygo, "PAYGO_ENABLED", True),
             mock.patch.object(usage_tracking, "_IN_LAMBDA", True),
             mock.patch.object(usage_tracking, "_today_iso", lambda: "2026-12-16"),
         ]
@@ -259,6 +260,12 @@ class UsageWriteTests(unittest.TestCase):
             self.assertEqual(write["ExpressionAttributeNames"], {"#count": "requestCount", "#cost": "costUsd"})
             self.assertEqual(write["ExpressionAttributeValues"], {":n": 3, ":cost": Decimal("0.25")})
         self.keys.update_item.assert_not_called()
+
+    def test_with_paygo_off_no_cap_counter_is_written(self):
+        with mock.patch.object(paygo, "PAYGO_ENABLED", False):
+            usage_tracking.record_embedding_usage("CU1", "VOYAGE", "voyage-3.5", 120, 0.25, request_count=3)
+
+        self.assertEqual(set(self.by_key(self.usage)), {"2026-12-16#embedding#VOYAGE#voyage-3.5"})
 
     def test_an_unpriced_call_adds_requests_only(self):
         usage_tracking.record_embedding_usage("CU1", "VOYAGE", "voyage-3.5", 5, None)

@@ -27,7 +27,7 @@ import kotlin.test.assertTrue
 class UsageRollupDeveloperKeyTest {
 
     private val ddb = mockk<DynamoDbClient>()
-    private val repo = UsageRollupRepository(ddb, KotlinLogging.logger("UsageRollupDeveloperKeyTest"))
+    private val repo = UsageRollupRepository(ddb, KotlinLogging.logger("UsageRollupDeveloperKeyTest"), paygoEnabled = true)
 
     private fun message(developerKeyId: String?) = Message(
         conversationId = "conv-1",
