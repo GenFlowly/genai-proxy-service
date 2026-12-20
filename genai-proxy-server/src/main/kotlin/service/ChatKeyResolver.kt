@@ -179,21 +179,21 @@ class ChatKeyResolver(
         private const val ERROR_TYPE_PROVIDER = "provider_error"
         private val FORBIDDEN = Regex("\\b403\\b|permission denied|permission_denied|forbidden")
 
-        /** The retrieval server's codes for a key the vendor refused or limited. */
-        private val KEY_ERROR_CODES = setOf("TURN_KEY_REJECTED", "TURN_RATE_LIMIT")
+        /** The retrieval server's codes for a turn the vendor failed, whose detail is the vendor's own words. */
+        private const val VENDOR_ERROR_CODE_PREFIX = "TURN_"
         private const val ERROR_DETAIL = "error_detail"
 
         /** The error a turn ends on when every platform key it tried failed. */
         fun noPlatformKeyError(): StreamChunk.Error = StreamChunk.Error.of(PaygoMessage.NO_PLATFORM_KEY, "no_platform_key")
 
         /**
-         * [chunk] as a customer may see it on a platform-key turn: a key or
-         * rate-limit error loses the vendor's own words, which can quote the
-         * key's last characters or the platform account's limits.
+         * [chunk] as a customer may see it: an error the vendor caused loses
+         * the vendor's own words, which can quote the key's last characters
+         * or an account's limits. The apps show the code's text instead.
          */
         fun scrub(chunk: StreamChunk): StreamChunk = when (chunk) {
             is StreamChunk.Error ->
-                if (chunk.errorType == ERROR_TYPE_AUTH || chunk.errorType == ERROR_TYPE_RATE_LIMIT || chunk.code in KEY_ERROR_CODES) {
+                if (chunk.errorType == ERROR_TYPE_AUTH || chunk.errorType == ERROR_TYPE_RATE_LIMIT || isVendorError(chunk.code)) {
                     chunk.copy(detail = null)
                 } else chunk
             is StreamChunk.Activity ->
@@ -201,10 +201,12 @@ class ChatKeyResolver(
             else -> chunk
         }
 
+        private fun isVendorError(code: String?): Boolean = code?.startsWith(VENDOR_ERROR_CODE_PREFIX) == true
+
         private fun scrubActivity(json: String): String {
             val event = runCatching { Json.parseToJsonElement(json) as? JsonObject }.getOrNull() ?: return json
             val code = (event["error_code"] as? JsonPrimitive)?.contentOrNull
-            if (code !in KEY_ERROR_CODES || ERROR_DETAIL !in event) return json
+            if (!isVendorError(code) || ERROR_DETAIL !in event) return json
             return JsonObject(event - ERROR_DETAIL).toString()
         }
     }

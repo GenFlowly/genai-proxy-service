@@ -759,7 +759,7 @@ class GenerationOrchestrator(
 
             /** Captures [received] for persistence and relays its frame to the client. */
             suspend fun relay(received: StreamChunk) {
-                val chunk = if (key.platformKeyId != null) ChatKeyResolver.scrub(received) else received
+                val chunk = ChatKeyResolver.scrub(received)
                 // Capture for persistence; the client frame is produced by the
                 // shared StreamChunk.toNdjsonFrame() so the live and reattach
                 // streams emit an identical wire protocol.
