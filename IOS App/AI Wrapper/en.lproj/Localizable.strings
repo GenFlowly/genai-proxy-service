@@ -2180,8 +2180,6 @@
 "serverMessages.ADMIN_REQUEST_AGENT_MAPPING_NOT_FOUND" = "no mapping exists for {{requestType}}";
 "serverMessages.ADMIN_AI_VENDOR_UNKNOWN" = "Unknown AI vendor: {{vendor}}";
 "serverMessages.ADMIN_SYSTEM_API_KEY_NOT_FOUND" = "No system API key stored for vendor {{vendor}}";
-"serverMessages.ADMIN_MODEL_BLANK" = "Model must not be blank";
-"serverMessages.ADMIN_PRIORITY_TOO_LOW" = "Priority must be >= 1";
 "serverMessages.ADMIN_RATE_CARD_CATEGORY_UNKNOWN" = "Unknown category '{{category}}' — expected one of [{{categories}}]";
 "serverMessages.ADMIN_RATE_KEY_BLANK" = "rateKey must not be blank";
 "serverMessages.ADMIN_VENDOR_IDS_UNKNOWN" = "Unknown vendor id(s): {{vendorIds}}";

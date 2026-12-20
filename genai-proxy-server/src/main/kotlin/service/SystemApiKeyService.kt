@@ -5,8 +5,6 @@ import com.genflowly.messages.conflict
 import com.genflowly.messages.invalidInput
 import com.genflowly.messages.notFound
 import com.genflowly.models.AIVendor
-import com.genflowly.models.AIVendorAPIKeyStatus
-import com.genflowly.models.APIKeyStatus
 import com.genflowly.models.CreateSystemApiKeyRequest
 import com.genflowly.models.RetireSystemApiKeyRequest
 import com.genflowly.models.RotateSystemApiKeyRequest
@@ -25,7 +23,6 @@ import com.genflowly.models.SystemApiKeyView
 import com.genflowly.models.SystemKeyKind
 import com.genflowly.models.SystemKeyStatus
 import com.genflowly.models.SystemKeyTier
-import com.genflowly.models.SystemVendorApiKeyInfo
 import com.genflowly.models.ValidateSystemApiKeyResponse
 import com.genflowly.models.toProviderString
 import com.genflowly.models.toView
@@ -50,7 +47,6 @@ import com.genflowly.repository.SystemApiKeysRepository.Companion.UPDATED_AT
 import com.genflowly.repository.SystemApiKeysRepository.Companion.UPDATED_BY
 import com.genflowly.repository.SystemApiKeysRepository.Companion.VALIDATED_AT
 import com.genflowly.repository.SystemKeyTransition
-import com.genflowly.repository.SystemVendorApiKeysRepository
 import com.genflowly.utils.SecretRedaction
 import java.time.Clock
 import java.time.Duration
@@ -99,7 +95,6 @@ class CatalogKey(val vendor: AIVendor, val keyId: String, val apiKey: String) {
 class SystemApiKeyService(
     private val kmsProvider: KMSProvider,
     private val repository: SystemApiKeysRepository,
-    private val legacyRepository: SystemVendorApiKeysRepository,
     private val pool: PlatformKeyPool,
     private val retrievalServerClient: RetrievalServerClient,
     private val cacheVersionService: CacheVersionService? = null,
@@ -139,10 +134,7 @@ class SystemApiKeyService(
                     },
             )
         }
-        return SystemApiKeyListResponse(
-            kinds = groups,
-            apiKeyStatuses = if (kind == null) getSystemApiKeyStatusList() else null,
-        )
+        return SystemApiKeyListResponse(kinds = groups)
     }
 
     /**
@@ -509,88 +501,10 @@ class SystemApiKeyService(
     /** The vendor refused [keyId] during the catalog refresh: it becomes INVALID. */
     suspend fun markRejected(keyId: String, reason: String): Boolean = pool.markInvalid(keyId, reason)
 
-    // ─── The old one-key-per-vendor page ─────────────────────────────────────
-    // GET /admin/system-api-keys (apiKeyStatuses), POST with {aiVendor, apiKey},
-    // /config, /models and DELETE /{aiVendor} serve the old System API keys page
-    // until the new pages ship; they go with it.
-
-    /**
-     * Per legacy vendor: VALID when it has an ACTIVE LLM key, INVALID when it
-     * has keys but none ACTIVE, NOT_SET without keys; plus the model and
-     * priority the old page saved (one BatchGetItem on SystemVendorApiKeys).
-     */
-    suspend fun getSystemApiKeyStatusList(): List<SystemVendorApiKeyInfo> {
-        pool.awaitLoaded(LIST_LOAD_WAIT)
-        val configs = try {
-            legacyRepository.getConfigs(AIVendor.entries.map { it.name })
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            logger.warn { "SystemVendorApiKeys model and priority not read (${e.javaClass.simpleName})" }
-            emptyMap()
-        }
-        val llmKeys = pool.keys(SystemKeyKind.LLM)
-        return AIVendor.entries.map { vendor ->
-            val keys = llmKeys.filter { it.aiVendor == vendor.toProviderString() && it.status != SystemKeyStatus.RETIRED }
-            val status = when {
-                keys.isEmpty() -> APIKeyStatus.NOT_SET
-                keys.any { it.status == SystemKeyStatus.ACTIVE } -> APIKeyStatus.VALID
-                else -> APIKeyStatus.INVALID
-            }
-            SystemVendorApiKeyInfo(
-                aiVendor = vendor,
-                isAPIKeyValid = status == APIKeyStatus.VALID,
-                status = status,
-                selectedModel = configs[vendor.name]?.selectedModel,
-                priority = configs[vendor.name]?.priority,
-            )
-        }
-    }
-
-    /**
-     * The old page's "save key": stores [apiKey] as the vendor's LLM key on
-     * tier ANY and retires the key it replaces at once, as the old store kept
-     * one key per vendor.
-     */
-    suspend fun validateAndStoreSystemKey(vendor: AIVendor, apiKey: String, updatedBy: String): AIVendorAPIKeyStatus {
-        val provider = vendor.toProviderString()
-        val replaced = pool.keys(SystemKeyKind.LLM)
-            .filter { it.aiVendor == provider && it.status in REPLACEABLE }
-            .maxByOrNull { it.createdAt.orEmpty() }
-        try {
-            create(CreateSystemApiKeyRequest(SystemKeyKind.LLM.name, provider, apiKey), updatedBy)
-        } catch (e: SystemKeyRejectedException) {
-            logger.warn { "Invalid system API key provided for vendor $vendor. Not saving." }
-            return AIVendorAPIKeyStatus(vendor, isAPIKeyValid = false, status = APIKeyStatus.INVALID, updateSuccessful = false)
-        }
-        replaced?.let { retireNow(it.keyId, updatedBy) }
-        return AIVendorAPIKeyStatus(vendor, isAPIKeyValid = true, status = APIKeyStatus.VALID, updateSuccessful = true)
-    }
-
-    /** Any ACTIVE LLM key of [vendor], plaintext, for the old page's model list. */
+    /** Any ACTIVE LLM key of [vendor], plaintext, for the panel's model lists (the agent editor, a key's lock). */
     suspend fun getSystemApiKeyForVendor(vendor: AIVendor): String? {
         pool.awaitLoaded(LIST_LOAD_WAIT)
         return pool.peek(SystemKeyKind.LLM, vendor.toProviderString())?.apiKey
-    }
-
-    /**
-     * Saves the old page's model and priority for [aiVendor], which nothing
-     * reads any more. Refused with 409 when the vendor has no key.
-     */
-    suspend fun updateSystemVendorConfig(aiVendor: String, model: String, priority: Int) {
-        val provider = AIVendor.of(aiVendor).toProviderString()
-        val hasKey = pool.keys(SystemKeyKind.LLM).any { it.aiVendor == provider && it.status != SystemKeyStatus.RETIRED }
-        if (!hasKey) conflict(AdminMessage.ADMIN_SYSTEM_API_KEY_NOT_FOUND, "vendor" to aiVendor)
-        legacyRepository.updateConfig(aiVendor, model, priority)
-        bump()
-    }
-
-    /** The old page's "remove key": retires every LLM key of [aiVendor] at once. */
-    suspend fun deleteSystemApiKey(aiVendor: String, adminId: String) {
-        val provider = AIVendor.of(aiVendor).toProviderString()
-        pool.keys(SystemKeyKind.LLM)
-            .filter { it.aiVendor == provider && it.status != SystemKeyStatus.RETIRED }
-            .forEach { retireNow(it.keyId, adminId) }
     }
 
     // ─── Vector DB clusters ──────────────────────────────────────────────────
@@ -768,17 +682,6 @@ class SystemApiKeyService(
 
     // ─── Shared steps ────────────────────────────────────────────────────────
 
-    /** Moves [keyId] to RETIRED from whatever live status it has; null when it was retired already. */
-    private suspend fun retireNow(keyId: String, adminId: String): SystemApiKey? {
-        val row = repository.get(keyId) ?: return null
-        if (row.status == SystemKeyStatus.RETIRED) return null
-        val change = retirement(row, graceDays = 0, immediately = true, clock.instant(), adminId)
-        val updated = repository.transition(keyId, row.aiVendor, change) ?: conflict(AdminMessage.ADMIN_KEY_CHANGED)
-        pool.upsert(updated)
-        bump()
-        return updated
-    }
-
     /**
      * How [row] leaves service: an ACTIVE key with a grace period becomes
      * RETIRING until now + [graceDays]; anything else is RETIRED now. retireAt
@@ -926,8 +829,7 @@ class SystemApiKeyService(
         val VECTOR_DB_VENDORS = setOf("zilliz")
         private val STORABLE_KINDS = setOf(SystemKeyKind.LLM, SystemKeyKind.EMBEDDING, SystemKeyKind.VECTOR_DB)
         private val SETTABLE = setOf(SystemKeyStatus.ACTIVE, SystemKeyStatus.STANDBY)
-        private val REPLACEABLE = setOf(SystemKeyStatus.ACTIVE, SystemKeyStatus.STANDBY, SystemKeyStatus.INVALID)
-        private val ROTATABLE = REPLACEABLE
+        private val ROTATABLE = setOf(SystemKeyStatus.ACTIVE, SystemKeyStatus.STANDBY, SystemKeyStatus.INVALID)
         private val NUMBERED_LABEL = Regex("-\\d{1,4}$")
 
         private val LIST_LOAD_WAIT: Duration = Duration.ofSeconds(5)

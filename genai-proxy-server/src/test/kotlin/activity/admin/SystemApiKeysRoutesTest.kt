@@ -18,7 +18,6 @@ import com.genflowly.providers.KMSProvider
 import com.genflowly.providers.KeyValidationResult
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.repository.CacheVersionRepository.Resource
-import com.genflowly.repository.SystemVendorApiKeysRepository
 import com.genflowly.service.AIModelsService
 import com.genflowly.service.CacheVersionService
 import com.genflowly.service.FakeSystemKeyTable
@@ -26,6 +25,7 @@ import com.genflowly.service.ModelCatalogService
 import com.genflowly.service.PlatformKeyPool
 import com.genflowly.service.SystemApiKeyService
 import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.patch
@@ -68,7 +68,7 @@ class SystemApiKeysRoutesTest {
     private val retrieval = mockk<RetrievalServerClient>()
     private val versions = mockk<CacheVersionService>(relaxed = true)
     private val pool = PlatformKeyPool(table.repository, kms, AppScope(), versions)
-    private val service = SystemApiKeyService(kms, table.repository, mockk<SystemVendorApiKeysRepository>(relaxed = true), pool, retrieval, versions)
+    private val service = SystemApiKeyService(kms, table.repository, pool, retrieval, versions)
     private val goodKey = "sk-good-ROUTE-0123456789"
 
     init {
@@ -118,6 +118,7 @@ class SystemApiKeysRoutesTest {
         return when (method) {
             "GET" -> client.get(path, build)
             "PATCH" -> client.patch(path, build)
+            "DELETE" -> client.delete(path, build)
             else -> client.post(path, build)
         }
     }
@@ -192,7 +193,7 @@ class SystemApiKeysRoutesTest {
     }
 
     @Test
-    fun `the list groups keys by kind and vendor, keeps the old page's statuses, and answers 304 on repeat`() = testApplication {
+    fun `the list groups keys by kind and vendor and answers 304 on repeat`() = testApplication {
         setUp()
         create()
         create(kind = "EMBEDDING", vendor = "voyage")
@@ -204,14 +205,13 @@ class SystemApiKeysRoutesTest {
         assertEquals(SystemKeyKind.entries, list.kinds.map { it.kind })
         assertEquals(listOf("openai"), list.kinds[0].vendors.map { it.aiVendor })
         assertEquals(listOf("voyage"), list.kinds[1].vendors.map { it.aiVendor })
-        assertEquals(3, list.apiKeyStatuses?.size)
+        assertFalse("apiKeyStatuses" in first.bodyAsText())
         assertFalse(goodKey in first.bodyAsText())
 
         assertEquals(HttpStatusCode.NotModified, send("GET", "/api/v1/admin/system-api-keys", ifNoneMatch = etag).status)
 
         val embeddings = json.decodeFromString<SystemApiKeyListResponse>(send("GET", "/api/v1/admin/system-api-keys?kind=embedding").bodyAsText())
         assertEquals(listOf(SystemKeyKind.EMBEDDING), embeddings.kinds.map { it.kind })
-        assertNull(embeddings.apiKeyStatuses)
 
         val unknown = send("GET", "/api/v1/admin/system-api-keys?kind=toaster")
         assertEquals(HttpStatusCode.BadRequest, unknown.status)
@@ -253,12 +253,17 @@ class SystemApiKeysRoutesTest {
     }
 
     @Test
-    fun `the old page's body still stores a key`() = testApplication {
+    fun `the old page's routes are gone`() = testApplication {
         setUp()
-        val response = send("POST", "/api/v1/admin/system-api-keys", """{"aiVendor":"OPENAI","apiKey":"$goodKey"}""")
-        assertEquals(HttpStatusCode.OK, response.status)
-        assertTrue(response.bodyAsText().contains("\"updateSuccessful\":true"), response.bodyAsText())
-        assertEquals("openai", table.rows.values.single().aiVendor)
+        val oldBody = send("POST", "/api/v1/admin/system-api-keys", """{"aiVendor":"OPENAI","apiKey":"$goodKey"}""")
+        assertEquals(HttpStatusCode.BadRequest, oldBody.status)
+        assertEquals("INVALID_REQUEST_FORMAT", oldBody.code())
+        assertFalse(goodKey in oldBody.bodyAsText())
+
+        val config = send("POST", "/api/v1/admin/system-api-keys/config", """{"aiVendor":"OPENAI","model":"gpt-5","priority":1}""")
+        assertEquals(HttpStatusCode.NotFound, config.status)
+        assertEquals(HttpStatusCode.NotFound, send("DELETE", "/api/v1/admin/system-api-keys/OPENAI").status)
+        assertTrue(table.rows.isEmpty())
     }
 
     @Test

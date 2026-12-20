@@ -13,7 +13,6 @@ import com.genflowly.models.SystemKeyTier
 import com.genflowly.providers.KMSProvider
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.ZillizRestClient
-import com.genflowly.repository.SystemVendorApiKeysRepository
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -83,7 +82,7 @@ class PlatformVectorDbClusterTest {
     )
 
     private val service = SystemApiKeyService(
-        kms, table.repository, mockk<SystemVendorApiKeysRepository>(relaxed = true), pool, retrieval, versions, clock,
+        kms, table.repository, pool, retrieval, versions, clock,
         newKeyId = { "SAK%024x".format(++nextId) },
         zilliz = zilliz,
     )
@@ -261,7 +260,7 @@ class PlatformVectorDbClusterTest {
 
     @Test
     fun `without a Zilliz client clusters are refused as before`() = runTest {
-        val bare = SystemApiKeyService(kms, table.repository, mockk(relaxed = true), pool, retrieval, versions, clock)
+        val bare = SystemApiKeyService(kms, table.repository, pool, retrieval, versions, clock)
         assertEquals("UNSUPPORTED_KIND", code {
             bare.create(CreateSystemApiKeyRequest("VECTOR_DB", "zilliz", "zt-good-0001", endpoint = endpoint), "CU-ADMIN")
         })

@@ -13,9 +13,10 @@ import com.genflowly.activity.admin.AdminTestWorld.Companion.ADMIN_WEB_TOKEN
 import com.genflowly.activity.admin.AdminTestWorld.Companion.PANEL_ORIGIN
 import com.genflowly.activity.admin.AdminTestWorld.Companion.USER_TOKEN
 import com.genflowly.config.AppConfig
-import com.genflowly.models.AIVendor
-import com.genflowly.models.AIVendorAPIKeyStatus
-import com.genflowly.models.APIKeyStatus
+import com.genflowly.models.SystemApiKeyView
+import com.genflowly.models.SystemKeyKind
+import com.genflowly.models.SystemKeyStatus
+import com.genflowly.models.SystemKeyTier
 import com.genflowly.observability.Metrics
 import com.genflowly.service.AIModelsService
 import com.genflowly.service.ModelCatalogService
@@ -211,7 +212,7 @@ class AdminGuardRoutesTest {
         assertEquals("ADMIN_ACCESS_REQUIRED", response.code())
         assertEquals(0, receives.get(), "the route must not have received the body")
         assertTrue(written.get() < tenMegabytes / 4, "only the transport's buffer was filled, wrote ${written.get()} bytes")
-        coVerify(exactly = 0) { systemKeys.validateAndStoreSystemKey(any(), any(), any()) }
+        coVerify(exactly = 0) { systemKeys.create(any(), any()) }
     }
 
     @Test
@@ -234,10 +235,12 @@ class AdminGuardRoutesTest {
     fun `a key in an admin request body never reaches a log line or a response`() = testApplication {
         setUp()
         val secret = "sk-live-0123456789abcdefSECRET"
-        coEvery { systemKeys.validateAndStoreSystemKey(AIVendor.OPENAI, secret, ADMIN_ID) } throws
+        coEvery { systemKeys.create(match { it.aiVendor == "openai" }, ADMIN_ID) } throws
             IllegalStateException("vendor rejected key $secret", RuntimeException("echo: $secret"))
-        coEvery { systemKeys.validateAndStoreSystemKey(AIVendor.CLAUDE, secret, ADMIN_ID) } returns
-            AIVendorAPIKeyStatus(AIVendor.CLAUDE, true, APIKeyStatus.VALID, true)
+        coEvery { systemKeys.create(match { it.aiVendor == "anthropic" }, ADMIN_ID) } returns SystemApiKeyView(
+            keyId = "SAK0a1b2c3d4e5f", kind = SystemKeyKind.LLM, aiVendor = "anthropic", label = "anthropic-1",
+            keyLast4 = "CRET", tier = SystemKeyTier.ANY, status = SystemKeyStatus.ACTIVE,
+        )
 
         suspend fun store(token: String, json: String) = client.post("/api/v1/admin/system-api-keys") {
             bearerAuth(token)
@@ -248,17 +251,17 @@ class AdminGuardRoutesTest {
         val responses = mutableListOf<Pair<HttpStatusCode, String>>()
         val events = captureLogs {
             listOf(
-                store(ADMIN_TOKEN, """{"aiVendor":"OPENAI","apiKey":"$secret"}"""),
-                store(ADMIN_TOKEN, """{"aiVendor":"CLAUDE","apiKey":"$secret"}"""),
-                store(ADMIN_TOKEN, """{"aiVendor":"OPENAI","apiKey":"$secret","""),
-                store(ADMIN_TOKEN, """{"aiVendor":"OPENAI","apiKey":{"value":"$secret"}}"""),
-                store(USER_TOKEN, """{"aiVendor":"OPENAI","apiKey":"$secret"}"""),
+                store(ADMIN_TOKEN, """{"kind":"LLM","aiVendor":"openai","apiKey":"$secret"}"""),
+                store(ADMIN_TOKEN, """{"kind":"LLM","aiVendor":"anthropic","apiKey":"$secret"}"""),
+                store(ADMIN_TOKEN, """{"kind":"LLM","aiVendor":"openai","apiKey":"$secret","""),
+                store(ADMIN_TOKEN, """{"kind":"LLM","aiVendor":"openai","apiKey":{"value":"$secret"}}"""),
+                store(USER_TOKEN, """{"kind":"LLM","aiVendor":"openai","apiKey":"$secret"}"""),
             ).forEach { responses += it.status to it.bodyAsText() }
         }
 
         assertEquals(
             listOf(
-                HttpStatusCode.InternalServerError, HttpStatusCode.OK, HttpStatusCode.BadRequest,
+                HttpStatusCode.InternalServerError, HttpStatusCode.Created, HttpStatusCode.BadRequest,
                 HttpStatusCode.BadRequest, HttpStatusCode.Forbidden,
             ),
             responses.map { it.first }

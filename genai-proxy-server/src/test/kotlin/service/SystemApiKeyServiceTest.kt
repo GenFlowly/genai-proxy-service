@@ -5,7 +5,6 @@ import com.genflowly.messages.AdminMessage
 import com.genflowly.messages.ConflictException
 import com.genflowly.messages.InvalidInputException
 import com.genflowly.models.AIVendor
-import com.genflowly.models.APIKeyStatus
 import com.genflowly.models.CreateSystemApiKeyRequest
 import com.genflowly.models.RetireSystemApiKeyRequest
 import com.genflowly.models.RotateSystemApiKeyRequest
@@ -26,9 +25,7 @@ import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.models.SystemApiKeyUsageTotals
 import com.genflowly.repository.KeyUsageDayRow
-import com.genflowly.repository.LegacyVendorConfig
 import com.genflowly.repository.SystemApiKeyUsageRepository
-import com.genflowly.repository.SystemVendorApiKeysRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
@@ -40,6 +37,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -48,14 +46,13 @@ class SystemApiKeyServiceTest {
 
     private val table = FakeSystemKeyTable()
     private val kms = mockk<KMSProvider>()
-    private val legacy = mockk<SystemVendorApiKeysRepository>(relaxed = true)
     private val retrieval = mockk<RetrievalServerClient>()
     private val versions = mockk<CacheVersionService>(relaxed = true)
     private val clock = Clock.fixed(Instant.parse("2026-12-16T10:00:00Z"), ZoneOffset.UTC)
     private val pool = PlatformKeyPool(table.repository, kms, AppScope(), versions, clock)
     private var nextId = 0
     private val service = SystemApiKeyService(
-        kms, table.repository, legacy, pool, retrieval, versions, clock,
+        kms, table.repository, pool, retrieval, versions, clock,
         newKeyId = { "SAK%024x".format(++nextId) },
     )
 
@@ -248,47 +245,13 @@ class SystemApiKeyServiceTest {
     }
 
     @Test
-    fun `the old page's list reads the pool per legacy vendor`() = runTest {
-        table.rows["SAK00000000000a"] = stored("SAK00000000000a", SystemKeyStatus.ACTIVE)
-        table.rows["SAK00000000000b"] = stored("SAK00000000000b", SystemKeyStatus.INVALID, vendor = "anthropic")
+    fun `the panel's model list runs on an ACTIVE LLM key of the vendor`() = runTest {
+        table.rows["SAK00000000000a"] = stored("SAK00000000000a", SystemKeyStatus.STANDBY)
+        table.rows["SAK00000000000b"] = stored("SAK00000000000b", SystemKeyStatus.ACTIVE, vendor = "anthropic")
         pool.refresh()
-        coEvery { legacy.getConfigs(any()) } returns mapOf("OPENAI" to LegacyVendorConfig("gpt-5", 1))
 
-        val statuses = service.getSystemApiKeyStatusList().associateBy { it.aiVendor }
-
-        assertEquals(APIKeyStatus.VALID, statuses.getValue(AIVendor.OPENAI).status)
-        assertEquals("gpt-5", statuses.getValue(AIVendor.OPENAI).selectedModel)
-        assertEquals(APIKeyStatus.INVALID, statuses.getValue(AIVendor.CLAUDE).status)
-        assertEquals(APIKeyStatus.NOT_SET, statuses.getValue(AIVendor.GEMINI).status)
-    }
-
-    @Test
-    fun `the old page's save replaces the vendor's key and its remove retires them all`() = runTest {
-        val first = service.validateAndStoreSystemKey(AIVendor.OPENAI, "sk-good-first", "CU")
-        assertTrue(first.updateSuccessful)
-        val second = service.validateAndStoreSystemKey(AIVendor.OPENAI, "sk-good-second", "CU")
-        assertTrue(second.updateSuccessful)
-        assertEquals(
-            listOf(SystemKeyStatus.RETIRED, SystemKeyStatus.ACTIVE),
-            table.rows.values.map { it.status }
-        )
-        assertEquals(SystemKeyTier.ANY, table.rows.values.last().tier)
-
-        val refused = service.validateAndStoreSystemKey(AIVendor.OPENAI, "sk-bad-third0", "CU")
-        assertFalse(refused.updateSuccessful)
-        assertEquals(2, table.rows.size)
-
-        service.deleteSystemApiKey("OPENAI", "CU")
-        assertTrue(table.rows.values.all { it.status == SystemKeyStatus.RETIRED })
         assertNull(service.getSystemApiKeyForVendor(AIVendor.OPENAI))
-    }
-
-    @Test
-    fun `the old page's config needs a key, then is saved where it was`() = runTest {
-        assertEquals("ADMIN_SYSTEM_API_KEY_NOT_FOUND", code { service.updateSystemVendorConfig("OPENAI", "gpt-5", 1) })
-        service.validateAndStoreSystemKey(AIVendor.OPENAI, "sk-good-first", "CU")
-        service.updateSystemVendorConfig("OPENAI", "gpt-5", 1)
-        coVerify { legacy.updateConfig("OPENAI", "gpt-5", 1) }
+        assertNotNull(service.getSystemApiKeyForVendor(AIVendor.CLAUDE))
     }
 
     @Test
@@ -389,7 +352,7 @@ class SystemApiKeyServiceTest {
             "2026-11-20" to SystemApiKeyUsageTotals(inputTokens = 10, requestCount = 2, costUsd = 1.0),
             "2026-12-02" to SystemApiKeyUsageTotals(inputTokens = 5, requestCount = 3, costUsd = 0.5),
         )
-        val withUsage = SystemApiKeyService(kms, table.repository, legacy, pool, retrieval, versions, clock, usageRepo)
+        val withUsage = SystemApiKeyService(kms, table.repository, pool, retrieval, versions, clock, usageRepo)
         table.rows["SAK00000000000a"] = stored("SAK00000000000a", SystemKeyStatus.ACTIVE)
         pool.refresh()
 
@@ -405,7 +368,7 @@ class SystemApiKeyServiceTest {
     fun `a key whose usage can't be read lists without it`() = runTest {
         val usageRepo = mockk<SystemApiKeyUsageRepository>()
         coEvery { usageRepo.queryTotals(any(), any(), any()) } throws IllegalStateException("throttled")
-        val withUsage = SystemApiKeyService(kms, table.repository, legacy, pool, retrieval, versions, clock, usageRepo)
+        val withUsage = SystemApiKeyService(kms, table.repository, pool, retrieval, versions, clock, usageRepo)
         table.rows["SAK00000000000a"] = stored("SAK00000000000a", SystemKeyStatus.ACTIVE)
         pool.refresh()
 
@@ -425,7 +388,7 @@ class SystemApiKeyServiceTest {
                 ),
             )
         )
-        val withUsage = SystemApiKeyService(kms, table.repository, legacy, pool, retrieval, versions, clock, usageRepo)
+        val withUsage = SystemApiKeyService(kms, table.repository, pool, retrieval, versions, clock, usageRepo)
         table.rows["SAK00000000000a"] = stored("SAK00000000000a", SystemKeyStatus.RETIRED)
         pool.refresh()
 

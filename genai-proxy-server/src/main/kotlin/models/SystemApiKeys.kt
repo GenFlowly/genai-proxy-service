@@ -201,15 +201,10 @@ data class SystemApiKeyKindGroup(
     val vendors: List<SystemApiKeyVendorGroup>,
 )
 
-/**
- * GET /admin/system-api-keys: the keys grouped by kind, then vendor. Without
- * `?kind=` every kind is listed and [apiKeyStatuses] carries the per-vendor
- * LLM status the old System API keys page reads; it goes with that page.
- */
+/** GET /admin/system-api-keys: the keys grouped by kind, then vendor; every kind without `?kind=`. */
 @Serializable
 data class SystemApiKeyListResponse(
     val kinds: List<SystemApiKeyKindGroup>,
-    val apiKeyStatuses: List<SystemVendorApiKeyInfo>? = null,
 )
 
 /**

@@ -334,7 +334,7 @@ fun appModule(): Module = module {
             hostSuffixes = get<AppConfig>().vectorDbHostSuffixes,
         )
     }
-    single { com.genflowly.service.SystemApiKeyService(get(), get(), get(), get(), get(), usageRepository = get(), cacheVersionService = get(), zilliz = get()) }
+    single { com.genflowly.service.SystemApiKeyService(get(), get(), get(), get(), usageRepository = get(), cacheVersionService = get(), zilliz = get()) }
     single { com.genflowly.service.ModelCatalogService(get(), get(), get()) }
     single { com.genflowly.service.CostCalculationService(get()) }
     single { com.genflowly.service.UsageSummaryService(get(), get()) }

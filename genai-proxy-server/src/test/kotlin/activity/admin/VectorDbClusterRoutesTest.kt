@@ -10,7 +10,6 @@ import com.genflowly.providers.KMSProvider
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.ZillizRestClient
 import com.genflowly.repository.CacheVersionRepository.Resource
-import com.genflowly.repository.SystemVendorApiKeysRepository
 import com.genflowly.service.AIModelsService
 import com.genflowly.service.CacheVersionService
 import com.genflowly.service.FakeSystemKeyTable
@@ -69,7 +68,7 @@ class VectorDbClusterRoutesTest {
         }) { followRedirects = false },
     )
     private val service = SystemApiKeyService(
-        kms, table.repository, mockk<SystemVendorApiKeysRepository>(relaxed = true), pool, mockk<RetrievalServerClient>(), versions,
+        kms, table.repository, pool, mockk<RetrievalServerClient>(), versions,
         zilliz = zilliz,
     )
 

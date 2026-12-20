@@ -7,8 +7,6 @@ enum class AdminMessage(override val english: String) : ServerMessage {
     ADMIN_REQUEST_AGENT_MAPPING_NOT_FOUND("no mapping exists for {requestType}"),
     ADMIN_AI_VENDOR_UNKNOWN("Unknown AI vendor: {vendor}"),
     ADMIN_SYSTEM_API_KEY_NOT_FOUND("No system API key stored for vendor {vendor}"),
-    ADMIN_MODEL_BLANK("Model must not be blank"),
-    ADMIN_PRIORITY_TOO_LOW("Priority must be >= 1"),
     ADMIN_RATE_CARD_CATEGORY_UNKNOWN("Unknown category '{category}' — expected one of [{categories}]"),
     ADMIN_RATE_KEY_BLANK("rateKey must not be blank"),
     ADMIN_VENDOR_IDS_UNKNOWN("Unknown vendor id(s): {vendorIds}"),

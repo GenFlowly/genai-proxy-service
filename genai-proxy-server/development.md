@@ -150,6 +150,19 @@ Vendor allowlist endpoints:
 - Customers see the allowlist through `GET /api/v1/providers` (allowed vendors, each narrowed to its models) and the model picker's `/api/v1/models` (each vendor's list narrowed to its models). Neither changes what a generation may run: a model off the list is hidden, not refused.
 - `pricingUrl` on each provider comes from `resources/config/vendor-pricing-urls.json` (catalog id → https URL; anything else is dropped at load).
 
+System API keys endpoints (`activity/admin/SystemVendorApiKeysActivity.kt`, `SystemApiKeyService`; the rows are described under "`SystemApiKeys` and `SystemApiKeyUsage` items"):
+
+- `GET /api/v1/admin/system-api-keys?kind=` lists the keys of one kind (`LLM`, `EMBEDDING`, `VECTOR_DB`, `CONNECTOR`; every kind without `kind`), grouped by vendor, each with its last-30-days and month-to-date usage. Read from the in-memory pool plus one `SystemApiKeyUsage` Query per key, in parallel, cached 60 s; ETag `SYSTEM_KEYS:<version>` plus the usage window.
+- `POST /api/v1/admin/system-api-keys` adds a key: `{kind, aiVendor, apiKey, label?, tier?, lockedModel?, endpoint?}` (`tier` defaults to `ANY`; `endpoint` only for `VECTOR_DB`). The key is checked against its vendor first and stored ACTIVE only if accepted: a refusal is 400 `ADMIN_KEY_REJECTED` with the vendor's reason redacted as the detail, a check that can't run 503 `ADMIN_KEY_VALIDATION_UNAVAILABLE`. Answers 201 with the key's view (`keyLast4`, never the key).
+- `PATCH /api/v1/admin/system-api-keys/{keyId}` changes `label`, `tier`, `lockedModel` (null clears the lock) or `status` (ACTIVE ⇄ STANDBY only) in one conditional write; a key changed since it was read is 409 `ADMIN_KEY_CHANGED`.
+- `POST .../{keyId}/validate` checks a stored key again: rejected → INVALID with the redacted reason; an INVALID key the vendor accepts again → ACTIVE.
+- **Rotation**, `POST .../{keyId}/rotate` `{apiKey, graceDays?}`: the new key is checked, then stored ACTIVE with the old one's kind, vendor, tier and lock and the next `-nn` label, while the old one becomes RETIRING until `retireAt` = now + `graceDays` (default 7, at most 90), all in one transaction. Traffic moves to the new key at once and calls already running on the old one finish. A STANDBY or INVALID key, or `graceDays` 0, is RETIRED at once. A `VECTOR_DB` cluster's token rotates in place on the same row.
+- `POST .../{keyId}/retire` `{graceDays?, now?}` (body optional): an ACTIVE key becomes RETIRING for the grace period, a STANDBY or INVALID one (or `now`) RETIRED at once. A daily sweep (`startRetirementSweep`, first run 5 minutes after boot) moves RETIRING keys past `retireAt` to RETIRED; until it runs, every pool already skips them.
+- `GET .../{keyId}/usage?days=` is the key's days (default 30, at most 366), per day and per model, one Query on `SystemApiKeyUsage`, cached 60 s.
+- `GET /api/v1/admin/system-api-keys/models?aiVendor=` lists a vendor's models through one of its ACTIVE LLM keys (the agent editor's model field and a key's lock); no key is 404 `ADMIN_SYSTEM_API_KEY_NOT_FOUND`.
+
+Every write bumps `SYSTEM_KEYS`, which the other instances' pools follow within 10 s, and is audited with the key id as its target. No request body is logged, and a failure that may quote the key or the endpoint goes through `Throwable.redacting` before it is.
+
 CORS: `/api/v1/admin/*` accepts browser calls only from `ADMIN_PANEL_ORIGINS` (comma-separated; set per stage in `fly.toml` / `fly.production.toml`). Empty refuses every cross-origin admin call. For a local run of the admin panel (http://localhost:4000) against a local proxy, set in `genai-proxy-server/.env`:
 
 ```
@@ -390,6 +403,15 @@ A PAYGO customer with no vector DB of their own gets a platform cluster (`encodi
 - **Own cluster wins.** A customer whose row holds an endpoint and token uses their own cluster, as before. A PAYGO customer who later connects their own cluster writes and reads there from then on (within the 60 s cache); the vectors they wrote while on PAYGO stay on the platform cluster, unsearched, until they are deleted, and every delete reaches both clusters. A tier change moves nothing. A customer switched to BYOK without a cluster of their own gets no vector DB; their old assignment only serves deletes.
 - **Isolation.** Every client issued for a platform cluster is a `TenantGuardedClient` bound to one customer: `search`, `query` and `delete` must carry exactly `customer_filter(customer)` (optionally `and (…)` one parenthesized group), `insert`/`upsert` rows must carry the customer's `customer_id`, `create_collection` only a shared name with the partition key, metadata calls pass, and everything else (`get`, `ids=`, `drop_collection`, `flush`, iterators, …) is refused before it reaches Milvus. The unified search's instruction allow-list (`instruction_key in [...]`, keys the proxy checked) is the one cross-customer read it lets through.
 - **Admin.** Clusters are managed on the System API keys routes with `kind=VECTOR_DB` (body adds `endpoint`; `apiKey` is the token). The proxy validates by listing collections over the cluster's REST API (`ZillizRestClient`, https only, host under `PLATFORM_VECTOR_DB_HOST_SUFFIXES` or Zilliz Cloud's domains, no redirects, 5 s). Rotate replaces the token on the same row. Retire is refused while `assignedCustomers` > 0 or the cluster holds rows (counted live, else the heartbeat's count), and its status change is conditional on no customer being assigned meanwhile.
+
+### Platform keys in the proxy
+
+`service/PlatformKeyPool.kt` holds every `SystemApiKeys` row in memory so that picking a key costs no DynamoDB and no KMS call:
+
+- **Loading**: one `kindIndex` Query per kind at boot, every 60 s, and within 10 s of the `SYSTEM_KEYS` cache version moving (one GetItem). ACTIVE and RETIRING keys are decrypted as they load, once per ciphertext; a reload reuses the plaintext of an unchanged row. A write this process makes is applied to the pool at once.
+- **Selection** (`select(kind, vendor, tier, model)`): the tier rules above (FREE: FREE or ANY; PAID: PAID or ANY; ANY: all), ACTIVE before RETIRING (a RETIRING row past `retireAt` is out), not cooling down, least recently picked in this process. A locked key runs its locked model.
+- **Who runs on it**: the same rules as in Python (a customer's own key always wins; BYOK and unclassified customers never use the pool). The admin panel's own account runs on any tier; the model-catalog refresh and the panel's model list take any ACTIVE key of the vendor (`peek`, not counted as a pick).
+- **Vendor errors** (`KeyFailure.classify`, the stream's `error_type` first): a 401 stops the key being picked at once and marks it INVALID in the background (`reportRejected` → `markInvalid`: conditional on ACTIVE or RETIRING, the reason redacted, `SYSTEM_KEYS` bumped); a 429 cools it down for 30 s; either way the turn starts over on the vendor's next key (`ChatKeyResolver.next`; at most 5 keys for an internal generation). A 403 leaves the key alone.
 
 ### Platform keys in the Python services
 

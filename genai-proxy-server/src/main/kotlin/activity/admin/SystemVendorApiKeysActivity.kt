@@ -10,9 +10,6 @@ import com.genflowly.messages.respondMessage
 import com.genflowly.models.CreateSystemApiKeyRequest
 import com.genflowly.models.RetireSystemApiKeyRequest
 import com.genflowly.models.RotateSystemApiKeyRequest
-import com.genflowly.models.StoreSystemVendorApiKeyRequest
-import com.genflowly.models.StoreSystemVendorApiKeyResponse
-import com.genflowly.models.StoreSystemVendorConfigRequest
 import com.genflowly.models.SystemApiKeyPatch
 import com.genflowly.models.SystemKeyKind
 import com.genflowly.models.SystemVendorModelsResponse
@@ -25,7 +22,6 @@ import com.genflowly.service.CacheVersionService
 import com.genflowly.service.KeyValidationUnavailableException
 import com.genflowly.service.SystemApiKeyService
 import com.genflowly.service.SystemKeyRejectedException
-import io.github.smiley4.ktoropenapi.delete
 import io.github.smiley4.ktoropenapi.get
 import io.github.smiley4.ktoropenapi.patch
 import io.github.smiley4.ktoropenapi.post
@@ -57,11 +53,6 @@ private val CATALOG_VENDOR_ID = Regex("[A-Za-z0-9_.-]{1,64}")
  * [adminRoutes] (JWT only: a developer API key must never manage system
  * keys) and hidden from the public OpenAPI spec. Every mutation is audited
  * by the guard and bumps the SYSTEM_KEYS cache version.
- *
- * The routes the old System API keys page calls (POST with {aiVendor,
- * apiKey}, /config, /models, DELETE /{aiVendor}, and apiKeyStatuses on the
- * list) keep working on the new store until the new pages ship. POST tells
- * the two bodies apart by `kind`: present means the new body.
  */
 fun Route.registerSystemVendorApiKeysRoutes(
     systemApiKeyService: SystemApiKeyService,
@@ -117,10 +108,7 @@ fun Route.registerSystemVendorApiKeysRoutes(
         post(Routes.ADMIN_SYSTEM_API_KEYS, { hidden = true }) {
             call.respondingKeyErrors("Failed to store system API key") {
                 val customerId = call.adminCustomerId
-                val body = call.receive<JsonObject>()
-                if ("kind" !in body) return@post call.storeLegacyKey(systemApiKeyService, body)
-
-                val request = bodyJson.decodeFromJsonElement(CreateSystemApiKeyRequest.serializer(), body)
+                val request = bodyJson.decodeFromJsonElement(CreateSystemApiKeyRequest.serializer(), call.receive<JsonObject>())
                 call.auditTarget(request.aiVendor.take(64))
                 val created = withKeyRedacted(request.apiKey) {
                     withKeyRedacted(request.endpoint.orEmpty()) { systemApiKeyService.create(request, customerId) }
@@ -210,57 +198,7 @@ fun Route.registerSystemVendorApiKeysRoutes(
                 )
             }
         }
-
-        post(Routes.ADMIN_SYSTEM_API_KEY_CONFIG, { hidden = true }) {
-            call.respondingAdminErrors(logger, "Failed to store system vendor config") {
-                val customerId = call.adminCustomerId
-                val request = call.receive<StoreSystemVendorConfigRequest>()
-
-                val aiVendor = com.genflowly.models.AIVendor.valueOf(request.aiVendor)
-                call.auditTarget(aiVendor.name)
-                if (request.model.isBlank()) {
-                    return@post call.respondMessage(HttpStatusCode.BadRequest, AdminMessage.ADMIN_MODEL_BLANK)
-                }
-                if (request.priority < 1) {
-                    return@post call.respondMessage(HttpStatusCode.BadRequest, AdminMessage.ADMIN_PRIORITY_TOO_LOW)
-                }
-
-                logger.info(
-                    "Admin {} setting system config for vendor {}: model={} priority={}",
-                    customerId, aiVendor, request.model, request.priority
-                )
-                systemApiKeyService.updateSystemVendorConfig(aiVendor.name, request.model, request.priority)
-                call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
-            }
-        }
-
-        delete(Routes.ADMIN_SYSTEM_API_KEY, { hidden = true }) {
-            call.respondingAdminErrors(logger, "Failed to delete system API key") {
-                val vendorParam = call.parameters["aiVendor"]
-                    ?: return@delete call.respondMessage(
-                        HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "aiVendor"
-                    )
-
-                val aiVendor = com.genflowly.models.AIVendor.valueOf(vendorParam)
-                logger.info("Admin {} retiring the system API keys of vendor {}", call.adminCustomerId, aiVendor)
-                systemApiKeyService.deleteSystemApiKey(aiVendor.name, call.adminCustomerId)
-                call.respond(HttpStatusCode.NoContent)
-            }
-        }
     }
-}
-
-/**
- * The old page's "save key", {aiVendor, apiKey}: validated and stored as the
- * vendor's LLM key, replacing the one it had.
- */
-private suspend fun ApplicationCall.storeLegacyKey(service: SystemApiKeyService, body: JsonObject) {
-    val request = bodyJson.decodeFromJsonElement(StoreSystemVendorApiKeyRequest.serializer(), body)
-    val aiVendor = com.genflowly.models.AIVendor.valueOf(request.aiVendor)
-    auditTarget(aiVendor.name)
-    logger.info("Admin {} storing system API key for vendor {}", adminCustomerId, aiVendor)
-    val status = withKeyRedacted(request.apiKey) { service.validateAndStoreSystemKey(aiVendor, request.apiKey, adminCustomerId) }
-    respond(StoreSystemVendorApiKeyResponse(apiKeyStatus = status))
 }
 
 /**
