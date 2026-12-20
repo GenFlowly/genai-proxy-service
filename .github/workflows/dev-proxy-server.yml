@@ -102,6 +102,9 @@ jobs:
         working-directory: retrieval-server
         run: |
           python -m pip install --upgrade pip
+          # The pinned library first, past pip's restored cache: its index page
+          # can predate the publish the wait step above just saw.
+          pip install --no-cache-dir --no-deps "$(grep '^genflowly-encoding-library==' requirements.lock.txt)"
           pip install -r requirements.lock.txt
           pip install -q flake8 flake8-bugbear
           flake8 . --count --select=E9,F63,F7,F82,B019 --show-source --statistics
