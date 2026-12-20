@@ -22,8 +22,6 @@ export const CAP_NAMES: Record<CapName, string> = {
     daily_requests: 'daily request cap',
 }
 
-/** The line the Customers page shows in place of the PAYGO cards while PAYGO is off. */
-export const PAYGO_OFF_TEXT = 'PAYGO is off: every customer uses their own keys with no limits.'
 
 /** Whether PAYGO is on, as the caps read says; off until that read says otherwise. */
 export const isPaygoOn = (limits: PaygoLimitsResponse | undefined): boolean => limits?.enabled === true

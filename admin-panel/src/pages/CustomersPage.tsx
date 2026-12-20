@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { MenuSearchField, PillButton, SettingsCard } from '@genflowly/component-library'
 import { queries } from '../api/queries'
 import { AdminCustomer } from '../models/customers.models'
-import { customerName, customerPath, customersKnowledge, isPaygoOn, PAYGO_OFF_TEXT } from '../lib/customers'
+import { customerName, customerPath, customersKnowledge, isPaygoOn } from '../lib/customers'
 import { errorToastText } from '../shell/ToastContext'
 import { ClassChip, TierChip } from '../components/Chips'
 import CustomerDock from '../components/customers/CustomerDock'
@@ -27,8 +27,8 @@ const MATCHED_BY: Record<AdminCustomer['matchedBy'], string> = {
 /**
  * Admin › Customers: the PAYGO tiers card with the FREE caps, a lookup by exact email, username or
  * customer id, the customers it finds with their class, tier and FREE usage, and the selected one
- * in the dock with their details, usage and the class and tier change. While PAYGO is off one
- * line says so in place of the tiers card, and nothing PAYGO can be changed.
+ * in the dock with their details, usage and the class and tier change. While PAYGO is off the
+ * knowledge strip says so, the tiers card is gone, and nothing PAYGO can be changed.
  */
 export default function CustomersPage() {
     const queryClient = useQueryClient()
@@ -197,11 +197,7 @@ export default function CustomersPage() {
             dock={!isPhone && selected ? <CustomerDock customer={selected} onOpen={() => navigate(customerPath(selected.customerId))} /> : undefined}
             data-testid="customers-page"
         >
-            {limits.data && !paygoOn ? (
-                <p className={styles.searchState} data-testid="paygo-off">{PAYGO_OFF_TEXT}</p>
-            ) : (
-                <PaygoTiersCard />
-            )}
+            {paygoOn && <PaygoTiersCard />}
             <SettingsCard aria-label="Customers" flush data-testid="customer-results">
                 {searchRow}
                 {list}

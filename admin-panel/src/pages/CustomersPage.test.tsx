@@ -214,7 +214,8 @@ describe('the Customers page', () => {
         })
         const { user } = renderApp('/customers')
 
-        expect(await screen.findByTestId('paygo-off')).toHaveTextContent('PAYGO is off: every customer uses their own keys with no limits.')
+        expect(await screen.findByText('PAYGO is off')).toBeInTheDocument()
+        expect(screen.getAllByText(/every customer uses their own keys with no limits/i)).toHaveLength(1)
         expect(screen.queryByTestId('paygo-tiers')).not.toBeInTheDocument()
         expect(screen.queryByTestId('edit-caps')).not.toBeInTheDocument()
 
