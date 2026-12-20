@@ -170,7 +170,6 @@ export default function InstructionsPage() {
             title="Instructions"
             subtitle={loaded ? `${instructions.length} public` : undefined}
             width="wide"
-            legacy={false}
             subBar={(
                 <SubBar
                     title="Instructions"

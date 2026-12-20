@@ -267,7 +267,6 @@ export default function CustomerUsagePage() {
             crumbs={[{ label: name }]}
             width="wide"
             status={status}
-            legacy={false}
             dock={!isPhone && customer ? <CustomerDock customer={customer} onExport={rangeOk ? () => void exportCsv() : undefined} exporting={exporting} /> : undefined}
             data-testid="customer-usage-page"
         >

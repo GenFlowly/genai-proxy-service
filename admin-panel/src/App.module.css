@@ -1,0 +1,9 @@
+/* The full-screen loading states before the shell renders. */
+.centered {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75rem;
+}

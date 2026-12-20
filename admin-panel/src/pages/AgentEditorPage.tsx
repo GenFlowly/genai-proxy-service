@@ -182,7 +182,7 @@ export function AgentEditorPage({ kind }: AgentEditorPageProps) {
     }
 
     return (
-        <AdminPage title={title} crumbs={[{ label: title }]} width="full" legacy={false} data-testid="agent-editor-page">
+        <AdminPage title={title} crumbs={[{ label: title }]} width="full" data-testid="agent-editor-page">
             {body}
         </AdminPage>
     )

@@ -190,7 +190,6 @@ export default function SystemKeysPage({ kind }: { kind: 'LLM' | 'EMBEDDING' }) 
             width="wide"
             status={status}
             knowledge={page.knowledge}
-            legacy={false}
             dock={dock}
             data-testid={`keys-page-${kind.toLowerCase()}`}
         >

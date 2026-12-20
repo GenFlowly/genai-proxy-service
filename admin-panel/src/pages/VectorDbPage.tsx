@@ -111,7 +111,6 @@ export default function VectorDbPage() {
             width="wide"
             status={status}
             knowledge={VECTOR_DB_KNOWLEDGE}
-            legacy={false}
             dock={dock}
             data-testid="vector-db-page"
         >

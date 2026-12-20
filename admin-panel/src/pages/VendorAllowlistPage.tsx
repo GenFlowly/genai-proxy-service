@@ -224,7 +224,6 @@ export default function VendorAllowlistPage() {
             width="wide"
             status={status}
             knowledge={KNOWLEDGE}
-            legacy={false}
             data-testid="vendor-allowlist-page"
         >
             {body}

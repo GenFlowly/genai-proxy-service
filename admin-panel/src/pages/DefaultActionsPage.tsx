@@ -214,7 +214,6 @@ export default function DefaultActionsPage() {
                 </>
             )}
             knowledge={KNOWLEDGE}
-            legacy={false}
             data-testid="default-actions-page"
         >
             {loading ? (

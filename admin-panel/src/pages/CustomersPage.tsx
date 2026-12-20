@@ -194,7 +194,6 @@ export default function CustomersPage() {
             subtitle={results.data ? `${customers.length} found` : 'Admin'}
             width="wide"
             knowledge={customersKnowledge(limits.data?.free, paygoOn)}
-            legacy={false}
             dock={!isPhone && selected ? <CustomerDock customer={selected} onOpen={() => navigate(customerPath(selected.customerId))} /> : undefined}
             data-testid="customers-page"
         >

@@ -258,7 +258,6 @@ export default function OverviewPage() {
             subtitle={config.envLabel || undefined}
             status={status}
             knowledge={KNOWLEDGE}
-            legacy={false}
             data-testid="overview-page"
         >
             <Grid gap="sm" data-testid="overview-tiles">
