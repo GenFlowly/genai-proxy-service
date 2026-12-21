@@ -29,6 +29,8 @@ import { forkConversation as forkConversationApi, markConversationRead } from '.
 import { CONVERSATION_FORKED_EVENT, CONVERSATION_LIST_CHANGED_EVENT, ConversationListChange } from '../constants/events'
 import { Space } from '../models/conversationHistory.models'
 import { spacePath, useSpace } from '../hooks/useSpace'
+import { effectiveSpaceAgentId, spaceAgents } from '../hooks/useSpaceAgents'
+import { customerAgentsCache } from '../services/defaultsCacheService'
 import i18n from '../i18n'
 
 /** The library's conversation surface, plus what only this app knows about the conversation. */
@@ -170,6 +172,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         setSelectedInstructionId,
         customerInstructions,
         selectedAgentId,
+        selectedCodeAgentId,
     } = useAI()
     const navigate = useNavigate()
     // The page's space. A turn's whole run reads the one of the render it
@@ -177,6 +180,16 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
     const space = useSpace()
     const spaceRef = useRef(space)
     spaceRef.current = space
+
+    // The agent the page's chats run: Chat's pick (null follows the server's
+    // default), or on Build the Code agent its picker shows, out of the agents
+    // already loaded for that picker, so a turn costs no extra request.
+    const spaceAgentId = (): string | null => {
+        if (space !== 'build') return selectedAgentId
+        const loaded = customerId ? customerAgentsCache.getEnvelope(customerId)?.data?.agents : undefined
+        if (!loaded) return selectedCodeAgentId ?? null
+        return effectiveSpaceAgentId(spaceAgents(loaded, 'build'), 'build', selectedCodeAgentId ?? null)
+    }
 
 
     const [conversationId, setConversationId] = useState<string>('')
@@ -363,7 +376,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             selectedResponseId: selectedResponseId ?? '',
             conversationId: conversationIdRef.current,
             client: 'REACT_APP',
-            agentId: selectedAgentId,
+            agentId: spaceAgentId(),
             // Starting fresh inside a project: the new conversation is born in it
             projectId: conversationIdRef.current ? undefined : pendingProjectIdRef.current,
         })
@@ -441,7 +454,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             selectedResponseId: selectedResponseId ?? '',
             conversationId: idOverride || conversationIdRef.current,
             client: 'REACT_APP',
-            agentId: selectedAgentId,
+            agentId: spaceAgentId(),
             // Starting fresh inside a project: the new conversation is born in it
             projectId: (idOverride || conversationIdRef.current) ? undefined : pendingProjectIdRef.current,
             regenerateMessageId,
@@ -784,6 +797,12 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         const aiConfigs = config.filter(c => c.aiVendor && c.model && c.model.trim() !== '')
         if (aiConfigs.length === 0) {
             showToast(i18n.t('toasts.ai.selectVendorAndModel'))
+            return null
+        }
+
+        // A Build chat runs a Code agent or nothing: the server refuses it without one
+        if (space === 'build' && !spaceAgentId()) {
+            showToast(i18n.t('sidebar.agentPickerWidget.noCodeAgents'))
             return null
         }
 

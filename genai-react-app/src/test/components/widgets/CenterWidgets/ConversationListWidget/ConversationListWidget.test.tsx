@@ -47,15 +47,18 @@ jest.mock('../../../../../context/LayoutContext', () => ({
 }))
 jest.mock('../../../../../context/ToastContext', () => ({ useToast: () => ({ showToast: jest.fn() }) }))
 jest.mock('../../../../../hooks/useVendorDisplayNames', () => ({ useVendorDisplayNames: () => (id: string) => id }))
+let mockCodeAgentNeeded = false
+jest.mock('../../../../../hooks/useSpaceAgents', () => ({ useCodeAgentNeeded: () => mockCodeAgentNeeded }))
 
 function Location(): React.ReactElement {
     return <div data-testid="location">{useLocation().pathname}</div>
 }
 
-const renderWidget = () => render(
-    <MemoryRouter initialEntries={['/chat']}>
+const renderWidget = (path = '/chat') => render(
+    <MemoryRouter initialEntries={[path]}>
         <Routes>
             <Route path="/chat" element={<ConversationListWidget />} />
+            <Route path="/build/*" element={<ConversationListWidget />} />
             <Route path="*" element={<Location />} />
         </Routes>
     </MemoryRouter>
@@ -64,6 +67,8 @@ const renderWidget = () => render(
 describe('ConversationListWidget', () => {
     beforeEach(() => {
         jest.clearAllMocks()
+        mockCodeAgentNeeded = false
+        mockWidgetValue = null
         mockConversation.mockReturnValue({ conversationBlockList: [], conversationRole: 'OWNER' })
     })
 
@@ -134,5 +139,28 @@ describe('ConversationListWidget', () => {
         renderWidget()
         act(() => mockWidgetValue.services.openMemoryPage())
         expect(screen.getByTestId('location')).toHaveTextContent('/memory')
+    })
+
+    describe('Build without a Code agent', () => {
+        beforeEach(() => { mockCodeAgentNeeded = true })
+
+        test('a new chat has no composer, only the note and the way to the Code category', () => {
+            mockConversation.mockReturnValue({ conversationId: '', conversationBlockList: [], conversationRole: 'OWNER' })
+            renderWidget('/build')
+
+            expect(screen.queryByTestId('widget')).not.toBeInTheDocument()
+            expect(screen.getByTestId('conversation-code-agent-needed')).toHaveTextContent('this account has none yet')
+            fireEvent.click(screen.getByTestId('code-agent-needed-link'))
+            expect(screen.getByTestId('location')).toHaveTextContent('/agents')
+        })
+
+        test('an open conversation stays readable, with no new editor and the note under it', () => {
+            mockConversation.mockReturnValue({ conversationId: 'c1', conversationBlockList: [], conversationRole: 'OWNER' })
+            renderWidget('/build/c1')
+
+            expect(screen.getByTestId('widget')).toBeInTheDocument()
+            expect(mockWidgetValue.composer.canCompose).toBe(false)
+            expect(screen.getByTestId('conversation-code-agent-needed')).toBeInTheDocument()
+        })
     })
 })

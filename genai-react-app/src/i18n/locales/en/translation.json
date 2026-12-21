@@ -2282,7 +2282,9 @@
             "pleaseLogInFirst": "Please log in first.",
             "systemBadge": "System",
             "defaultBadge": "Default",
-            "failedToSave": "Could not save agent preference"
+            "failedToSave": "Could not save agent preference",
+            "noCodeAgents": "Build chats run a Code agent, an agent with a Coding agent step, and this account has none yet.",
+            "openCodeAgents": "Make one in Agents"
         }
     },
     "toasts": {

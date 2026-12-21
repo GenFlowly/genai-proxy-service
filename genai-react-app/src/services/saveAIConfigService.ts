@@ -10,6 +10,8 @@ export interface SaveAIConfigPreferencesRequest {
         preferredModels?: AIConfig[]
         /** Preferred conversation agent (graphId). Empty string clears it. */
         preferredAgentId?: string
+        /** The Build page's Code agent (graphId). Empty string clears it. */
+        preferredCodeAgentId?: string
         /** Legacy single default embedding model name (e.g. voyage-4-large). */
         embeddingModel?: string
         /** Default embedding model for conversation indexing. */

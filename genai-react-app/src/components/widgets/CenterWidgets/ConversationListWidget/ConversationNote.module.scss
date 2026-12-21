@@ -1,0 +1,17 @@
+@import '../../../../styles/themes.scss';
+
+// Fills the empty page and centres its text there
+.note {
+    flex: 1 1 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    max-width: 36rem;
+    padding: 2rem 1.5rem;
+    box-sizing: border-box;
+    color: $color-text-muted;
+    font-size: 0.9375rem;
+    line-height: 1.5;
+    text-align: center;
+}

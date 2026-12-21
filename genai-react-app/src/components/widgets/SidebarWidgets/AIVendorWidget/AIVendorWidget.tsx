@@ -16,7 +16,7 @@ import { useCodingAgentSelected } from '../../../../hooks/useCodingAgentSelected
 export default function AIVendorWidget({ 'data-testid': testId }: { 'data-testid'?: string } = {}): React.ReactElement {
     const { t } = useTranslation()
     const { ai, auth } = useSidebarWidget()
-    const { config, setSelectedModelForAIVendor, setThinkingLevelForAIVendor, selectedAgentId } = ai
+    const { config, setSelectedModelForAIVendor, setThinkingLevelForAIVendor } = ai
     const { getAccessTokenSilently, customerId, isAuthenticated, isSignedOut, aiVendorAPIKeyStatusList } = auth
     const { showToast } = useToast()
     const vendorName = useVendorDisplayNames()
@@ -96,7 +96,7 @@ export default function AIVendorWidget({ 'data-testid': testId }: { 'data-testid
         : t('sidebar.aiVendorWidget.noApiKeysSet')
 
     // A coding agent runs on one model (CodingAgentModelGuard keeps it so): switching one on switches the other off.
-    const oneModelOnly = useCodingAgentSelected(selectedAgentId ?? null)
+    const oneModelOnly = useCodingAgentSelected()
     const activeVendors = vendors.filter(isAIVendorModelsPopulated)
 
     const toggleVendor = (vendor: string) => {

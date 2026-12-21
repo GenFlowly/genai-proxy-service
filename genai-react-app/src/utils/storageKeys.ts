@@ -36,6 +36,7 @@ export const StorageSuffix = {
     systemPrompt: 'system_prompt',
     selectedInstructionId: 'selected_instruction_id',
     selectedAgentId: 'selected_agent_id',
+    selectedCodeAgentId: 'selected_code_agent_id',
     aiVendorModels: 'ai_vendor_models',
     promptEditorContentPrefix: 'prompt_editor_content_',
     conversationHistory: 'conversation_history_cache_v1',

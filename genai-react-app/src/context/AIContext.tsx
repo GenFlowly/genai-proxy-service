@@ -35,6 +35,9 @@ interface AIContextType {
      */
     selectedAgentId: string | null
     setSelectedAgentId: (id: string | null) => void
+    /** The Build page's pick, a Code agent, kept apart from Chat's; null = never picked. */
+    selectedCodeAgentId: string | null
+    setSelectedCodeAgentId: (id: string | null) => void
 }
 
 const AIContext = createContext<AIContextType | undefined>(undefined)
@@ -47,6 +50,7 @@ export const AIProvider = ({ children }: { children: ReactNode }) => {
     const [systemPrompt, setSystemPrompt] = useState<string>('')
     const [selectedInstructionId, setSelectedInstructionId] = useState<string | null>(null)
     const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null)
+    const [selectedCodeAgentId, setSelectedCodeAgentId] = useState<string | null>(null)
     const [agentPrefSeeded, setAgentPrefSeeded] = useState(false)
     const [isSystemPromptLoaded, setIsSystemPromptLoaded] = useState<boolean>(false)
     const [loadedPreferencesSignature, setLoadedPreferencesSignature] = useState<string>('')
@@ -62,10 +66,12 @@ export const AIProvider = ({ children }: { children: ReactNode }) => {
             const savedPrompt = localStorage.getItem(customerKey(customerId, StorageSuffix.systemPrompt))
             const savedInstructionId = localStorage.getItem(customerKey(customerId, StorageSuffix.selectedInstructionId))
             const savedAgentId = localStorage.getItem(customerKey(customerId, StorageSuffix.selectedAgentId))
+            const savedCodeAgentId = localStorage.getItem(customerKey(customerId, StorageSuffix.selectedCodeAgentId))
 
             setSystemPrompt(savedPrompt || '')
             setSelectedInstructionId(savedInstructionId || null)
             setSelectedAgentId(savedAgentId || null)
+            setSelectedCodeAgentId(savedCodeAgentId || null)
             setIsSystemPromptLoaded(true)
         } else {
             setIsSystemPromptLoaded(false)
@@ -96,17 +102,29 @@ export const AIProvider = ({ children }: { children: ReactNode }) => {
             } else {
                 localStorage.removeItem(agentKey)
             }
-        }
-    }, [systemPrompt, selectedInstructionId, selectedAgentId, customerId, isSystemPromptLoaded])
 
-    // 🔹 Seed the agent selection from the account preference once per login.
-    // localStorage (this device's last explicit pick) wins over the backend
-    // value; later picks are pushed to the backend by the AgentPicker widget.
+            const codeAgentKey = customerKey(customerId, StorageSuffix.selectedCodeAgentId)
+            if (selectedCodeAgentId) {
+                localStorage.setItem(codeAgentKey, selectedCodeAgentId)
+            } else {
+                localStorage.removeItem(codeAgentKey)
+            }
+        }
+    }, [systemPrompt, selectedInstructionId, selectedAgentId, selectedCodeAgentId, customerId, isSystemPromptLoaded])
+
+    // 🔹 Seed both agent selections (Chat's and Build's) from the account
+    // preferences once per login. localStorage (this device's last explicit
+    // pick) wins over the backend value; later picks are pushed to the backend
+    // by the AgentPicker widget.
     useEffect(() => {
         if (!customerId || !isSystemPromptLoaded || agentPrefSeeded || !aiConfigPreferences) return
         const saved = localStorage.getItem(customerKey(customerId, StorageSuffix.selectedAgentId))
         if (!saved && aiConfigPreferences.preferredAgentId) {
             setSelectedAgentId(aiConfigPreferences.preferredAgentId)
+        }
+        const savedCode = localStorage.getItem(customerKey(customerId, StorageSuffix.selectedCodeAgentId))
+        if (!savedCode && aiConfigPreferences.preferredCodeAgentId) {
+            setSelectedCodeAgentId(aiConfigPreferences.preferredCodeAgentId)
         }
         setAgentPrefSeeded(true)
     }, [customerId, isSystemPromptLoaded, aiConfigPreferences, agentPrefSeeded])
@@ -214,6 +232,8 @@ export const AIProvider = ({ children }: { children: ReactNode }) => {
                 isSystemPromptLoaded,
                 selectedAgentId,
                 setSelectedAgentId,
+                selectedCodeAgentId,
+                setSelectedCodeAgentId,
             }}
         >
             {children}
@@ -242,6 +262,8 @@ export const useAI = (): AIContextType => {
             isSystemPromptLoaded: false,
             selectedAgentId: null,
             setSelectedAgentId: () => { },
+            selectedCodeAgentId: null,
+            setSelectedCodeAgentId: () => { },
         }
     }
     return ctx

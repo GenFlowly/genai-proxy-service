@@ -3,13 +3,13 @@ import { useAI } from '../../../context/AIContext'
 import { useCodingAgentSelected } from '../../../hooks/useCodingAgentSelected'
 
 /**
- * Keeps one model on while the conversation's agent has a Coding agent step: each model on would
- * run the agent again, and its coding work again in the same folder. Mounted with the app, so it
- * holds on a phone too, where the Models card may never open.
+ * Keeps one model on while the page's agent has a Coding agent step (Build's Code agent): each
+ * model on would run the agent again, and its coding work again in the same folder. Mounted with
+ * the app, so it holds on a narrow window too, where the Models card may never open.
  */
 export default function CodingAgentModelGuard(): null {
-    const { config, selectedAgentId, setSelectedModelForAIVendor } = useAI()
-    const oneModelOnly = useCodingAgentSelected(selectedAgentId)
+    const { config, setSelectedModelForAIVendor } = useAI()
+    const oneModelOnly = useCodingAgentSelected()
     const active = config.filter(c => c.aiVendor && c.model && c.model.trim() !== '').map(c => c.aiVendor)
     useEffect(() => {
         if (!oneModelOnly) return

@@ -16,7 +16,7 @@ describe('CodingAgentModelGuard', () => {
     ];
     beforeEach(() => {
         jest.clearAllMocks();
-        (useAI as jest.Mock).mockReturnValue({ config, selectedAgentId: 'GRP_CODER', setSelectedModelForAIVendor: setModel });
+        (useAI as jest.Mock).mockReturnValue({ config, setSelectedModelForAIVendor: setModel });
     });
 
     test('with a coding agent, keeps the first model on and switches the others off', () => {
@@ -24,7 +24,7 @@ describe('CodingAgentModelGuard', () => {
         render(<CodingAgentModelGuard />);
         expect(setModel).toHaveBeenCalledTimes(1);
         expect(setModel).toHaveBeenCalledWith('XAI', '');
-        expect(useCodingAgentSelected).toHaveBeenCalledWith('GRP_CODER');
+        expect(useCodingAgentSelected).toHaveBeenCalledWith();
     });
 
     test('without one, leaves every model as it is', () => {

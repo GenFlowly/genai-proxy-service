@@ -16,9 +16,12 @@ import { uploadAttachment, getAttachmentViewUrl } from '../../../../services/att
 import { getLearnedFacts, deleteMemoryFact } from '../../../../services/learnedFactsService'
 import { getActivityDetail } from '../../../../services/activityDetailService'
 import { useVendorDisplayNames } from '../../../../hooks/useVendorDisplayNames'
+import { useCodeAgentNeeded } from '../../../../hooks/useSpaceAgents'
 import InstructionPickerModal from '../../../common/InstructionPickerModal/InstructionPickerModal'
+import CodeAgentNeeded from '../../../common/CodeAgentNeeded/CodeAgentNeeded'
 import NewChatProjectHint from './NewChatProjectHint'
 import InstructionChip from './InstructionChip'
+import ConversationNote from './ConversationNote'
 import { memoryPath, memoryInferencePath } from '../../../../pages/MemoryPage/memoryPaths'
 
 /**
@@ -44,7 +47,9 @@ export default function ConversationListWidget() {
     const { showToast } = useToast()
     const getVendorDisplayName = useVendorDisplayNames()
     const [isPickerOpen, setPickerOpen] = useState(false)
-    const canCompose = conversation.conversationRole !== 'VIEW'
+    // A Build chat can't start without a Code agent: the note takes the composer's place
+    const codeAgentNeeded = useCodeAgentNeeded()
+    const canCompose = conversation.conversationRole !== 'VIEW' && !codeAgentNeeded
     const { awaitingInputs, submitRunAnswer, stopRun } = useRunHitl()
     const navigate = useNavigate()
 
@@ -127,12 +132,19 @@ export default function ConversationListWidget() {
         runRequests,
     ])
 
+    const codeAgentNote = codeAgentNeeded && (
+        <ConversationNote data-testid="conversation-code-agent-needed"><CodeAgentNeeded /></ConversationNote>
+    )
+
     return (
         <>
-            <ConversationWidgetProvider value={value}>
-                <ConversationWidget />
-                <NewChatProjectHint />
-            </ConversationWidgetProvider>
+            {codeAgentNeeded && !conversation.conversationId ? codeAgentNote : (
+                <ConversationWidgetProvider value={value}>
+                    <ConversationWidget />
+                    <NewChatProjectHint />
+                    {codeAgentNote}
+                </ConversationWidgetProvider>
+            )}
             <InstructionPickerModal
                 isOpen={isPickerOpen}
                 onClose={() => setPickerOpen(false)}
