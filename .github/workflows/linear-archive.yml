@@ -1,14 +1,14 @@
 name: Linear Archive
 
 # Linear's free plan caps a workspace at 250 issues and has no auto-archive, so
-# every 6 hours this archives each Done issue (state type "completed").
-# Canceled and Duplicate issues are left alone. Archived issues stay in the
-# team's archive and can be restored from there. A run with nothing to archive
-# succeeds; a run where any archive fails is marked failed.
+# every 6 hours this archives each closed issue: Done, Canceled and Duplicate
+# (state types "completed", "canceled" and "duplicate"). Archived issues stay in
+# the team's archive and can be restored from there. A run with nothing to
+# archive succeeds; a run where any archive fails is marked failed.
 #
-# Reads LINEAR_API_KEY (a Linear personal API key) from the development
-# environment's secrets. The repo is public, so the log names issue identifiers
-# only. Scheduled workflows run from the default branch only.
+# Reads the LINEAR_API_KEY secret (a Linear personal API key). The repo is
+# public, so the log names issue identifiers only. Scheduled workflows run from
+# the default branch only.
 on:
   schedule:
     - cron: '0 */6 * * *'   # every 6 hours (00/06/12/18 UTC)
@@ -18,12 +18,12 @@ permissions: {}
 
 jobs:
   archive:
-    name: Archive Done issues
+    name: Archive closed issues
     runs-on: ubuntu-latest
     environment: development
     timeout-minutes: 10
     steps:
-      - name: Archive Done issues
+      - name: Archive closed issues
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
         shell: python
@@ -49,7 +49,8 @@ jobs:
               return out["data"]
 
           LIST = """query($after: String) {
-            issues(first: 100, after: $after, filter: {state: {type: {eq: "completed"}}}) {
+            issues(first: 100, after: $after,
+                   filter: {state: {type: {in: ["completed", "canceled", "duplicate"]}}}) {
               nodes { id identifier }
               pageInfo { hasNextPage endCursor } } }"""
           ARCHIVE = "mutation($id: String!) { issueArchive(id: $id) { success } }"
@@ -63,7 +64,7 @@ jobs:
                       break
                   after = page["pageInfo"]["endCursor"]
           except RuntimeError as e:
-              sys.exit(f"Listing Done issues failed: {e}")
+              sys.exit(f"Listing closed issues failed: {e}")
 
           if not issues:
               print("Nothing to archive.")
