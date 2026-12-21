@@ -5,6 +5,7 @@ import Navbar from '../navbar/Navbar'
 import MobileHeader, { MobileHeaderMenuItem } from '../widgets/MobileHeader/MobileHeader'
 import { SwipeBack } from '../../context/EdgeSwipeContext'
 import { useDocumentTitle } from '../../hooks/useDocumentTitle'
+import { spacePath } from '../../hooks/useSpace'
 import { ICONS } from '../../constants/icons'
 import { DiffPart, wordDiff } from '../../utils/wordDiff'
 import styles from './DetailPage.module.scss'
@@ -207,6 +208,13 @@ export interface TimelineEntry {
     inference?: { label: string; to: string }
 }
 
+/**
+ * A conversation's page as a detail page links it. The link doesn't say its
+ * space: in the Mac app a Build conversation moves itself to /build when it
+ * opens, and a browser shows only that it opens there.
+ */
+export const conversationPath = (conversationId: string): string => spacePath('chat', conversationId)
+
 /** A vertical history, newest first. */
 export function Timeline({ entries, label, untitled, deleted }: {
     entries: TimelineEntry[]
@@ -231,7 +239,7 @@ export function Timeline({ entries, label, untitled, deleted }: {
                             <span className={styles.entryDate}>{entry.date}</span>
                         </div>
                         {entry.conversation && (entry.conversation.available ? (
-                            <Link className={styles.convLink} to={`/chat/${encodeURIComponent(entry.conversation.id)}`}>
+                            <Link className={styles.convLink} to={conversationPath(entry.conversation.id)}>
                                 <Icon src={ICONS.CHAT_BUBBLE} size={16} aria-hidden={true} />
                                 <span>{entry.conversation.title?.trim() || untitled}</span>
                             </Link>
@@ -304,7 +312,7 @@ export function ConversationList({ items, plain = false, untitled, deleted, labe
                 return (
                     <li key={item.key}>
                         {item.available ? (
-                            <Link className={styles.convRow} to={`/chat/${encodeURIComponent(item.conversationId)}`}>{inner}</Link>
+                            <Link className={styles.convRow} to={conversationPath(item.conversationId)}>{inner}</Link>
                         ) : (
                             <div className={styles.convRow}>{inner}</div>
                         )}

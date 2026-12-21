@@ -5,7 +5,7 @@ import { getMemories, getMemoryDetail, getMemoryInference, getMemoryUsage, memor
 import { getProjects } from '../../services/conversationHistoryService'
 import { loadHistoryCache } from '../../components/widgets/ConversationHistoryWidget/historyCache'
 import { CustomerMemory, MemoryDetailResponse } from '../../models/memory.models'
-import { Project } from '../../models/conversationHistory.models'
+import { Project, Space } from '../../models/conversationHistory.models'
 import { MEMORIES_QUERY_KEY, MEMORY_DETAIL_QUERY_KEY, MEMORY_INFERENCE_QUERY_KEY, MEMORY_USAGE_QUERY_KEY, PROJECTS_QUERY_KEY } from './queryKeys'
 
 /**
@@ -70,16 +70,16 @@ export function useMemoryUsage(memoryId: string | undefined, enabled = true) {
 }
 
 /**
- * The customer's projects, the same list Chat shows: the conversation
- * history's stored copy paints first, then the server's.
+ * The customer's projects in a space, the same list that page shows: the
+ * conversation history's stored copy paints first, then the server's.
  */
-export function useProjects() {
+export function useProjects(space: Space = 'chat') {
     const { isAuthenticated, customerId, getAccessTokenSilently } = useAuth()
 
     return useQuery<Project[]>({
-        queryKey: [PROJECTS_QUERY_KEY, customerId],
-        queryFn: async () => (await getProjects(await getAccessTokenSilently())).projects ?? [],
-        placeholderData: () => loadHistoryCache(customerId)?.projects,
+        queryKey: [PROJECTS_QUERY_KEY, customerId, space],
+        queryFn: async () => (await getProjects(await getAccessTokenSilently(), space)).projects ?? [],
+        placeholderData: () => loadHistoryCache(customerId, space)?.projects,
         refetchOnMount: 'always',
         enabled: isAuthenticated && !!customerId,
     })

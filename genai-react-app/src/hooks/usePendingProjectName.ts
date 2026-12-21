@@ -1,6 +1,7 @@
 import { useAuth } from '../context/AuthContext'
 import { useConversation } from '../context/ConversationContext'
 import { loadHistoryCache } from '../components/widgets/ConversationHistoryWidget/historyCache'
+import { useSpace } from './useSpace'
 
 /**
  * The name of the project a new chat will be created in (the chat was started
@@ -11,6 +12,7 @@ import { loadHistoryCache } from '../components/widgets/ConversationHistoryWidge
 export function usePendingProjectName(): string | null {
     const { conversationId, pendingProjectId } = useConversation()
     const { customerId } = useAuth()
+    const space = useSpace()
     if (conversationId || !pendingProjectId) return null
-    return loadHistoryCache(customerId)?.projects.find(p => p.projectId === pendingProjectId)?.name ?? null
+    return loadHistoryCache(customerId, space)?.projects.find(p => p.projectId === pendingProjectId)?.name ?? null
 }

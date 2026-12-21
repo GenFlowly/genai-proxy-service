@@ -25,14 +25,14 @@ const result: SearchResultItem = {
     matchedChunks: 1,
 }
 
-const renderResults = (onSelect = jest.fn(), onLeave = jest.fn()) => {
+const renderResults = (onSelect = jest.fn(), onLeave = jest.fn(), space?: 'chat' | 'build') => {
     render(
         <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
             <MemoryRouter initialEntries={['/chat']}>
                 <Routes>
                     <Route
                         path="/chat"
-                        element={<MenuSearchResults query="tax" types={['conversation']} untitledLabel="Untitled" onSelect={onSelect} onLeave={onLeave} />}
+                        element={<MenuSearchResults query="tax" types={['conversation']} space={space} untitledLabel="Untitled" onSelect={onSelect} onLeave={onLeave} />}
                     />
                     <Route path="/settings/byok/:section" element={<p>Settings page</p>} />
                 </Routes>
@@ -54,10 +54,18 @@ describe('MenuSearchResults', () => {
 
         expect(await screen.findByText('Tax questions')).toBeInTheDocument()
         expect(screen.getByText('What can I deduct')).toBeInTheDocument()
-        expect(mockSearch).toHaveBeenCalledWith('token', 'tax', ['conversation'])
+        expect(mockSearch).toHaveBeenCalledWith('token', 'tax', ['conversation'], undefined)
 
         await userEvent.click(screen.getByTestId('menu-search-result-conv-1'))
         expect(onSelect).toHaveBeenCalledWith(result)
+    })
+
+    test("searches the page's space", async () => {
+        mockSearch.mockResolvedValue([result])
+        renderResults(jest.fn(), jest.fn(), 'build')
+
+        expect(await screen.findByText('Tax questions')).toBeInTheDocument()
+        expect(mockSearch).toHaveBeenCalledWith('token', 'tax', ['conversation'], 'build')
     })
 
     test('labels a result that has no title', async () => {

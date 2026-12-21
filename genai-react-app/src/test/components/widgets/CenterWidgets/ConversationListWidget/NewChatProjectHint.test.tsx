@@ -1,5 +1,6 @@
 import React from 'react'
-import { render, screen } from '@testing-library/react'
+import { render as rtlRender, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import '@testing-library/jest-dom'
 import NewChatProjectHint from '../../../../../components/widgets/CenterWidgets/ConversationListWidget/NewChatProjectHint'
 import { useConversation } from '../../../../../context/ConversationContext'
@@ -10,6 +11,10 @@ import { clearHistoryCache, saveHistoryCache } from '../../../../../components/w
 jest.mock('../../../../../context/ConversationContext')
 jest.mock('../../../../../context/AuthContext', () => ({ useAuth: jest.fn() }))
 jest.mock('../../../../../hooks/useWindowSize', () => ({ useWindowSize: jest.fn() }))
+
+let path = '/chat'
+const render = (ui: React.ReactElement) =>
+    rtlRender(<MemoryRouter initialEntries={[path]}>{ui}</MemoryRouter>)
 
 const draft = { conversationBlockId: 'b1', status: 'draft', isLoading: false, responseMessages: [] }
 
@@ -23,8 +28,9 @@ const conversation = (overrides: Record<string, unknown> = {}) =>
 
 describe('NewChatProjectHint', () => {
     beforeEach(() => {
+        path = '/chat'
         clearHistoryCache()
-        saveHistoryCache('cust-1', {
+        saveHistoryCache('cust-1', 'chat', {
             items: [],
             pinned: [],
             lastKey: null,
@@ -44,6 +50,21 @@ describe('NewChatProjectHint', () => {
         expect(screen.getByTestId('new-chat-project-hint')).toHaveTextContent(
             'Your first message starts a chat in the Startup project. It will show up under Startup in the menu.'
         )
+    })
+
+    test("on Build, names the project from Build's list", () => {
+        saveHistoryCache('cust-1', 'build', {
+            items: [],
+            pinned: [],
+            lastKey: null,
+            hasMore: false,
+            projects: [{ projectId: 'proj-1', name: 'Repo', createdAt: 'c', updatedAt: 'u', space: 'build' }],
+            projectItems: {},
+        })
+        path = '/build'
+        conversation()
+        render(<NewChatProjectHint />)
+        expect(screen.getByTestId('new-chat-project-hint')).toHaveTextContent('in the Repo project')
     })
 
     test('gone once the first message is on its way', () => {

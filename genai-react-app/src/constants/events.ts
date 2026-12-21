@@ -1,3 +1,5 @@
+import type { Space } from '../models/conversationHistory.models';
+
 /**
  * Window-level custom events bridging contexts and component-local state.
  *
@@ -9,5 +11,13 @@
 /** detail: ForkConversationResponse — a conversation was just forked. */
 export const CONVERSATION_FORKED_EVENT = 'genflowly:conversation-forked';
 
-/** Conversations left the list from outside it, e.g. blocking someone removed what they shared. */
+/**
+ * detail: ConversationListChange, optional — conversations of a space changed
+ * from outside its list (a reply ended); without a space, e.g. blocking someone
+ * removed what they shared, every list refreshes.
+ */
 export const CONVERSATION_LIST_CHANGED_EVENT = 'genflowly:conversation-list-changed';
+
+export interface ConversationListChange {
+    space?: Space;
+}

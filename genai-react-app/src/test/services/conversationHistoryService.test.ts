@@ -1,8 +1,11 @@
 import {
+    createProject,
     deleteConversation,
     deleteProject,
     getCustomerConversations,
     getPinnedConversations,
+    getProjectConversations,
+    getProjects,
     markConversationRead,
     pinConversation,
     renameProject,
@@ -151,7 +154,7 @@ describe('conversationHistoryService', () => {
             const result = await getPinnedConversations(mockToken);
 
             expect(fetchWithRetry).toHaveBeenCalledWith(
-                endpoints.getPinnedConversations,
+                `${endpoints.getPinnedConversations}?space=chat`,
                 {
                     method: HttpMethod.GET,
                     headers: {
@@ -172,6 +175,14 @@ describe('conversationHistoryService', () => {
                 'Failed to fetch pinned conversations: Bad Request'
             );
         });
+
+        it("asks for the build space's pins", async () => {
+            (fetchWithRetry as jest.Mock).mockResolvedValueOnce({ ok: true, json: async () => ({ conversations: [] }) });
+
+            await getPinnedConversations(mockToken, 'build');
+
+            expect((fetchWithRetry as jest.Mock).mock.calls[0][0]).toBe(`${endpoints.getPinnedConversations}?space=build`);
+        });
     });
 
     describe('getCustomerConversations', () => {
@@ -185,7 +196,7 @@ describe('conversationHistoryService', () => {
             const result = await getCustomerConversations(mockToken, 10, 'key1');
 
             expect(fetchWithRetry).toHaveBeenCalledWith(
-                `${endpoints.getCustomerConversations}?pageSize=10&lastEvaluatedKey=key1`,
+                `${endpoints.getCustomerConversations}?pageSize=10&space=chat&lastEvaluatedKey=key1`,
                 {
                     method: HttpMethod.GET,
                     headers: {
@@ -206,6 +217,55 @@ describe('conversationHistoryService', () => {
                 'Failed to fetch conversations: Bad Request'
             );
         });
+
+        it("asks for the build space's conversations", async () => {
+            (fetchWithRetry as jest.Mock).mockResolvedValueOnce({ ok: true, json: async () => ({ conversations: [] }) });
+
+            await getCustomerConversations(mockToken, 15, null, 'build');
+
+            expect((fetchWithRetry as jest.Mock).mock.calls[0][0]).toBe(`${endpoints.getCustomerConversations}?pageSize=15&space=build`);
+        });
+    });
+
+    describe('projects', () => {
+        const ok = (body: unknown) => ({ ok: true, json: async () => body });
+
+        it("lists a space's projects, Chat's by name", async () => {
+            (fetchWithRetry as jest.Mock).mockResolvedValueOnce(ok({ projects: [] })).mockResolvedValueOnce(ok({ projects: [] }));
+
+            await getProjects(mockToken);
+            await getProjects(mockToken, 'build');
+
+            expect((fetchWithRetry as jest.Mock).mock.calls[0][0]).toBe(`${endpoints.getProjects}?space=chat`);
+            expect((fetchWithRetry as jest.Mock).mock.calls[1][0]).toBe(`${endpoints.getProjects}?space=build`);
+        });
+
+        it("lists a project's conversations in its space", async () => {
+            (fetchWithRetry as jest.Mock).mockResolvedValueOnce(ok({ conversations: [], lastEvaluatedKey: null }));
+
+            await getProjectConversations(mockToken, 'p1', 50, 'k', 'build');
+
+            expect((fetchWithRetry as jest.Mock).mock.calls[0][0])
+                .toBe(`${endpoints.getProjectConversations}?projectId=p1&pageSize=50&space=build&lastEvaluatedKey=k`);
+        });
+
+        it('creates a project in the space', async () => {
+            (fetchWithRetry as jest.Mock)
+                .mockResolvedValueOnce(ok({ projectId: 'p1', name: 'Repo', space: 'build' }))
+                .mockResolvedValueOnce(ok({ projectId: 'p2', name: 'Notes', space: 'chat' }));
+
+            await expect(createProject(mockToken, 'Repo', 'build')).resolves.toMatchObject({ projectId: 'p1' });
+            await createProject(mockToken, 'Notes');
+
+            expect(JSON.parse((fetchWithRetry as jest.Mock).mock.calls[0][1].body)).toEqual({ name: 'Repo', space: 'build' });
+            expect(JSON.parse((fetchWithRetry as jest.Mock).mock.calls[1][1].body)).toEqual({ name: 'Notes', space: 'chat' });
+        });
+
+        it('a refused create throws', async () => {
+            (fetchWithRetry as jest.Mock).mockResolvedValueOnce({ ok: false, statusText: 'Bad Request' });
+
+            await expect(createProject(mockToken, 'Repo', 'build')).rejects.toThrow('Failed to create project: Bad Request');
+        });
     });
     describe('project mutations write through to the caches', () => {
         const startup = { projectId: 'p1', name: 'Startup', createdAt: 'c', updatedAt: 'u' }
@@ -223,7 +283,8 @@ describe('conversationHistoryService', () => {
 
         beforeEach(() => {
             clearHistoryCache()
-            saveHistoryCache('cust-1', seed)
+            saveHistoryCache('cust-1', 'chat', seed)
+            saveHistoryCache('cust-1', 'build', seed)
             queryClient.setQueryData([PROJECTS_QUERY_KEY, 'cust-1'], [startup, bugs])
         })
 
@@ -245,8 +306,9 @@ describe('conversationHistoryService', () => {
                 },
                 body: JSON.stringify({ name: '  Launch  ' }),
             })
-            const cached = loadHistoryCache('cust-1')!
+            const cached = loadHistoryCache('cust-1', 'chat')!
             expect(cached.projects.map(p => p.name)).toEqual(['Launch', 'Bugs'])
+            expect(loadHistoryCache('cust-1', 'build')).toEqual(cached)
             expect(cached.items[0].projectName).toBe('Launch')
             expect(cached.items[1].projectName).toBeUndefined()
             expect(cached.pinned[0].projectName).toBe('Launch')
@@ -262,7 +324,7 @@ describe('conversationHistoryService', () => {
 
             await expect(renameProject(mockToken, 'p1', 'Launch')).rejects.toThrow('Failed to rename project: Bad Request')
 
-            expect(loadHistoryCache('cust-1')).toEqual(seed)
+            expect(loadHistoryCache('cust-1', 'chat')).toEqual(seed)
             expect(queryClient.getQueryData([PROJECTS_QUERY_KEY, 'cust-1'])).toEqual([startup, bugs])
         })
 
@@ -276,7 +338,7 @@ describe('conversationHistoryService', () => {
                 method: HttpMethod.DELETE,
                 headers: { Authorization: `Bearer ${mockToken}` },
             })
-            const cached = loadHistoryCache('cust-1')!
+            const cached = loadHistoryCache('cust-1', 'chat')!
             expect(cached.projects).toEqual([bugs])
             expect(cached.projectItems).toEqual({ p2: [] })
             expect(cached.items[0]).toMatchObject({ conversationId: 'c1', projectId: null, projectName: null })
@@ -291,7 +353,7 @@ describe('conversationHistoryService', () => {
 
             await deleteProject(mockToken, 'p1')
 
-            expect(loadHistoryCache('cust-1')!.projects).toEqual([bugs])
+            expect(loadHistoryCache('cust-1', 'chat')!.projects).toEqual([bugs])
         })
 
         it('a failed delete throws and leaves the caches alone', async () => {
@@ -299,7 +361,7 @@ describe('conversationHistoryService', () => {
 
             await expect(deleteProject(mockToken, 'p1')).rejects.toThrow('Failed to delete project: Server Error')
 
-            expect(loadHistoryCache('cust-1')).toEqual(seed)
+            expect(loadHistoryCache('cust-1', 'chat')).toEqual(seed)
             expect(queryClient.getQueryData([PROJECTS_QUERY_KEY, 'cust-1'])).toEqual([startup, bugs])
         })
 
@@ -309,7 +371,7 @@ describe('conversationHistoryService', () => {
 
             await renameProject(mockToken, 'p1', 'Launch')
 
-            expect(loadHistoryCache('cust-1')).toBeNull()
+            expect(loadHistoryCache('cust-1', 'chat')).toBeNull()
         })
     })
 });

@@ -26,9 +26,9 @@ import { customerKey, StorageSuffix } from '../utils/storageKeys'
 import { AttachmentRef } from '../models/attachment.models'
 import { createConversationTitle } from '../services/createConversationTitleService'
 import { forkConversation as forkConversationApi, markConversationRead } from '../services/conversationHistoryService'
-import { CONVERSATION_FORKED_EVENT, CONVERSATION_LIST_CHANGED_EVENT } from '../constants/events'
+import { CONVERSATION_FORKED_EVENT, CONVERSATION_LIST_CHANGED_EVENT, ConversationListChange } from '../constants/events'
 import { Space } from '../models/conversationHistory.models'
-import { useSpace } from '../hooks/useSpace'
+import { spacePath, useSpace } from '../hooks/useSpace'
 import i18n from '../i18n'
 
 /** The library's conversation surface, plus what only this app knows about the conversation. */
@@ -172,7 +172,11 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         selectedAgentId,
     } = useAI()
     const navigate = useNavigate()
+    // The page's space. A turn's whole run reads the one of the render it
+    // started from, so its navigations stay on that page.
     const space = useSpace()
+    const spaceRef = useRef(space)
+    spaceRef.current = space
 
 
     const [conversationId, setConversationId] = useState<string>('')
@@ -380,7 +384,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             console.log('SET Conversation ID', newConversationId)
 
             // Sync URL
-            navigate(`/chat/${newConversationId}`)
+            navigate(spacePath(space, newConversationId))
         }
 
         console.log('DEBUG response:', response)
@@ -447,9 +451,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
     }
 
     // A reply ended: one in the chat on screen has been read; any other leaves its
-    // chat unread. Either way the history list refreshes to show it.
-    const replyEnded = useCallback((replyConversationId?: string | null) => {
-        const listChanged = () => window.dispatchEvent(new CustomEvent(CONVERSATION_LIST_CHANGED_EVENT))
+    // chat unread. Either way the history list of its space refreshes to show it.
+    const replyEnded = useCallback((replyConversationId: string | null | undefined, replySpace: Space) => {
+        const listChanged = () => window.dispatchEvent(new CustomEvent<ConversationListChange>(
+            CONVERSATION_LIST_CHANGED_EVENT, { detail: { space: replySpace } }))
         if (!replyConversationId || replyConversationId !== conversationIdRef.current) {
             listChanged()
             return
@@ -566,7 +571,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                                 b.conversationBlockId === bId
                                     ? { ...b, isLoading: b.responseMessages.some(m => m.messageId !== targetId && m.isLoading), responseMessages: b.responseMessages.map(m => m.messageId === targetId ? { ...m, isLoading: false } : m) }
                                     : b))
-                            replyEnded(data.conversationId)
+                            replyEnded(data.conversationId, data.space ?? 'chat')
                         }
                         followRun(getAccessTokenSilently, cursor, data.conversationId, {
                             onDelta: (c) => { acc += c; gotContent = true; patch(m => ({ ...m, text: acc })) },
@@ -631,7 +636,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                     // 403 with a live Auth0 session is "no access", not
                     // "logged out" — redirecting to login here would loop.
                     showToast(i18n.t('toasts.conversation.noAccess'))
-                    navigate('/chat')
+                    navigate(spacePath(spaceRef.current))
                 }
             } else {
                 console.error("Failed to load conversation", err)
@@ -695,7 +700,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             const fork = await forkConversationApi(token, sourceConversationId, messageId)
             window.dispatchEvent(new CustomEvent(CONVERSATION_FORKED_EVENT, { detail: fork }))
             showToast(i18n.t('conversation.conversationHistory.forkedToast'))
-            navigate(`/chat/${fork.conversationId}`)
+            // A fork stays in its parent's space, the page it was made on
+            navigate(spacePath(spaceRef.current, fork.conversationId))
         } catch (err) {
             console.error('Failed to fork conversation:', err)
             showToast(i18n.t('conversation.conversationHistory.forkFailed'))
@@ -704,7 +710,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
 
     const resetConversation = useCallback(() => {
         streamSessionRef.current++
-        navigate('/chat')
+        navigate(spacePath(spaceRef.current))
         if (customerId) {
             // Drafts older component-library versions left in localStorage
             Object.keys(localStorage).forEach(key => {
@@ -967,7 +973,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                     await streamVendor(conf, msgId, noteId, explicitConversationId, index)
                 } finally {
                     releaseStream(`${id}-${conf.aiVendor}`)
-                    replyEnded(explicitConversationId || resolvedConversationId)
+                    replyEnded(explicitConversationId || resolvedConversationId, space)
                 }
             }
             const streamVendor = async (conf: AIConfig, msgId: string, onIdResolved?: (id: string) => void, explicitConversationId?: string, index: number = 0) => {
@@ -1478,7 +1484,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 // Sync state so LandingPage knows we match
                 setConversationId(conversationIdRef.current)
                 setConversationSpace(space)
-                navigate(`/chat/${conversationIdRef.current}`)
+                navigate(spacePath(space, conversationIdRef.current))
             }
 
         } catch (err: any) {

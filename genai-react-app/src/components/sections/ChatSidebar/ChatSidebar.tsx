@@ -5,6 +5,7 @@ import { CollapseStrip, MenuSearchField, PillButton, ResizableSidebar, SidebarRa
 import { useLayout } from '../../../context/LayoutContext'
 import { useConversation } from '../../../context/ConversationContext'
 import { ICONS } from '../../../constants/icons'
+import { spacePath, useSpace } from '../../../hooks/useSpace'
 import ConversationHistoryComponent from '../../widgets/ConversationHistoryWidget/ConversationHistoryComponent'
 import MenuSearchResults from '../../widgets/MobileMenuBody/MenuSearchResults'
 import styles from './ChatSidebar.module.scss'
@@ -23,6 +24,7 @@ export default function ChatSidebar(): React.ReactElement {
     const navigate = useNavigate()
     const { isChatSidebarExpanded, setChatSidebarExpanded, toggleChatSidebar } = useLayout()
     const { resetConversation } = useConversation()
+    const space = useSpace()
     const [query, setQuery] = useState('')
     const searchRef = useRef<HTMLDivElement>(null)
     // The rail's Search expands the sidebar; its field can only take focus once rendered
@@ -118,11 +120,12 @@ export default function ChatSidebar(): React.ReactElement {
                 <MenuSearchResults
                     query={query}
                     types={SEARCH_TYPES}
+                    space={space}
                     variant="history"
                     touch={false}
                     untitledLabel={t('conversation.conversationHistory.untitledConversation')}
                     onSelect={result => {
-                        navigate(`/chat/${result.key}`)
+                        navigate(spacePath(space, result.key))
                         clearSearch()
                     }}
                     onLeave={clearSearch}

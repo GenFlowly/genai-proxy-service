@@ -1,5 +1,6 @@
 import React from 'react'
 import { SidebarStack } from '@genflowly/component-library'
+import { useSpace } from '../../../hooks/useSpace'
 import { useConversationHistory } from './useConversationHistory'
 import ProjectsWidget from './ProjectsWidget'
 import ChatsWidget from './ChatsWidget'
@@ -17,10 +18,12 @@ interface ConversationHistoryComponentProps {
 
 /**
  * The chat page's Projects and Chats widgets, each at its full height, in one
- * column that scrolls as a whole. Each widget collapses to its header.
+ * column that scrolls as a whole. Each widget collapses to its header. They
+ * list the page's space: Build's on Build, Chat's everywhere else.
  */
 export default function ConversationHistoryComponent({ onSelect, menu = false }: ConversationHistoryComponentProps = {}) {
-    const history = useConversationHistory({ onSelect })
+    const space = useSpace()
+    const history = useConversationHistory({ onSelect, space })
 
     return (
         <>

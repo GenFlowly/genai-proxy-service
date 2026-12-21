@@ -1,5 +1,6 @@
 import React from 'react'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render as rtlRender, screen, fireEvent, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import '@testing-library/jest-dom'
 import ConversationHeader from '../../../../components/widgets/ConversationHeader/ConversationHeader'
 import { LayoutProvider } from '../../../../context/LayoutContext'
@@ -57,6 +58,10 @@ jest.mock('../../../../components/widgets/MobileHeader/MobileHeader', () => ({
 import { useAI } from '../../../../context/AIContext'
 import { useWindowSize } from '../../../../hooks/useWindowSize'
 
+let path = '/chat'
+const render = (ui: React.ReactElement) =>
+    rtlRender(<MemoryRouter initialEntries={[path]}>{ui}</MemoryRouter>)
+
 const mockUseConversation = useConversation as jest.Mock
 const mockUseAuth = useAuth as jest.Mock
 const mockUseAuth0 = useAuth0 as unknown as jest.Mock
@@ -70,6 +75,7 @@ describe('ConversationHeader', () => {
 
     beforeEach(() => {
         jest.clearAllMocks()
+        path = '/chat'
         showToastMock = jest.fn()
         getAccessTokenSilentlyMock = jest.fn().mockResolvedValue('mock-token')
 
@@ -487,6 +493,21 @@ describe('ConversationHeader', () => {
         expect(screen.getByTestId('mobile-menu-title')).toHaveTextContent('Chat')
     })
 
+    test('mobile: on Build, the slide-out menu is titled Build', () => {
+        path = '/build/123'
+        mockUseWindowSize.mockReturnValue({ width: 500, height: 800 })
+        mockUseConversation.mockReturnValue({
+            conversationId: '123',
+            conversationTitle: 'Test',
+            conversationRole: 'OWNER',
+            resetConversation: jest.fn(),
+        })
+
+        render(<LayoutProvider><ConversationHeader /></LayoutProvider>)
+
+        expect(screen.getByTestId('mobile-menu-title')).toHaveTextContent(/^Build$/)
+    })
+
     test('mobile: the menu action starts a new chat', () => {
         mockUseWindowSize.mockReturnValue({ width: 500, height: 800 })
         const resetConversation = jest.fn()
@@ -556,7 +577,7 @@ describe('ConversationHeader', () => {
     })
 
     describe('a new chat started from a project', () => {
-        const seedProjects = () => saveHistoryCache('cust-1', {
+        const seedProjects = () => saveHistoryCache('cust-1', 'chat', {
             items: [],
             pinned: [],
             lastKey: null,

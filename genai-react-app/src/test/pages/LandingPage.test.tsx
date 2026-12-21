@@ -199,6 +199,42 @@ describe('LandingPage Routing Logic', () => {
         });
     });
 
+    describe('on Build', () => {
+        const renderBuild = (path = '/build') => render(
+            <MemoryRouter initialEntries={[path]}>
+                <Routes>
+                    <Route path="/build" element={<LandingPage />} />
+                    <Route path="/build/:conversationId" element={<LandingPage />} />
+                </Routes>
+            </MemoryRouter>
+        );
+
+        test('the same four sections as Chat', () => {
+            renderBuild();
+
+            expect(screen.getByTestId('navbar')).toBeInTheDocument();
+            expect(screen.getByTestId('chat-sidebar')).toBeInTheDocument();
+            expect(screen.getByTestId('ai-settings-dock')).toBeInTheDocument();
+            const main = screen.getByRole('main');
+            expect(main).toContainElement(screen.getByTestId('conversation-header'));
+            expect(main).toContainElement(screen.getByTestId('center-section'));
+        });
+
+        test.each(['/build', '/build/'])('the bare %s resets the open conversation', async (path) => {
+            global.mockContextId = '123';
+            renderBuild(path);
+
+            await waitFor(() => expect(mockResetConversation).toHaveBeenCalled());
+        });
+
+        test('a conversation under /build loads', async () => {
+            renderBuild('/build/456');
+
+            await waitFor(() => expect(mockLoadConversation).toHaveBeenCalledWith('456'));
+            expect(mockResetConversation).not.toHaveBeenCalled();
+        });
+    });
+
     test('Does NOT load conversation if routeId does not match location pathname (prevent race condition)', async () => {
         global.mockContextId = null;
 

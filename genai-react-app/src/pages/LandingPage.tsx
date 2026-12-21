@@ -12,6 +12,7 @@ import styles from './LandingPage.module.scss'
 import { getPageConfig } from '../config/PageWidgetConfig'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { useResponsiveBreakpoints } from '../hooks/useResponsiveBreakpoints'
+import { spacePath, useSpace } from '../hooks/useSpace'
 
 function LandingPageContent() {
     const { t } = useTranslation()
@@ -45,8 +46,13 @@ function LandingPageContent() {
     )
 }
 
+/**
+ * The Chat page, and in the Mac app the Build page: one page whose sidebar,
+ * search and agent picker all follow the space its path names.
+ */
 export default function LandingPage() {
     const { conversationId: routeId } = useParams<{ conversationId: string }>()
+    const space = useSpace()
     const { loadConversation, conversationId: contextId, resetConversation } = useConversation()
     const location = useLocation()
     const { isNarrow } = useResponsiveBreakpoints()
@@ -86,16 +92,18 @@ export default function LandingPage() {
             }
         } else {
             // If URL has NO ID (New Chat) but context has an ID, reset it
-            // Only reset if we are explicitly on the /chat page (not during navigation transition)
-            const isBaseChat = location.pathname === '/chat' || location.pathname === '/chat/'
-            if (contextId && isBaseChat) {
+            // Only reset if we are explicitly on the bare /chat or /build page (not during navigation transition)
+            const base = spacePath(space)
+            const isBasePage = location.pathname === base || location.pathname === `${base}/`
+            if (contextId && isBasePage) {
                 resetConversation()
             }
         }
-    }, [routeId, contextId, loadConversation, resetConversation, location.pathname])
+    }, [routeId, contextId, loadConversation, resetConversation, location.pathname, space])
 
+    // Keyed by space: Chat and Build each mount their own lists and search
     return (
-        <div className={styles.page}>
+        <div className={styles.page} key={space}>
             {/* Below isNarrow: no navbar — ConversationHeader renders a transparent
                 overlay (MobileHeader) over the full-screen content instead */}
             {!isNarrow && <Navbar />}

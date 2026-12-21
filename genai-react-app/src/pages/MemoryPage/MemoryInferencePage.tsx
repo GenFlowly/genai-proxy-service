@@ -2,7 +2,7 @@ import React, { useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { MemoryInference } from '@genflowly/component-library'
-import { DetailShell, detailStyles as styles } from '../../components/DetailPage/DetailParts'
+import { conversationPath, DetailShell, detailStyles as styles } from '../../components/DetailPage/DetailParts'
 import { useResponsiveBreakpoints } from '../../hooks/useResponsiveBreakpoints'
 import { useMemoryInference } from '../../hooks/queries/useMemories'
 import { useVendorDisplayNames } from '../../hooks/useVendorDisplayNames'
@@ -49,7 +49,7 @@ export default function MemoryInferencePage(): React.ReactElement {
                     vendorName={vendorName}
                     formatDateTime={formatServerDateTime}
                     formatDate={formatServerDateOnly}
-                    onOpenConversation={conversationId => navigate(`/chat/${encodeURIComponent(conversationId)}`)}
+                    onOpenConversation={conversationId => navigate(conversationPath(conversationId))}
                     onOpenMemory={id => navigate(memoryPath(id))}
                     onOpenAgent={agentId => navigate(`/agents/${encodeURIComponent(agentId)}`)}
                     onDelete={memory ? () => setDeleting(true) : undefined}
