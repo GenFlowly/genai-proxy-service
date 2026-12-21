@@ -65,6 +65,17 @@ struct ApprovalRequestTests {
         #expect(try request("request_human_input").kind == .humanInput)
     }
 
+    /// VoiceOver hears the question, then a field named for it, then Send, as the web's
+    /// `aria-label`s read; nothing in the dock carries a label of its own for the whole box.
+    @Test func voiceOverReadsTheQuestionAndAFieldNamedForIt() throws {
+        let askUser = try request("request_ask_user")
+        #expect(RunRequestDockView.question(for: askUser) == "Which ZIP code should I check prices for?")
+        #expect(RunRequestDockView.fieldLabel(for: askUser) == "Which ZIP code should I check prices for?")
+        #expect(RunRequestDockView.fieldLabel(for: try request("request_human_input")) == "Input is needed to continue.")
+        #expect(RunRequestDockView.fieldLabel(for: try request("request_approval_round1")) == "What should change?")
+        #expect(L("conversation.approval.send") == "Send")
+    }
+
     @Test func answersMatchTheContractByteForByte() throws {
         let round1 = try request("request_approval_round1")
         #expect(round1.decision("approve") == (try answer("answer_approve")))
