@@ -2,9 +2,11 @@ import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 
 /**
- * The component library labels a few of its own controls through react-i18next (the phone
- * header's buttons, the breadcrumb, the editors' loading text). The panel is English only, so
- * this instance holds just those strings, worded as the web app words them.
+ * The component library labels its own controls through react-i18next (the phone header's
+ * buttons, the breadcrumb, the button groups' options, the select's placeholder, the editors'
+ * loading text). The panel is English only, so this instance holds every string the library asks
+ * for in these namespaces, worded as the web app words them; i18n.test.ts checks the list
+ * against the installed library.
  */
 void i18n.use(initReactI18next).init({
     lng: 'en',
@@ -16,12 +18,25 @@ void i18n.use(initReactI18next).init({
                 layout: {
                     mobileMenu: { menu: 'Menu', close: 'Close menu' },
                     mobileHeader: { moreActions: 'More actions' },
+                    mobileFullPageModal: { aiSettings: 'AI Settings', closeSettings: 'Close Settings' },
                 },
                 common: {
                     breadcrumbs: { ariaLabel: 'Breadcrumbs' },
+                    attachmentCard: { download: 'Download {{filename}}', error: 'Download failed — click to retry' },
+                    citation: {
+                        label: 'Source {{index}}: {{title}}',
+                        citedTimes_one: 'Cited once in this answer',
+                        citedTimes_other: 'Cited {{count}} times in this answer',
+                        more: '+{{count}}',
+                        moreLabel: '{{count}} more sources',
+                    },
+                    copyToClipboard: { copied: '✓ Copied', copy: 'Copy' },
+                    inputSelectWithHint: { placeholder: 'Select an option' },
+                    pillButtonGroup: { toggleOption: 'Toggle {{label}}' },
                     textContainer: {
                         copyCode: 'Copy Code',
                         copyResponse: 'Copy Response',
+                        copyPrompt: 'Copy Prompt',
                         askSelection: 'Ask',
                         loadingContentRenderer: 'Loading content renderer...',
                     },

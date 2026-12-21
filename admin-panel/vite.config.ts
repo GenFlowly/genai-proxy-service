@@ -26,5 +26,11 @@ export default defineConfig({
         css: { include: [/AdminTable\.module\.css$/] },
         restoreMocks: true,
         unstubGlobals: true,
+        alias: {
+            // The library is CommonJS, so under Node it requires react-i18next's CommonJS build. The panel's
+            // i18n loads that same build in tests, so the library reads the panel's strings as it does in the
+            // browser bundle, where both share one copy.
+            'react-i18next': decodeURIComponent(new URL('./node_modules/react-i18next/dist/commonjs/index.js', import.meta.url).pathname),
+        },
     },
 })

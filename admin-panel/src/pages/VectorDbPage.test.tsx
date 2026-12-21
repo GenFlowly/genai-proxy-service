@@ -143,6 +143,16 @@ describe('the Vector DB page', () => {
         expect(document.body.textContent).not.toContain('zilliz-token-123456')
     })
 
+    it('names each tier option of the Add cluster form by its own label for screen readers', async () => {
+        mockApi(routes())
+        const { user } = renderApp('/system-api-keys/vector-db')
+
+        await user.click(await screen.findByTestId('add-cluster'))
+        const tiers = within(screen.getByTestId('add-cluster-form')).getByRole('group', { name: 'Tier' })
+        expect(within(tiers).getAllByRole('button').map((option) => option.getAttribute('aria-label'))).toEqual(['Toggle FREE', 'Toggle PAID', 'Toggle Any'])
+        expect(within(tiers).getByRole('button', { name: 'Toggle FREE' })).toHaveAttribute('aria-pressed', 'true')
+    })
+
     it('rotates a cluster’s token in place', async () => {
         const fetchMock = mockApi(routes({
             [`POST /api/v1/admin/system-api-keys/${freeCluster.keyId}/rotate`]: {
