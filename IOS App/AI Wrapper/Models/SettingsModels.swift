@@ -73,14 +73,14 @@ struct CustomerTool: Codable, Equatable, Identifiable {
     var version: Int?
     var origin: String?
     var originRef: String?
-    /// ISO-8601; non-empty is what lets a tool leave `draft`.
+    /// ISO-8601, when the server last recorded a passing dry run of this definition; empty before one.
     var lastDryRunAt: String?
     var createdAt: String?
     var updatedAt: String?
     var id: String { name }
 }
 
-struct UpsertCustomerToolRequest: Codable {
+struct UpsertCustomerToolRequest: Codable, Equatable {
     var name: String
     var description: String
     var parameters: String

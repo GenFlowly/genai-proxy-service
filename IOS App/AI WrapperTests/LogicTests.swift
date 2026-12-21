@@ -669,6 +669,78 @@ struct ToolRuleTests {
     }
 }
 
+/// The tool editor's dry run (ToolsSettings.test.tsx "a dry run").
+@MainActor
+struct ToolDryRunFlowTests {
+    private struct SaveRefused: Error {}
+
+    /// Records each call the flow makes, in order, with the definition it was handed.
+    private final class Recorder {
+        var calls: [(String, UpsertCustomerToolRequest?)] = []
+        var dryRunPasses = true
+        var saveFails = false
+
+        func run(_ definition: UpsertCustomerToolRequest, isSaved: Bool) async throws -> ToolDryRunFlow.Outcome {
+            try await ToolDryRunFlow.run(
+                definition,
+                isSaved: isSaved,
+                save: {
+                    self.calls.append(("save", $0))
+                    if self.saveFails { throw SaveRefused() }
+                },
+                dryRun: {
+                    self.calls.append(("dryRun", $0))
+                    return DryRunResult(json: JSONValue.parse(Data(#"{"ok":\#(self.dryRunPasses)}"#.utf8))!)
+                },
+                reread: { self.calls.append(("reread", nil)) }
+            )
+        }
+    }
+
+    private func definition(_ status: CustomerToolStatus) -> UpsertCustomerToolRequest {
+        UpsertCustomerToolRequest(
+            name: "create_issue", description: "Create an issue in our tracker.", parameters: "{}", provider: "http",
+            request: #"{"method":"GET","url":"https://api.example.com/v2/issues"}"#, credentialRef: "",
+            responseTransform: #"{"mode":"text"}"#, status: status, origin: "manual", originRef: "", lastDryRunAt: ""
+        )
+    }
+
+    @Test func anEditToAToolThatsOnIsTestedFirstThenSavedAsTested() async throws {
+        let recorder = Recorder()
+        let edit = definition(.active)
+        let outcome = try await recorder.run(edit, isSaved: true)
+        #expect(outcome.result.ok)
+        #expect(outcome.saveError == nil)
+        #expect(recorder.calls.map(\.0) == ["dryRun", "save"])
+        #expect(recorder.calls.allSatisfy { $0.1 == edit })
+    }
+
+    @Test func aSavedToolsEditThatDoesntPassIsntSaved() async throws {
+        let recorder = Recorder()
+        recorder.dryRunPasses = false
+        let outcome = try await recorder.run(definition(.draft), isSaved: true)
+        #expect(!outcome.result.ok)
+        #expect(recorder.calls.map(\.0) == ["dryRun"])
+    }
+
+    @Test func aPassingRunWhoseEditThenFailsToSaveSaysWhy() async throws {
+        let recorder = Recorder()
+        recorder.saveFails = true
+        let outcome = try await recorder.run(definition(.active), isSaved: true)
+        #expect(outcome.result.ok)
+        #expect(outcome.saveError is SaveRefused)
+    }
+
+    @Test func aNewToolIsSavedAsADraftFirstThenTestedThenReread() async throws {
+        let recorder = Recorder()
+        let draft = definition(.draft)
+        let outcome = try await recorder.run(draft, isSaved: false)
+        #expect(outcome.result.ok)
+        #expect(recorder.calls.map(\.0) == ["save", "dryRun", "reread"])
+        #expect(recorder.calls[0].1 == draft && recorder.calls[1].1 == draft)
+    }
+}
+
 struct TokenEstimateTests {
     @Test func cjkCountsPerCharacterAndTheRestPerFour() {
         #expect(TokenEstimator.estimateTokens("") == 0)
