@@ -132,23 +132,25 @@ struct AgentsPageView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 content
-                    .padding(.top, mobileHeaderHeight + 8)
                     .padding(.bottom, 24)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            // Scrolling to an id stops at the content margin: a revealed tile lands below the
+            // overlay header.
+            .contentMargins(.top, mobileHeaderHeight + 8, for: .scrollContent)
             .onChange(of: router.revealAgentId, initial: true) { _, id in
                 guard let id else { return }
                 expandedIds.insert(id)
                 selectedId = id
+                // A lazy row that isn't built yet is only found by its `ForEach` identity, the
+                // agent's id.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                    withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(Self.revealAnchor(id), anchor: .top) }
+                    withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .top) }
                     router.revealAgentId = nil
                 }
             }
         }
     }
-
-    private static func revealAnchor(_ id: String) -> String { "agent-\(id)" }
 
     @ViewBuilder
     private var content: some View {
@@ -199,13 +201,6 @@ struct AgentsPageView: View {
                                 isExpanded: expandedIds.contains(agent.graphId),
                                 onToggle: { toggle(agent.graphId) }
                             )
-                            // Lands the tile below the overlay header
-                            .background(alignment: .top) {
-                                Color.clear
-                                    .frame(height: 1)
-                                    .offset(y: -(mobileHeaderHeight + 8))
-                                    .id(Self.revealAnchor(agent.graphId))
-                            }
                         }
                     }
                     .padding(.horizontal, 16)

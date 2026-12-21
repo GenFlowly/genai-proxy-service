@@ -163,6 +163,33 @@ final class AgentsListUITests: XCTestCase {
         XCTAssertFalse(app.buttons["agent-tile-toggle-GRPCLAIMTEMPLATE"].exists)
     }
 
+    /// UA-82: a tile below the fold isn't built yet, and picking its agent in the menu still
+    /// brings it in, expanded, its top just below the overlay header.
+    @MainActor
+    func testPickingAnAgentInTheMenuBringsItsOffScreenTileUnderTheHeader() throws {
+        let app = launch()
+        let hundred = app.buttons["agent-tile-toggle-\(Self.hundredSteps)"]
+        XCTAssertTrue(hundred.waitForExistence(timeout: 10))
+        hundred.tap()
+        XCTAssertTrue(app.otherElements["agent-tile-steps-\(Self.hundredSteps)"].waitForExistence(timeout: 5))
+
+        for (name, graphId) in [("Deep research", "GRPDEEPRESEARCH"), ("Claim comparison", "GRPCLAIMTEMPLATE")] {
+            app.buttons["Menu"].tap()
+            let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "\(name),")).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            row.tap()
+
+            let steps = app.otherElements["agent-tile-steps-\(graphId)"]
+            XCTAssertTrue(steps.waitForExistence(timeout: 5), "\(name) is expanded")
+            let title = app.staticTexts[name].firstMatch
+            XCTAssertTrue(title.waitForExistence(timeout: 5))
+            let header = app.staticTexts["mobile-header-title"].frame
+            XCTAssertTrue(title.isHittable, "\(name) is on screen")
+            XCTAssertGreaterThan(title.frame.minY, header.maxY, "\(name) is below the header")
+        }
+        shot(app, "menu-pick-light")
+    }
+
     @MainActor
     func testDarkScreenshots() throws {
         let app = launch(theme: "dark")
