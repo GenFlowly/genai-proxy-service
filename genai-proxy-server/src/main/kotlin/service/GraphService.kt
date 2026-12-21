@@ -65,6 +65,7 @@ import com.genflowly.models.api.GetCustomerAgentsResponse
 import com.genflowly.models.api.UpdateAgentNodePatch
 import com.genflowly.models.api.UpdateAgentRequest
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -780,8 +781,8 @@ class GraphService(
         fun idOf(id: String) = idMap[id] ?: id
 
         val nodeIds = snapshot.nodes.map { idOf(it.nodeId) }
-        val edges = substituteNodeIds(snapshot.edges, idMap)
-        val layout = snapshot.layout?.let { substituteNodeIds(it, idMap) }
+        val edges = remapEdgeIds(snapshot.edges, idMap)
+        val layout = snapshot.layout?.let { remapLayoutIds(it, idMap) }
         val entryPoint = idOf(snapshot.entryPoint)
         val typeById = snapshot.nodes.associate { idOf(it.nodeId) to it.nodeType }
         val nameById = snapshot.nodes.associate { idOf(it.nodeId) to it.name }
@@ -984,15 +985,38 @@ class GraphService(
     }
 
     /**
-     * Replaces node-id references inside a JSON blob (edges or layout) by
-     * substituting each map key as an exact JSON string token ("<id>"). Safe
-     * because ids only appear as full string values / object keys in those
-     * blobs, and both temp and real ids never contain quotes.
+     * [edges] with each id [idMap] names swapped where a step is named: an
+     * edge's `from` and `to`, a conditional edge's `from` and its routes'
+     * targets. Route labels and `condition_key` name values the steps write,
+     * so they stay as sent even when one reads like a temp id. A blob that
+     * isn't a JSON object comes back unchanged for validation to report.
      */
-    private fun substituteNodeIds(json: String, idMap: Map<String, String>): String {
-        var result = json
-        idMap.forEach { (from, to) -> result = result.replace("\"$from\"", "\"$to\"") }
-        return result
+    private fun remapEdgeIds(edges: String, idMap: Map<String, String>): String {
+        if (idMap.isEmpty()) return edges
+        val obj = runCatching { nodeConfigJson.parseToJsonElement(edges) as? JsonObject }.getOrNull() ?: return edges
+        fun id(el: JsonElement): JsonElement =
+            (el as? JsonPrimitive)?.takeIf { it.isString }?.let { idMap[it.content] }?.let(::JsonPrimitive) ?: el
+        fun JsonObject.swap(key: String, f: (JsonElement) -> JsonElement) = this[key]?.let { JsonObject(this + (key to f(it))) } ?: this
+        fun JsonElement.eachEdge(f: (JsonObject) -> JsonObject) = (this as? JsonArray)?.let { a -> JsonArray(a.map { (it as? JsonObject)?.let(f) ?: it }) } ?: this
+        val remapped = obj
+            .swap("edges") { list -> list.eachEdge { it.swap("from", ::id).swap("to", ::id) } }
+            .swap("conditional_edges") { list ->
+                list.eachEdge { edge ->
+                    edge.swap("from", ::id).swap("routes") { routes ->
+                        (routes as? JsonObject)?.let { JsonObject(it.mapValues { (_, target) -> id(target) }) } ?: routes
+                    }
+                }
+            }
+        return if (remapped == obj) edges else remapped.toString()
+    }
+
+    /** [layout] with each id [idMap] names swapped among its `positions` keys, the only place it names steps. */
+    private fun remapLayoutIds(layout: String, idMap: Map<String, String>): String {
+        if (idMap.isEmpty()) return layout
+        val obj = runCatching { nodeConfigJson.parseToJsonElement(layout) as? JsonObject }.getOrNull() ?: return layout
+        val positions = obj["positions"] as? JsonObject ?: return layout
+        if (positions.keys.none { it in idMap }) return layout
+        return JsonObject(obj + ("positions" to JsonObject(positions.mapKeys { (id, _) -> idMap[id] ?: id }))).toString()
     }
 
     /**
