@@ -90,8 +90,9 @@ def model_capabilities(provider: str | None, model: str | None) -> ModelCaps:
     return caps_from_info(provider_l, model, info)
 
 
-# Providers whose chat classes give structured output (tool calling) for
-# every current model; others are looked up in the LiteLLM map.
+# Providers whose chat classes give structured output (tool calling or the
+# vendor's json_schema) for every current model; others are looked up in the
+# LiteLLM map.
 _STRUCTURED_NATIVE = {"openai", "anthropic", "gemini", "xai"}
 
 
