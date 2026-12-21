@@ -33,6 +33,7 @@ struct ContrastPair: Sendable, CustomTestStringConvertible {
 enum ContrastPairs {
     private static let orangeTint = ThemeToken("orange 12%", Color(red: 243 / 255, green: 156 / 255, blue: 18 / 255).opacity(0.12))
     private static let greenTint = ThemeToken("green 12%", Color(red: 34 / 255, green: 197 / 255, blue: 94 / 255).opacity(0.12))
+    private static let amberTint = ThemeToken("accentAmber 35%", Color(uiColor: UIColor { AppTheme.UI.accentAmber.resolvedColor(with: $0).withAlphaComponent(0.35) }))
 
     private static func t(_ name: String) -> ThemeToken { ThemeToken(name, tokens[name]!) }
 
@@ -47,6 +48,7 @@ enum ContrastPairs {
         "accentAmber": AppTheme.accentAmber, "accentViolet": AppTheme.accentViolet, "accentGreen": AppTheme.accentGreen,
         "accentTeal": AppTheme.accentTeal, "accentRose": AppTheme.accentRose, "accentIndigo": AppTheme.accentIndigo,
         "accentOrange": AppTheme.accentOrange, "accentLime": AppTheme.accentLime, "accentCyan": AppTheme.accentCyan,
+        "findMatch": AppTheme.findMatch,
     ]
 
     private static func pair(_ component: String, _ foreground: String, on background: String, _ need: Double) -> ContrastPair {
@@ -82,6 +84,8 @@ enum ContrastPairs {
         pair("ConversationHistorySheet titles", "textPrimary", on: "sidebarSurface", ContrastPair.text),
         pair("ConversationHistorySheet headings", "textMuted", on: "sidebarSurface", ContrastPair.text),
         pair("L2Menu muted action", "textOnPrimary", on: "canvas", ContrastPair.text),
+        pair("ThinkingViews find bar current match", "textInverse", on: "findMatch", ContrastPair.text),
+        ContrastPair(component: "ThinkingViews find bar other matches", foreground: t("textPrimary"), background: [t("background"), amberTint], need: ContrastPair.text),
     ]
 
     static let graphics: [ContrastPair] = [

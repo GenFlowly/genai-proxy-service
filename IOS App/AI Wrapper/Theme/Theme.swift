@@ -70,6 +70,9 @@ enum AppTheme {
         static let accentCyan = dynamic(light: "#0E7C86", dark: "#3EC9D6")
         // A coding agent's work (the Coding agent step and its lane)
         static let accentFuchsia = dynamic(light: "#C2189F", dark: "#FF6FDC")
+        /// The current match of a find (StepReader `.markCurrent`), under `textInverse`: the amber,
+        /// a shade darker in light so white text on it reads at 4.5:1.
+        static let findMatch = dynamic(light: "#A86209", dark: "#C47A10")
 
         /// TextContainer code blocks: `surface-inset` in light, `surface` in dark.
         static let codeSurface = UIColor { $0.userInterfaceStyle == .dark ? surface.resolvedColor(with: $0) : surfaceInset.resolvedColor(with: $0) }
@@ -132,6 +135,7 @@ enum AppTheme {
     static let accentLime = Color(uiColor: UI.accentLime)
     static let accentCyan = Color(uiColor: UI.accentCyan)
     static let accentFuchsia = Color(uiColor: UI.accentFuchsia)
+    static let findMatch = Color(uiColor: UI.findMatch)
 
     // Composites the web also derives from the palette
     static let codeSurface = Color(uiColor: UI.codeSurface)
