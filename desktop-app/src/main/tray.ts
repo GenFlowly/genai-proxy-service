@@ -3,6 +3,7 @@ import { RunnerState, stateLabel } from '../runner/runner';
 
 export interface TrayActions {
   showWindow(): void;
+  openPage(path: string): void;
   openPreferences(): void;
   openLogs(): void;
 }
@@ -12,12 +13,13 @@ export function trayIconName(state: RunnerState): 'trayTemplate' | 'trayOffTempl
   return state.kind === 'connected' || state.kind === 'running' ? 'trayTemplate' : 'trayOffTemplate';
 }
 
-/** The menu bar item's menu: the runner's state, then the window and the log folder. */
+/** The menu bar item's menu: the runner's state, then the window, the Build page, Preferences and the log folder. */
 export function trayMenuTemplate(state: RunnerState, actions: TrayActions): MenuItemConstructorOptions[] {
   return [
     { id: 'state', label: stateLabel(state), enabled: false },
     { type: 'separator' },
     { label: 'Show Unbiase Code', click: () => actions.showWindow() },
+    { label: 'Open Build', click: () => actions.openPage('/build') },
     { label: 'Preferences…', click: () => actions.openPreferences() },
     { label: 'Open Logs Folder', click: () => actions.openLogs() },
   ];

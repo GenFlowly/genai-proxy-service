@@ -4,6 +4,12 @@ The Mac app: our web app in a window, plus a runner that runs coding agent steps
 
 The window shows the live web app, unchanged. The page gets no access to the Mac: no Node, no preload, context isolation and the sandbox on. Everything Mac-specific lives in the main process.
 
+## Menus
+
+- **Go:** Chat ⌘1, Build ⌘2, Memory ⌘3, Agents ⌘4 and Instructions ⌘5 open the web app's pages (`src/main/menu.ts`), and the menu bar's Open Build does the same for Build. When the window shows the web app, the main process runs `history.pushState` and a `popstate` event in the page, so its router changes page without a reload and what's open there stays open. On any other page, such as sign-in or the "Can't reach" page, the window loads the page instead (`src/main/navigation.ts`). Nothing comes back from the page.
+- **Settings…** (⌘,) in the app menu opens Preferences.
+- **Help** opens support in the default browser.
+
 ## Scripts
 
 | Command | What it does |
@@ -26,14 +32,14 @@ The runner takes coding jobs for this Mac. It lives in the main process (`src/ru
 
 - **Sign-in:** it uses the window's session. It keeps the latest bearer token the page sends to our API, in memory only (`TokenCapture`). Our API's 401, or signing out through Auth0, signs it out.
 - **Connection:** it registers once signed in, then sends a heartbeat every 15 s. When the server can't be reached it retries after 1, 2, 4… up to 60 s, with no restart (`Runner`).
-- **Menu bar:** the logo shows whether it's signed out, connected, offline or running a job. Its menu has Show Unbiase Code and Open Logs Folder.
+- **Menu bar:** the logo shows whether it's signed out, connected, offline or running a job. Its menu has Show Unbiase Code, Open Build, Preferences… and Open Logs Folder.
 - **Log:** `~/Library/Logs/Unbiase Code/runner.log` records what it did. It never contains a token, a prompt or a file's contents; every line is scrubbed of tokens anyway.
 
 ## Coding jobs
 
 The runner takes one job at a time (`src/runner/jobLoop.ts`).
 
-- **The folder:** the first time a workspace name comes up, it asks which folder on this Mac it is, then remembers. Folders are kept in `workspaces.json` in the app's user data folder, and the menu bar's **Workspaces…** window changes or forgets them.
+- **The folder:** the first time a workspace name comes up, it asks which folder on this Mac it is, then remembers. Folders are kept in `workspaces.json` in the app's user data folder, and **Preferences…** (in the menu bar's menu, or Settings… in the app menu) changes or forgets them.
 - **The level:** the job carries the permission level our app resolved for the chat, project or agent, capped at the step's most. With none, the run dialog asks, and an answer remembered "for this chat" or "for this project" is saved in our app, not on the Mac. Cancel fails the step with "run not approved".
 - **The run:** the coding agent runs in the folder with only PATH, the system basics and its own variables, never the app's. Its events go to the server in numbered batches that survive a dropped connection.
 - **The result:** the final answer, files changed, exit status, usage, the git details from before and after, and `git diff` against where the run started, capped at 2 MB.

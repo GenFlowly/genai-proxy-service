@@ -1,7 +1,7 @@
 import { trayIconName, trayMenuTemplate } from './tray';
 import { RunnerState } from '../runner/runner';
 
-const actions = () => ({ showWindow: jest.fn(), openPreferences: jest.fn(), openLogs: jest.fn() });
+const actions = () => ({ showWindow: jest.fn(), openPage: jest.fn(), openPreferences: jest.fn(), openLogs: jest.fn() });
 
 describe('the menu bar item', () => {
   it.each<[RunnerState, string, string]>([
@@ -26,5 +26,17 @@ describe('the menu bar item', () => {
     expect(act.showWindow).toHaveBeenCalledTimes(1);
     expect(act.openPreferences).toHaveBeenCalledTimes(1);
     expect(act.openLogs).toHaveBeenCalledTimes(1);
+    expect(act.openPage).not.toHaveBeenCalled();
+  });
+
+  it('opens Build right after Show Unbiase Code', () => {
+    const act = actions();
+    const menu = trayMenuTemplate({ kind: 'signed-out' }, act);
+    expect(menu.map((entry) => entry.label ?? entry.type)).toEqual([
+      'Signed out: sign in to run coding steps', 'separator', 'Show Unbiase Code', 'Open Build', 'Preferences…', 'Open Logs Folder',
+    ]);
+    (menu.find((entry) => entry.label === 'Open Build')!.click as () => void)();
+    expect(act.openPage).toHaveBeenCalledWith('/build');
+    expect(act.showWindow).not.toHaveBeenCalled();
   });
 });

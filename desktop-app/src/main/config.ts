@@ -41,6 +41,8 @@ export const SIGN_IN_ORIGINS: readonly string[] = [
 export interface AppConfig {
   target: BuildTarget;
   startUrl: string;
+  /** The web app's own origins: its pages there have its router, so the Go menu changes page in place. */
+  appOrigins: string[];
   /** Origins the window may navigate to. Anything else opens in the default browser. */
   allowedOrigins: string[];
   /** Where a sign-in starts: our Auth0, or a test's own page. */
@@ -78,6 +80,7 @@ export function resolveConfig(options: {
     return {
       target: options.target,
       startUrl: testUrl,
+      appOrigins: [new URL(testUrl).origin],
       allowedOrigins: [new URL(testUrl).origin],
       signInOrigin: new URL(testUrl).origin,
       apiOrigin: new URL(testUrl).origin,
@@ -88,6 +91,7 @@ export function resolveConfig(options: {
   return {
     target: options.target,
     startUrl: origins[0],
+    appOrigins: [...origins],
     allowedOrigins: [...origins, ...SIGN_IN_ORIGINS],
     signInOrigin: AUTH0_ORIGIN,
     apiOrigin: apiOrigin(options),
