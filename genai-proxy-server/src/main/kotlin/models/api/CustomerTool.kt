@@ -1,6 +1,8 @@
 package com.genflowly.models.api
 
+import java.security.MessageDigest
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -43,7 +45,11 @@ data class CustomerTool(
     val origin: String = "manual",
     /** Spec/docs URL that produced this tool, for audit. */
     val originRef: String = "",
-    /** ISO-8601; must be non-empty before the tool may leave "draft". */
+    /**
+     * ISO-8601, when the server last recorded a successful dry run; "" before
+     * one. Only the dry run writes it: a save keeps it while the definition
+     * it tested ([dryRunFingerprint]) is the one saved, and clears it otherwise.
+     */
     val lastDryRunAt: String = "",
     /**
      * mcp only. JSON string: the server's tool manifest, captured and approved
@@ -65,7 +71,30 @@ data class CustomerTool(
     val label: String = "",
     val createdAt: String? = null,
     val updatedAt: String? = null,
+    /**
+     * The [definitionFingerprint] of the definition the last successful dry run
+     * tested; "" when none was recorded, or the stamp predates fingerprints.
+     * Server-side only: never serialized, so no client or tool runner sees or
+     * sets it.
+     */
+    @Transient
+    val dryRunFingerprint: String = "",
 ) {
+    /**
+     * SHA-256 (hex) of what a dry run exercises: the provider, the argument
+     * schema, the call template (an mcp record's server), the credential it
+     * signs with, the response transform and an mcp record's pinned manifest.
+     * JSON fields are hashed in compact form, so reformatting one changes
+     * nothing. The name is the row's identity; the description, status,
+     * origin and label play no part in a dry run.
+     */
+    fun definitionFingerprint(): String {
+        fun compact(text: String) = runCatching { Json.parseToJsonElement(text).toString() }.getOrDefault(text)
+        val fields = listOf(provider, compact(parameters), compact(request), credentialRef, compact(responseTransform), compact(discoveredTools))
+        val digest = MessageDigest.getInstance("SHA-256").digest(JsonArray(fields.map(::JsonPrimitive)).toString().toByteArray())
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
     /**
      * The names a step lists to call this record: its own name for an http
      * tool, `<record>_<tool>` for each tool an mcp record's manifest pins,
@@ -107,6 +136,7 @@ data class UpsertCustomerToolRequest(
     val status: String = "draft",
     val origin: String = "manual",
     val originRef: String = "",
+    /** Ignored: only a dry run the server recorded lets a tool leave draft ([CustomerTool.lastDryRunAt]). */
     val lastDryRunAt: String = "",
 )
 

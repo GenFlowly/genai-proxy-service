@@ -67,14 +67,20 @@ class CustomerToolsService(
      * name overwrites it, bumps [CustomerTool.version] and keeps the original
      * `createdAt`.
      *
+     * A tool leaves draft only once the server has recorded a successful dry
+     * run of the definition being saved ([dryRunCovers]); the request's
+     * `lastDryRunAt` is ignored. The stored stamp carries over while the
+     * definition is unchanged and is cleared when it changes.
+     *
      * @throws IllegalArgumentException with a user-facing message when the
-     *   definition violates any rule in [CustomerToolValidator] (→ HTTP 400).
+     *   definition violates any rule in [CustomerToolValidator], or is set
+     *   `active` without such a dry run (→ HTTP 400).
      */
     suspend fun saveTool(customerId: String, request: UpsertCustomerToolRequest): CustomerTool {
         CustomerToolValidator.validate(request)
 
         val existing = customerToolsRepository.getCustomerTool(customerId, request.name)
-        val tool = CustomerTool(
+        val definition = CustomerTool(
             name = request.name,
             description = request.description.trim(),
             parameters = request.parameters,
@@ -87,15 +93,30 @@ class CustomerToolsService(
             version = (existing?.version ?: 0) + 1,
             origin = request.origin,
             originRef = request.originRef.trim(),
-            lastDryRunAt = request.lastDryRunAt.trim(),
             // The connector's name is set when it is connected; a save here
             // carries none, so turning it on or off must not drop it.
             label = existing?.label.orEmpty(),
             createdAt = existing?.createdAt,
         )
+        val tool = if (existing != null && dryRunCovers(existing, definition)) {
+            definition.copy(lastDryRunAt = existing.lastDryRunAt, dryRunFingerprint = definition.definitionFingerprint())
+        } else {
+            definition
+        }
+        requireInput(tool.status != "active" || tool.lastDryRunAt.isNotBlank(), ToolMessage.TOOL_NOT_DRY_RUN)
         customerToolsRepository.saveCustomerTool(customerId, tool)
         logger.info { "Saved tool '${tool.name}' v${tool.version} (${tool.status}) for customer $customerId" }
         return tool
+    }
+
+    /**
+     * Whether [stored]'s recorded dry run tested [definition]. A stamp from
+     * before fingerprints were recorded counts for the stored definition only.
+     */
+    private fun dryRunCovers(stored: CustomerTool, definition: CustomerTool): Boolean {
+        if (stored.lastDryRunAt.isBlank()) return false
+        val tested = stored.dryRunFingerprint.ifBlank { stored.definitionFingerprint() }
+        return tested == definition.definitionFingerprint()
     }
 
     suspend fun deleteTool(customerId: String, name: String) {
@@ -118,8 +139,10 @@ class CustomerToolsService(
      * principal, never from the body.
      *
      * A successful dry run is what lets a tool leave `draft`, so it stamps
-     * `lastDryRunAt` on the stored row (when one exists). The stamp does not
-     * bump `version` — the definition did not change.
+     * `lastDryRunAt` on the stored row (when one exists), with the fingerprint
+     * of the definition it tested: a draft's, when one was sent, so saving that
+     * draft next can activate it. The stamp does not bump `version`: the
+     * stored definition did not change.
      *
      * @throws IllegalArgumentException when the definition fails validation (→ 400).
      * @throws IllegalStateException when no definition is supplied and none is stored (→ 404).
@@ -157,7 +180,6 @@ class CustomerToolsService(
                 version = stored?.version ?: 0,
                 origin = draft.origin,
                 originRef = draft.originRef.trim(),
-                lastDryRunAt = draft.lastDryRunAt.trim(),
                 createdAt = stored?.createdAt,
             )
             // A stored row goes through the same gate — the rules may have
@@ -172,7 +194,7 @@ class CustomerToolsService(
             val stampedAt = Instant.now().toString()
             customerToolsRepository.saveCustomerTool(
                 customerId,
-                stored.copy(lastDryRunAt = stampedAt)
+                stored.copy(lastDryRunAt = stampedAt, dryRunFingerprint = tool.definitionFingerprint())
             )
             logger.info { "Dry run of '$name' succeeded for customer $customerId; stamped lastDryRunAt" }
         }
@@ -268,7 +290,9 @@ private fun CustomerTool.toUpsertRequest() = UpsertCustomerToolRequest(
  *     and every `args` key is declared in `parameters.properties`.
  *  9. `responseTransform.mode` is text|json|json_path (`path` required for
  *     json_path), `maxChars` in 1..32000.
- * 10. `status: "active"` requires a non-empty `lastDryRunAt`.
+ *
+ * Whether a tool may be `active` depends on the dry runs the server recorded,
+ * not on the definition, so [CustomerToolsService.saveTool] checks that.
  */
 object CustomerToolValidator {
 
@@ -301,7 +325,6 @@ object CustomerToolValidator {
         validateName(request.name)
         validateDescription(request.description)
         validateEnums(request.provider, request.status, request.origin)
-        validateDryRun(request.status, request.lastDryRunAt)
 
         // An mcp record describes a SERVER, not a call: there is no method,
         // body or response transform to check, and each discovered tool brings
@@ -430,10 +453,6 @@ object CustomerToolValidator {
             "origin" to origin,
             "allowed" to ALLOWED_ORIGINS.sorted().joinToString(", ")
         )
-    }
-
-    private fun validateDryRun(status: String, lastDryRunAt: String) {
-        requireInput(!(status == "active" && lastDryRunAt.isBlank()), ToolMessage.TOOL_NOT_DRY_RUN)
     }
 
     // ── parameters — restricted JSON Schema ───────────────────────────────────

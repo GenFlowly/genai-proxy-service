@@ -73,10 +73,9 @@ class CustomerToolsValidationTest {
     }
 
     @Test
-    fun `an active tool with a recorded dry run passes`() {
-        CustomerToolValidator.validate(
-            request(status = "active", lastDryRunAt = "2026-09-22T10:00:00Z")
-        )
+    fun `an active definition passes whatever lastDryRunAt it carries, as the save checks the server's record`() {
+        CustomerToolValidator.validate(request(status = "active", lastDryRunAt = ""))
+        CustomerToolValidator.validate(request(status = "active", lastDryRunAt = "2026-09-22T10:00:00Z"))
     }
 
     @Test
@@ -147,12 +146,6 @@ class CustomerToolsValidationTest {
         rejects(request(origin = "imported"), "origin")
         CustomerToolValidator.validate(request(status = "disabled"))
         CustomerToolValidator.validate(request(origin = "openapi"))
-    }
-
-    @Test
-    fun `active status requires a recorded dry run`() {
-        rejects(request(status = "active", lastDryRunAt = ""), "test call")
-        rejects(request(status = "active", lastDryRunAt = "   "), "test call")
     }
 
     // ── parameters ────────────────────────────────────────────────────────────
