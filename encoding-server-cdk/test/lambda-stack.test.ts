@@ -1,0 +1,145 @@
+import { test } from 'node:test';
+import * as assert from 'node:assert/strict';
+import * as cdk from 'aws-cdk-lib';
+import { Template } from 'aws-cdk-lib/assertions';
+import { STAGES } from '@genflowly/cdk-commons';
+import { EcrStack } from '../lib/ecr-stack';
+import { S3Stack } from '../lib/s3-stack';
+import { SqsStack } from '../lib/sqs-stack';
+import { LambdaStack } from '../lib/lambda-stack';
+
+const ACCOUNT = '111111111111';
+const REGION = 'us-east-1';
+const USAGE_TABLE_ARN = `arn:aws:dynamodb:${REGION}:${ACCOUNT}:table/CustomerAIUsage`;
+
+// Environment-agnostic, as bin/cdk.ts builds the stacks.
+const app = new cdk.App();
+const stage = STAGES.PROD;
+const ecr = new EcrStack(app, 'Ecr', { stage });
+const s3 = new S3Stack(app, 'S3', { stage });
+const sqs = new SqsStack(app, 'Sqs', { stage });
+const template = Template.fromStack(
+  new LambdaStack(app, 'Lambda', {
+    stage,
+    ingestionQueue: sqs.ingestionQueue,
+    rawEmailBucket: s3.rawEmailBucket,
+    customerDocumentsBucket: s3.customerDocumentsBucket,
+    ingestionRepo: ecr.ingestionRepo,
+    parseAndChunkRepo: ecr.parseAndChunkRepo,
+    storeEmbeddingsRepo: ecr.storeEmbeddingsRepo,
+    createAndStoreRepo: ecr.createAndStoreRepo,
+    createCollectionsRepo: ecr.createCollectionsRepo,
+    customerProfileTableName: 'CustomerProfile',
+    customerVectorDBConfigTableName: 'CustomerVectorDBConfig',
+    customerNotesTableName: 'CustomerNotes',
+    instructionsTableName: 'Instructions',
+    messageTableName: 'Message',
+    conversationTableName: 'Conversation',
+    customerMemoryTableName: 'CustomerMemory',
+    vectorSyncPendingTableName: 'VectorSyncPending',
+    customerApiKeyTableName: 'CustomerVendorApiKeys',
+    customerApiUsageTableName: 'CustomerAIUsage',
+    aiModelCatalogTableName: 'AIModelCatalog',
+    systemApiKeysTableName: 'SystemApiKeys',
+    systemApiKeyUsageTableName: 'SystemApiKeyUsage',
+    customerPreferencesTableName: 'CustomerPreferences',
+  })
+).toJSON();
+
+// Resolves the pseudo-parameter refs and joins a fromTableName ARN carries.
+function resolve(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(resolve);
+  if (value && typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    if ('Fn::Join' in obj) {
+      const [sep, parts] = obj['Fn::Join'] as [string, unknown[]];
+      return parts.map(resolve).join(sep);
+    }
+    if ('Ref' in obj) {
+      const pseudo: Record<string, string> = {
+        'AWS::Partition': 'aws',
+        'AWS::Region': REGION,
+        'AWS::AccountId': ACCOUNT,
+        'AWS::URLSuffix': 'amazonaws.com',
+      };
+      return pseudo[obj.Ref as string] ?? obj;
+    }
+  }
+  return value;
+}
+
+const list = <T>(v: T | T[]): T[] => (Array.isArray(v) ? v : [v]);
+
+type Statement = {
+  Effect: string;
+  Action: string | string[];
+  Resource: unknown;
+  Condition?: unknown;
+};
+
+function functionResource(name: string): Record<string, any> {
+  const fn = Object.values<any>(template.Resources).find(
+    (r) =>
+      r.Type === 'AWS::Lambda::Function' &&
+      r.Properties.FunctionName === `encoding-service-production-${name}-lambda`
+  );
+  assert.ok(fn, `no lambda named ${name}`);
+  return fn;
+}
+
+// Every statement of every policy attached to the lambda's role, including
+// the managed policies CDK splits an oversized inline policy into.
+function roleStatements(name: string): Statement[] {
+  const roleId = functionResource(name).Properties.Role['Fn::GetAtt'][0];
+  return Object.values<any>(template.Resources)
+    .filter(
+      (r) =>
+        ['AWS::IAM::Policy', 'AWS::IAM::ManagedPolicy'].includes(r.Type) &&
+        (r.Properties.Roles ?? []).some((role: any) => role.Ref === roleId)
+    )
+    .flatMap((p) => p.Properties.PolicyDocument.Statement)
+    .map((s: Statement) => ({ ...s, Resource: resolve(s.Resource) }));
+}
+
+function usageTableActions(name: string): string[] {
+  return roleStatements(name)
+    .filter(
+      (s) =>
+        s.Effect === 'Allow' &&
+        !s.Condition &&
+        list(s.Resource as string | string[]).includes(USAGE_TABLE_ARN)
+    )
+    .flatMap((s) => list(s.Action));
+}
+
+// Lambdas whose Milvus calls or embedding calls are counted in the
+// customer's CustomerAIUsage rollup with an UpdateItem per write
+// (encoding_library.utils.usage_tracking).
+const USAGE_WRITERS = [
+  'create-and-store',
+  'poll-voyage-batches',
+  'create-collections',
+  'purge-vectors',
+];
+
+for (const name of USAGE_WRITERS) {
+  test(`${name} may UpdateItem on CustomerAIUsage, any customer's key`, () => {
+    const actions = usageTableActions(name);
+    assert.ok(
+      actions.includes('dynamodb:UpdateItem'),
+      `${name} role allows only [${actions.join(', ')}] on ${USAGE_TABLE_ARN}`
+    );
+  });
+}
+
+for (const name of ['create-collections', 'purge-vectors']) {
+  test(`${name} gets UpdateItem alone on CustomerAIUsage`, () => {
+    assert.deepEqual(usageTableActions(name), ['dynamodb:UpdateItem']);
+  });
+
+  test(`${name} writes the table its grant names`, () => {
+    const variables =
+      functionResource(name).Properties.Environment.Variables ?? {};
+    assert.equal(variables.CUSTOMER_API_USAGE_TABLE, 'CustomerAIUsage');
+  });
+}

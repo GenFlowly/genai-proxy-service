@@ -551,6 +551,7 @@ Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`,
 | `memory_extraction_total` / `_duration_seconds` | source (`conversation`\|`note`), status | Kotlin proxy (`MemoryExtractionService`) |
 | `memory_extraction_skipped_total` | source, status (`disabled`\|`empty`\|`debounced`\|`too_short`) | Kotlin proxy — extraction not attempted, by reason |
 | `memory_extraction_unparseable_total` | source | Kotlin proxy — agent output blank or not valid JSON |
+| `memory_extraction_existing_trimmed_total` | source | Kotlin proxy — a run showed its agent only the existing memories most related to the content (the rest didn't fit `MAX_EXISTING_MEMORY_CHARS`) |
 | `memory_operation_total` | operation (`add`\|`update`\|`delete`\|`unknown`), status (`ok`\|`noop`\|`error`) | Kotlin proxy — one per proposed memory operation |
 | `memory_vector_failure_total` | operation (`encode`\|`delete`) | Kotlin proxy — memory vector push/delete failed (swallowed, counted) |
 | `memory_learned_facts_write_failure_total` | — | Kotlin proxy — learned-facts marker write onto the message failed |

@@ -383,6 +383,58 @@ class MemoryExtractionLifecycleTest {
         coVerify(exactly = 0) { memoryService.deleteMemory(any(), any(), any(), any()) }
     }
 
+    /** [count] unrelated Profile memories about the length of prod's (~220 chars), each changed after the last. */
+    private fun manyMemories(count: Int) = (1..count).map { i ->
+        val changed = Instant.parse("2026-09-01T00:00:00Z").plusSeconds(i * 60L).toString()
+        CustomerMemory(
+            memoryId = "MEM#filler-$i",
+            text = "Keeps a gardening notebook by the shed door: tomatoes, compost, greenhouse watering times " +
+                "and seed orders, written up on rainy afternoons so the next season starts from what worked. Entry $i.",
+            kind = MemoryKind.EPISODIC, sourceType = MemorySourceType.CONVERSATION, createdAt = changed,
+            updatedAt = changed, placements = listOf(MemoryPlacement(null, MemoryKind.EPISODIC))
+        )
+    }
+
+    @Test
+    fun `a customer with more memories than fit shows the agent the related ones, then the newest`() = runTest {
+        baseline()
+        coEvery { conversationService.getMessageThread("CONV1", "M-last") } returns (1..6).map {
+            message(it).copy(text = if (it == 2) "I'm moving the proxy from Ktor 2 to Ktor 3 this week." else "msg $it")
+        }
+        val related = CustomerMemory(
+            memoryId = "MEM#ktor", text = "Maintains a Ktor proxy server written in Kotlin.", kind = MemoryKind.CORE,
+            sourceType = MemorySourceType.CONVERSATION, createdAt = "2026-01-01T00:00:00Z",
+            updatedAt = "2026-01-01T00:00:00Z", placements = listOf(MemoryPlacement(null, MemoryKind.CORE))
+        )
+        coEvery { memoryRepo.getMemories("CU1") } returns manyMemories(2054) + related
+        val variables = executorCapturing("""{"operations":[]}""")
+
+        service.processDuePendingExtractions()
+
+        val existing = variables.captured.getValue("existingMemories")
+        assertTrue(existing.length <= MemoryExtractionService.MAX_EXISTING_MEMORY_CHARS, "${existing.length} chars")
+        assertTrue(existing.contains("\"MEM#ktor\""), "the related memory is shown though it is the oldest")
+        assertTrue(existing.contains("\"MEM#filler-2054\""), "the newest unrelated memories fill the rest")
+        assertFalse(existing.contains("\"MEM#filler-1\""), "the oldest unrelated memories are left out")
+        coVerify { memoryRepo.putRun("CU1", match { it.existingShown in 2..2054 }) }
+    }
+
+    @Test
+    fun `a memory a trimmed run didn't show can't be changed by it`() = runTest {
+        baseline()
+        coEvery { memoryRepo.getMemories("CU1") } returns manyMemories(2054)
+        coEvery { memoryRepo.updateMemoryText(any(), any(), any(), any()) } returns true
+        executorReturns(
+            """{"operations":[{"op":"UPDATE","memoryId":"MEM#filler-1","text":"Changed."},""" +
+                """{"op":"UPDATE","memoryId":"MEM#filler-2054","text":"Changed too."}]}"""
+        )
+
+        service.processDuePendingExtractions()
+
+        coVerify(exactly = 1) { memoryRepo.updateMemoryText(any(), any(), any(), any()) }
+        coVerify { memoryRepo.updateMemoryText("CU1", match { it.memoryId == "MEM#filler-2054" }, "Changed too.", any()) }
+    }
+
     @Test
     fun `forgetting a shared project memory only removes it from this project`() = runTest {
         baseline(projectId = "PRJa")
