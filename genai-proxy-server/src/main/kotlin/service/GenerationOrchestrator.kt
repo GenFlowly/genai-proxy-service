@@ -13,6 +13,7 @@ import com.genflowly.models.ToolResult
 import com.genflowly.models.retrieval.STOP_REASON_INTERRUPTED
 import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.models.retrieval.NdjsonFramer
+import com.genflowly.models.retrieval.mergeGeneratedArtifacts
 import com.genflowly.models.retrieval.parseGeneratedArtifacts
 import com.genflowly.models.retrieval.toConversationMessage
 import com.genflowly.models.retrieval.toFileRefs
@@ -50,7 +51,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonArray
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -800,8 +800,8 @@ class GenerationOrchestrator(
                     is StreamChunk.ToolCalls -> capturedToolCallsJson = chunk.json
                     is StreamChunk.WebSources -> capturedWebSourcesJson = chunk.json
                     is StreamChunk.GeneratedArtifacts ->
-                        // Multiple TOOL_EXECUTOR completions per turn are possible; accumulate.
-                        capturedGeneratedArtifactsJson = mergeJsonArrays(capturedGeneratedArtifactsJson, chunk.json)
+                        // Several per turn, and a file can come twice; each is kept once.
+                        capturedGeneratedArtifactsJson = mergeGeneratedArtifacts(capturedGeneratedArtifactsJson, chunk.json)
                     is StreamChunk.Usage -> capturedUsage = chunk
                     is StreamChunk.Error -> {
                         // Vendor failure surfaced mid-stream — the concise reason is
@@ -1213,16 +1213,6 @@ internal fun turnDurationMs(activity: List<JsonElement>): Long? = activity
     .filterIsInstance<JsonObject>()
     .lastOrNull { (it["type"] as? JsonPrimitive)?.content == "turn.end" }
     ?.let { (it["duration_ms"] as? JsonPrimitive)?.content?.toLongOrNull() }
-
-/** Concatenate two JSON arrays (either may be null); malformed input keeps the newer one. */
-private fun mergeJsonArrays(existing: String?, incoming: String): String {
-    if (existing.isNullOrBlank()) return incoming
-    return runCatching {
-        JsonArray(
-            Json.parseToJsonElement(existing).jsonArray + Json.parseToJsonElement(incoming).jsonArray
-        ).toString()
-    }.getOrElse { incoming }
-}
 
 private fun String.toJsonStringValue(): String = buildString {
     append('"')

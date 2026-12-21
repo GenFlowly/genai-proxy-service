@@ -9,6 +9,11 @@ import com.genflowly.models.isPdfAttachmentMediaType
 import com.genflowly.models.normalizeAttachmentMediaType
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -64,6 +69,25 @@ fun parseGeneratedArtifacts(json: String?): List<AttachmentRef> {
         }
     }.getOrElse { emptyList() }
 }
+
+/**
+ * A turn's generated_artifacts so far ([existing], a JSON array or null) plus
+ * the files in [incoming] it doesn't hold yet, by artifact_id, in arrival
+ * order. The same file can arrive more than once: a Tools step's files stream
+ * when it ends, and a durable run's last event sends the turn's whole list
+ * again (after a recovery, the only place the files made before it arrive).
+ * A malformed [incoming] keeps [existing].
+ */
+fun mergeGeneratedArtifacts(existing: String?, incoming: String): String {
+    val held = existing?.let { runCatching { jsonParser.parseToJsonElement(it).jsonArray }.getOrNull() }.orEmpty()
+    val added = runCatching { jsonParser.parseToJsonElement(incoming).jsonArray }.getOrNull()
+        ?: return existing ?: incoming
+    val ids = mutableSetOf<String>()
+    return JsonArray((held + added).filter { file -> artifactIdOf(file)?.let(ids::add) ?: true }).toString()
+}
+
+private fun artifactIdOf(file: JsonElement): String? =
+    ((file as? JsonObject)?.get("artifact_id") as? JsonPrimitive)?.contentOrNull
 
 fun Message.toConversationMessage(): ConversationMessage =
     ConversationMessage(
