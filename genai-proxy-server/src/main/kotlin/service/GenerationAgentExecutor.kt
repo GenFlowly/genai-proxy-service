@@ -1,17 +1,18 @@
 package com.genflowly.service
 
 import com.genflowly.EmbeddingConstants
-import com.genflowly.config.AppConfig
 import com.genflowly.models.AIGenerateResult
 import com.genflowly.models.AIVendor
+import com.genflowly.models.AccountClass
+import com.genflowly.models.AccountTier
 import com.genflowly.models.CustomerAIProviderConfig
 import com.genflowly.models.ResolvedAgent
 import com.genflowly.models.SystemKeyKind
 import com.genflowly.models.SystemKeyTier
 import com.genflowly.models.toCredentialKey
 import com.genflowly.models.toProviderString
+import com.genflowly.models.retrieval.ModelUsage
 import com.genflowly.providers.RetrievalServerClient
-import com.genflowly.repository.CustomerProfileRepository
 import kotlinx.coroutines.CancellationException
 import mu.KotlinLogging
 
@@ -41,7 +42,8 @@ class CustomerAIFailoverException(
  * the platform keys of the [platformKeys] pool when their profile says
  * PAYGO, on the keys of their tier (FREE or PAID) and ANY; ADMIN_PANEL
  * accounts run on every platform key, since admin operations are ours to
- * pay for. Anyone else (BYOK, or no class yet) never touches the pool.
+ * pay for. Anyone else (BYOK, or no class yet) never touches the pool. The
+ * class comes from [accounts], the in-process cache the chat path reads.
  *
  * Customer keys run on ONE provider, the customer's primary (their priority-1
  * key, else the key they added first), so the content of a background task
@@ -66,7 +68,7 @@ class GenerationAgentExecutor(
     private val customerCredentialsService: CustomerCredentialsService,
     private val requestAgentSeeds: RequestAgentSeeds,
     private val platformKeys: PlatformKeyPool,
-    private val customerProfileRepository: CustomerProfileRepository,
+    private val accounts: CustomerAccountCache,
     private val retrievalServerClient: RetrievalServerClient,
     /** Skips the generation of a PAYGO FREE customer at a FREE cap. */
     private val paygoCaps: PaygoCapService? = null,
@@ -265,10 +267,16 @@ class GenerationAgentExecutor(
             durable = !candidate.systemKey
         )
         candidate.platformKeyId?.let { keyId ->
-            if ((result.inputTokens ?: 0) > 0 || (result.outputTokens ?: 0) > 0) {
+            // Calls the retrieval server ran on keys its own pool picked are on those keys already.
+            val other = result.onOtherKeys
+            fun share(total: Int?, elsewhere: (ModelUsage) -> Int) = total?.let { (it - other.sumOf(elsewhere)).coerceAtLeast(0) }
+            val input = share(result.inputTokens) { it.inputTokens }
+            val output = share(result.outputTokens) { it.outputTokens }
+            if ((input ?: 0) > 0 || (output ?: 0) > 0) {
                 keyUsage?.record(
-                    keyId, candidate.aiVendor, candidate.model,
-                    result.inputTokens, result.outputTokens, result.tokensReadFromCache, result.tokensWrittenToCache
+                    keyId, candidate.aiVendor, candidate.model, input, output,
+                    share(result.tokensReadFromCache) { it.tokensReadFromCache },
+                    share(result.tokensWrittenToCache) { it.tokensWrittenToCache },
                 )
             }
         }
@@ -306,17 +314,17 @@ class GenerationAgentExecutor(
     }
 
     /**
-     * The platform-key tier a keyless customer runs on, from the profile row
-     * the auth path reads too: PAYGO customers their `tier` (PAID, else
-     * FREE), ADMIN_PANEL accounts every key (ANY). Null for everyone else —
-     * BYOK, or a profile without `accountClass` — so they never run on
-     * platform keys.
+     * The platform-key tier a keyless customer runs on, from [accounts] (no
+     * read while the cached entry lives): ADMIN_PANEL accounts every key
+     * (ANY), PAYGO customers their tier (PAID, else FREE). Null for everyone
+     * else — BYOK, no class yet, no profile — so they never run on platform
+     * keys.
      */
     private suspend fun platformTier(customerId: String): SystemKeyTier? {
-        val profile = customerProfileRepository.getCustomerProfileByCustomerId(customerId) ?: return null
-        if (profile["client"]?.s() == AppConfig.CLIENT_ADMIN_PANEL) return SystemKeyTier.ANY
-        if (profile[ACCOUNT_CLASS_ATTRIBUTE]?.s() != PAYGO) return null
-        return if (profile[TIER_ATTRIBUTE]?.s() == SystemKeyTier.PAID.name) SystemKeyTier.PAID else SystemKeyTier.FREE
+        val account = accounts.accountOf(customerId)
+        if (account.adminPanel) return SystemKeyTier.ANY
+        if (account.accountClass != AccountClass.PAYGO) return null
+        return if (account.tier == AccountTier.PAID) SystemKeyTier.PAID else SystemKeyTier.FREE
     }
 
     /**
@@ -342,9 +350,6 @@ class GenerationAgentExecutor(
     private companion object {
         /** Keys tried across vendors for one generation on platform keys. */
         const val MAX_PLATFORM_ATTEMPTS = 5
-        const val ACCOUNT_CLASS_ATTRIBUTE = "accountClass"
-        const val TIER_ATTRIBUTE = "tier"
-        const val PAYGO = "PAYGO"
     }
 
     private fun emptyResult() = AIGenerateResult(

@@ -81,14 +81,13 @@ fun Route.registerAttachmentRoutes(
                     )
                 )
             } catch (e: SerializationException) {
-                logger.error("Malformed CreateAttachment request: {}", e.message, e)
-                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT, detail = e.message)
+                logger.warn("Malformed CreateAttachment request ({})", e.javaClass.simpleName)
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             } catch (e: BadRequestException) {
                 // Ktor 3 wraps body conversion failures (bad JSON, missing sizeBytes)
-                logger.warn("Malformed CreateAttachment request: {}", e.message)
-                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT, detail = e.message)
+                logger.warn("Malformed CreateAttachment request ({})", e.javaClass.simpleName)
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             } catch (e: Exception) {
-                logger.error("Unexpected error creating attachment upload URL: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }
@@ -132,7 +131,6 @@ fun Route.registerAttachmentRoutes(
 
                 call.respond(GetAttachmentUrlResponse(attachmentId = attachmentId, url = url))
             } catch (e: Exception) {
-                logger.error("Unexpected error creating attachment view URL: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }

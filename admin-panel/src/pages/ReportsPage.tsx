@@ -275,7 +275,6 @@ export default function ReportsPage() {
             width="wide"
             status={openCount > 0 ? <StatusPill kind="warn">{openCount} open</StatusPill> : undefined}
             knowledge={KNOWLEDGE}
-            legacy={false}
             data-testid="reports-page"
         >
             <div className={styles.tabs} role="tablist" aria-label="Report status">

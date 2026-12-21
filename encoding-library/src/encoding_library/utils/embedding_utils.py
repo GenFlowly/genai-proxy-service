@@ -1,10 +1,12 @@
+import functools
 import hashlib
 import logging
 import math
+import sys
 import threading
 from collections import OrderedDict
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from encoding_library.utils.paygo import LimitReached, NoPlatformKey
 from encoding_library.utils.platform_keys import report_failure as report_platform_key_failure
@@ -370,27 +372,120 @@ def _embed_voyage_with_usage(encoder: Any, chunks: List[str]) -> Tuple[List[List
     return vectors, (total_tokens if saw_tokens else None), calls
 
 
+# OpenAIEmbeddings sends at most this many tokens per request
+# (langchain_openai.embeddings.base.MAX_TOKENS_PER_REQUEST), read from the
+# module when it has it.
+_OPENAI_MAX_TOKENS_PER_REQUEST = 300_000
+
+
+def _openai_encoder_class() -> Any:
+    """langchain_openai's OpenAIEmbeddings when that package is loaded, else
+    None: an encoder can only be one once it is, so a Voyage-only process
+    never pays the import."""
+    module = sys.modules.get("langchain_openai")
+    return getattr(module, "OpenAIEmbeddings", None) if module is not None else None
+
+
+def _openai_embedding_usage(encoder: Any, texts: List[str]) -> Tuple[Optional[int], int]:
+    """
+    The tokens and requests of OpenAIEmbeddings.embed_documents(texts).
+    OpenAI bills an embedding by its input tokens (the response's
+    usage.prompt_tokens), which langchain_openai's wrapper drops, so they
+    are counted here with tiktoken, the tokenizer the wrapper itself sends:
+    the model's encoding (cl100k_base when tiktoken doesn't know the model),
+    newlines as spaces for the *001 models, each text cut into pieces of at
+    most embedding_ctx_length tokens. Requests follow the wrapper's
+    batching: at most chunk_size pieces and _OPENAI_MAX_TOKENS_PER_REQUEST
+    tokens per request, plus one for the empty-input vector a text with no
+    tokens gets. With check_embedding_ctx_length off the wrapper sends the
+    texts as they are, chunk_size per request. The encoding is the one the
+    wrapper loaded a moment before, so counting reads no file. Returns
+    (None, requests) when tiktoken can't count.
+    """
+    chunk_size = max(int(getattr(encoder, "chunk_size", None) or 1000), 1)
+    try:
+        import tiktoken
+        model_name = getattr(encoder, "tiktoken_model_name", None) or encoder.model
+        try:
+            encoding = tiktoken.encoding_for_model(model_name)
+        except KeyError:
+            encoding = tiktoken.get_encoding("cl100k_base")
+        special = {
+            name: value for name, value in (
+                ("allowed_special", getattr(encoder, "allowed_special", None)),
+                ("disallowed_special", getattr(encoder, "disallowed_special", None)),
+            ) if value is not None
+        }
+        newlines_as_spaces = str(encoder.model).endswith("001")
+        counts = []
+        for text in texts:
+            if newlines_as_spaces:
+                text = text.replace("\n", " ")
+            counts.append(len(encoding.encode(text, **special) if special else encoding.encode_ordinary(text)))
+    except Exception as e:
+        logger.warning("OpenAI embedding tokens not counted (%s)", type(e).__name__)
+        return None, max(math.ceil(len(texts) / chunk_size), 1)
+
+    if not getattr(encoder, "check_embedding_ctx_length", True):
+        return sum(counts), max(math.ceil(len(texts) / chunk_size), 1)
+
+    ctx = max(int(getattr(encoder, "embedding_ctx_length", None) or 8191), 1)
+    pieces = [min(ctx, n - start) for n in counts for start in range(0, n, ctx)]
+    max_tokens = getattr(
+        sys.modules.get("langchain_openai.embeddings.base"), "MAX_TOKENS_PER_REQUEST", _OPENAI_MAX_TOKENS_PER_REQUEST
+    )
+    requests = 0
+    i = 0
+    while i < len(pieces):
+        batch_tokens = 0
+        end = i
+        for j in range(i, min(i + chunk_size, len(pieces))):
+            if batch_tokens + pieces[j] > max_tokens:
+                if end == i:
+                    end = j + 1
+                break
+            batch_tokens += pieces[j]
+            end = j + 1
+        requests += 1
+        i = end
+    if any(n == 0 for n in counts) and not getattr(encoder, "skip_empty", False):
+        requests += 1
+    return sum(counts), max(requests, 1)
+
+
 def _record_embedding_usage_safe(
     customer_id: Optional[str], vendor: Optional[str], model: Optional[str], total_tokens: Optional[int],
     calls: int = 1, platform_key_id: Optional[str] = None,
+    count_usage: Optional[Callable[[], Tuple[Optional[int], int]]] = None,
 ) -> None:
+    """Prices one create_embeddings call from the catalog and records it
+    (usage_tracking.record_embedding_usage): at once in a Lambda, off the
+    caller's thread in a server, so an embedding on the chat path (a search,
+    a memory recall) waits on no catalog read or usage write. count_usage,
+    when given, counts the (tokens, requests) there instead of the caller.
+    Best-effort."""
     if not customer_id or not vendor or not model:
         return
-    try:
-        from encoding_library.utils.embedding_pricing import get_embedding_cost_per_mtok
-        from encoding_library.utils.usage_tracking import record_embedding_usage
-        cost_per_mtok = get_embedding_cost_per_mtok(vendor, model)
-        cost_usd = (
-            (total_tokens / 1_000_000) * cost_per_mtok
-            if total_tokens is not None and cost_per_mtok is not None
-            else None
-        )
-        record_embedding_usage(
-            customer_id, vendor, model, total_tokens, cost_usd,
-            request_count=calls, platform_key_id=platform_key_id,
-        )
-    except Exception:
-        logger.warning("Failed to record embedding usage (customer=%s)", customer_id, exc_info=True)
+    from encoding_library.utils import usage_tracking
+
+    def record() -> None:
+        try:
+            from encoding_library.utils.embedding_pricing import get_embedding_cost_per_mtok
+            tokens, requests = count_usage() if count_usage is not None else (total_tokens, calls)
+            cost_per_mtok = get_embedding_cost_per_mtok(vendor, model)
+            cost_usd = (
+                (tokens / 1_000_000) * cost_per_mtok
+                if tokens is not None and cost_per_mtok is not None
+                else None
+            )
+            usage_tracking.record_embedding_usage(
+                customer_id, vendor, model, tokens, cost_usd,
+                request_count=requests, platform_key_id=platform_key_id,
+            )
+        except Exception:
+            logger.warning("Failed to record embedding usage (customer=%s)", customer_id, exc_info=True)
+
+    usage_tracking.submit_usage_write(record)
 
 
 def create_embeddings(
@@ -400,16 +495,16 @@ def create_embeddings(
     Creates embeddings for the provided chunks using the specified encoder.
     Returns a list of chunks (dicts with vector, text, index).
 
-    customer_id, when given, enables Cost and Usage tracking: for hosted
-    encoders (Voyage) the vendor's real token usage is captured by bypassing
-    the langchain wrapper's embed_documents() (which discards it) in favor of
-    calling the same underlying client directly. OpenAI embeddings are NOT
-    instrumented yet — langchain_openai's wrapper does its own token-aware
-    length-safe batching (_get_len_safe_embeddings) that would be risky to
-    reimplement just for usage capture; a future pass could add tiktoken-based
-    estimation instead of bypassing it. Local sentence-transformer models have
-    no cost and are never instrumented. An encoder built on a platform key
-    (platform_key_of) adds the call to that key's usage too.
+    customer_id, when given, enables Cost and Usage tracking for hosted
+    encoders, both vendors alike (customer rollup, FREE cap counters, and a
+    platform key's usage when the encoder was built on one, platform_key_of).
+    Voyage: the vendor's real token usage, captured by bypassing the
+    langchain wrapper's embed_documents() (which discards it) in favor of
+    calling the same underlying client directly. OpenAI: langchain_openai's
+    wrapper does its own token-aware length-safe batching, so it embeds as
+    it is and its tokens and requests are counted with tiktoken the way it
+    splits them (_openai_embedding_usage). Local sentence-transformer models
+    have no cost and are never instrumented.
     """
     if not chunks:
         return []
@@ -420,6 +515,7 @@ def create_embeddings(
     model: Optional[str] = None
     total_tokens: Optional[int] = None
     calls = 1
+    count_usage: Optional[Callable[[], Tuple[Optional[int], int]]] = None
 
     is_voyage_langchain = False
     try:
@@ -427,6 +523,7 @@ def create_embeddings(
         is_voyage_langchain = isinstance(encoder, VoyageAIEmbeddings)
     except ImportError:
         pass
+    openai_class = _openai_encoder_class()
 
     platform_key_id = platform_key_of(encoder)
     try:
@@ -437,16 +534,19 @@ def create_embeddings(
             vendor, model = "VOYAGE", encoder.model
             embeddings, total_tokens = encoder._call_with_usage([chunks], input_type="document")
             embeddings = embeddings[0]
+        elif openai_class is not None and isinstance(encoder, openai_class):
+            vendor, model = "OPENAI", encoder.model
+            embeddings = retry_call(encoder.embed_documents, chunks, operation="embedding")
+            count_usage = functools.partial(_openai_embedding_usage, encoder, list(chunks))
         else:
-            # OpenAI hosted + local sentence-transformer path: native langchain
-            # API, no usage capture (see docstring).
+            # Local sentence-transformer path: no vendor, no cost.
             embeddings = retry_call(encoder.embed_documents, chunks, operation="embedding")
     except Exception as e:
         if platform_key_id:
             report_platform_key_failure(platform_key_id, e, "an embedding")
         raise
 
-    _record_embedding_usage_safe(customer_id, vendor, model, total_tokens, calls, platform_key_id)
+    _record_embedding_usage_safe(customer_id, vendor, model, total_tokens, calls, platform_key_id, count_usage)
 
     # Format result
     result = []

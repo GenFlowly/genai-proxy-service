@@ -2,12 +2,17 @@ package com.genflowly.service
 
 import com.genflowly.models.AIVendor
 import com.genflowly.models.ModelCatalogEntry
+import com.genflowly.models.OtherKeysUsage
 import com.genflowly.models.retrieval.ModelUsage
 import io.mockk.coEvery
+import com.genflowly.observability.Metrics
+import io.micrometer.prometheusmetrics.PrometheusConfig
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 
 /** A turn with a helper or a For each vendor on another model: each part at its own model's rates. */
@@ -69,5 +74,23 @@ class TurnCostTest {
         val helper = ModelUsage("xai", "grok-4.3", 0, 0, reasoningTokens = 100_000)
         // Own 400k × $2 + helper 100k × $20.
         assertEquals(2.8, costs.computeTurnReasoningCostUsd(AIVendor.OPENAI, "gpt-5.4-nano", 500_000, listOf(helper)))
+    }
+
+    @Test
+    fun `calls on other platform keys are summed and priced at their models, without adding to the cost metrics`() = runTest {
+        val registry = PrometheusMeterRegistry(PrometheusConfig.DEFAULT)
+        Metrics.init(registry, service = "test-svc")
+        val parts = listOf(
+            ModelUsage("xai", "grok-4.3", inputTokens = 100_000, outputTokens = 50_000, tokensReadFromCache = 10, tokensWrittenToCache = 5),
+            ModelUsage("openai", "gpt-5.4-nano", inputTokens = 1_000_000, outputTokens = 0),
+        )
+
+        // xai: 0.1M × $10 + 0.05M × $20 = $2; openai: 1M × $1 = $1.
+        assertEquals(OtherKeysUsage(1_100_000, 50_000, 10, 5, 3.0), costs.otherKeysUsage(parts))
+        assertNull(costs.otherKeysUsage(emptyList()))
+        assertNull(costs.otherKeysUsage(listOf(ModelUsage("xai", "grok-unpriced", 10, 1)))!!.costUsd)
+        val scraped = registry.scrape()
+        assertFalse("llm_cost_usd_total" in scraped, scraped)
+        assertFalse("llm_cost_unpriced_total" in scraped, scraped)
     }
 }

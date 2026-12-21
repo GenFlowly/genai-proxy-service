@@ -106,11 +106,6 @@ fun Route.registerSaveAIConfigPreferencesRoutes(
 
                 call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
             } catch (e: Exception) {
-                logger.error(
-                    "Unexpected error in SaveAIConfigPreferences controller: {}",
-                    e.message,
-                    e
-                )
                 call.respondInternalError(e)
             }
 

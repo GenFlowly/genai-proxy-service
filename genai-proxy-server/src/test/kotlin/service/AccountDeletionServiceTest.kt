@@ -176,6 +176,24 @@ class AccountDeletionServiceTest {
     }
 
     @Test
+    fun `a PAYGO customer's platform cluster gets the customer back after the vectors, before the row goes`() = runTest {
+        val assignments = mockk<com.genflowly.repository.PlatformVectorDbAssignmentRepository>()
+        coEvery { assignments.release("CU1") } returns "SAKcluster000001"
+        val withAssignments = AccountDeletionService(
+            jobs, runner, purge, profiles, s3, documents, retrieval, auth0, AppScope(), versions, vectorDbAssignments = assignments,
+        ) { now }
+
+        withAssignments.run(job(stage = STAGE_DISCONNECTED))
+
+        coVerifyOrder {
+            retrieval.deleteCustomerVectors("CU1")
+            jobs.recordStage(account(), STAGE_VECTORS, any())
+            assignments.release("CU1")
+            purge.deleteCustomerPartition("CU1", DynamoDBConstants.CUSTOMER_VECTOR_DB_CONFIG_TABLE, null)
+        }
+    }
+
+    @Test
     fun `a resumed job skips the stages it finished`() = runTest {
         service.run(job(stage = STAGE_VECTORS))
 

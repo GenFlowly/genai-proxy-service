@@ -30,7 +30,8 @@ import { WebSearchUsageSettings } from './components/usage/WebSearchUsageSetting
 import { ToolsSettings } from './components/ToolsSettings'
 import { ConnectorsSettings } from './components/ConnectorsSettings'
 import { DeveloperSettings } from './components/DeveloperSettings'
-import { findSettingsLocation } from './settingsNav'
+import { findSettingsLocation, isByokPath, SETTINGS_HOME } from './settingsNav'
+import { useIsPaygo } from '../../hooks/usePaygo'
 import { SettingsHeaderInfo, SettingsShellContext } from './SettingsShellContext'
 import { SentryRoutes } from '../../observability/SentryRoutes'
 import styles from './SettingsPage.module.scss'
@@ -39,8 +40,8 @@ const SETTINGS_SIDEBAR_WIDTH_STORAGE_KEY = 'settings_sidebar_width_rem'
 
 /** Old URLs → their pages in the regrouped menu. */
 const REDIRECTS: Record<string, string> = {
-    '': '/settings/profile/account',
-    profile: '/settings/profile/account',
+    '': SETTINGS_HOME,
+    profile: SETTINGS_HOME,
     byok: '/settings/byok/llm-keys',
     ai: '/settings/byok/llm-keys',
     'ai/vendor-keys': '/settings/byok/llm-keys',
@@ -63,6 +64,9 @@ export default function SettingsPage(): React.ReactElement {
     const { setLeftSidebarExpanded } = useLayout()
     const [infoOpen, setInfoOpen] = useState(false)
     const [header, setHeader] = useState<SettingsHeaderInfo | null>(null)
+    // A PAYGO customer adds no keys: the BYOK pages send them to Settings home.
+    const paygo = useIsPaygo()
+    const byok = (page: React.ReactElement) => paygo ? <Navigate to={SETTINGS_HOME} replace /> : page
 
     const openInfo = useCallback(() => setInfoOpen(true), [])
     const closeInfo = useCallback(() => setInfoOpen(false), [])
@@ -115,16 +119,20 @@ export default function SettingsPage(): React.ReactElement {
                         <div className={styles.contentInner}>
                             <SentryRoutes>
                                 {Object.entries(REDIRECTS).map(([from, to]) => (
-                                    <Route key={from || 'index'} path={from || '/'} element={<Navigate to={to} replace />} />
+                                    <Route
+                                        key={from || 'index'}
+                                        path={from || '/'}
+                                        element={<Navigate to={paygo && isByokPath(to) ? SETTINGS_HOME : to} replace />}
+                                    />
                                 ))}
                                 <Route path="profile/account" element={<AccountSettings />} />
                                 <Route path="profile/privacy" element={<PrivacySettings />} />
                                 <Route path="profile/blocked" element={<BlockedUsersSettings />} />
                                 <Route path="profile/delete" element={<DeleteDataSettings />} />
-                                <Route path="byok/llm-keys" element={<AISettings />} />
-                                <Route path="byok/embedding-keys" element={<EmbeddingKeysSettings />} />
-                                <Route path="byok/vector-db" element={<VectorDBSettings />} />
-                                <Route path="byok/web-search" element={<WebSearchToolSettings />} />
+                                <Route path="byok/llm-keys" element={byok(<AISettings />)} />
+                                <Route path="byok/embedding-keys" element={byok(<EmbeddingKeysSettings />)} />
+                                <Route path="byok/vector-db" element={byok(<VectorDBSettings />)} />
+                                <Route path="byok/web-search" element={byok(<WebSearchToolSettings />)} />
                                 <Route path="defaults/agents" element={<DefaultsSettings />} />
                                 <Route path="defaults/memory" element={<LearnedFactsSettings />} />
                                 <Route path="defaults/search-index" element={<ChatIndexingSettings />} />
@@ -136,7 +144,7 @@ export default function SettingsPage(): React.ReactElement {
                                 <Route path="developer" element={<DeveloperSettings />} />
                                 <Route path="tools" element={<SettingsFrame page="tools"><ToolsSettings /></SettingsFrame>} />
                                 <Route path="connectors" element={<SettingsFrame page="connectors"><ConnectorsSettings /></SettingsFrame>} />
-                                <Route path="*" element={<Navigate to="/settings/profile/account" replace />} />
+                                <Route path="*" element={<Navigate to={SETTINGS_HOME} replace />} />
                             </SentryRoutes>
                         </div>
                     </ScrollArea>

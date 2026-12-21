@@ -84,14 +84,15 @@ describe('EmbeddingKeysSettings', () => {
         expect(screen.getByTestId('embedding-keys-VOYAGE-status-pill')).toHaveTextContent('Not set');
     });
 
-    test('a stored key that cannot embed shows Not set with the backend detail', async () => {
+    test('a stored key that cannot embed shows Not set with the coded reason', async () => {
         mockGetEmbeddingKeys.mockResolvedValue({
             statuses: [
                 {
                     vendor: EmbeddingVendor.OPENAI,
                     isAPIKeyValid: false,
                     status: APIKeyStatus.INVALID,
-                    detail: 'This key cannot access embedding models — update its permissions, or save a key that can.',
+                    code: 'KEY_EMBEDDING_KEY_CANNOT_EMBED',
+                    params: { vendor: 'OPENAI' },
                 },
                 { vendor: EmbeddingVendor.VOYAGE, isAPIKeyValid: false, status: APIKeyStatus.NOT_SET },
             ],
@@ -101,7 +102,7 @@ describe('EmbeddingKeysSettings', () => {
 
         await waitFor(() =>
             expect(screen.getByTestId('embedding-key-problem-OPENAI')).toHaveTextContent(
-                'OpenAI: This key cannot access embedding models'
+                'Your OpenAI key cannot run embeddings'
             )
         );
         expect(screen.getByTestId('embedding-keys-OPENAI-status-pill')).toHaveTextContent('Not set');

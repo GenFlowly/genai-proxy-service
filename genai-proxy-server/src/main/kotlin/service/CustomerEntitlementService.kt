@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import com.genflowly.DynamoDBConstants.AI_VENDOR_KEY
+import com.genflowly.models.AccountClass
 import com.genflowly.models.CustomerEntitlements
 import com.genflowly.models.EmbeddingVendor
 import com.genflowly.providers.SearchNotConfiguredException
@@ -30,14 +31,26 @@ class CustomerEntitlementService(
     private val customerProfileRepository: CustomerProfileRepository,
     private val customerCredentialsRepository: CustomerCredentialsRepository,
     private val embeddingModelCatalogRepository: EmbeddingModelCatalogRepository,
+    /** Class and tier; without it every customer's flags come from their own credentials only. */
+    private val accounts: CustomerAccountCache? = null,
 ) {
 
     /**
      * The customer's entitlements. A profile saved before the flags existed
-     * gets them derived from its credentials and stored on first read.
+     * gets them derived from its credentials and stored on first read. A
+     * PAYGO customer indexes and searches on the platform's embedding keys
+     * and vector DB clusters, so those two flags are on for them whatever
+     * they stored (the stored flags stay what their own credentials allow).
+     * While PAYGO is off everyone gets the stored flags, with no class lookup.
      */
     suspend fun get(customerId: String): CustomerEntitlements =
-        customerProfileRepository.getEntitlements(customerId) ?: refresh(customerId)
+        withPlatform(customerId, customerProfileRepository.getEntitlements(customerId) ?: refresh(customerId))
+
+    private suspend fun withPlatform(customerId: String, stored: CustomerEntitlements): CustomerEntitlements {
+        val account = accounts?.takeIf { it.paygoEnabled }?.accountOf(customerId) ?: return stored
+        if (account.accountClass != AccountClass.PAYGO) return stored
+        return stored.copy(isVectorDbStoringEnabled = true, isEmbeddingCreationEnabled = true)
+    }
 
     /**
      * [get], or null when the flags can't be read. Callers then behave as if

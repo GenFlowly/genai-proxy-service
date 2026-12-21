@@ -192,8 +192,9 @@ struct EmbeddingKeyStatus: Codable, Equatable, Identifiable {
     var isAPIKeyValid: Bool
     var status: String
     var updateSuccessful: Bool?
-    /// Provider's own rejection message when validation fails.
-    var detail: String?
+    /// Why the key was refused or can't be used, as a server message code, and its params.
+    var code: String?
+    var params: [String: String]?
     var id: String { vendor }
     var isSet: Bool { status == APIKeyStatus.valid || isAPIKeyValid }
 }

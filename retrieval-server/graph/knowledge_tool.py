@@ -154,11 +154,21 @@ class SearchKnowledgeBaseTool(GraphTool):
                     "embedding API key in settings."
                 )
             )
-        except VectorDBNotConfigured:
+        except VectorDBNotConfigured as e:
             # Same degrade path: no stored vector DB means nothing to search.
             logger.warning(
                 "search_knowledge_base: no vector DB configured for customer=%s", context.customer_id
             )
+            if getattr(e, "code", None) == "NO_PLATFORM_KEY":
+                # A PAYGO customer no platform cluster serves right now:
+                # nothing for them to connect, so don't send them to settings.
+                return ToolResult(
+                    content=(
+                        "Knowledge base search is unavailable right now. Answer from the "
+                        "conversation alone and tell the user their knowledge base couldn't "
+                        "be searched this time."
+                    )
+                )
             return ToolResult(
                 content=(
                     "Knowledge base search is unavailable (no vector database "

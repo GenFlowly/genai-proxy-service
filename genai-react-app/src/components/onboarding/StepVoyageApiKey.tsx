@@ -7,6 +7,7 @@ import { EmbeddingVendor, getEmbeddingKeys, storeEmbeddingKey } from '../../serv
 import { OnboardingStepShell } from './OnboardingStepShell'
 import { OnboardingStepProps } from './OnboardingStep.types'
 import shellStyles from './OnboardingStepShell.module.scss'
+import { keyStatusText } from '../../utils/serverMessage'
 
 export function StepVoyageApiKey({ onBack, onNext, isLastStep, finishing }: OnboardingStepProps): React.ReactElement {
     const { t } = useTranslation()
@@ -51,7 +52,7 @@ export function StepVoyageApiKey({ onBack, onNext, isLastStep, finishing }: Onbo
             if (key) {
                 const response = await storeEmbeddingKey(token, EmbeddingVendor.VOYAGE, key)
                 if (!response.keyStatus.updateSuccessful) {
-                    setMessage(response.keyStatus.detail || response.keyStatus.status)
+                    setMessage(keyStatusText(response.keyStatus))
                     setMessageKind('error')
                     return
                 }
@@ -59,7 +60,7 @@ export function StepVoyageApiKey({ onBack, onNext, isLastStep, finishing }: Onbo
             if (hfToken) {
                 const response = await storeEmbeddingKey(token, EmbeddingVendor.HUGGINGFACE, hfToken)
                 if (!response.keyStatus.updateSuccessful) {
-                    setMessage(response.keyStatus.detail || response.keyStatus.status)
+                    setMessage(keyStatusText(response.keyStatus))
                     setMessageKind('error')
                     return
                 }

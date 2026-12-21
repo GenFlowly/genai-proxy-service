@@ -8,6 +8,8 @@ import com.genflowly.repository.VectorSyncPendingRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
+import java.time.Duration
+import java.time.Instant
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -15,8 +17,9 @@ import kotlin.test.assertEquals
 /**
  * The vector retry sweep: a due row is claimed before it runs, a stored (or
  * vanished) record's row is deleted, a failure leaves the row for the next
- * backed-off attempt, and permanent failures or the attempts cap stop
- * retrying while keeping the row (so the record stays keyword-findable).
+ * backed-off attempt, a FREE cap refusal waits for the cap's reset, and
+ * permanent failures or the attempts cap stop retrying while keeping the row
+ * (so the record stays keyword-findable).
  */
 class VectorRetryServiceTest {
 
@@ -106,6 +109,49 @@ class VectorRetryServiceTest {
         service.processDueRetries()
 
         coVerify { pending.startAttempt(any(), 1800L) }
+    }
+
+    @Test
+    fun `an embed refused at a FREE cap waits for the reset, and the retry after it stores the record`() = runTest {
+        val resetsAt = Instant.now().plus(Duration.ofHours(5))
+        due(memory, attempt = 1)
+        coEvery { memories.retryMemoryVector("CU1", "MEM#a") } throws
+            VectorEncodeException(429, "encode-memory failed: 429 LIMIT_REACHED", retryAt = resetsAt)
+
+        service.processDueRetries()
+
+        coVerify { pending.rescheduleRetry(memory, resetsAt) }
+        coVerify(exactly = 0) { pending.stopRetrying(any()) }
+        coVerify(exactly = 0) { pending.clear(any(), any(), any()) }
+
+        val afterReset = memory.copy(attempts = 1, dueAt = resetsAt.toString())
+        due(afterReset, attempt = 2)
+        coEvery { memories.retryMemoryVector("CU1", "MEM#a") } returns true
+
+        service.processDueRetries()
+
+        coVerify { pending.clear("CU1", PendingVectorType.MEMORY, "MEM#a") }
+    }
+
+    @Test
+    fun `a cap refusal on the last attempt stops retrying`() = runTest {
+        due(exchange, attempt = VectorRetryService.MAX_ATTEMPTS)
+        coEvery { conversations.retryExchange(any(), any(), any()) } throws
+            VectorEncodeException(429, "limit", retryAt = Instant.now().plusSeconds(3600))
+
+        service.processDueRetries()
+
+        coVerify { pending.stopRetrying(exchange) }
+        coVerify(exactly = 0) { pending.rescheduleRetry(any(), any()) }
+    }
+
+    @Test
+    fun `a reset waits at least the first backoff and at most 32 days`() {
+        val now = Instant.parse("2026-12-16T23:59:30Z")
+        assertEquals(Instant.parse("2026-12-17T00:00:00Z"), VectorRetryService.limitRetryAt(Instant.parse("2026-12-17T00:00:00Z"), now.minusSeconds(60)))
+        assertEquals(now.plusSeconds(60), VectorRetryService.limitRetryAt(Instant.parse("2026-12-17T00:00:00Z"), now))
+        assertEquals(now.plusSeconds(60), VectorRetryService.limitRetryAt(now.minusSeconds(3600), now))
+        assertEquals(now.plus(Duration.ofDays(32)), VectorRetryService.limitRetryAt(now.plus(Duration.ofDays(400)), now))
     }
 
     @Test

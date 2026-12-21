@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import com.genflowly.models.AIVendor
+import com.genflowly.models.OtherKeysUsage
 import com.genflowly.models.retrieval.ModelUsage
 import com.genflowly.observability.Metrics
 import com.genflowly.observability.metricVendor
@@ -53,18 +54,56 @@ class CostCalculationService(
     private val modelCatalogService: ModelCatalogService
 ) {
 
-    suspend fun computeCostUsd(vendor: AIVendor, model: String, usage: TokenUsageBreakdown): Double? {
+    suspend fun computeCostUsd(vendor: AIVendor, model: String, usage: TokenUsageBreakdown): Double? =
+        cost(vendor, model, usage, counted = true)
+
+    /**
+     * The tokens of [parts] (a turn's calls on platform keys other than its own, see
+     * [com.genflowly.models.Message.usageOnOtherKeys]) and their cost, each part at its model's rates; the cost
+     * is null when a part has no catalog pricing. Null for no parts. Those calls are already
+     * in the turn's cost, so nothing here adds to the cost metrics.
+     */
+    suspend fun otherKeysUsage(parts: List<ModelUsage>): OtherKeysUsage? {
+        if (parts.isEmpty()) return null
+        var costUsd: Double? = 0.0
+        for (part in parts) {
+            if (part.inputTokens == 0 && part.outputTokens == 0) continue
+            val partCost = cost(
+                AIVendor.of(part.vendor), part.model,
+                TokenUsageBreakdown(
+                    inputTokens = part.inputTokens,
+                    outputTokens = part.outputTokens,
+                    cacheReadTokens = part.tokensReadFromCache,
+                    tokensWrittenToCache = part.tokensWrittenToCache,
+                ),
+                counted = false,
+            )
+            costUsd = if (partCost == null) null else costUsd?.plus(partCost)
+        }
+        return OtherKeysUsage(
+            inputTokens = parts.sumOf { it.inputTokens.toLong() },
+            outputTokens = parts.sumOf { it.outputTokens.toLong() },
+            cacheReadTokens = parts.sumOf { it.tokensReadFromCache.toLong() },
+            cacheWriteTokens = parts.sumOf { it.tokensWrittenToCache.toLong() },
+            costUsd = costUsd?.let { (it * 1e10).roundToLong() / 1e10 },
+        )
+    }
+
+    /** [computeCostUsd]; [counted] adds the result to the cost metrics, as only a turn's own total does. */
+    private suspend fun cost(vendor: AIVendor, model: String, usage: TokenUsageBreakdown, counted: Boolean): Double? {
         if ((usage.inputTokens ?: 0) == 0 && (usage.outputTokens ?: 0) == 0) return null
 
         val entry = modelCatalogService.getCatalogEntry(vendor, model)
         if (entry?.inputCostPerMTok == null && entry?.outputCostPerMTok == null) {
-            // Alarmed on: these turns are silently missing from cost tracking.
-            Metrics.count(
-                "llm_cost_unpriced_total",
-                1.0,
-                "vendor" to vendor.metricVendor(), "model" to model,
-            )
-            logger.warn { "No catalog pricing for ${vendor.name}/$model — costUsd not computed" }
+            if (counted) {
+                // Alarmed on: these turns are silently missing from cost tracking.
+                Metrics.count(
+                    "llm_cost_unpriced_total",
+                    1.0,
+                    "vendor" to vendor.metricVendor(), "model" to model,
+                )
+                logger.warn { "No catalog pricing for ${vendor.name}/$model — costUsd not computed" }
+            }
             return null
         }
 
@@ -113,11 +152,13 @@ class CostCalculationService(
         val rounded = (cost * 1e10).roundToLong() / 1e10
         // One emission point covers every caller (non-streaming, streaming,
         // voice) — the exact-cost counter behind the spend dashboards/alarms.
-        Metrics.count(
-            "llm_cost_usd_total",
-            rounded,
-            "vendor" to vendor.metricVendor(), "model" to model,
-        )
+        if (counted) {
+            Metrics.count(
+                "llm_cost_usd_total",
+                rounded,
+                "vendor" to vendor.metricVendor(), "model" to model,
+            )
+        }
         return rounded
     }
 

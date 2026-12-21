@@ -12,6 +12,7 @@ import { getAiPreferences, subscribeAiPreferences } from '../../../stores/aiPref
 import { useHasOwnKeys } from '../../../hooks/useHasOwnKeys'
 import { PLATFORM_EMBEDDING_MODEL, chosenEmbeddingModel } from '../../../utils/embeddingModel'
 import { SettingsFrame } from './SettingsFrame'
+import { PaygoNotice } from '../../../components/common/PaygoNotice/PaygoNotice'
 import styles from './ChatIndexingSettings.module.scss'
 
 const keyReady = (status?: EmbeddingKeyStatus) => status?.status === APIKeyStatus.VALID || !!status?.isAPIKeyValid
@@ -79,6 +80,7 @@ export function ChatIndexingSettings(): React.ReactElement {
             statusText={statusText}
             status={<StatusPill kind={isOn ? 'ok' : 'unset'}>{statusText}</StatusPill>}
         >
+            <PaygoNotice />
             <SettingsCard title={t('settingsPage.searchIndex.card')}>
                 <ToggleRow
                     label={t('settingsPage.chatIndexing.indexChats')}

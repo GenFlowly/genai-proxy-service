@@ -269,7 +269,10 @@ private struct StepLlmApiKey: View {
                 auth.updateVendorApiKeyStatus(response.apiKeyStatus)
                 onNext()
             } else {
-                message = response.apiKeyStatus.detail ?? response.apiKeyStatus.status
+                message = serverMessageText(
+                    ServerMessage(code: response.apiKeyStatus.code, params: response.apiKeyStatus.params),
+                    fallback: response.apiKeyStatus.status ?? ""
+                )
                 messageKind = .error
             }
         } catch {
@@ -422,7 +425,7 @@ private struct StepVoyageApiKey: View {
     }
 
     private func fail(_ status: EmbeddingKeyStatus) {
-        message = status.detail ?? status.status
+        message = serverMessageText(ServerMessage(code: status.code, params: status.params), fallback: status.status)
         messageKind = .error
     }
 

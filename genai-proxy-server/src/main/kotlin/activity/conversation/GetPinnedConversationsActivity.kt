@@ -12,9 +12,6 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.auth.authenticate
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
-import org.slf4j.LoggerFactory
-
-private val logger = LoggerFactory.getLogger("GetPinnedConversationsRoute")
 
 fun Route.registerGetPinnedConversationsRoutes(
     customerProfileService: CustomerProfileService,
@@ -60,7 +57,6 @@ fun Route.registerGetPinnedConversationsRoutes(
 
                 call.respond(HttpStatusCode.OK, response)
             } catch (e: Exception) {
-                logger.error("Unexpected error in Get Pinned Conversations controller: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }

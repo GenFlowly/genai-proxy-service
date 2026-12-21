@@ -191,7 +191,6 @@ export default function AgentsPage() {
             title="Agents"
             subtitle={agentsQuery.data ? `${agents.length} System agents` : undefined}
             width="wide"
-            legacy={false}
             subBar={<SubBar title="Agents" crumb="System agents" count={agentsQuery.data ? agents.length : undefined} actions={[newAgent]} data-testid="agents-sub-bar" />}
             dock={dock}
             data-testid="agents-page"

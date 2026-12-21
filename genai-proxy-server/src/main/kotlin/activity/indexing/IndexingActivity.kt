@@ -8,6 +8,7 @@ import com.genflowly.models.api.ErrorResponse
 import com.genflowly.service.ConversationIndexingService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.utils.requireAuthenticatedCustomerId
+import com.genflowly.utils.redactedForLog
 import io.github.smiley4.ktoropenapi.delete
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.call
@@ -46,7 +47,7 @@ fun Route.registerIndexingRoutes(
                 val deleted = conversationIndexingService.deleteIndexedChats(customerId)
                 call.respond(HttpStatusCode.OK, DeleteIndexedChatsResponse(status = "success", deleted = deleted))
             } catch (e: Exception) {
-                logger.error("Error deleting indexed chats", e)
+                logger.error("Error deleting indexed chats", e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, SearchMessage.SEARCH_INDEXED_CHATS_DELETE_FAILED)
             }
         }

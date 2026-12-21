@@ -39,6 +39,7 @@ enum StorageSuffix {
     static let customerAgents = "customer_agents_cache"
     static let embeddingModels = "embedding_models_cache"
     static let cacheVersions = "cache_versions"
+    static let accountClass = "account_class"
 
     /// Deliberately global keys (no user data), like the web's.
     static let customerIdGlobal = "customerId"

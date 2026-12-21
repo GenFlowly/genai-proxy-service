@@ -30,8 +30,10 @@ suspend inline fun ApplicationCall.handleGenerationErrors(
     try {
         block()
     } catch (e: SerializationException) {
-        logger.error("Malformed {} request: {}", routeName, e.message, e)
-        respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT, detail = e.message)
+        // The parser's message names server classes and quotes the body (a prompt), so neither
+        // the log nor the response carries it.
+        logger.warn("Malformed {} request ({})", routeName, e.javaClass.simpleName)
+        respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
     } catch (e: com.genflowly.service.ContentBlockedException) {
         respondError(HttpStatusCode.UnprocessableEntity, e, ModerationMessage.MESSAGE_CONTENT_BLOCKED)
     } catch (e: com.genflowly.service.PaygoLimitReachedException) {
@@ -46,7 +48,6 @@ suspend inline fun ApplicationCall.handleGenerationErrors(
         logger.warn("Rejected {} request: {}", routeName, e.message)
         respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
     } catch (e: Exception) {
-        logger.error("Unexpected error in {} controller: {}", routeName, e.message, e)
         respondInternalError(e)
     }
 }

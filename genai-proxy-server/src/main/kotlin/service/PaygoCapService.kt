@@ -2,6 +2,7 @@ package com.genflowly.service
 
 import com.genflowly.messages.HasServerMessage
 import com.genflowly.messages.PaygoMessage
+import com.genflowly.messages.conflict
 import com.genflowly.messages.requireInput
 import com.genflowly.models.CustomerAccount
 import com.genflowly.models.api.FreeCaps
@@ -47,6 +48,10 @@ data class CapReached(val cap: FreeCap, val resetsAt: Instant)
  * The FREE caps: the limits admins set, each PAYGO FREE customer's
  * counters against them, and the check that stops a customer at a cap.
  *
+ * With PAYGO off ([enabled], from [CustomerAccountCache.paygoEnabled]) no
+ * one is capped: the check and the apps' usage return at once with no
+ * read, and the caps can't be changed.
+ *
  * The check costs a BYOK, PAID or unclassified customer no read at all:
  * their class comes from [CustomerAccountCache], which the auth path
  * fills. For a FREE customer it is one cached read: the counters (one
@@ -72,6 +77,9 @@ class PaygoCapService(
     private val counters = TtlCache<CounterKey, CapCounters>(countersTtl, 50_000, nanoTime)
     private val caps = TtlCache<String, FreeCaps>(limitsTtl, 1, nanoTime)
 
+    /** Whether PAYGO is on: off, nothing here caps anyone. */
+    val enabled: Boolean get() = accounts.paygoEnabled
+
     /** The caps in force: the saved ones, field by field over the defaults. A failed read serves the defaults. */
     suspend fun freeCaps(): FreeCaps = caps.getOrLoad(CAPS_KEY) {
         try {
@@ -88,6 +96,7 @@ class PaygoCapService(
     suspend fun limits(): PaygoLimitsResponse {
         val stored = repository.getLimits()
         return PaygoLimitsResponse(
+            enabled = enabled,
             free = capsOf(stored),
             defaults = DEFAULT_FREE_CAPS,
             configured = stored != null,
@@ -98,9 +107,10 @@ class PaygoCapService(
 
     /**
      * Saves [free] as the caps. This process applies them at once; other
-     * instances within 30 s.
+     * instances within 30 s. Refused with PAYGO_DISABLED while PAYGO is off.
      */
     suspend fun saveLimits(free: FreeCaps, adminCustomerId: String): PaygoLimitsResponse {
+        if (!enabled) conflict(PaygoMessage.PAYGO_DISABLED)
         requireUsd("usdPerDay", free.usdPerDay)
         requireUsd("usdPerMonth", free.usdPerMonth)
         requireInput(
@@ -110,14 +120,18 @@ class PaygoCapService(
         val updatedAt = clock().toString()
         repository.putLimits(free, adminCustomerId, updatedAt)
         caps.put(CAPS_KEY, free)
-        return PaygoLimitsResponse(free, DEFAULT_FREE_CAPS, configured = true, updatedAt = updatedAt, updatedBy = adminCustomerId)
+        return PaygoLimitsResponse(
+            enabled = true, free = free, defaults = DEFAULT_FREE_CAPS, configured = true,
+            updatedAt = updatedAt, updatedBy = adminCustomerId,
+        )
     }
 
     /**
      * The cap [customerId] reached, or null when they may run: always null,
-     * with no read, unless the customer is PAYGO FREE.
+     * with no read, while PAYGO is off or unless the customer is PAYGO FREE.
      */
     suspend fun check(customerId: String): CapReached? {
+        if (!enabled) return null
         if (!accounts.accountOf(customerId).isCapped) return null
         val now = clock()
         return try {
@@ -149,11 +163,11 @@ class PaygoCapService(
 
     /**
      * A PAYGO FREE customer's usage against the caps, for the apps; null for
-     * any other customer, or when the counters can't be read. Shares the
-     * check's caches.
+     * any other customer, while PAYGO is off, or when the counters can't be
+     * read. Shares the check's caches.
      */
     suspend fun usageFor(customerId: String, account: CustomerAccount): PaygoUsage? {
-        if (!account.isCapped) return null
+        if (!enabled || !account.isCapped) return null
         val now = clock()
         return try {
             coroutineScope {
@@ -171,7 +185,8 @@ class PaygoCapService(
     /**
      * Usage against the FREE caps of each of [customers], read now: one
      * BatchGetItem for all of them. Counters are kept for every customer,
-     * so a BYOK or PAID customer's usage shows too, with no cap reached.
+     * so a BYOK or PAID customer's usage shows too, with no cap reached; so
+     * does everyone's while PAYGO is off.
      */
     suspend fun currentUsage(customers: Map<String, CustomerAccount>): Map<String, PaygoUsage> {
         if (customers.isEmpty()) return emptyMap()
@@ -181,7 +196,7 @@ class PaygoCapService(
             val used = repository.getCounters(customers.keys, utcDay(now))
             val capsNow = inForce.await()
             customers.mapValues { (customerId, account) ->
-                usageOf(used[customerId] ?: CapCounters.ZERO, capsNow, now, capped = account.isCapped)
+                usageOf(used[customerId] ?: CapCounters.ZERO, capsNow, now, capped = enabled && account.isCapped)
             }
         }
     }

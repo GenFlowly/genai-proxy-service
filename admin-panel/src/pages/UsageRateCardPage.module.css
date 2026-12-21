@@ -5,6 +5,11 @@
     min-width: 0;
 }
 
+/* The field gives way; Save keeps its label's width. */
+.edit > button {
+    flex: none;
+}
+
 .field {
     flex: 1 1 180px;
     width: 180px;

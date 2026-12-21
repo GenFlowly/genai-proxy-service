@@ -68,10 +68,6 @@ fun Route.registerGetCustomerConversationsPaginatedRoutes(
                 call.respond(HttpStatusCode.OK, response)
 
             } catch (e: Exception) {
-                logger.error(
-                    "Unexpected error in GetCustomerConversationsPaginated controller: {}",
-                    e.message, e
-                )
                 call.respondInternalError(e)
             }
         }

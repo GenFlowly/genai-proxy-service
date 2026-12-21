@@ -16,6 +16,7 @@ import io.ktor.server.testing.testApplication
 import io.mockk.mockk
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -75,7 +76,7 @@ class RouteTableTest {
         listOf(
             "GET /api/v1/admin/system-api-keys",
             "POST /api/v1/admin/system-api-keys",
-            "DELETE /api/v1/admin/system-api-keys/{aiVendor}",
+            "GET /api/v1/admin/system-api-keys/models",
             "PATCH /api/v1/admin/system-api-keys/{keyId}",
             "POST /api/v1/admin/system-api-keys/{keyId}/validate",
             "POST /api/v1/admin/system-api-keys/{keyId}/rotate",
@@ -96,6 +97,10 @@ class RouteTableTest {
             "GET /api/v1/admin/vendor-allowlist/models",
             "POST /api/v1/admin/model-catalog/refresh",
         ).forEach { assertTrue(it in names, "$it missing from $names") }
+        listOf(
+            "POST /api/v1/admin/system-api-keys/config",
+            "DELETE /api/v1/admin/system-api-keys/{aiVendor}",
+        ).forEach { assertFalse(it in names, "$it is still routed") }
 
         val unhidden = adminRoutes.filter { route ->
             route.ancestors.mapNotNull { it.selector as? DocumentedRouteSelector }.none { it.documentation.hidden }

@@ -45,4 +45,5 @@ export const StorageSuffix = {
     customerAgents: 'customer_agents_cache',
     embeddingModels: 'embedding_models_cache',
     cacheVersions: 'cache_versions',
+    accountClass: 'account_class',
 } as const

@@ -7,11 +7,12 @@ import styles from './customers.module.css'
 
 /**
  * A customer's spend against the FREE caps: today's dollars over the daily cap with a meter, then
- * the month and today's requests. A PAID customer has no cap; a BYOK one runs on their own keys.
+ * the month and today's requests. A PAID customer has no cap; a BYOK one runs on their own keys,
+ * as every customer does while PAYGO is off.
  */
-export default function FreeUsage({ customer, compact = false }: { customer: AdminCustomer; compact?: boolean }) {
+export default function FreeUsage({ customer, paygoOn, compact = false }: { customer: AdminCustomer; paygoOn: boolean; compact?: boolean }) {
     const usage = customer.usage
-    if (customer.accountClass === 'BYOK') return <span className={table.muted}>Own keys</span>
+    if (!paygoOn || customer.accountClass === 'BYOK') return <span className={table.muted}>Own keys</span>
     if (customer.accountClass !== 'PAYGO') return <span className={table.muted}>—</span>
     if (!usage) return <span className={table.muted}>Usage unavailable</span>
     if (!isCapped(customer)) {

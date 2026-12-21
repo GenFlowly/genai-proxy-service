@@ -131,7 +131,6 @@ export default function UsageRateCardPage() {
             subtitle={`Web search · ${rateCount} rates`}
             status={<StatusPill kind="locked">{rateCount} rates</StatusPill>}
             knowledge={KNOWLEDGE}
-            legacy={false}
             data-testid="usage-rate-card-page"
         >
             {rateCard.isPending ? (

@@ -11,13 +11,10 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.auth.authenticate
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
-import org.slf4j.LoggerFactory
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.ConversationService
 import com.genflowly.service.ConversationAccessDeniedException
 import com.genflowly.utils.getAuthenticatedCustomerId
-
-private val logger = LoggerFactory.getLogger("GetConversationRoute")
 
 
 
@@ -73,11 +70,6 @@ fun Route.registerGetConversationRoutes(
             } catch (e: ConversationAccessDeniedException) {
                 call.respondMessage(HttpStatusCode.Forbidden, GeneralMessage.ACCESS_DENIED)
             } catch (e: Exception) {
-                logger.error(
-                    "Unexpected error in Get Conversation controller: {}",
-                    e.message,
-                    e
-                )
                 call.respondInternalError(e)
             }
         }

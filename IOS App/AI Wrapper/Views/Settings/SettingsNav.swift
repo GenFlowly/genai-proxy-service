@@ -50,6 +50,19 @@ enum SettingsNav {
         SettingsNavSection(key: "developer", labelKey: "settingsPage.nav.developer", icon: "edit", single: .developer)
     ]
 
+    /// The BYOK section: a PAYGO customer runs on the platform's providers and adds no keys.
+    static let byokSection = "byok"
+
+    /// The menu a customer sees: without the BYOK pages for PAYGO.
+    static func sections(paygo: Bool) -> [SettingsNavSection] {
+        paygo ? sections.filter { $0.key != byokSection } : sections
+    }
+
+    /// Whether `page` is one of the BYOK pages.
+    static func isByok(_ page: AppRouter.SettingsSection) -> Bool {
+        location(page)?.section.key == byokSection
+    }
+
     /// The section and page for a Settings page; nil for Tools and Connectors.
     static func location(_ page: AppRouter.SettingsSection) -> (section: SettingsNavSection, page: SettingsNavPage?)? {
         for section in sections {

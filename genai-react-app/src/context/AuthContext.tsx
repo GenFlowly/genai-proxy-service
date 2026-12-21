@@ -35,6 +35,7 @@ import {
     subscribeInstructions,
     upsertInstruction,
 } from '../stores/instructionsStore'
+import { replacePaygoAccount, setPaygoCustomer } from '../stores/paygoStore'
 
 const AuthContext = createContext<AuthContextType | null>(null)
 
@@ -97,6 +98,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
             localStorage.setItem('customerId', customerId)
             setAiPreferencesCustomer(customerId)
             setInstructionsCustomer(customerId)
+            setPaygoCustomer(customerId)
             // Vendor statuses were persisted here before the no-credential-caching
             // rule; logout clears all of localStorage, but an upgraded session that
             // never logs out would carry the orphan forever.
@@ -105,6 +107,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
             localStorage.removeItem('customerId')
             setAiPreferencesCustomer(null)
             setInstructionsCustomer(null)
+            setPaygoCustomer(null)
         }
     }, [customerId])
 
@@ -135,6 +138,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         setAiVendorAPIKeyStatusList([])
         setAiPreferencesCustomer(null)
         setInstructionsCustomer(null)
+        setPaygoCustomer(null)
         setVectorDBConfigStatusList([])
         setCacheVersions(null)
 
@@ -200,6 +204,9 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
 
                         if (onboardData.aiConfigPreferences && onboardData.customerId) {
                             replaceAiPreferences(onboardData.customerId, onboardData.aiConfigPreferences)
+                        }
+                        if (onboardData.customerId) {
+                            replacePaygoAccount(onboardData.customerId, onboardData)
                         }
                         if (onboardData.vectorDBConfigStatusList) {
                             setVectorDBConfigStatusList(onboardData.vectorDBConfigStatusList);

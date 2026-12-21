@@ -32,7 +32,7 @@ from encoding_library.observability import (
     setup_logging,
     track,
 )
-from encoding_library.utils.vector_db import VectorDBNotConfigured, get_milvus_client
+from encoding_library.utils.vector_db import VectorDBNotConfigured, get_milvus_client, is_platform_client
 from handlers.http_metrics import track_http_status
 from services.content_logging import default_log_level
 
@@ -138,7 +138,13 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         ):
             return _response(400, {"error": "conversationId is invalid"})
 
-        client = get_milvus_client(customer_id)
+        client = get_milvus_client(customer_id, assign=False)
+        if is_platform_client(client):
+            # Platform clusters hold only shared collections, never the
+            # legacy per-customer ones this purge is about.
+            action = "delete_conversation" if conversation_id is not None else "drop_collections"
+            count("vector_purge_total", operation=action, status="ok")
+            return _response(200, {"action": action, "collections": [], "deleted": 0, "dropped": []})
 
         if conversation_id is not None:
             action = "delete_conversation"

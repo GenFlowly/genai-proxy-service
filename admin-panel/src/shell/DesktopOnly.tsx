@@ -39,7 +39,7 @@ export default function DesktopOnly({ title, subject, aside, children }: Desktop
     }
 
     return (
-        <AdminPage title={title} legacy={false}>
+        <AdminPage title={title}>
             <SettingsCard aria-label="Desktop screen needed" data-testid="desktop-only-notice">
                 <div className={styles.notice}>
                     <Icon src={ICONS.STEPS} size={24} className={styles.icon} />

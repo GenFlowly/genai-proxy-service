@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { Breadcrumbs, PillButton, ScrollArea, pageHeaderStyles } from '@genflowly/component-library'
 import Navbar from '../../components/navbar/Navbar'
+import { PaygoNotice } from '../../components/common/PaygoNotice/PaygoNotice'
 import MobileHeader from '../../components/widgets/MobileHeader/MobileHeader'
 import { useAuth } from '../../context/AuthContext'
 import { useLayout } from '../../context/LayoutContext'
@@ -85,6 +86,7 @@ export default function NewMemoryPage(): React.ReactElement {
             <div className={styles.layout}>
                 <ScrollArea className={styles.main} data-testid="new-memory">
                     <div className={`${styles.detail} ${styles.narrowForm}`}>
+                        <PaygoNotice />
                         <div className={styles.fieldRow}>
                             <div className={styles.field}>
                                 <label className={styles.fieldLabel} htmlFor="new-memory-where">{t('memoryPage.newMemory.appliesIn')}</label>

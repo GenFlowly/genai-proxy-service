@@ -218,7 +218,9 @@ def resolve_credentials(customer_id: str, provider: str) -> dict:
 
     For a PAYGO or admin-panel account (see the module docstring): the FREE
     cap check first, then their own key, else a platform key of their tier
-    from the pool as PooledCredentials, else NoPlatformKey."""
+    from the pool as PooledCredentials, else NoPlatformKey. While PAYGO is
+    off every customer is unclassified (paygo.account_of reads nothing):
+    their own key only."""
     account = paygo.account_of(customer_id)
     tier = account.platform_tier
     if tier is not None:

@@ -498,5 +498,205 @@
       "summary": "One LLM vendor's calls are failing >10% of the time (vendor label says which) — vendor outage, exhausted quota, or a bad stored key; distinct from our own 5xx."
     },
     "labels": { "severity": "warning", "service": "retrieval-server" }
+  },
+  {
+    "uid": "platform-key-invalid-prod",
+    "title": "A platform key went INVALID (vendor 401)",
+    "ruleGroup": "genflowly-production",
+    "folderUID": "genflowly-production",
+    "orgID": 1,
+    "condition": "C",
+    "data": [
+      {
+        "refId": "A",
+        "relativeTimeRange": { "from": 300, "to": 0 },
+        "datasourceUid": "__PROM_DS_UID__",
+        "model": {
+          "refId": "A",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "intervalMs": 1000,
+          "maxDataPoints": 43200,
+          "expr": "sum(increase(platform_key_invalidated_total{app=~\"genai-.*-production\"}[5m])) > 0"
+        }
+      },
+      {
+        "refId": "B",
+        "relativeTimeRange": { "from": 0, "to": 0 },
+        "datasourceUid": "__expr__",
+        "model": { "refId": "B", "type": "reduce", "expression": "A", "reducer": "last" }
+      },
+      {
+        "refId": "C",
+        "relativeTimeRange": { "from": 0, "to": 0 },
+        "datasourceUid": "__expr__",
+        "model": {
+          "refId": "C",
+          "type": "threshold",
+          "expression": "B",
+          "conditions": [
+            { "evaluator": { "params": [-1e308], "type": "gt" }, "operator": { "type": "and" }, "query": { "params": ["C"] }, "reducer": { "type": "last", "params": [] }, "type": "query" }
+          ]
+        }
+      }
+    ],
+    "noDataState": "OK",
+    "execErrState": "Error",
+    "for": "0s",
+    "annotations": {
+      "summary": "A vendor refused a platform key (401) in the last 5 minutes and it was marked INVALID: it serves nothing until an admin rotates it. Admin panel > System API keys shows which key and why (keyLast4 and the redacted reason)."
+    },
+    "labels": { "severity": "critical", "service": "genai-proxy-server" }
+  },
+  {
+    "uid": "kms-decrypt-errors-prod",
+    "title": "KMS decrypt failures",
+    "ruleGroup": "genflowly-production",
+    "folderUID": "genflowly-production",
+    "orgID": 1,
+    "condition": "C",
+    "data": [
+      {
+        "refId": "A",
+        "relativeTimeRange": { "from": 300, "to": 0 },
+        "datasourceUid": "__PROM_DS_UID__",
+        "model": {
+          "refId": "A",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "intervalMs": 1000,
+          "maxDataPoints": 43200,
+          "expr": "sum(increase(kms_decrypt_total{result=\"error\",app=~\"genai-.*-production\"}[5m])) > 0"
+        }
+      },
+      {
+        "refId": "B",
+        "relativeTimeRange": { "from": 0, "to": 0 },
+        "datasourceUid": "__expr__",
+        "model": { "refId": "B", "type": "reduce", "expression": "A", "reducer": "last" }
+      },
+      {
+        "refId": "C",
+        "relativeTimeRange": { "from": 0, "to": 0 },
+        "datasourceUid": "__expr__",
+        "model": {
+          "refId": "C",
+          "type": "threshold",
+          "expression": "B",
+          "conditions": [
+            { "evaluator": { "params": [-1e308], "type": "gt" }, "operator": { "type": "and" }, "query": { "params": ["C"] }, "reducer": { "type": "last", "params": [] }, "type": "query" }
+          ]
+        }
+      }
+    ],
+    "noDataState": "OK",
+    "execErrState": "Error",
+    "for": "0s",
+    "annotations": {
+      "summary": "KMS Decrypt failed in the last 5 minutes (proxy or retrieval server). Every request that needs an uncached secret fails until it recovers: check the KMS key, its grants and the Fly IAM user. Backend Services > Secrets cache (KMS)."
+    },
+    "labels": { "severity": "critical", "service": "genai-proxy-server" }
+  },
+  {
+    "uid": "admin-p95-budget-prod",
+    "title": "Admin API p95 over its latency budget",
+    "ruleGroup": "genflowly-production",
+    "folderUID": "genflowly-production",
+    "orgID": 1,
+    "condition": "C",
+    "data": [
+      {
+        "refId": "A",
+        "relativeTimeRange": { "from": 600, "to": 0 },
+        "datasourceUid": "__PROM_DS_UID__",
+        "model": {
+          "refId": "A",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "intervalMs": 1000,
+          "maxDataPoints": 43200,
+          "expr": "label_replace(histogram_quantile(0.95, sum by (le) (rate(ktor_http_server_requests_seconds_bucket{app=\"genai-proxy-server-production\", route=~\".*/api/v1/admin/.*\", route!~\".*/api/v1/admin/customers/usage.*\", method=\"GET\"}[5m]))) > 0.25, \"budget\", \"admin list 250ms\", \"\", \"\") or label_replace(histogram_quantile(0.95, sum by (le) (rate(ktor_http_server_requests_seconds_bucket{app=\"genai-proxy-server-production\", route=~\".*/api/v1/admin/.*\", route!~\".*/api/v1/admin/(system-api-keys|system-api-keys/\\\\{keyId\\\\}/(validate|rotate)|model-catalog/refresh)$\", method=~\"POST|PUT|PATCH|DELETE\"}[5m]))) > 0.3, \"budget\", \"admin mutation 300ms\", \"\", \"\") or label_replace(histogram_quantile(0.95, sum by (le) (rate(ktor_http_server_requests_seconds_bucket{app=\"genai-proxy-server-production\", route=~\".*/api/v1/admin/customers/usage.*\"}[5m]))) > 0.4, \"budget\", \"customer usage 400ms\", \"\", \"\")"
+        }
+      },
+      {
+        "refId": "B",
+        "relativeTimeRange": { "from": 0, "to": 0 },
+        "datasourceUid": "__expr__",
+        "model": { "refId": "B", "type": "reduce", "expression": "A", "reducer": "last" }
+      },
+      {
+        "refId": "C",
+        "relativeTimeRange": { "from": 0, "to": 0 },
+        "datasourceUid": "__expr__",
+        "model": {
+          "refId": "C",
+          "type": "threshold",
+          "expression": "B",
+          "conditions": [
+            { "evaluator": { "params": [-1e308], "type": "gt" }, "operator": { "type": "and" }, "query": { "params": ["C"] }, "reducer": { "type": "last", "params": [] }, "type": "query" }
+          ]
+        }
+      }
+    ],
+    "noDataState": "OK",
+    "execErrState": "Error",
+    "for": "10m",
+    "annotations": {
+      "summary": "An admin API class has been over its p95 budget for 10 minutes (the budget label names it): lists 250 ms, writes 300 ms (vendor-bound key checks and the catalog refresh excluded), customer usage 400 ms. Backend Services > Admin and platform keys."
+    },
+    "labels": { "severity": "warning", "service": "genai-proxy-server" }
+  },
+  {
+    "uid": "usage-rollup-write-errors-prod",
+    "title": "Usage writes failing",
+    "ruleGroup": "genflowly-production",
+    "folderUID": "genflowly-production",
+    "orgID": 1,
+    "condition": "C",
+    "data": [
+      {
+        "refId": "A",
+        "relativeTimeRange": { "from": 300, "to": 0 },
+        "datasourceUid": "__PROM_DS_UID__",
+        "model": {
+          "refId": "A",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "intervalMs": 1000,
+          "maxDataPoints": 43200,
+          "expr": "sum(increase(usage_rollup_write_total{result=\"error\",app=\"genai-proxy-server-production\"}[5m])) > 0"
+        }
+      },
+      {
+        "refId": "B",
+        "relativeTimeRange": { "from": 0, "to": 0 },
+        "datasourceUid": "__expr__",
+        "model": { "refId": "B", "type": "reduce", "expression": "A", "reducer": "last" }
+      },
+      {
+        "refId": "C",
+        "relativeTimeRange": { "from": 0, "to": 0 },
+        "datasourceUid": "__expr__",
+        "model": {
+          "refId": "C",
+          "type": "threshold",
+          "expression": "B",
+          "conditions": [
+            { "evaluator": { "params": [-1e308], "type": "gt" }, "operator": { "type": "and" }, "query": { "params": ["C"] }, "reducer": { "type": "last", "params": [] }, "type": "query" }
+          ]
+        }
+      }
+    ],
+    "noDataState": "OK",
+    "execErrState": "Error",
+    "for": "0s",
+    "annotations": {
+      "summary": "A usage write after a reply failed in the last 5 minutes (CustomerAIUsage rollup or cap counters, a developer key's rows, or a platform key's usage day): that usage is lost. The category label on usage_rollup_write_total names which. Backend Services > Admin and platform keys."
+    },
+    "labels": { "severity": "warning", "service": "genai-proxy-server" }
   }
 ]

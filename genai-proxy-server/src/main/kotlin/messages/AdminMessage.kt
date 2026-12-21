@@ -7,8 +7,6 @@ enum class AdminMessage(override val english: String) : ServerMessage {
     ADMIN_REQUEST_AGENT_MAPPING_NOT_FOUND("no mapping exists for {requestType}"),
     ADMIN_AI_VENDOR_UNKNOWN("Unknown AI vendor: {vendor}"),
     ADMIN_SYSTEM_API_KEY_NOT_FOUND("No system API key stored for vendor {vendor}"),
-    ADMIN_MODEL_BLANK("Model must not be blank"),
-    ADMIN_PRIORITY_TOO_LOW("Priority must be >= 1"),
     ADMIN_RATE_CARD_CATEGORY_UNKNOWN("Unknown category '{category}' — expected one of [{categories}]"),
     ADMIN_RATE_KEY_BLANK("rateKey must not be blank"),
     ADMIN_VENDOR_IDS_UNKNOWN("Unknown vendor id(s): {vendorIds}"),
@@ -36,4 +34,9 @@ enum class AdminMessage(override val english: String) : ServerMessage {
     ADMIN_KEY_NOT_ROTATABLE("A {status} key can't be rotated"),
     ADMIN_KEY_GRACE_DAYS_INVALID("graceDays must be between 0 and {max}"),
     ADMIN_KEY_USAGE_DAYS_INVALID("days must be between 1 and {max}"),
+    ADMIN_VECTOR_DB_ENDPOINT_INVALID("The endpoint must be the https address of a Zilliz cluster"),
+    ADMIN_VECTOR_DB_ENDPOINT_EXISTS("Cluster {keyId} already has this endpoint"),
+    ADMIN_VECTOR_DB_CLUSTER_IN_USE("{customers} customer(s) are assigned to this cluster, so it can't be retired"),
+    ADMIN_VECTOR_DB_CLUSTER_NOT_EMPTY("This cluster still holds {rows} row(s), so it can't be retired"),
+    ADMIN_VECTOR_DB_CLUSTER_UNCHECKED("This cluster can't be checked for rows right now, so it can't be retired yet. Try again shortly."),
 }

@@ -83,3 +83,59 @@
     margin: 4px 0 0;
     padding-left: 18px;
 }
+
+.planNotice {
+    margin: 0;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: $color-danger-subtle;
+    color: $color-text-primary;
+    font-size: 0.875rem;
+    line-height: 1.45;
+}
+
+.meters {
+    margin-top: 4px;
+}
+
+// One FREE limit: label, "used of cap", a thin bar, and when it resets
+.meterBlock {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+
+.meterLabel {
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: $color-text-muted;
+}
+
+.meterValue {
+    font-weight: 500;
+    color: $color-text-primary;
+    font-variant-numeric: tabular-nums;
+}
+
+.meter {
+    height: 6px;
+    overflow: hidden;
+    border-radius: 3px;
+    background: $color-surface-inset;
+}
+
+.meterFill {
+    display: block;
+    height: 100%;
+    background: $color-primary;
+}
+
+.meterFull .meterFill {
+    background: $color-danger;
+}
+
+.meterReset {
+    font-size: 0.75rem;
+    color: $color-text-muted;
+}

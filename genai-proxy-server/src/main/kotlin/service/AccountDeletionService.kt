@@ -50,7 +50,9 @@ class AccountDeletionRefusedException(
  *
  * Content goes before the vectors, so the encoding pipeline (which reloads
  * text from the source rows) can't store new vectors after the purge, and
- * the vectors go before the credentials that reach the customer's vector DB.
+ * the vectors go before the credentials that reach the customer's vector DB
+ * (their own, and the platform cluster assignment of a PAYGO customer,
+ * whose cluster gets the customer back).
  * A reply still generating when deletion starts can write after the content
  * stage, so content, credentials and files are swept once more
  * [FINAL_SWEEP_DELAY] after the request.
@@ -80,6 +82,8 @@ class AccountDeletionService(
     private val codingJobs: CodingJobsClient? = null,
     /** Resolved logins, forgotten once the profile row is gone so the account stops resolving here at once. */
     private val authCache: AuthCache? = null,
+    /** The platform vector DB cluster assignment, given back once the customer's vectors are gone. */
+    private val vectorDbAssignments: com.genflowly.repository.PlatformVectorDbAssignmentRepository? = null,
     private val clock: () -> Instant = Instant::now,
 ) : PurgeJobHandler {
     private val logger = LoggerFactory.getLogger(AccountDeletionService::class.java)
@@ -199,14 +203,18 @@ class AccountDeletionService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // The vector DB is the customer's own: its cluster may be gone or
-            // its credentials revoked. After enough attempts, finish without it.
+            // The customer's own cluster may be gone or its credentials
+            // revoked (a platform cluster is the platform's to keep up).
+            // After enough attempts, finish without it.
             if (job.attempts < VECTOR_ATTEMPTS) throw e
             warn(job, "vectors_not_deleted: the customer's vector DB could not be reached")
         }
     }
 
     private suspend fun deleteCredentials(customerId: String) {
+        vectorDbAssignments?.release(customerId)?.let {
+            logger.info("Released platform vector DB cluster {} of customer {}", it, customerId)
+        }
         for ((table, sortKey) in CREDENTIAL_PARTITIONS) purge.deleteCustomerPartition(customerId, table, sortKey)
     }
 

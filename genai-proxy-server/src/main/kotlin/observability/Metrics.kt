@@ -21,7 +21,7 @@ object Metrics {
 
     private val allowedDimensions = setOf(
         "operation", "status", "vendor", "model", "data_type",
-        "tool", "direction", "source", "result",
+        "tool", "direction", "source", "result", "kind", "category",
     )
 
     @Volatile

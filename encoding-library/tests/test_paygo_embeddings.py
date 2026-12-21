@@ -47,6 +47,7 @@ class Base(unittest.TestCase):
         self.reached = None
         self.rows = []
         patches = [
+            mock.patch.object(paygo, "PAYGO_ENABLED", True),
             mock.patch.object(vendor_keys, "_get_decrypted_key",
                               lambda customer_id, vendor: self.own_keys.get((customer_id, vendor))),
             mock.patch.object(vendor_keys, "_has_own_key",
@@ -62,6 +63,46 @@ class Base(unittest.TestCase):
         )
         platform_keys.set_default_pool(self.pool)
         self.addCleanup(platform_keys.set_default_pool, None)
+
+
+class SwitchOffTests(unittest.TestCase):
+    """PAYGO_ENABLED off: embedding keys resolve BYOK only, with no account
+    or cap read, whatever the customer's profile says."""
+
+    def setUp(self):
+        self.own_keys = {}
+        self.rows = [key_row("free", tier="FREE"), key_row("any", tier="ANY"), key_row("lite", tier="ANY", locked="voyage-3.5-lite")]
+        self.dynamo = mock.Mock(side_effect=AssertionError("no DynamoDB call while PAYGO is off"))
+        paygo.clear_caches()
+        self.addCleanup(paygo.clear_caches)
+        for patch in (
+            mock.patch.object(paygo, "PAYGO_ENABLED", False),
+            mock.patch.object(paygo, "_client", self.dynamo),
+            mock.patch.object(vendor_keys, "_get_decrypted_key",
+                              lambda customer_id, vendor: self.own_keys.get((customer_id, vendor))),
+            mock.patch.object(vendor_keys, "_has_own_key",
+                              lambda customer_id, vendor: (customer_id, vendor) in self.own_keys),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.pool = PlatformKeyPool(
+            dynamodb_client=FakeKeysDynamo(self.rows), decrypt=lambda c: f"plain-{c}", background=False,
+        )
+        platform_keys.set_default_pool(self.pool)
+        self.addCleanup(platform_keys.set_default_pool, None)
+
+    def test_own_key_or_none_never_the_pool(self):
+        with mock.patch.object(self.pool, "select") as select:
+            self.assertIsNone(vendor_keys.resolve_embedding_key("CU1", "voyage", "voyage-3.5"))
+            self.own_keys[("CU1", "VOYAGE")] = "own"
+            key = vendor_keys.resolve_embedding_key("CU1", "voyage", "voyage-3.5")
+        self.assertEqual((key.api_key, key.platform_key_id), ("own", None))
+        select.assert_not_called()
+        self.dynamo.assert_not_called()
+
+    def test_an_encode_keeps_the_model_asked_for(self):
+        self.assertEqual(vendor_keys.effective_embedding_model("CU1", "voyage", "voyage-3.5"), ("voyage", "voyage-3.5"))
+        self.dynamo.assert_not_called()
 
 
 class ResolveTests(Base):
@@ -162,6 +203,7 @@ class EncoderTests(Base):
         self.account = FREE
         encoder = self.encoder("CU1")
         with mock.patch.object(encoder, "_call_with_usage", return_value=([[[0.1]]], 40)), \
+                mock.patch.object(usage_tracking, "_IN_LAMBDA", True), \
                 mock.patch.object(usage_tracking, "record_embedding_usage") as record, \
                 mock.patch("encoding_library.utils.embedding_pricing.get_embedding_cost_per_mtok", return_value=None):
             embedding_utils.create_embeddings(["a"], encoder, customer_id="CU1")
@@ -194,6 +236,7 @@ class EncoderTests(Base):
 class UsageWriteTests(unittest.TestCase):
     def setUp(self):
         patches = [
+            mock.patch.object(paygo, "PAYGO_ENABLED", True),
             mock.patch.object(usage_tracking, "_IN_LAMBDA", True),
             mock.patch.object(usage_tracking, "_today_iso", lambda: "2026-12-16"),
         ]
@@ -217,6 +260,12 @@ class UsageWriteTests(unittest.TestCase):
             self.assertEqual(write["ExpressionAttributeNames"], {"#count": "requestCount", "#cost": "costUsd"})
             self.assertEqual(write["ExpressionAttributeValues"], {":n": 3, ":cost": Decimal("0.25")})
         self.keys.update_item.assert_not_called()
+
+    def test_with_paygo_off_no_cap_counter_is_written(self):
+        with mock.patch.object(paygo, "PAYGO_ENABLED", False):
+            usage_tracking.record_embedding_usage("CU1", "VOYAGE", "voyage-3.5", 120, 0.25, request_count=3)
+
+        self.assertEqual(set(self.by_key(self.usage)), {"2026-12-16#embedding#VOYAGE#voyage-3.5"})
 
     def test_an_unpriced_call_adds_requests_only(self):
         usage_tracking.record_embedding_usage("CU1", "VOYAGE", "voyage-3.5", 5, None)

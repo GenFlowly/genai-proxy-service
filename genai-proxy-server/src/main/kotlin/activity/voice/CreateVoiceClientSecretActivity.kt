@@ -17,6 +17,7 @@ import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import org.slf4j.LoggerFactory
+import com.genflowly.utils.SecretRedaction
 
 private val logger = LoggerFactory.getLogger("CreateVoiceClientSecretRoute")
 
@@ -74,12 +75,12 @@ fun Route.registerVoiceClientSecretRoutes(
             if (value == null) {
                 logger.info(
                     "Client-secret mint failed for customerId {}: {}",
-                    customerId, result.error
+                    customerId, SecretRedaction.redact(result.error)
                 )
                 if (result.missingKey) {
                     call.respondMessage(HttpStatusCode.UnprocessableEntity, VoiceMessage.VOICE_NO_OPENAI_KEY)
                 } else {
-                    call.respondMessage(HttpStatusCode.UnprocessableEntity, VoiceMessage.VOICE_CLIENT_SECRET_FAILED, detail = result.error)
+                    call.respondMessage(HttpStatusCode.UnprocessableEntity, VoiceMessage.VOICE_CLIENT_SECRET_FAILED)
                 }
                 return@post
             }

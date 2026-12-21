@@ -10,6 +10,8 @@ export interface FreeCaps {
 
 /** GET and PUT /admin/paygo-limits. */
 export interface PaygoLimitsResponse {
+    /** Whether PAYGO is on. Off, every customer uses their own keys with no limits, and no class, tier or cap can be changed. */
+    enabled: boolean
     /** The caps in force. */
     free: FreeCaps
     /** The caps that apply while no admin has saved any. */

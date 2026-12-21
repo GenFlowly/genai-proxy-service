@@ -71,7 +71,8 @@ enum APIClient {
                 if (200..<300).contains(http.statusCode) {
                     return (data, http)
                 }
-                if retryOnStatuses.contains(http.statusCode), attempt < retries {
+                // A FREE cap or no provider for the plan: a retry within seconds can't change it.
+                if retryOnStatuses.contains(http.statusCode), attempt < retries, !PaygoStore.isRefusal(ServerMessage(body: data)) {
                     try await Task.sleep(nanoseconds: UInt64(defaultBackoff * pow(2, Double(attempt)) * 1_000_000_000))
                     attempt += 1
                     continue

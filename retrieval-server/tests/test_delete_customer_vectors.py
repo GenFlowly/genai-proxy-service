@@ -7,7 +7,7 @@ from unittest.mock import patch
 from fastapi import HTTPException
 
 import routes.notes as notes_module
-from encoding_library.utils.vector_db import VectorDBNotConfigured
+from encoding_library.utils.vector_db import TenantGuardedClient, VectorDBNotConfigured
 from routes.notes import DeleteCustomerVectorsRequest, delete_customer_vectors
 
 
@@ -33,7 +33,7 @@ class _FakeMilvus:
 
 class DeleteCustomerVectorsTests(unittest.TestCase):
     def _run(self, client, customer_id="CU1"):
-        with patch.object(notes_module, "get_milvus_client", return_value=client):
+        with patch.object(notes_module, "get_milvus_clients_for_delete", return_value=[client]):
             return delete_customer_vectors(DeleteCustomerVectorsRequest(customer_id=customer_id))
 
     def test_deletes_the_customers_rows_from_every_shared_collection(self):
@@ -56,7 +56,7 @@ class DeleteCustomerVectorsTests(unittest.TestCase):
             "conversation_voyage_4_large", "memory_voyage_4_large", "CU1_conversation_minilm", "CU1_notes_minilm",
         ])
 
-        with patch.object(notes_module, "get_milvus_client", return_value=client):
+        with patch.object(notes_module, "get_milvus_clients_for_delete", return_value=[client]):
             result = delete_customer_vectors(
                 DeleteCustomerVectorsRequest(customer_id="CU1", data_type="conversation")
             )
@@ -75,7 +75,7 @@ class DeleteCustomerVectorsTests(unittest.TestCase):
         self.assertEqual(client.deletes, [])
 
     def test_no_vector_db_means_nothing_to_delete(self):
-        with patch.object(notes_module, "get_milvus_client", side_effect=VectorDBNotConfigured("none")):
+        with patch.object(notes_module, "get_milvus_clients_for_delete", side_effect=VectorDBNotConfigured("none")):
             result = delete_customer_vectors(DeleteCustomerVectorsRequest(customer_id="CU1"))
 
         self.assertEqual(result, {"status": "success", "deleted": {}, "dropped": []})
@@ -96,6 +96,48 @@ class DeleteCustomerVectorsTests(unittest.TestCase):
                     self._run(client, customer_id=bad)
                 self.assertEqual(raised.exception.status_code, 400)
                 self.assertEqual(client.dropped, [])
+
+
+class PlatformClusterDeleteTests(unittest.TestCase):
+    """A PAYGO customer's vectors on a shared platform cluster: only their
+    rows go, through the tenant guard, and nothing is dropped there."""
+
+    def test_only_the_customers_rows_go_from_a_platform_cluster(self):
+        platform = _FakeMilvus(["notes_voyage_4_large", "CU1_notes_minilm", "memory_voyage_4_large"])
+        guarded = TenantGuardedClient(platform, "CU1", "SAKcluster000001")
+
+        with patch.object(notes_module, "get_milvus_clients_for_delete", return_value=[guarded]):
+            result = delete_customer_vectors(DeleteCustomerVectorsRequest(customer_id="CU1"))
+
+        self.assertEqual(
+            [("notes_voyage_4_large", 'customer_id == "CU1"'), ("memory_voyage_4_large", 'customer_id == "CU1"')],
+            platform.deletes,
+        )
+        self.assertEqual(platform.dropped, [])
+        self.assertEqual(result["dropped"], [])
+
+    def test_own_and_platform_clusters_are_both_swept(self):
+        own = _FakeMilvus(["notes_voyage_4_large", "CU1_notes_minilm"])
+        platform = _FakeMilvus(["notes_voyage_4_large"])
+        clients = [own, TenantGuardedClient(platform, "CU1", "SAKcluster000001")]
+
+        with patch.object(notes_module, "get_milvus_clients_for_delete", return_value=clients):
+            result = delete_customer_vectors(DeleteCustomerVectorsRequest(customer_id="CU1"))
+
+        self.assertEqual(own.deletes, [("notes_voyage_4_large", 'customer_id == "CU1"')])
+        self.assertEqual(own.dropped, ["CU1_notes_minilm"])
+        self.assertEqual(platform.deletes, [("notes_voyage_4_large", 'customer_id == "CU1"')])
+        self.assertEqual(result["deleted"], {"notes_voyage_4_large": 6})
+
+    def test_an_unreachable_platform_cluster_is_an_error_so_the_caller_retries(self):
+        from encoding_library.utils.platform_vector_db import PlatformClusterUnavailable
+
+        with patch.object(notes_module, "get_milvus_clients_for_delete",
+                          side_effect=PlatformClusterUnavailable("gone")), \
+                self.assertRaises(HTTPException) as raised:
+            delete_customer_vectors(DeleteCustomerVectorsRequest(customer_id="CU1"))
+
+        self.assertEqual(raised.exception.status_code, 500)
 
 
 if __name__ == "__main__":

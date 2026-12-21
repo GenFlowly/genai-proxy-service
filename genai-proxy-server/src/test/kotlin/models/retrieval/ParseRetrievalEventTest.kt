@@ -164,6 +164,17 @@ class ParseRetrievalEventTest {
     }
 
     @Test
+    fun `usage carries the part that ran on other platform keys, and none from an older retrieval server`() {
+        val usage = parse(
+            """{"usage":{"input_tokens":30,"output_tokens":9,"total_tokens":39,""" +
+                """"by_model":{"xai/grok-4.3":{"input_tokens":10,"output_tokens":4}},""" +
+                """"other_keys":{"xai/grok-4.3":{"input_tokens":10,"output_tokens":4,"cache_read_tokens":2,"cache_creation_tokens":1}}}}"""
+        ) as StreamChunk.Usage
+        assertEquals(listOf(ModelUsage("xai", "grok-4.3", 10, 4, 2, 1)), usage.onOtherKeys)
+        assertEquals(emptyList<ModelUsage>(), (parse("""{"usage":{"input_tokens":3}}""") as StreamChunk.Usage).onOtherKeys)
+    }
+
+    @Test
     fun `usage carries the audio buckets and the vendor-named ones, dropping unusable names and counts`() {
         val usage = parse(
             """{"usage":{"input_tokens":400,"output_tokens":250,"total_tokens":650,""" +

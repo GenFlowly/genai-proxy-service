@@ -14,6 +14,7 @@ import com.genflowly.service.AccountDeletionService
 import com.genflowly.service.CustomerCredentialsService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.utils.requireAuthenticatedCustomerId
+import com.genflowly.utils.redactedForLog
 import io.github.smiley4.ktoropenapi.delete
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.call
@@ -85,7 +86,7 @@ fun Route.registerAccountRoutes(
             } catch (e: AccountDeletionRefusedException) {
                 call.respondError(HttpStatusCode.Forbidden, e, AccountMessage.ACCOUNT_DELETE_REFUSED)
             } catch (e: Exception) {
-                logger.error("Error deleting account", e)
+                logger.error("Error deleting account", e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, AccountMessage.ACCOUNT_DELETE_FAILED)
             }
         }
@@ -111,7 +112,7 @@ fun Route.registerAccountRoutes(
                 val removed = customerCredentialsService.deleteAllCredentials(customerId)
                 call.respond(HttpStatusCode.OK, DeleteCredentialsResponse(deleted = removed))
             } catch (e: Exception) {
-                logger.error("Error deleting credentials", e)
+                logger.error("Error deleting credentials", e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, KeyMessage.KEY_DELETE_ALL_FAILED)
             }
         }

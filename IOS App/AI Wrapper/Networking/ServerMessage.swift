@@ -69,7 +69,7 @@ nonisolated struct ServerMessage: Decodable, Equatable {
 nonisolated func serverMessageText(_ message: ServerMessage?, fallback: String = "") -> String {
     if let code = message?.code {
         let key = "serverMessages.\(code)"
-        let text = L(key, (message?.params ?? [:]).mapValues { $0 as CustomStringConvertible })
+        let text = L(key, LocalTime.params(message?.params ?? [:]).mapValues { $0 as CustomStringConvertible })
         if text != key {
             if let detail = message?.detail, !detail.isEmpty { return "\(text): \(detail)" }
             return text
@@ -77,4 +77,46 @@ nonisolated func serverMessageText(_ message: ServerMessage?, fallback: String =
     }
     if let english = message?.error, !english.isEmpty { return english }
     return fallback
+}
+
+/// UTC instants shown in the person's time zone (serverMessage.ts localTime): the time alone when
+/// it falls on today's local date ("4:00 PM"), else the date and time ("Jan 1, 4:00 PM").
+nonisolated enum LocalTime {
+    /// Params that carry a UTC instant (ISO-8601).
+    static let instantParams = ["resetsAt"]
+
+    static func params(_ params: [String: String]) -> [String: String] {
+        var local = params
+        for name in instantParams {
+            if let value = params[name] { local[name] = text(value) }
+        }
+        return local
+    }
+
+    /// `raw` in local time; text that is no time comes back as is.
+    static func text(_ raw: String, now: Date = Date(), calendar: Calendar = .current) -> String {
+        guard let date = parse(raw) else { return raw }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US")
+        formatter.timeZone = calendar.timeZone
+        formatter.dateFormat = calendar.isDate(date, inSameDayAs: now) ? "h:mm a" : "MMM d, h:mm a"
+        return formatter.string(from: date)
+    }
+
+    /// A server time: UTC, with or without a zone suffix or fractional seconds.
+    static func parse(_ raw: String) -> Date? {
+        var value = raw.trimmingCharacters(in: .whitespaces)
+        guard !value.isEmpty else { return nil }
+        if value.range(of: "(Z|[+-]\\d{2}:?\\d{2})$", options: [.regularExpression, .caseInsensitive]) == nil { value += "Z" }
+        // ISO8601DateFormatter reads at most milliseconds.
+        if let dot = value.firstIndex(of: "."), let end = value[dot...].firstIndex(where: { !$0.isNumber && $0 != "." }),
+           value.distance(from: dot, to: end) > 4 {
+            value = String(value[..<value.index(dot, offsetBy: 4)]) + value[end...]
+        }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: value) { return date }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: value)
+    }
 }

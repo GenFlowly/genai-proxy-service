@@ -74,7 +74,6 @@ fun Route.registerUnpinConversationRoutes(
                 logger.warn("Unauthorized conversation unpin attempt: {}", e.message)
                 call.respondError(HttpStatusCode.Forbidden, e, GeneralMessage.FORBIDDEN)
             } catch (e: Exception) {
-                logger.error("Unexpected error in Unpin Conversation controller: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }

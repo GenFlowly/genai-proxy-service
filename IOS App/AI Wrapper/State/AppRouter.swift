@@ -78,11 +78,17 @@ final class AppRouter: ObservableObject {
 
     func navigate(_ route: Route) {
         if route == .agents { agentsCategory = .conversation }
-        self.route = route
+        self.route = Self.allowed(route, paygo: PaygoStore.shared.isPaygo)
         hasEnteredPage = true
         isAppMenuOpen = false
         isMobileMenuOpen = false
         isRightSidebarOpen = false
+    }
+
+    /// Where `route` lands: a PAYGO customer adds no keys, so a BYOK page opens Settings home.
+    static func allowed(_ route: Route, paygo: Bool) -> Route {
+        if paygo, case .settings(let page) = route, SettingsNav.isByok(page) { return .settings(.account) }
+        return route
     }
 
     /// An L1 Menu pick: the page's L2 Menu comes next. The page you're already on stays as it was.

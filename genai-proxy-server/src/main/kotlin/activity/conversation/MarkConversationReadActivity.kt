@@ -14,9 +14,6 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.auth.authenticate
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
-import org.slf4j.LoggerFactory
-
-private val logger = LoggerFactory.getLogger("MarkConversationReadRoute")
 
 fun Route.registerMarkConversationReadRoutes(
     customerProfileService: CustomerProfileService,
@@ -58,7 +55,6 @@ fun Route.registerMarkConversationReadRoutes(
                 conversationService.markConversationRead(customerId, conversationId)
                 call.respond(HttpStatusCode.OK, mapOf("status" to "success"))
             } catch (e: Exception) {
-                logger.error("Unexpected error in Mark Conversation Read controller: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }

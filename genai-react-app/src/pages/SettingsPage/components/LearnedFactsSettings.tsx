@@ -11,6 +11,7 @@ import {
 import { getAiPreferences, subscribeAiPreferences } from '../../../stores/aiPreferencesStore'
 import { ICONS } from '../../../constants/icons'
 import { SettingsFrame } from './SettingsFrame'
+import { PaygoNotice } from '../../../components/common/PaygoNotice/PaygoNotice'
 import styles from './LearnedFactsSettings.module.scss'
 
 type MemorySwitch = 'memoryLearnFromChats' | 'memoryUseInReplies'
@@ -74,6 +75,7 @@ export function LearnedFactsSettings(): React.ReactElement {
             statusText={statusText}
             status={<StatusPill kind={learning ? 'ok' : 'unset'}>{statusText}</StatusPill>}
         >
+            <PaygoNotice />
             <SettingsCard title={t('settingsPage.deleteData.factsCard')} icon={ICONS.BRAIN}>
                 {SWITCHES.map(({ key, label }) => (
                     <ToggleRow

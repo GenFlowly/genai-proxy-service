@@ -15,9 +15,6 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.auth.authenticate
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
-import org.slf4j.LoggerFactory
-
-private val logger = LoggerFactory.getLogger("GetConversationMetaRoute")
 
 fun Route.registerGetConversationMetaRoutes(
     customerProfileService: CustomerProfileService,
@@ -69,7 +66,6 @@ fun Route.registerGetConversationMetaRoutes(
             } catch (e: ConversationAccessDeniedException) {
                 call.respondMessage(HttpStatusCode.Forbidden, GeneralMessage.ACCESS_DENIED)
             } catch (e: Exception) {
-                logger.error("Unexpected error in Get Conversation Meta controller: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }

@@ -20,9 +20,6 @@ import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import kotlinx.serialization.SerializationException
-import org.slf4j.LoggerFactory
-
-private val logger = LoggerFactory.getLogger("DeveloperApiKeysActivity")
 
 /**
  * Management endpoints for developer API keys.
@@ -52,7 +49,6 @@ fun Route.registerDeveloperApiKeysRoutes(
             } catch (e: SerializationException) {
                 call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             } catch (e: Exception) {
-                logger.error("Failed to create developer API key", e)
                 call.respondInternalError(e)
             }
         }
@@ -63,7 +59,6 @@ fun Route.registerDeveloperApiKeysRoutes(
                 val keys = developerApiKeyService.listKeys(customerId)
                 call.respond(ListDeveloperApiKeysResponse(keys = keys, totals = DeveloperApiKeyUsageTotals.of(keys)))
             } catch (e: Exception) {
-                logger.error("Failed to list developer API keys", e)
                 call.respondInternalError(e)
             }
         }
@@ -85,7 +80,6 @@ fun Route.registerDeveloperApiKeysRoutes(
                     call.respondMessage(HttpStatusCode.NotFound, KeyMessage.KEY_DEVELOPER_NOT_FOUND)
                 }
             } catch (e: Exception) {
-                logger.error("Failed to revoke developer API key", e)
                 call.respondInternalError(e)
             }
         }

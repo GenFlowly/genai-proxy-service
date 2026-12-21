@@ -6,7 +6,8 @@ import { Icon, MenuSearchField, PillButton, SidebarWidget } from '@genflowly/com
 import type { TreeMenuItem } from '@genflowly/component-library'
 import MobileMenuBody from '../../../components/widgets/MobileMenuBody/MobileMenuBody'
 import { ICONS } from '../../../constants/icons'
-import { SETTINGS_SECTIONS } from '../settingsNav'
+import { useIsPaygo } from '../../../hooks/usePaygo'
+import { settingsSectionsFor } from '../settingsNav'
 import styles from './SettingsSidebar.module.scss'
 
 interface SettingsSidebarProps {
@@ -27,14 +28,15 @@ export function SettingsSidebar({ onNavigate, menu = false }: SettingsSidebarPro
     const navigate = useNavigate()
     const location = useLocation()
     const [query, setQuery] = useState('')
+    const paygo = useIsPaygo()
 
-    const items: TreeMenuItem[] = useMemo(() => SETTINGS_SECTIONS.map(section => ({
+    const items: TreeMenuItem[] = useMemo(() => settingsSectionsFor(paygo).map(section => ({
         key: section.key,
         label: t(section.labelKey),
         icon: section.icon,
         path: section.path,
         children: section.pages?.map(page => ({ key: page.key, label: t(page.labelKey), path: page.path })),
-    })), [t])
+    })), [t, paygo])
 
     const supportHit = { key: 'support', label: t('settingsPage.nav.support'), icon: ICONS.CHAT_BUBBLE, path: '/support' }
 

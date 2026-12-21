@@ -314,7 +314,10 @@ async def _fetch_for_vendor(
         return VendorModelMetadata(provider=vendor.provider, models=models)
     except Exception as e:
         error, auth_failed = _describe_failure(e)
-        logger.warning("Failed to fetch model metadata for provider=%s: %s", vendor.provider, error)
+        # The vendor's reason can quote the key, so the log keeps only the
+        # status (or error type); the proxy redacts the full text.
+        status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else type(e).__name__
+        logger.warning("Failed to fetch model metadata for provider=%s (%s)", vendor.provider, status)
         return VendorModelMetadata(
             provider=vendor.provider, models=[], error=error, auth_failed=auth_failed
         )

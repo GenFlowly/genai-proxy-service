@@ -22,6 +22,7 @@ import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.GraphValidationException
 import com.genflowly.utils.bearerToken
 import com.genflowly.utils.requireAuthenticatedCustomerId
+import com.genflowly.utils.redactedForLog
 import io.github.smiley4.ktoropenapi.get
 import io.github.smiley4.ktoropenapi.post
 import io.ktor.http.ContentDisposition
@@ -178,7 +179,7 @@ private suspend fun handle(
     } catch (e: IllegalStateException) {
         call.respondError(HttpStatusCode.NotFound, e, AgentMessage.AGENT_NOT_FOUND)
     } catch (e: Exception) {
-        logger.error("Agent spec request failed for $customerId", e)
+        logger.error("Agent spec request failed for $customerId", e.redactedForLog())
         call.respondMessage(HttpStatusCode.InternalServerError, GeneralMessage.INTERNAL_ERROR)
     }
 }

@@ -116,7 +116,7 @@ class PaygoCapEnforcementTest {
         val credentials = mockk<CustomerCredentialsService>()
         val retrieval = mockk<com.genflowly.providers.RetrievalServerClient>()
         val profiles = mockk<CustomerProfileRepository>()
-        val executor = GenerationAgentExecutor(credentials, RequestAgentSeeds(), mockk(), profiles, retrieval, paygoCaps = caps)
+        val executor = GenerationAgentExecutor(credentials, RequestAgentSeeds(), mockk(), CustomerAccountCache(profiles), retrieval, paygoCaps = caps)
         val agent = ResolvedAgent(
             requestType = RequestType.CONVERSATION_TITLE, mapKey = "k", graphId = "GRP1",
             outputFormat = AgentOutputFormat.TEXT, modelPreference = AIConfig(AIVendor.OPENAI, "gpt-5"), maxTokens = 100

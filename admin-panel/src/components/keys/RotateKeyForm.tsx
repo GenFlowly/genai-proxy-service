@@ -7,6 +7,7 @@ import { shortDate } from '../../lib/format'
 import { useShell } from '../../shell/ShellContext'
 import { useToast } from '../../shell/ToastContext'
 import { useRefreshKeys } from './useKeyActions'
+import { isRefusedKey, useKeyFieldReset } from './useKeyFieldReset'
 import styles from './keys.module.css'
 
 const MIN_KEY_LENGTH = 8
@@ -31,6 +32,7 @@ export default function RotateKeyForm({ keyToRotate: key, vendorName, onCancel, 
     const [apiKey, setApiKey] = useState('')
     const [graceDays, setGraceDays] = useState(DEFAULT_GRACE_DAYS)
     const [saving, setSaving] = useState(false)
+    const { formRef, refused } = useKeyFieldReset(saving, 'rotate-key-api-key')
 
     const name = vendorName(key.aiVendor)
     const ready = apiKey.trim().length >= MIN_KEY_LENGTH && !saving
@@ -55,6 +57,10 @@ export default function RotateKeyForm({ keyToRotate: key, vendorName, onCancel, 
             await refresh(key.keyId)
             onRotated(rotated.key)
         } catch (error) {
+            if (isRefusedKey(error)) {
+                setApiKey('')
+                refused()
+            }
             showError(error, `Could not rotate ${key.label}`)
         } finally {
             setSaving(false)
@@ -62,7 +68,7 @@ export default function RotateKeyForm({ keyToRotate: key, vendorName, onCancel, 
     }
 
     return (
-        <form className={`${styles.inform} ${isPhone ? styles.phoneForm : ''}`} onSubmit={(event) => void submit(event)} data-testid={`rotate-form-${key.keyId}`}>
+        <form ref={formRef} className={`${styles.inform} ${isPhone ? styles.phoneForm : ''}`} onSubmit={(event) => void submit(event)} data-testid={`rotate-form-${key.keyId}`}>
             <span className={styles.formTitle}>{title}</span>
             <div className={styles.formRow}>
                 <InputTextWithHint

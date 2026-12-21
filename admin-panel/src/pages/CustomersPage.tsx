@@ -1,10 +1,10 @@
-import { FormEvent, KeyboardEvent, useState } from 'react'
+import { FormEvent, KeyboardEvent, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { MenuSearchField, PillButton, SettingsCard } from '@genflowly/component-library'
 import { queries } from '../api/queries'
 import { AdminCustomer } from '../models/customers.models'
-import { customerName, customerPath, customersKnowledge } from '../lib/customers'
+import { customerName, customerPath, customersKnowledge, isPaygoOn } from '../lib/customers'
 import { errorToastText } from '../shell/ToastContext'
 import { ClassChip, TierChip } from '../components/Chips'
 import CustomerDock from '../components/customers/CustomerDock'
@@ -27,17 +27,20 @@ const MATCHED_BY: Record<AdminCustomer['matchedBy'], string> = {
 /**
  * Admin › Customers: the PAYGO tiers card with the FREE caps, a lookup by exact email, username or
  * customer id, the customers it finds with their class, tier and FREE usage, and the selected one
- * in the dock with their details, usage and the class and tier change.
+ * in the dock with their details, usage and the class and tier change. While PAYGO is off the
+ * knowledge strip says so, the tiers card is gone, and nothing PAYGO can be changed.
  */
 export default function CustomersPage() {
     const queryClient = useQueryClient()
     const navigate = useNavigate()
     const { isPhone } = useShell()
     const limits = useQuery(queries.paygoLimits())
+    const paygoOn = isPaygoOn(limits.data)
     const lastSearch = useQuery(queries.lastCustomerSearch())
     const submitted = lastSearch.data ?? ''
     const [typed, setTyped] = useState<string | null>(null)
     const [selectedId, setSelectedId] = useState<string | null>(null)
+    const searchForm = useRef<HTMLFormElement>(null)
     const results = useQuery({ ...queries.customerLookup(submitted), enabled: submitted !== '' })
 
     const text = typed ?? submitted
@@ -53,6 +56,13 @@ export default function CustomersPage() {
         if (query === submitted) void results.refetch()
     }
 
+    // The library's search field blurs itself on Enter, which cancels the form's implicit submit.
+    const onSearchKey = (event: KeyboardEvent) => {
+        if (event.key !== 'Enter' || event.nativeEvent.isComposing || !(event.target instanceof HTMLInputElement)) return
+        event.preventDefault()
+        searchForm.current?.requestSubmit()
+    }
+
     const onRowKey = (event: KeyboardEvent, customer: AdminCustomer) => {
         if (event.target !== event.currentTarget) return
         if (event.key !== 'Enter' && event.key !== ' ') return
@@ -61,8 +71,8 @@ export default function CustomersPage() {
     }
 
     const searchRow = (
-        <form className={`${styles.searchRow} ${isPhone ? styles.searchPhone : ''}`} onSubmit={search} role="search" data-testid="customer-search-form">
-            <div className={styles.searchField}>
+        <form ref={searchForm} className={`${styles.searchRow} ${isPhone ? styles.searchPhone : ''}`} onSubmit={search} role="search" data-testid="customer-search-form">
+            <div className={styles.searchField} onKeyDownCapture={onSearchKey}>
                 <MenuSearchField
                     value={text}
                     onChange={setTyped}
@@ -115,7 +125,7 @@ export default function CustomersPage() {
                                 </td>
                                 <td><ClassChip accountClass={customer.accountClass} /></td>
                                 <td>{customer.accountClass === 'PAYGO' ? <TierChip tier={customer.tier ?? 'FREE'} /> : <span className={table.muted}>—</span>}</td>
-                                <td><FreeUsage customer={customer} /></td>
+                                <td><FreeUsage customer={customer} paygoOn={paygoOn} /></td>
                                 <td className={table.muted}>{MATCHED_BY[customer.matchedBy] ?? customer.matchedBy}</td>
                                 <td>
                                     <span className={table.acts}>
@@ -158,7 +168,7 @@ export default function CustomersPage() {
                     <span className={table.phoneMeta}>
                         <span className={table.mono}>{customer.customerId}</span>
                         <span>·</span>
-                        <FreeUsage customer={customer} compact />
+                        <FreeUsage customer={customer} paygoOn={paygoOn} compact />
                     </span>
                 </button>
             ))}
@@ -183,12 +193,11 @@ export default function CustomersPage() {
             title="Customers"
             subtitle={results.data ? `${customers.length} found` : 'Admin'}
             width="wide"
-            knowledge={customersKnowledge(limits.data?.free)}
-            legacy={false}
+            knowledge={customersKnowledge(limits.data?.free, paygoOn)}
             dock={!isPhone && selected ? <CustomerDock customer={selected} onOpen={() => navigate(customerPath(selected.customerId))} /> : undefined}
             data-testid="customers-page"
         >
-            <PaygoTiersCard />
+            {paygoOn && <PaygoTiersCard />}
             <SettingsCard aria-label="Customers" flush data-testid="customer-results">
                 {searchRow}
                 {list}

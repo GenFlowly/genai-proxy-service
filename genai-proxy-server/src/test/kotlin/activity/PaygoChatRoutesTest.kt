@@ -57,11 +57,11 @@ class PaygoChatRoutesTest {
     private val conversationService = mockk<ConversationService>(relaxed = true)
     private val keysTable = mockk<SystemApiKeysRepository>()
     private val pool = PlatformKeyPool(keysTable, mockk<KMSProvider>(), AppScope())
-    private val orchestrator = GenerationOrchestrator(
+    private fun orchestrator(paygoEnabled: Boolean) = GenerationOrchestrator(
         credentials, mockk(relaxed = true), conversationService, mockk(relaxed = true), mockk(relaxed = true),
         mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), AppScope(),
         mockk(relaxed = true), mockk(relaxed = true), entitlementServiceWith(),
-        chatKeys = ChatKeyResolver(credentials, CustomerAccountCache(profiles), pool),
+        chatKeys = ChatKeyResolver(credentials, CustomerAccountCache(profiles, paygoEnabled = paygoEnabled), pool),
     )
 
     init {
@@ -82,7 +82,8 @@ class PaygoChatRoutesTest {
     )
 
     /** The status and code each chat route answers [customerId] with. */
-    private fun answers(customerId: String, adminPanel: Boolean = false): List<Pair<HttpStatusCode, String?>> {
+    private fun answers(customerId: String, adminPanel: Boolean = false, paygoEnabled: Boolean = true): List<Pair<HttpStatusCode, String?>> {
+        val orchestrator = orchestrator(paygoEnabled)
         val profileService = mockk<CustomerProfileService>(relaxed = true)
         every { profileService.isAdminPanelToken(any()) } returns adminPanel
         val out = mutableListOf<Pair<HttpStatusCode, String?>>()
@@ -119,6 +120,13 @@ class PaygoChatRoutesTest {
     @Test
     fun `a BYOK turn without a key is still 400 GENERATION_API_KEY_NOT_FOUND`() {
         assertEquals(List(2) { HttpStatusCode.BadRequest to "GENERATION_API_KEY_NOT_FOUND" }, answers(BYOK))
+    }
+
+    @Test
+    fun `with PAYGO off a PAYGO turn without a key gets the BYOK 400, with no class read`() {
+        assertEquals(List(2) { HttpStatusCode.BadRequest to "GENERATION_API_KEY_NOT_FOUND" }, answers(FREE, paygoEnabled = false))
+        assertEquals(List(2) { HttpStatusCode.ServiceUnavailable to "NO_PLATFORM_KEY" }, answers(BYOK, adminPanel = true, paygoEnabled = false))
+        coVerify(exactly = 0) { profiles.getAccount(any()) }
     }
 
     @Test

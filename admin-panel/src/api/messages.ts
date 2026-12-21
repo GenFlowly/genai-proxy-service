@@ -24,8 +24,6 @@ const SERVER_MESSAGES: Record<string, string> = {
     ADMIN_REQUEST_AGENT_MAPPING_NOT_FOUND: 'No mapping exists for {requestType}',
     ADMIN_AI_VENDOR_UNKNOWN: 'Unknown AI vendor: {vendor}',
     ADMIN_SYSTEM_API_KEY_NOT_FOUND: 'No system API key stored for {vendor}',
-    ADMIN_MODEL_BLANK: 'Pick a model',
-    ADMIN_PRIORITY_TOO_LOW: 'Priority must be 1 or more',
     ADMIN_RATE_CARD_CATEGORY_UNKNOWN: "Unknown category '{category}'. Expected one of: {categories}",
     ADMIN_RATE_KEY_BLANK: 'The rate key must not be blank',
     ADMIN_VENDOR_IDS_UNKNOWN: 'Unknown vendor id(s): {vendorIds}',
@@ -57,6 +55,7 @@ const SERVER_MESSAGES: Record<string, string> = {
     PAYGO_TIER_INVALID: 'The tier must be FREE or PAID',
     PAYGO_CHANGE_EMPTY: 'Pick a class or a tier to change',
     PAYGO_LOOKUP_QUERY_INVALID: 'Search by an email, a username or a customer id of at most {max} characters',
+    PAYGO_DISABLED: 'PAYGO is off: every customer uses their own keys with no limits.',
     USAGE_RANGE_INVALID: 'Pick a range of at most {max} days that ends on or after it starts',
 
     REPORT_NOT_FOUND: 'Report not found',

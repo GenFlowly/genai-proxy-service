@@ -85,7 +85,7 @@ class PurgeVectorsTest(unittest.TestCase):
             set(self.milvus.deletes),
         )
         self.assertEqual([], self.milvus.dropped)
-        self.get_client.assert_called_once_with("CU1A")
+        self.get_client.assert_called_once_with("CU1A", assign=False)
 
     def test_dropping_takes_every_collection_of_the_customer_and_nothing_else(self):
         status, body = self.call({"customerId": "CU1A", "dropCollections": True})
@@ -98,6 +98,18 @@ class PurgeVectorsTest(unittest.TestCase):
         )
         self.assertIn("CU1AB_conversation_voyage_4_large", self.milvus.collections)
         self.assertIn("System_instructions_voyage_4_large", self.milvus.collections)
+
+    def test_a_platform_cluster_is_left_alone(self):
+        from encoding_library.utils.vector_db import TenantGuardedClient
+
+        self.get_client.return_value = TenantGuardedClient(self.milvus, "CU1A", "SAKcluster000001")
+        for body in ({"customerId": "CU1A", "dropCollections": True},
+                     {"customerId": "CU1A", "conversationId": "abc-123"}):
+            status, answer = self.call(body)
+            self.assertEqual(200, status)
+            self.assertEqual(([], 0), (answer["dropped"], answer["deleted"]))
+        self.assertEqual([], self.milvus.deletes)
+        self.assertEqual([], self.milvus.dropped)
 
     def test_both_actions_are_idempotent(self):
         self.call({"customerId": "CU1A", "dropCollections": True})

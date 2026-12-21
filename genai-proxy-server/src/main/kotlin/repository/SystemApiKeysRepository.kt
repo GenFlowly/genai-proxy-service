@@ -28,14 +28,19 @@ private val logger = KotlinLogging.logger {}
 
 /**
  * A status change asked of [SystemApiKeysRepository.transition]: the row
- * must be in one of [from]; it moves to [to] with [set] attributes written
- * and [remove] attributes dropped.
+ * must be in one of [from]; it moves to [to] with [set] (strings) and
+ * [setNumbers] attributes written and [remove] attributes dropped. With
+ * [requireNoAssignedCustomers], the row must also have no assigned
+ * customers (a VECTOR_DB cluster leaving service), so the change and an
+ * assignment, which needs the cluster ACTIVE, never both succeed.
  */
 data class SystemKeyTransition(
     val from: Set<SystemKeyStatus>,
     val to: SystemKeyStatus,
     val set: Map<String, String> = emptyMap(),
     val remove: Set<String> = emptySet(),
+    val setNumbers: Map<String, Long> = emptyMap(),
+    val requireNoAssignedCustomers: Boolean = false,
 )
 
 /**
@@ -44,7 +49,11 @@ data class SystemKeyTransition(
  * ALL). Every status change rewrites kindSort with the status. Status
  * changes are conditional on the status the caller read, so two admins (or
  * an admin and the vendor's 401) never overwrite each other. Plaintext keys
- * never reach this class: encryptedKey is the KMS ciphertext.
+ * never reach this class: encryptedKey is the KMS ciphertext. VECTOR_DB rows
+ * also carry encryptedEndpoint (ciphertext), endpointHint, assignedCustomers
+ * (kept with ADD by the encoding library's assignment and by
+ * [PlatformVectorDbAssignmentRepository]) and the heartbeat's
+ * collectionCount, rowCount and capacityCheckedAt.
  */
 class SystemApiKeysRepository(private val dynamoDbClient: DynamoDbClient) {
 
@@ -128,7 +137,7 @@ class SystemApiKeysRepository(private val dynamoDbClient: DynamoDbClient) {
      * when the row is missing or in another status.
      */
     suspend fun transition(keyId: String, aiVendor: String, change: SystemKeyTransition): SystemApiKey? =
-        update(keyId, change.from, change.to, aiVendor, change.set, change.remove)
+        update(keyId, aiVendor, change)
 
     /**
      * Rotation in one TransactWriteItems: a PutItem of [newRow]
@@ -138,7 +147,7 @@ class SystemApiKeysRepository(private val dynamoDbClient: DynamoDbClient) {
      */
     suspend fun rotate(newRow: SystemApiKey, oldKeyId: String, oldVendor: String, oldChange: SystemKeyTransition): Boolean =
         withContext(Dispatchers.IO) {
-            val update = updateParts(oldKeyId, oldChange.from, oldChange.to, oldVendor, oldChange.set, oldChange.remove)
+            val update = updateParts(oldKeyId, oldVendor, oldChange)
             try {
                 dynamoDbClient.transactWriteItems(
                     TransactWriteItemsRequest.builder().transactItems(
@@ -189,15 +198,9 @@ class SystemApiKeysRepository(private val dynamoDbClient: DynamoDbClient) {
         }
     }
 
-    private suspend fun update(
-        keyId: String,
-        from: Set<SystemKeyStatus>,
-        newStatus: SystemKeyStatus,
-        aiVendor: String,
-        set: Map<String, String>,
-        remove: Set<String>,
-    ): SystemApiKey? = withContext(Dispatchers.IO) {
-        val parts = updateParts(keyId, from, newStatus, aiVendor, set, remove)
+    private suspend fun update(keyId: String, aiVendor: String, change: SystemKeyTransition): SystemApiKey? =
+        withContext(Dispatchers.IO) {
+        val parts = updateParts(keyId, aiVendor, change)
         try {
             val response = dynamoDbClient.updateItem(
                 UpdateItemRequest.builder()
@@ -223,19 +226,14 @@ class SystemApiKeysRepository(private val dynamoDbClient: DynamoDbClient) {
         val values: Map<String, AttributeValue>,
     )
 
-    private fun updateParts(
-        keyId: String,
-        from: Set<SystemKeyStatus>,
-        newStatus: SystemKeyStatus,
-        aiVendor: String,
-        set: Map<String, String>,
-        remove: Set<String>,
-    ): UpdateParts {
+    private fun updateParts(keyId: String, aiVendor: String, change: SystemKeyTransition): UpdateParts {
+        val from = change.from
+        val newStatus = change.to
         require(from.isNotEmpty()) { "a conditional update needs at least one expected status" }
         val names = mutableMapOf("#status" to STATUS, "#keyId" to KEY_ID)
         val values = mutableMapOf<String, AttributeValue>()
         val sets = mutableListOf<String>()
-        val allSet = set + mapOf(
+        val allSet = change.set + mapOf(
             STATUS to newStatus.name,
             KIND_SORT to SystemApiKey.kindSortOf(aiVendor, newStatus, keyId),
         )
@@ -244,7 +242,12 @@ class SystemApiKeysRepository(private val dynamoDbClient: DynamoDbClient) {
             values[":s$i"] = s(value)
             sets += "#s$i = :s$i"
         }
-        val removes = remove.filter { it !in allSet }.mapIndexed { i, attribute ->
+        change.setNumbers.filterKeys { it !in allSet }.entries.forEachIndexed { i, (attribute, value) ->
+            names["#n$i"] = attribute
+            values[":n$i"] = AttributeValue.builder().n(value.toString()).build()
+            sets += "#n$i = :n$i"
+        }
+        val removes = change.remove.filter { it !in allSet && it !in change.setNumbers }.mapIndexed { i, attribute ->
             names["#r$i"] = attribute
             "#r$i"
         }
@@ -252,16 +255,17 @@ class SystemApiKeysRepository(private val dynamoDbClient: DynamoDbClient) {
             values[":from$i"] = s(status.name)
             ":from$i"
         }
+        var condition = "attribute_exists(#keyId) AND #status IN (${statusValues.joinToString(", ")})"
+        if (change.requireNoAssignedCustomers) {
+            names["#assigned"] = ASSIGNED_CUSTOMERS
+            values[":noneAssigned"] = AttributeValue.builder().n("0").build()
+            condition += " AND (attribute_not_exists(#assigned) OR #assigned <= :noneAssigned)"
+        }
         val expression = buildString {
             if (sets.isNotEmpty()) append("SET ").append(sets.joinToString(", "))
             if (removes.isNotEmpty()) append(" REMOVE ").append(removes.joinToString(", "))
         }.trim()
-        return UpdateParts(
-            expression = expression,
-            condition = "attribute_exists(#keyId) AND #status IN (${statusValues.joinToString(", ")})",
-            names = names,
-            values = values,
-        )
+        return UpdateParts(expression = expression, condition = condition, names = names, values = values)
     }
 
     private fun queryIndex(
@@ -303,6 +307,7 @@ class SystemApiKeysRepository(private val dynamoDbClient: DynamoDbClient) {
             logger.warn { "Skipping SystemApiKeys row $keyId: kind, status, tier, vendor or key missing or unknown" }
             return null
         }
+        fun num(name: String) = item[name]?.n()?.toDoubleOrNull()?.toLong()
         return SystemApiKey(
             keyId = keyId,
             kind = kind,
@@ -323,6 +328,12 @@ class SystemApiKeysRepository(private val dynamoDbClient: DynamoDbClient) {
             createdBy = str(CREATED_BY),
             updatedAt = str(UPDATED_AT),
             updatedBy = str(UPDATED_BY),
+            encryptedEndpoint = str(ENCRYPTED_ENDPOINT),
+            endpointHint = str(ENDPOINT_HINT),
+            assignedCustomers = num(ASSIGNED_CUSTOMERS) ?: 0,
+            collectionCount = num(COLLECTION_COUNT),
+            rowCount = num(ROW_COUNT),
+            capacityCheckedAt = str(CAPACITY_CHECKED_AT),
         )
     }
 
@@ -347,6 +358,9 @@ class SystemApiKeysRepository(private val dynamoDbClient: DynamoDbClient) {
         row.createdBy?.let { put(CREATED_BY, s(it)) }
         row.updatedAt?.let { put(UPDATED_AT, s(it)) }
         row.updatedBy?.let { put(UPDATED_BY, s(it)) }
+        row.encryptedEndpoint?.let { put(ENCRYPTED_ENDPOINT, s(it)) }
+        row.endpointHint?.let { put(ENDPOINT_HINT, s(it)) }
+        row.collectionCount?.let { put(COLLECTION_COUNT, AttributeValue.builder().n(it.toString()).build()) }
     }
 
     private fun CancellationReason.isConditionalFailure() = code() == "ConditionalCheckFailed"
@@ -376,11 +390,18 @@ class SystemApiKeysRepository(private val dynamoDbClient: DynamoDbClient) {
         const val CREATED_BY = "createdBy"
         const val UPDATED_AT = "updatedAt"
         const val UPDATED_BY = "updatedBy"
+        const val ENCRYPTED_ENDPOINT = "encryptedEndpoint"
+        const val ENDPOINT_HINT = "endpointHint"
+        const val ASSIGNED_CUSTOMERS = "assignedCustomers"
+        const val COLLECTION_COUNT = "collectionCount"
+        const val ROW_COUNT = "rowCount"
+        const val CAPACITY_CHECKED_AT = "capacityCheckedAt"
 
         private val ROW_ATTRIBUTES = listOf(
             KEY_ID, KIND, AI_VENDOR, LABEL, KEY_LAST4, ENCRYPTED_KEY, TIER, STATUS, RETIRE_AT, LOCKED_MODEL,
             VALIDATED_AT, LAST_USED_AT, INVALID_AT, INVALID_REASON, MIGRATED_FROM, CREATED_AT, CREATED_BY,
-            UPDATED_AT, UPDATED_BY,
+            UPDATED_AT, UPDATED_BY, ENCRYPTED_ENDPOINT, ENDPOINT_HINT, ASSIGNED_CUSTOMERS, COLLECTION_COUNT,
+            ROW_COUNT, CAPACITY_CHECKED_AT,
         )
     }
 }

@@ -1,6 +1,8 @@
 package com.genflowly.activity.admin
 
 import com.genflowly.Routes
+import com.genflowly.messages.PaygoMessage
+import com.genflowly.messages.conflict
 import com.genflowly.models.api.PutPaygoLimitsRequest
 import com.genflowly.service.PaygoCapService
 import io.github.smiley4.ktoropenapi.get
@@ -17,7 +19,8 @@ private val logger = LoggerFactory.getLogger("PaygoLimitsActivity")
 /**
  * The FREE caps on the admin Customers page ("PAYGO tiers"): read and
  * replace them. Behind [adminRoutes], hidden from the public spec; the PUT
- * is audited with the target "paygo-limits".
+ * is audited with the target "paygo-limits". The GET says whether PAYGO is
+ * on; while it is off the PUT answers 409 PAYGO_DISABLED.
  */
 fun Route.registerPaygoLimitsRoutes(
     paygoCaps: PaygoCapService,
@@ -34,6 +37,7 @@ fun Route.registerPaygoLimitsRoutes(
         put(Routes.ADMIN_PAYGO_LIMITS, { hidden = true }) {
             call.respondingAdminErrors(logger, "Failed to save the FREE caps") {
                 call.auditTarget(AUDIT_TARGET)
+                if (!paygoCaps.enabled) conflict(PaygoMessage.PAYGO_DISABLED)
                 val request = call.receive<PutPaygoLimitsRequest>()
                 val saved = paygoCaps.saveLimits(request.free, call.adminCustomerId)
                 logger.info(

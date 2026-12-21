@@ -58,8 +58,8 @@ fun Route.registerGetProfileRoutes(
                     username = profile["username"]?.s(),
                     picture = profile["picture"]?.s(),
                     isDiscoverable = profile["isDiscoverable"]?.bool() ?: false,
-                    accountClass = profile[CustomerProfileRepository.ACCOUNT_CLASS]?.s(),
-                    tier = profile[CustomerProfileRepository.ACCOUNT_TIER]?.s()
+                    accountClass = profile[CustomerProfileRepository.ACCOUNT_CLASS]?.s()?.takeIf { customerProfileService.paygoEnabled },
+                    tier = profile[CustomerProfileRepository.ACCOUNT_TIER]?.s()?.takeIf { customerProfileService.paygoEnabled }
                 )
                 call.respond(HttpStatusCode.OK, response)
             } catch (e: Exception) {

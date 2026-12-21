@@ -70,7 +70,6 @@ export default function MaintenancePage() {
             subtitle="Model catalog"
             status={<StatusPill kind="locked">1 operation</StatusPill>}
             knowledge={KNOWLEDGE}
-            legacy={false}
             data-testid="maintenance-page"
         >
             <SettingsCard

@@ -75,7 +75,6 @@ fun Route.registerGetInstructionSharedUsersRoutes(
                 logger.warn("Unauthorized access to instruction share list: {}", e.message)
                 call.respondError(HttpStatusCode.Forbidden, e, GeneralMessage.FORBIDDEN)
             } catch (e: Exception) {
-                logger.error("Unexpected error in Get Instruction Shared Users controller: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }

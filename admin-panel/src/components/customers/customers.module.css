@@ -1,8 +1,16 @@
 /* The Customers pages' parts the library has no component for: caps, the search row, the dock's lists. */
 .hint {
     display: inline-flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     align-items: center;
-    gap: 8px;
+    gap: 4px 8px;
+}
+
+/* The library's PillButton may shrink below its label in a flex row; buttons here keep their width. */
+.hint > button,
+.formActions > button {
+    flex: none;
 }
 
 .muted {
@@ -54,6 +62,8 @@
 
 .formActions {
     display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: 8px;
     margin-left: auto;
 }

@@ -155,6 +155,32 @@ export class LambdaStack extends cdk.Stack {
             }));
         };
 
+        // Platform vector DB clusters for PAYGO customers
+        // (encoding_library.utils.platform_vector_db) in every lambda that
+        // reaches a customer's vector DB: the cluster rows (SystemApiKeys
+        // kindIndex), the customer's class and tier (CustomerProfile
+        // customerIdIndex), each operation counted on its cluster
+        // (SystemApiKeyUsage, ADD). `assigns`: the lambda may make a
+        // customer's first assignment, one TransactWriteItems updating their
+        // CustomerVectorDBConfig row and the cluster's assignedCustomers.
+        const platformVectorDbEnv = {
+            CUSTOMER_PROFILE_TABLE_NAME: props.customerProfileTableName,
+            SYSTEM_API_KEYS_TABLE: props.systemApiKeysTableName,
+            SYSTEM_API_KEY_USAGE_TABLE: props.systemApiKeyUsageTableName,
+        };
+        const grantPlatformVectorDb = (fn: lambda.IFunction, assigns: boolean) => {
+            systemApiKeysTable.grantReadData(fn);
+            systemApiKeyUsageTable.grant(fn, 'dynamodb:UpdateItem');
+            fn.addToRolePolicy(new iam.PolicyStatement({
+                actions: ['dynamodb:Query'],
+                resources: [`${customerProfileTable.tableArn}/index/customerIdIndex`],
+            }));
+            if (assigns) {
+                customerVectorDBConfigTable.grant(fn, 'dynamodb:UpdateItem');
+                systemApiKeysTable.grant(fn, 'dynamodb:UpdateItem');
+            }
+        };
+
         // Drives each lambda's log level and user-content gating — see
         // genai-proxy-server/development.md "Logging policy".
         const appEnv = { APP_ENV: props.stage === STAGES.PROD ? 'production' : 'development' };
@@ -284,6 +310,7 @@ export class LambdaStack extends cdk.Stack {
         });
         contentSourceTables.forEach((table) => table.grant(this.createAndStoreLambda, 'dynamodb:GetItem'));
         customerVectorDBConfigTable.grantReadData(this.createAndStoreLambda);
+        grantPlatformVectorDb(this.createAndStoreLambda, true);
         // Embeds on the customer's own hosted-provider key (voyage/openai), or
         // a platform key for PAYGO customers.
         customerApiKeyTable.grantReadData(this.createAndStoreLambda);
@@ -369,6 +396,7 @@ export class LambdaStack extends cdk.Stack {
         props.customerDocumentsBucket.grantReadWrite(this.pollVoyageBatchesLambda);
         this.voyageBatchJobsTable.grantReadWriteData(this.pollVoyageBatchesLambda);
         customerVectorDBConfigTable.grantReadData(this.pollVoyageBatchesLambda);
+        grantPlatformVectorDb(this.pollVoyageBatchesLambda, true);
         // Poller marks notes synced (store step) and resets them on failure
         customerNotesTable.grantReadWriteData(this.pollVoyageBatchesLambda);
         vectorSyncPendingTable.grant(this.pollVoyageBatchesLambda, 'dynamodb:DeleteItem');
@@ -452,13 +480,14 @@ export class LambdaStack extends cdk.Stack {
             architecture: lambda.Architecture.X86_64,
             environment: {
                 ...appEnv,
-                CUSTOMER_PROFILE_TABLE_NAME: props.customerProfileTableName,
                 CUSTOMER_VECTOR_DB_CONFIG_TABLE: props.customerVectorDBConfigTableName,
+                ...platformVectorDbEnv,
             },
         });
 
         customerProfileTable.grantReadData(this.createCollectionsLambda);
         customerVectorDBConfigTable.grantReadData(this.createCollectionsLambda);
+        grantPlatformVectorDb(this.createCollectionsLambda, false);
         this.createCollectionsLambda.addToRolePolicy(new iam.PolicyStatement({
             actions: ['kms:Decrypt'],
             resources: ['*'], 
@@ -484,14 +513,15 @@ export class LambdaStack extends cdk.Stack {
             architecture: lambda.Architecture.X86_64,
             environment: {
                 ...appEnv,
-                CUSTOMER_PROFILE_TABLE_NAME: props.customerProfileTableName,
                 CUSTOMER_VECTOR_DB_CONFIG_TABLE: props.customerVectorDBConfigTableName,
                 PURGE_ALLOWED_CLIENT_IDS: props.purgeAllowedClientIds || '',
+                ...platformVectorDbEnv,
             },
         });
 
         customerProfileTable.grantReadData(this.purgeVectorsLambda);
         customerVectorDBConfigTable.grantReadData(this.purgeVectorsLambda);
+        grantPlatformVectorDb(this.purgeVectorsLambda, false);
         this.purgeVectorsLambda.addToRolePolicy(new iam.PolicyStatement({
             actions: ['kms:Decrypt'],
             resources: ['*'],
@@ -499,7 +529,8 @@ export class LambdaStack extends cdk.Stack {
 
         /**
          * Zilliz Heartbeat Lambda
-         * One real read a day against every customer's connected cluster:
+         * One real read a day against every customer's connected cluster and
+         * every platform cluster (whose capacity it records):
          * Zilliz suspends a free cluster after 7 days of inactivity, so a
          * customer away from the app would come back to a paused knowledge
          * base. Same image as create-collections with its own handler.
@@ -516,10 +547,15 @@ export class LambdaStack extends cdk.Stack {
             environment: {
                 ...appEnv,
                 CUSTOMER_VECTOR_DB_CONFIG_TABLE: props.customerVectorDBConfigTableName,
+                SYSTEM_API_KEYS_TABLE: props.systemApiKeysTableName,
             },
         });
 
         customerVectorDBConfigTable.grantReadData(this.zillizHeartbeatLambda);
+        // Platform clusters: read from the kindIndex, capacity written back
+        // to each cluster's row.
+        systemApiKeysTable.grantReadData(this.zillizHeartbeatLambda);
+        systemApiKeysTable.grant(this.zillizHeartbeatLambda, 'dynamodb:UpdateItem');
         this.zillizHeartbeatLambda.addToRolePolicy(new iam.PolicyStatement({
             actions: ['kms:Decrypt'],
             resources: ['*'],

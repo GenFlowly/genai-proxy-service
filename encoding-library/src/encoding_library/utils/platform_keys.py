@@ -29,6 +29,11 @@ RETIRED | INVALID; lockedModel optional.
     cache version the admin list is keyed on, and stops it being picked here
     at once.
   * lastUsedAt is written at most once a minute per key per process.
+  * VECTOR_DB rows are platform clusters (utils.platform_vector_db): the
+    token is encryptedKey, the endpoint encryptedEndpoint, and both are
+    decrypted for every status but RETIRED, since a STANDBY, RETIRING or
+    INVALID cluster keeps serving the customers already assigned to it.
+    They are never picked with select(); entry() reads one by id.
 
 The plaintext never leaves the selection object: PoolSelection's repr hides
 it, and nothing here logs it.
@@ -54,6 +59,7 @@ KIND_CONNECTOR = "CONNECTOR"
 STATUS_ACTIVE = "ACTIVE"
 STATUS_RETIRING = "RETIRING"
 STATUS_INVALID = "INVALID"
+STATUS_RETIRED = "RETIRED"
 _SELECTABLE = frozenset({STATUS_ACTIVE, STATUS_RETIRING})
 
 REFRESH_SECONDS = 60.0
@@ -70,7 +76,11 @@ _SYSTEM_KEYS_VERSION_ATTRIBUTE = "cacheVersionSystemKeys"
 
 _ROW_ATTRIBUTES = (
     "keyId", "kind", "aiVendor", "tier", "status", "retireAt", "lockedModel", "encryptedKey",
+    "encryptedEndpoint", "assignedCustomers", "rowCount",
 )
+# A cluster looked up by id and not in the last load forces a reload, at
+# most this often per process (a cluster added or rotated a moment ago).
+_MISSING_RELOAD_SECONDS = 5.0
 
 _IN_LAMBDA = bool(os.environ.get("AWS_LAMBDA_FUNCTION_NAME"))
 
@@ -152,9 +162,10 @@ class PoolSelection:
 
 class _Entry:
     __slots__ = ("key_id", "kind", "vendor", "tier", "status", "retire_at", "locked_model",
-                 "encrypted_key", "plaintext")
+                 "encrypted_key", "plaintext", "encrypted_endpoint", "endpoint", "assigned", "row_count")
 
-    def __init__(self, key_id, kind, vendor, tier, status, retire_at, locked_model, encrypted_key):
+    def __init__(self, key_id, kind, vendor, tier, status, retire_at, locked_model, encrypted_key,
+                 encrypted_endpoint=None, assigned=0, row_count=0):
         self.key_id = key_id
         self.kind = kind
         self.vendor = vendor
@@ -164,6 +175,10 @@ class _Entry:
         self.locked_model = locked_model
         self.encrypted_key = encrypted_key
         self.plaintext: Optional[str] = None
+        self.encrypted_endpoint = encrypted_endpoint
+        self.endpoint: Optional[str] = None
+        self.assigned = assigned
+        self.row_count = row_count
 
     def __repr__(self) -> str:
         return f"_Entry({self.key_id}, {self.status})"
@@ -183,13 +198,28 @@ def _entry_of(item: dict) -> Optional[_Entry]:
     def s(name: str) -> Optional[str]:
         return (item.get(name) or {}).get("S") or None
 
+    def n(name: str) -> int:
+        try:
+            return int(float((item.get(name) or {}).get("N") or 0))
+        except ValueError:
+            return 0
+
     key_id, kind, vendor, tier, status, encrypted = (
         s("keyId"), s("kind"), s("aiVendor"), s("tier"), s("status"), s("encryptedKey"),
     )
     if not (key_id and kind and vendor and tier and status and encrypted):
         logger.warning("Skipping SystemApiKeys row %s: kind, status, tier, vendor or key missing", key_id)
         return None
-    return _Entry(key_id, kind, vendor, tier, status, _parse_time(s("retireAt")), s("lockedModel"), encrypted)
+    return _Entry(key_id, kind, vendor, tier, status, _parse_time(s("retireAt")), s("lockedModel"), encrypted,
+                  s("encryptedEndpoint"), n("assignedCustomers"), n("rowCount"))
+
+
+def _decrypted_on_load(entry: _Entry) -> bool:
+    """Whether a load decrypts the row: a key that serves traffic, or a
+    vector DB cluster that still serves its assigned customers."""
+    if entry.kind == KIND_VECTOR_DB:
+        return entry.status != STATUS_RETIRED
+    return entry.status in _SELECTABLE
 
 
 class PlatformKeyPool:
@@ -268,22 +298,35 @@ class PlatformKeyPool:
                 entry = _entry_of(item)
                 if entry is None or entry.kind != kind:
                     continue
-                if entry.status in _SELECTABLE:
+                if _decrypted_on_load(entry):
                     before = previous.get(entry.key_id)
-                    if before is not None and before.plaintext and before.encrypted_key == entry.encrypted_key:
-                        entry.plaintext = before.plaintext
-                    else:
-                        try:
-                            entry.plaintext = self._plaintext_of(entry.encrypted_key) or None
-                        except Exception as e:
-                            logger.warning(
-                                "Platform key %s could not be decrypted (%s); it is not used",
-                                entry.key_id, type(e).__name__,
+                    try:
+                        entry.plaintext = self._reuse_or_decrypt(
+                            entry.encrypted_key, before.encrypted_key if before else None,
+                            before.plaintext if before else None,
+                        )
+                        if entry.kind == KIND_VECTOR_DB and entry.encrypted_endpoint:
+                            entry.endpoint = self._reuse_or_decrypt(
+                                entry.encrypted_endpoint, before.encrypted_endpoint if before else None,
+                                before.endpoint if before else None,
                             )
+                    except Exception as e:
+                        entry.plaintext = None
+                        entry.endpoint = None
+                        logger.warning(
+                            "Platform key %s could not be decrypted (%s); it is not used",
+                            entry.key_id, type(e).__name__,
+                        )
                 loaded[entry.key_id] = entry
             self._kinds[kind] = (self._clock(), loaded)
             count("platform_key_pool_refresh_total", status="ok")
             return loaded
+
+    def _reuse_or_decrypt(self, ciphertext: str, previous_ciphertext: Optional[str],
+                          previous_plaintext: Optional[str]) -> Optional[str]:
+        if previous_plaintext and previous_ciphertext == ciphertext:
+            return previous_plaintext
+        return self._plaintext_of(ciphertext) or None
 
     def _refresh_in_background(self, kind: str) -> None:
         with self._state_lock:
@@ -325,6 +368,24 @@ class PlatformKeyPool:
                 except Exception as e:
                     self._note_failed_refresh(kind, e)
         return self._kinds[kind][1]
+
+    def entry(self, kind: str, key_id: str) -> Optional[_Entry]:
+        """The row `key_id` of `kind` from memory. A row the last load
+        doesn't hold forces a reload first (at most every
+        _MISSING_RELOAD_SECONDS), so a row another process wrote a moment
+        ago is found."""
+        entries = self.entries(kind)
+        found = entries.get(key_id)
+        if found is not None:
+            return found
+        state = self._kinds.get(kind)
+        if state is not None and self._clock() - state[0] < _MISSING_RELOAD_SECONDS:
+            return None
+        try:
+            return self._load(kind, force=True).get(key_id)
+        except Exception as e:
+            self._note_failed_refresh(kind, e)
+            return None
 
     def _usable(self, entry: _Entry, wall: datetime, mono: float) -> bool:
         if not entry.plaintext or entry.status not in _SELECTABLE:

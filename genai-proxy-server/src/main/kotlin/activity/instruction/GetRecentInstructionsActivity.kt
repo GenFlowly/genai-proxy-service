@@ -5,6 +5,7 @@ import com.genflowly.messages.InstructionMessage
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.GetCustomerInstructionListResponse
 import com.genflowly.utils.getAuthenticatedCustomerId
+import com.genflowly.utils.redactedForLog
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.InstructionService
 import io.github.smiley4.ktoropenapi.get
@@ -55,7 +56,7 @@ fun Route.registerGetRecentInstructionsRoutes(
                 val response = instructionService.getRecentlyUsedInstructions(customerId, limit)
                 call.respond(response)
             } catch (e: Exception) {
-                logger.error("Error fetching recent instructions", e)
+                logger.error("Error fetching recent instructions", e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, InstructionMessage.INSTRUCTION_RECENT_FETCH_FAILED)
             }
         }

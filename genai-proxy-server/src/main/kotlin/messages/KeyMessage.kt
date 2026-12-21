@@ -17,4 +17,6 @@ enum class KeyMessage(override val english: String) : ServerMessage {
     KEY_TOOL_SETTING_OUT_OF_RANGE("{setting} must be an integer between 1 and 20"),
     KEY_DEVELOPER_NAME_LENGTH_INVALID("Key name must be between 1 and 100 characters"),
     KEY_DEVELOPER_NOT_FOUND("API key not found"),
+    KEY_REJECTED("The provider rejected this key. Check the key and your account with the provider, then try again."),
+    KEY_VALIDATION_UNAVAILABLE("The key couldn't be checked with the provider right now. Try again shortly."),
 }

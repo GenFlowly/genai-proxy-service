@@ -17,9 +17,6 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.auth.authenticate
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
-import org.slf4j.LoggerFactory
-
-private val logger = LoggerFactory.getLogger("ForkConversationRoute")
 
 fun Route.registerForkConversationRoutes(
     customerProfileService: CustomerProfileService,
@@ -88,7 +85,6 @@ fun Route.registerForkConversationRoutes(
             } catch (e: IllegalArgumentException) {
                 call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             } catch (e: Exception) {
-                logger.error("Unexpected error in Fork Conversation controller: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }

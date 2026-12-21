@@ -4,6 +4,8 @@ import { endpoints } from '../../config/endpoints';
 import { HttpMethod } from '../../constants/http';
 import { mockGenerateTextStreamRequest } from '../fixtures/generateText';
 import { GenerateTextStreamRequest } from '../../models/generateText.models';
+import { getPaygo } from '../../stores/paygoStore';
+import { localTime } from '../../utils/serverMessage';
 
 // Mock dependencies
 jest.mock('../../utils/apiUtils');
@@ -244,6 +246,52 @@ describe('generateTextStreamService', () => {
             mockGenerateTextStreamRequest as GenerateTextStreamRequest,
             jest.fn()
         )).rejects.toThrow(/^This can't be posted because it contains language that breaks our content rules\.$/);
+    });
+
+    test('generateTextStream shows a FREE limit as written, with the reset in local time, and remembers it', async () => {
+        const resetsAt = '2026-12-17T00:00:00Z';
+        mockFetchWithRetry.mockResolvedValue({
+            ok: false,
+            status: 429,
+            statusText: 'Too Many Requests',
+            text: jest.fn().mockResolvedValue(JSON.stringify({
+                error: `You've reached the free plan's usage limit. It resets at ${resetsAt}.`,
+                code: 'LIMIT_REACHED',
+                params: { cap: 'daily_usd', resetsAt },
+            })),
+        });
+
+        const error = await generateTextStream(mockToken, mockGenerateTextStreamRequest as GenerateTextStreamRequest, jest.fn())
+            .catch((e: Error) => e);
+
+        expect((error as Error).message).toBe(`You've reached the free plan's usage limit. It resets at ${localTime(resetsAt)}.`);
+        expect(getPaygo().refusal).toEqual({ code: 'LIMIT_REACHED', params: { cap: 'daily_usd', resetsAt } });
+    });
+
+    test('generateTextStream shows NO_PLATFORM_KEY as written, and a later turn that gets through forgets it', async () => {
+        mockFetchWithRetry.mockResolvedValueOnce({
+            ok: false,
+            status: 503,
+            statusText: 'Service Unavailable',
+            text: jest.fn().mockResolvedValue('{"error":"No AI provider","code":"NO_PLATFORM_KEY"}'),
+        });
+
+        await expect(generateTextStream(mockToken, mockGenerateTextStreamRequest as GenerateTextStreamRequest, jest.fn()))
+            .rejects.toThrow(/^No AI provider is available for this request right now\. Try again later\.$/);
+        expect(getPaygo().refusal?.code).toBe('NO_PLATFORM_KEY');
+
+        const encoder = new TextEncoder();
+        const read = jest.fn()
+            .mockResolvedValueOnce({ done: false, value: encoder.encode('{"t":"done","status":"ok"}\n') })
+            .mockResolvedValueOnce({ done: true });
+        mockFetchWithRetry.mockResolvedValueOnce({
+            ok: true,
+            headers: new Map(),
+            body: { getReader: () => ({ read, releaseLock: jest.fn() }) },
+        });
+        await generateTextStream(mockToken, mockGenerateTextStreamRequest as GenerateTextStreamRequest, jest.fn());
+
+        expect(getPaygo().refusal).toBeNull();
     });
 
     test('generateTextStream surfaces the error reason from a JSON error body', async () => {
@@ -558,6 +606,13 @@ describe('readNdjsonStream, resuming a durable run', () => {
             'Rate limit or quota exceeded (openai): slow down',
             'Something new',
         ]);
+    });
+
+    test('a PAYGO refusal in a durable run shows in place of the reply and is remembered', async () => {
+        const frame = '{"t":"err","v":"x","c":"NO_PLATFORM_KEY"}';
+        await expect(readNdjsonStream(responseOf([frame]), { onDelta: jest.fn() }))
+            .rejects.toThrow(/^No AI provider is available for this request right now\. Try again later\.$/);
+        expect(getPaygo().refusal).toEqual({ code: 'NO_PLATFORM_KEY', params: null });
     });
 
     test("a failed done frame's code shows the app's wording", async () => {

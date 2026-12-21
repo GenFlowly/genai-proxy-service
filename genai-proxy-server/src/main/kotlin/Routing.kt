@@ -234,8 +234,6 @@ object Routes {
     const val ADMIN_VENDOR_ALLOWLIST = "$API_V1/admin/vendor-allowlist"
     const val ADMIN_VENDOR_ALLOWLIST_MODELS = "$API_V1/admin/vendor-allowlist/models"
     const val ADMIN_SYSTEM_API_KEYS = "$API_V1/admin/system-api-keys"
-    const val ADMIN_SYSTEM_API_KEY_CONFIG = "$API_V1/admin/system-api-keys/config"
-    const val ADMIN_SYSTEM_API_KEY = "$API_V1/admin/system-api-keys/{aiVendor}"
     const val ADMIN_SYSTEM_API_KEY_MODELS = "$API_V1/admin/system-api-keys/models"
     const val ADMIN_SYSTEM_API_KEY_BY_ID = "$API_V1/admin/system-api-keys/{keyId}"
     const val ADMIN_SYSTEM_API_KEY_VALIDATE = "$API_V1/admin/system-api-keys/{keyId}/validate"

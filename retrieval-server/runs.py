@@ -44,6 +44,7 @@ from graph.dynamic_graph import build_durable_graph_for_customer, get_or_build_d
 from graph.graph_loader import get_default_graph_and_nodes, get_graph_and_nodes_by_id
 from graph.helper_loader import attach_helpers
 from graph.nodes import coding_agent
+from graph.other_keys import OtherKeyUsage
 from activity.recorder import attach_routes, attach_step_order, routes_of
 from graph.ask_user_tool import ASK_USER_TOOL, NO_REPLY
 from models import ExecuteAgentGraphRequest, RetrieveRequest
@@ -479,14 +480,15 @@ async def _request_agent_run(run_id: str, run_input: dict) -> dict:
         run_id, req.customer_id, req.graph_id, req.request_source,
     )
     run_start = time.perf_counter()
+    on_other_keys = OtherKeyUsage()
     result = await graph.ainvoke(
         state,
-        config={"recursion_limit": max_iterations, "configurable": {"thread_id": run_id}},
+        config={"recursion_limit": max_iterations, "configurable": {"thread_id": run_id}, "callbacks": [on_other_keys]},
     )
     summary = {
         "generated_response": result.get("generated_response"),
         "error": result.get("error"),
-        "usage": result.get("usage", {}),
+        "usage": on_other_keys.add_to(result.get("usage", {})),
     }
     status = "error" if summary["error"] else "completed"
     count("request_agent_run_total", status=status, source=req.request_source or "internal")

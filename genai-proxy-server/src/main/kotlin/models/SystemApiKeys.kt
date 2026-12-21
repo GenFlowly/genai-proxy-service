@@ -1,5 +1,6 @@
 package com.genflowly.models
 
+import com.genflowly.utils.SecretRedaction
 import kotlinx.serialization.Serializable
 
 /** What a platform key is for. Each kind is one partition of the SystemApiKeys kindIndex. */
@@ -77,6 +78,16 @@ data class SystemApiKey(
     val createdBy: String? = null,
     val updatedAt: String? = null,
     val updatedBy: String? = null,
+    /** VECTOR_DB: the cluster's endpoint, KMS ciphertext; [encryptedKey] is its token. */
+    val encryptedEndpoint: String? = null,
+    /** VECTOR_DB: the endpoint's host with its middle elided, the only visible part of it. */
+    val endpointHint: String? = null,
+    /** VECTOR_DB: customers assigned to the cluster, kept with ADD by whoever assigns or releases one. */
+    val assignedCustomers: Long = 0,
+    /** VECTOR_DB: collections and rows the daily heartbeat (or a validation) last counted, and when. */
+    val collectionCount: Long? = null,
+    val rowCount: Long? = null,
+    val capacityCheckedAt: String? = null,
 ) {
     val kindSort: String get() = kindSortOf(aiVendor, status, keyId)
 
@@ -139,8 +150,19 @@ data class SystemApiKeyView(
     val updatedBy: String? = null,
     /** On the list: the last 30 days and the month so far. Absent on single-key responses. */
     val usage: SystemApiKeyUsageSummary? = null,
+    /** VECTOR_DB only: the endpoint's host with its middle elided. */
+    val endpointHint: String? = null,
+    /** VECTOR_DB only: customers whose vectors live on the cluster. */
+    val assignedCustomers: Long? = null,
+    val collectionCount: Long? = null,
+    val rowCount: Long? = null,
+    val capacityCheckedAt: String? = null,
 )
 
+/** The longest invalidReason the admin view shows: the stored cap. */
+private const val MAX_SHOWN_REASON_LENGTH = 300
+
+/** The admin view of this row. invalidReason is redacted again on the way out, since a row may hold vendor text from any writer. */
 fun SystemApiKey.toView(usage: SystemApiKeyUsageSummary? = null) = SystemApiKeyView(
     keyId = keyId,
     kind = kind,
@@ -154,12 +176,17 @@ fun SystemApiKey.toView(usage: SystemApiKeyUsageSummary? = null) = SystemApiKeyV
     validatedAt = validatedAt,
     lastUsedAt = lastUsedAt,
     invalidAt = invalidAt,
-    invalidReason = invalidReason,
+    invalidReason = SecretRedaction.redact(invalidReason, maxLength = MAX_SHOWN_REASON_LENGTH),
     createdAt = createdAt,
     createdBy = createdBy,
     updatedAt = updatedAt,
     updatedBy = updatedBy,
     usage = usage,
+    endpointHint = endpointHint,
+    assignedCustomers = assignedCustomers.takeIf { kind == SystemKeyKind.VECTOR_DB },
+    collectionCount = collectionCount,
+    rowCount = rowCount,
+    capacityCheckedAt = capacityCheckedAt,
 )
 
 @Serializable
@@ -174,18 +201,17 @@ data class SystemApiKeyKindGroup(
     val vendors: List<SystemApiKeyVendorGroup>,
 )
 
-/**
- * GET /admin/system-api-keys: the keys grouped by kind, then vendor. Without
- * `?kind=` every kind is listed and [apiKeyStatuses] carries the per-vendor
- * LLM status the old System API keys page reads; it goes with that page.
- */
+/** GET /admin/system-api-keys: the keys grouped by kind, then vendor; every kind without `?kind=`. */
 @Serializable
 data class SystemApiKeyListResponse(
     val kinds: List<SystemApiKeyKindGroup>,
-    val apiKeyStatuses: List<SystemVendorApiKeyInfo>? = null,
 )
 
-/** POST /admin/system-api-keys. The kind decides which vendors and models are accepted. */
+/**
+ * POST /admin/system-api-keys. The kind decides which vendors and models are
+ * accepted. A VECTOR_DB cluster also sends its [endpoint], and [apiKey] is
+ * its token; both are secrets.
+ */
 @Serializable
 data class CreateSystemApiKeyRequest(
     val kind: String,
@@ -194,9 +220,11 @@ data class CreateSystemApiKeyRequest(
     val label: String? = null,
     val tier: String = SystemKeyTier.ANY.name,
     val lockedModel: String? = null,
+    val endpoint: String? = null,
 ) {
     override fun toString(): String =
-        "CreateSystemApiKeyRequest(kind=$kind, aiVendor=$aiVendor, apiKey=***, label=$label, tier=$tier, lockedModel=$lockedModel)"
+        "CreateSystemApiKeyRequest(kind=$kind, aiVendor=$aiVendor, apiKey=***, label=$label, tier=$tier, " +
+            "lockedModel=$lockedModel, endpoint=${if (endpoint == null) null else "***"})"
 }
 
 /** PATCH /admin/system-api-keys/{keyId}: only the fields present change; `lockedModel: null` removes the lock. */
@@ -210,6 +238,11 @@ data class SystemApiKeyPatch(
     val isEmpty: Boolean get() = label == null && tier == null && !lockedModelSet && status == null
 }
 
+/**
+ * POST /admin/system-api-keys/{keyId}/rotate. A VECTOR_DB cluster's token is
+ * replaced on the same row (its customers stay assigned to it), so
+ * [graceDays] doesn't apply to it.
+ */
 @Serializable
 data class RotateSystemApiKeyRequest(
     val apiKey: String,

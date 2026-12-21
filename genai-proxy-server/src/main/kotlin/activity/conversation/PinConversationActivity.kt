@@ -74,7 +74,6 @@ fun Route.registerPinConversationRoutes(
                 logger.warn("Unauthorized conversation pin attempt: {}", e.message)
                 call.respondError(HttpStatusCode.Forbidden, e, GeneralMessage.FORBIDDEN)
             } catch (e: Exception) {
-                logger.error("Unexpected error in Pin Conversation controller: {}", e.message, e)
                 call.respondInternalError(e)
             }
         }

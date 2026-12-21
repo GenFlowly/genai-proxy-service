@@ -101,7 +101,7 @@ class AdminAuditService(
 
         private val TIMESTAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC)
         private val SECRET_FIELD = Regex(
-            "(api[_-]?key|token|secret|password|passphrase|private[_-]?key|credentials?|authorization)$|^key$",
+            "(api[_-]?key|token|secret|password|passphrase|private[_-]?key|credentials?|authorization)$|^key$|^endpoint$",
             RegexOption.IGNORE_CASE
         )
 

@@ -1,5 +1,8 @@
 package com.genflowly.service
 
+import com.genflowly.models.AccountClass
+import com.genflowly.models.AccountTier
+import com.genflowly.models.CustomerAccount
 import com.genflowly.models.CustomerEntitlements
 import com.genflowly.providers.SearchNotConfiguredException
 import com.genflowly.providers.SearchSetupReason
@@ -9,6 +12,7 @@ import com.genflowly.repository.EmbeddingModelCatalogRepository
 import com.genflowly.repository.ProbedModels
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.assertThrows
@@ -97,6 +101,39 @@ class CustomerEntitlementServiceTest {
 
         assertNull(service.getOrNull("CU1"))
         service.requireSearchable("CU1")
+    }
+
+    @Test
+    fun `a PAYGO customer indexes and searches on the platform whatever they stored`() = runTest {
+        val accounts = mockk<CustomerAccountCache> { every { paygoEnabled } returns true }
+        val withAccounts = CustomerEntitlementService(profiles, credentials, catalog, accounts)
+        coEvery { profiles.getEntitlements("CU1") } returns CustomerEntitlements()
+
+        coEvery { accounts.accountOf("CU1") } returns CustomerAccount(AccountClass.PAYGO, AccountTier.FREE)
+        val paygo = withAccounts.get("CU1")
+        assertEquals(true, paygo.canIndex)
+        assertEquals(false, paygo.isWebSearchEnabled)
+        withAccounts.requireSearchable("CU1")
+        coVerify(exactly = 0) { profiles.saveEntitlements(any(), any()) }
+
+        coEvery { accounts.accountOf("CU1") } returns CustomerAccount(AccountClass.BYOK, null)
+        assertEquals(CustomerEntitlements(), withAccounts.get("CU1"))
+        coEvery { accounts.accountOf("CU1") } returns CustomerAccount.UNCLASSIFIED
+        assertEquals(CustomerEntitlements(), withAccounts.get("CU1"))
+    }
+
+    @Test
+    fun `with PAYGO off a PAYGO customer gets their stored flags, with no class read`() = runTest {
+        val accounts = mockk<CustomerAccountCache> { every { paygoEnabled } returns false }
+        val off = CustomerEntitlementService(profiles, credentials, catalog, accounts)
+        coEvery { profiles.getEntitlements("CU1") } returns CustomerEntitlements()
+
+        assertEquals(CustomerEntitlements(), off.get("CU1"))
+        assertEquals(
+            SearchSetupReason.VECTOR_DB,
+            assertThrows<SearchNotConfiguredException> { off.requireSearchable("CU1") }.reason
+        )
+        coVerify(exactly = 0) { accounts.accountOf(any()) }
     }
 
     @Test

@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from encoding_library.observability import count
 from encoding_library.utils.model_registry import build_collection_description, resolve_model
+from encoding_library.utils.paygo import LimitReached
 from encoding_library.utils.vector_db import (
     CUSTOMER_ID_MAX_LENGTH,
     VectorDBNotConfigured,
@@ -16,8 +17,12 @@ from encoding_library.utils.vector_db import (
     customer_filter,
     ensure_collection,
     get_milvus_client,
+    get_milvus_clients_for_delete,
+    is_platform_client,
     shared_collection_name,
 )
+
+from routes.paygo_refusals import refusal_response
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +41,7 @@ def _encode_model(customer_id: str, model_type: Optional[str], model_name: Optio
     except Exception as e:
         logger.warning("Embedding model lock not read for customer=%s (%s)", customer_id, type(e).__name__)
         return resolved
+
 
 # Customer ids are generated ids; anything else could widen the legacy
 # '{customer_id}_' collection prefix to other tenants' collections.
@@ -107,14 +113,34 @@ def _escape_filter_value(value: str) -> str:
 def _tenant_scoped_collections(client, customer_id: str, type_token: str, legacy_prefix: str):
     """Yield (collection_name, filter_scope) pairs a tenant's delete must sweep:
     shared '{type}_{model}' collections (rows scoped by the customer_id
-    partition key) plus any legacy per-customer '{legacy_prefix}*' collections
-    (single-tenant by naming, no customer_id field — remove this branch once
-    they are migrated and dropped)."""
+    partition key) plus, on the customer's own cluster, any legacy
+    per-customer '{legacy_prefix}*' collections (single-tenant by naming, no
+    customer_id field — remove this branch once they are migrated and
+    dropped). A platform cluster never holds legacy collections."""
+    platform = is_platform_client(client)
     for collection_name in client.list_collections():
         if collection_data_type(collection_name) == type_token:
             yield collection_name, True
-        elif collection_name.startswith(legacy_prefix):
+        elif not platform and collection_name.startswith(legacy_prefix):
             yield collection_name, False
+
+
+def _delete_item_vectors(customer_id: str, type_token: str, item_filter: str) -> dict:
+    """Deletes the rows matching `item_filter` from every collection of
+    `type_token` on every cluster that may hold the customer's vectors (their
+    own and the platform cluster they're assigned to), scoped to their rows
+    in shared collections. Returns the deleted count per collection."""
+    deleted_counts: dict[str, int] = {}
+    for client in get_milvus_clients_for_delete(customer_id):
+        for collection_name, shared in _tenant_scoped_collections(
+            client, customer_id, type_token, f"{customer_id}_{type_token}"
+        ):
+            scoped = customer_filter(customer_id, item_filter) if shared else item_filter
+            result = client.delete(collection_name=collection_name, filter=scoped)
+            # MilvusClient.delete returns {'delete_count': n} (dict-like)
+            delete_count = result.get("delete_count", 0) if hasattr(result, "get") else 0
+            deleted_counts[collection_name] = deleted_counts.get(collection_name, 0) + delete_count
+    return deleted_counts
 
 
 @router.post("/delete-note-vectors")
@@ -122,7 +148,8 @@ def delete_note_vectors(req: DeleteNoteVectorsRequest):
     """
     Hard-delete every vector chunk of a note from the vector DB: the shared
     'notes_{model}' collections (scoped to the customer's rows) plus any
-    not-yet-migrated legacy '{customer_id}_notes*' collections.
+    not-yet-migrated legacy '{customer_id}_notes*' collections, on the
+    customer's own cluster and on their platform cluster.
     """
     if not req.customer_id or not req.note_key:
         raise HTTPException(status_code=400, detail="customer_id and note_key are required")
@@ -130,18 +157,9 @@ def delete_note_vectors(req: DeleteNoteVectorsRequest):
     logger.info("Deleting note vectors — customer=%s note_key=%s", req.customer_id, req.note_key)
 
     try:
-        client = get_milvus_client(req.customer_id)
         note_filter = f'note_key == "{_escape_filter_value(req.note_key)}"'
-
-        deleted_counts: dict[str, int] = {}
-        for collection_name, shared in _tenant_scoped_collections(
-            client, req.customer_id, "notes", f"{req.customer_id}_notes"
-        ):
-            scoped = customer_filter(req.customer_id, note_filter) if shared else note_filter
-            result = client.delete(collection_name=collection_name, filter=scoped)
-            # MilvusClient.delete returns {'delete_count': n} (dict-like)
-            delete_count = result.get("delete_count", 0) if hasattr(result, "get") else 0
-            deleted_counts[collection_name] = delete_count
+        deleted_counts = _delete_item_vectors(req.customer_id, "notes", note_filter)
+        for collection_name, delete_count in deleted_counts.items():
             logger.info(
                 "Deleted %s vectors for note_key=%s from collection '%s'",
                 delete_count, req.note_key, collection_name,
@@ -270,6 +288,9 @@ def encode_memory(req: EncodeMemoryRequest):
         return {"status": "success", "collection": collection_name}
     except HTTPException:
         raise
+    except LimitReached as e:
+        # 429 until the reset: the proxy keeps the memory queued and retries it then.
+        return refusal_response(e, req.customer_id, "Memory encode")
     except (EmbeddingKeyMissing, VectorDBNotConfigured) as e:
         # Customer state, not an infrastructure failure — 409 so the caller's
         # retry machinery treats it as permanent rather than retrying a 500.
@@ -391,6 +412,9 @@ def encode_conversation(req: EncodeConversationRequest):
         return {"status": "success", "collection": collection_name, "chunks": len(records)}
     except HTTPException:
         raise
+    except LimitReached as e:
+        # 429 until the reset: the proxy keeps the exchange queued and retries it then.
+        return refusal_response(e, req.customer_id, "Conversation encode")
     except (EmbeddingKeyMissing, VectorDBNotConfigured) as e:
         # Customer state — 409 so the proxy's retry treats it as permanent.
         logger.warning("Cannot encode conversation for customer=%s: %s", req.customer_id, e)
@@ -408,7 +432,8 @@ def delete_memory_vectors(req: DeleteMemoryVectorsRequest):
     """
     Hard-delete every vector chunk of a user memory from the vector DB: the
     shared 'memory_{model}' collections (scoped to the customer's rows) plus
-    any not-yet-migrated legacy '{customer_id}_memory*' collections.
+    any not-yet-migrated legacy '{customer_id}_memory*' collections, on the
+    customer's own cluster and on their platform cluster.
     """
     if not req.customer_id or not req.memory_key:
         raise HTTPException(status_code=400, detail="customer_id and memory_key are required")
@@ -416,17 +441,9 @@ def delete_memory_vectors(req: DeleteMemoryVectorsRequest):
     logger.info("Deleting memory vectors — customer=%s memory_key=%s", req.customer_id, req.memory_key)
 
     try:
-        client = get_milvus_client(req.customer_id)
         memory_filter = f'memory_key == "{_escape_filter_value(req.memory_key)}"'
-
-        deleted_counts: dict[str, int] = {}
-        for collection_name, shared in _tenant_scoped_collections(
-            client, req.customer_id, "memory", f"{req.customer_id}_memory"
-        ):
-            scoped = customer_filter(req.customer_id, memory_filter) if shared else memory_filter
-            result = client.delete(collection_name=collection_name, filter=scoped)
-            delete_count = result.get("delete_count", 0) if hasattr(result, "get") else 0
-            deleted_counts[collection_name] = delete_count
+        deleted_counts = _delete_item_vectors(req.customer_id, "memory", memory_filter)
+        for collection_name, delete_count in deleted_counts.items():
             logger.info(
                 "Deleted %s vectors for memory_key=%s from collection '%s'",
                 delete_count, req.memory_key, collection_name,
@@ -450,7 +467,8 @@ def delete_instruction_vectors(req: DeleteInstructionVectorsRequest):
     """
     Hard-delete every vector chunk of an instruction from the vector DB: the
     shared 'instructions_{model}' collections (scoped to the customer's rows)
-    plus any not-yet-migrated legacy '{customer_id}_instructions*' collections.
+    plus any not-yet-migrated legacy '{customer_id}_instructions*' collections,
+    on the customer's own cluster and on their platform cluster.
     """
     if not req.customer_id or not req.instruction_key:
         raise HTTPException(status_code=400, detail="customer_id and instruction_key are required")
@@ -459,19 +477,9 @@ def delete_instruction_vectors(req: DeleteInstructionVectorsRequest):
                 req.customer_id, req.instruction_key)
 
     try:
-        client = get_milvus_client(req.customer_id)
         instruction_filter = f'instruction_key == "{_escape_filter_value(req.instruction_key)}"'
-
-        deleted_counts: dict[str, int] = {}
-        for collection_name, shared in _tenant_scoped_collections(
-            client, req.customer_id, "instructions", f"{req.customer_id}_instructions"
-        ):
-            scoped = (
-                customer_filter(req.customer_id, instruction_filter) if shared else instruction_filter
-            )
-            result = client.delete(collection_name=collection_name, filter=scoped)
-            delete_count = result.get("delete_count", 0) if hasattr(result, "get") else 0
-            deleted_counts[collection_name] = delete_count
+        deleted_counts = _delete_item_vectors(req.customer_id, "instructions", instruction_filter)
+        for collection_name, delete_count in deleted_counts.items():
             logger.info(
                 "Deleted %s vectors for instruction_key=%s from collection '%s'",
                 delete_count, req.instruction_key, collection_name,
@@ -495,8 +503,9 @@ def delete_conversation_vectors(req: DeleteConversationVectorsRequest):
     """
     Hard-delete every vector chunk of one conversation from the vector DB: the
     shared 'conversation_{model}' collections (scoped to the customer's rows)
-    plus any not-yet-migrated legacy '{customer_id}_conversation*' collections.
-    Raises on failure so the caller retries.
+    plus any not-yet-migrated legacy '{customer_id}_conversation*' collections,
+    on the customer's own cluster and on their platform cluster. Raises on
+    failure so the caller retries.
     """
     if not req.customer_id or not req.conversation_key:
         raise HTTPException(status_code=400, detail="customer_id and conversation_key are required")
@@ -504,16 +513,8 @@ def delete_conversation_vectors(req: DeleteConversationVectorsRequest):
     logger.info("Deleting conversation vectors — customer=%s conversation_key=%s", req.customer_id, req.conversation_key)
 
     try:
-        client = get_milvus_client(req.customer_id)
         conversation_filter = f'conversation_key == "{_escape_filter_value(req.conversation_key)}"'
-
-        deleted_counts: dict[str, int] = {}
-        for collection_name, shared in _tenant_scoped_collections(
-            client, req.customer_id, "conversation", f"{req.customer_id}_conversation"
-        ):
-            scoped = customer_filter(req.customer_id, conversation_filter) if shared else conversation_filter
-            result = client.delete(collection_name=collection_name, filter=scoped)
-            deleted_counts[collection_name] = result.get("delete_count", 0) if hasattr(result, "get") else 0
+        deleted_counts = _delete_item_vectors(req.customer_id, "conversation", conversation_filter)
 
         logger.info(
             "Deleted %s vectors of conversation_key=%s from %s collection(s)",
@@ -532,12 +533,13 @@ def delete_conversation_vectors(req: DeleteConversationVectorsRequest):
 @router.post("/delete-customer-vectors")
 def delete_customer_vectors(req: DeleteCustomerVectorsRequest):
     """
-    Hard-delete every vector a customer owns in their vector DB, for account
-    deletion: their rows in each shared '{type}_{model}' collection, and their
-    legacy per-customer '{customer_id}_*' collections, which hold nobody else's
-    rows and are dropped. data_type narrows both to one type. Raises on any
-    failure so the caller retries; a customer with no vector DB has nothing
-    to delete.
+    Hard-delete every vector a customer owns, for account deletion: their
+    rows in each shared '{type}_{model}' collection on their own cluster and
+    on the platform cluster they're assigned to, and the legacy per-customer
+    '{customer_id}_*' collections on their own cluster, which hold nobody
+    else's rows and are dropped. data_type narrows both to one type. Raises
+    on any failure so the caller retries; a customer with no vector DB has
+    nothing to delete.
     """
     if not req.customer_id or not CUSTOMER_ID_PATTERN.fullmatch(req.customer_id):
         raise HTTPException(status_code=400, detail="A valid customer_id is required")
@@ -545,20 +547,22 @@ def delete_customer_vectors(req: DeleteCustomerVectorsRequest):
     logger.info("Deleting all vectors — customer=%s data_type=%s", req.customer_id, req.data_type or "all")
 
     try:
-        client = get_milvus_client(req.customer_id)
         legacy_prefix = f"{req.customer_id}_{req.data_type or ''}"
         deleted: dict[str, int] = {}
         dropped: list[str] = []
-        for collection_name in client.list_collections():
-            data_type = collection_data_type(collection_name)
-            if data_type is not None:
-                if req.data_type and data_type != req.data_type:
-                    continue
-                result = client.delete(collection_name=collection_name, filter=customer_filter(req.customer_id))
-                deleted[collection_name] = result.get("delete_count", 0) if hasattr(result, "get") else 0
-            elif collection_name.startswith(legacy_prefix):
-                client.drop_collection(collection_name=collection_name)
-                dropped.append(collection_name)
+        for client in get_milvus_clients_for_delete(req.customer_id):
+            platform = is_platform_client(client)
+            for collection_name in client.list_collections():
+                data_type = collection_data_type(collection_name)
+                if data_type is not None:
+                    if req.data_type and data_type != req.data_type:
+                        continue
+                    result = client.delete(collection_name=collection_name, filter=customer_filter(req.customer_id))
+                    count_deleted = result.get("delete_count", 0) if hasattr(result, "get") else 0
+                    deleted[collection_name] = deleted.get(collection_name, 0) + count_deleted
+                elif not platform and collection_name.startswith(legacy_prefix):
+                    client.drop_collection(collection_name=collection_name)
+                    dropped.append(collection_name)
 
         logger.info(
             "Deleted %s vectors from %s shared collections and dropped %s legacy collections for customer %s",

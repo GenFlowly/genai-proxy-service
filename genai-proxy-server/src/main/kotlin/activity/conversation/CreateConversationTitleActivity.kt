@@ -77,14 +77,9 @@ fun Route.registerCreateConversationTitleRoutes(
                 )
 
             } catch (e: SerializationException) {
-                logger.error("Malformed CreateConversationTitle request: {}", e.message, e)
-                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT, detail = e.message)
+                logger.warn("Malformed CreateConversationTitle request ({})", e.javaClass.simpleName)
+                call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             } catch (e: Exception) {
-                logger.error(
-                    "Unexpected error in CreateConversationTitle controller: {}",
-                    e.message,
-                    e
-                )
                 call.respondInternalError(e)
             }
         }

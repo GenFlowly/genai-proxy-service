@@ -77,7 +77,6 @@ fun Route.registerForkAgentRoutes(
                 logger.warn("Agent fork not found for graphId=$graphId: ${e.message}")
                 call.respondError(HttpStatusCode.NotFound, e, AgentMessage.AGENT_NOT_FOUND)
             } catch (e: Exception) {
-                logger.error("Failed to fork agent graphId=$graphId", e)
                 call.respondInternalError(e)
             }
         }

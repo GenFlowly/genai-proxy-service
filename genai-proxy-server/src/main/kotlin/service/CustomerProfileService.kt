@@ -37,7 +37,8 @@ class CustomerProfileService(
     private val appConfig: com.genflowly.config.AppConfig,
     private val cacheVersionService: CacheVersionService,
     private val authCache: AuthCache = AuthCache(),
-    private val accounts: CustomerAccountCache = CustomerAccountCache(customerProfileRepository),
+    private val accounts: CustomerAccountCache =
+        CustomerAccountCache(customerProfileRepository, paygoEnabled = appConfig.paygoEnabled),
     /** A FREE customer's usage against the caps, for /onboard. */
     private val paygoCaps: PaygoCapService? = null
 ) {
@@ -106,7 +107,8 @@ class CustomerProfileService(
                     customerProfileRepository.queryCustomerProfileBySub(sub)
                 }
                 item?.let(::identityOf)?.also { identity ->
-                    accounts.remember(identity.customerId, CustomerAccount.fromStored(identity.accountClass, identity.tier))
+                    val adminPanel = (client ?: item["client"]?.s()) == AppConfig.CLIENT_ADMIN_PANEL
+                    accounts.remember(identity.customerId, CustomerAccount.fromStored(identity.accountClass, identity.tier, adminPanel))
                 }
             },
             cached = { read = !it }
@@ -124,8 +126,8 @@ class CustomerProfileService(
         val customerId = item["customerId"]?.s() ?: return null
         return AuthIdentity(
             customerId = customerId,
-            accountClass = item["accountClass"]?.s(),
-            tier = item["tier"]?.s(),
+            accountClass = item["accountClass"]?.s()?.takeIf { paygoEnabled },
+            tier = item["tier"]?.s()?.takeIf { paygoEnabled },
             isAdmin = isAdminProfile(customerId, item["email"]?.s(), appConfig)
         )
     }
@@ -139,6 +141,13 @@ class CustomerProfileService(
 
     /** Forgets the cached identity of [sub] on [client]: this process just changed that profile. */
     fun forgetIdentity(sub: String, client: String) = authCache.invalidate(sub, client)
+
+    /**
+     * Whether customer classes are in force (PAYGO_ENABLED). Off, every
+     * customer is unclassified (BYOK) to the apps and to every check, and
+     * sign-ups get no class.
+     */
+    val paygoEnabled: Boolean get() = accounts.paygoEnabled
 
     /** The class and tier of [customerId], through [CustomerAccountCache]. */
     suspend fun accountOf(customerId: String): CustomerAccount = accounts.accountOf(customerId)
@@ -187,8 +196,8 @@ class CustomerProfileService(
                 onboardingCompleted = existingCustomer["onboardingCompleted"]?.bool() ?: true,
                 aiDataConsentVersion = existingCustomer["aiDataConsentVersion"]?.n()?.toIntOrNull(),
                 aiDataConsentAt = existingCustomer["aiDataConsentAt"]?.s(),
-                accountClass = existingCustomer[CustomerProfileRepository.ACCOUNT_CLASS]?.s(),
-                tier = existingCustomer[CustomerProfileRepository.ACCOUNT_TIER]?.s()
+                accountClass = existingCustomer[CustomerProfileRepository.ACCOUNT_CLASS]?.s()?.takeIf { paygoEnabled },
+                tier = existingCustomer[CustomerProfileRepository.ACCOUNT_TIER]?.s()?.takeIf { paygoEnabled }
             )
         }
 
@@ -205,7 +214,8 @@ class CustomerProfileService(
         authHeader: String?
     ): com.genflowly.models.CustomerProfile {
         val newCustomerId = generateCustomerId()
-        val tier = newAccountTier(client)
+        val accountClass = AccountClass.PAYGO.takeIf { paygoEnabled }
+        val tier = newAccountTier(client).takeIf { paygoEnabled }
         val generatedUsername = customerProfileRepository.onboardCustomer(
             sub,
             client,
@@ -213,7 +223,7 @@ class CustomerProfileService(
             email,
             name,
             picture,
-            AccountClass.PAYGO,
+            accountClass,
             tier
         )
         forgetIdentity(sub, client)
@@ -240,15 +250,16 @@ class CustomerProfileService(
             username = generatedUsername,
             isDiscoverable = false,
             onboardingCompleted = false,
-            accountClass = AccountClass.PAYGO.name,
-            tier = tier.name
+            accountClass = accountClass?.name,
+            tier = tier?.name
         )
     }
 
     /**
-     * A new sign-up runs on the platform's keys under the FREE caps. An
-     * admin-panel account runs the panel's own generations, which are the
-     * platform's to pay for, so it is never capped.
+     * With PAYGO on, a new sign-up runs on the platform's keys under the
+     * FREE caps. An admin-panel account runs the panel's own generations,
+     * which are the platform's to pay for, so it is never capped. With PAYGO
+     * off a sign-up gets no class: BYOK, like every customer before classes.
      */
     private fun newAccountTier(client: String): AccountTier =
         if (client == AppConfig.CLIENT_ADMIN_PANEL) AccountTier.PAID else AccountTier.FREE
@@ -277,11 +288,13 @@ class CustomerProfileService(
             val vectorDBConfigStatusList = async { customerCredentialsService.getCustomerVectorDBConfigStatusList(customerProfile.customerId) }
             val customerInstructions = async { instructionService.getLatestCustomerInstructions(customerProfile.customerId) }
             val cacheVersions = async { cacheVersionService.getCacheVersions(customerProfile.customerId) }
-            val usage = async {
-                paygoCaps?.usageFor(
-                    customerProfile.customerId,
-                    CustomerAccount.fromStored(customerProfile.accountClass, customerProfile.tier)
-                )
+            val usage = paygoCaps?.takeIf { paygoEnabled }?.let { caps ->
+                async {
+                    caps.usageFor(
+                        customerProfile.customerId,
+                        CustomerAccount.fromStored(customerProfile.accountClass, customerProfile.tier)
+                    )
+                }
             }
 
             val aiDataConsentRequired = client != AppConfig.CLIENT_ADMIN_PANEL &&
@@ -307,7 +320,7 @@ class CustomerProfileService(
                 cacheVersions = cacheVersions.await(),
                 accountClass = customerProfile.accountClass,
                 tier = customerProfile.tier,
-                usage = usage.await()
+                usage = usage?.await()
             )
         }
     }

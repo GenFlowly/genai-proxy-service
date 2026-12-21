@@ -4,6 +4,7 @@ import com.genflowly.messages.params
 import com.genflowly.messages.VoiceMessage
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.HasServerMessage
 import com.genflowly.models.AIVendor
 import com.genflowly.providers.RetrievalServerClient
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
@@ -20,6 +21,7 @@ import com.genflowly.models.TokenBuckets
 import com.genflowly.models.retrieval.usageExtras
 import com.genflowly.models.toCredentialKey
 import com.genflowly.models.toProviderString
+import com.genflowly.utils.redactedForLog
 import org.slf4j.LoggerFactory
 
 private data class VoiceTurnUsage(
@@ -226,7 +228,10 @@ class VoiceSessionService(
                 customerId, client, requestedConversationId, requestedProjectId
             )
         } catch (e: Exception) {
-            return SessionInitResult.Rejected(VoiceMessage.VOICE_CONVERSATION_UNUSABLE, detail = e.message)
+            // A refusal the server worded (no write access) is shown; any other failure's text stays in the log.
+            if (e !is HasServerMessage) logger.error("Voice session: conversation could not be resolved", e.redactedForLog())
+            val refusal = (e as? HasServerMessage)?.let { it.serverMessage.text(it.params) }
+            return SessionInitResult.Rejected(VoiceMessage.VOICE_CONVERSATION_UNUSABLE, detail = refusal)
         }
 
         if (instructionId.isNotBlank()) {

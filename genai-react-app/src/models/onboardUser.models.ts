@@ -46,6 +46,41 @@ export interface OnboardCustomerResponse {
      * fresh — skip the refetch. Absent/null = no version gating this session.
      */
     cacheVersions?: CacheVersions | null
+    /** BYOK or PAYGO; absent/null until the account has a class (treated like BYOK) */
+    accountClass?: AccountClass | null
+    /** FREE or PAID, for PAYGO */
+    tier?: PaygoTier | null
+    /** Usage against the FREE caps, for PAYGO FREE only */
+    usage?: PaygoUsage | null
+}
+
+/** BYOK brings every key; PAYGO runs on the platform's providers. */
+export type AccountClass = 'BYOK' | 'PAYGO'
+
+/** A PAYGO plan: FREE is capped, PAID is not. */
+export type PaygoTier = 'FREE' | 'PAID'
+
+/** The FREE caps: LLM and embedding usage together, per UTC day and month. */
+export interface FreeCaps {
+    usdPerDay: number
+    usdPerMonth: number
+    requestsPerDay: number
+}
+
+/** A PAYGO FREE customer's usage against the caps; every time is ISO-8601 UTC. */
+export interface PaygoUsage {
+    usdToday: number
+    usdMonth: number
+    requestsToday: number
+    caps: FreeCaps
+    /** When the customer can run again: the reached cap's reset, else the next daily reset */
+    resetsAt: string
+    /** The next UTC midnight */
+    dayResetsAt: string
+    /** Midnight UTC on the first of next month */
+    monthResetsAt: string
+    /** The cap reached (daily_usd, monthly_usd or daily_requests); null under every cap */
+    limitReached?: string | null
 }
 
 export interface CacheVersions {

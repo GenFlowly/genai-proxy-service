@@ -87,6 +87,17 @@ export const SETTINGS_SECTIONS: SettingsNavSection[] = [
     },
 ]
 
+/** Where Settings opens, and where a page the customer can't see sends them. */
+export const SETTINGS_HOME = '/settings/profile/account'
+
+/** The BYOK pages: a PAYGO customer runs on the platform's providers and adds no keys. */
+const BYOK_SECTION = 'byok'
+
+/** The menu a customer sees: without the BYOK pages for PAYGO. */
+export function settingsSectionsFor(paygo: boolean): SettingsNavSection[] {
+    return paygo ? SETTINGS_SECTIONS.filter(section => section.key !== BYOK_SECTION) : SETTINGS_SECTIONS
+}
+
 /** Pages that keep a route but aren't in the menu. */
 const UNLISTED: SettingsNavSection[] = [
     { key: 'tools', labelKey: 'settingsPage.settingsSidebar.tools', icon: ICONS.EDIT, path: '/settings/tools' },
@@ -94,6 +105,11 @@ const UNLISTED: SettingsNavSection[] = [
 ]
 
 const isUnder = (pathname: string, base: string) => pathname === base || pathname.startsWith(`${base}/`)
+
+/** Whether [pathname] is one of the BYOK pages. */
+export function isByokPath(pathname: string): boolean {
+    return isUnder(pathname, `/settings/${BYOK_SECTION}`)
+}
 
 /** The section and page a route belongs to, for titles and breadcrumbs. */
 export function findSettingsLocation(pathname: string): { section?: SettingsNavSection; page?: SettingsNavPage } {

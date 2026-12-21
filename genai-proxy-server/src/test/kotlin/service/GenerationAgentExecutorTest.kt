@@ -2,7 +2,10 @@ package com.genflowly.service
 
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
+import com.genflowly.models.AccountClass
+import com.genflowly.models.AccountTier
 import com.genflowly.models.AgentOutputFormat
+import com.genflowly.models.CustomerAccount
 import com.genflowly.models.PrimaryAIProvider
 import com.genflowly.models.RequestType
 import com.genflowly.models.ResolvedAgent
@@ -17,7 +20,6 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
-import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -49,11 +51,12 @@ class GenerationAgentExecutorTest {
     private val pool = PlatformKeyPool(keyTable.repository, kms, com.genflowly.di.AppScope())
     private val keyUsage = mockk<PlatformKeyUsageRecorder>(relaxed = true)
     private val profiles = mockk<CustomerProfileRepository> {
-        coEvery { getCustomerProfileByCustomerId(any()) } returns null
+        coEvery { getAccount(any()) } returns null
     }
+    private val accounts = CustomerAccountCache(profiles, paygoEnabled = true)
     private val retrievalClient = mockk<com.genflowly.providers.RetrievalServerClient>()
     private val executor =
-        GenerationAgentExecutor(credentials, RequestAgentSeeds(), pool, profiles, retrievalClient, keyUsage = keyUsage)
+        GenerationAgentExecutor(credentials, RequestAgentSeeds(), pool, accounts, retrievalClient, keyUsage = keyUsage)
 
     private fun agent(
         modelPreference: AIConfig? = AIConfig(AIVendor.OPENAI, "gpt-5"),
@@ -220,11 +223,7 @@ class GenerationAgentExecutorTest {
 
     private fun paygo(customerId: String, tier: String?, accountClass: String = "PAYGO") {
         coEvery { credentials.getPrimaryProvider(customerId) } returns null
-        coEvery { profiles.getCustomerProfileByCustomerId(customerId) } returns buildMap {
-            put("client", AttributeValue.builder().s(com.genflowly.config.AppConfig.CLIENT_REACT_APP).build())
-            put("accountClass", AttributeValue.builder().s(accountClass).build())
-            tier?.let { put("tier", AttributeValue.builder().s(it).build()) }
-        }
+        coEvery { profiles.getAccount(customerId) } returns CustomerAccount.fromStored(accountClass, tier)
     }
 
     private fun graphFailure(failure: String) = RetrievalResult(
@@ -267,9 +266,7 @@ class GenerationAgentExecutorTest {
     fun `admin-panel accounts fall back to platform keys and run NON-durable`() = runTest {
         platformKey("SAK1")
         coEvery { credentials.getPrimaryProvider("ADM1") } returns null
-        coEvery { profiles.getCustomerProfileByCustomerId("ADM1") } returns mapOf(
-            "client" to AttributeValue.builder().s(com.genflowly.config.AppConfig.CLIENT_ADMIN_PANEL).build()
-        )
+        coEvery { profiles.getAccount("ADM1") } returns CustomerAccount(null, null, adminPanel = true)
         coEvery {
             retrievalClient.executeAgentGraph(
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), durable = false
@@ -294,9 +291,7 @@ class GenerationAgentExecutorTest {
         platformKey("SAK1", lockedModel = "gpt-5-nano")
         platformKey("SAK2", vendor = "anthropic")
         coEvery { credentials.getPrimaryProvider("ADM1") } returns null
-        coEvery { profiles.getCustomerProfileByCustomerId("ADM1") } returns mapOf(
-            "client" to AttributeValue.builder().s(com.genflowly.config.AppConfig.CLIENT_ADMIN_PANEL).build()
-        )
+        coEvery { profiles.getAccount("ADM1") } returns CustomerAccount(null, null, adminPanel = true)
         coEvery { graphCalls() } returns graphResult("")
         coEvery {
             retrievalClient.executeAgentGraph(
@@ -341,12 +336,77 @@ class GenerationAgentExecutorTest {
     }
 
     @Test
+    fun `the tier comes from the account cache, so two generations of a PAYGO customer read the profile once`() = runTest {
+        platformKey("SAKF", tier = SystemKeyTier.FREE)
+        paygo("CU-FREE", "FREE")
+        coEvery { graphCalls() } returns graphResult("ok")
+
+        executor.executeWithCustomerKey(agent(), emptyMap(), "CU-FREE", "conv")
+        executor.executeWithCustomerKey(agent(), emptyMap(), "CU-FREE", "conv")
+
+        coVerify(exactly = 1) { profiles.getAccount("CU-FREE") }
+        coVerify(exactly = 0) { profiles.getCustomerProfileByCustomerId(any()) }
+        assertEquals("SAKF-key", keyUsed())
+    }
+
+    @Test
+    fun `an account the auth path remembered costs no read, and an admin class change is read again`() = runTest {
+        platformKey("SAKF", tier = SystemKeyTier.FREE)
+        platformKey("SAKP", tier = SystemKeyTier.PAID)
+        coEvery { credentials.getPrimaryProvider("CU-SIGNED-IN") } returns null
+        coEvery { graphCalls() } returns graphResult("ok")
+        accounts.remember("CU-SIGNED-IN", CustomerAccount(AccountClass.PAYGO, AccountTier.FREE))
+
+        executor.executeWithCustomerKey(agent(), emptyMap(), "CU-SIGNED-IN", "conv")
+        assertEquals("SAKF-key", keyUsed())
+        coVerify(exactly = 0) { profiles.getAccount(any()) }
+
+        coEvery { profiles.getAccount("CU-SIGNED-IN") } returns CustomerAccount(AccountClass.PAYGO, AccountTier.PAID)
+        accounts.forget("CU-SIGNED-IN")
+        executor.executeWithCustomerKey(agent(), emptyMap(), "CU-SIGNED-IN", "conv")
+        assertEquals("SAKP-key", keyUsed())
+        coVerify(exactly = 1) { profiles.getAccount("CU-SIGNED-IN") }
+    }
+
+    @Test
+    fun `a helper on a key the retrieval server picked stays off the run's key`() = runTest {
+        platformKey("SAKF", tier = SystemKeyTier.FREE)
+        coEvery { graphCalls() } returns RetrievalResult(
+            text = "ok", inputTokens = 900, outputTokens = 120, totalTokens = 1020,
+            tokensReadFromCache = 300, tokensWrittenToCache = 20,
+            onOtherKeys = listOf(com.genflowly.models.retrieval.ModelUsage("xai", "grok-4.3", 400, 20, 100, 20)),
+        )
+        paygo("CU-FREE", "FREE")
+
+        executor.executeWithCustomerKey(agent(), emptyMap(), "CU-FREE", "conv")
+
+        coVerify { keyUsage.record("SAKF", AIVendor.OPENAI, "gpt-5.6-sol", 500, 100, 200, 0) }
+    }
+
+    @Test
+    fun `with PAYGO off a PAYGO profile runs as BYOK, and the admin panel's own account keeps the pool`() = runTest {
+        platformKey("SAKF", tier = SystemKeyTier.FREE)
+        platformKey("SAKA", tier = SystemKeyTier.ANY)
+        coEvery { graphCalls() } returns graphResult("ok")
+        val off = GenerationAgentExecutor(credentials, RequestAgentSeeds(), pool, CustomerAccountCache(profiles), retrievalClient, keyUsage = keyUsage)
+        paygo("CU-FREE", "FREE")
+        paygo("CU-PAID", "PAID")
+
+        assertEquals("", off.executeWithCustomerKey(agent(), emptyMap(), "CU-FREE", "conv").text)
+        assertEquals("", off.executeWithCustomerKey(agent(), emptyMap(), "CU-PAID", "conv").text)
+        coVerify(exactly = 0) { graphCalls() }
+
+        coEvery { credentials.getPrimaryProvider("ADM1") } returns null
+        coEvery { profiles.getAccount("ADM1") } returns CustomerAccount(AccountClass.PAYGO, AccountTier.PAID, adminPanel = true)
+        assertEquals("ok", off.executeWithCustomerKey(agent(), emptyMap(), "ADM1", "conv").text)
+        assertEquals("SAKA-key", keyUsed())
+    }
+
+    @Test
     fun `BYOK customers and profiles without a class never touch the pool`() = runTest {
         platformKey("SAK1")
         paygo("CU-BYOK", "FREE", accountClass = "BYOK")
-        coEvery { profiles.getCustomerProfileByCustomerId("CU-NONE") } returns mapOf(
-            "client" to AttributeValue.builder().s(com.genflowly.config.AppConfig.CLIENT_REACT_APP).build()
-        )
+        coEvery { profiles.getAccount("CU-NONE") } returns CustomerAccount.UNCLASSIFIED
         coEvery { credentials.getPrimaryProvider("CU-NONE") } returns null
 
         assertEquals("", executor.executeWithCustomerKey(agent(), emptyMap(), "CU-BYOK", "conv").text)
@@ -358,9 +418,7 @@ class GenerationAgentExecutorTest {
     fun `a PAYGO customer's own key still wins`() = runTest {
         platformKey("SAK1")
         primary(AIVendor.OPENAI, key = "own-key")
-        coEvery { profiles.getCustomerProfileByCustomerId("CU1") } returns mapOf(
-            "accountClass" to AttributeValue.builder().s("PAYGO").build()
-        )
+        coEvery { profiles.getAccount("CU1") } returns CustomerAccount(AccountClass.PAYGO, null)
         coEvery { graphCalls() } returns graphResult("ok")
 
         executor.executeWithCustomerKey(agent(), emptyMap(), "CU1", "conv")

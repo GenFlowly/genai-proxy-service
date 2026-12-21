@@ -50,7 +50,7 @@ class ChatKeyResolverTest {
     )
     private val credentials = mockk<CustomerCredentialsService>()
     private val profiles = mockk<CustomerProfileRepository>()
-    private val resolver = ChatKeyResolver(credentials, CustomerAccountCache(profiles), pool)
+    private val resolver = ChatKeyResolver(credentials, CustomerAccountCache(profiles, paygoEnabled = true), pool)
     private var rows = listOf<SystemApiKey>()
 
     init {
@@ -102,6 +102,21 @@ class ChatKeyResolverTest {
             assertEquals(GenerationMessage.GENERATION_API_KEY_NOT_FOUND, refused.serverMessage)
         }
         verify(exactly = 0) { pool.select(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `with PAYGO off a PAYGO customer without a key gets the BYOK answer, with no class read, and the admin panel keeps the pool`() = runTest {
+        load(key("KA"))
+        val off = ChatKeyResolver(credentials, CustomerAccountCache(profiles), pool)
+
+        listOf(FREE, PAID).forEach { customerId ->
+            val refused = assertFailsWith<InvalidInputException> { off.resolve(customerId, AIVendor.OPENAI, "gpt-5") }
+            assertEquals(GenerationMessage.GENERATION_API_KEY_NOT_FOUND, refused.serverMessage)
+        }
+        assertEquals("sk-own", off.resolve(OWN_KEY, AIVendor.OPENAI, "gpt-5").apiKey)
+        assertEquals("KA", off.resolve(BYOK, AIVendor.OPENAI, "gpt-5", adminPanel = true).platformKeyId)
+        verify(exactly = 1) { pool.select(any(), any(), any(), any(), any()) }
+        coVerify(exactly = 0) { profiles.getAccount(any()) }
     }
 
     @Test
@@ -215,21 +230,23 @@ class ChatKeyResolverTest {
     }
 
     @Test
-    fun `a platform key's error loses the vendor's own words, other errors keep them`() {
+    fun `a vendor's error loses the vendor's own words, our own errors keep their detail`() {
         val rejected = StreamChunk.Error("API key rejected", "auth", "TURN_KEY_REJECTED", mapOf("provider" to "openai"), "Incorrect API key provided: sk-****abcd")
         val limited = StreamChunk.Error("Rate limit", "rate_limit", "TURN_RATE_LIMIT", detail = "Limit 10000, Used 9999")
         val tooLong = StreamChunk.Error("Too long", "context_length", "TURN_CONTEXT_TOO_LONG", detail = "prompt is too long")
         val stepFailed = """{"v":2,"type":"step.end","id":"llm:1","status":"error","error":"API key rejected","error_code":"TURN_KEY_REJECTED","error_detail":"Incorrect API key provided: sk-****abcd"}"""
         val otherStep = """{"v":2,"type":"step.end","id":"llm:1","status":"error","error":"Too long","error_code":"TURN_CONTEXT_TOO_LONG","error_detail":"prompt is too long"}"""
+        val ours = StreamChunk.Error("Tool arguments invalid", "validation", "TOOL_ARGUMENTS_INVALID", detail = "missing field 'query'")
 
         assertNull((ChatKeyResolver.scrub(rejected) as StreamChunk.Error).detail)
         assertEquals(mapOf("provider" to "openai"), (ChatKeyResolver.scrub(rejected) as StreamChunk.Error).params)
         assertNull((ChatKeyResolver.scrub(limited) as StreamChunk.Error).detail)
-        assertEquals(tooLong, ChatKeyResolver.scrub(tooLong))
+        assertNull((ChatKeyResolver.scrub(tooLong) as StreamChunk.Error).detail)
+        assertEquals(ours, ChatKeyResolver.scrub(ours))
         val scrubbed = (ChatKeyResolver.scrub(StreamChunk.Activity(stepFailed)) as StreamChunk.Activity).json
         assertFalse("abcd" in scrubbed)
         assertTrue("\"error_code\":\"TURN_KEY_REJECTED\"" in scrubbed)
-        assertEquals(otherStep, (ChatKeyResolver.scrub(StreamChunk.Activity(otherStep)) as StreamChunk.Activity).json)
+        assertFalse("prompt is too long" in (ChatKeyResolver.scrub(StreamChunk.Activity(otherStep)) as StreamChunk.Activity).json)
     }
 
     @Test

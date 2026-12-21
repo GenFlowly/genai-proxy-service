@@ -51,8 +51,9 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             
         logger.info(f"Authorized customer: {customer_id}. Proceeding to create collections.")
         
-        # Connect to Milvus for this customer
-        milvus_client = get_milvus_client(customer_id)
+        # Connect to Milvus for this customer. Onboarding never assigns a
+        # platform cluster: a PAYGO customer gets one on first use.
+        milvus_client = get_milvus_client(customer_id, assign=False)
         
         # We need to extract the model_name from the request body if provided, otherwise fallback
         body = {}

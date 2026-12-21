@@ -114,6 +114,8 @@ sealed class StreamChunk {
         val audioOutputTokens: Int = 0,
         /** Every other count the vendors reported, by the vendor's own name (see TokenBuckets). */
         val extraTokens: Map<String, Long> = emptyMap(),
+        /** The part of these tokens that ran on platform keys the retrieval server picked itself. */
+        val onOtherKeys: List<ModelUsage> = emptyList(),
     ) : StreamChunk()
 
     /**
@@ -258,6 +260,7 @@ fun parseRetrievalEvent(jsonObj: JsonObject): StreamChunk? = when {
             audioInputTokens = usageObj["audio_input_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
             audioOutputTokens = usageObj["audio_output_tokens"]?.jsonPrimitive?.intOrNull ?: 0,
             extraTokens = usageExtras(usageObj),
+            onOtherKeys = usageOnOtherKeys(usageObj),
         )
     }
     else -> null
@@ -289,8 +292,18 @@ data class ModelUsage(
 )
 
 /** The usage payload's `by_model` part: "provider/model" to that model's token buckets. */
-fun usageByModel(usage: JsonObject?): List<ModelUsage> =
-    (usage?.get("by_model") as? JsonObject)?.mapNotNull { (key, value) ->
+fun usageByModel(usage: JsonObject?): List<ModelUsage> = modelParts(usage, "by_model")
+
+/**
+ * The usage payload's `other_keys` part, same shape as `by_model`: the calls of the run
+ * that ran on a platform key the retrieval server's own pool picked (a helper or a step
+ * on another vendor), which it adds to that key's usage itself. Empty from a retrieval
+ * server that doesn't send it.
+ */
+fun usageOnOtherKeys(usage: JsonObject?): List<ModelUsage> = modelParts(usage, "other_keys")
+
+private fun modelParts(usage: JsonObject?, part: String): List<ModelUsage> =
+    (usage?.get(part) as? JsonObject)?.mapNotNull { (key, value) ->
         val buckets = value as? JsonObject ?: return@mapNotNull null
         val vendor = key.substringBefore('/')
         val model = key.substringAfter('/', "")
@@ -318,6 +331,8 @@ data class RetrievalResult(
     val audioOutputTokens: Int? = null,
     /** Every other count the vendors reported, by the vendor's own name (see TokenBuckets). */
     val extraTokens: Map<String, Long> = emptyMap(),
+    /** The part of these tokens that ran on platform keys the retrieval server picked itself. */
+    val onOtherKeys: List<ModelUsage> = emptyList(),
     /** JSON array of tool calls the model made, null when it answered directly */
     val toolCallsJson: String? = null,
     /** JSON array of artifacts built-in tools produced (see StreamChunk.GeneratedArtifacts) */

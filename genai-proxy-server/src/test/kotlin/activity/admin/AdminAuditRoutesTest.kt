@@ -4,9 +4,12 @@ import com.genflowly.models.SystemApiKeyListResponse
 import com.genflowly.activity.admin.AdminTestWorld.Companion.ADMIN_ID
 import com.genflowly.activity.admin.AdminTestWorld.Companion.ADMIN_TOKEN
 import com.genflowly.activity.admin.AdminTestWorld.Companion.USER_TOKEN
-import com.genflowly.models.AIVendor
-import com.genflowly.models.AIVendorAPIKeyStatus
-import com.genflowly.models.APIKeyStatus
+import com.genflowly.messages.AdminMessage
+import com.genflowly.messages.InvalidInputException
+import com.genflowly.models.SystemApiKeyView
+import com.genflowly.models.SystemKeyKind
+import com.genflowly.models.SystemKeyStatus
+import com.genflowly.models.SystemKeyTier
 import com.genflowly.models.api.AdminAuditEntry
 import com.genflowly.models.api.AdminAuditPage
 import com.genflowly.repository.AdminAuditLogRepository
@@ -16,7 +19,7 @@ import com.genflowly.service.AdminAuditService
 import com.genflowly.service.ModelCatalogService
 import com.genflowly.service.SystemApiKeyService
 import io.ktor.client.request.bearerAuth
-import io.ktor.client.request.delete
+import io.ktor.client.request.patch
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -55,11 +58,15 @@ class AdminAuditRoutesTest {
     private val now = Instant.parse("2026-12-16T08:30:00.123Z")
     private val audit = AdminAuditService(auditRepo, CoroutineScope(Dispatchers.Unconfined)) { now }
     private val secret = "sk-live-AUDIT-0123456789"
+    private val key = SystemApiKeyView(
+        keyId = KEY_ID, kind = SystemKeyKind.LLM, aiVendor = "openai", label = "openai-1",
+        keyLast4 = "6789", tier = SystemKeyTier.ANY, status = SystemKeyStatus.ACTIVE,
+    )
 
     init {
         coEvery { auditRepo.put(any(), any()) } answers { written += firstArg<AdminAuditEntry>() to secondArg<Long>() }
-        coEvery { systemKeys.validateAndStoreSystemKey(AIVendor.OPENAI, secret, ADMIN_ID) } returns
-            AIVendorAPIKeyStatus(AIVendor.OPENAI, true, APIKeyStatus.VALID, true)
+        coEvery { systemKeys.create(match { it.apiKey == secret }, ADMIN_ID) } returns key
+        coEvery { systemKeys.retire(KEY_ID, any(), ADMIN_ID) } returns key.copy(status = SystemKeyStatus.RETIRED)
         coEvery { systemKeys.listKeys(any()) } returns SystemApiKeyListResponse(emptyList())
     }
 
@@ -81,13 +88,13 @@ class AdminAuditRoutesTest {
             bearerAuth(token)
             header(HttpHeaders.XRequestId, "req-store-1")
             contentType(ContentType.Application.Json)
-            setBody("""{"apiKey":"$secret","aiVendor":"OPENAI"}""")
+            setBody("""{"apiKey":"$secret","kind":"LLM","aiVendor":"openai"}""")
         }
 
     @Test
     fun `storing a system key leaves one row with the body hashed without the key`() = testApplication {
         setUp()
-        assertEquals(HttpStatusCode.OK, storeKey().status)
+        assertEquals(HttpStatusCode.Created, storeKey().status)
 
         val (entry, expiresAt) = written.single()
         assertEquals(
@@ -97,9 +104,9 @@ class AdminAuditRoutesTest {
                 requestId = "req-store-1",
                 route = "/api/v1/admin/system-api-keys",
                 method = "POST",
-                targetId = "OPENAI",
-                bodySha256 = AdminAuditService.redactedBodyHash("""{"aiVendor":"OPENAI"}""".toByteArray()),
-                status = 200,
+                targetId = KEY_ID,
+                bodySha256 = AdminAuditService.redactedBodyHash("""{"kind":"LLM","aiVendor":"openai"}""".toByteArray()),
+                status = 201,
                 outcome = "ok",
             ),
             entry
@@ -109,15 +116,15 @@ class AdminAuditRoutesTest {
     }
 
     @Test
-    fun `a delete names its target from the path and has no body hash`() = testApplication {
+    fun `a change without a body names its target from the path and has no body hash`() = testApplication {
         setUp()
-        val response = client.delete("/api/v1/admin/system-api-keys/CLAUDE") { bearerAuth(ADMIN_TOKEN) }
+        val response = client.post("/api/v1/admin/system-api-keys/$KEY_ID/retire") { bearerAuth(ADMIN_TOKEN) }
 
-        assertEquals(HttpStatusCode.NoContent, response.status)
+        assertEquals(HttpStatusCode.OK, response.status)
         val entry = written.single().first
-        assertEquals("/api/v1/admin/system-api-keys/{aiVendor}", entry.route)
-        assertEquals("DELETE", entry.method)
-        assertEquals("CLAUDE", entry.targetId)
+        assertEquals("/api/v1/admin/system-api-keys/{keyId}/retire", entry.route)
+        assertEquals("POST", entry.method)
+        assertEquals(KEY_ID, entry.targetId)
         assertNull(entry.bodySha256)
         assertEquals(response.headers[HttpHeaders.XRequestId], entry.requestId)
         assertTrue(Regex("[0-9a-f]{16}").matches(entry.requestId), entry.requestId)
@@ -126,17 +133,18 @@ class AdminAuditRoutesTest {
     @Test
     fun `a refused change is recorded with the code it was answered with`() = testApplication {
         setUp()
-        val response = client.post("/api/v1/admin/system-api-keys/config") {
+        coEvery { systemKeys.patch(KEY_ID, any(), ADMIN_ID) } throws InvalidInputException(AdminMessage.ADMIN_KEY_STATUS_NOT_SETTABLE)
+        val response = client.patch("/api/v1/admin/system-api-keys/$KEY_ID") {
             bearerAuth(ADMIN_TOKEN)
             contentType(ContentType.Application.Json)
-            setBody("""{"aiVendor":"OPENAI","model":" ","priority":1}""")
+            setBody("""{"status":"RETIRED"}""")
         }
 
         assertEquals(HttpStatusCode.BadRequest, response.status)
         val entry = written.single().first
         assertEquals(400, entry.status)
-        assertEquals("ADMIN_MODEL_BLANK", entry.outcome)
-        assertEquals("OPENAI", entry.targetId)
+        assertEquals("ADMIN_KEY_STATUS_NOT_SETTABLE", entry.outcome)
+        assertEquals(KEY_ID, entry.targetId)
     }
 
     @Test
@@ -167,8 +175,8 @@ class AdminAuditRoutesTest {
 
         val response = storeKey()
 
-        assertEquals(HttpStatusCode.OK, response.status)
-        assertTrue(response.bodyAsText().contains("\"updateSuccessful\":true"), response.bodyAsText())
+        assertEquals(HttpStatusCode.Created, response.status)
+        assertTrue(response.bodyAsText().contains("\"keyId\":\"$KEY_ID\""), response.bodyAsText())
     }
 
     @Test
@@ -209,5 +217,9 @@ class AdminAuditRoutesTest {
     fun `a non-admin can't read the log`() = testApplication {
         setUp()
         assertEquals(HttpStatusCode.Forbidden, client.get("/api/v1/admin/audit") { bearerAuth(USER_TOKEN) }.status)
+    }
+
+    private companion object {
+        const val KEY_ID = "SAK0a1b2c3d4e5f"
     }
 }

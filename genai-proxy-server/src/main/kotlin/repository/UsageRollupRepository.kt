@@ -7,10 +7,13 @@ import com.genflowly.models.Message
 import com.genflowly.models.TokenBuckets
 import com.genflowly.models.UsageCategory
 import com.genflowly.models.UsageRollupRow
+import com.genflowly.observability.Metrics
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToLong
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
@@ -34,6 +37,8 @@ class UsageRollupRepository(
     private val logger: KLogger,
     /** Where a turn that ran on a platform key is also added, per key. */
     private val keyUsage: SystemApiKeyUsageRepository? = null,
+    /** PAYGO_ENABLED: the FREE cap counters are kept only while PAYGO is on. */
+    private val paygoEnabled: Boolean = false,
 ) {
 
     /**
@@ -122,7 +127,8 @@ class UsageRollupRepository(
      * copies, e.g. conversation forks, which would double-count history).
      * A turn requested with a developer API key is also added to that key's
      * dated DEVELOPER row and its undated all-time row; a turn that ran on a
-     * platform key, to that key's SystemApiKeyUsage day.
+     * platform key, to that key's SystemApiKeyUsage day, less the part that
+     * ran on other platform keys ([Message.usageOnOtherKeys]).
      */
     suspend fun incrementLlmUsage(message: Message) = withContext(Dispatchers.IO) {
         val config = message.aiConfig.firstOrNull() ?: return@withContext
@@ -166,33 +172,25 @@ class UsageRollupRepository(
 
         updateExpressionParts.add("ADD ${addParts.joinToString(", ")}")
 
-        launch { addCapUsage(message.customerId, date, message.costUsd) }
-        dynamoDbClient.updateItem(
-            UpdateItemRequest.builder()
-                .tableName(DynamoDBConstants.CUSTOMER_USAGE_TABLE)
-                .key(mapOf(
-                    CUSTOMER_ID_KEY to AttributeValue.builder().s(message.customerId).build(),
-                    DynamoDBConstants.USAGE_DATE_SORT_KEY to AttributeValue.builder().s(sortKey).build()
-                ))
-                .updateExpression(updateExpressionParts.joinToString(" "))
-                .expressionAttributeNames(names)
-                .expressionAttributeValues(values)
-                .build()
-        )
+        if (paygoEnabled) launch { addCapUsage(message.customerId, date, message.costUsd) }
+        counted(UsageCategory.LLM.storageKey) {
+            dynamoDbClient.updateItem(
+                UpdateItemRequest.builder()
+                    .tableName(DynamoDBConstants.CUSTOMER_USAGE_TABLE)
+                    .key(mapOf(
+                        CUSTOMER_ID_KEY to AttributeValue.builder().s(message.customerId).build(),
+                        DynamoDBConstants.USAGE_DATE_SORT_KEY to AttributeValue.builder().s(sortKey).build()
+                    ))
+                    .updateExpression(updateExpressionParts.joinToString(" "))
+                    .expressionAttributeNames(names)
+                    .expressionAttributeValues(values)
+                    .build()
+            )
+        }
 
         message.platformKeyId?.takeIf { it.isNotBlank() }?.let { platformKeyId ->
             try {
-                keyUsage?.add(
-                    platformKeyId, date,
-                    KeyUsageDelta(
-                        model = model,
-                        inputTokens = message.inputTokens?.toLong(),
-                        outputTokens = message.outputTokens?.toLong(),
-                        cacheReadTokens = message.tokensReadFromCache?.toLong(),
-                        cacheWriteTokens = message.tokensWrittenToCache?.toLong(),
-                        costUsd = message.costUsd,
-                    )
-                )
+                keyUsage?.let { counted(WRITE_PLATFORM_KEY) { it.add(platformKeyId, date, platformKeyShare(message, model)) } }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -206,8 +204,46 @@ class UsageRollupRepository(
             "$date#$developerCategory#$DEVELOPER_VENDOR#$keyId",
             "$DEVELOPER_TOTAL_PREFIX$keyId"
         ).forEach { sortKey ->
-            addDeveloperKeyUsage(message.customerId, sortKey, keyId, message.costUsd, message.totalTokens)
+            counted(UsageCategory.DEVELOPER.storageKey) {
+                addDeveloperKeyUsage(message.customerId, sortKey, keyId, message.costUsd, message.totalTokens)
+            }
         }
+    }
+
+    /**
+     * Runs one usage write and counts it in `usage_rollup_write_total{category, result}`:
+     * `llm` (the rollup row), `cap` (a cap counter), `developer` (a developer key's row),
+     * `platform_key` (the key's SystemApiKeyUsage day); `result` is `ok` or `error`. A failure
+     * is rethrown to the caller's own handling; a cancellation isn't counted.
+     */
+    private inline fun <T> counted(category: String, write: () -> T): T {
+        val result = try {
+            write()
+        } catch (e: Exception) {
+            if (e !is CancellationException) Metrics.count(WRITE_METRIC, 1.0, "category" to category, "result" to "error")
+            throw e
+        }
+        Metrics.count(WRITE_METRIC, 1.0, "category" to category, "result" to "ok")
+        return result
+    }
+
+    /**
+     * What [message]'s own platform key served: the turn less the calls that ran on
+     * other platform keys, which are on those keys already. The cost is the turn's less
+     * theirs, left out when either is unpriced; no count goes below zero.
+     */
+    private fun platformKeyShare(message: Message, model: String): KeyUsageDelta {
+        val other = message.usageOnOtherKeys
+        fun share(total: Int?, elsewhere: Long?): Long? = total?.let { (it - (elsewhere ?: 0L)).coerceAtLeast(0L) }
+        return KeyUsageDelta(
+            model = model,
+            inputTokens = share(message.inputTokens, other?.inputTokens),
+            outputTokens = share(message.outputTokens, other?.outputTokens),
+            cacheReadTokens = share(message.tokensReadFromCache, other?.cacheReadTokens),
+            cacheWriteTokens = share(message.tokensWrittenToCache, other?.cacheWriteTokens),
+            costUsd = if (other == null) message.costUsd
+            else message.costUsd?.let { cost -> other.costUsd?.let { (((cost - it) * 1e10).roundToLong() / 1e10).coerceAtLeast(0.0) } },
+        )
     }
 
     /**
@@ -257,7 +293,7 @@ class UsageRollupRepository(
         listOf(CapCounterKeys.day(date), CapCounterKeys.month(date)).forEach { sortKey ->
             launch {
                 runCatching {
-                    dynamoDbClient.updateItem(
+                    counted(WRITE_CAP) { dynamoDbClient.updateItem(
                         UpdateItemRequest.builder()
                             .tableName(DynamoDBConstants.CUSTOMER_USAGE_TABLE)
                             .key(mapOf(
@@ -268,7 +304,7 @@ class UsageRollupRepository(
                             .expressionAttributeNames(names)
                             .expressionAttributeValues(values)
                             .build()
-                    )
+                    ) }
                 }.onFailure { logger.warn(it) { "Failed to add FREE cap usage to $sortKey for customer $customerId" } }
             }
         }
@@ -332,6 +368,9 @@ class UsageRollupRepository(
     }
 
     companion object {
+        private const val WRITE_METRIC = "usage_rollup_write_total"
+        private const val WRITE_CAP = "cap"
+        private const val WRITE_PLATFORM_KEY = "platform_key"
         private const val DEVELOPER_VENDOR = "apikey"
         private const val DEVELOPER_TOTAL_PREFIX = "total#developer#$DEVELOPER_VENDOR#"
         private val RESERVED_KEYS = setOf(

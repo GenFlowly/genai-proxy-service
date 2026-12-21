@@ -7,19 +7,22 @@ import { updateUsername } from '../../../../services/userService'
 import { useProfile } from '../../../../hooks/queries/useProfile'
 import { SettingsFrame } from '../SettingsFrame'
 import { useSettingsShell } from '../../SettingsShellContext'
+import { usePaygo } from '../../../../hooks/usePaygo'
+import { PlanCard } from './PlanCard'
 import styles from './ProfilePages.module.scss'
 
 function initials(name: string | null | undefined): string {
     return (name || '?').split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase()
 }
 
-/** Profile › Account: who you sign in as, and your username. */
+/** Profile › Account: who you sign in as, your username, and your plan. */
 export function AccountSettings(): React.ReactElement {
     const { t } = useTranslation()
     const { getAccessTokenSilently } = useAuth()
     const { showToast } = useToast()
     const { narrow } = useSettingsShell()
     const { data: profile, isLoading } = useProfile()
+    const { accountClass, tier } = usePaygo()
     const [usernameInput, setUsernameInput] = useState('')
     const [saving, setSaving] = useState(false)
 
@@ -49,6 +52,9 @@ export function AccountSettings(): React.ReactElement {
     const knowledge = [
         { title: t('settingsPage.account.sourceTitle'), text: t('settingsPage.account.sourceText') },
         { title: t('settingsPage.account.usernameTitle'), text: t('settingsPage.account.usernameText') },
+        ...(accountClass === 'PAYGO' && tier !== 'PAID'
+            ? [{ title: t('settingsPage.plan.limitsTitle'), text: t('settingsPage.plan.limitsText') }]
+            : []),
     ]
 
     return (
@@ -94,6 +100,7 @@ export function AccountSettings(): React.ReactElement {
                     </SettingsCard>
                 </>
             )}
+            <PlanCard />
         </SettingsFrame>
     )
 }

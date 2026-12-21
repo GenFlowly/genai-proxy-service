@@ -18,6 +18,7 @@ import com.genflowly.observability.Metrics
 import com.genflowly.service.AdminAuditService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.utils.LogSanitize
+import com.genflowly.utils.redactedForLog
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
@@ -302,7 +303,8 @@ fun Route.adminRoutes(guard: AdminGuard, build: Route.() -> Unit) {
  * Runs an admin route's handler and answers every failure with a server
  * message code. No exception text goes out, and a malformed body is never
  * logged: a parse error quotes the body, and admin bodies can carry keys.
- * The X-Request-Id on the response finds the log line of a 500.
+ * A 500 carries the request id (in the body and X-Request-Id), which finds
+ * its log line; that line's messages are redacted.
  */
 suspend inline fun ApplicationCall.respondingAdminErrors(
     logger: Logger,
@@ -328,7 +330,7 @@ suspend inline fun ApplicationCall.respondingAdminErrors(
     } catch (e: ForbiddenException) {
         respond(HttpStatusCode.Forbidden, errorResponse(e.serverMessage, e.params))
     } catch (e: Exception) {
-        logger.error(failure, e)
+        logger.error(failure, e.redactedForLog())
         respondMessage(HttpStatusCode.InternalServerError, GeneralMessage.INTERNAL_ERROR)
     }
 }

@@ -5,7 +5,11 @@ import Foundation
 /// reattach stream.
 
 /// Vendor failure relayed mid-stream (`{"t":"err"}` or `{"t":"done","status":"error"}`).
-struct StreamGenerationError: Error { let message: String }
+/// `serverMessage` is the frame's code and params, when it carried them.
+struct StreamGenerationError: Error {
+    let message: String
+    var serverMessage: ServerMessage? = nil
+}
 
 /// The stream ended without a `{"t":"done"}` terminal frame — the connection
 /// was cut before the server said whether generation finished. Treated
@@ -194,15 +198,11 @@ enum GenerateTextStreamService {
                 cb.onAwaitingInput(AwaitingInput(frame: v))
             }
         case "err":
-            throw StreamGenerationError(message: serverMessageText(
-                ServerMessage(frame: msg, textField: "v"), fallback: L("conversation.response.generationFailedDefault")
-            ))
+            throw streamError(ServerMessage(frame: msg, textField: "v"))
         case "done":
             if (msg["status"] as? String) == "cancelled" { cb.onStopReason(StopReasonNote.cancelled) }
             if (msg["status"] as? String) == "error" {
-                throw StreamGenerationError(message: serverMessageText(
-                    ServerMessage(frame: msg, textField: "m"), fallback: L("conversation.response.generationFailedDefault")
-                ))
+                throw streamError(ServerMessage(frame: msg, textField: "m"))
             }
             if let seq { cb.onSeq(seq) }
             return true
@@ -213,15 +213,37 @@ enum GenerateTextStreamService {
         return false
     }
 
+    /// The error an error frame ends the stream with, in the app's wording of its code.
+    private static func streamError(_ message: ServerMessage) -> StreamGenerationError {
+        StreamGenerationError(
+            message: serverMessageText(message, fallback: L("conversation.response.generationFailedDefault")),
+            serverMessage: message
+        )
+    }
+
     /// Read an NDJSON stream body and dispatch each frame. Throws
-    /// `StreamTruncatedError` if the stream closes before a `done` frame.
+    /// `StreamTruncatedError` if the stream closes before a `done` frame. A PAYGO refusal in an
+    /// error frame is also remembered (PaygoStore).
     static func readNdjsonStream(_ bytes: URLSession.AsyncBytes, _ cb: StreamCallbacks) async throws {
         var doneFrameReceived = false
-        for try await line in bytes.lines {
-            try Task.checkCancellation()
-            if try processLine(line, cb) { doneFrameReceived = true }
+        do {
+            for try await line in bytes.lines {
+                try Task.checkCancellation()
+                if try processLine(line, cb) { doneFrameReceived = true }
+            }
+        } catch let error as StreamGenerationError {
+            if PaygoStore.isRefusal(error.serverMessage) { PaygoStore.shared.record(error.serverMessage) }
+            throw error
         }
         if !doneFrameReceived { throw StreamTruncatedError() }
+    }
+
+    /// A FREE cap (429) or no provider for the plan (503), refused before any stream: the
+    /// error says so in the app's wording, and PaygoStore remembers it. Nil for any other body.
+    static func paygoRefusal(status: Int, body: Data) -> APIError? {
+        guard status == 429 || status == 503, let message = ServerMessage(body: body), PaygoStore.isRefusal(message) else { return nil }
+        PaygoStore.shared.record(message)
+        return APIError(status: status, message: serverMessageText(message), body: body)
     }
 
     /// Normalize the retrieval-server's snake_case artifact shape to AttachmentRef.
@@ -269,9 +291,15 @@ enum GenerateTextStreamService {
                     throw APIError(status: 422, message: L("moderation.postRefusedByFilter"))
                 }
             }
+            if http.statusCode == 429 || http.statusCode == 503 {
+                var body = Data()
+                for try await byte in bytes { body.append(byte) }
+                if let refusal = paygoRefusal(status: http.statusCode, body: body) { throw refusal }
+            }
             guard (200..<300).contains(http.statusCode) else {
                 throw APIError(status: http.statusCode, message: L("errors.ai.generateTextStreamFailed"))
             }
+            PaygoStore.shared.clearRefusal()
 
             onMetadata?(StreamMetadata(
                 conversationId: http.value(forHTTPHeaderField: "X-Conversation-Id"),

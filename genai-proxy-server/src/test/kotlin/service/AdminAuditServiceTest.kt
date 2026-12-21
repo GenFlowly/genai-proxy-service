@@ -38,7 +38,7 @@ class AdminAuditServiceTest {
         listOf("maxTokens", "rateKey", "tokenCount", "keyLast4", "requestType").forEach {
             assertFalse(AdminAuditService.isSecretField(it), it)
         }
-        listOf("apiKey", "api_key", "token", "zillizToken", "secret", "PASSWORD", "privateKey", "credentials").forEach {
+        listOf("apiKey", "api_key", "token", "zillizToken", "secret", "PASSWORD", "privateKey", "credentials", "endpoint").forEach {
             assertTrue(AdminAuditService.isSecretField(it), it)
         }
     }

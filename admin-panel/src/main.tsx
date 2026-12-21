@@ -1,6 +1,5 @@
 // Stylesheets first: the panel's own CSS modules then load after the library's and win ties
 import '@genflowly/component-library/dist/main.css'
-import './index.css'
 import './shell/base.css'
 import React from 'react'
 import ReactDOM from 'react-dom/client'

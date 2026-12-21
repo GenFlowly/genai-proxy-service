@@ -4,6 +4,7 @@ package com.genflowly
 import com.auth0.jwk.JwkProviderBuilder
 import com.genflowly.activity.admin.respondJwtChallenge
 import com.genflowly.config.configureCors
+import com.genflowly.config.configureRequestErrors
 import com.genflowly.config.configureRequestIds
 import com.genflowly.di.AppScope
 import com.genflowly.di.appModule
@@ -79,6 +80,7 @@ fun Application.module() {
         registry = meterRegistry
     }
     configureRequestIds()
+    configureRequestErrors()
     install(CallLogging) {
         callIdMdc("request_id")
         filter { call -> call.request.path() != "/metrics" && call.request.path() != "/health" }

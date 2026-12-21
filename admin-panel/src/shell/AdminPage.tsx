@@ -38,11 +38,6 @@ export interface AdminPageProps {
      * web app's Agents page pads its tiles.
      */
     subBar?: ReactNode
-    /**
-     * The page's markup still leans on the pre-shell stylesheet (index.css), which applies only
-     * inside `.legacy-page`. Pages built from the library's components pass false. @default true
-     */
-    legacy?: boolean
     children: ReactNode
     'data-testid'?: string
 }
@@ -67,7 +62,6 @@ export default function AdminPage({
     width = 'settings',
     dock,
     subBar,
-    legacy = true,
     children,
     'data-testid': testId,
 }: AdminPageProps) {
@@ -87,7 +81,6 @@ export default function AdminPage({
         return () => setDockOpen(false)
     }, [hasDock, setDockOpen])
 
-    const bodyClass = legacy ? 'legacy-page' : undefined
     const trail = useMemo<Crumb[]>(() => {
         if (!location) return [...crumbs]
         const base = rowCrumbs(location).map<Crumb>((label) => ({ label }))
@@ -106,7 +99,7 @@ export default function AdminPage({
                 strings={LAYOUT_STRINGS}
                 data-testid={testId}
             >
-                <div className={bodyClass}>{children}</div>
+                <div>{children}</div>
             </SettingsPageLayout>
         )
     }
@@ -132,10 +125,10 @@ export default function AdminPage({
             </nav>
             {subBar}
             {width === 'full' ? (
-                <div className={`${bodyClass ?? ''} ${styles.full}`} data-testid={testId}>{children}</div>
+                <div className={styles.full} data-testid={testId}>{children}</div>
             ) : subBar ? (
                 <ScrollArea className={styles.scroll}>
-                    <div className={`${bodyClass ?? ''} ${styles.listContent}`} data-testid={testId}>{children}</div>
+                    <div className={styles.listContent} data-testid={testId}>{children}</div>
                 </ScrollArea>
             ) : (
                 <ScrollArea className={styles.scroll}>
@@ -145,7 +138,7 @@ export default function AdminPage({
                             {status}
                         </div>
                         <KnowledgeStrip items={knowledge} aria-label={LAYOUT_STRINGS.aboutTitle} />
-                        <div className={bodyClass}>{children}</div>
+                        <div>{children}</div>
                     </div>
                 </ScrollArea>
             )}

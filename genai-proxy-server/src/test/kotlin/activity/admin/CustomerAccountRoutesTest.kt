@@ -44,7 +44,7 @@ import kotlin.test.assertNull
 /** The admin Customers page's lookup and class change: who may call them, what they read and write, and what they forget. */
 class CustomerAccountRoutesTest {
 
-    private val world = AdminTestWorld()
+    private val world = AdminTestWorld(paygoEnabled = true)
     private val auditRepo = mockk<AdminAuditLogRepository>()
     private val written = mutableListOf<AdminAuditEntry>()
     private val audit = AdminAuditService(auditRepo, CoroutineScope(Dispatchers.Unconfined)) { Instant.parse("2026-12-16T08:30:00Z") }
@@ -69,7 +69,7 @@ class CustomerAccountRoutesTest {
         coEvery { world.profileRepo.getAccount(ADA) } returns CustomerAccount(AccountClass.BYOK, null)
     }
 
-    private fun ApplicationTestBuilder.setUp() {
+    private fun ApplicationTestBuilder.setUp(world: AdminTestWorld = this@CustomerAccountRoutesTest.world, service: CustomerAccountAdminService = this@CustomerAccountRoutesTest.service) {
         val guard = AdminGuard(world.profiles, world.appConfig, audit = audit)
         with(world) { installServerBasics() }
         routing { registerCustomerAccountRoutes(service, guard) }
@@ -194,6 +194,27 @@ class CustomerAccountRoutesTest {
         }
         coVerify(exactly = 0) { world.profileRepo.setAccountClass(any(), any(), any(), any(), any()) }
         assertEquals(List(cases.size) { 400 }, written.map { it.status })
+    }
+
+    @Test
+    fun `with PAYGO off the lookup still shows the stored class, and a change is 409 PAYGO_DISABLED with no read or write`() = testApplication {
+        val off = AdminTestWorld()
+        val offService = CustomerAccountAdminService(off.profileRepo, off.profiles)
+        coEvery { off.profileRepo.findByEmail("Ada@Example.com") } returns listOf(CustomerEmailMatch(ADA, "REACT_APP", "ada-1a2b3c", null))
+        coEvery { off.profileRepo.getProfileRows(ADA) } returns listOf(adaWeb.copy(accountClass = "PAYGO", tier = "FREE"))
+        setUp(off, offService)
+
+        val found = json.decodeFromString<AdminCustomerLookupResponse>(lookup("Ada@Example.com").bodyAsText()).customers.single()
+        val response = change(ADA, """{"accountClass":"BYOK"}""")
+        val unreadable = change(ADA, """{"accountClass":""")
+
+        assertEquals("PAYGO" to "FREE", found.accountClass to found.tier)
+        assertEquals(HttpStatusCode.Conflict to "PAYGO_DISABLED", response.status to response.code())
+        assertEquals(HttpStatusCode.Conflict to "PAYGO_DISABLED", unreadable.status to unreadable.code())
+        coVerify(exactly = 1) { off.profileRepo.getProfileRows(ADA) }
+        coVerify(exactly = 0) { off.profileRepo.setAccountClass(any(), any(), any(), any(), any()) }
+        assertEquals(listOf(409, 409), written.map { it.status })
+        assertEquals(listOf(ADA, ADA), written.map { it.targetId })
     }
 
     @Test

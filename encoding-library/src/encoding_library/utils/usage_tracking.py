@@ -48,9 +48,9 @@ def record_embedding_usage(
     the vendor served: the API calls a create_embeddings made, or the items
     of a finished batch job.
 
-    The same requests and cost also go to the customer's FREE cap counters
-    ("cap#YYYY-MM-DD", "cap#YYYY-MM"), for every customer whatever their
-    class, and, when a platform key served the call, to that key's
+    While PAYGO is on, the same requests and cost also go to the customer's
+    FREE cap counters ("cap#YYYY-MM-DD", "cap#YYYY-MM"), for every customer
+    whatever their class, and, when a platform key served the call, to that key's
     SystemApiKeyUsage day (the shapes the proxy writes). The rollup row is
     written at once; the other writes too in a Lambda, and off the caller's
     thread in a long-running server. Best-effort: never let a usage write
@@ -62,9 +62,12 @@ def record_embedding_usage(
     calls = max(int(request_count), 1)
     cost = Decimal(str(cost_usd)) if cost_usd is not None else None
     _write_embedding_rollup(customer_id, day, vendor, model, total_tokens, cost, calls)
-    _after(lambda: _add_cap_usage(customer_id, day, calls, cost))
+    from encoding_library.utils import paygo
+
+    if paygo.enabled():
+        submit_usage_write(lambda: _add_cap_usage(customer_id, day, calls, cost))
     if platform_key_id:
-        _after(lambda: _add_key_usage(platform_key_id, day, model, total_tokens, calls, cost))
+        submit_usage_write(lambda: _add_key_usage(platform_key_id, day, model, total_tokens, calls, cost))
 
 
 def _write_embedding_rollup(
@@ -173,7 +176,7 @@ def record_platform_key_llm_usage(
             "costUsd": Decimal(str(cost)) if cost is not None else None,
         })
 
-    _after(write)
+    submit_usage_write(write)
 
 
 def _add_key_counters(key_id: str, day: str, model: str, counters: dict) -> None:
@@ -248,7 +251,7 @@ class _BackgroundWrites:
                 self._queue.task_done()
 
 
-def _after(write: Callable[[], None]) -> None:
+def submit_usage_write(write: Callable[[], None]) -> None:
     """Runs a usage write at once in a Lambda, else off the caller's thread."""
     if _IN_LAMBDA:
         write()
@@ -290,6 +293,30 @@ def record_vector_db_op(customer_id: str, op_type: str) -> None:
 def flush_vector_db_ops() -> None:
     """Writes the operations counted in process so far (a no-op in a Lambda)."""
     _vector_db_ops.flush()
+    _vector_db_cluster_ops.flush()
+
+
+def record_vector_db_cluster_op(cluster_id: str, op_type: str) -> None:
+    """
+    Counts one Milvus operation on a platform vector DB cluster in its
+    SystemApiKeyUsage day (keyId = the cluster's id): requestCount and the
+    op's own "model#<op>#requestCount", no tokens and no dollars. The
+    customer's own count is record_vector_db_op's. Written like it: at once
+    in a Lambda, added up in process and written in the background in a
+    server. Best-effort.
+    """
+    if not cluster_id or not op_type:
+        return
+    if _IN_LAMBDA:
+        _write_cluster_ops(cluster_id, _today_iso(), op_type, 1)
+    else:
+        _vector_db_cluster_ops.add(cluster_id, _today_iso(), op_type)
+
+
+def _write_cluster_ops(cluster_id: str, day: str, op_type: str, n: int) -> None:
+    """ADDs n operations to the cluster's day in SystemApiKeyUsage (one
+    UpdateItem on the table key, keyId and usageDate)."""
+    _add_key_counters(cluster_id, day, op_type, {"requestCount": n})
 
 
 def _write_vector_db_ops(customer_id: str, day: str, op_type: str, n: int) -> None:
@@ -364,6 +391,7 @@ class _VectorDbOpCounter:
 
 
 _vector_db_ops = _VectorDbOpCounter()
+_vector_db_cluster_ops = _VectorDbOpCounter(write=_write_cluster_ops)
 atexit.register(flush_vector_db_ops)
 _background_writes = _BackgroundWrites()
 atexit.register(_background_writes.drain)

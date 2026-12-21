@@ -28,9 +28,6 @@ import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import kotlinx.serialization.SerializationException
-import org.slf4j.LoggerFactory
-
-private val logger = LoggerFactory.getLogger("ModerationActivity")
 
 /** Report and Block for people using the apps. JWT-only and left out of the public API docs. */
 fun Route.registerModerationRoutes(
@@ -106,7 +103,6 @@ private suspend inline fun ApplicationCall.handleModerationErrors(action: String
     } catch (e: IllegalStateException) {
         // requireAuthenticatedCustomerId already responded (403)
     } catch (e: Exception) {
-        logger.error("Failed to {}", action, e)
         respondInternalError(e)
     }
 }

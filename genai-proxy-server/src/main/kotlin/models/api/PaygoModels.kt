@@ -13,6 +13,8 @@ data class FreeCaps(
 /** GET and PUT /api/v1/admin/paygo-limits. */
 @Serializable
 data class PaygoLimitsResponse(
+    /** Whether PAYGO is on (PAYGO_ENABLED). Off, no cap applies to anyone and the caps can't be changed. */
+    val enabled: Boolean,
     /** The caps in force. */
     val free: FreeCaps,
     /** The caps that apply while no admin has saved any. */

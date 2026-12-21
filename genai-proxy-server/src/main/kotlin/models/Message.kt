@@ -109,9 +109,26 @@ data class Message(
      */
     val platformKeyId: String? = null,
     /**
+     * Assistant messages on a [platformKeyId]: the part of the turn that ran on
+     * other platform keys, which the retrieval server picked and recorded on
+     * those keys itself (a helper or a step on another vendor). The usage
+     * rollup leaves it out of [platformKeyId]'s usage, so every token is on
+     * exactly one key. Internal and never stored.
+     */
+    val usageOnOtherKeys: OtherKeysUsage? = null,
+    /**
      * ISO-8601 instant stamped by the repository's withTimestamps on write.
      * Read-only: populated when loading from DDB, ignored on create (the
      * provider always stamps its own value).
      */
     val createdAt: String? = null
+)
+
+/** Tokens a turn ran on platform keys other than its own, and their cost (null when unpriced). */
+data class OtherKeysUsage(
+    val inputTokens: Long = 0,
+    val outputTokens: Long = 0,
+    val cacheReadTokens: Long = 0,
+    val cacheWriteTokens: Long = 0,
+    val costUsd: Double? = null,
 )

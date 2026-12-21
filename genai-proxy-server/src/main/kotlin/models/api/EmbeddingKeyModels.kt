@@ -41,8 +41,13 @@ data class EmbeddingKeyStatus(
     val isAPIKeyValid: Boolean,
     val status: APIKeyStatus,
     val updateSuccessful: Boolean = false,
-    /** Provider's rejection message when validation fails. */
-    val detail: String? = null
+    /**
+     * Why the key was refused or can't be used, as a server message code
+     * (KEY_REJECTED, KEY_VALIDATION_UNAVAILABLE, KEY_EMBEDDING_KEY_CANNOT_EMBED)
+     * the apps translate, with its params. Never the provider's own words.
+     */
+    val code: String? = null,
+    val params: Map<String, String>? = null
 )
 
 @Serializable

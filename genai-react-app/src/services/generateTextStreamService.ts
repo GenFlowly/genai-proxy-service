@@ -6,7 +6,8 @@ import { ActivityEvent, isActivityEvent } from "@genflowly/component-library";
 import { AttachmentRef } from "../models/attachment.models";
 import { fetchWithRetry } from "../utils/apiUtils";
 import { timeReply } from "../observability/sentry";
-import { serverMessageText, translatedActivity } from '../utils/serverMessage';
+import { ServerMessage, serverMessageText, translatedActivity } from '../utils/serverMessage';
+import { clearPaygoRefusal, recordPaygoRefusal } from '../stores/paygoStore';
 
 /** Vendor failure relayed mid-stream by the proxy ({"t":"err"} chunk, or a {"t":"done","status":"error"} terminal frame). */
 export class StreamGenerationError extends Error {}
@@ -79,6 +80,12 @@ export interface StreamCallbacks {
     onSeq?: (seq: number) => void;
 }
 
+/** The stream's error frame as the error the response card shows; a PAYGO refusal is also remembered. */
+function streamError(message: ServerMessage): StreamGenerationError {
+    recordPaygoRefusal(message);
+    return new StreamGenerationError(serverMessageText(message, "Generation failed"));
+}
+
 /**
  * Reads an NDJSON chat stream body ({"t":"c"|"cr"|"sr"|"ac"|"ws"|"ga"|"ai"|"err"|"done"})
  * and dispatches each frame to [cb]. Shared by the live generate-text-stream and
@@ -142,12 +149,7 @@ export async function readNdjsonStream(response: Response, cb: StreamCallbacks):
                 // Vendor failure mid-stream (quota exceeded, key rejected, ...)
                 // — the proxy relays the concise reason; surface it so the
                 // response card shows what actually happened.
-                throw new StreamGenerationError(
-                    serverMessageText(
-                        { error: typeof msg.v === "string" ? msg.v : undefined, code: msg.c, params: msg.p, detail: msg.d },
-                        "Generation failed"
-                    )
-                );
+                throw streamError({ error: typeof msg.v === "string" ? msg.v : undefined, code: msg.c, params: msg.p, detail: msg.d });
             }
             else if (msg.t === "done") {
                 // Terminal frame: the server's definitive word on how the
@@ -155,12 +157,7 @@ export async function readNdjsonStream(response: Response, cb: StreamCallbacks):
                 doneFrameReceived = true;
                 if (msg.status === "cancelled") cb.onStopReason?.(STOP_REASON_CANCELLED);
                 if (msg.status === "error") {
-                    throw new StreamGenerationError(
-                        serverMessageText(
-                            { error: typeof msg.m === "string" ? msg.m : undefined, code: msg.c, params: msg.p, detail: msg.d },
-                            "Generation failed"
-                        )
-                    );
+                    throw streamError({ error: typeof msg.m === "string" ? msg.m : undefined, code: msg.c, params: msg.p, detail: msg.d });
                 }
             }
             // other types (heartbeat, etc.) are silently ignored
@@ -243,12 +240,14 @@ export async function generateTextStream(
             // real reason instead of a generic status line when it's available
             let reason = '';
             let code: unknown;
+            let paygoRefusal = false;
             try {
                 const body = await response.text();
                 try {
                     const parsed = JSON.parse(body);
                     reason = serverMessageText(parsed);
                     code = parsed?.code;
+                    paygoRefusal = recordPaygoRefusal(parsed);
                 } catch {
                     reason = body;
                 }
@@ -257,7 +256,7 @@ export async function generateTextStream(
             }
             reason = (reason || '').trim();
             // Written for the person who sent it, so it needs no status code.
-            if ((code === 'CONTENT_BLOCKED' || code === 'MESSAGE_CONTENT_BLOCKED') && reason) throw new Error(reason);
+            if ((code === 'CONTENT_BLOCKED' || code === 'MESSAGE_CONTENT_BLOCKED' || paygoRefusal) && reason) throw new Error(reason);
             throw new Error(
                 reason
                     ? `${reason} (HTTP ${response.status})`
@@ -265,6 +264,7 @@ export async function generateTextStream(
             );
         }
 
+        clearPaygoRefusal();
         const conversationId = response.headers.get("X-Conversation-Id");
         const messageId = response.headers.get("X-Message-Id");
         const responseMessageId = response.headers.get("X-Response-Message-Id");

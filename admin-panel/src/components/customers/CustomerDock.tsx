@@ -5,7 +5,7 @@ import { queries } from '../../api/queries'
 import { ICONS } from '../../constants/icons'
 import { AccountClass, AccountTier, AdminCustomer, PatchAdminCustomerRequest } from '../../models/customers.models'
 import { patchCustomer } from '../../services/customersService'
-import { CAP_NAMES, changeConfirmation, classLabel, customerName, isCapped } from '../../lib/customers'
+import { CAP_NAMES, changeConfirmation, classLabel, customerName, isCapped, isPaygoOn } from '../../lib/customers'
 import { dateTime, longDate, plural, usd, utcToday } from '../../lib/format'
 import { useConfirm } from '../../shell/ConfirmContext'
 import { useToast } from '../../shell/ToastContext'
@@ -38,13 +38,14 @@ export function CustomerDetailsCard({ customer }: CustomerDockProps) {
 
 /**
  * Where the customer stands against the FREE caps today and this month, and what they spent this
- * UTC month by kind (one usage read for the month so far).
+ * UTC month by kind (one usage read for the month so far). No cap applies while PAYGO is off.
  */
 export function CustomerUsageCard({ customer }: CustomerDockProps) {
     const today = utcToday()
     const month = useQuery(queries.customerUsage(customer.customerId, monthStart(today), today))
+    const paygoOn = isPaygoOn(useQuery(queries.paygoLimits()).data)
     const usage = customer.usage
-    const capped = isCapped(customer)
+    const capped = paygoOn && isCapped(customer)
     const reached = capped && usage?.limitReached
     const totals = month.data?.totals
 
@@ -56,7 +57,7 @@ export function CustomerUsageCard({ customer }: CustomerDockProps) {
             data-testid="customer-usage-card"
         >
             <dl className={styles.kv}>
-                {usage && customer.accountClass === 'PAYGO' && (
+                {usage && paygoOn && customer.accountClass === 'PAYGO' && (
                     <>
                         <dt>Today</dt>
                         <dd data-testid="customer-usage-today">
@@ -176,13 +177,17 @@ interface CustomerDockActions {
     exporting?: boolean
 }
 
-/** The selected customer's cards: details, usage, the class and tier change, and the page's actions. */
+/**
+ * The selected customer's cards: details, usage, the class and tier change (only while PAYGO is
+ * on), and the page's actions.
+ */
 export default function CustomerDock({ customer, onOpen, onExport, exporting = false }: CustomerDockProps & CustomerDockActions) {
+    const paygoOn = isPaygoOn(useQuery(queries.paygoLimits()).data)
     return (
         <>
             <CustomerDetailsCard customer={customer} />
             <CustomerUsageCard customer={customer} />
-            <CustomerChangeCard key={`${customer.customerId}:${customer.accountClass}:${customer.tier}`} customer={customer} />
+            {paygoOn && <CustomerChangeCard key={`${customer.customerId}:${customer.accountClass}:${customer.tier}`} customer={customer} />}
             {(onOpen || onExport) && (
                 <SettingsCard title="Usage details" icon={ICONS.TOKENS} data-testid="customer-actions">
                     <div className={styles.changeFields}>

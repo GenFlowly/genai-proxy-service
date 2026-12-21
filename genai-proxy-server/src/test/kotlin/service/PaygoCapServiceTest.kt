@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.messages.ConflictException
 import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.PaygoMessage
 import com.genflowly.models.AccountClass
@@ -11,6 +12,7 @@ import com.genflowly.repository.PaygoCapRepository
 import com.genflowly.repository.StoredPaygoLimits
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import java.time.Duration
@@ -34,6 +36,7 @@ class PaygoCapServiceTest {
     private val free = CustomerAccount(AccountClass.PAYGO, AccountTier.FREE)
 
     init {
+        every { accounts.paygoEnabled } returns true
         coEvery { accounts.accountOf(FREE_ID) } returns free
         coEvery { accounts.accountOf(PAID_ID) } returns CustomerAccount(AccountClass.PAYGO, AccountTier.PAID)
         coEvery { accounts.accountOf(BYOK_ID) } returns CustomerAccount(AccountClass.BYOK, null)
@@ -226,6 +229,28 @@ class PaygoCapServiceTest {
         assertNull(usage.getValue(BYOK_ID).limitReached)
         assertEquals(900L, usage.getValue(BYOK_ID).requestsToday)
         coVerify(exactly = 1) { repository.getCounters(any(), any()) }
+    }
+
+    @Test
+    fun `with PAYGO off no one is capped, nothing is read, and the caps can't be changed`() = runTest {
+        val offAccounts = mockk<CustomerAccountCache> { every { paygoEnabled } returns false }
+        val off = PaygoCapService(repository, offAccounts, clock = { now }, nanoTime = { nanos })
+        counters(CapCounters(5.0, 50.0, 500))
+
+        assertNull(off.check(FREE_ID))
+        off.requireWithinCaps(FREE_ID)
+        assertNull(off.usageFor(FREE_ID, free))
+        coVerify(exactly = 0) { offAccounts.accountOf(any()) }
+        coVerify(exactly = 0) { repository.getCounters(any(), any()) }
+        coVerify(exactly = 0) { repository.getLimits() }
+
+        val refused = assertFailsWith<ConflictException> { off.saveLimits(FreeCaps(2.0, 20.0, 300), "CU-ADMIN") }
+        assertEquals(PaygoMessage.PAYGO_DISABLED, refused.serverMessage)
+        coVerify(exactly = 0) { repository.putLimits(any(), any(), any()) }
+        assertEquals(false, off.limits().enabled)
+
+        coEvery { repository.getCounters(setOf(FREE_ID), "2026-12-16") } returns mapOf(FREE_ID to CapCounters(5.0, 50.0, 500))
+        assertNull(off.currentUsage(mapOf(FREE_ID to free)).getValue(FREE_ID).limitReached)
     }
 
     private companion object {

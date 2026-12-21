@@ -170,7 +170,6 @@ export default function InstructionDetailPage() {
             subtitle={shown ? `Instructions · v${shown.version}` : 'Instructions'}
             crumbs={[{ label: title }]}
             width="full"
-            legacy={false}
             subBar={(
                 <SubBar
                     title="Instructions"

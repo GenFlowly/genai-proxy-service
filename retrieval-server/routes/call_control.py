@@ -53,7 +53,7 @@ async def attach_call(req: AttachCallRequest) -> dict:
         return {"attached": False, "error": str(e)}
     except Exception as e:
         logger.warning("Attach failed for call %s: %s", req.call_id, e)
-        return {"attached": False, "error": f"Could not attach to call: {e}"}
+        return {"attached": False, "error": "Could not attach to call"}
 
 
 @router.post("/voice/calls/events")
@@ -68,7 +68,7 @@ async def send_call_events(req: SendCallEventsRequest) -> dict:
         return {"sent": 0, "error": str(e)}
     except Exception as e:
         logger.warning("Event send failed for call %s: %s", req.call_id, e)
-        return {"sent": 0, "error": f"Send failed: {e}"}
+        return {"sent": 0, "error": "Send failed"}
 
 
 @router.post("/voice/calls/status")

@@ -10,6 +10,7 @@ import com.genflowly.models.api.ProviderStatsResponse
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.ProviderStatsService
 import com.genflowly.utils.requireAuthenticatedCustomerId
+import com.genflowly.utils.redactedForLog
 import io.github.smiley4.ktoropenapi.get
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.auth.authenticate
@@ -58,7 +59,7 @@ fun Route.registerProviderStatsRoutes(
             } catch (e: IllegalStateException) {
                 call.respondError(HttpStatusCode.NotFound, e, AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to call.parameters["graphId"])
             } catch (e: Exception) {
-                logger.error("Provider stats failed for $customerId", e)
+                logger.error("Provider stats failed for $customerId", e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, GeneralMessage.INTERNAL_ERROR)
             }
         }

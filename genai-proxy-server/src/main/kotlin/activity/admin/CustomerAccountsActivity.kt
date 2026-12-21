@@ -2,6 +2,7 @@ package com.genflowly.activity.admin
 
 import com.genflowly.Routes
 import com.genflowly.messages.PaygoMessage
+import com.genflowly.messages.conflict
 import com.genflowly.messages.invalidInput
 import com.genflowly.models.api.AdminCustomerLookupResponse
 import com.genflowly.models.api.PatchAdminCustomerRequest
@@ -21,7 +22,8 @@ private val logger = LoggerFactory.getLogger("CustomerAccountsActivity")
  * The admin Customers page: look a customer up by exact email, username or
  * customer id, and change their class (BYOK, PAYGO) and tier (FREE, PAID).
  * Behind [adminRoutes], hidden from the public spec; the PATCH is audited
- * with the customer id as its target. Nothing here is cached by the browser.
+ * with the customer id as its target, and answers 409 PAYGO_DISABLED while
+ * PAYGO is off. Nothing here is cached by the browser.
  */
 fun Route.registerCustomerAccountRoutes(
     customerAccounts: CustomerAccountAdminService,
@@ -42,6 +44,7 @@ fun Route.registerCustomerAccountRoutes(
             call.respondingAdminErrors(logger, "Customer class change failed") {
                 val customerId = call.request.queryParameters["customerId"].orEmpty().trim()
                 if (customerId.isNotEmpty()) call.auditTarget(customerId.take(CustomerAccountAdminService.MAX_CUSTOMER_ID_LENGTH))
+                if (!customerAccounts.paygoEnabled) conflict(PaygoMessage.PAYGO_DISABLED)
                 val request = call.receive<PatchAdminCustomerRequest>()
                 val result = customerAccounts.setClass(customerId, request.accountClass, request.tier)
                 logger.info(

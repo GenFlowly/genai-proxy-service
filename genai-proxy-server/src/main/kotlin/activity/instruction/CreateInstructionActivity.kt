@@ -26,12 +26,9 @@ import io.ktor.server.auth.authenticate
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
-import org.slf4j.LoggerFactory
 import com.genflowly.service.InstructionService
 
 import com.genflowly.service.CustomerProfileService
-
-private val logger = LoggerFactory.getLogger("CreateInstructionRoute")
 
 fun Route.registerCreateInstructionRoutes(
     instructionService: InstructionService,
@@ -102,11 +99,6 @@ fun Route.registerCreateInstructionRoutes(
             } catch (e: ForbiddenException) {
                 call.respondError(HttpStatusCode.Forbidden, e, VersionMessage.VERSION_NOT_EDITABLE)
             } catch (e: Exception) {
-                logger.error(
-                    "Unexpected error in Create Instruction controller: {}",
-                    e.message,
-                    e
-                )
                 call.respondInternalError(e)
             }
         }

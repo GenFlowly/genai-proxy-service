@@ -4,6 +4,14 @@ customer is (class and tier), the FREE caps, and the two refusals a PAYGO
 request can get. The Kotlin proxy owns the same rules (CustomerAccountCache,
 PaygoCapService); every number and key here mirrors it.
 
+  * Switch: PAYGO_ENABLED (read once per process, on only when "true").
+    Off, every customer is unclassified with no DynamoDB read (account_of),
+    no one is capped (check_caps, require_within_caps), and no platform
+    vector DB cluster is assigned or resolved (platform_vector_db): every
+    customer runs on their own keys with no limits. The proxy keeps the
+    admin panel's own account on platform keys by naming the key on the
+    request, so nothing here needs to know that account while off.
+
   * Class and tier: `accountClass` (BYOK | PAYGO) and `tier` (FREE | PAID)
     on the customer's CustomerProfile row, read with one Query on
     `customerIdIndex` (PK customerId, Limit 1), projected to those two and
@@ -54,6 +62,21 @@ CODE_NO_PLATFORM_KEY = "NO_PLATFORM_KEY"
 
 CAP_PREFIX = "cap#"
 LIMITS_ITEM_ID = "#paygo-limits"
+
+
+def _env_enabled(environ=os.environ) -> bool:
+    """PAYGO_ENABLED as set: on only when "true" (any case, spaces ignored)."""
+    return environ.get("PAYGO_ENABLED", "").strip().lower() == "true"
+
+
+PAYGO_ENABLED = _env_enabled()
+
+
+def enabled() -> bool:
+    """Whether PAYGO is on in this process (PAYGO_ENABLED). Off, every
+    customer runs as BYOK: their own keys, no caps, no platform cluster."""
+    return PAYGO_ENABLED
+
 
 _ACCOUNT_TTL_SECONDS = 60.0
 _COUNTERS_TTL_SECONDS = 10.0
@@ -273,8 +296,9 @@ def read_account(customer_id: str) -> CustomerAccount:
 def account_of(customer_id: str) -> CustomerAccount:
     """The customer's class and tier, from memory for 60 s after a read
     (read_account). A failed read propagates: whether the customer may use
-    platform keys is not guessed."""
-    if not customer_id:
+    platform keys is not guessed. UNCLASSIFIED, with no read, while PAYGO
+    is off."""
+    if not customer_id or not enabled():
         return UNCLASSIFIED
     hit, value = _accounts.get(customer_id)
     if hit:
@@ -401,9 +425,12 @@ def check_caps(
     now: Optional[datetime] = None,
 ) -> Optional[CapReached]:
     """The FREE cap the customer reached, or None when they may run: always
-    None, with no read, unless the customer is PAYGO FREE. Counters come
-    from memory for 10 s per customer and UTC day, the caps for 30 s. A
-    failed read lets the request through (counted as result="error")."""
+    None, with no read, while PAYGO is off or unless the customer is PAYGO
+    FREE. Counters come from memory for 10 s per customer and UTC day, the
+    caps for 30 s. A failed read lets the request through (counted as
+    result="error")."""
+    if not enabled():
+        return None
     if account is None:
         account = account_of(customer_id)
     if not account.is_capped:
@@ -429,7 +456,8 @@ def check_caps(
 
 
 def require_within_caps(customer_id: str, account: Optional[CustomerAccount] = None) -> None:
-    """Raises LimitReached when the customer is PAYGO FREE and at a cap."""
+    """Raises LimitReached when the customer is PAYGO FREE and at a cap; a
+    no-op while PAYGO is off."""
     reached = check_caps(customer_id, account)
     if reached is not None:
         raise LimitReached(reached.cap, reached.resets_at)

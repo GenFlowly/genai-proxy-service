@@ -23,9 +23,6 @@ import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import kotlinx.serialization.SerializationException
-import org.slf4j.LoggerFactory
-
-private val logger = LoggerFactory.getLogger("CustomerRequestAgentsActivity")
 
 private suspend fun ApplicationCall.parseRequestTypeOrRespond(): RequestType? {
     val raw = parameters["requestType"] ?: run {
@@ -65,7 +62,6 @@ fun Route.registerCustomerRequestAgentRoutes(
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
                 call.respond(customerRequestAgentMapService.listEntries(customerId))
             } catch (e: Exception) {
-                logger.error("Failed to list customer request-agent entries", e)
                 call.respondInternalError(e)
             }
         }
@@ -95,7 +91,6 @@ fun Route.registerCustomerRequestAgentRoutes(
             } catch (e: SerializationException) {
                 call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             } catch (e: Exception) {
-                logger.error("Failed to save customer request-agent entry", e)
                 call.respondInternalError(e)
             }
         }
@@ -116,7 +111,6 @@ fun Route.registerCustomerRequestAgentRoutes(
                 customerRequestAgentMapService.deleteEntry(customerId, requestType)
                 call.respond(HttpStatusCode.NoContent)
             } catch (e: Exception) {
-                logger.error("Failed to delete customer request-agent entry", e)
                 call.respondInternalError(e)
             }
         }

@@ -9,6 +9,7 @@ import { ConfirmProvider } from './shell/ConfirmContext'
 import { ToastProvider, useToast } from './shell/ToastContext'
 import AdminRoutes from './AdminRoutes'
 import SignInPage from './pages/SignInPage'
+import styles from './App.module.css'
 
 /** The account this browser last onboarded; a returning admin's pages need not wait for onboarding. */
 const ONBOARDED_STORAGE_KEY = 'adminOnboardedSub'
@@ -59,7 +60,7 @@ function useOnboarding(user: User): boolean {
 
 function SignedIn({ user }: { user: User }) {
     const ready = useOnboarding(user)
-    if (!ready) return <div className="centered">Preparing your account…</div>
+    if (!ready) return <div className={styles.centered}>Preparing your account…</div>
     return (
         <AdminShell>
             <AdminRoutes />
@@ -86,7 +87,7 @@ export default function App() {
     }, [getAccessTokenSilently])
 
     if (isLoading) {
-        return <div className="centered">Loading…</div>
+        return <div className={styles.centered}>Loading…</div>
     }
 
     if (error) {

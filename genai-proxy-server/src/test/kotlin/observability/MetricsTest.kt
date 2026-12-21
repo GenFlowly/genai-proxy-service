@@ -44,6 +44,16 @@ class MetricsTest {
     }
 
     @Test
+    fun `a platform key's kind and a usage write's category are kept`() {
+        val registry = freshRegistry()
+        Metrics.count("platform_key_invalidated_total", 1.0, "kind" to "llm")
+        Metrics.count("usage_rollup_write_total", 1.0, "category" to "llm", "result" to "ok")
+        val scraped = registry.scrape()
+        assertContains(scraped, "platform_key_invalidated_total{kind=\"llm\"")
+        assertContains(scraped, "usage_rollup_write_total{category=\"llm\",result=\"ok\"")
+    }
+
+    @Test
     fun `tracked emits status ok and error and rethrows`() = runTest {
         val registry = freshRegistry()
         val result = Metrics.tracked("unit_op") { 42 }

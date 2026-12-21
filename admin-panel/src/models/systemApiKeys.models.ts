@@ -49,6 +49,14 @@ export interface SystemApiKey {
     updatedBy?: string | null
     /** On the list only; absent when the usage could not be read. */
     usage?: SystemApiKeyUsageSummary | null
+    /** VECTOR_DB: the cluster endpoint's host with its middle elided; the endpoint itself never leaves the proxy. */
+    endpointHint?: string | null
+    /** VECTOR_DB: customers whose vectors live on the cluster. */
+    assignedCustomers?: number | null
+    /** VECTOR_DB: collections and rows the daily keep-alive (or a validation) last counted, and when. */
+    collectionCount?: number | null
+    rowCount?: number | null
+    capacityCheckedAt?: string | null
 }
 
 export interface SystemApiKeyVendorGroup {
@@ -66,14 +74,17 @@ export interface SystemApiKeyListResponse {
     kinds: SystemApiKeyKindGroup[]
 }
 
-/** POST /admin/system-api-keys. The key travels only in this body. */
+/** POST /admin/system-api-keys. The key (and a cluster's endpoint) travel only in this body. */
 export interface CreateSystemApiKeyRequest {
     kind: SystemKeyKind
     aiVendor: string
+    /** A VECTOR_DB cluster's token. */
     apiKey: string
     label?: string
     tier: SystemKeyTier
     lockedModel?: string
+    /** VECTOR_DB only: the cluster's https endpoint. */
+    endpoint?: string
 }
 
 /** PATCH /admin/system-api-keys/{keyId}: only the fields present change; `lockedModel: null` removes the lock. */

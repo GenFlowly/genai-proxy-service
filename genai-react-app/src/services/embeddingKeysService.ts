@@ -32,8 +32,9 @@ export interface EmbeddingKeyStatus {
     isAPIKeyValid: boolean
     status: APIKeyStatus
     updateSuccessful?: boolean
-    /** Provider's own rejection message when validation fails */
-    detail?: string | null
+    /** Why the key was refused or can't be used, as a server message code */
+    code?: string | null
+    params?: Record<string, string> | null
 }
 
 export interface GetEmbeddingKeysResponse {

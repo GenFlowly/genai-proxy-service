@@ -5,6 +5,7 @@ import com.genflowly.messages.InstructionMessage
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.GetCustomerInstructionListResponse
 import com.genflowly.utils.getAuthenticatedCustomerId
+import com.genflowly.utils.redactedForLog
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.InstructionService
 import io.github.smiley4.ktoropenapi.get
@@ -45,7 +46,7 @@ fun Route.registerGetCustomerInstructionListRoutes(
                 call.respond(response)
 
             } catch (e: Exception) {
-                logger.error("Error fetching customer instructions", e)
+                logger.error("Error fetching customer instructions", e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, InstructionMessage.INSTRUCTION_LIST_FETCH_FAILED)
             }
         }

@@ -1,5 +1,8 @@
 package com.genflowly.providers
 
+import com.genflowly.messages.HasServerMessage
+import com.genflowly.messages.PaygoMessage
+import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.params
 import com.genflowly.messages.TurnMessage
 import com.genflowly.models.AIVendor
@@ -20,6 +23,8 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -30,6 +35,7 @@ import com.genflowly.models.retrieval.FileRef
 import com.genflowly.models.retrieval.ImageRef
 import com.genflowly.models.retrieval.usageByModel
 import com.genflowly.models.retrieval.usageExtras
+import com.genflowly.models.retrieval.usageOnOtherKeys
 import com.genflowly.models.retrieval.PayloadToolDefinition
 import com.genflowly.models.retrieval.PayloadToolResult
 import com.genflowly.models.retrieval.RetrievalResult
@@ -38,7 +44,11 @@ import com.genflowly.models.retrieval.VendorModelMetadata
 import com.genflowly.models.retrieval.parseRetrievalEvent
 import com.genflowly.models.aiVendorFromProviderString
 import com.genflowly.models.toProviderString
+import com.genflowly.utils.SecretRedaction
 import mu.KLogger
+import com.genflowly.service.FreeCap
+import java.time.Duration
+import java.time.Instant
 
 /**
  * Where, and for which reply, memories are used. The MEMORY node applies
@@ -224,6 +234,17 @@ private data class ValidateKeyResponse(
 
 /** How much of a failed run's error text [RetrievalResult.failure] keeps. */
 private const val FAILURE_TEXT_LIMIT = 500
+
+/** How much of a retrieval-server error body a log line keeps. */
+private const val LOGGED_BODY_LIMIT = 1_000
+
+/**
+ * An error body as a log line may show it: the request's keys and anything
+ * else key-shaped redacted ([SecretRedaction]). A 422 echoes the request,
+ * keys included, and vendor errors quote the key they refused.
+ */
+private fun loggable(body: String?, secrets: Collection<String>): String? =
+    SecretRedaction.redact(body, *secrets.toTypedArray(), maxLength = LOGGED_BODY_LIMIT)
 
 /**
  * Outcome of a provider key check, with the provider's rejection message.
@@ -437,7 +458,7 @@ class RetrievalServerClient(
             }
             if (!response.status.isSuccess()) {
                 val errorBody = response.bodyAsText()
-                logger.error { "Retrieval server error ${response.status}: $errorBody" }
+                logger.error { "Retrieval server error ${response.status}: ${loggable(errorBody, llmCredentials.values)}" }
                 return RetrievalResult(
                     null, null, null, null, null,
                     errorMessage = attachmentErrorMessage(errorBody),
@@ -463,6 +484,7 @@ class RetrievalServerClient(
                 audioInputTokens = usageObj?.get("audio_input_tokens")?.jsonPrimitive?.intOrNull,
                 audioOutputTokens = usageObj?.get("audio_output_tokens")?.jsonPrimitive?.intOrNull,
                 extraTokens = usageExtras(usageObj),
+                onOtherKeys = usageOnOtherKeys(usageObj),
                 toolCallsJson = toolCallsElement?.toString(),
                 generatedArtifactsJson = artifactsElement?.toString(),
                 failure = (root["error"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.take(FAILURE_TEXT_LIMIT),
@@ -553,7 +575,7 @@ class RetrievalServerClient(
             }
             val body = response.bodyAsText()
             if (!response.status.isSuccess()) {
-                logger.error { "Agent graph execution error ${response.status}: $body" }
+                logger.error { "Agent graph execution error ${response.status}: ${loggable(body, llmCredentials.values)}" }
                 return RetrievalResult(null, null, null, null, null, failure = "${response.status.value} $body".take(FAILURE_TEXT_LIMIT))
             }
             val root = json.parseToJsonElement(body).jsonObject
@@ -571,6 +593,7 @@ class RetrievalServerClient(
                 audioInputTokens = usageObj?.get("audio_input_tokens")?.jsonPrimitive?.intOrNull,
                 audioOutputTokens = usageObj?.get("audio_output_tokens")?.jsonPrimitive?.intOrNull,
                 extraTokens = usageExtras(usageObj),
+                onOtherKeys = usageOnOtherKeys(usageObj),
             )
         } catch (e: Exception) {
             logger.error(e) { "Failed to execute agent graph $graphId" }
@@ -622,7 +645,7 @@ class RetrievalServerClient(
             }.execute { response ->
                 if (!response.status.isSuccess()) {
                     val body = runCatching { response.bodyAsText() }.getOrNull()
-                    logger.error { "Retrieval server error ${response.status}: $body" }
+                    logger.error { "Retrieval server error ${response.status}: ${loggable(body, llmCredentials.values)}" }
                     send(StreamChunk.Error.of(TurnMessage.TURN_RETRIEVAL_SERVER_ERROR, "retrieval_server_error", params("status" to response.status)))
                     return@execute
                 }
@@ -683,7 +706,7 @@ class RetrievalServerClient(
             }
             if (!response.status.isSuccess()) {
                 val errorBody = response.bodyAsText()
-                logger.warn { "Retrieval server /models returned ${response.status}: $errorBody" }
+                logger.warn { "Retrieval server /models returned ${response.status}: ${loggable(errorBody, apiKeys.values)}" }
                 return emptyMap()
             }
 
@@ -780,7 +803,7 @@ class RetrievalServerClient(
             }
             val body = response.bodyAsText()
             if (!response.status.isSuccess()) {
-                logger.warn { "Retrieval server /models returned ${response.status}: $body" }
+                logger.warn { "Retrieval server /models returned ${response.status}: ${loggable(body, apiKeysByProvider.values)}" }
                 return emptyMap()
             }
             json.decodeFromString<ListModelsResponse>(body)
@@ -818,7 +841,7 @@ class RetrievalServerClient(
             }
             val body = response.bodyAsText()
             if (!response.status.isSuccess()) {
-                logger.warn { "Retrieval server /probe-embedding-models returned ${response.status}: $body" }
+                logger.warn { "Retrieval server /probe-embedding-models returned ${response.status}: ${loggable(body, apiKeysByProvider.values)}" }
                 return emptyList()
             }
             json.decodeFromString<ProbeModelsResponse>(body).vendor_results.map {
@@ -826,11 +849,11 @@ class RetrievalServerClient(
                     provider = it.provider,
                     supported = it.supported,
                     inconclusive = it.inconclusive,
-                    error = it.error
+                    error = SecretRedaction.redact(it.error, apiKeysByProvider[it.provider])
                 )
             }
         } catch (e: Exception) {
-            logger.warn { "Failed to probe embedding models on retrieval server: ${e.message}" }
+            logger.warn { "Failed to probe embedding models on retrieval server: ${e.javaClass.simpleName} ${loggable(e.message, apiKeysByProvider.values)}" }
             emptyList()
         }
     }
@@ -851,9 +874,10 @@ class RetrievalServerClient(
         validateProviderKeyDetailed(provider, apiKey).valid
 
     /**
-     * Like [validateProviderKey] but keeps the provider's rejection message —
-     * "account suspended, recharge" and "key not valid" both fail the probe,
-     * and the customer can only tell them apart from the actual error.
+     * Like [validateProviderKey] but keeps the provider's rejection message,
+     * redacted ([SecretRedaction]) since vendors quote part of the key they
+     * refused, for the admin key pages. Customer routes send only a code.
+     * The log keeps the provider and the outcome, never the message.
      */
     suspend fun validateProviderKeyDetailed(provider: String, apiKey: String): KeyValidationResult {
         val payload = json.encodeToString(
@@ -869,12 +893,13 @@ class RetrievalServerClient(
                 return KeyValidationResult(valid = false, error = "Key validation service unavailable", unavailable = true)
             }
             val parsed = json.decodeFromString<ValidateKeyResponse>(response.bodyAsText())
+            val error = SecretRedaction.redact(parsed.error, apiKey)
             if (!parsed.valid) {
-                logger.info { "API key invalid for provider $provider: ${parsed.error}" }
+                logger.info { "API key invalid for provider $provider" }
             }
-            KeyValidationResult(valid = parsed.valid, error = parsed.error)
+            KeyValidationResult(valid = parsed.valid, error = error)
         } catch (e: Exception) {
-            logger.warn { "Failed to validate API key for provider $provider: ${e.message}" }
+            logger.warn { "Failed to validate API key for provider $provider: ${e.javaClass.simpleName}" }
             KeyValidationResult(valid = false, error = "Key validation service unavailable", unavailable = true)
         }
     }
@@ -976,16 +1001,17 @@ class RetrievalServerClient(
                 return RealtimeClientSecretResult(error = "Client-secret service unavailable")
             }
             val parsed = json.decodeFromString<RealtimeClientSecretServerResponse>(response.bodyAsText())
+            val error = SecretRedaction.redact(parsed.error, apiKey)
             if (parsed.value == null) {
-                logger.info { "Realtime client-secret mint failed: ${parsed.error}" }
+                logger.info { "Realtime client-secret mint failed: $error" }
             }
             RealtimeClientSecretResult(
                 value = parsed.value,
                 expiresAt = parsed.expires_at,
-                error = parsed.error,
+                error = error,
             )
         } catch (e: Exception) {
-            logger.warn { "Failed to mint realtime client secret: ${e.message}" }
+            logger.warn { "Failed to mint realtime client secret: ${e.javaClass.simpleName} ${loggable(e.message, listOf(apiKey))}" }
             RealtimeClientSecretResult(error = "Client-secret service unavailable")
         }
     }
@@ -1018,6 +1044,7 @@ class RetrievalServerClient(
         }
 
         val parsed = json.decodeFromString<ModelMetadataResponse>(response.bodyAsText())
+        val keys = vendorKeys.toMap()
         return parsed.vendor_models.mapNotNull { vendorMetadata ->
             val vendor = aiVendorFromProviderString(vendorMetadata.provider) ?: return@mapNotNull null
             VendorModelMetadata(
@@ -1036,7 +1063,7 @@ class RetrievalServerClient(
                         cacheReadAudioCostPerMTok = it.cache_read_audio_cost_per_mtok
                     )
                 },
-                error = vendorMetadata.error,
+                error = SecretRedaction.redact(vendorMetadata.error, keys[vendor]),
                 authFailed = vendorMetadata.auth_failed
             )
         }
@@ -1099,6 +1126,10 @@ class RetrievalServerClient(
         }
         if (!response.status.isSuccess()) {
             val errorBody = response.bodyAsText()
+            searchRefusalOf(errorBody, response.headers[HttpHeaders.RetryAfter])?.let { refusal ->
+                logger.info { "Search refused for customer $customerId: ${refusal.serverMessage.name} ${refusal.params}" }
+                throw refusal
+            }
             if (response.status == HttpStatusCode.Conflict) {
                 logger.warn { "Search not configured for customer $customerId: $errorBody" }
                 throw searchNotConfigured(errorBody)
@@ -1174,7 +1205,10 @@ class RetrievalServerClient(
         }
         if (!response.status.isSuccess()) {
             val errorBody = response.bodyAsText()
-            throw VectorEncodeException(response.status.value, "encode-memory failed for $memoryKey: ${response.status} $errorBody")
+            throw VectorEncodeException(
+                response.status.value, "encode-memory failed for $memoryKey: ${response.status} $errorBody",
+                retryAtOf(response.status, errorBody, response.headers[HttpHeaders.RetryAfter]),
+            )
         }
         logger.info { "Encoded memory $memoryKey into the vector store" }
     }
@@ -1217,7 +1251,10 @@ class RetrievalServerClient(
         }
         if (!response.status.isSuccess()) {
             val errorBody = response.bodyAsText()
-            throw VectorEncodeException(response.status.value, "encode-conversation failed for $messageId: ${response.status} $errorBody")
+            throw VectorEncodeException(
+                response.status.value, "encode-conversation failed for $messageId: ${response.status} $errorBody",
+                retryAtOf(response.status, errorBody, response.headers[HttpHeaders.RetryAfter]),
+            )
         }
         logger.info { "Encoded exchange $messageId into the vector store" }
     }
@@ -1362,14 +1399,74 @@ class SearchNotConfiguredException(val reason: SearchSetupReason, message: Strin
 /**
  * The retrieval-server refused to embed a record with HTTP [status].
  * [permanent] failures (a missing customer setting, a malformed record) won't
- * succeed on retry.
+ * succeed on retry. [retryAt] is when a refusal that names one can succeed:
+ * a FREE cap's reset.
  */
-class VectorEncodeException(val status: Int, message: String) : IllegalStateException(message) {
+class VectorEncodeException(
+    val status: Int,
+    message: String,
+    val retryAt: Instant? = null,
+) : IllegalStateException(message) {
     val permanent: Boolean get() = status == 409 || status == 400
+}
+
+/**
+ * When an encode route's 429 can succeed: a FREE cap refusal's
+ * `params.resetsAt` (body `{"error", "code": "LIMIT_REACHED", "params": {"cap", "resetsAt"}}`,
+ * the proxy's own shape), else its `Retry-After` seconds from [now]. Null for any other
+ * status, or a 429 that names neither.
+ */
+internal fun retryAtOf(status: HttpStatusCode, errorBody: String, retryAfter: String?, now: Instant = Instant.now()): Instant? {
+    if (status != HttpStatusCode.TooManyRequests) return null
+    val body = runCatching { Json.parseToJsonElement(errorBody) as? JsonObject }.getOrNull()
+    if ((body?.get("code") as? JsonPrimitive)?.contentOrNull == PaygoMessage.LIMIT_REACHED.name) {
+        val resetsAt = ((body["params"] as? JsonObject)?.get("resetsAt") as? JsonPrimitive)?.contentOrNull
+        resetsAt?.let { runCatching { Instant.parse(it) }.getOrNull() }?.let { return it }
+    }
+    return retryAfter?.trim()?.toLongOrNull()?.takeIf { it >= 0 }?.let(now::plusSeconds)
 }
 
 /** The retrieval-server failed the search with HTTP [status]. */
 class SearchUnavailableException(val status: Int, message: String) : RuntimeException(message)
+
+/**
+ * The retrieval-server refused a search with a PAYGO message the apps show as it is: a FREE
+ * cap ([PaygoMessage.LIMIT_REACHED], answered 429 with [retryAfterSeconds] until the reset)
+ * or no platform key ([PaygoMessage.NO_PLATFORM_KEY], answered 503).
+ */
+class SearchRefusedException(
+    val status: HttpStatusCode,
+    override val serverMessage: ServerMessage,
+    override val params: Map<String, String> = emptyMap(),
+    val retryAfterSeconds: Long? = null,
+) : RuntimeException(serverMessage.text(params)), HasServerMessage
+
+/**
+ * The PAYGO refusal in a /search error body, or null for any other error: the coded body
+ * `{"error", "code", "params"}`, or a 409 `detail` naming the code (older retrieval
+ * servers). Only the params the message takes pass, checked: a known `cap` and a
+ * `resetsAt` instant; the wait until the reset, else `Retry-After`, is at least a second.
+ */
+internal fun searchRefusalOf(errorBody: String, retryAfter: String?, now: Instant = Instant.now()): SearchRefusedException? {
+    val body = runCatching { Json.parseToJsonElement(errorBody) as? JsonObject }.getOrNull() ?: return null
+    val coded = (body["detail"] as? JsonObject)?.takeIf { it.containsKey("code") } ?: body
+    val params = (coded["params"] as? JsonObject).orEmpty()
+        .mapNotNull { (key, value) -> (value as? JsonPrimitive)?.contentOrNull?.let { key to it } }
+        .toMap()
+    return when ((coded["code"] as? JsonPrimitive)?.contentOrNull) {
+        PaygoMessage.NO_PLATFORM_KEY.name -> SearchRefusedException(HttpStatusCode.ServiceUnavailable, PaygoMessage.NO_PLATFORM_KEY)
+        PaygoMessage.LIMIT_REACHED.name -> {
+            val cap = params["cap"]?.takeIf { cap -> FreeCap.entries.any { it.code == cap } } ?: return null
+            val resetsAt = params["resetsAt"]?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return null
+            val wait = Duration.between(now, resetsAt).seconds.takeIf { it > 0 } ?: retryAfter?.trim()?.toLongOrNull()
+            SearchRefusedException(
+                HttpStatusCode.TooManyRequests, PaygoMessage.LIMIT_REACHED,
+                mapOf("cap" to cap, "resetsAt" to resetsAt.toString()), (wait ?: 1L).coerceAtLeast(1L),
+            )
+        }
+        else -> null
+    }
+}
 
 /** An item-level semantic search hit (one per conversation/note/...), decoupled from the wire format. */
 data class SearchVectorHit(

@@ -12,9 +12,6 @@ import io.ktor.server.auth.authenticate
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import com.genflowly.models.api.GetCustomerAgentsResponse
-import org.slf4j.LoggerFactory
-
-private val logger = LoggerFactory.getLogger("GetCustomerAgentsActivity")
 
 fun Route.registerGetCustomerAgentsRoutes(
     graphService: GraphService,
@@ -41,7 +38,6 @@ fun Route.registerGetCustomerAgentsRoutes(
                 val response = graphService.getCustomerAgents(customerId)
                 call.respond(response)
             } catch (e: Exception) {
-                logger.error("Failed to get customer agents", e)
                 call.respondInternalError(e)
             }
         }
