@@ -299,7 +299,7 @@ private struct SupportTextArea: View {
     let placeholder: String
     var isFocused: FocusState<Bool>.Binding
 
-    private static let font = DSFont.ui(16)
+    private static var font: UIFont { DSFont.ui(16) }
 
     var body: some View {
         ZStack(alignment: .topLeading) {

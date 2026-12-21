@@ -32,7 +32,7 @@ struct ShareModal: View {
     @State private var isBlocking = false
 
     private static let contentRulesURL = AppConfig.webAppURL.appendingPathComponent("content-rules")
-    private static let searchFont = DSFont.uiArial(15.2)
+    private static var searchFont: UIFont { DSFont.uiArial(15.2) }
 
     var body: some View {
         Group {
@@ -96,7 +96,7 @@ struct ShareModal: View {
         .padding(.bottom, 15)
     }
 
-    private static let roleFont = DSFont.uiArial(13.6)
+    private static var roleFont: UIFont { DSFont.uiArial(13.6) }
 
     /// A `<select>` is as wide as its widest option, plus the native insets and the box's.
     private var roleSelectWidth: CGFloat {

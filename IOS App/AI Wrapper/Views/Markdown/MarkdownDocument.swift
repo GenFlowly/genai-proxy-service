@@ -435,7 +435,7 @@ enum MarkdownParser {
     /// it grow; nil when it is the whole document.
     private static func segments(for markdown: String, options: Options, mathLayout: Bool?) -> [MarkdownSegment] {
         let math = mathLayout.map { $0 ? "M" : "m" } ?? ""
-        let key = "\(options.capitalizeFirstLetter ? 1 : 0)\(options.tightFirstHeading ? 1 : 0)\(options.reader ? 1 : 0)\(options.panel ? 1 : 0)\(options.listIndent)|\(options.turnTextSize ?? 0)\(math)|\(markdown)" as NSString
+        let key = "\(options.capitalizeFirstLetter ? 1 : 0)\(options.tightFirstHeading ? 1 : 0)\(options.reader ? 1 : 0)\(options.panel ? 1 : 0)\(options.listIndent)|\(options.turnTextSize ?? 0)\(math)|\(DSFont.textScale.factor)|\(markdown)" as NSString
         if let hit = cache.entries.object(forKey: key) { return hit.segments }
         let result = splitBuild(markdown, options: options, mathLayout: mathLayout) ?? build(markdown, options: options, mathLayout: mathLayout)
         cache.entries.setObject(Box(result), forKey: key)

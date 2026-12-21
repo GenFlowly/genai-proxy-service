@@ -19,11 +19,54 @@ enum DSRadius {
     static let xl: CGFloat = 14
 }
 
+/// The Dynamic Type scale every `DSFont` size is multiplied by, kept in step with the
+/// environment's text size by `ContentView`. It is observable, and a view body that builds a font
+/// reads it, so a text-size change redraws exactly the views that draw text, their state intact.
+/// Fonts are built off the main thread too, so the value is behind a lock.
+nonisolated final class TextScale: Observable, @unchecked Sendable {
+    static let shared = TextScale()
+
+    private let registrar = ObservationRegistrar()
+    private let lock = NSLock()
+    private var stored: CGFloat
+
+    init(factor: CGFloat = TextScale.factor(for: nil)) {
+        stored = factor
+    }
+
+    var factor: CGFloat {
+        get {
+            registrar.access(self, keyPath: \.factor)
+            return lock.withLock { stored }
+        }
+        set {
+            registrar.withMutation(of: self, keyPath: \.factor) { lock.withLock { stored = newValue } }
+        }
+    }
+
+    /// Follows a text-size change; the same size again changes nothing.
+    func update(for size: DynamicTypeSize) {
+        let factor = Self.factor(for: UIContentSizeCategory(size))
+        if factor != lock.withLock({ stored }) { self.factor = factor }
+    }
+
+    /// `UIFontMetrics` rounds what it returns (to whole points for fonts, whole pixels for
+    /// values), so the scale is read off a large value and CSS sizes like 14.4 survive it. Nil
+    /// is the current traits' text size.
+    static func factor(for category: UIContentSizeCategory?) -> CGFloat {
+        let traits = category.map { UITraitCollection(preferredContentSizeCategory: $0) }
+        return UIFontMetrics.default.scaledValue(for: 1_000, compatibleWith: traits) / 1_000
+    }
+}
+
 /// Typography. The web bundles the Roboto variable font (`body { font-family:
 /// 'Roboto' }`); the same two TTFs ship here so sizes, weights and line wraps match.
 /// Weights are CSS weights (400, 450, 500, 600, 700) applied on the font's `wght` axis.
 /// Text is measured off the main thread too, so the font cache is behind a lock.
 nonisolated enum DSFont {
+    /// The text size fonts follow. A test sets its own, so the tests beside it keep theirs.
+    @TaskLocal static var textScale = TextScale.shared
+
     private nonisolated struct Key: Hashable {
         let family: String
         let size: CGFloat
@@ -98,10 +141,9 @@ nonisolated enum DSFont {
         }
     }
 
-    /// Dynamic Type scale applied by hand: `UIFontMetrics` rounds what it returns (to whole
-    /// points for fonts, whole pixels for values), and CSS sizes like 14.4 must survive.
+    /// Dynamic Type scale applied by hand, so CSS sizes like 14.4 survive it (`TextScale`).
     static func scaledSize(_ size: CGFloat) -> CGFloat {
-        size * UIFontMetrics.default.scaledValue(for: 1_000) / 1_000
+        size * textScale.factor
     }
 
     static func roboto(_ size: CGFloat, _ weight: CGFloat = 400, italic: Bool = false) -> Font {

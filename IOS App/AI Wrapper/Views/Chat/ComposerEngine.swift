@@ -263,9 +263,9 @@ private final class ListScrollView: UIScrollView {
 
 /// `.cm-tooltip-autocomplete`, in the window like the web's, which lives under `<body>`.
 final class ComposerCompletionPopup: UIView {
-    private static let font = DSFont.uiMono(24)
-    private static let iconFont = DSFont.uiMono(21.6)
-    private static let rowHeight = (DSFont.scaledSize(24) * 1.2 * 64).rounded(.down) / 64 + 2
+    private static var font: UIFont { DSFont.uiMono(24) }
+    private static var iconFont: UIFont { DSFont.uiMono(21.6) }
+    private static var rowHeight: CGFloat { (DSFont.scaledSize(24) * 1.2 * 64).rounded(.down) / 64 + 2 }
     private static let minimumWidth: CGFloat = 250
     private static let maximumHeight: CGFloat = 240
     private static let selectedBackground = UIColor(hex: "#1177CC")

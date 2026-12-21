@@ -86,17 +86,23 @@ struct WebInputField: UIViewRepresentable {
         // An `<input>` clips its value at the padding. A text field that isn't being edited
         // draws a long value past its own bounds.
         field.clipsToBounds = true
-        let style = NSMutableParagraphStyle()
-        style.lineBreakMode = .byClipping
-        field.defaultTextAttributes = [.font: font, .foregroundColor: AppTheme.UI.textPrimary, .paragraphStyle: style]
+        field.defaultTextAttributes = textAttributes
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.addTarget(context.coordinator, action: #selector(Coordinator.textChanged(_:)), for: .editingChanged)
         return field
     }
 
+    private var textAttributes: [NSAttributedString.Key: Any] {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byClipping
+        return [.font: font, .foregroundColor: AppTheme.UI.textPrimary, .paragraphStyle: style]
+    }
+
     func updateUIView(_ field: UITextField, context: Context) {
         context.coordinator.parent = self
+        // A text-size change brings a new font.
+        if field.font != font { field.defaultTextAttributes = textAttributes }
         if field.text != text { field.text = text }
         field.isSecureTextEntry = isSecure
         field.isEnabled = !disabled

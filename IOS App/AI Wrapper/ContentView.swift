@@ -41,10 +41,10 @@ struct ContentView: View {
                 OnboardingWizard()
             } else {
                 mainShell
-                    // DSFont scales through UIFontMetrics once per font; rebuild on change.
-                    .id(dynamicTypeSize)
             }
         }
+        // Text follows a size change in place: views that build fonts read the scale.
+        .onChange(of: dynamicTypeSize, initial: true) { _, size in TextScale.shared.update(for: size) }
         .background(TapOutsideEndsEditing())
         .overlay {
             if isSplashVisible {
