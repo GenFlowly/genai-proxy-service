@@ -173,6 +173,7 @@ private fun createResponse(message: Message): GenerateTextResponse {
         totalTokens = message.totalTokens,
         tokensReadFromCache = message.tokensReadFromCache,
         costUsd = message.costUsd,
+        usageByModel = message.costShares(),
         toolCalls = message.toolCallsJson?.let {
             runCatching { toolCallsJsonParser.parseToJsonElement(it) }.getOrNull()
         },

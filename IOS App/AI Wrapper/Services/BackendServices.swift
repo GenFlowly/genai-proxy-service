@@ -73,6 +73,7 @@ enum ConversationService {
                     totalTokens: resp.totalTokens,
                     tokensReadFromCache: resp.tokensReadFromCache,
                     costUsd: resp.costUsd,
+                    usageByModel: resp.usageByModel,
                     model: resp.model,
                     learnedFacts: resp.learnedFacts.map { .known($0) } ?? .unknown
                 ))

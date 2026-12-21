@@ -1,6 +1,7 @@
 import { HttpMethod } from "../constants/http";
 import { endpoints } from "../config/endpoints";
 import { fetchWithRetry } from "../utils/apiUtils";
+import { ModelUsageShare } from "../models/conversation.models";
 
 export interface AIUsageMetrics {
     inputTokens?: number;
@@ -9,6 +10,8 @@ export interface AIUsageMetrics {
     tokensReadFromCache?: number;
     /** Exact USD cost of the message, computed and persisted server-side. */
     costUsd?: number | null;
+    /** The reply split by model when it ran on more than one; the totals above stay the whole turn's. */
+    usageByModel?: ModelUsageShare[] | null;
 }
 
 export async function getAIUsageActivity(

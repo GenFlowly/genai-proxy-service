@@ -6,11 +6,44 @@ import { useVendorDisplayNames } from '../../../../hooks/useVendorDisplayNames'
 import { ICONS } from '../../../../constants/icons'
 import { estimateTokens } from '../../../../utils/tokenEstimate'
 import { useConversationUI } from '../../../../context/ConversationContext'
+import { ConversationBlock } from '../../../../models/conversation.models'
+import { usageByModelOf } from '../../../../utils/replyUsage'
 import styles from './TokenCounter.module.scss'
 
 /**
+ * [blocks] with each reply that ran on more than one model (a helper, a For
+ * each vendor, a step with its own model) split into one reply per model, so
+ * each model's tokens and cost count under its own vendor. The conversation's
+ * totals don't change.
+ */
+function splitByModel(blocks: ConversationBlock[]): ConversationBlock[] {
+    return blocks.map(block => {
+        if (!block.responseMessages.some(message => usageByModelOf(message)?.length)) return block
+        return {
+            ...block,
+            responseMessages: block.responseMessages.flatMap(message => {
+                const shares = usageByModelOf(message)
+                if (!shares?.length) return [message]
+                return shares.map((share, index) => ({
+                    ...message,
+                    messageId: `${message.messageId}#${index}`,
+                    aiVendor: share.aiVendor,
+                    model: share.model,
+                    inputTokens: share.inputTokens ?? 0,
+                    outputTokens: share.outputTokens ?? 0,
+                    totalTokens: (share.inputTokens ?? 0) + (share.outputTokens ?? 0),
+                    tokensReadFromCache: share.tokensReadFromCache ?? 0,
+                    costUsd: share.costUsd ?? null,
+                }))
+            }),
+        }
+    })
+}
+
+/**
  * The Tokens card: the prompt being typed, estimated, and every vendor's
- * usage and cost in this conversation so far.
+ * usage and cost in this conversation so far, a reply that also ran on other
+ * vendors counted under each of them.
  */
 export default function TokenCounter({ 'data-testid': testId }: { 'data-testid'?: string } = {}) {
     const { t } = useTranslation()
@@ -34,7 +67,7 @@ export default function TokenCounter({ 'data-testid': testId }: { 'data-testid'?
         return () => clearTimeout(timeout)
     }, [editorPrompt, textEditorVisible])
 
-    const usage = useMemo(() => conversationUsageByVendor(conversationBlockList), [conversationBlockList])
+    const usage = useMemo(() => conversationUsageByVendor(splitByModel(conversationBlockList)), [conversationBlockList])
 
     return (
         <SidebarWidget

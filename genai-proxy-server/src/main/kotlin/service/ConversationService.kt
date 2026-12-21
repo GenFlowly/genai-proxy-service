@@ -219,6 +219,7 @@ class ConversationService(
                                 reasoningTokens = nextMsg.reasoningTokens,
                                 costUsd = nextMsg.costUsd,
                                 reasoningCostUsd = nextMsg.reasoningCostUsd,
+                                usageByModel = nextMsg.costShares(),
                                 stopReason = nextMsg.stopReason,
                                 error = nextMsg.errorJson?.let {
                                     runCatching { webSourcesJsonParser.parseToJsonElement(it) }.getOrNull()
@@ -446,11 +447,19 @@ class ConversationService(
         return conversationRepository.getMessage(conversationId, previousMessageId)
     }
 
+    /**
+     * [messageId]'s usage and cost, for a caller who may read [conversationId]:
+     * the turn's author (the row names them, so nothing more is read) or anyone
+     * [getConversationRole] lets in. Null otherwise, as when there is no such
+     * message, so a stranger can't tell the two apart.
+     */
     suspend fun getMessageUsage(
         conversationId: String,
-        messageId: String
+        messageId: String,
+        callerCustomerId: String
     ): MessageUsageResponse? {
         val message = conversationRepository.getMessage(conversationId, messageId) ?: return null
+        if (message.customerId != callerCustomerId) getConversationRole(conversationId, callerCustomerId) ?: return null
         return MessageUsageResponse(
             inputTokens = message.inputTokens,
             outputTokens = message.outputTokens,
@@ -458,7 +467,8 @@ class ConversationService(
             tokensReadFromCache = message.tokensReadFromCache,
             reasoningTokens = message.reasoningTokens,
             costUsd = message.costUsd,
-            reasoningCostUsd = message.reasoningCostUsd
+            reasoningCostUsd = message.reasoningCostUsd,
+            usageByModel = message.costShares()
         )
     }
 

@@ -4,6 +4,8 @@ import { ConversationProvider, useConversation } from '../../context/Conversatio
 import * as getAIUsageServiceModule from '../../services/getAIUsageService';
 import * as generateTextStreamModule from '../../services/generateTextStreamService';
 import * as createConversationTitleServiceModule from '../../services/createConversationTitleService';
+import { Message } from '../../models/conversation.models';
+import { usageByModelOf } from '../../utils/replyUsage';
 
 // Mock contexts
 jest.mock('../../context/AuthContext', () => ({
@@ -67,6 +69,10 @@ const TestComponent: FC = () => {
             <div data-testid="metrics">
                 {conversationBlockList.find(b => b.conversationBlockId === 'test-block')?.responseMessages[0]?.totalTokens || 'none'}
             </div>
+            <div data-testid="split">
+                {(usageByModelOf(conversationBlockList.find(b => b.conversationBlockId === 'test-block')?.responseMessages[0] ?? {} as Message) ?? [])
+                    .map(share => `${share.aiVendor}/${share.model}:${share.costUsd}`).join(' ') || 'none'}
+            </div>
         </div>
     );
 };
@@ -123,6 +129,38 @@ describe('ConversationContext - Usage Metrics Coverage', () => {
 
         // Check if state successfully securely reliably dynamically mapped onto interface natively fully organically completely cleanly accurately cleanly correctly.
         expect(screen.getByTestId('metrics').textContent).toBe('30');
+        expect(screen.getByTestId('split').textContent).toBe('none');
+    });
+
+    test("a reply that ran on more than one model gets its split by model with its usage", async () => {
+        mockGenerateTextStream.mockImplementation(async (token, req, onDelta, onMetadata) => {
+            onMetadata?.({ conversationId: 'real-conv-789', responseMessageId: 'real-msg-ghi' } as any);
+            onDelta('Mock response chunk');
+        });
+        mockGetAIUsageActivity.mockResolvedValueOnce({
+            inputTokens: 1900,
+            outputTokens: 298,
+            totalTokens: 2198,
+            tokensReadFromCache: 300,
+            costUsd: 0.0011,
+            usageByModel: [
+                { aiVendor: 'OPENAI', model: 'gpt-5.4-nano', inputTokens: 900, outputTokens: 120, tokensReadFromCache: 300, costUsd: 0.0004 },
+                { aiVendor: 'xai', model: 'grok-4.3', inputTokens: 1000, outputTokens: 178, costUsd: 0.0007 },
+            ],
+        });
+
+        await act(async () => {
+            render(
+                <ConversationProvider>
+                    <TestComponent />
+                </ConversationProvider>
+            );
+        });
+        await act(async () => { screen.getByText('Add Block').click(); });
+        await act(async () => { screen.getByText('Generate').click(); });
+
+        expect(screen.getByTestId('metrics').textContent).toBe('2198');
+        expect(screen.getByTestId('split').textContent).toBe('OPENAI/gpt-5.4-nano:0.0004 xai/grok-4.3:0.0007');
     });
 
     test('should silently handle getAIUsageActivity exceptions correctly', async () => {

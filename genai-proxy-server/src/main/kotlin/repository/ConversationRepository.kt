@@ -27,6 +27,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import com.genflowly.models.Conversation
 import com.genflowly.models.Message
+import com.genflowly.models.ModelCostShare
+import com.genflowly.models.toCostShare
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
@@ -95,6 +97,9 @@ data class ConversationAttributes(
     val projectId: String? = null,
     val parentConversationId: String? = null
 )
+
+/** A reply's per-model shares as its message row stores them: compact JSON, zeros and nulls left out. */
+private val usageSharesJson = Json { ignoreUnknownKeys = true }
 
 /**
  * Most reads behind one listing page. Past it the page comes back short with its key,
@@ -1170,6 +1175,11 @@ class ConversationRepository(
                     message.reasoningCostUsd?.let {
                         map["reasoningCostUsd"] = AttributeValue.builder().n(it.toString()).build()
                     }
+                    if (message.usageByModel.isNotEmpty()) {
+                        map["usageByModelJson"] = AttributeValue.builder()
+                            .s(usageSharesJson.encodeToString(message.usageByModel.map { it.toCostShare() }))
+                            .build()
+                    }
                     message.activityJson?.let {
                         map["activityJson"] = AttributeValue.builder().s(it).build()
                     }
@@ -1275,6 +1285,10 @@ class ConversationRepository(
                 .orEmpty(),
             costUsd = item["costUsd"]?.n()?.toDoubleOrNull(),
             reasoningCostUsd = item["reasoningCostUsd"]?.n()?.toDoubleOrNull(),
+            usageByModel = item["usageByModelJson"]?.s()
+                ?.let { runCatching { usageSharesJson.decodeFromString<List<ModelCostShare>>(it) }.getOrNull() }
+                ?.map { it.toModelShare() }
+                .orEmpty(),
             learnedFactsJson = item["learnedFactsJson"]?.s(),
             activityJson = item["activityJson"]?.s()?.takeIf { it.isNotBlank() },
             stopReason = item["stopReason"]?.s()?.takeIf { it.isNotBlank() },

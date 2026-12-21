@@ -2,6 +2,7 @@ package com.genflowly.models
 
 import com.genflowly.models.AIVendor
 import java.util.UUID
+import kotlinx.serialization.Serializable
 
 data class Message(
     val messageId: String = UUID.randomUUID().toString(),
@@ -120,8 +121,10 @@ data class Message(
      * Assistant messages whose turn also ran on other models (a helper, a For
      * each vendor, a step with its own model): the turn split by model, each
      * share priced at its model's rates. The usage rollup files each share
-     * under its own vendor and model. Empty when the turn ran on its own model
-     * alone. Internal and never stored.
+     * under its own vendor and model, and the apps show one line for each.
+     * Empty when the turn ran on its own model alone. Stored on the message
+     * row as its [ModelCostShare]s, so a message read back carries no cache
+     * write or reasoning split.
      */
     val usageByModel: List<ModelShare> = emptyList(),
     /**
@@ -130,7 +133,10 @@ data class Message(
      * provider always stamps its own value).
      */
     val createdAt: String? = null
-)
+) {
+    /** [usageByModel] as the message APIs return it; null when the turn ran on one model. */
+    fun costShares(): List<ModelCostShare>? = usageByModel.takeIf { it.isNotEmpty() }?.map { it.toCostShare() }
+}
 
 /** Tokens a turn ran on platform keys other than its own, and their cost (null when unpriced). */
 data class OtherKeysUsage(
@@ -156,4 +162,38 @@ data class ModelShare(
     val reasoningTokens: Int = 0,
     val costUsd: Double? = null,
     val reasoningCostUsd: Double? = null,
+)
+
+/**
+ * A reply's share on one model, as its message row stores it and the message
+ * APIs return it: the vendor and model, the tokens in and out (and read from
+ * cache) and what they cost at that model's rates (null when unpriced). The
+ * reply's own totals stay the whole turn's.
+ */
+@Serializable
+data class ModelCostShare(
+    val aiVendor: String,
+    val model: String,
+    val inputTokens: Int = 0,
+    val outputTokens: Int = 0,
+    val tokensReadFromCache: Int = 0,
+    val costUsd: Double? = null,
+) {
+    fun toModelShare() = ModelShare(
+        vendor = AIVendor.of(aiVendor),
+        model = model,
+        inputTokens = inputTokens,
+        outputTokens = outputTokens,
+        cacheReadTokens = tokensReadFromCache,
+        costUsd = costUsd,
+    )
+}
+
+fun ModelShare.toCostShare() = ModelCostShare(
+    aiVendor = vendor.name,
+    model = model,
+    inputTokens = inputTokens,
+    outputTokens = outputTokens,
+    tokensReadFromCache = cacheReadTokens,
+    costUsd = costUsd,
 )

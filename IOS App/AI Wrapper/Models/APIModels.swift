@@ -340,6 +340,7 @@ struct BackendGetConversationResponse {
         var totalTokens: Int?
         var tokensReadFromCache: Int?
         var costUsd: Double?
+        var usageByModel: [ModelUsageShare]?
         var stopReason: String?
         /// How the turn failed, when it did: the message its stream's error carried.
         var error: ServerMessage?
@@ -387,6 +388,7 @@ struct BackendGetConversationResponse {
                         totalTokens: r["totalTokens"]?.int,
                         tokensReadFromCache: r["tokensReadFromCache"]?.int,
                         costUsd: r["costUsd"]?.double,
+                        usageByModel: r["usageByModel"]?.array?.compactMap(ModelUsageShare.init(json:)),
                         stopReason: r["stopReason"]?.string,
                         error: r["error"].flatMap { $0["error"]?.string != nil || $0["code"]?.string != nil ? ServerMessage(json: $0) : nil },
                         activity: r["activity"]?.array?.compactMap(ActivityEvent.init(json:)) ?? [],
@@ -571,6 +573,8 @@ struct AIUsageMetrics: Codable {
     var tokensReadFromCache: Int?
     /// Exact USD cost of the message, computed and persisted server-side.
     var costUsd: Double?
+    /// The reply split by model when it ran on more than one; the totals above stay the whole turn's.
+    var usageByModel: [ModelUsageShare]?
 }
 
 // MARK: - Developer API keys (src/models/developerApiKeys.models.ts)

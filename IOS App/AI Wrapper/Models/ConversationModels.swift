@@ -118,6 +118,8 @@ struct Message: Identifiable, Equatable {
     var totalTokens: Int?
     var tokensReadFromCache: Int?
     var costUsd: Double?
+    /// The reply split by model when it ran on more than one; the totals above stay the whole turn's.
+    var usageByModel: [ModelUsageShare]?
     var model: String?
     var learnedFacts: LearnedFactsState = .fresh
     /// The server's clock for the turn when this client (re)joined its run. Not persisted.
@@ -131,6 +133,38 @@ struct Message: Identifiable, Equatable {
 
     /// Placeholder ids assigned client-side before the backend echoes the real one.
     var hasRealId: Bool { !messageId.hasPrefix("resp-") && !messageId.hasPrefix("error-") }
+}
+
+/// One model's share of a reply that also ran on other models (a helper, a For each vendor, a
+/// step with its own model): its tokens and what they cost at that model's rates (null unpriced).
+struct ModelUsageShare: Codable, Equatable {
+    var aiVendor: String
+    var model: String
+    var inputTokens: Int?
+    var outputTokens: Int?
+    var tokensReadFromCache: Int?
+    var costUsd: Double?
+
+    init(aiVendor: String, model: String, inputTokens: Int? = nil, outputTokens: Int? = nil, tokensReadFromCache: Int? = nil, costUsd: Double? = nil) {
+        self.aiVendor = aiVendor
+        self.model = model
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.tokensReadFromCache = tokensReadFromCache
+        self.costUsd = costUsd
+    }
+
+    init?(json: JSONValue) {
+        guard let vendor = json["aiVendor"]?.string, let model = json["model"]?.string else { return nil }
+        self.init(
+            aiVendor: vendor,
+            model: model,
+            inputTokens: json["inputTokens"]?.int,
+            outputTokens: json["outputTokens"]?.int,
+            tokensReadFromCache: json["tokensReadFromCache"]?.int,
+            costUsd: json["costUsd"]?.double
+        )
+    }
 }
 
 /// How long a reply's turn had been going ([at], the activity log's ms) at [receivedAt].

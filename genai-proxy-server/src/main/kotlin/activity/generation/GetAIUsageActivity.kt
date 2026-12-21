@@ -24,7 +24,8 @@ fun Route.registerGetAIUsageActivityRoutes(
             tags("Generation")
             summary = "Get token usage for a message"
             description = "Returns token usage counters (e.g. inputTokens, outputTokens) for a " +
-                    "single message in a conversation."
+                    "single message in a conversation the caller can read, split by model when the " +
+                    "turn ran on more than one."
             request {
                 queryParameter<String>("conversationId") {
                     description = "Conversation containing the message"
@@ -69,7 +70,7 @@ fun Route.registerGetAIUsageActivityRoutes(
 
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
 
-                val usage = conversationService.getMessageUsage(conversationId, messageId)
+                val usage = conversationService.getMessageUsage(conversationId, messageId, customerId)
                 if (usage != null) {
                     call.respond(usage)
                 } else {

@@ -203,6 +203,31 @@ describe('conversationService', () => {
         expect(result!.blocks[0].responseMessages[0]).not.toHaveProperty('error');
     });
 
+    test("getConversation keeps a reply's split by model, and none for a reply on one model", async () => {
+        const split = [
+            { aiVendor: 'OPENAI', model: 'gpt-5.4-nano', inputTokens: 900, outputTokens: 120, tokensReadFromCache: 300, costUsd: 0.0004 },
+            { aiVendor: 'xai', model: 'grok-4.3', inputTokens: 1000, outputTokens: 178, costUsd: 0.0007 },
+        ];
+        mockFetchWithRetry.mockResolvedValue({
+            ok: true,
+            json: jest.fn().mockResolvedValue({
+                promptAndResponseList: [{
+                    prompt: { instructionId: '', instructionVersion: '', prompt: 'Hi' },
+                    responses: [
+                        { text: 'Hello', aiVendor: 'OPENAI', conversationId: 'c1', messageId: 'rm1', costUsd: 0.0011, usageByModel: split },
+                        { text: 'Hi', aiVendor: 'CLAUDE', conversationId: 'c1', messageId: 'rm2', costUsd: 0.002 },
+                    ],
+                }],
+            }),
+        });
+
+        const result = await getConversation(mockToken, mockConversationId);
+
+        const [multi, single] = result!.blocks[0].responseMessages;
+        expect(multi).toEqual(expect.objectContaining({ costUsd: 0.0011, usageByModel: split }));
+        expect(single).toEqual(expect.objectContaining({ costUsd: 0.002, usageByModel: null }));
+    });
+
     test("getConversation shows a saved reply's failed step in the app's wording by its code", async () => {
         const failedStep = {
             v: 2, at: 900, type: 'step.end', id: 'a', kind: 'llm', node: 'a', name: 'A', error: 'x',
