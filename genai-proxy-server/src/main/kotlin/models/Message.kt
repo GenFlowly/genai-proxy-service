@@ -117,6 +117,14 @@ data class Message(
      */
     val usageOnOtherKeys: OtherKeysUsage? = null,
     /**
+     * Assistant messages whose turn also ran on other models (a helper, a For
+     * each vendor, a step with its own model): the turn split by model, each
+     * share priced at its model's rates. The usage rollup files each share
+     * under its own vendor and model. Empty when the turn ran on its own model
+     * alone. Internal and never stored.
+     */
+    val usageByModel: List<ModelShare> = emptyList(),
+    /**
      * ISO-8601 instant stamped by the repository's withTimestamps on write.
      * Read-only: populated when loading from DDB, ignored on create (the
      * provider always stamps its own value).
@@ -131,4 +139,21 @@ data class OtherKeysUsage(
     val cacheReadTokens: Long = 0,
     val cacheWriteTokens: Long = 0,
     val costUsd: Double? = null,
+)
+
+/**
+ * A turn's tokens on one model and what they cost at that model's rates:
+ * [costUsd] and [reasoningCostUsd] are null when the model has no catalog
+ * pricing (or, for the latter, no reasoning tokens).
+ */
+data class ModelShare(
+    val vendor: AIVendor,
+    val model: String,
+    val inputTokens: Int = 0,
+    val outputTokens: Int = 0,
+    val cacheReadTokens: Int = 0,
+    val cacheWriteTokens: Int = 0,
+    val reasoningTokens: Int = 0,
+    val costUsd: Double? = null,
+    val reasoningCostUsd: Double? = null,
 )

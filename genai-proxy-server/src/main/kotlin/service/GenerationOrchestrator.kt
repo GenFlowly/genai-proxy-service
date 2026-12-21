@@ -465,6 +465,19 @@ class GenerationOrchestrator(
             result = generateOn(key)
         }
 
+        val turnCost = costCalculationService.turnCost(
+            aiVendor, key.model,
+            TokenUsageBreakdown(
+                inputTokens = result.inputTokens,
+                outputTokens = result.outputTokens,
+                cacheReadTokens = result.tokensReadFromCache,
+                tokensWrittenToCache = result.tokensWrittenToCache,
+                audioInputTokens = result.audioInputTokens,
+                audioOutputTokens = result.audioOutputTokens,
+            ),
+            result.reasoningTokens,
+            result.byModel,
+        )
         val responseMessage = Message(
             messageId = responseMessageId,
             conversationId = message.conversationId,
@@ -491,21 +504,9 @@ class GenerationOrchestrator(
             audioInputTokens = result.audioInputTokens?.takeIf { it > 0 },
             audioOutputTokens = result.audioOutputTokens?.takeIf { it > 0 },
             extraTokens = result.extraTokens,
-            costUsd = costCalculationService.computeTurnCostUsd(
-                aiVendor, key.model,
-                TokenUsageBreakdown(
-                    inputTokens = result.inputTokens,
-                    outputTokens = result.outputTokens,
-                    cacheReadTokens = result.tokensReadFromCache,
-                    tokensWrittenToCache = result.tokensWrittenToCache,
-                    audioInputTokens = result.audioInputTokens,
-                    audioOutputTokens = result.audioOutputTokens,
-                ),
-                result.byModel,
-            ),
-            reasoningCostUsd = costCalculationService.computeTurnReasoningCostUsd(
-                aiVendor, key.model, result.reasoningTokens, result.byModel
-            ),
+            costUsd = turnCost.costUsd,
+            reasoningCostUsd = turnCost.reasoningCostUsd,
+            usageByModel = turnCost.shares,
             platformKeyId = key.platformKeyId,
             usageOnOtherKeys = result.onOtherKeys.takeIf { key.platformKeyId != null && it.isNotEmpty() }
                 ?.let { costCalculationService.otherKeysUsage(it) },
@@ -974,6 +975,21 @@ class GenerationOrchestrator(
                 // persistence of the partial text must still run.
                 kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                 val interrupted = capturedStopReason == STOP_REASON_INTERRUPTED
+                val turnCost = capturedUsage?.let {
+                    costCalculationService.turnCost(
+                        turnConfig.aiVendor, turnConfig.model,
+                        TokenUsageBreakdown(
+                            inputTokens = it.inputTokens,
+                            outputTokens = it.outputTokens,
+                            cacheReadTokens = it.tokensReadFromCache,
+                            tokensWrittenToCache = it.tokensWrittenToCache,
+                            audioInputTokens = it.audioInputTokens,
+                            audioOutputTokens = it.audioOutputTokens,
+                        ),
+                        it.reasoningTokens,
+                        it.byModel,
+                    )
+                }
                 val responseMessage = Message(
                     messageId = responseMessageId,
                     conversationId = message.conversationId,
@@ -997,25 +1013,9 @@ class GenerationOrchestrator(
                     audioInputTokens = capturedUsage?.audioInputTokens?.takeIf { it > 0 },
                     audioOutputTokens = capturedUsage?.audioOutputTokens?.takeIf { it > 0 },
                     extraTokens = capturedUsage?.extraTokens.orEmpty(),
-                    costUsd = capturedUsage?.let {
-                        costCalculationService.computeTurnCostUsd(
-                            turnConfig.aiVendor, turnConfig.model,
-                            TokenUsageBreakdown(
-                                inputTokens = it.inputTokens,
-                                outputTokens = it.outputTokens,
-                                cacheReadTokens = it.tokensReadFromCache,
-                                tokensWrittenToCache = it.tokensWrittenToCache,
-                                audioInputTokens = it.audioInputTokens,
-                                audioOutputTokens = it.audioOutputTokens,
-                            ),
-                            it.byModel,
-                        )
-                    },
-                    reasoningCostUsd = capturedUsage?.let {
-                        costCalculationService.computeTurnReasoningCostUsd(
-                            turnConfig.aiVendor, turnConfig.model, it.reasoningTokens, it.byModel
-                        )
-                    },
+                    costUsd = turnCost?.costUsd,
+                    reasoningCostUsd = turnCost?.reasoningCostUsd,
+                    usageByModel = turnCost?.shares.orEmpty(),
                     activityJson = ActivityLog.toPersistedJson(capturedActivity),
                     stopReason = capturedStopReason,
                     errorJson = capturedError?.let(::errorJsonOf),
