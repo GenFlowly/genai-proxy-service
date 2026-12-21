@@ -20,6 +20,22 @@ export const titleAgent = {
     updatedAt: '2026-11-28T10:00:00Z',
 }
 
+/**
+ * An agent whose LLM step hands over to a Coding agent step. The step makes it a Code agent
+ * whatever its row says, so the stored category here is a stale one.
+ */
+export const codingAgent = {
+    ...titleAgent,
+    graphId: 'GRPCODE',
+    name: 'Repo fixer',
+    edges: JSON.stringify({ edges: [{ from: 'n1', to: 'code' }, { from: 'code', to: '__end__' }], conditional_edges: [] }),
+    nodes: [
+        generationNode,
+        { nodeId: 'code', nodeType: 'CODING_AGENT', name: 'Fix it', config: JSON.stringify({ agent: 'claude-code', workspace: 'genflowly' }) },
+    ],
+    category: 'CONVERSATION',
+}
+
 export const defaultGraph = {
     graphId: 'GRPDEFAULT',
     name: 'Agent Loop v3',

@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { InputSelectWithHint, InputTextWithHint, PillButton, SettingsCard } from '@genflowly/component-library'
 import { queries } from '../../api/queries'
 import { AIVendor } from '../../constants/vendors'
-import { actionLabel, actionVariables, AGENT_CATEGORIES, categoryLabel, generationNode, parseConfig } from '../../lib/agents'
+import { actionLabel, actionVariables, agentCategory, categoryOptions, generationNode, parseConfig } from '../../lib/agents'
 import { latestOwnedInstructions } from '../../lib/instructions'
 import { useVendorDisplayNames } from '../../lib/vendorNames'
 import { AgentResponse, GenerationNodeConfig, RequestAgentMapStatus } from '../../models/requestAgents.models'
@@ -32,7 +32,7 @@ function valuesOf(agent: AgentResponse | null): FormValues {
     const config = node ? parseConfig(node.config) : null
     return {
         name: agent?.name ?? '',
-        category: agent?.category ?? 'CONVERSATION',
+        category: agent ? agentCategory(agent) : 'CONVERSATION',
         instructionId: config?.instruction_id ?? '',
         outputFormat: config?.output_format === 'json' ? 'json' : 'text',
         vendor: config?.model_preference?.vendor ?? PLATFORM_DEFAULT,
@@ -145,7 +145,7 @@ export default function AgentSettingsForm({ agent, mapEntries, onCancel, onSaved
                         hint="Category"
                         value={values.category}
                         onChange={(category) => set({ category })}
-                        options={AGENT_CATEGORIES.map((category) => ({ value: category, label: categoryLabel(category) }))}
+                        options={categoryOptions(null)}
                         layout={layout}
                         data-testid={testId('category')}
                     />

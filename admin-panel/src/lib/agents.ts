@@ -3,19 +3,53 @@ import { DefaultGraphResponse } from '../models/defaultGraph.models'
 import { AgentResponse, CreateGraphAgentRequest, GenerationNodeConfig, RequestAgentMapStatus } from '../models/requestAgents.models'
 
 /** The agent categories the proxy stores, in the order the pickers offer them. */
-export const AGENT_CATEGORIES = ['CONVERSATION', 'MEMORY', 'TITLE_CREATOR', 'INSTRUCTIONS'] as const
+export const AGENT_CATEGORIES = ['CONVERSATION', 'CODE', 'MEMORY', 'TITLE_CREATOR', 'INSTRUCTIONS'] as const
+
+export type AgentCategory = (typeof AGENT_CATEGORIES)[number]
 
 const CATEGORY_LABELS: Record<string, string> = {
     CONVERSATION: 'Conversation',
+    CODE: 'Code',
     MEMORY: 'Memory',
     TITLE_CREATOR: 'Title creator',
     INSTRUCTIONS: 'Instructions',
 }
 
+/** The step that runs Claude Code, Codex or OpenCode on the person's Mac. */
+const CODING_AGENT_NODE_TYPE = 'CODING_AGENT'
+
+/** The parts of an agent its category depends on. */
+type CategorySource = { category?: string | null; nodes?: { nodeType: string }[] | null }
+
 /** "Title creator" for TITLE_CREATOR; an unknown category reads as itself. */
 export function categoryLabel(category: string | null | undefined): string {
     const key = category ?? 'CONVERSATION'
     return CATEGORY_LABELS[key] ?? key
+}
+
+/** Whether the agent has a Coding agent step, which makes it a Code agent. */
+export function hasCodingAgentStep(agent: Pick<CategorySource, 'nodes'>): boolean {
+    return !!agent.nodes?.some((node) => node.nodeType === CODING_AGENT_NODE_TYPE)
+}
+
+/**
+ * The agent's category: CODE for an agent with a Coding agent step, whatever its row says (the
+ * server sets it from the steps); else the stored one, or CONVERSATION when there is none.
+ */
+export function agentCategory(agent: CategorySource): string {
+    if (hasCodingAgentStep(agent)) return 'CODE'
+    return agent.category ?? 'CONVERSATION'
+}
+
+/**
+ * What a category picker offers [agent] (null: a new agent, which has no steps yet). Only the
+ * steps make an agent Code, so a coding agent gets Code alone and every other agent the rest.
+ */
+export function categoryOptions(agent: Pick<CategorySource, 'nodes'> | null): { value: AgentCategory; label: string }[] {
+    const coding = agent !== null && hasCodingAgentStep(agent)
+    return AGENT_CATEGORIES
+        .filter((category) => (category === 'CODE') === coding)
+        .map((category) => ({ value: category, label: categoryLabel(category) }))
 }
 
 /** The action's name from the server's registry, else the panel's own, else its request type. */
@@ -99,7 +133,7 @@ export function copyOf(agent: AgentResponse): CreateGraphAgentRequest {
         layout: agent.layout ?? null,
         inputName: agent.inputName ?? null,
         isDefault: false,
-        category: agent.category ?? 'CONVERSATION',
+        category: agentCategory(agent),
         nodes: agent.nodes.map(({ nodeId, nodeType, name, config }) => ({ tempId: nodeId, nodeType, name, config })),
     }
 }
