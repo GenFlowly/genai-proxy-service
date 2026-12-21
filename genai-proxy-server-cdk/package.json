@@ -15,7 +15,7 @@
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "AGPL-3.0-only",
   "dependencies": {
     "@genflowly/cdk-commons": "^0.1.24",
     "aws-cdk-lib": "^2.277.0",

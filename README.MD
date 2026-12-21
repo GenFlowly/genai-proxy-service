@@ -313,3 +313,7 @@ Both feed the Voyage **batch** embedding pipeline.
 | `…-voyage-batch-poll` | every 10 min | `poll-voyage-batches` | Reconcile completed batch jobs and store their embeddings. |
 
 > Not schedules: `MemoryExtractionService`'s `delay(...)` is a per-conversation debounce (event-driven flush), not a recurring job.
+
+## License
+
+This repository is licensed under the [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`). If you run a modified version as a network service, you must offer its source code to the users of that service.
