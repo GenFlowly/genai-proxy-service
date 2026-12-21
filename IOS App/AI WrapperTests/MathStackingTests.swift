@@ -130,3 +130,72 @@ struct MathStackingTests {
         #expect(render(#"\underbrace{a"#) == nil)
     }
 }
+
+/// Inline math takes the colour of the text around it when the text draws, so it reads in
+/// either appearance whatever the appearance was while the reply was parsed (UA-296).
+@MainActor
+struct InlineMathColorTests {
+    /// The reply parsed with `parsedIn` current and drawn in `drawnIn`: the formula's most
+    /// opaque pixel and its luminance.
+    private func formulaInk(parsedIn: UIUserInterfaceStyle, drawnIn: UIUserInterfaceStyle) throws -> Double {
+        var parsed: NSAttributedString?
+        UITraitCollection(userInterfaceStyle: parsedIn).performAsCurrent {
+            parsed = MarkdownParser.withOwnCache {
+                let segments = MarkdownParser.segments(for: "Area $$x^2 + y^2$$ here", options: MarkdownParser.Options(turnTextSize: 16, reader: true))
+                guard case .text(_, let text, _, _)? = segments.first else { return nil }
+                return text
+            }
+        }
+        let text = try #require(parsed)
+        var formula: Int?
+        text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            if value != nil { formula = range.location }
+        }
+        let index = try #require(formula, "the formula is an attachment")
+
+        let storage = NSTextStorage(attributedString: text)
+        let layout = MarkdownLayoutManager()
+        storage.addLayoutManager(layout)
+        let container = NSTextContainer(size: CGSize(width: 360, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        layout.ensureLayout(for: container)
+        let box = layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: NSRange(location: index, length: 1), actualCharacterRange: nil), in: container)
+        let used = layout.usedRect(for: container)
+        let traits = UITraitCollection(userInterfaceStyle: drawnIn)
+        let format = UIGraphicsImageRendererFormat(for: traits)
+        format.scale = 1
+        format.opaque = false
+        let drawn = UIGraphicsImageRenderer(size: CGSize(width: ceil(used.maxX), height: ceil(used.maxY)), format: format).image { _ in
+            traits.performAsCurrent { layout.drawGlyphs(forGlyphRange: layout.glyphRange(for: container), at: .zero) }
+        }
+
+        let cgImage = try #require(drawn.cgImage)
+        let width = cgImage.width, height = cgImage.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let context = try #require(CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        var best: (alpha: UInt8, red: Double, green: Double, blue: Double) = (0, 0, 0, 0)
+        for row in max(0, Int(box.minY))..<min(height, Int(box.maxY.rounded(.up))) {
+            for column in max(0, Int(box.minX))..<min(width, Int(box.maxX.rounded(.up))) {
+                let at = (row * width + column) * 4
+                let alpha = pixels[at + 3]
+                guard alpha > best.alpha else { continue }
+                let a = Double(alpha)
+                best = (alpha, Double(pixels[at]) / a, Double(pixels[at + 1]) / a, Double(pixels[at + 2]) / a)
+            }
+        }
+        try #require(best.alpha > 128, "the formula is drawn")
+        return 0.2126 * best.red + 0.7152 * best.green + 0.0722 * best.blue
+    }
+
+    @Test(arguments: [UIUserInterfaceStyle.light, .dark])
+    func inDarkTheFormulaIsLight(parsedIn: UIUserInterfaceStyle) throws {
+        #expect(try formulaInk(parsedIn: parsedIn, drawnIn: .dark) > 0.8)
+    }
+
+    @Test(arguments: [UIUserInterfaceStyle.light, .dark])
+    func inLightTheFormulaIsDark(parsedIn: UIUserInterfaceStyle) throws {
+        #expect(try formulaInk(parsedIn: parsedIn, drawnIn: .light) < 0.3)
+    }
+}

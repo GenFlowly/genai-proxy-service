@@ -1334,7 +1334,7 @@ enum MarkdownParser {
             out.append(NSAttributedString(string: ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor)), attributes: attributes))
             if let index = Int(ns.substring(with: match.range(at: 1))), index < maths.count {
                 // The reading setting's `.katex { font-size: 1.1em }`
-                out.append(MathRenderer.inlineAttachment(latex: maths[index], fontSize: style.size(typography) * (typography.reader ? 1.1 : 1)))
+                out.append(MathRenderer.inlineAttachment(latex: maths[index], fontSize: style.size(typography) * (typography.reader ? 1.1 : 1), color: style.color(typography)))
             }
             cursor = match.range.location + match.range.length
         }
