@@ -13,7 +13,7 @@
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "AGPL-3.0-only",
   "dependencies": {
     "@genflowly/cdk-commons": "^0.1.22",
     "aws-cdk-lib": "2.279.0",
