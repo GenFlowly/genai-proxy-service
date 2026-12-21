@@ -168,7 +168,8 @@ struct ConnectorsSettingsView: View {
 
     @ViewBuilder
     private func addressFields(urlHint: String, urlPlaceholder: String, urlHelp: String, secretHelp: String) -> some View {
-        InputTextWithHint(hint: urlHint, placeholder: urlPlaceholder, text: $url, keyboard: .URL)
+        // The phone layout: a side label would squeeze an address to a few characters.
+        InputTextWithHint(hint: urlHint, placeholder: urlPlaceholder, text: $url, keyboard: .URL, stacked: true)
         WebFieldHelp(urlError ?? urlHelp, isError: urlError != nil)
         VStack(alignment: .leading, spacing: 4) {
             WebFieldLabel(L("settingsPage.connectorsSettings.keyHint"))
@@ -181,7 +182,8 @@ struct ConnectorsSettingsView: View {
                 let suggested = Self.suggestedCredentialRef(trimmedUrl)
                 return suggested.isEmpty ? L("settingsPage.connectorsSettings.credentialNamePlaceholder") : suggested
             }(),
-            text: $credentialRef
+            text: $credentialRef,
+            stacked: true
         )
         WebFieldHelp(L("settingsPage.connectorsSettings.credentialNameHelp"))
     }
@@ -407,7 +409,7 @@ struct ConnectorsSettingsView: View {
                 .foregroundStyle(AppTheme.textPrimary)
                 .padding(.leading, 15)
                 .overlay(alignment: .leading) { Rectangle().fill(AppTheme.primary).frame(width: 3) }
-            InputTextWithHint(hint: L("settingsPage.connectorsSettings.approvalLabelHint"), placeholder: serverName, text: $label)
+            InputTextWithHint(hint: L("settingsPage.connectorsSettings.approvalLabelHint"), placeholder: serverName, text: $label, stacked: true)
             WebFieldHelp(L("settingsPage.connectorsSettings.approvalLabelHelp"))
             PillButton(
                 label: connecting ? L("settingsPage.connectorsSettings.approvingLabel") : L("settingsPage.connectorsSettings.approve", ["count": tools.count]),

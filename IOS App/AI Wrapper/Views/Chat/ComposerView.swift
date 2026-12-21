@@ -525,6 +525,8 @@ struct ComposerTextView: UIViewRepresentable {
     /// The text's height, for a host that sizes the editor by it.
     var onContentHeightChange: ((CGFloat) -> Void)? = nil
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> ComposerUITextView {
@@ -561,6 +563,16 @@ struct ComposerTextView: UIViewRepresentable {
         view.editorMinHeight = editorMinHeight
         view.showsActiveLine = showsActiveLine
         view.showsStartOnly = showsStartOnly
+        if coordinator.dynamicTypeSize != dynamicTypeSize {
+            coordinator.dynamicTypeSize = dynamicTypeSize
+            // The text lives in UIKit, so nothing redraws it at a new text size. ContentView sets
+            // the new text scale once this update is done, so the restyle waits for it.
+            DispatchQueue.main.async {
+                view.resetStyle()
+                view.requestHighlight()
+                view.updateActiveLine()
+            }
+        }
         if view.text != text {
             view.text = text
             // A document loaded into an editor nobody is typing in has its caret at the start.
@@ -600,11 +612,14 @@ struct ComposerTextView: UIViewRepresentable {
         var lastFocusRequest: Int
         var lastFocusEndRequest: Int
         var lastAppliedEmpty = true
+        /// The text size the editor's text was last styled at.
+        var dynamicTypeSize: DynamicTypeSize
 
         init(_ parent: ComposerTextView) {
             self.parent = parent
             lastFocusRequest = parent.focusRequest
             lastFocusEndRequest = parent.focusEndRequest
+            dynamicTypeSize = parent.dynamicTypeSize
         }
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
@@ -1037,13 +1052,13 @@ enum ComposerStyle {
     static let size: CGFloat = 24
     static var lineHeight: CGFloat { DSFont.scaledSize(33.6) }
 
-    private static let paragraph: NSParagraphStyle = {
+    private static var paragraph: NSParagraphStyle {
         let style = NSMutableParagraphStyle()
         style.minimumLineHeight = lineHeight
         style.maximumLineHeight = lineHeight
         style.lineBreakMode = .byWordWrapping
         return style
-    }()
+    }
 
     private static var baselineOffset: CGFloat {
         let font = DSFont.uiMono(size)

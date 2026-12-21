@@ -435,7 +435,7 @@ enum MarkdownParser {
     /// it grow; nil when it is the whole document.
     private static func segments(for markdown: String, options: Options, mathLayout: Bool?) -> [MarkdownSegment] {
         let math = mathLayout.map { $0 ? "M" : "m" } ?? ""
-        let key = "\(options.capitalizeFirstLetter ? 1 : 0)\(options.tightFirstHeading ? 1 : 0)\(options.reader ? 1 : 0)\(options.panel ? 1 : 0)\(options.listIndent)|\(options.turnTextSize ?? 0)\(math)|\(markdown)" as NSString
+        let key = "\(options.capitalizeFirstLetter ? 1 : 0)\(options.tightFirstHeading ? 1 : 0)\(options.reader ? 1 : 0)\(options.panel ? 1 : 0)\(options.listIndent)|\(options.turnTextSize ?? 0)\(math)|\(DSFont.textScale.factor)|\(markdown)" as NSString
         if let hit = cache.entries.object(forKey: key) { return hit.segments }
         let result = splitBuild(markdown, options: options, mathLayout: mathLayout) ?? build(markdown, options: options, mathLayout: mathLayout)
         cache.entries.setObject(Box(result), forKey: key)
@@ -1334,7 +1334,7 @@ enum MarkdownParser {
             out.append(NSAttributedString(string: ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor)), attributes: attributes))
             if let index = Int(ns.substring(with: match.range(at: 1))), index < maths.count {
                 // The reading setting's `.katex { font-size: 1.1em }`
-                out.append(MathRenderer.inlineAttachment(latex: maths[index], fontSize: style.size(typography) * (typography.reader ? 1.1 : 1)))
+                out.append(MathRenderer.inlineAttachment(latex: maths[index], fontSize: style.size(typography) * (typography.reader ? 1.1 : 1), color: style.color(typography)))
             }
             cursor = match.range.location + match.range.length
         }

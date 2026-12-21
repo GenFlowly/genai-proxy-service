@@ -1756,8 +1756,8 @@ struct StepReaderSheet: View {
             for range in Self.matches(of: find, in: line) {
                 if let lower = AttributedString.Index(range.lowerBound, within: text),
                    let upper = AttributedString.Index(range.upperBound, within: text) {
-                    text[lower..<upper].backgroundColor = hit == current ? AppTheme.accentAmber : AppTheme.accentAmber.opacity(0.35)
-                    if hit == current { text[lower..<upper].foregroundColor = AppTheme.textOnPrimary }
+                    text[lower..<upper].backgroundColor = hit == current ? AppTheme.findMatch : AppTheme.accentAmber.opacity(0.35)
+                    if hit == current { text[lower..<upper].foregroundColor = AppTheme.textInverse }
                 }
                 hit += 1
             }

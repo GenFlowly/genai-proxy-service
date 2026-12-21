@@ -711,7 +711,7 @@ private struct ActionPill: View {
 struct SourcesSection: View {
     let sources: [WebSource]
 
-    private static let font = DSFont.ui(12)
+    private static var font: UIFont { DSFont.ui(12) }
     private static let indexGap = LayoutUnit.truncating(5.6)
 
     @State private var width: CGFloat?

@@ -73,25 +73,34 @@ enum MathRenderer {
         return image
     }
 
-    /// One per formula, size and color: an attachment only equals itself, and a streamed reply
-    /// parsed again has to compare equal to what its text view already shows.
-    private static let attachments = NSCache<NSString, NSAttributedString>()
+    /// One per formula and size: an attachment only equals itself, and a streamed reply parsed
+    /// again has to compare equal to what its text view already shows.
+    private static let attachments = NSCache<NSString, NSTextAttachment>()
 
-    /// Inline `$$x$$`: the rendered formula as a text attachment sitting on the
-    /// baseline; falls back to the LaTeX source in monospace if it can't be parsed.
-    static func inlineAttachment(latex: String, fontSize: CGFloat) -> NSAttributedString {
-        let color = AppTheme.UI.textPrimary.resolvedColor(with: UITraitCollection.current)
-        let key = "\(fontSize)\(color.hexKey)|\(latex)" as NSString
-        if let hit = attachments.object(forKey: key) { return hit }
-        guard let image = image(latex: latex, fontSize: fontSize, display: false, color: color) else {
-            return NSAttributedString(string: latex, attributes: [.font: DSFont.uiMono(fontSize * 0.9), .foregroundColor: AppTheme.UI.textPrimary])
+    /// Inline `$$x$$`: the rendered formula as a text attachment sitting on the baseline, in the
+    /// colour of the text around it, as `.katex` inherits `color`. The formula is a template image
+    /// the text view tints with `color` when it draws, so a dynamic colour resolves for the view's
+    /// own appearance, the app's theme included. Falls back to the LaTeX source in monospace if it
+    /// can't be parsed.
+    static func inlineAttachment(latex: String, fontSize: CGFloat, color: UIColor = AppTheme.UI.textPrimary) -> NSAttributedString {
+        let key = "\(fontSize)|\(latex)" as NSString
+        let attachment: NSTextAttachment
+        if let hit = attachments.object(forKey: key) {
+            attachment = hit
+        } else {
+            guard let image = image(latex: latex, fontSize: fontSize, display: false, color: .black) else {
+                return NSAttributedString(string: latex, attributes: [.font: DSFont.uiMono(fontSize * 0.9), .foregroundColor: color])
+            }
+            let descent = image.baselineOffsetFromBottom ?? max(0, (image.size.height - fontSize) / 2)
+            var template = image.withRenderingMode(.alwaysTemplate)
+            if let baseline = image.baselineOffsetFromBottom { template = template.withBaselineOffset(fromBottom: baseline) }
+            attachment = NSTextAttachment()
+            attachment.image = template
+            attachment.bounds = CGRect(x: 0, y: -descent, width: image.size.width, height: image.size.height)
+            attachments.setObject(attachment, forKey: key)
         }
-        let attachment = NSTextAttachment()
-        attachment.image = image
-        let descent = image.baselineOffsetFromBottom ?? max(0, (image.size.height - fontSize) / 2)
-        attachment.bounds = CGRect(x: 0, y: -descent, width: image.size.width, height: image.size.height)
-        let text = NSAttributedString(attachment: attachment)
-        attachments.setObject(text, forKey: key)
+        let text = NSMutableAttributedString(attachment: attachment)
+        text.addAttribute(.foregroundColor, value: color, range: NSRange(location: 0, length: text.length))
         return text
     }
 }

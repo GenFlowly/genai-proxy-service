@@ -579,10 +579,10 @@ struct SettingsTable: View {
     var rowAction: ((Int) -> AnyView)?
     var identifier: String?
 
-    private static let headerFont = DSFont.ui(11, weight: 500)
-    private static let bodyFont = DSFont.ui(12.5)
-    private static let footerFont = DSFont.ui(12.5, weight: 500)
-    private static let monoFont = DSFont.uiSFMono(13)
+    private static var headerFont: UIFont { DSFont.ui(11, weight: 500) }
+    private static var bodyFont: UIFont { DSFont.ui(12.5) }
+    private static var footerFont: UIFont { DSFont.ui(12.5, weight: 500) }
+    private static var monoFont: UIFont { DSFont.uiSFMono(13) }
     private static let padding: CGFloat = 24
 
     @State private var measuredHeight: CGFloat = 0
@@ -771,10 +771,10 @@ struct UsageBarChart: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private static let margin = (top: CGFloat(18), right: CGFloat(6), bottom: CGFloat(24), left: CGFloat(50))
-    private static let axisFont = DSFont.ui(10)
-    private static let labelFont = DSFont.ui(10, weight: 500)
-    private static let tooltipTitleFont = DSFont.ui(11, weight: 500)
-    private static let tooltipDetailFont = DSFont.ui(11)
+    private static var axisFont: UIFont { DSFont.ui(10) }
+    private static var labelFont: UIFont { DSFont.ui(10, weight: 500) }
+    private static var tooltipTitleFont: UIFont { DSFont.ui(11, weight: 500) }
+    private static var tooltipDetailFont: UIFont { DSFont.ui(11) }
 
     static func niceMax(_ max: Double) -> Double {
         guard max > 0 else { return 1 }

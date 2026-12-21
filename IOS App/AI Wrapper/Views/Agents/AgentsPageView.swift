@@ -74,11 +74,13 @@ struct AgentsPageView: View {
         visibleAgents.first { $0.graphId == selectedId } ?? visibleAgents.first
     }
 
+    /// Signed in, with or without the account id /onboard brings: until it has, the page shows
+    /// its loading state.
     private var showsAgents: Bool {
         #if DEBUG
         if CommandLine.arguments.contains("--mock-agents") { return true }
         #endif
-        return auth.isAuthenticated
+        return auth.isAuth0Authenticated
     }
 
     private func createdBy(_ agent: Agent) -> String {
@@ -125,39 +127,59 @@ struct AgentsPageView: View {
                 )
             }
         }
-        .task { await load() }
+        // Again when the account id arrives: before /onboard answers there is nothing to load.
+        .task(id: auth.customerId) { await load() }
     }
 
     private var list: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 content
-                    .padding(.top, mobileHeaderHeight + 8)
                     .padding(.bottom, 24)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            // Scrolling to an id stops at the content margin: a revealed tile lands below the
+            // overlay header.
+            .contentMargins(.top, mobileHeaderHeight + 8, for: .scrollContent)
             .onChange(of: router.revealAgentId, initial: true) { _, id in
                 guard let id else { return }
                 expandedIds.insert(id)
                 selectedId = id
+                // A lazy row that isn't built yet is only found by its `ForEach` identity, the
+                // agent's id.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                    withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(Self.revealAnchor(id), anchor: .top) }
+                    withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .top) }
                     router.revealAgentId = nil
                 }
             }
         }
     }
 
-    private static func revealAnchor(_ id: String) -> String { "agent-\(id)" }
+    /// What the page shows: the loading state until the signed-in account's agents have been
+    /// asked for, then the list, the empty state or the failure with its retry.
+    enum Phase: Equatable {
+        case loading, failed, empty, agents
+    }
+
+    static func phase(accountKnown: Bool, isLoading: Bool, loadFailed: Bool, hasAgents: Bool) -> Phase {
+        if (isLoading || !accountKnown) && !hasAgents { return .loading }
+        if loadFailed { return .failed }
+        return hasAgents ? .agents : .empty
+    }
+
+    private var phase: Phase {
+        Self.phase(accountKnown: auth.customerId != nil, isLoading: isLoading, loadFailed: ai.agentsLoadFailed, hasAgents: !ai.agents.isEmpty)
+    }
 
     @ViewBuilder
     private var content: some View {
-        if isLoading && ai.agents.isEmpty {
+        switch phase {
+        case .loading:
             stateContainer {
                 ProgressView().accessibilityLabel(L("agentsPage.agentsPage.loadingAriaLabel"))
                 stateText(L("agentsPage.agentsPage.loading"))
             }
-        } else if ai.agentsLoadFailed {
+        case .failed:
             stateContainer {
                 Text("⚠️").font(.system(size: 48))
                 stateText(L("agentsPage.agentsPage.loadFailed"))
@@ -173,9 +195,9 @@ struct AgentsPageView: View {
                 .buttonStyle(WebPressStyle())
                 .padding(.top, 4)
             }
-        } else if ai.agents.isEmpty {
+        case .empty:
             emptyState(L("agentsPage.agentsPage.emptyTitle"), L("agentsPage.agentsPage.emptySubtitle"))
-        } else {
+        case .agents:
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 8) {
                     AgentFilterChip(label: L("agentsPage.filters.allAgents"), value: .all)
@@ -199,13 +221,6 @@ struct AgentsPageView: View {
                                 isExpanded: expandedIds.contains(agent.graphId),
                                 onToggle: { toggle(agent.graphId) }
                             )
-                            // Lands the tile below the overlay header
-                            .background(alignment: .top) {
-                                Color.clear
-                                    .frame(height: 1)
-                                    .offset(y: -(mobileHeaderHeight + 8))
-                                    .id(Self.revealAnchor(agent.graphId))
-                            }
                         }
                     }
                     .padding(.horizontal, 16)
@@ -259,13 +274,26 @@ struct AgentsPageView: View {
     }
 
     private func load() async {
-        guard auth.isAuthenticated, let token = try? await auth.getAccessTokenSilently() else {
-            isLoading = false
-            return
-        }
         isLoading = true
-        await ai.fetchAgents(token: token, version: auth.cacheVersions?["agents"], force: true)
-        isLoading = false
+        let stillLoading = await Self.loadAgents(
+            signedIn: auth.isAuth0Authenticated,
+            customerId: auth.customerId,
+            token: { try? await auth.getAccessTokenSilently() },
+            fetch: { await ai.fetchAgents(token: $0, version: auth.cacheVersions?["agents"], force: true) }
+        )
+        // A load for an account that has since changed leaves the state to the newer one.
+        if !Task.isCancelled { isLoading = stillLoading }
+    }
+
+    /// Loads the signed-in account's agents. Without the account id yet it loads nothing and the
+    /// page stays loading, for the page's task to run again once the id arrives. Returns whether
+    /// the page is still loading.
+    static func loadAgents(signedIn: Bool, customerId: String?, token: () async -> String?, fetch: (String) async -> Void) async -> Bool {
+        guard signedIn else { return false }
+        guard customerId != nil else { return true }
+        guard let token = await token() else { return false }
+        await fetch(token)
+        return false
     }
 }
 

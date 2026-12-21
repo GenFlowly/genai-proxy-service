@@ -77,14 +77,17 @@ enum ToolsService {
         }
     }
 
-    /// One real call with sample arguments, so a retry would repeat it.
-    static func dryRun(token: String, name: String, tool: UpsertCustomerToolRequest, args: [String: JSONEncodableValue]) async throws -> DryRunResult {
-        struct Body: Encodable {
-            let tool: UpsertCustomerToolRequest
-            let args: [String: JSONEncodableValue]
-        }
+    /// The dry run's body. With no `tool`, the server tests the stored row of that name.
+    struct DryRunBody: Encodable {
+        let tool: UpsertCustomerToolRequest?
+        let args: [String: JSONEncodableValue]
+    }
+
+    /// One real call with sample arguments, so a retry would repeat it. A nil `tool` tests the
+    /// stored row: how an MCP connector is tested, as the server it was connected as.
+    static func dryRun(token: String, name: String, tool: UpsertCustomerToolRequest?, args: [String: JSONEncodableValue]) async throws -> DryRunResult {
         do {
-            let (data, _) = try await APIClient.request(Endpoints.customerToolDryRun(name), method: .post, token: token, body: Body(tool: tool, args: args), retries: 0)
+            let (data, _) = try await APIClient.request(Endpoints.customerToolDryRun(name), method: .post, token: token, body: DryRunBody(tool: tool, args: args), retries: 0)
             guard let json = JSONValue.parse(data) else { throw UserFacingError(message: L("settingsPage.toolsSettings.dryRunErrorToast")) }
             return DryRunResult(json: json)
         } catch {

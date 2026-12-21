@@ -2,6 +2,7 @@ import React from 'react'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ConnectorsSettings } from './ConnectorsSettings'
+import { SettingsShellContext } from '../SettingsShellContext'
 import { useAuth } from '../../../context/AuthContext'
 import { useToast } from '../../../context/ToastContext'
 import { getToolCredentialStatuses, storeToolCredentials } from '../../../services/customerToolsService'
@@ -38,8 +39,8 @@ jest.mock('../../../services/connectorsService', () => ({
 }))
 // Render library inputs/buttons as native elements so the flow is inspectable
 jest.mock('@genflowly/component-library', () => ({
-    InputTextWithHint: ({ hint, value, onChange, placeholder, disabled }: any) => (
-        <label>
+    InputTextWithHint: ({ hint, value, onChange, placeholder, disabled, layout }: any) => (
+        <label data-layout={layout}>
             {hint}
             <input
                 value={value}
@@ -811,5 +812,38 @@ describe('ConnectorsSettings', () => {
             expect(macApp).toBe(browser)
         })
     })
-})
 
+    describe('field layout', () => {
+        const renderAt = (narrow: boolean) => render(
+            <SettingsShellContext.Provider
+                value={{ narrow, infoOpen: false, openInfo: jest.fn(), closeInfo: jest.fn(), setHeader: jest.fn() }}
+            >
+                <ConnectorsSettings />
+            </SettingsShellContext.Provider>
+        )
+
+        test('on a phone each field sits under its label, so the address gets the whole row', async () => {
+            renderAt(true)
+            await waitFor(() => expect(screen.getByTestId('add-connector')).toBeInTheDocument())
+            await openServerFlow()
+
+            const fields = screen.getAllByRole('textbox')
+                .map(input => input.closest('label'))
+                .filter(label => label?.hasAttribute('data-layout'))
+            expect(fields.length).toBeGreaterThan(0)
+            fields.forEach(field => expect(field).toHaveAttribute('data-layout', 'stacked'))
+        })
+
+        test('on a wide screen each field stays beside its label', async () => {
+            renderAt(false)
+            await waitFor(() => expect(screen.getByTestId('add-connector')).toBeInTheDocument())
+            await openLocalFlow()
+
+            const fields = screen.getAllByRole('textbox')
+                .map(input => input.closest('label'))
+                .filter(label => label?.hasAttribute('data-layout'))
+            expect(fields.length).toBeGreaterThan(0)
+            fields.forEach(field => expect(field).toHaveAttribute('data-layout', 'inline'))
+        })
+    })
+})

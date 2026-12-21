@@ -28,6 +28,7 @@ import {
 } from '../../../services/connectorsService'
 import styles from './ConnectorsSettings.module.scss'
 import { serverMessageText } from '../../../utils/serverMessage'
+import { useSettingsShell } from '../SettingsShellContext'
 
 /** Credentials stored from this page are plain secret values, not OAuth. */
 const AUTH_TYPE = 'api_key'
@@ -82,6 +83,8 @@ export function ConnectorsSettings(): React.ReactElement {
     const { t } = useTranslation()
     const { customerId, getAccessTokenSilently, isAuthenticated } = useAuth()
     const { showToast } = useToast()
+    const { narrow } = useSettingsShell()
+    const fieldLayout = narrow ? 'stacked' : 'inline'
 
     const [connectors, setConnectors] = useState<Connector[]>([])
     const [loadingList, setLoadingList] = useState(true)
@@ -446,6 +449,7 @@ export function ConnectorsSettings(): React.ReactElement {
     ) => (
         <>
             <InputTextWithHint
+                layout={fieldLayout}
                 hint={urlHint}
                 value={url}
                 onChange={e => setUrl(e.target.value)}
@@ -470,6 +474,7 @@ export function ConnectorsSettings(): React.ReactElement {
             <p className={styles.fieldHelp}>{secretHelp}</p>
 
             <InputTextWithHint
+                layout={fieldLayout}
                 hint={t('settingsPage.connectorsSettings.credentialNameHint')}
                 value={credentialRef}
                 onChange={e => setCredentialRef(e.target.value)}
@@ -823,6 +828,7 @@ export function ConnectorsSettings(): React.ReactElement {
                             </p>
 
                             <InputTextWithHint
+                                layout={fieldLayout}
                                 hint={t('settingsPage.connectorsSettings.approvalLabelHint')}
                                 value={label}
                                 onChange={e => setLabel(e.target.value)}
@@ -873,6 +879,7 @@ export function ConnectorsSettings(): React.ReactElement {
 
                     <section className={styles.section}>
                         <InputTextWithHint
+                            layout={fieldLayout}
                             hint={t('settingsPage.connectorsSettings.localNameHint')}
                             value={localName}
                             onChange={e => setLocalName(e.target.value)}
@@ -883,6 +890,7 @@ export function ConnectorsSettings(): React.ReactElement {
                         )}
 
                         <InputTextWithHint
+                            layout={fieldLayout}
                             hint={t('settingsPage.connectorsSettings.localCommandHint')}
                             value={localCommand}
                             onChange={e => setLocalCommand(e.target.value)}

@@ -21,12 +21,20 @@ struct RunRequestDockView: View {
     @State private var sending = false
     @FocusState private var focused: Bool
 
-    private var question: String {
+    private var question: String { Self.question(for: request) }
+
+    /// What the request asks, as its header shows it.
+    static func question(for request: AwaitingInput) -> String {
         switch request.kind {
         case .approval: return request.question ?? ""
         case .toolApproval: return L("conversation.approval.useTool", ["tool": request.label ?? request.tool ?? ""])
         case .askUser, .humanInput: return request.prompt ?? L("conversation.approval.replyNeeded")
         }
+    }
+
+    /// What VoiceOver calls the text field: the question it answers, or what the note is for.
+    static func fieldLabel(for request: AwaitingInput) -> String {
+        request.isDecision ? L("conversation.approval.whatShouldChange") : question(for: request)
     }
 
     private var meta: String {
@@ -141,6 +149,7 @@ struct RunRequestDockView: View {
                 .onChange(of: text) { _, value in
                     if value.count > AwaitingInput.noteMaxChars { text = String(value.prefix(AwaitingInput.noteMaxChars)) }
                 }
+                .accessibilityLabel(Self.fieldLabel(for: request))
                 .accessibilityIdentifier("run-request-text")
             HStack(spacing: 8) {
                 if decides {

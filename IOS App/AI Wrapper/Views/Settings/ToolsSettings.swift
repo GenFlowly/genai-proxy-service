@@ -130,6 +130,28 @@ struct SettingsErrorPanel: View {
     }
 }
 
+/// `.codeBlock`: monospace on the border color, scrolling past 18rem; `.modelTextBlock` adds the
+/// accent bar.
+struct SettingsCodeBlock: View {
+    let text: String
+    var accented = false
+
+    var body: some View {
+        ScrollView {
+            WebSelectableText(text: text, font: DSFont.uiMono(12.8), lineHeight: 19.2, color: AppTheme.UI.textPrimary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+        }
+        .frame(maxHeight: 288)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(AppTheme.border)
+        .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
+        .overlay(alignment: .leading) {
+            if accented { Rectangle().fill(AppTheme.primary).frame(width: 3) }
+        }
+    }
+}
+
 /// `window.confirm`: a message with OK and Cancel.
 extension View {
     func webConfirm(_ message: String?, isPresented: Binding<Bool>, onConfirm: @escaping () -> Void) -> some View {
@@ -439,6 +461,8 @@ struct ToolsSettingsView: View {
     @State private var formOpen = false
     /// Set while editing: the stored tool the form was opened from.
     @State private var editing: CustomerTool?
+    /// An MCP connector shown in its own panel: the HTTP editor would save it as an HTTP tool.
+    @State private var mcpTool: CustomerTool?
     @State private var draft = ToolFormDraft()
     @State private var fieldErrors: [String: String] = [:]
 
@@ -484,6 +508,7 @@ struct ToolsSettingsView: View {
                         .foregroundStyle(AppTheme.textPrimary)
                     Spacer(minLength: 0)
                     PillButton(label: L("settingsPage.toolsSettings.addTool"), icon: "add-icon") {
+                        mcpTool = nil
                         resetForm()
                         formOpen = true
                     }
@@ -501,6 +526,10 @@ struct ToolsSettingsView: View {
                 }
             }
 
+            if let mcpTool {
+                McpToolPanel(tool: mcpTool, onChanged: { await load() }, onClose: { self.mcpTool = nil })
+                    .id(mcpTool.name)
+            }
             if formOpen { form }
         }
         .webConfirm(
@@ -897,18 +926,7 @@ struct ToolsSettingsView: View {
     }
 
     private func codeBlock(_ text: String, accented: Bool = false) -> some View {
-        ScrollView {
-            WebSelectableText(text: text, font: DSFont.uiMono(12.8), lineHeight: 19.2, color: AppTheme.UI.textPrimary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-        }
-        .frame(maxHeight: 288)
-        .fixedSize(horizontal: false, vertical: true)
-        .background(AppTheme.border)
-        .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
-        .overlay(alignment: .leading) {
-            if accented { Rectangle().fill(AppTheme.primary).frame(width: 3) }
-        }
+        SettingsCodeBlock(text: text, accented: accented)
     }
 
     // MARK: Actions
@@ -943,6 +961,13 @@ struct ToolsSettingsView: View {
     }
 
     private func openEditor(_ tool: CustomerTool) {
+        if McpConnector.isConnector(tool) {
+            resetForm()
+            formOpen = false
+            mcpTool = tool
+            return
+        }
+        mcpTool = nil
         draft = ToolFormDraft(editing: tool)
         editing = tool
         resetFormState()
@@ -1143,6 +1168,7 @@ struct ToolsSettingsView: View {
             let token = try await auth.getAccessTokenSilently()
             try await ToolsService.deleteTool(token: token, name: tool.name)
             if editing?.name == tool.name { closeForm() }
+            if mcpTool?.name == tool.name { mcpTool = nil }
             toasts.showToast(L("settingsPage.toolsSettings.deletedToast"))
             await load()
         } catch {
