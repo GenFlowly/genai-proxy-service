@@ -13,6 +13,7 @@ import com.genflowly.models.ToolResult
 import com.genflowly.models.retrieval.STOP_REASON_INTERRUPTED
 import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.models.retrieval.NdjsonFramer
+import com.genflowly.models.retrieval.mergeGeneratedArtifacts
 import com.genflowly.models.retrieval.parseGeneratedArtifacts
 import com.genflowly.models.retrieval.toConversationMessage
 import com.genflowly.models.retrieval.toFileRefs
@@ -50,7 +51,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonArray
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -465,6 +465,19 @@ class GenerationOrchestrator(
             result = generateOn(key)
         }
 
+        val turnCost = costCalculationService.turnCost(
+            aiVendor, key.model,
+            TokenUsageBreakdown(
+                inputTokens = result.inputTokens,
+                outputTokens = result.outputTokens,
+                cacheReadTokens = result.tokensReadFromCache,
+                tokensWrittenToCache = result.tokensWrittenToCache,
+                audioInputTokens = result.audioInputTokens,
+                audioOutputTokens = result.audioOutputTokens,
+            ),
+            result.reasoningTokens,
+            result.byModel,
+        )
         val responseMessage = Message(
             messageId = responseMessageId,
             conversationId = message.conversationId,
@@ -491,21 +504,9 @@ class GenerationOrchestrator(
             audioInputTokens = result.audioInputTokens?.takeIf { it > 0 },
             audioOutputTokens = result.audioOutputTokens?.takeIf { it > 0 },
             extraTokens = result.extraTokens,
-            costUsd = costCalculationService.computeTurnCostUsd(
-                aiVendor, key.model,
-                TokenUsageBreakdown(
-                    inputTokens = result.inputTokens,
-                    outputTokens = result.outputTokens,
-                    cacheReadTokens = result.tokensReadFromCache,
-                    tokensWrittenToCache = result.tokensWrittenToCache,
-                    audioInputTokens = result.audioInputTokens,
-                    audioOutputTokens = result.audioOutputTokens,
-                ),
-                result.byModel,
-            ),
-            reasoningCostUsd = costCalculationService.computeTurnReasoningCostUsd(
-                aiVendor, key.model, result.reasoningTokens, result.byModel
-            ),
+            costUsd = turnCost.costUsd,
+            reasoningCostUsd = turnCost.reasoningCostUsd,
+            usageByModel = turnCost.shares,
             platformKeyId = key.platformKeyId,
             usageOnOtherKeys = result.onOtherKeys.takeIf { key.platformKeyId != null && it.isNotEmpty() }
                 ?.let { costCalculationService.otherKeysUsage(it) },
@@ -800,8 +801,8 @@ class GenerationOrchestrator(
                     is StreamChunk.ToolCalls -> capturedToolCallsJson = chunk.json
                     is StreamChunk.WebSources -> capturedWebSourcesJson = chunk.json
                     is StreamChunk.GeneratedArtifacts ->
-                        // Multiple TOOL_EXECUTOR completions per turn are possible; accumulate.
-                        capturedGeneratedArtifactsJson = mergeJsonArrays(capturedGeneratedArtifactsJson, chunk.json)
+                        // Several per turn, and a file can come twice; each is kept once.
+                        capturedGeneratedArtifactsJson = mergeGeneratedArtifacts(capturedGeneratedArtifactsJson, chunk.json)
                     is StreamChunk.Usage -> capturedUsage = chunk
                     is StreamChunk.Error -> {
                         // Vendor failure surfaced mid-stream — the concise reason is
@@ -974,6 +975,21 @@ class GenerationOrchestrator(
                 // persistence of the partial text must still run.
                 kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                 val interrupted = capturedStopReason == STOP_REASON_INTERRUPTED
+                val turnCost = capturedUsage?.let {
+                    costCalculationService.turnCost(
+                        turnConfig.aiVendor, turnConfig.model,
+                        TokenUsageBreakdown(
+                            inputTokens = it.inputTokens,
+                            outputTokens = it.outputTokens,
+                            cacheReadTokens = it.tokensReadFromCache,
+                            tokensWrittenToCache = it.tokensWrittenToCache,
+                            audioInputTokens = it.audioInputTokens,
+                            audioOutputTokens = it.audioOutputTokens,
+                        ),
+                        it.reasoningTokens,
+                        it.byModel,
+                    )
+                }
                 val responseMessage = Message(
                     messageId = responseMessageId,
                     conversationId = message.conversationId,
@@ -997,25 +1013,9 @@ class GenerationOrchestrator(
                     audioInputTokens = capturedUsage?.audioInputTokens?.takeIf { it > 0 },
                     audioOutputTokens = capturedUsage?.audioOutputTokens?.takeIf { it > 0 },
                     extraTokens = capturedUsage?.extraTokens.orEmpty(),
-                    costUsd = capturedUsage?.let {
-                        costCalculationService.computeTurnCostUsd(
-                            turnConfig.aiVendor, turnConfig.model,
-                            TokenUsageBreakdown(
-                                inputTokens = it.inputTokens,
-                                outputTokens = it.outputTokens,
-                                cacheReadTokens = it.tokensReadFromCache,
-                                tokensWrittenToCache = it.tokensWrittenToCache,
-                                audioInputTokens = it.audioInputTokens,
-                                audioOutputTokens = it.audioOutputTokens,
-                            ),
-                            it.byModel,
-                        )
-                    },
-                    reasoningCostUsd = capturedUsage?.let {
-                        costCalculationService.computeTurnReasoningCostUsd(
-                            turnConfig.aiVendor, turnConfig.model, it.reasoningTokens, it.byModel
-                        )
-                    },
+                    costUsd = turnCost?.costUsd,
+                    reasoningCostUsd = turnCost?.reasoningCostUsd,
+                    usageByModel = turnCost?.shares.orEmpty(),
                     activityJson = ActivityLog.toPersistedJson(capturedActivity),
                     stopReason = capturedStopReason,
                     errorJson = capturedError?.let(::errorJsonOf),
@@ -1213,16 +1213,6 @@ internal fun turnDurationMs(activity: List<JsonElement>): Long? = activity
     .filterIsInstance<JsonObject>()
     .lastOrNull { (it["type"] as? JsonPrimitive)?.content == "turn.end" }
     ?.let { (it["duration_ms"] as? JsonPrimitive)?.content?.toLongOrNull() }
-
-/** Concatenate two JSON arrays (either may be null); malformed input keeps the newer one. */
-private fun mergeJsonArrays(existing: String?, incoming: String): String {
-    if (existing.isNullOrBlank()) return incoming
-    return runCatching {
-        JsonArray(
-            Json.parseToJsonElement(existing).jsonArray + Json.parseToJsonElement(incoming).jsonArray
-        ).toString()
-    }.getOrElse { incoming }
-}
 
 private fun String.toJsonStringValue(): String = buildString {
     append('"')

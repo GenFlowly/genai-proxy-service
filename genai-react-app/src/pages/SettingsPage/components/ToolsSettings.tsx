@@ -471,8 +471,7 @@ export function ToolsSettings(): React.ReactElement {
         status,
         origin: editing?.origin || MANUAL_ORIGIN,
         originRef: editing?.originRef ?? '',
-        // The stamp the server wrote on the last successful dry run; sending it
-        // back is what lets a save set `active`.
+        // Not what lets a save set `active`: the server goes by the dry runs it recorded
         lastDryRunAt: editing?.lastDryRunAt ?? '',
     })
 
@@ -499,14 +498,20 @@ export function ToolsSettings(): React.ReactElement {
         return true
     }
 
-    /** Saves the draft and reports it, or null when validation stopped it. */
-    const persistDraft = async (status: CustomerToolStatus): Promise<CustomerTool | null> => {
+    /** Whether the form passes the rules the server enforces on save; says what to fix when not. */
+    const checkFields = (): boolean => {
         const errors = validate()
         setFieldErrors(errors)
         if (Object.keys(errors).length > 0) {
             showToast(t('settingsPage.toolsSettings.fixFieldsToast'))
-            return null
+            return false
         }
+        return true
+    }
+
+    /** Saves the draft and reports it, or null when validation stopped it. */
+    const persistDraft = async (status: CustomerToolStatus): Promise<CustomerTool | null> => {
+        if (!checkFields()) return null
         const token = await getAccessTokenSilently()
         const saved = await saveCustomerTool(token, payloadFor(status))
         setEditing(saved)
@@ -532,30 +537,35 @@ export function ToolsSettings(): React.ReactElement {
     }
 
     /**
-     * Saves the definition, then makes one real call with the test values. The
-     * server records the dry run, which is what lets the tool be turned on.
+     * Makes one real call with the test values. The server records a passing
+     * one against the definition it tested, and a tool can be on only with
+     * such a record for the definition saved. So a saved tool's edits are
+     * dry-run first and saved once the run passes (saved first, an edit to a
+     * tool that's on would be refused); a new tool, with no stored row to
+     * record the run on, is saved as a draft first.
      */
     const handleDryRun = async () => {
-        if (!requireAuth()) return
+        if (!requireAuth() || !checkFields()) return
+        const stored = editing
+        const definition = payloadFor(stored?.status ?? 'draft')
         try {
             setDryRunning(true)
             setDryRunResult(null)
             setDryRunError(null)
-            // Saved first on purpose: the server only stamps a successful dry
-            // run onto a stored row, and that stamp is what unlocks `active`.
-            const saved = await persistDraft(editing?.status ?? 'draft')
-            if (!saved) return
-            const template = buildRequest(draft)
             const token = await getAccessTokenSilently()
-            const result = await dryRunCustomerTool(token, saved.name, {
-                tool: payloadFor(saved.status),
+            if (!stored) setEditing(await saveCustomerTool(token, definition))
+            const template = buildRequest(draft)
+            const result = await dryRunCustomerTool(token, definition.name, {
+                tool: definition,
                 args: typedTestArgs(),
             })
             dryRunTemplate.current = template
             setDryRunResult(result)
-            if (result.ok) {
+            if (result.ok && stored) {
+                await saveTested(token, definition)
+            } else if (result.ok) {
                 // Pick up the stamp the dry run just wrote
-                setEditing(await getCustomerTool(token, saved.name))
+                setEditing(await getCustomerTool(token, definition.name))
             }
             await loadTools()
         } catch (error: any) {
@@ -564,6 +574,16 @@ export function ToolsSettings(): React.ReactElement {
             setDryRunError(error.message || t('settingsPage.toolsSettings.dryRunErrorToast'))
         } finally {
             setDryRunning(false)
+        }
+    }
+
+    /** Saves the definition a dry run just passed; the server keeps its record of that run. */
+    const saveTested = async (token: string, definition: UpsertCustomerToolRequest) => {
+        try {
+            setEditing(await saveCustomerTool(token, definition))
+        } catch (error: any) {
+            console.error(error)
+            showToast(error.message || t('settingsPage.toolsSettings.saveErrorToast'))
         }
     }
 

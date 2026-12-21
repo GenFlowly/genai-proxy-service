@@ -831,6 +831,7 @@ final class ConversationStore: ObservableObject {
         message.totalTokens = metrics.totalTokens
         message.tokensReadFromCache = metrics.tokensReadFromCache ?? 0
         message.costUsd = metrics.costUsd
+        message.usageByModel = metrics.usageByModel
     }
 
     private func runStream(
@@ -1028,6 +1029,7 @@ final class ConversationStore: ObservableObject {
                         message.outputTokens = recovered.outputTokens ?? message.outputTokens
                         message.totalTokens = recovered.totalTokens ?? message.totalTokens
                         message.costUsd = recovered.costUsd ?? message.costUsd
+                        message.usageByModel = recovered.usageByModel ?? message.usageByModel
                     }
                     // A StreamGenerationError is the server saying generation failed: the
                     // text is whatever was salvaged, so still flag it. Anything else (a

@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import com.genflowly.models.AIVendor
+import com.genflowly.models.ModelShare
 import com.genflowly.models.OtherKeysUsage
 import com.genflowly.models.retrieval.ModelUsage
 import com.genflowly.observability.Metrics
@@ -163,28 +164,45 @@ class CostCalculationService(
     }
 
     /**
-     * A turn's cost when part of it ran on other models ([byModel]: a helper, a
-     * For each vendor, a step with its own model): each part at its model's
-     * rates, the rest at the turn's. Null when any part has no catalog pricing.
+     * A turn's cost, and the turn split by model ([ModelShare]s, its own model
+     * first, a model with no tokens left out); [shares] is empty when the turn
+     * ran on its own model alone.
      */
-    suspend fun computeTurnCostUsd(
+    data class TurnCost(val costUsd: Double?, val reasoningCostUsd: Double?, val shares: List<ModelShare>)
+
+    /**
+     * A turn's cost when part of it may have run on other models ([byModel]: a
+     * helper, a For each vendor, a step with its own model): each model's share
+     * at its own rates, the rest at the turn's. Every share goes to the cost
+     * metrics under its own vendor and model (an unpriced one to
+     * `llm_cost_unpriced_total`), as the usage rollup files it. The turn's
+     * [TurnCost.costUsd] (and reasoning cost) is null when a share is unpriced:
+     * never a partial sum.
+     */
+    suspend fun turnCost(
         vendor: AIVendor,
         model: String,
         usage: TokenUsageBreakdown,
+        reasoningTokens: Int?,
         byModel: List<ModelUsage>,
-    ): Double? {
-        if (byModel.isEmpty()) return computeCostUsd(vendor, model, usage)
-        val parts = byModel.map { part ->
-            (AIVendor.of(part.vendor) to part.model) to TokenUsageBreakdown(
-                inputTokens = part.inputTokens,
-                outputTokens = part.outputTokens,
-                cacheReadTokens = part.tokensReadFromCache,
-                tokensWrittenToCache = part.tokensWrittenToCache,
-            )
-        }
+    ): TurnCost {
+        val others = byModel.groupBy { AIVendor.of(it.vendor) to it.model }
+            .filterKeys { it != vendor to model }
+            .map { (owner, parts) ->
+                Triple(
+                    owner,
+                    TokenUsageBreakdown(
+                        inputTokens = parts.sumOf { it.inputTokens },
+                        outputTokens = parts.sumOf { it.outputTokens },
+                        cacheReadTokens = parts.sumOf { it.tokensReadFromCache },
+                        tokensWrittenToCache = parts.sumOf { it.tokensWrittenToCache },
+                    ),
+                    parts.sumOf { it.reasoningTokens },
+                )
+            }
         fun rest(total: Int?, bucket: (TokenUsageBreakdown) -> Int?) =
-            ((total ?: 0) - parts.sumOf { bucket(it.second) ?: 0 }).coerceAtLeast(0)
-        val own = TokenUsageBreakdown(
+            ((total ?: 0) - others.sumOf { bucket(it.second) ?: 0 }).coerceAtLeast(0)
+        val own = if (others.isEmpty()) usage else TokenUsageBreakdown(
             inputTokens = rest(usage.inputTokens) { it.inputTokens },
             outputTokens = rest(usage.outputTokens) { it.outputTokens },
             cacheReadTokens = rest(usage.cacheReadTokens) { it.cacheReadTokens },
@@ -192,34 +210,33 @@ class CostCalculationService(
             audioInputTokens = usage.audioInputTokens,
             audioOutputTokens = usage.audioOutputTokens,
         )
-        var total = 0.0
-        for ((owner, breakdown) in listOf((vendor to model) to own) + parts) {
-            if ((breakdown.inputTokens ?: 0) == 0 && (breakdown.outputTokens ?: 0) == 0) continue
-            total += computeCostUsd(owner.first, owner.second, breakdown) ?: return null
-        }
-        return (total * 1e10).roundToLong() / 1e10
-    }
+        val ownReasoning = ((reasoningTokens ?: 0) - others.sumOf { it.third }).coerceAtLeast(0)
 
-    /**
-     * [computeReasoningCostUsd] for a turn with parts on other models, each at its
-     * model's output rate. Like [computeTurnCostUsd], null when a part with
-     * reasoning tokens has no pricing: never a partial sum.
-     */
-    suspend fun computeTurnReasoningCostUsd(
-        vendor: AIVendor,
-        model: String,
-        reasoningTokens: Int?,
-        byModel: List<ModelUsage>,
-    ): Double? {
-        if (byModel.isEmpty()) return computeReasoningCostUsd(vendor, model, reasoningTokens)
-        val own = ((reasoningTokens ?: 0) - byModel.sumOf { it.reasoningTokens }).coerceAtLeast(0)
-        val parts = listOf((vendor to model) to own) + byModel.map { (AIVendor.of(it.vendor) to it.model) to it.reasoningTokens }
-        var total = 0.0
-        for ((owner, tokens) in parts) {
-            if (tokens == 0) continue
-            total += computeReasoningCostUsd(owner.first, owner.second, tokens) ?: return null
+        val shares = (listOf(Triple(vendor to model, own, ownReasoning)) + others).mapNotNull { (owner, tokens, reasoning) ->
+            val billed = (tokens.inputTokens ?: 0) + (tokens.outputTokens ?: 0) > 0
+            if (!billed && reasoning == 0) return@mapNotNull null
+            ModelShare(
+                vendor = owner.first,
+                model = owner.second,
+                inputTokens = tokens.inputTokens ?: 0,
+                outputTokens = tokens.outputTokens ?: 0,
+                cacheReadTokens = tokens.cacheReadTokens ?: 0,
+                cacheWriteTokens = tokens.tokensWrittenToCache ?: 0,
+                reasoningTokens = reasoning,
+                costUsd = if (billed) cost(owner.first, owner.second, tokens, counted = true) else null,
+                reasoningCostUsd = computeReasoningCostUsd(owner.first, owner.second, reasoning),
+            )
         }
-        return if (parts.all { it.second == 0 }) null else (total * 1e10).roundToLong() / 1e10
+        fun total(of: List<ModelShare>, part: (ModelShare) -> Double?): Double? {
+            if (of.isEmpty()) return null
+            val parts = of.map { part(it) ?: return null }
+            return (parts.sum() * 1e10).roundToLong() / 1e10
+        }
+        return TurnCost(
+            costUsd = total(shares.filter { it.inputTokens + it.outputTokens > 0 }) { it.costUsd },
+            reasoningCostUsd = total(shares.filter { it.reasoningTokens > 0 }) { it.reasoningCostUsd },
+            shares = if (others.isEmpty()) emptyList() else shares,
+        )
     }
 
     /**

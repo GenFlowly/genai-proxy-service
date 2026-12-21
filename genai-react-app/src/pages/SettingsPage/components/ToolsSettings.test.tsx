@@ -292,6 +292,92 @@ describe('ToolsSettings', () => {
             expect(screen.getByTestId('dry-run-error')).toHaveTextContent('Dry run failed: 404 Not Found')
         })
         expect(screen.queryByTestId('dry-run-panel')).not.toBeInTheDocument()
+        expect(mockSave).not.toHaveBeenCalled()
+    })
+
+    describe('a dry run', () => {
+        const editedUrl = 'https://api.example.com/v2/issues'
+
+        const editCreateIssueUrl = async () => {
+            render(<ToolsSettings />)
+            await waitFor(() => expect(screen.getByTestId('edit-tool-create_issue')).toBeInTheDocument())
+            await userEvent.click(screen.getByTestId('edit-tool-create_issue'))
+            const url = screen.getByPlaceholderText('https://api.example.com/v1/issues')
+            await userEvent.clear(url)
+            await userEvent.type(url, editedUrl)
+        }
+
+        test("of an edit to a tool that's on tests the edit first, then saves it as it was tested, still on", async () => {
+            mockList.mockResolvedValue({ tools: [CREATE_ISSUE] })
+            mockDryRun.mockResolvedValue(DRY_RUN_OK)
+            mockSave.mockImplementation(async (_token: string, payload: any) => ({ ...CREATE_ISSUE, ...payload, version: 4 }))
+
+            await editCreateIssueUrl()
+            await userEvent.click(screen.getByTestId('dry-run'))
+
+            await waitFor(() => expect(mockSave).toHaveBeenCalledTimes(1))
+            const [, name, { tool: tested }] = mockDryRun.mock.calls[0]
+            const [, saved] = mockSave.mock.calls[0]
+            expect(name).toBe('create_issue')
+            expect(JSON.parse(tested.request).url).toBe(editedUrl)
+            expect(tested.status).toBe('active')
+            expect(saved).toEqual(tested)
+            expect(mockDryRun.mock.invocationCallOrder[0]).toBeLessThan(mockSave.mock.invocationCallOrder[0])
+            expect(screen.getByTestId('dry-run-panel')).toBeInTheDocument()
+            expect(screen.getByTestId('disable-tool')).toBeInTheDocument()
+        })
+
+        test("that doesn't pass leaves a saved tool's edit unsaved", async () => {
+            mockList.mockResolvedValue({ tools: [CREATE_ISSUE] })
+            mockDryRun.mockResolvedValue({ ...DRY_RUN_OK, ok: false, response: { status_code: 500, body: 'boom', truncated: false } })
+
+            await editCreateIssueUrl()
+            await userEvent.click(screen.getByTestId('dry-run'))
+
+            await waitFor(() => expect(screen.getByTestId('dry-run-panel')).toBeInTheDocument())
+            expect(mockDryRun).toHaveBeenCalledTimes(1)
+            expect(mockSave).not.toHaveBeenCalled()
+        })
+
+        test('that passes but whose edit then fails to save says so', async () => {
+            mockList.mockResolvedValue({ tools: [CREATE_ISSUE] })
+            mockDryRun.mockResolvedValue(DRY_RUN_OK)
+            mockSave.mockRejectedValue(new Error('save failed'))
+
+            await editCreateIssueUrl()
+            await userEvent.click(screen.getByTestId('dry-run'))
+
+            await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('save failed'))
+            expect(screen.getByTestId('dry-run-panel')).toBeInTheDocument()
+            expect(screen.queryByTestId('dry-run-error')).not.toBeInTheDocument()
+        })
+
+        test('of a new tool saves it as a draft first, so the server has a tool to record the run on', async () => {
+            const created = { ...LOOKUP_ORDER, name: 'lookup_order', version: 1 }
+            mockSave.mockResolvedValue(created)
+            mockDryRun.mockResolvedValue(DRY_RUN_OK)
+            mockGet.mockResolvedValue({ ...created, lastDryRunAt: '2026-03-02T10:00:00Z' })
+
+            render(<ToolsSettings />)
+            await waitFor(() => expect(screen.getByTestId('add-tool')).toBeInTheDocument())
+            await userEvent.click(screen.getByTestId('add-tool'))
+            await userEvent.type(screen.getByPlaceholderText('e.g. create_issue'), 'lookup_order')
+            await userEvent.type(
+                screen.getByPlaceholderText('e.g. Create an issue in our tracker and return its identifier.'),
+                'Look up an order by its number.'
+            )
+            await userEvent.type(screen.getByPlaceholderText('https://api.example.com/v1/issues'), 'https://api.example.com/v1/orders')
+            await userEvent.click(screen.getByTestId('dry-run'))
+
+            await waitFor(() => expect(mockGet).toHaveBeenCalledWith('test-token', 'lookup_order'))
+            const [, saved] = mockSave.mock.calls[0]
+            const [, , { tool: tested }] = mockDryRun.mock.calls[0]
+            expect(mockSave).toHaveBeenCalledTimes(1)
+            expect(saved.status).toBe('draft')
+            expect(tested).toEqual(saved)
+            expect(mockSave.mock.invocationCallOrder[0]).toBeLessThan(mockDryRun.mock.invocationCallOrder[0])
+            await waitFor(() => expect(screen.getByTestId('activate-tool')).toBeEnabled())
+        })
     })
 
     test('deletes a tool after confirmation', async () => {

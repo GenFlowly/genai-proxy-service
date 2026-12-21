@@ -356,12 +356,29 @@ struct UsageTotals: Equatable {
         add(message)
     }
 
+    /// One model's share of a reply: its tokens in and out make its total.
+    init(_ share: ModelUsageShare) {
+        inputTokens = share.inputTokens ?? 0
+        outputTokens = share.outputTokens ?? 0
+        totalTokens = inputTokens + outputTokens
+        tokensReadFromCache = share.tokensReadFromCache ?? 0
+        costUsd = share.costUsd
+    }
+
     mutating func add(_ message: Message) {
         inputTokens += message.inputTokens ?? 0
         outputTokens += message.outputTokens ?? 0
         totalTokens += message.totalTokens ?? 0
         tokensReadFromCache += message.tokensReadFromCache ?? 0
         if let cost = message.costUsd { costUsd = (costUsd ?? 0) + cost }
+    }
+
+    mutating func add(_ other: UsageTotals) {
+        inputTokens += other.inputTokens
+        outputTokens += other.outputTokens
+        totalTokens += other.totalTokens
+        tokensReadFromCache += other.tokensReadFromCache
+        if let cost = other.costUsd { costUsd = (costUsd ?? 0) + cost }
     }
 }
 

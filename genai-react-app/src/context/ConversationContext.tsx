@@ -11,6 +11,7 @@ import { followRun, newRunCursor, turnClockEvent } from '../services/followRunSe
 import { reportReplyRecoveryFailed } from '../observability/sentry'
 import { resumeRun as resumeRunApi } from '../services/resumeRunService'
 import { getAIUsageActivity } from '../services/getAIUsageService'
+import { usageByModelOf, withUsage } from '../utils/replyUsage'
 import { getConversation } from '../services/conversationService'
 import { cancelGeneration } from '../services/cancelGenerationService'
 import {
@@ -546,14 +547,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                                 }
                                 try {
                                     const metrics = await getAIUsageActivity(token, data.conversationId, targetId)
-                                    if (metrics) patch(m => ({
-                                        ...m,
-                                        inputTokens: metrics.inputTokens,
-                                        outputTokens: metrics.outputTokens,
-                                        totalTokens: metrics.totalTokens,
-                                        tokensReadFromCache: metrics.tokensReadFromCache ?? 0,
-                                        costUsd: metrics.costUsd ?? null,
-                                    }))
+                                    if (metrics) patch(m => withUsage(m, metrics))
                                 } catch (e) { console.warn('Usage fetch after reattach failed', e) }
                             }
                             setConversationBlockList(prev => prev.map(b =>
@@ -1297,6 +1291,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                                             outputTokens: recovered.outputTokens ?? m.outputTokens,
                                             totalTokens: recovered.totalTokens ?? m.totalTokens,
                                             costUsd: recovered.costUsd ?? m.costUsd,
+                                            usageByModel: usageByModelOf(recovered) ?? usageByModelOf(m),
                                         }
                                     })
                                     return { ...block, responseMessages: msgs }
@@ -1335,14 +1330,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                                     const newMsgs = [...block.responseMessages]
                                     const indexToUpdate = newMsgs.findIndex(m => m.messageId === currentMsgId || m.messageId === msgId)
                                     if (indexToUpdate !== -1) {
-                                        newMsgs[indexToUpdate] = {
-                                            ...newMsgs[indexToUpdate],
-                                            inputTokens: metrics.inputTokens,
-                                            outputTokens: metrics.outputTokens,
-                                            totalTokens: metrics.totalTokens,
-                                            tokensReadFromCache: metrics.tokensReadFromCache ?? 0,
-                                            costUsd: metrics.costUsd ?? null
-                                        }
+                                        newMsgs[indexToUpdate] = withUsage(newMsgs[indexToUpdate], metrics)
                                     }
                                     return { ...block, responseMessages: newMsgs }
                                 }

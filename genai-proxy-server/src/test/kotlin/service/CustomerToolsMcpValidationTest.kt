@@ -224,21 +224,6 @@ class CustomerToolsMcpValidationTest {
     }
 
     @Test
-    fun `activating without a dry run is still rejected`() {
-        val error = assertFailsWith<IllegalArgumentException> {
-            CustomerToolValidator.validate(mcpRequest(status = "active", lastDryRunAt = ""))
-        }
-        assertTrue(error.message!!.contains("dry run", ignoreCase = true))
-    }
-
-    @Test
-    fun `an mcp record may be activated once it has a dry run`() {
-        CustomerToolValidator.validate(
-            mcpRequest(status = "active", lastDryRunAt = "2026-09-22T10:00:00Z")
-        )
-    }
-
-    @Test
     fun `an unknown provider is still rejected`() {
         val error = assertFailsWith<IllegalArgumentException> {
             CustomerToolValidator.validate(

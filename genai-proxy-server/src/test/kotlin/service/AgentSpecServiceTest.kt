@@ -689,6 +689,90 @@ class AgentSpecServiceTest {
     }
 
     @Test
+    fun `in the editor's graph, a route label or a value spelled like a step's internal id stays as written`() = runTest {
+        val spec = """
+            specVersion: 1
+            name: Judge
+            steps:
+              - id: judge
+                type: QUERY_ANALYZER
+                name: Judge
+                config: { output_key: verdict, input_template: "__s1" }
+              - id: agent
+                type: RESPONSE_GENERATOR
+                name: Agent
+                config: { output_key: generated_response, input_template: "{original_query} {verdict}" }
+              - id: fallback
+                type: RESPONSE_GENERATOR
+                name: Fallback
+                config: { output_key: generated_response, input_template: "{original_query}" }
+            routes:
+              - { from: START, to: judge }
+              - { from: judge, route: verdict, __s1: agent, __s3: fallback }
+              - { from: agent, to: END }
+              - { from: fallback, to: END }
+        """.trimIndent()
+        val check = specs.validate("A", spec, "yaml", emptyMap())
+        assertTrue(check.valid, check.issues.toString())
+        val graph = check.graph!!
+        val idOf = graph.nodes.associate { it.name to it.nodeId }
+        val route = Json.parseToJsonElement(graph.edges).jsonObject.getValue("conditional_edges").jsonArray.single().jsonObject
+        assertEquals(idOf.getValue("Judge"), route.getValue("from").jsonPrimitive.content)
+        assertEquals(
+            mapOf("__s1" to idOf.getValue("Agent"), "__s3" to idOf.getValue("Fallback")),
+            route.getValue("routes").jsonObject.mapValues { it.value.jsonPrimitive.content },
+        )
+        val judge = Json.parseToJsonElement(graph.nodes.single { it.name == "Judge" }.config).jsonObject
+        assertEquals("__s1", judge.getValue("input_template").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `in the editor's graph, a For each and an Approval step name their steps by the editor's node ids`() = runTest {
+        val perVendor = """
+            specVersion: 1
+            name: Per vendor
+            steps:
+              - id: per_vendor
+                type: FOR_EACH
+                name: Per vendor
+                items:
+                  - { vendor: openai, model: gpt-5.4-nano }
+                saves: answers
+                steps:
+                  - id: answer
+                    type: RESPONSE_GENERATOR
+                    name: Answer
+                    config: { output_key: answer, input_template: "{original_query}" }
+              - id: agent
+                type: RESPONSE_GENERATOR
+                name: Agent
+                config: { output_key: generated_response, input_template: "{original_query} {answers}" }
+            routes:
+              - { from: START, to: per_vendor }
+              - { from: per_vendor, to: agent }
+              - { from: agent, to: END }
+        """.trimIndent()
+        val looped = specs.validate("A", perVendor, "yaml", emptyMap())
+        assertTrue(looped.valid, looped.issues.toString())
+        val loopIds = looped.graph!!.nodes.associate { it.name to it.nodeId }
+        val forEach = Json.parseToJsonElement(looped.graph!!.nodes.single { it.name == "Per vendor" }.config).jsonObject
+        assertEquals(listOf(loopIds.getValue("Answer")), forEach.getValue("steps").jsonArray.map { it.jsonPrimitive.content })
+
+        val approved = specs.validate("A", approving, "yaml", emptyMap())
+        assertTrue(approved.valid, approved.issues.toString())
+        val ids = approved.graph!!.nodes.associate { it.name to it.nodeId }
+        val approval = Json.parseToJsonElement(approved.graph!!.nodes.single { it.nodeType == "APPROVAL" }.config).jsonObject
+        assertEquals(ids.getValue("Draft"), approval.getValue("show").jsonPrimitive.content)
+        assertEquals(ids.getValue("Draft"), approval.getValue("send_back").jsonPrimitive.content)
+        val edge = Json.parseToJsonElement(approved.graph!!.edges).jsonObject.getValue("conditional_edges").jsonArray.single().jsonObject
+        assertEquals(ids.getValue("Draft"), edge.getValue("routes").jsonObject.getValue("changes").jsonPrimitive.content)
+
+        listOf(looped.graph!!, approved.graph!!).forEach { graph ->
+            assertFalse(Regex("__s\\d").containsMatchIn(graph.edges + graph.nodes.joinToString { it.config }), graph.toString())
+        }
+    }
+
+    @Test
     fun `in the editor, a helper the account doesn't have yet is an issue, since only an import creates it`() = runTest {
         val check = specs.validate("A", fixture, "yaml", emptyMap())
         assertFalse(check.valid)

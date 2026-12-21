@@ -42,6 +42,12 @@ data class GenerateTextResponse(
     /** USD spent on the reasoning subset — already included in costUsd, never add the two. */
     val reasoningCostUsd: Double? = null,
     /**
+     * The turn split by model when it also ran on others (a helper, a For each
+     * vendor, a step with its own model), its own model first; the totals
+     * above stay the whole turn's. Null when it ran on one model.
+     */
+    val usageByModel: List<ModelCostShare>? = null,
+    /**
      * The vendor's raw finish reason for this turn (end_turn / stop /
      * max_tokens / refusal / content_filter / …). Lets a reloaded conversation
      * still show why generation ended; null for user messages and records

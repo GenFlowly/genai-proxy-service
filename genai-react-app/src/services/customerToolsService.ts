@@ -90,7 +90,7 @@ export interface UpsertCustomerToolRequest {
     status: CustomerToolStatus
     origin: string
     originRef: string
-    /** Carried back on save: `active` is refused while this is empty */
+    /** Ignored: the server goes by the dry runs it recorded */
     lastDryRunAt: string
     /** An MCP connector's approved tools; a save without them would drop them */
     discoveredTools?: string
@@ -351,7 +351,7 @@ export async function getCustomerTool(token: string, name: string): Promise<Cust
 
 /**
  * Create or replace a tool. The server bumps `version` and refuses
- * `status: active` until a dry run has recorded a `lastDryRunAt`.
+ * `status: active` unless a dry run it recorded tested the definition saved.
  */
 export async function saveCustomerTool(
     token: string,
@@ -387,9 +387,10 @@ export async function deleteCustomerTool(token: string, name: string): Promise<v
 }
 
 /**
- * One real call with sample arguments. The server stamps `lastDryRunAt` on the
- * stored row when the call succeeds, which is what lets the tool leave
- * `draft`. Single point of contact with that endpoint, so the day its shape
+ * One real call with sample arguments. When the call succeeds, the server
+ * stamps `lastDryRunAt` on the stored row, for the definition it tested (the
+ * draft sent, when there is one): saving that definition next may set it
+ * `active`. Single point of contact with that endpoint, so the day its shape
  * moves, only this function does.
  */
 export async function dryRunCustomerTool(

@@ -9,6 +9,16 @@ from graph.state import RetrievalState
 logger = logging.getLogger(__name__)
 
 
+def reply_value(value):
+    """What the step writes for a resume `value`: a typed reply (the apps send
+    {"reply": text, "request_id": ...}) is its text, so a later step's
+    {human_response} reads the person's words; a plain string or any other
+    JSON object is kept as it is."""
+    if isinstance(value, dict) and isinstance(value.get("reply"), str):
+        return value["reply"]
+    return value
+
+
 def human_input(node_id: Optional[str] = None):
     """
     In-graph human-in-the-loop node (durable /runs path).
@@ -21,7 +31,8 @@ def human_input(node_id: Optional[str] = None):
 
     Config (DDB CustomerGraphNodes.config):
       prompt      (str) — request shown to the human; {state} placeholders rendered
-      output_key  (str) — state field to store the response (default: human_response)
+      output_key  (str) — state field to store the response (default: human_response):
+                          the reply's text for a typed reply, else the value as delivered
 
     Durable-only: on the stateless /retrieve path there is no waiter to deliver a
     resume, so this node is meant for /runs.
@@ -39,10 +50,10 @@ def human_input(node_id: Optional[str] = None):
         value = interrupt({"type": "human_input", "node": node_id, "prompt": prompt, "request_id": node_id})
         logger.info("Node HUMAN_INPUT (%s): resumed with input", node_id)
 
-        text = value if isinstance(value, str) else str(value)
+        reply = reply_value(value)
         return {
-            **_route_output(output_key, value),
-            **_trace_entry("HUMAN_INPUT", prompt, text),
+            **_route_output(output_key, reply),
+            **_trace_entry("HUMAN_INPUT", prompt, reply),
         }
 
     node.__name__ = f"human_input_{(node_id or 'default').lower()}"

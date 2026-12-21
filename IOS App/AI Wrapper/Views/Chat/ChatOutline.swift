@@ -80,15 +80,24 @@ struct VendorUsage: Identifiable, Equatable {
     var totals: UsageTotals
     var id: String { vendor.rawValue }
 
-    /// Every vendor that answered with usage data, in the order they first answered.
+    /// Every vendor that answered with usage data, in the order they first answered. A reply that
+    /// also ran on other models counts each model's share under its own vendor; the conversation's
+    /// totals don't change.
     static func byVendor(_ blocks: [ConversationBlock]) -> [VendorUsage] {
         var result: [VendorUsage] = []
+        func add(_ vendor: AIVendor, _ usage: UsageTotals) {
+            if let index = result.firstIndex(where: { $0.vendor == vendor }) {
+                result[index].totals.add(usage)
+            } else {
+                result.append(VendorUsage(vendor: vendor, totals: usage))
+            }
+        }
         for block in blocks {
             for message in block.responseMessages where message.inputTokens != nil || message.outputTokens != nil || message.totalTokens != nil || message.costUsd != nil {
-                if let index = result.firstIndex(where: { $0.vendor == message.aiVendor }) {
-                    result[index].totals.add(message)
+                if let shares = message.usageByModel, !shares.isEmpty {
+                    shares.forEach { add(AIVendor(rawValue: $0.aiVendor), UsageTotals($0)) }
                 } else {
-                    result.append(VendorUsage(vendor: message.aiVendor, totals: UsageTotals(message)))
+                    add(message.aiVendor, UsageTotals(message))
                 }
             }
         }

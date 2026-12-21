@@ -20,10 +20,6 @@ import com.genflowly.DynamoDBConstants.NODE_NAME_KEY
 import com.genflowly.DynamoDBConstants.NODE_TYPE_KEY
 import com.genflowly.DynamoDBConstants.VERSION_KEY
 import com.genflowly.GENERATION_NODE_TYPE
-import com.genflowly.FOR_EACH_NODE_TYPE
-import com.genflowly.APPROVAL_NODE_TYPE
-import com.genflowly.LOOP_NODE_TYPE
-import com.genflowly.PARALLEL_NODE_TYPE
 import com.genflowly.TOOL_EXECUTOR_NODE_TYPE
 import com.genflowly.models.AgentCategory
 import com.genflowly.models.AgentInputName
@@ -780,12 +776,12 @@ class GraphService(
         fun idOf(id: String) = idMap[id] ?: id
 
         val nodeIds = snapshot.nodes.map { idOf(it.nodeId) }
-        val edges = substituteNodeIds(snapshot.edges, idMap)
-        val layout = snapshot.layout?.let { substituteNodeIds(it, idMap) }
+        val edges = AgentNodeIdRemap.edges(snapshot.edges, idMap)
+        val layout = snapshot.layout?.let { AgentNodeIdRemap.layout(it, idMap) }
         val entryPoint = idOf(snapshot.entryPoint)
         val typeById = snapshot.nodes.associate { idOf(it.nodeId) to it.nodeType }
         val nameById = snapshot.nodes.associate { idOf(it.nodeId) to it.name }
-        val configById = snapshot.nodes.associate { idOf(it.nodeId) to withBranchIds(it.nodeType, it.config, idMap) }
+        val configById = snapshot.nodes.associate { idOf(it.nodeId) to AgentNodeIdRemap.config(it.nodeType, it.config, idMap) }
         val category = (snapshot.category ?: current?.row?.let { categoryOf(graphId, it, ownerId) })
             ?.let { AgentCategory.parse(it.uppercase()).name }
             ?: AgentCategory.CONVERSATION.name
@@ -936,32 +932,6 @@ class GraphService(
         }
     }
 
-    /**
-     * Parallel branches, For each and Loop steps, and an Approval step's `show`
-     * and `send_back` name steps by the client's tempIds until the real ids are assigned.
-     */
-    private fun withBranchIds(nodeType: String, config: String, idMap: Map<String, String>): String {
-        if (nodeType != PARALLEL_NODE_TYPE && nodeType != FOR_EACH_NODE_TYPE && nodeType != LOOP_NODE_TYPE &&
-            nodeType != APPROVAL_NODE_TYPE || idMap.isEmpty()) return config
-        val obj = runCatching { nodeConfigJson.parseToJsonElement(config) as? JsonObject }.getOrNull() ?: return config
-        if (nodeType == APPROVAL_NODE_TYPE) {
-            return JsonObject(obj.mapValues { (key, value) ->
-                if (key != "show" && key != "send_back") value
-                else (value as? JsonPrimitive)?.contentOrNull?.let { JsonPrimitive(idMap[it] ?: it) } ?: value
-            }).toString()
-        }
-        fun swap(steps: JsonArray) = JsonArray(steps.map { step ->
-            (step as? JsonPrimitive)?.contentOrNull?.let { JsonPrimitive(idMap[it] ?: it) } ?: step
-        })
-        return if (nodeType == FOR_EACH_NODE_TYPE || nodeType == LOOP_NODE_TYPE) {
-            val steps = obj["steps"] as? JsonArray ?: return config
-            JsonObject(obj + ("steps" to swap(steps))).toString()
-        } else {
-            val branches = obj["branches"] as? JsonArray ?: return config
-            JsonObject(obj + ("branches" to JsonArray(branches.map { (it as? JsonArray)?.let(::swap) ?: it }))).toString()
-        }
-    }
-
     /** An LLM step may list only helpers its owner can use: its own or a built-in. */
     private suspend fun validateHelperRefs(ownerId: String, nodeId: String, config: String) {
         val service = helperService ?: return
@@ -981,18 +951,6 @@ class GraphService(
         if (helpers.none { (it as? JsonObject)?.containsKey("subagents") == true }) return config
         val cleaned = JsonArray(helpers.map { h -> (h as? JsonObject)?.let { JsonObject(it - "subagents") } ?: h })
         return JsonObject(obj + ("subagents" to cleaned)).toString()
-    }
-
-    /**
-     * Replaces node-id references inside a JSON blob (edges or layout) by
-     * substituting each map key as an exact JSON string token ("<id>"). Safe
-     * because ids only appear as full string values / object keys in those
-     * blobs, and both temp and real ids never contain quotes.
-     */
-    private fun substituteNodeIds(json: String, idMap: Map<String, String>): String {
-        var result = json
-        idMap.forEach { (from, to) -> result = result.replace("\"$from\"", "\"$to\"") }
-        return result
     }
 
     /**

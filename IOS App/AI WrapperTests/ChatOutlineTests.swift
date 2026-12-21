@@ -98,6 +98,50 @@ struct ChatOutlineTests {
     }
 }
 
+/// A reply that ran on more than one model (here an OpenAI turn with an xAI helper) in the Tokens card.
+@MainActor
+struct ReplyUsageSplitTests {
+    @Test func aReplyThatAlsoRanOnAnotherVendorCountsEachModelsShareUnderItsOwnVendor() {
+        var split = Message(aiVendor: .openai, text: "a", messageId: "m1")
+        split.inputTokens = 1900; split.outputTokens = 298; split.totalTokens = 2198; split.tokensReadFromCache = 300; split.costUsd = 0.0011
+        split.usageByModel = [
+            ModelUsageShare(aiVendor: "OPENAI", model: "gpt-5.4-nano", inputTokens: 900, outputTokens: 120, tokensReadFromCache: 300, costUsd: 0.0004),
+            ModelUsageShare(aiVendor: "xai", model: "grok-4.3", inputTokens: 1000, outputTokens: 178, costUsd: 0.0007),
+        ]
+        var plain = Message(aiVendor: .openai, text: "b", messageId: "m2")
+        plain.inputTokens = 100; plain.outputTokens = 50; plain.totalTokens = 150; plain.tokensReadFromCache = 0; plain.costUsd = 0.0001
+        let blocks = [ConversationBlock(conversationBlockId: "b1", prompt: "Q1", responseMessages: [split, plain], isLoading: false, status: .resolved)]
+
+        let usage = VendorUsage.byVendor(blocks)
+        #expect(usage.map(\.vendor) == [.openai, AIVendor(rawValue: "xai")])
+        #expect(usage[0].totals.inputTokens == 1000)
+        #expect(usage[0].totals.outputTokens == 170)
+        #expect(usage[0].totals.totalTokens == 1170)
+        #expect(usage[0].totals.tokensReadFromCache == 300)
+        #expect(abs((usage[0].totals.costUsd ?? 0) - 0.0005) < 0.000_000_1)
+        #expect(usage[1].totals.inputTokens == 1000)
+        #expect(usage[1].totals.outputTokens == 178)
+        #expect(usage[1].totals.totalTokens == 1178)
+        #expect(usage[1].totals.costUsd == 0.0007)
+    }
+
+    @Test func theSplitIsReadFromTheConversationAndTheUsageEndpoint() throws {
+        let share = #"{"aiVendor":"xai","model":"grok-4.3","inputTokens":1000,"outputTokens":178,"costUsd":7.0E-4}"#
+        let conversation = try #require(JSONValue.parse(Data(#"""
+            {"promptAndResponseList":[{"prompt":{"prompt":"Hi"},"responses":[
+              {"text":"a","aiVendor":"OPENAI","messageId":"m1","costUsd":0.0011,"usageByModel":[\#(share)]},
+              {"text":"b","aiVendor":"CLAUDE","messageId":"m2","costUsd":0.002}]}]}
+            """#.utf8)))
+        let responses = try #require(BackendGetConversationResponse(json: conversation)).items[0].responses
+        let expected = ModelUsageShare(aiVendor: "xai", model: "grok-4.3", inputTokens: 1000, outputTokens: 178, costUsd: 0.0007)
+        #expect(responses[0].usageByModel == [expected])
+        #expect(responses[1].usageByModel == nil)
+
+        let metrics = try JSONDecoder().decode(AIUsageMetrics.self, from: Data(#"{"inputTokens":1900,"costUsd":0.0011,"usageByModel":[\#(share)]}"#.utf8))
+        #expect(metrics.usageByModel == [expected])
+    }
+}
+
 @MainActor
 struct EditorAfterLastTurnTests {
     private func resolved(_ id: String) -> ConversationBlock {

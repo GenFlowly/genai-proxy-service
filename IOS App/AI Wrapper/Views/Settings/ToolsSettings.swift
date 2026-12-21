@@ -388,6 +388,44 @@ enum ToolRules {
     }
 }
 
+// MARK: - Dry run order (ToolsSettings.tsx handleDryRun)
+
+/// The order the tool editor dry-runs and saves a definition in. The server records a passing
+/// dry run against the definition it tested, and a tool can be on only with such a record for
+/// the definition saved. So a saved tool's edits are dry-run first and saved once the run passes
+/// (saved first, an edit to a tool that's on would be refused); a new tool, with no stored row to
+/// record the run on, is saved as a draft first.
+enum ToolDryRunFlow {
+    struct Outcome {
+        let result: DryRunResult
+        /// Why the edits a passing dry run tested couldn't be saved; nil when they were, or needn't be.
+        let saveError: Error?
+    }
+
+    static func run(
+        _ definition: UpsertCustomerToolRequest,
+        isSaved: Bool,
+        save: (UpsertCustomerToolRequest) async throws -> Void,
+        dryRun: (UpsertCustomerToolRequest) async throws -> DryRunResult,
+        reread: () async -> Void
+    ) async throws -> Outcome {
+        guard isSaved else {
+            try await save(definition)
+            let result = try await dryRun(definition)
+            if result.ok { await reread() }
+            return Outcome(result: result, saveError: nil)
+        }
+        let result = try await dryRun(definition)
+        guard result.ok else { return Outcome(result: result, saveError: nil) }
+        do {
+            try await save(definition)
+            return Outcome(result: result, saveError: nil)
+        } catch {
+            return Outcome(result: result, saveError: error)
+        }
+    }
+}
+
 // MARK: - Tools page (ToolsSettings.tsx)
 
 struct ToolsSettingsView: View {
@@ -975,19 +1013,25 @@ struct ToolsSettingsView: View {
             status: status,
             origin: editing?.origin?.isEmpty == false ? editing!.origin! : "manual",
             originRef: editing?.originRef ?? "",
-            // The stamp from the last successful dry run; sending it back lets a save set `active`.
+            // Not what lets a save set `active`: the server goes by the dry runs it recorded.
             lastDryRunAt: editing?.lastDryRunAt ?? ""
         )
     }
 
-    /// Saves the draft and reports it, or nil when validation stopped it.
-    private func persistDraft(_ status: CustomerToolStatus) async throws -> CustomerTool? {
+    /// Whether the form passes the rules the server enforces on save; says what to fix when not.
+    private func checkFields() -> Bool {
         let errors = validate()
         fieldErrors = errors
         guard errors.isEmpty else {
             toasts.showToast(L("settingsPage.toolsSettings.fixFieldsToast"))
-            return nil
+            return false
         }
+        return true
+    }
+
+    /// Saves the draft and reports it, or nil when validation stopped it.
+    private func persistDraft(_ status: CustomerToolStatus) async throws -> CustomerTool? {
+        guard checkFields() else { return nil }
         let token = try await auth.getAccessTokenSilently()
         let saved = try await ToolsService.saveTool(token: token, request: payload(status))
         editing = saved
@@ -1023,22 +1067,32 @@ struct ToolsSettingsView: View {
         return out
     }
 
-    /// Saved first on purpose: the server only stamps a successful dry run onto a stored
-    /// row, and that stamp is what unlocks `active`.
+    /// One real call with the test values, in [ToolDryRunFlow]'s order.
     private func runDryRun() async {
+        guard checkFields() else { return }
+        let definition = payload(editing?.status ?? .draft)
+        let template = draft.requestTemplate
+        let args = typedTestArgs()
         dryRunning = true
         dryRunResult = nil
         dryRunError = nil
         defer { dryRunning = false }
         do {
-            guard let saved = try await persistDraft(editing?.status ?? .draft) else { return }
-            let template = draft.requestTemplate
             let token = try await auth.getAccessTokenSilently()
-            let result = try await ToolsService.dryRun(token: token, name: saved.name, tool: payload(saved.status), args: typedTestArgs())
+            let outcome = try await ToolDryRunFlow.run(
+                definition,
+                isSaved: editing != nil,
+                save: { editing = try await ToolsService.saveTool(token: token, request: $0) },
+                dryRun: { try await ToolsService.dryRun(token: token, name: $0.name, tool: $0, args: args) },
+                // Picks up the stamp the dry run just wrote.
+                reread: {
+                    if let stamped = try? await ToolsService.getTool(token: token, name: definition.name) { editing = stamped }
+                }
+            )
             dryRunTemplate = template
-            dryRunResult = result
-            if result.ok {
-                editing = try await ToolsService.getTool(token: token, name: saved.name)
+            dryRunResult = outcome.result
+            if let saveError = outcome.saveError {
+                toasts.showToast(saveError.localizedDescription.isEmpty ? L("settingsPage.toolsSettings.saveErrorToast") : saveError.localizedDescription)
             }
             await load()
         } catch {

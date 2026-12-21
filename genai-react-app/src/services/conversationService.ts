@@ -3,7 +3,7 @@ import { fetchWithRetry } from "../utils/apiUtils";
 import { config } from '../config/env';
 import { endpoints } from '../config/endpoints';
 import { HttpMethod } from '../constants/http';
-import { ConversationBlock, LearnedFact, Message, MessageSender, WebSource } from '../models/conversation.models';
+import { ConversationBlock, LearnedFact, MessageSender, ModelUsageShare, ReplyMessage, WebSource } from '../models/conversation.models';
 import { ActivityEvent, isActivityEvent } from '@genflowly/component-library';
 import { AttachmentRef } from '../models/attachment.models';
 import { AIVendor } from '../constants/vendors';
@@ -40,6 +40,8 @@ interface BackendResponse {
     totalTokens?: number | null;
     tokensReadFromCache?: number | null;
     costUsd?: number | null;
+    /** The reply split by model when it ran on more than one; the totals above stay the whole turn's */
+    usageByModel?: ModelUsageShare[] | null;
     /** Vendor's raw finish reason for the turn (end_turn / max_tokens / refusal / …) */
     stopReason?: string | null;
     /** How the turn failed, when it did: the message its stream's error carried */
@@ -125,7 +127,7 @@ export async function getConversation(
     const pendingRuns: PendingRunRef[] = [];
 
     const blocks: ConversationBlock[] = data.promptAndResponseList.map((item, index) => {
-        const responses: Message[] = [];
+        const responses: ReplyMessage[] = [];
 
         const responsesToProcess = item.responses && item.responses.length > 0 
             ? item.responses 
@@ -158,6 +160,7 @@ export async function getConversation(
                     totalTokens: resp.totalTokens ?? null,
                     tokensReadFromCache: resp.tokensReadFromCache ?? null,
                     costUsd: resp.costUsd ?? null,
+                    usageByModel: resp.usageByModel ?? null,
                     stopReason: resp.stopReason ?? null,
                     ...(resp.error ? { error: serverMessageText(resp.error, i18n.t('errors.ai.generateTextStreamFailed')) } : {}),
                     // An in-flight placeholder's log continues over the reattach

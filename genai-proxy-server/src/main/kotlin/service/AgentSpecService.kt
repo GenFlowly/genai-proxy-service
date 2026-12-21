@@ -464,16 +464,16 @@ class AgentSpecService(
             val keep = stepIds[key]?.takeIf { id -> storedTypes[id].let { it == null || it == s.type } && kept.add(id) }
             s.nodeId to (keep ?: newId())
         }
-        fun ids(json: String) = nodeIds.entries.fold(json) { acc, (temp, real) -> acc.replace("\"$temp\"", "\"$real\"") }
         val graph = EditorGraph(
             name = plan.name,
             category = plan.category,
             maxIterations = plan.maxRounds,
             inputName = plan.inputName,
             entryPoint = nodeIds.getValue(plan.entry),
-            edges = ids(plan.edges.toString()),
+            edges = AgentNodeIdRemap.edges(plan.edges.toString(), nodeIds),
             nodes = plan.steps.map { s ->
-                EditorGraphNode(nodeIds.getValue(s.nodeId), s.type, s.name, ids(accountConfig(s.config, helperIds, instructions).toString()))
+                val config = accountConfig(s.config, helperIds, instructions).toString()
+                EditorGraphNode(nodeIds.getValue(s.nodeId), s.type, s.name, AgentNodeIdRemap.config(s.type, config, nodeIds))
             },
         )
         return graph to emptyList()

@@ -221,6 +221,46 @@ class GenerationTestRunTest {
     }
 
     @Test
+    fun `a helper on another vendor reaches usage as its own share, at its own rates`() = runTest {
+        val catalog = mockk<ModelCatalogService>().also { c ->
+            coEvery { c.getCatalogEntry(AIVendor.OPENAI, "gpt-5.4-nano") } returns
+                com.genflowly.models.ModelCatalogEntry("gpt-5.4-nano", null, null, inputCostPerMTok = 1.0, outputCostPerMTok = 2.0)
+            coEvery { c.getCatalogEntry(AIVendor.of("xai"), "grok-4.3") } returns
+                com.genflowly.models.ModelCatalogEntry("grok-4.3", null, null, inputCostPerMTok = 10.0, outputCostPerMTok = 20.0)
+        }
+        every { runsClient.streamRun(any(), any()) } answers {
+            flowOf(
+                StreamChunk.RunStarted(firstArg(), 0, null),
+                StreamChunk.Content("Hello"),
+                StreamChunk.Usage(
+                    inputTokens = 3_000_000, outputTokens = 1_000_000, totalTokens = 4_000_000, tokensReadFromCache = 0,
+                    byModel = listOf(com.genflowly.models.retrieval.ModelUsage("xai", "grok-4.3", 1_000_000, 500_000)),
+                ),
+            )
+        }
+        val counted = slot<Message>()
+        coEvery { usageRollup.incrementLlmUsage(capture(counted)) } returns Unit
+        val priced = GenerationOrchestrator(
+            credentialsService, instructionService, conversationService, mockk<RetrievalServerClient>(),
+            mockk(relaxed = true), mockk(relaxed = true), memoryService, CostCalculationService(catalog), graphRepository,
+            AppScope(), runsClient, conversationManagement, entitlementServiceWith(), usageRollupRepository = usageRollup,
+        )
+
+        priced.processTextGenerateStreamRequest(aiConfig, "", "", "hi", null, null, "REACT_APP", cust, agentId = agent, testRun = true)
+            .flow.toList()
+
+        // Own: 2M in × $1 + 0.5M out × $2 = $3; the helper: 1M × $10 + 0.5M × $20 = $20.
+        assertEquals(23.0, counted.captured.costUsd)
+        assertEquals(
+            listOf(
+                com.genflowly.models.ModelShare(AIVendor.OPENAI, "gpt-5.4-nano", 2_000_000, 500_000, costUsd = 3.0),
+                com.genflowly.models.ModelShare(AIVendor.of("xai"), "grok-4.3", 1_000_000, 500_000, costUsd = 20.0),
+            ),
+            counted.captured.usageByModel,
+        )
+    }
+
+    @Test
     fun `the durable run is named after the customer and carries no memory-usage context`() = runTest {
         testRun().flow.toList()
 

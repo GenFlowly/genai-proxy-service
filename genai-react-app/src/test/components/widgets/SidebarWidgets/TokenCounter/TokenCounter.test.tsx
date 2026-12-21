@@ -160,4 +160,44 @@ describe('TokenCounter', () => {
         expect(claude).toHaveTextContent('512');
         expect(screen.queryByTestId('token-usage-empty')).not.toBeInTheDocument();
     });
+
+    test("a reply that also ran on another vendor counts each model's share under its own vendor", () => {
+        mockUseSidebarWidget.mockReturnValue({
+            conversation: {
+                activeBlockId: '',
+                conversationBlockList: [
+                    { ...draftBlock, conversationBlockId: 'b1', status: 'resolved', responseMessages: [
+                        {
+                            messageId: 'm1', text: 'answer', aiVendor: 'OPENAI', model: 'gpt-5.4-nano', isLoading: false,
+                            inputTokens: 1900, outputTokens: 298, totalTokens: 2198, tokensReadFromCache: 300, costUsd: 0.0011,
+                            usageByModel: [
+                                { aiVendor: 'OPENAI', model: 'gpt-5.4-nano', inputTokens: 900, outputTokens: 120, tokensReadFromCache: 300, costUsd: 0.0004 },
+                                { aiVendor: 'xai', model: 'grok-4.3', inputTokens: 1000, outputTokens: 178, costUsd: 0.0007 },
+                            ],
+                        },
+                    ] },
+                    { ...draftBlock, conversationBlockId: 'b2', status: 'resolved', responseMessages: [
+                        { messageId: 'm2', text: 'answer', aiVendor: 'OPENAI', isLoading: false,
+                            inputTokens: 100, outputTokens: 50, totalTokens: 150, tokensReadFromCache: 0, costUsd: 0.0001 },
+                    ] },
+                ],
+            },
+        });
+
+        render(<TokenCounter />);
+
+        const openai = screen.getByTestId('token-usage-OPENAI');
+        expect(openai).toHaveTextContent('$0.0005');
+        expect(openai).toHaveTextContent('1,000');
+        expect(openai).toHaveTextContent('170');
+        expect(openai).toHaveTextContent('300');
+        expect(openai).toHaveTextContent('1,170');
+
+        const xai = screen.getByTestId('token-usage-xai');
+        expect(xai).toHaveTextContent('xai');
+        expect(xai).toHaveTextContent('$0.0007');
+        expect(xai).toHaveTextContent('1,000');
+        expect(xai).toHaveTextContent('178');
+        expect(xai).toHaveTextContent('1,178');
+    });
 });

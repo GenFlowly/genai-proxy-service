@@ -3,7 +3,9 @@ import { screen, waitFor, within } from '@testing-library/react'
 import { clearEtagCache } from '../api/client'
 import { adminRoutes, keyList, systemKey } from '../test/fixtures'
 import { callsTo, mockApi } from '../test/fetchMock'
+import { positionedAncestor } from '../test/layout'
 import { renderApp } from '../test/renderApp'
+import table from '../components/AdminTable.module.css'
 
 const CLUSTERS = 'GET /api/v1/admin/system-api-keys?kind=VECTOR_DB'
 const ops = (requestCount: number) => ({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, requestCount, costUsd: 0 })
@@ -83,6 +85,23 @@ describe('the Vector DB page', () => {
         expect(screen.getByTestId(`cluster-primary-${emptyPaid.keyId}`)).toHaveTextContent('Activate')
     })
 
+    it('scrolls only a wide cluster table sideways, never the card that holds the Add and Rotate forms', async () => {
+        mockApi(routes())
+        const { user } = renderApp('/system-api-keys/vector-db')
+
+        const card = await screen.findByTestId('clusters-card')
+        const clusterTable = within(card).getByRole('table')
+        const scrollBox = clusterTable.parentElement as HTMLElement
+        expect(scrollBox).toHaveClass(table.scroll)
+        expect(getComputedStyle(scrollBox).overflowX).toBe('auto')
+        expect(positionedAncestor(within(clusterTable).getByText('Actions'))).toBe(scrollBox)
+
+        await user.click(within(card).getByTestId('add-cluster-card'))
+        expect(scrollBox).not.toContainElement(within(card).getByTestId('add-cluster-form'))
+        await user.click(within(card).getByTestId(`cluster-primary-${freeCluster.keyId}`))
+        expect(scrollBox).not.toContainElement(within(card).getByTestId(`rotate-token-form-${freeCluster.keyId}`))
+    })
+
     it('shows the selected cluster in the dock, and keeps Retire off while customers are on it', async () => {
         mockApi(routes())
         const { user } = renderApp('/system-api-keys/vector-db')
@@ -122,6 +141,16 @@ describe('the Vector DB page', () => {
         await waitFor(() => expect(screen.queryByTestId('add-cluster-form')).not.toBeInTheDocument())
         expect(document.body.textContent).not.toContain('in03-secret')
         expect(document.body.textContent).not.toContain('zilliz-token-123456')
+    })
+
+    it('names each tier option of the Add cluster form by its own label for screen readers', async () => {
+        mockApi(routes())
+        const { user } = renderApp('/system-api-keys/vector-db')
+
+        await user.click(await screen.findByTestId('add-cluster'))
+        const tiers = within(screen.getByTestId('add-cluster-form')).getByRole('group', { name: 'Tier' })
+        expect(within(tiers).getAllByRole('button').map((option) => option.getAttribute('aria-label'))).toEqual(['Toggle FREE', 'Toggle PAID', 'Toggle Any'])
+        expect(within(tiers).getByRole('button', { name: 'Toggle FREE' })).toHaveAttribute('aria-pressed', 'true')
     })
 
     it('rotates a cluster’s token in place', async () => {

@@ -45,6 +45,13 @@ class StepConfigError(CodedMessage, ValueError):
 
 # --- LLM construction + invocation (shared by the stateless and durable paths) ---
 
+# Vendors whose structured output is their response_format json_schema rather
+# than a forced tool call. Asked for a forced tool call, grok-4.3 now and then
+# writes the call out as text in its reply and makes none, so there is nothing
+# to parse.
+_JSON_SCHEMA_PROVIDERS = {"anthropic", "xai"}
+
+
 def _build_llm_and_structured(
     provider, credentials, effective_model, max_tokens, llm_betas,
     tools_bound, tool_specs, tool_choice, response_schema,
@@ -75,9 +82,10 @@ def _build_llm_and_structured(
     structured_llm = None
     if response_schema:
         # include_raw keeps the AIMessage (usage_metadata) alongside the parsed
-        # object. Anthropic uses method="json_schema" (native grammar-constrained
-        # decoding, needs a top-level title); others take the function-format spec.
-        if provider == "anthropic":
+        # object. Anthropic and xAI use method="json_schema" (the vendor's
+        # structured outputs: the reply's content is held to the schema; needs
+        # a top-level title); others take the function-format spec.
+        if provider in _JSON_SCHEMA_PROVIDERS:
             structured_llm = llm.with_structured_output(
                 {"title": "structured_response", **response_schema},
                 method="json_schema",
@@ -1175,9 +1183,9 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         # Structured output: a caller-supplied JSON Schema the response must
         # conform to. Only the response generator honors it. Enforced through
         # LangChain's with_structured_output, which maps to each vendor's
-        # native mechanism (OpenAI json_schema/function calling, Anthropic
-        # forced tool use, Gemini function calling) — the model cannot emit
-        # free-form prose. Mutually exclusive with tools (validated upstream).
+        # native mechanism (Anthropic and xAI json_schema, OpenAI and Gemini
+        # function calling; see _build_llm_and_structured) — the model cannot
+        # emit free-form prose. Mutually exclusive with tools (validated upstream).
         response_schema = state.get("response_schema") if is_response_node and response_format == "text" else None
 
         # Output contract ("What it gives back"): the step's reply must match

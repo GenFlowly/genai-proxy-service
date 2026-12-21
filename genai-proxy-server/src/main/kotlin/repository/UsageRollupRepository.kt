@@ -4,6 +4,7 @@ import com.genflowly.DynamoDBConstants
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
 import com.genflowly.models.DeveloperKeyUsage
 import com.genflowly.models.Message
+import com.genflowly.models.ModelShare
 import com.genflowly.models.TokenBuckets
 import com.genflowly.models.UsageCategory
 import com.genflowly.models.UsageRollupRow
@@ -125,6 +126,9 @@ class UsageRollupRepository(
      * never let a rollup failure fail the message save. Call only for
      * freshly-generated messages (never for [Message.createdAt]-preserving
      * copies, e.g. conversation forks, which would double-count history).
+     * A turn that also ran on other models ([Message.usageByModel]) files
+     * each one's share under that vendor and model, written side by side; the
+     * turn's own row keeps the rest and counts the request.
      * A turn requested with a developer API key is also added to that key's
      * dated DEVELOPER row and its undated all-time row; a turn that ran on a
      * platform key, to that key's SystemApiKeyUsage day, less the part that
@@ -135,57 +139,47 @@ class UsageRollupRepository(
         if ((message.inputTokens ?: 0) == 0 && (message.outputTokens ?: 0) == 0) return@withContext
 
         val date = (message.createdAt ?: java.time.Instant.now().toString()).substring(0, 10)
-        val vendor = config.aiVendor.name
         val model = config.model
-        val sortKey = "$date#${UsageCategory.LLM.storageKey}#$vendor#$model"
-
-        val updateExpressionParts = mutableListOf("SET #cat = :cat, #ven = :ven, #d3 = :d3")
-        val addParts = mutableListOf("requestCount :one")
-        val names = mutableMapOf(
-            "#cat" to DynamoDBConstants.USAGE_CATEGORY_KEY,
-            "#ven" to DynamoDBConstants.USAGE_VENDOR_KEY,
-            "#d3" to DynamoDBConstants.USAGE_DIM3_KEY
+        fun isOwn(share: ModelShare) = share.vendor == config.aiVendor && share.model == model
+        val others = message.usageByModel.filterNot(::isOwn)
+        val own = message.usageByModel.firstOrNull(::isOwn)
+        fun rest(total: Int?, share: (ModelShare) -> Int): Int? = total?.let { (it - others.sumOf(share)).coerceAtLeast(0) }
+        val ownNumbers = listOf(
+            "costUsd" to if (message.usageByModel.isEmpty()) message.costUsd else own?.costUsd,
+            "reasoningCostUsd" to if (message.usageByModel.isEmpty()) message.reasoningCostUsd else own?.reasoningCostUsd,
+            "inputTokens" to rest(message.inputTokens) { it.inputTokens },
+            "outputTokens" to rest(message.outputTokens) { it.outputTokens },
+            "totalTokens" to rest(message.totalTokens) { it.inputTokens + it.outputTokens },
+            "cacheReadTokens" to rest(message.tokensReadFromCache) { it.cacheReadTokens },
+            "cacheWriteTokens" to rest(message.tokensWrittenToCache) { it.cacheWriteTokens },
+            "reasoningTokens" to rest(message.reasoningTokens) { it.reasoningTokens },
         )
-        val values = mutableMapOf(
-            ":cat" to AttributeValue.builder().s(UsageCategory.LLM.storageKey).build(),
-            ":ven" to AttributeValue.builder().s(vendor).build(),
-            ":d3" to AttributeValue.builder().s(model).build(),
-            ":one" to AttributeValue.builder().n("1").build()
-        )
-
-        fun addNumeric(attr: String, value: Number?) {
-            if (value == null) return
-            val key = ":$attr"
-            addParts.add("$attr $key")
-            values[key] = AttributeValue.builder().n(value.toString()).build()
-        }
-
-        addNumeric("costUsd", message.costUsd)
-        addNumeric("reasoningCostUsd", message.reasoningCostUsd)
-        addNumeric("inputTokens", message.inputTokens)
-        addNumeric("outputTokens", message.outputTokens)
-        addNumeric("totalTokens", message.totalTokens)
-        addNumeric("cacheReadTokens", message.tokensReadFromCache)
-        addNumeric("cacheWriteTokens", message.tokensWrittenToCache)
-        addNumeric("reasoningTokens", message.reasoningTokens)
-        addTokenBuckets(message, addParts, names, values)
-
-        updateExpressionParts.add("ADD ${addParts.joinToString(", ")}")
 
         if (paygoEnabled) launch { addCapUsage(message.customerId, date, message.costUsd) }
+        others.forEach { share ->
+            launch {
+                try {
+                    counted(UsageCategory.LLM.storageKey) {
+                        dynamoDbClient.updateItem(llmRowUpdate(message.customerId, date, share.vendor.name, share.model, listOf(
+                            "costUsd" to share.costUsd,
+                            "reasoningCostUsd" to share.reasoningCostUsd,
+                            "inputTokens" to share.inputTokens,
+                            "outputTokens" to share.outputTokens,
+                            "totalTokens" to share.inputTokens + share.outputTokens,
+                            "cacheReadTokens" to share.cacheReadTokens,
+                            "cacheWriteTokens" to share.cacheWriteTokens,
+                            "reasoningTokens" to share.reasoningTokens,
+                        )))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logger.warn { "Usage of ${share.vendor.name}/${share.model} not recorded for message ${message.messageId} (${e.javaClass.simpleName})" }
+                }
+            }
+        }
         counted(UsageCategory.LLM.storageKey) {
-            dynamoDbClient.updateItem(
-                UpdateItemRequest.builder()
-                    .tableName(DynamoDBConstants.CUSTOMER_USAGE_TABLE)
-                    .key(mapOf(
-                        CUSTOMER_ID_KEY to AttributeValue.builder().s(message.customerId).build(),
-                        DynamoDBConstants.USAGE_DATE_SORT_KEY to AttributeValue.builder().s(sortKey).build()
-                    ))
-                    .updateExpression(updateExpressionParts.joinToString(" "))
-                    .expressionAttributeNames(names)
-                    .expressionAttributeValues(values)
-                    .build()
-            )
+            dynamoDbClient.updateItem(llmRowUpdate(message.customerId, date, config.aiVendor.name, model, ownNumbers, turn = message))
         }
 
         message.platformKeyId?.takeIf { it.isNotBlank() }?.let { platformKeyId ->
@@ -208,6 +202,53 @@ class UsageRollupRepository(
                 addDeveloperKeyUsage(message.customerId, sortKey, keyId, message.costUsd, message.totalTokens)
             }
         }
+    }
+
+    /**
+     * The UpdateItem that adds [numbers] (null ones left out) to the LLM row
+     * of [vendor] and [model] on [date]. The row of the [turn]'s own model also
+     * counts the request and takes its audio and vendor-named buckets.
+     */
+    private fun llmRowUpdate(
+        customerId: String,
+        date: String,
+        vendor: String,
+        model: String,
+        numbers: List<Pair<String, Number?>>,
+        turn: Message? = null,
+    ): UpdateItemRequest {
+        val addParts = mutableListOf<String>()
+        val names = mutableMapOf(
+            "#cat" to DynamoDBConstants.USAGE_CATEGORY_KEY,
+            "#ven" to DynamoDBConstants.USAGE_VENDOR_KEY,
+            "#d3" to DynamoDBConstants.USAGE_DIM3_KEY
+        )
+        val values = mutableMapOf(
+            ":cat" to AttributeValue.builder().s(UsageCategory.LLM.storageKey).build(),
+            ":ven" to AttributeValue.builder().s(vendor).build(),
+            ":d3" to AttributeValue.builder().s(model).build(),
+        )
+        if (turn != null) {
+            addParts.add("requestCount :one")
+            values[":one"] = AttributeValue.builder().n("1").build()
+        }
+        numbers.forEach { (attr, value) ->
+            if (value == null) return@forEach
+            addParts.add("$attr :$attr")
+            values[":$attr"] = AttributeValue.builder().n(value.toString()).build()
+        }
+        if (turn != null) addTokenBuckets(turn, addParts, names, values)
+        return UpdateItemRequest.builder()
+            .tableName(DynamoDBConstants.CUSTOMER_USAGE_TABLE)
+            .key(mapOf(
+                CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+                DynamoDBConstants.USAGE_DATE_SORT_KEY to AttributeValue.builder()
+                    .s("$date#${UsageCategory.LLM.storageKey}#$vendor#$model").build()
+            ))
+            .updateExpression("SET #cat = :cat, #ven = :ven, #d3 = :d3 ADD ${addParts.joinToString(", ")}")
+            .expressionAttributeNames(names)
+            .expressionAttributeValues(values)
+            .build()
     }
 
     /**

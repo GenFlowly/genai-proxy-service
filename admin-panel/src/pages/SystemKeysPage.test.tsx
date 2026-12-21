@@ -4,7 +4,9 @@ import { clearEtagCache } from '../api/client'
 import { shortDate } from '../lib/format'
 import { adminRoutes, keyList, openaiFreeKey, systemKey, voyageFreeKey } from '../test/fixtures'
 import { callsTo, failure, mockApi, pending } from '../test/fetchMock'
+import { positionedAncestor } from '../test/layout'
 import { renderApp } from '../test/renderApp'
+import table from '../components/AdminTable.module.css'
 
 const LLM_KEYS = 'GET /api/v1/admin/system-api-keys?kind=LLM'
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -140,6 +142,24 @@ describe('the LLM keys page', () => {
         await waitFor(() => expect(screen.queryByTestId(`rotate-form-${xaiInvalid.keyId}`)).not.toBeInTheDocument())
     })
 
+    it('scrolls only a wide key table sideways, never the card that holds the Add and Rotate forms', async () => {
+        mockApi(routes())
+        const { user } = renderApp('/system-api-keys')
+
+        const openai = await screen.findByTestId('vendor-card-openai')
+        const keyTable = within(openai).getByRole('table')
+        const scrollBox = keyTable.parentElement as HTMLElement
+        expect(scrollBox).toHaveClass(table.scroll)
+        expect(getComputedStyle(scrollBox).overflowX).toBe('auto')
+        // The hidden Actions header is laid out against the scroll box, so it can't widen the card
+        expect(positionedAncestor(within(keyTable).getByText('Actions'))).toBe(scrollBox)
+
+        await user.click(within(openai).getByTestId('add-key-openai'))
+        expect(scrollBox).not.toContainElement(within(openai).getByTestId('add-key-form'))
+        await user.click(within(openai).getByTestId(`key-primary-${openaiFreeKey.keyId}`))
+        expect(scrollBox).not.toContainElement(within(openai).getByTestId(`rotate-form-${openaiFreeKey.keyId}`))
+    })
+
     it('rotates an active key with the grace period picked, keeping its tier and lock', async () => {
         const retireAt = new Date(Date.now() + 14 * DAY_MS).toISOString()
         const fetchMock = mockApi(routes({
@@ -230,6 +250,20 @@ describe('the LLM keys page', () => {
         })
         expect(await screen.findByText('openai-paid-02 added and active')).toBeInTheDocument()
         await waitFor(() => expect(screen.queryByTestId('add-key-form')).not.toBeInTheDocument())
+    })
+
+    it('names each tier option of the Add key forms by its own label for screen readers', async () => {
+        mockApi(routes())
+        const { user } = renderApp('/system-api-keys')
+
+        await user.click(await screen.findByTestId('add-key-openai'))
+        const tiers = within(screen.getByTestId('add-key-form')).getByRole('group', { name: 'Tier' })
+        expect(within(tiers).getAllByRole('button').map((option) => option.getAttribute('aria-label'))).toEqual(['Toggle FREE', 'Toggle PAID', 'Toggle Any'])
+        expect(within(tiers).getByRole('button', { name: 'Toggle FREE' })).toHaveAttribute('aria-pressed', 'true')
+
+        await user.click(screen.getByTestId('add-key'))
+        const headerTiers = within(screen.getByTestId('add-key-card')).getByRole('group', { name: 'Tier' })
+        expect(within(headerTiers).getByRole('button', { name: 'Toggle PAID' })).toHaveAttribute('aria-pressed', 'false')
     })
 
     it('keeps the form open with the vendor’s reason when it rejects a key, and the key field ready for another', async () => {
@@ -448,6 +482,15 @@ describe('the Embedding keys page', () => {
         expect(screen.getByTestId('vendor-empty-openai')).toHaveTextContent('No key. PAYGO customers cannot encode with OpenAI until one is added.')
         expect(screen.getByTestId('vendor-empty-gemini')).toBeInTheDocument()
         expect(screen.queryByTestId('refresh-model-catalog')).not.toBeInTheDocument()
+    })
+
+    it('names each tier option of the Add key form by its own label for screen readers', async () => {
+        mockApi(adminRoutes())
+        const { user } = renderApp('/system-api-keys/embeddings')
+
+        await user.click(await screen.findByTestId('add-key-voyage'))
+        const tiers = within(screen.getByTestId('add-key-form')).getByRole('group', { name: 'Tier' })
+        expect(within(tiers).getAllByRole('button').map((option) => option.getAttribute('aria-label'))).toEqual(['Toggle FREE', 'Toggle PAID', 'Toggle Any'])
     })
 
     it('adds an embedding key with a typed model lock', async () => {
