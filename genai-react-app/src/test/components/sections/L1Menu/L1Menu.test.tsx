@@ -152,6 +152,65 @@ describe('L1Menu', () => {
             expect(screen.getByTestId('location')).toHaveTextContent('/chat/abc {"openMobileMenu":true}')
         })
 
+        test('picking Chat with a Build conversation open starts a new chat', () => {
+            ;(useConversation as jest.Mock).mockReturnValue({ conversationId: 'abc', conversationSpace: 'build' })
+            renderMenu()
+
+            fireEvent.click(screen.getByTestId('l1-menu-item-chat'))
+
+            expect(screen.getByTestId('location')).toHaveTextContent('/chat {"openMobileMenu":true}')
+        })
+
+        describe('in the Mac app', () => {
+            let userAgent: jest.SpyInstance
+            beforeEach(() => {
+                userAgent = jest.spyOn(window.navigator, 'userAgent', 'get')
+                    .mockReturnValue('Mozilla/5.0 Chrome/156.0.0.0 Safari/537.36 GenflowlyDesktop/0.1.0 runner/7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f')
+            })
+            afterEach(() => userAgent.mockRestore())
+
+            test('lists Build after Chat, current under /build/abc', () => {
+                renderMenu({ pathname: '/build/abc', state: { appMenu: true } })
+
+                const ids = screen.getAllByRole('link').map(link => link.getAttribute('data-testid'))
+                expect(ids.slice(0, 2)).toEqual(['l1-menu-item-chat', 'l1-menu-item-build'])
+                expect(screen.getByTestId('l1-menu-item-build')).toHaveAttribute('aria-current', 'page')
+                expect(screen.getByTestId('l1-menu-item-chat')).not.toHaveAttribute('aria-current')
+            })
+
+            test('picking Build asks for its L2 Menu', () => {
+                renderMenu()
+
+                fireEvent.click(screen.getByTestId('l1-menu-item-build'))
+
+                expect(screen.getByTestId('location')).toHaveTextContent('/build {"openMobileMenu":true}')
+            })
+
+            test('picking Build with a Build conversation open returns to it', () => {
+                ;(useConversation as jest.Mock).mockReturnValue({ conversationId: 'abc', conversationSpace: 'build' })
+                renderMenu()
+
+                fireEvent.click(screen.getByTestId('l1-menu-item-build'))
+
+                expect(screen.getByTestId('location')).toHaveTextContent('/build/abc {"openMobileMenu":true}')
+            })
+
+            test('picking Build with a Chat conversation open starts a new build chat', () => {
+                ;(useConversation as jest.Mock).mockReturnValue({ conversationId: 'abc', conversationSpace: 'chat' })
+                renderMenu()
+
+                fireEvent.click(screen.getByTestId('l1-menu-item-build'))
+
+                expect(screen.getByTestId('location')).toHaveTextContent('/build {"openMobileMenu":true}')
+            })
+        })
+
+        test('in a browser there is no Build', () => {
+            renderMenu()
+
+            expect(screen.queryByTestId('l1-menu-item-build')).not.toBeInTheDocument()
+        })
+
         test('the account row asks for the Settings L2 Menu', () => {
             renderMenu()
 

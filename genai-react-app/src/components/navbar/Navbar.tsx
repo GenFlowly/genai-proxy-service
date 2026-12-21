@@ -20,8 +20,10 @@ export default function Navbar(): React.ReactElement {
     const openAppMenu = useOpenAppMenu()
     const navigate = useNavigate()
     const location = useLocation()
-    // The right sidebar (AI settings) only exists on the chat page
-    const isChatPage = location.pathname === '/' || location.pathname.startsWith('/chat')
+    // The right sidebar (AI settings) only exists on the Chat and Build pages
+    const isChatPage = location.pathname === '/'
+        || location.pathname.startsWith('/chat')
+        || location.pathname.startsWith('/build')
 
     const displayPicture = customerPicture || user?.picture
     const displayName = customerName || user?.name || t("layout.navbar.account")

@@ -165,6 +165,25 @@ describe('AppContent', () => {
         expect(screen.getByTestId('memory-page')).toBeInTheDocument()
     })
 
+    describe('Build', () => {
+        const MAC_APP = 'Mozilla/5.0 Chrome/156.0.0.0 Safari/537.36 GenflowlyDesktop/0.1.0 runner/7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f'
+        let userAgent: jest.SpyInstance | undefined
+        afterEach(() => userAgent?.mockRestore())
+
+        test.each(['/build', '/build/abc'])('%s renders the page in the Mac app', (path) => {
+            userAgent = jest.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(MAC_APP)
+            renderAt(path)
+            expect(screen.getByTestId('landing-page')).toBeInTheDocument()
+            expect(screen.getByTestId('location')).toHaveTextContent(path)
+        })
+
+        test.each(['/build', '/build/abc'])('%s sends a browser to /chat', (path) => {
+            renderAt(path)
+            expect(screen.getByTestId('landing-page')).toBeInTheDocument()
+            expect(screen.getByTestId('location')).toHaveTextContent(/^\/chat null$/)
+        })
+    })
+
     test('/chat/:conversationId renders LandingPage when unauthenticated', () => {
         renderAt('/chat/some-id')
         expect(screen.getByTestId('landing-page')).toBeInTheDocument()

@@ -2,13 +2,27 @@ import React from 'react';
 import { Link, useLocation } from 'react-router';
 import styles from './NavbarMenu.module.scss';
 import { useLayout } from '../../../context/LayoutContext';
+import { isDesktopApp } from '../../../utils/desktopApp';
 
-export const NAV_ITEMS = [
+export interface NavItem {
+    id: string;
+    label: string;
+    path: string;
+    /** Shown only inside the Mac app. */
+    desktopOnly?: boolean;
+}
+
+export const NAV_ITEMS: NavItem[] = [
     { id: 'chat', label: 'Chat', path: '/chat' },
+    { id: 'build', label: 'Build', path: '/build', desktopOnly: true },
     { id: 'memory', label: 'Memory', path: '/memory' },
     { id: 'agents', label: 'Agents', path: '/agents' },
     { id: 'instructions', label: 'Instructions', path: '/instructions' },
 ];
+
+/** The items this app shows: Build only inside the Mac app. */
+export const visibleNavItems = (userAgent: string = navigator.userAgent): NavItem[] =>
+    NAV_ITEMS.filter(item => !item.desktopOnly || isDesktopApp(userAgent));
 
 export const isNavItemActive = (pathname: string, itemPath: string): boolean =>
     pathname === itemPath || (itemPath !== '/' && pathname.startsWith(itemPath));
@@ -23,7 +37,7 @@ export const NavbarMenu: React.FC = () => {
 
     return (
         <div className={styles.navLinks} data-testid="navbar-menu">
-            {NAV_ITEMS.map((item) => {
+            {visibleNavItems().map((item) => {
                 const isActive = isNavItemActive(location.pathname, item.path);
                 return (
                     <Link

@@ -27,9 +27,17 @@ import { AttachmentRef } from '../models/attachment.models'
 import { createConversationTitle } from '../services/createConversationTitleService'
 import { forkConversation as forkConversationApi, markConversationRead } from '../services/conversationHistoryService'
 import { CONVERSATION_FORKED_EVENT, CONVERSATION_LIST_CHANGED_EVENT } from '../constants/events'
+import { Space } from '../models/conversationHistory.models'
+import { useSpace } from '../hooks/useSpace'
 import i18n from '../i18n'
 
-const ConversationContext = createContext<IConversationContext | undefined>(undefined)
+/** The library's conversation surface, plus what only this app knows about the conversation. */
+export interface AppConversationContext extends IConversationContext {
+    /** The space of the conversation on screen; null for a new chat, which takes its page's. */
+    conversationSpace: Space | null
+}
+
+const ConversationContext = createContext<AppConversationContext | undefined>(undefined)
 const ConversationUIContext = createContext<IConversationUIContext | undefined>(undefined)
 
 // crypto.randomUUID requires a secure context — fall back for plain-HTTP dev hosts and jsdom
@@ -164,9 +172,11 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         selectedAgentId,
     } = useAI()
     const navigate = useNavigate()
+    const space = useSpace()
 
 
     const [conversationId, setConversationId] = useState<string>('')
+    const [conversationSpace, setConversationSpace] = useState<Space | null>(null)
     const [activeBlockId, setActiveBlockId] = useState<string>('')
     const [conversationTitle, setConversationTitle] = useState<string | null>(null)
     const [conversationRole, setConversationRole] = useState<'OWNER' | 'EDIT' | 'VIEW'>('OWNER')
@@ -365,6 +375,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         // Update conversation ID and navigate if changed
         if (newConversationId && newConversationId !== conversationIdRef.current) {
             setConversationId(newConversationId)
+            setConversationSpace(space)
             conversationIdRef.current = newConversationId
             console.log('SET Conversation ID', newConversationId)
 
@@ -468,6 +479,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
 
             if (data && data.blocks) {
                 setConversationId(data.conversationId)
+                setConversationSpace(data.space ?? 'chat')
                 setConversationBlockList(data.blocks)
                 setConversationRole(data.role)
                 if (token && data.role === 'OWNER') {
@@ -706,6 +718,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         // '' and its effect would never clear the ref.
         conversationIdRef.current = ''
         setConversationId('')
+        setConversationSpace(null)
         // A fresh block id: the left chat's editor would otherwise stay mounted
         // for the new chat, still holding the prompt it sent.
         setConversationBlockList([
@@ -1464,6 +1477,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             if (conversationIdRef.current && conversationIdRef.current !== id) {
                 // Sync state so LandingPage knows we match
                 setConversationId(conversationIdRef.current)
+                setConversationSpace(space)
                 navigate(`/chat/${conversationIdRef.current}`)
             }
 
@@ -1540,9 +1554,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
     // field is a dep; render-time getters (getSelectedResponseForBlock,
     // getVendorSelectionForBlock) are useCallbacks keyed to their state so
     // the value refreshes exactly when their data changes.
-    const value = useMemo<IConversationContext>(() => ({
+    const value = useMemo<AppConversationContext>(() => ({
         conversationBlockList,
         conversationId,
+        conversationSpace,
         activeBlockId,
         setActiveBlockId,
         systemPrompt,
@@ -1571,6 +1586,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
     }), [
         conversationBlockList,
         conversationId,
+        conversationSpace,
         activeBlockId,
         systemPrompt,
         setSystemPrompt,

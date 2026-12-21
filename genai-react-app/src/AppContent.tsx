@@ -6,6 +6,7 @@ import { useTapOutsideEndsEditing } from './hooks/useTapOutsideEndsEditing'
 import { useResponsiveBreakpoints } from './hooks/useResponsiveBreakpoints'
 import { useDocumentTitle } from './hooks/useDocumentTitle'
 import { OPEN_L2_MENU_STATE } from './hooks/useAppMenu'
+import { spacePath } from './hooks/useSpace'
 import LandingPage from './pages/LandingPage'
 import SettingsPage from './pages/SettingsPage/SettingsPage'
 import MemoryPage from './pages/MemoryPage/MemoryPage'
@@ -28,6 +29,7 @@ import PrivacyPolicyPage from './pages/PrivacyPolicyPage/PrivacyPolicyPage'
 import SupportPage from './pages/SupportPage/SupportPage'
 import ConversationHistoryPage from './components/widgets/ConversationHistoryWidget/ConversationHistoryPage'
 import { ProtectedRoute } from './components/auth/ProtectedRoute'
+import { DesktopOnlyRoute } from './components/auth/DesktopOnlyRoute'
 import { OnboardingWizard } from './components/onboarding/OnboardingWizard'
 import { AiDataConsentScreen } from './components/onboarding/AiDataConsentScreen'
 import { AppMenuOverlay } from './components/sections/L1Menu/AppMenuOverlay'
@@ -46,7 +48,7 @@ import { SentryRoutes } from './observability/SentryRoutes'
 function HomeRoute(): React.ReactElement | null {
     const { isNarrow } = useResponsiveBreakpoints()
     useDocumentTitle([])
-    return isNarrow ? null : <Navigate to="/chat" replace />
+    return isNarrow ? null : <Navigate to={spacePath('chat')} replace />
 }
 
 /** Signed out on a phone, an empty chat has nothing to offer: L1 is the landing page. */
@@ -90,7 +92,7 @@ export default function AppContent(): React.ReactElement | null {
     if (isAuthenticated && !isOnboarding && onboardingCompleted === false && !isReadingPolicy) {
         const finishOnboarding = async () => {
             await completeOnboarding()
-            if (isNarrow) navigate('/chat', { state: OPEN_L2_MENU_STATE })
+            if (isNarrow) navigate(spacePath('chat'), { state: OPEN_L2_MENU_STATE })
         }
         return <OnboardingWizard onDone={finishOnboarding} />
     }
@@ -106,6 +108,10 @@ export default function AppContent(): React.ReactElement | null {
                             <SentryRoutes>
                                 <Route path="/" element={<HomeRoute />} />
                                 <Route path="/chat">
+                                    <Route index element={<NewChatRoute />} />
+                                    <Route path=":conversationId" element={<LandingPage />} />
+                                </Route>
+                                <Route path="/build" element={<DesktopOnlyRoute />}>
                                     <Route index element={<NewChatRoute />} />
                                     <Route path=":conversationId" element={<LandingPage />} />
                                 </Route>
