@@ -594,17 +594,23 @@ class MemoryExtractionService(
             val here = memory.placements.firstOrNull { it.projectId == null }
                 ?: projectId?.let { id -> memory.placements.firstOrNull { it.projectId == id } }
                 ?: return@mapNotNull null
-            memory to here
-        }
-        val existingJson = json.encodeToString(existing.map { (memory, here) ->
-            ExistingMemoryView(
+            memory to ExistingMemoryView(
                 memory.memoryId, here.kind.name,
                 appliesIn = if (here.projectId == null) "profile" else "this project",
                 memory.category, memory.text
             )
-        })
-
+        }
         val source = extractionSource.type.name.lowercase()
+        val shown = mostRelated(existing, content)
+        if (shown.size < existing.size) {
+            Metrics.count("memory_extraction_existing_trimmed_total", 1.0, "source" to source)
+            logger.info(
+                "Memory extraction for {} {} shows {} of {} existing memories",
+                source, sourceId, shown.size, existing.size
+            )
+        }
+        val existingJson = json.encodeToString(shown.map { it.second })
+
         val agent = agentResolutionService.resolve(RequestType.MEMORY_EXTRACTION, customerId)
         val answer = generationAgentExecutor.executeWithCustomerFailoverDetailed(
             agent = agent,
@@ -624,7 +630,7 @@ class MemoryExtractionService(
             logger.info("Memory-extraction operations for {} {}: {}", source, sourceId, operations)
         }
 
-        val existingById = existing.associate { (memory, _) -> memory.memoryId to memory }
+        val existingById = shown.associate { (memory, _) -> memory.memoryId to memory }
         val addedMemories = mutableListOf<CustomerMemory>()
         val recorded = mutableListOf<MemoryRunOperation>()
         var applied = 0
@@ -681,7 +687,7 @@ class MemoryExtractionService(
             turnMessageId = extractionSource.turnMessageId,
             messageIds = extractionSource.messageIds.toSortedMap().values.toList(),
             responsesRead = extractionSource.responsesRead,
-            existingShown = existing.size,
+            existingShown = shown.size,
             agentId = agent.graphId,
             vendor = answer.vendor.name,
             model = answer.model,
@@ -704,6 +710,40 @@ class MemoryExtractionService(
         }
         return ExtractionOutcome(addedMemories, runId)
     }
+
+    /**
+     * The existing memories a run shows its agent, within
+     * [MAX_EXISTING_MEMORY_CHARS] of JSON: first those sharing the most words
+     * with [content] (the ones a new fact would duplicate, refine or
+     * contradict), then the most recently changed or used. Every memory a
+     * customer has can outgrow the model's context window (2,000 memories are
+     * ~200k tokens), and a run only needs the ones related to what it reads.
+     */
+    private fun mostRelated(
+        existing: List<Pair<CustomerMemory, ExistingMemoryView>>,
+        content: String,
+    ): List<Pair<CustomerMemory, ExistingMemoryView>> {
+        val contentWords = significantWords(content)
+        val shared = existing.associate { (memory, _) ->
+            memory.memoryId to significantWords("${memory.text} ${memory.category.orEmpty()}").count { it in contentWords }
+        }
+        val ranked = existing.sortedWith(
+            compareByDescending<Pair<CustomerMemory, ExistingMemoryView>> { shared.getValue(it.first.memoryId) }
+                .thenByDescending { maxOf(it.first.updatedAt, it.first.lastUsedAt.orEmpty()) }
+        )
+        val shown = mutableListOf<Pair<CustomerMemory, ExistingMemoryView>>()
+        var chars = 2
+        for (entry in ranked) {
+            val entryChars = json.encodeToString(entry.second).length + 1
+            if (chars + entryChars > MAX_EXISTING_MEMORY_CHARS) break
+            shown += entry
+            chars += entryChars
+        }
+        return shown
+    }
+
+    private fun significantWords(text: String): Set<String> =
+        WORD.findAll(text.lowercase()).map { it.value }.filter { it.length >= 3 && it !in STOP_WORDS }.toSet()
 
     /** Returns true when the operation changed stored state. */
     private suspend fun applyOperation(
@@ -839,6 +879,20 @@ class MemoryExtractionService(
         private const val MIN_NOTE_CHARS = 30
         private const val MAX_NOTE_CHARS = 8000
         internal const val MAX_MEMORY_CHARS = 300
+
+        /**
+         * JSON of existing memories one run shows (~16k tokens, ~170
+         * memories): with the transcript, a run stays near 25k tokens on any
+         * vendor's model.
+         */
+        internal const val MAX_EXISTING_MEMORY_CHARS = 60_000
+        private val WORD = Regex("[\\p{L}\\p{N}]+")
+        private val STOP_WORDS = setOf(
+            "the", "and", "for", "are", "was", "were", "with", "that", "this", "from", "have", "has", "had",
+            "you", "your", "they", "them", "their", "but", "not", "can", "will", "would", "about", "into",
+            "what", "when", "which", "who", "how", "why", "all", "any", "also", "just", "like", "more",
+            "than", "then", "there", "these", "those", "its", "our", "out", "use", "uses", "used", "user",
+        )
         private const val MAX_RUN_OPERATIONS = 50
         private const val MAX_REASON_CHARS = 300
 
