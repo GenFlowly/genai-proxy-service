@@ -20,10 +20,6 @@ import com.genflowly.DynamoDBConstants.NODE_NAME_KEY
 import com.genflowly.DynamoDBConstants.NODE_TYPE_KEY
 import com.genflowly.DynamoDBConstants.VERSION_KEY
 import com.genflowly.GENERATION_NODE_TYPE
-import com.genflowly.FOR_EACH_NODE_TYPE
-import com.genflowly.APPROVAL_NODE_TYPE
-import com.genflowly.LOOP_NODE_TYPE
-import com.genflowly.PARALLEL_NODE_TYPE
 import com.genflowly.TOOL_EXECUTOR_NODE_TYPE
 import com.genflowly.models.AgentCategory
 import com.genflowly.models.AgentInputName
@@ -65,7 +61,6 @@ import com.genflowly.models.api.GetCustomerAgentsResponse
 import com.genflowly.models.api.UpdateAgentNodePatch
 import com.genflowly.models.api.UpdateAgentRequest
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -781,12 +776,12 @@ class GraphService(
         fun idOf(id: String) = idMap[id] ?: id
 
         val nodeIds = snapshot.nodes.map { idOf(it.nodeId) }
-        val edges = remapEdgeIds(snapshot.edges, idMap)
-        val layout = snapshot.layout?.let { remapLayoutIds(it, idMap) }
+        val edges = AgentNodeIdRemap.edges(snapshot.edges, idMap)
+        val layout = snapshot.layout?.let { AgentNodeIdRemap.layout(it, idMap) }
         val entryPoint = idOf(snapshot.entryPoint)
         val typeById = snapshot.nodes.associate { idOf(it.nodeId) to it.nodeType }
         val nameById = snapshot.nodes.associate { idOf(it.nodeId) to it.name }
-        val configById = snapshot.nodes.associate { idOf(it.nodeId) to withBranchIds(it.nodeType, it.config, idMap) }
+        val configById = snapshot.nodes.associate { idOf(it.nodeId) to AgentNodeIdRemap.config(it.nodeType, it.config, idMap) }
         val category = (snapshot.category ?: current?.row?.let { categoryOf(graphId, it, ownerId) })
             ?.let { AgentCategory.parse(it.uppercase()).name }
             ?: AgentCategory.CONVERSATION.name
@@ -937,32 +932,6 @@ class GraphService(
         }
     }
 
-    /**
-     * Parallel branches, For each and Loop steps, and an Approval step's `show`
-     * and `send_back` name steps by the client's tempIds until the real ids are assigned.
-     */
-    private fun withBranchIds(nodeType: String, config: String, idMap: Map<String, String>): String {
-        if (nodeType != PARALLEL_NODE_TYPE && nodeType != FOR_EACH_NODE_TYPE && nodeType != LOOP_NODE_TYPE &&
-            nodeType != APPROVAL_NODE_TYPE || idMap.isEmpty()) return config
-        val obj = runCatching { nodeConfigJson.parseToJsonElement(config) as? JsonObject }.getOrNull() ?: return config
-        if (nodeType == APPROVAL_NODE_TYPE) {
-            return JsonObject(obj.mapValues { (key, value) ->
-                if (key != "show" && key != "send_back") value
-                else (value as? JsonPrimitive)?.contentOrNull?.let { JsonPrimitive(idMap[it] ?: it) } ?: value
-            }).toString()
-        }
-        fun swap(steps: JsonArray) = JsonArray(steps.map { step ->
-            (step as? JsonPrimitive)?.contentOrNull?.let { JsonPrimitive(idMap[it] ?: it) } ?: step
-        })
-        return if (nodeType == FOR_EACH_NODE_TYPE || nodeType == LOOP_NODE_TYPE) {
-            val steps = obj["steps"] as? JsonArray ?: return config
-            JsonObject(obj + ("steps" to swap(steps))).toString()
-        } else {
-            val branches = obj["branches"] as? JsonArray ?: return config
-            JsonObject(obj + ("branches" to JsonArray(branches.map { (it as? JsonArray)?.let(::swap) ?: it }))).toString()
-        }
-    }
-
     /** An LLM step may list only helpers its owner can use: its own or a built-in. */
     private suspend fun validateHelperRefs(ownerId: String, nodeId: String, config: String) {
         val service = helperService ?: return
@@ -982,41 +951,6 @@ class GraphService(
         if (helpers.none { (it as? JsonObject)?.containsKey("subagents") == true }) return config
         val cleaned = JsonArray(helpers.map { h -> (h as? JsonObject)?.let { JsonObject(it - "subagents") } ?: h })
         return JsonObject(obj + ("subagents" to cleaned)).toString()
-    }
-
-    /**
-     * [edges] with each id [idMap] names swapped where a step is named: an
-     * edge's `from` and `to`, a conditional edge's `from` and its routes'
-     * targets. Route labels and `condition_key` name values the steps write,
-     * so they stay as sent even when one reads like a temp id. A blob that
-     * isn't a JSON object comes back unchanged for validation to report.
-     */
-    private fun remapEdgeIds(edges: String, idMap: Map<String, String>): String {
-        if (idMap.isEmpty()) return edges
-        val obj = runCatching { nodeConfigJson.parseToJsonElement(edges) as? JsonObject }.getOrNull() ?: return edges
-        fun id(el: JsonElement): JsonElement =
-            (el as? JsonPrimitive)?.takeIf { it.isString }?.let { idMap[it.content] }?.let(::JsonPrimitive) ?: el
-        fun JsonObject.swap(key: String, f: (JsonElement) -> JsonElement) = this[key]?.let { JsonObject(this + (key to f(it))) } ?: this
-        fun JsonElement.eachEdge(f: (JsonObject) -> JsonObject) = (this as? JsonArray)?.let { a -> JsonArray(a.map { (it as? JsonObject)?.let(f) ?: it }) } ?: this
-        val remapped = obj
-            .swap("edges") { list -> list.eachEdge { it.swap("from", ::id).swap("to", ::id) } }
-            .swap("conditional_edges") { list ->
-                list.eachEdge { edge ->
-                    edge.swap("from", ::id).swap("routes") { routes ->
-                        (routes as? JsonObject)?.let { JsonObject(it.mapValues { (_, target) -> id(target) }) } ?: routes
-                    }
-                }
-            }
-        return if (remapped == obj) edges else remapped.toString()
-    }
-
-    /** [layout] with each id [idMap] names swapped among its `positions` keys, the only place it names steps. */
-    private fun remapLayoutIds(layout: String, idMap: Map<String, String>): String {
-        if (idMap.isEmpty()) return layout
-        val obj = runCatching { nodeConfigJson.parseToJsonElement(layout) as? JsonObject }.getOrNull() ?: return layout
-        val positions = obj["positions"] as? JsonObject ?: return layout
-        if (positions.keys.none { it in idMap }) return layout
-        return JsonObject(obj + ("positions" to JsonObject(positions.mapKeys { (id, _) -> idMap[id] ?: id }))).toString()
     }
 
     /**
