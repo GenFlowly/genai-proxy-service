@@ -148,6 +148,14 @@ object DynamoDBConstants {
     const val CONVERSATION_PINNED_GSI_KEY = "pinnedIndex"
     // Sparse GSI (projectId, updatedAt), KEYS_ONLY: only project-assigned rows.
     const val CONVERSATION_PROJECT_GSI_KEY = "projectIndex"
+    // The space a Conversation or CustomerProjects row is in ("build"); written
+    // only on build rows, so absent means chat.
+    const val SPACE_KEY = "space"
+    // Equal to customerId, written only on build Conversation rows: the
+    // partition key of the sparse buildUpdatedAtIndex (buildCustomerId,
+    // updatedAt), which lists the Build page newest activity first.
+    const val BUILD_CUSTOMER_ID_KEY = "buildCustomerId"
+    const val CONVERSATION_BUILD_UPDATED_GSI_KEY = "buildUpdatedAtIndex"
     // Conversation this one was forked from (POST /conversation/fork). Never
     // removed or updated after creation; the sidebar uses it to draw the fork
     // tree. A dangling value (parent archived/deleted) renders the fork flat.
