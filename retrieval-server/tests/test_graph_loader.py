@@ -82,6 +82,15 @@ class _DynamoDB:
                             "config": json.dumps({**config, "system_prompt": prompt})}
         self.graphs[graph_id] = {**graph, "latestVersion": version, "updatedAt": f"2026-12-15T10:00:0{version}Z"}
 
+    def add_coding_step(self, graph_id, step):
+        """A Commit that adds a Coding agent step, which makes the agent a Code agent."""
+        graph = self.graphs[graph_id]
+        version = graph["latestVersion"] + 1
+        self.nodes[step] = {"nodeId": step, "version": 0, "nodeType": "CODING_AGENT", "name": "Code",
+                            "customerId": graph["customerId"], "latestVersion": version, "config": json.dumps({})}
+        self.graphs[graph_id] = {**graph, "nodeIds": [*graph["nodeIds"], step], "latestVersion": version,
+                                 "updatedAt": f"2026-12-15T10:00:0{version}Z"}
+
     def count(self, call):
         return sum(1 for c in self.calls if c[0] == call)
 
@@ -188,6 +197,27 @@ class DefaultAgentTest(_LoaderTest):
         self.assertEqual(_prompt(loader.get_default_graph_and_nodes(OWNER)), "Reply with the word KIWI.")
         self.db.commit("GRPsystem", "Reply with the word LIME.", step="NODsystem")
         self.assertEqual(_prompt(loader.get_default_graph_and_nodes(OWNER)), "Reply with the word LIME.")
+        self.db.graphs.pop("GRPsystem")
+        self.assertIsNone(loader.get_default_graph_and_nodes(OWNER))
+
+    def test_an_own_default_with_a_coding_step_gives_way_to_the_system_default(self):
+        # UA-336: a Code agent belongs to Build, so a chat with no agent picked never runs it.
+        self.db.add_agent("GRPsystem", loader.SYSTEM_GRAPH_OWNER, "Reply with the word KIWI.",
+                          is_default=True, step="NODsystem")
+        self.db.add_agent(AGENT, OWNER, "Reply with the word APPLE.", is_default=True)
+        self.assertEqual(_prompt(loader.get_default_graph_and_nodes(OWNER)), "Reply with the word APPLE.")
+
+        self.db.add_coding_step(AGENT, "NODcode")
+        graph_data = loader.get_default_graph_and_nodes(OWNER)
+        self.assertEqual(graph_data[0]["graphId"], "GRPsystem")
+        self.assertEqual(_prompt(graph_data), "Reply with the word KIWI.")
+        # The coding step is seen on the steps already loaded: no read of its own.
+        self.assertEqual(self.db.count("query"), 2)
+        self.assertEqual(self.db.count("batch_get_item"), 3)
+
+        # Picked by id (the Build page), the Code agent still runs.
+        self.assertEqual(loader.get_graph_and_nodes_by_id(AGENT)[0]["graphId"], AGENT)
+
         self.db.graphs.pop("GRPsystem")
         self.assertIsNone(loader.get_default_graph_and_nodes(OWNER))
 

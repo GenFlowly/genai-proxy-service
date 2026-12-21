@@ -7,6 +7,7 @@ import boto3
 from boto3.dynamodb.conditions import Attr, Key
 
 from encoding_library.observability import count
+from graph import node_types
 from graph.bounded_cache import BoundedCache
 
 logger = logging.getLogger(__name__)
@@ -172,16 +173,26 @@ def _get_default_graph(owner_id: str) -> Optional[tuple[dict, list[dict]]]:
         return _stale(_graph_key(graph_id), f"owner={owner_id}") if graph_id else None
 
 
+def _has_coding_step(nodes: list[dict]) -> bool:
+    return any(node_types.NODE_KINDS.get(n.get("nodeType")) == node_types.CODING for n in nodes)
+
+
 def get_default_graph_and_nodes(customer_id: str) -> Optional[tuple[dict, list[dict]]]:
     """
     The graph to run for a customer: their own default graph when they have
     one, otherwise the System-published default graph. Returns
     (graph_record, nodes) or None when neither exists (caller falls back to
     the direct single-LLM pipeline).
+
+    An own default with a Coding agent step is a Code agent, which belongs to
+    Build, never to a chat: the System default runs instead.
     """
     own = _get_default_graph(customer_id)
-    if own is not None:
+    if own is not None and not _has_coding_step(own[1]):
         return own
+    if own is not None:
+        logger.info("Default graph=%s of customer=%s has a coding step; running the System default",
+                    own[0].get("graphId"), customer_id)
     return _get_default_graph(SYSTEM_GRAPH_OWNER)
 
 

@@ -15,6 +15,7 @@ import { CUSTOMER_AGENTS_QUERY_KEY } from '../../hooks/queries/queryKeys';
 import { createTestQueryClient } from '../utils/queryWrapper';
 import { customerAgentsCache } from '../../services/defaultsCacheService';
 import { chainAgent, ownAgent, systemAgent, templateAgent } from './AgentsPage/agentFixtures';
+import type { Agent } from '../../models/agents.models';
 
 // ── Static mocks ──────────────────────────────────────────────────────────────
 
@@ -135,13 +136,14 @@ function renderPage(path = '/agents') {
 }
 
 /** An agent with a Coding agent step, from a response that still says Conversation. */
-const codeAgent = () => ownAgent({
+const codeAgent = (over: Partial<Agent> = {}) => ownAgent({
     graphId: 'GRPCODE000001',
     name: 'Fix the build',
     entryPoint: 'code',
     edges: JSON.stringify({ edges: [{ from: 'code', to: '__end__' }] }),
     nodes: [{ nodeId: 'code', nodeType: 'CODING_AGENT', name: 'Coding agent', config: '{}' }],
     category: 'CONVERSATION',
+    ...over,
 });
 
 /** The mask-painted icon inside a category row. */
@@ -550,6 +552,29 @@ describe('AgentsPage', () => {
         expect(await screen.findByTestId('agent-tile-GRPCODE000001')).toBeInTheDocument();
         expect(screen.queryByText('Deep research')).not.toBeInTheDocument();
         expect(screen.getByTestId('agents-category-code')).toHaveAttribute('aria-current', 'true');
+    });
+
+    test('a Code agent is never badged Default, even as the own default or the pick: chats run the System default (UA-336)', async () => {
+        mockSelectedAgentId = 'GRPCODE000001';
+        withAgents([systemAgent(), ownAgent(), codeAgent({ isDefault: true })]);
+        renderPage('/agents?category=CODE');
+        expect(await screen.findByTestId('agent-tile-GRPCODE000001')).toBeInTheDocument();
+        expect(tile('GRPCODE000001').queryByText('Default')).not.toBeInTheDocument();
+        // Its stored default flag no longer keeps it from being deleted.
+        await userEvent.click(screen.getByTestId('agent-tile-GRPCODE000001'));
+        expect(dock().getByTestId('agent-dock-delete')).toBeInTheDocument();
+
+        await userEvent.click(screen.getByTestId('agents-category-conversation'));
+        expect(tile('GRPSYSTEM0001').getByText('Default')).toBeInTheDocument();
+        expect(tile('GRPOWN0000001').queryByText('Default')).not.toBeInTheDocument();
+        mockSelectedAgentId = null;
+    });
+
+    test('the own default chat agent offers no Delete', async () => {
+        withAgents([systemAgent(), ownAgent({ isDefault: true })]);
+        renderPage('/agents');
+        await userEvent.click(await screen.findByTestId('agent-tile-GRPOWN0000001'));
+        expect(dock().queryByTestId('agent-dock-delete')).not.toBeInTheDocument();
     });
 
     test('an unknown ?category falls back to Conversation', async () => {

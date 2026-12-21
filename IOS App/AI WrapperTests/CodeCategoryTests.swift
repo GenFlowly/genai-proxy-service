@@ -74,6 +74,26 @@ struct CodeCategoryTests {
         #expect(store.selectedAgentId == AgentFixtures.deepResearch.graphId)
     }
 
+    /// A chat with no agent picked runs the System default when the account's own default is a
+    /// Code agent (UA-336), so the Default badge goes there too.
+    @Test func aCodeAgentIsNeverBadgedDefaultEvenAsTheAccountsOwnDefaultOrThePick() {
+        var ownCoder = AgentFixtures.fixTheBuild
+        ownCoder.isDefault = true
+        let store = AIStore()
+        store.agents = AgentFixtures.all.filter { $0.graphId != ownCoder.graphId } + [ownCoder]
+        #expect(AgentsPageView.defaultId(in: store) == AgentFixtures.systemDefault.graphId)
+
+        store.selectedAgentId = ownCoder.graphId
+        #expect(AgentsPageView.defaultId(in: store) == AgentFixtures.systemDefault.graphId)
+
+        store.selectedAgentId = AgentFixtures.deepResearch.graphId
+        #expect(AgentsPageView.defaultId(in: store) == AgentFixtures.deepResearch.graphId)
+
+        #expect(!EditAgentView.showsDefaultBadge(ownCoder))
+        #expect(EditAgentView.showsDefaultBadge(AgentFixtures.systemDefault))
+        #expect(!EditAgentView.showsDefaultBadge(AgentFixtures.deepResearch))
+    }
+
     @Test func aJobRowOffersNoCodeAgentUnlessItAlreadyDoesThatJob() {
         let free = agent("free", category: "CONVERSATION")
         let coder = agent("coder", category: "CODE", nodeTypes: ["CODING_AGENT"])

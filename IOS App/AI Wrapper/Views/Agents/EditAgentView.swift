@@ -51,6 +51,11 @@ struct EditAgentView: View {
         agent.hasCodingAgentStep ? [.code] : AgentCategory.allCases.filter { $0 != .code }
     }
 
+    /// The account's own default, except a Code agent: chats run the System default instead.
+    static func showsDefaultBadge(_ agent: Agent) -> Bool {
+        agent.isDefault && !agent.hasCodingAgentStep
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             CompactNavbar()
@@ -115,7 +120,7 @@ struct EditAgentView: View {
                             .foregroundStyle(AppTheme.textPrimary)
                         HStack(spacing: 8) {
                             metaText
-                            if agent.isDefault {
+                            if Self.showsDefaultBadge(agent) {
                                 AgentDefaultBadge(size: 11.2, horizontalPadding: 9, verticalPadding: 2.6, kerning: 0)
                             }
                             if isReadOnly {

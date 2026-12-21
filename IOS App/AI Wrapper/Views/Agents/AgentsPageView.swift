@@ -61,9 +61,13 @@ struct AgentsPageView: View {
     @State private var selectedId: String?
     @State private var isDetailsOpen = false
 
-    private var defaultId: String? {
-        Agent.effectiveDefaultId(ai.agents, selectedAgentId: ai.selectedAgentId)
+    /// The agent badged Default: the one a chat runs, out of the Conversation agents. A Code agent
+    /// runs on Build, never in a chat, so it isn't the default even as the account's own.
+    static func defaultId(in ai: AIStore) -> String? {
+        ai.effectiveAgentId
     }
+
+    private var defaultId: String? { Self.defaultId(in: ai) }
 
     private var categoryAgents: [Agent] {
         ai.agents.filter { $0.resolvedCategory == router.agentsCategory }

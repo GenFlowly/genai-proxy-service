@@ -21,7 +21,7 @@ export function tileActionOf(agent: Agent): AgentTileAction {
 interface AgentTileProps {
     agent: Agent
     path: AgentPath
-    /** The one effective default agent (pick → own default → System). */
+    /** The one agent Chat runs (pick → own default → System, Conversation agents only). */
     isDefault: boolean
     createdBy: string
     selected: boolean

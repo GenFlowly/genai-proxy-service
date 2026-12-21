@@ -88,16 +88,6 @@ export function effectiveDefaultAgentId(agents: Agent[], selectedAgentId: string
 /** The step that runs a coding CLI on the person's Mac (the Mac app's Coding agent step). */
 export const CODING_AGENT_NODE_TYPE = 'CODING_AGENT'
 
-/**
- * Whether the conversation's agent (the pick, else the default) has a Coding agent step. Such an
- * agent runs on one model only: each model would run the coding work again in the same folder.
- */
-export function isCodingAgentSelected(agents: Agent[], selectedAgentId: string | null): boolean {
-    const id = effectiveDefaultAgentId(agents, selectedAgentId)
-    const agent = agents.find(a => a.graphId === id)
-    return !!agent && hasCodingAgentStep(agent)
-}
-
 // ── Create request types ──────────────────────────────────────────────────────
 
 export interface NewAgentNode {
