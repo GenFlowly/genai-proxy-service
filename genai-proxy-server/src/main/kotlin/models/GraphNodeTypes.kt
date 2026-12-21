@@ -15,6 +15,9 @@ import kotlinx.serialization.json.jsonPrimitive
 object GraphNodeTypes {
     private const val RESOURCE = "config/graph-node-types.json"
 
+    /** The kind of a Coding agent step, which runs a coding CLI on the person's Mac. */
+    const val CODING_KIND = "coding"
+
     private val shared by lazy {
         val text = checkNotNull(GraphNodeTypes::class.java.classLoader.getResourceAsStream(RESOURCE)) {
             "Bundled resource '$RESOURCE' not found on the classpath"
@@ -32,6 +35,9 @@ object GraphNodeTypes {
     }
 
     val allowed: Set<String> get() = kinds.keys
+
+    /** Whether a step of [nodeType] is a Coding agent step. */
+    fun isCoding(nodeType: String?): Boolean = kinds[nodeType] == CODING_KIND
 
     /** @throws com.genflowly.messages.InvalidInputException (→ 400) as [message] about [subject], naming the allowed types. */
     fun requireAllowed(nodeType: String, message: ServerMessage, vararg subject: Pair<String, Any?>) =

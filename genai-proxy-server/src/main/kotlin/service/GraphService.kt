@@ -295,11 +295,14 @@ class GraphService(
             ).associate { it.graphId to it.requestType }
         val version = source[LATEST_VERSION_KEY]?.n()?.toInt() ?: 1
         val sourceName = source[GRAPH_NAME_KEY]?.s() ?: "Agent"
-        val category = source[GRAPH_CATEGORY_KEY]?.s()
-            ?: requestTypeByGraphId[graphId]?.let { AgentCategory.categoryForRequestType(it)?.name }
-            ?: AgentCategory.CONVERSATION.name
 
         val published = publishedAgent(graphId) ?: notFound(AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to graphId)
+        val category = AgentCategory.of(
+            published.snapshot.nodes.map { it.nodeType },
+            source[GRAPH_CATEGORY_KEY]?.s()
+                ?: requestTypeByGraphId[graphId]?.let { AgentCategory.categoryForRequestType(it)?.name }
+                ?: AgentCategory.CONVERSATION.name,
+        )
         val forkedId = com.genflowly.models.generateGraphId()
         // Every step is new to the fork, so each gets its own id; a fork of the
         // System default graph replaces it as the customer's default.
@@ -469,8 +472,9 @@ class GraphService(
         }
 
     /**
-     * A stored graph's category, as agent responses show it: one from before
-     * categories takes it from the request-agent map, else CONVERSATION.
+     * A stored graph's category before its steps are counted: one from
+     * before categories takes it from the request-agent map, else
+     * CONVERSATION. [AgentCategory.of] adds CODE.
      */
     private suspend fun categoryOf(graphId: String, graphItem: Map<String, AttributeValue>, ownerId: String): String =
         graphItem[GRAPH_CATEGORY_KEY]?.s()
@@ -479,9 +483,40 @@ class GraphService(
                 ?.let { AgentCategory.categoryForRequestType(it.requestType)?.name }
             ?: AgentCategory.CONVERSATION.name
 
+    /**
+     * The category [planAgentCommit] stores for an agent with steps of
+     * [nodeTypes]: CODE when one is a Coding agent step, whatever was asked;
+     * else [requested], or [current]'s, or CONVERSATION. Asking for CODE
+     * without a coding step is refused, except while [current] is a Code
+     * agent: there CODE is what the agent carries as its last coding step
+     * goes, not a choice, and falls back as if nothing was asked.
+     */
+    private suspend fun committedCategory(
+        graphId: String,
+        ownerId: String,
+        current: PublishedAgent?,
+        requested: String?,
+        nodeTypes: Collection<String>,
+    ): String {
+        val asked = requested?.let { AgentCategory.parse(it.uppercase()) }
+        if (AgentCategory.hasCodingStep(nodeTypes)) return AgentCategory.CODE.name
+        if (asked == AgentCategory.CODE) {
+            val wasCode = current != null && (
+                current.row[GRAPH_CATEGORY_KEY]?.s() == AgentCategory.CODE.name ||
+                    AgentCategory.hasCodingStep(current.snapshot.nodes.map { it.nodeType })
+                )
+            requireInput(wasCode, AgentMessage.AGENT_CATEGORY_CODE_NEEDS_CODING_STEP)
+        }
+        return asked?.takeUnless { it == AgentCategory.CODE }?.name
+            ?: current?.row?.let { categoryOf(graphId, it, ownerId) }
+                ?.let { AgentCategory.parse(it.uppercase()) }
+                ?.takeUnless { it == AgentCategory.CODE }?.name
+            ?: AgentCategory.CONVERSATION.name
+    }
+
     /** An agent that runs for a request type reads that request's variables, which no step writes. */
     internal fun readsRequestVariables(category: String?) =
-        category != null && category != AgentCategory.CONVERSATION.name
+        category != null && category != AgentCategory.CONVERSATION.name && category != AgentCategory.CODE.name
 
     /** Every issue with a saved agent (none when it is valid), and what each step can read. */
     suspend fun validationOf(customerId: String, graphId: String): AgentValidationResponse {
@@ -506,8 +541,11 @@ class GraphService(
 
     /** The same check for an agent the editor holds, saved or not, so its steps can offer earlier values before a save. Writes nothing. */
     suspend fun validationOfDraft(customerId: String, graph: EditorGraph): AgentValidationResponse {
-        val category = graph.category?.let { c -> AgentCategory.entries.firstOrNull { it.name == c.uppercase() }?.name }
-            ?: AgentCategory.CONVERSATION.name
+        val category = AgentCategory.of(
+            graph.nodes.map { it.nodeType },
+            graph.category?.let { c -> AgentCategory.entries.firstOrNull { it.name == c.uppercase() }?.name }
+                ?: AgentCategory.CONVERSATION.name,
+        )
         val result = GraphValidationService.check(
             nodeIds          = graph.nodes.map { it.nodeId },
             nodeTypeById     = graph.nodes.associate { it.nodeId to it.nodeType },
@@ -782,9 +820,7 @@ class GraphService(
         val typeById = snapshot.nodes.associate { idOf(it.nodeId) to it.nodeType }
         val nameById = snapshot.nodes.associate { idOf(it.nodeId) to it.name }
         val configById = snapshot.nodes.associate { idOf(it.nodeId) to AgentNodeIdRemap.config(it.nodeType, it.config, idMap) }
-        val category = (snapshot.category ?: current?.row?.let { categoryOf(graphId, it, ownerId) })
-            ?.let { AgentCategory.parse(it.uppercase()).name }
-            ?: AgentCategory.CONVERSATION.name
+        val category = committedCategory(graphId, ownerId, current, snapshot.category, typeById.values)
         val changed = nodeIds.filter { id ->
             val before = currentById[id]
             id in idMap.values || before == null || before.config != configById[id] || before.name != nameById[id]
@@ -1057,10 +1093,14 @@ class GraphService(
         val graphId = graphItem[GRAPH_ID_KEY]?.s() ?: ""
         // Graphs created before categories carry no attribute: derive from the
         // request-agent map when referenced (so a memory/title agent never
-        // defaults into the conversation picker), else CONVERSATION.
-        val category = graphItem[GRAPH_CATEGORY_KEY]?.s()
-            ?: requestTypeByGraphId[graphId]?.let { AgentCategory.categoryForRequestType(it)?.name }
-            ?: AgentCategory.CONVERSATION.name
+        // defaults into the conversation picker), else CONVERSATION. The
+        // steps are already read, so CODE costs no extra read.
+        val category = AgentCategory.of(
+            hydratedNodes.map { it.nodeType },
+            graphItem[GRAPH_CATEGORY_KEY]?.s()
+                ?: requestTypeByGraphId[graphId]?.let { AgentCategory.categoryForRequestType(it)?.name }
+                ?: AgentCategory.CONVERSATION.name,
+        )
         return AgentResponse(
             graphId = graphId,
             name = graphItem[GRAPH_NAME_KEY]?.s() ?: "",

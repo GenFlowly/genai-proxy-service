@@ -2,8 +2,11 @@ package com.genflowly.service
 
 import com.genflowly.DynamoDBConstants
 import com.genflowly.SYSTEM_SCOPE
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.InvalidInputException
 import com.genflowly.models.RequestAgentMapEntry
 import com.genflowly.models.RequestType
+import com.genflowly.models.api.PutCustomerRequestAgentRequest
 import com.genflowly.repository.GraphRepository
 import com.genflowly.repository.RequestAgentMapRepository
 import io.mockk.coEvery
@@ -13,6 +16,7 @@ import kotlinx.coroutines.test.runTest
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 
 class CustomerRequestAgentMapServiceTest {
@@ -66,6 +70,42 @@ class CustomerRequestAgentMapServiceTest {
         // The customer's own override rides along untouched
         assertEquals("GRP-MINE", byType[RequestType.MEMORY_EXTRACTION.name]?.entry?.graphId)
         assertNull(byType[RequestType.MEMORY_EXTRACTION.name]?.platformAgentName)
+    }
+
+    private fun graphWithSteps(owner: String, vararg nodeTypes: Pair<String, String>): Map<String, AttributeValue> {
+        coEvery { graphRepo.getCustomerGraphNodes(nodeTypes.map { it.first }) } returns nodeTypes.map { (id, type) ->
+            mapOf(
+                DynamoDBConstants.NODE_ID_KEY to AttributeValue.builder().s(id).build(),
+                DynamoDBConstants.NODE_TYPE_KEY to AttributeValue.builder().s(type).build(),
+            )
+        }
+        return graphNamed("Mine") + mapOf(
+            DynamoDBConstants.CUSTOMER_ID_KEY to AttributeValue.builder().s(owner).build(),
+            DynamoDBConstants.GRAPH_NODE_IDS_KEY to AttributeValue.builder()
+                .l(nodeTypes.map { AttributeValue.builder().s(it.first).build() }).build(),
+        )
+    }
+
+    @Test
+    fun `putEntry refuses a Code agent before writing anything`() = runTest {
+        coEvery { graphRepo.getCustomerGraph("GRP-CODE") } returns graphWithSteps("CU-1", "N1" to "CODING_AGENT")
+
+        val e = assertFailsWith<InvalidInputException> {
+            service.putEntry("CU-1", RequestType.CONVERSATION_TITLE, PutCustomerRequestAgentRequest(graphId = "GRP-CODE"))
+        }
+
+        assertEquals(AgentMessage.AGENT_CATEGORY_CODE_NOT_MAPPABLE, e.serverMessage)
+        coVerify(exactly = 0) { resolution.buildAgentFromGraph(any(), any(), any()) }
+        coVerify(exactly = 0) { mapRepo.putMapEntry(any()) }
+    }
+
+    @Test
+    fun `putEntry maps the customer's agent without a coding step`() = runTest {
+        coEvery { graphRepo.getCustomerGraph("GRP-MINE") } returns graphWithSteps("CU-1", "N1" to "RESPONSE_GENERATOR")
+
+        service.putEntry("CU-1", RequestType.CONVERSATION_TITLE, PutCustomerRequestAgentRequest(graphId = "GRP-MINE"))
+
+        coVerify { mapRepo.putMapEntry(match { it.scope == "CU-1" && it.graphId == "GRP-MINE" }) }
     }
 
     @Test

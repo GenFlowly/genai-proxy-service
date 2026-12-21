@@ -2285,6 +2285,8 @@
 "serverMessages.AGENT_NOT_FOUND" = "Agent not found";
 "serverMessages.AGENT_NODE_PRESET_MISSING" = "Node preset not found";
 "serverMessages.AGENT_CATEGORY_INVALID" = "category must be one of {{allowed}}";
+"serverMessages.AGENT_CATEGORY_CODE_NEEDS_CODING_STEP" = "Only an agent with a Coding agent step can be in the Code category.";
+"serverMessages.AGENT_CATEGORY_CODE_NOT_MAPPABLE" = "A Code agent can't do this job. Pick an agent without a Coding agent step.";
 "serverMessages.AGENT_NODE_TYPE_RETIRED" = "Node '{{nodeId}}' has node type '{{nodeType}}', which is no longer offered; it runs as an LLM Loop.";
 "serverMessages.AGENT_STEP_JUDGES_OWN_VENDOR" = "Step '{{stepId}}' judges answers from {{vendors}} on {{vendor}}, one of them. A vendor none of the answers used judges more fairly.";
 "serverMessages.AGENT_STEP_TOOL_UNKNOWN" = "Step '{{stepId}}' lists tool '{{tool}}', which doesn't exist.";

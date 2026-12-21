@@ -8,6 +8,7 @@ import com.genflowly.messages.AdminMessage
 import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.invalidInput
 import com.genflowly.messages.requireInput
+import com.genflowly.models.AgentCategory
 import com.genflowly.models.RequestAgentMapEntry
 import com.genflowly.models.RequestType
 import com.genflowly.models.mapKeyFor
@@ -18,6 +19,7 @@ import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.repository.GraphRepository
 import com.genflowly.repository.RequestAgentMapRepository
 import mu.KotlinLogging
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 
 private val logger = KotlinLogging.logger {}
 
@@ -63,8 +65,8 @@ class RequestAgentMapAdminService(
 
     /**
      * Upserts a global map entry after verifying the calling admin owns the
-     * referenced graph and that it is a usable GENERATION agent (entry node
-     * type, parseable config, existing instruction).
+     * referenced graph, that it is no Code agent, and that it is a usable
+     * GENERATION agent (entry node type, parseable config, existing instruction).
      * @throws IllegalArgumentException naming the broken link when it is not.
      */
     suspend fun putMapEntry(
@@ -85,6 +87,7 @@ class RequestAgentMapAdminService(
             AgentMessage.AGENT_GRAPH_NOT_OWNED,
             "graphId" to request.graphId
         )
+        graphRepository.requireNotCodeAgent(graphItem)
 
         // Validates the rest of the chain: GENERATION entry node → parseable
         // config → existing instruction.
@@ -107,7 +110,7 @@ class RequestAgentMapAdminService(
         // The global mapping is authoritative about what the agent powers —
         // stamp the matching category so the agent lands in the right section
         // of the Agents page and stays out of the conversation picker.
-        com.genflowly.models.AgentCategory.categoryForRequestType(requestType.name)?.let { category ->
+        AgentCategory.categoryForRequestType(requestType.name)?.let { category ->
             graphRepository.setGraphCategory(request.graphId, category.name)
         }
 
@@ -143,4 +146,15 @@ class RequestAgentMapAdminService(
         cacheVersionService.bumpSystem(CacheVersionRepository.Resource.REQUEST_AGENTS)
         logger.info { "Admin $adminCustomerId disabled the ${requestType.name} mapping" }
     }
+}
+
+/**
+ * Refuses a Code agent as the agent behind a request type: its Coding agent
+ * step runs on the person's Mac, so it is never a title, memory or persona
+ * agent. Checked before anything is written.
+ */
+internal suspend fun GraphRepository.requireNotCodeAgent(graphItem: Map<String, AttributeValue>) {
+    val nodeIds = graphItem[DynamoDBConstants.GRAPH_NODE_IDS_KEY]?.l()?.map { it.s() }.orEmpty()
+    val nodeTypes = getCustomerGraphNodes(nodeIds).map { it[DynamoDBConstants.NODE_TYPE_KEY]?.s() }
+    requireInput(!AgentCategory.hasCodingStep(nodeTypes), AgentMessage.AGENT_CATEGORY_CODE_NOT_MAPPABLE)
 }
