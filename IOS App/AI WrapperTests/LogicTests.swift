@@ -365,17 +365,50 @@ struct MarkdownSegmentTests {
         Total: about *18,690* gallons.
         """, sources: [WebSource(index: 1, title: "A", url: "https://a.test"), WebSource(index: 2, title: "B", url: "https://b.test")])
 
+    /// The same text, attribute for attribute, with a formula compared by what it draws. An
+    /// attachment only equals itself, and the math cache that hands the same one back is shared
+    /// with every test running beside this one (a logout wipe clears it) and gives way under
+    /// memory pressure.
+    private func sameText(_ a: NSAttributedString, _ b: NSAttributedString) -> Bool {
+        guard a.string == b.string else { return false }
+        func pixels(_ image: UIImage?) -> Data? { image?.cgImage?.dataProvider?.data as Data? }
+        var index = 0
+        while index < a.length {
+            var rangeA = NSRange(), rangeB = NSRange()
+            let attributesA = a.attributes(at: index, effectiveRange: &rangeA)
+            let attributesB = b.attributes(at: index, effectiveRange: &rangeB)
+            guard attributesA.count == attributesB.count else { return false }
+            for (key, value) in attributesA {
+                guard let other = attributesB[key] else { return false }
+                if let formula = value as? NSTextAttachment, let otherFormula = other as? NSTextAttachment {
+                    guard formula.bounds == otherFormula.bounds, let drawn = pixels(formula.image),
+                          drawn == pixels(otherFormula.image) else { return false }
+                } else if !(value as AnyObject).isEqual(other) {
+                    return false
+                }
+            }
+            index = min(NSMaxRange(rangeA), NSMaxRange(rangeB))
+        }
+        return true
+    }
+
+    private func sameCells(_ a: [[NSAttributedString]], _ b: [[NSAttributedString]]) -> Bool {
+        a.count == b.count && zip(a, b).allSatisfy { row, other in
+            row.count == other.count && zip(row, other).allSatisfy(sameText)
+        }
+    }
+
     private func expectSameSegments(_ actual: [MarkdownSegment], _ expected: [MarkdownSegment], _ comment: Comment) {
         #expect(actual.count == expected.count, comment)
         for (a, b) in zip(actual, expected) {
             switch (a, b) {
             case let (.text(id, text, top, bottom), .text(id2, text2, top2, bottom2)):
-                #expect(id == id2 && top == top2 && bottom == bottom2 && text.isEqual(to: text2), comment)
+                #expect(id == id2 && top == top2 && bottom == bottom2 && sameText(text, text2), comment)
             case let (.code(id, language, code, top, bottom), .code(id2, language2, code2, top2, bottom2)):
                 #expect(id == id2 && language == language2 && code == code2 && top == top2 && bottom == bottom2, comment)
             case let (.table(id, table, top, bottom), .table(id2, table2, top2, bottom2)):
                 #expect(id == id2 && top == top2 && bottom == bottom2 && table.alignments == table2.alignments
-                    && table.header == table2.header && table.rows == table2.rows && table.labels == table2.labels, comment)
+                    && sameCells([table.header, table.labels] + table.rows, [table2.header, table2.labels] + table2.rows), comment)
             case let (.math(id, latex, top, bottom), .math(id2, latex2, top2, bottom2)):
                 #expect(id == id2 && latex == latex2 && top == top2 && bottom == bottom2, comment)
             default:
@@ -445,12 +478,14 @@ struct MarkdownSegmentTests {
 
     @Test(arguments: [streamedReply, trickyReply, mathReply])
     func everyStreamedPrefixParsesAsTheWholeDocumentWould(text: String) {
-        for options in [Self.reply, MarkdownParser.Options()] {
-            var end = text.startIndex
-            while end < text.endIndex {
-                end = text.index(after: end)
-                let prefix = String(text[..<end])
-                expectSameSegments(MarkdownParser.segments(for: prefix, options: options), MarkdownParser.build(prefix, options: options), "\(prefix.count) characters")
+        MarkdownParser.withOwnCache {
+            for options in [Self.reply, MarkdownParser.Options()] {
+                var end = text.startIndex
+                while end < text.endIndex {
+                    end = text.index(after: end)
+                    let prefix = String(text[..<end])
+                    expectSameSegments(MarkdownParser.segments(for: prefix, options: options), MarkdownParser.build(prefix, options: options), "\(prefix.count) characters")
+                }
             }
         }
     }
