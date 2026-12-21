@@ -1,12 +1,13 @@
 import React from 'react';
 import { render, act } from '@testing-library/react';
-import { MemoryRouter, useLocation } from 'react-router';
+import { MemoryRouter, useLocation, useNavigationType } from 'react-router';
 import { ConversationProvider, useConversation } from '../../context/ConversationContext';
 import { generateTextStream } from '../../services/generateTextStreamService';
 import { createConversationTitle } from '../../services/createConversationTitleService';
 import { forkConversation } from '../../services/conversationHistoryService';
 import { CONVERSATION_LIST_CHANGED_EVENT } from '../../constants/events';
 import { customerAgentsCache } from '../../services/defaultsCacheService';
+import { getConversation } from '../../services/conversationService';
 
 const mockAuth = { customerId: 'user123' };
 jest.mock('../../context/AuthContext', () => ({
@@ -50,14 +51,20 @@ jest.mock('../../services/createConversationTitleService');
 const mockGenerate = generateTextStream as jest.Mock;
 const mockCreateTitle = createConversationTitle as jest.Mock;
 const mockFork = forkConversation as jest.Mock;
+const mockGetConversation = getConversation as jest.Mock;
 
 const Tester = () => {
     const conversation = useConversation();
     const location = useLocation();
+    const navigationType = useNavigationType();
     return (
         <div>
             <div data-testid="path">{location.pathname}</div>
+            <div data-testid="navigation">{navigationType}</div>
             <div data-testid="space">{conversation.conversationSpace ?? 'none'}</div>
+            <div data-testid="withheld">{String(conversation.contentWithheld)}</div>
+            <div data-testid="blocks">{conversation.conversationBlockList.length}</div>
+            <button data-testid="load" onClick={() => conversation.loadConversation('c-9')}>load</button>
             <button data-testid="stream" onClick={() => conversation.generateResponsesStream('conv-default', 'Fix the build')}>stream</button>
             <button data-testid="reset" onClick={() => conversation.resetConversation()}>reset</button>
             <button data-testid="fork" onClick={() => conversation.forkConversation?.('msg-1')}>fork</button>
@@ -184,6 +191,86 @@ describe('ConversationContext on Build', () => {
             expect(mockGenerate).not.toHaveBeenCalled();
             expect(mockShowToast).toHaveBeenCalledWith(expect.stringContaining('Code agent'));
             expect(getByTestId('path')).toHaveTextContent(/^\/build$/);
+        });
+    });
+
+    describe('a conversation opened on the other space\'s page', () => {
+        const MAC_APP = 'Mozilla/5.0 Chrome/156.0.0.0 Safari/537.36 GenflowlyDesktop/0.1.0 runner/7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
+        let userAgent: jest.SpyInstance | undefined;
+        afterEach(() => userAgent?.mockRestore());
+        const inMacApp = () => {
+            userAgent = jest.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(MAC_APP);
+        };
+        const loaded = (overrides: Record<string, unknown>) => mockGetConversation.mockResolvedValue({
+            conversationId: 'c-9',
+            blocks: [{ conversationBlockId: 'b1', prompt: 'Hi', responseMessages: [], isLoading: false, status: 'resolved' }],
+            title: 'T',
+            role: 'OWNER',
+            pendingRuns: [],
+            space: 'chat',
+            contentWithheld: false,
+            ...overrides,
+        });
+
+        test('in the Mac app, /chat/:id of a build conversation becomes /build/:id', async () => {
+            inMacApp();
+            loaded({ space: 'build' });
+            const { getByTestId } = renderAt('/chat/c-9');
+
+            await act(async () => { getByTestId('load').click(); });
+
+            expect(getByTestId('path')).toHaveTextContent(/^\/build\/c-9$/);
+            expect(getByTestId('navigation')).toHaveTextContent('REPLACE');
+            expect(getByTestId('space')).toHaveTextContent('build');
+            expect(getByTestId('blocks')).toHaveTextContent('1');
+        });
+
+        test('in the Mac app, /build/:id of a chat conversation becomes /chat/:id', async () => {
+            inMacApp();
+            loaded({ space: 'chat' });
+            const { getByTestId } = renderAt('/build/c-9');
+
+            await act(async () => { getByTestId('load').click(); });
+
+            expect(getByTestId('path')).toHaveTextContent(/^\/chat\/c-9$/);
+            expect(getByTestId('navigation')).toHaveTextContent('REPLACE');
+        });
+
+        test('a chat conversation under /chat/:id stays as it is', async () => {
+            inMacApp();
+            loaded({ space: 'chat' });
+            const { getByTestId } = renderAt('/chat/c-9');
+
+            await act(async () => { getByTestId('load').click(); });
+
+            expect(getByTestId('path')).toHaveTextContent(/^\/chat\/c-9$/);
+            expect(getByTestId('navigation')).toHaveTextContent('POP');
+            expect(getByTestId('withheld')).toHaveTextContent('false');
+        });
+
+        test("in the Mac app, a load that lands after leaving the conversation's page moves nothing", async () => {
+            inMacApp();
+            loaded({ space: 'build' });
+            const { getByTestId } = renderAt('/memory');
+
+            await act(async () => { getByTestId('load').click(); });
+
+            expect(getByTestId('path')).toHaveTextContent(/^\/memory$/);
+        });
+
+        test('in a browser, a build conversation stays put with its content withheld, until New Chat', async () => {
+            loaded({ space: 'build', contentWithheld: true, blocks: [] });
+            const { getByTestId } = renderAt('/chat/c-9');
+
+            await act(async () => { getByTestId('load').click(); });
+
+            expect(getByTestId('path')).toHaveTextContent(/^\/chat\/c-9$/);
+            expect(getByTestId('withheld')).toHaveTextContent('true');
+            expect(getByTestId('space')).toHaveTextContent('build');
+            expect(getByTestId('blocks')).toHaveTextContent('0');
+
+            await act(async () => { getByTestId('reset').click(); });
+            expect(getByTestId('withheld')).toHaveTextContent('false');
         });
     });
 });

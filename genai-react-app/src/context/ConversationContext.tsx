@@ -1,6 +1,6 @@
 // src/context/ConversationContext.tsx
 import React, { createContext, useContext, useState, ReactNode, useRef, useEffect, useCallback, useMemo } from 'react'
-import { useNavigate } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 import { AIVendor } from '../constants/vendors'
 import { useAuth } from './AuthContext'
 import { AIConfig, useAI } from './AIContext'
@@ -28,15 +28,18 @@ import { createConversationTitle } from '../services/createConversationTitleServ
 import { forkConversation as forkConversationApi, markConversationRead } from '../services/conversationHistoryService'
 import { CONVERSATION_FORKED_EVENT, CONVERSATION_LIST_CHANGED_EVENT, ConversationListChange } from '../constants/events'
 import { Space } from '../models/conversationHistory.models'
-import { spacePath, useSpace } from '../hooks/useSpace'
+import { spaceOf, spacePath } from '../hooks/useSpace'
 import { effectiveSpaceAgentId, spaceAgents } from '../hooks/useSpaceAgents'
 import { customerAgentsCache } from '../services/defaultsCacheService'
+import { isDesktopApp } from '../utils/desktopApp'
 import i18n from '../i18n'
 
 /** The library's conversation surface, plus what only this app knows about the conversation. */
 export interface AppConversationContext extends IConversationContext {
     /** The space of the conversation on screen; null for a new chat, which takes its page's. */
     conversationSpace: Space | null
+    /** The server kept the conversation's messages back: a build conversation outside the Mac app. */
+    contentWithheld: boolean
 }
 
 const ConversationContext = createContext<AppConversationContext | undefined>(undefined)
@@ -177,9 +180,12 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
     const navigate = useNavigate()
     // The page's space. A turn's whole run reads the one of the render it
     // started from, so its navigations stay on that page.
-    const space = useSpace()
+    const { pathname } = useLocation()
+    const space = spaceOf(pathname)
     const spaceRef = useRef(space)
     spaceRef.current = space
+    const pathnameRef = useRef(pathname)
+    pathnameRef.current = pathname
 
     // The agent the page's chats run: Chat's pick (null follows the server's
     // default), or on Build the Code agent its picker shows, out of the agents
@@ -194,6 +200,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
 
     const [conversationId, setConversationId] = useState<string>('')
     const [conversationSpace, setConversationSpace] = useState<Space | null>(null)
+    const [contentWithheld, setContentWithheld] = useState(false)
     const [activeBlockId, setActiveBlockId] = useState<string>('')
     const [conversationTitle, setConversationTitle] = useState<string | null>(null)
     const [conversationRole, setConversationRole] = useState<'OWNER' | 'EDIT' | 'VIEW'>('OWNER')
@@ -496,8 +503,18 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             const data = await getConversation(token, id)
 
             if (data && data.blocks) {
+                const loadedSpace = data.space ?? 'chat'
+                // In the Mac app a conversation opens on its own space's page,
+                // when it was asked for on the other's. Same tick as the state
+                // below, so it never renders there.
+                const onOtherPage = loadedSpace !== spaceRef.current
+                    && pathnameRef.current === spacePath(spaceRef.current, data.conversationId)
+                if (onOtherPage && isDesktopApp(navigator.userAgent)) {
+                    navigate(spacePath(loadedSpace, data.conversationId), { replace: true })
+                }
                 setConversationId(data.conversationId)
-                setConversationSpace(data.space ?? 'chat')
+                setConversationSpace(loadedSpace)
+                setContentWithheld(!!data.contentWithheld)
                 setConversationBlockList(data.blocks)
                 setConversationRole(data.role)
                 if (token && data.role === 'OWNER') {
@@ -738,6 +755,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         conversationIdRef.current = ''
         setConversationId('')
         setConversationSpace(null)
+        setContentWithheld(false)
         // A fresh block id: the left chat's editor would otherwise stay mounted
         // for the new chat, still holding the prompt it sent.
         setConversationBlockList([
@@ -1583,6 +1601,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         conversationBlockList,
         conversationId,
         conversationSpace,
+        contentWithheld,
         activeBlockId,
         setActiveBlockId,
         systemPrompt,
@@ -1612,6 +1631,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         conversationBlockList,
         conversationId,
         conversationSpace,
+        contentWithheld,
         activeBlockId,
         systemPrompt,
         setSystemPrompt,

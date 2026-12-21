@@ -23,6 +23,7 @@ import NewChatProjectHint from './NewChatProjectHint'
 import InstructionChip from './InstructionChip'
 import ConversationNote from './ConversationNote'
 import { memoryPath, memoryInferencePath } from '../../../../pages/MemoryPage/memoryPaths'
+import { serverMessageText } from '../../../../utils/serverMessage'
 
 /**
  * Adapter between the app's contexts/services and the shared
@@ -131,6 +132,16 @@ export default function ConversationListWidget() {
         composer,
         runRequests,
     ])
+
+    // A build conversation outside the Mac app: the server sent none of it, and
+    // nothing of it shows (no turns, no thinking panel, no composer)
+    if (conversation.contentWithheld) {
+        return (
+            <ConversationNote data-testid="conversation-opens-in-mac-app">
+                {serverMessageText({ code: 'CONVERSATION_OPENS_IN_MAC_APP' })}
+            </ConversationNote>
+        )
+    }
 
     const codeAgentNote = codeAgentNeeded && (
         <ConversationNote data-testid="conversation-code-agent-needed"><CodeAgentNeeded /></ConversationNote>

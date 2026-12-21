@@ -3,6 +3,7 @@ import { render, screen, fireEvent, act } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import ConversationListWidget from '../../../../../components/widgets/CenterWidgets/ConversationListWidget/ConversationListWidget'
+import i18n from '../../../../../i18n'
 
 let mockWidgetValue: any = null
 jest.mock('@genflowly/component-library', () => ({
@@ -161,6 +162,32 @@ describe('ConversationListWidget', () => {
             expect(screen.getByTestId('widget')).toBeInTheDocument()
             expect(mockWidgetValue.composer.canCompose).toBe(false)
             expect(screen.getByTestId('conversation-code-agent-needed')).toBeInTheDocument()
+        })
+    })
+
+    describe('a build conversation outside the Mac app', () => {
+        // The server message's text comes with its code (CONVERSATION_OPENS_IN_MAC_APP);
+        // added here only while this tree doesn't carry it yet
+        const key = 'serverMessages.CONVERSATION_OPENS_IN_MAC_APP'
+        beforeAll(() => {
+            if (!i18n.exists(key)) i18n.addResource('en', 'translation', key, 'Open in Unbiase Code.')
+        })
+
+        test('shows only the note: no turns, no thinking panel, no composer', () => {
+            mockConversation.mockReturnValue({
+                conversationId: 'c-9',
+                conversationBlockList: [],
+                conversationRole: 'OWNER',
+                conversationSpace: 'build',
+                contentWithheld: true,
+            })
+            mockCodeAgentNeeded = true
+            renderWidget('/chat')
+
+            expect(screen.getByTestId('conversation-opens-in-mac-app')).toHaveTextContent(/^Open in Unbiase Code\.$/)
+            expect(screen.queryByTestId('widget-provider')).not.toBeInTheDocument()
+            expect(screen.queryByTestId('widget')).not.toBeInTheDocument()
+            expect(screen.queryByTestId('conversation-code-agent-needed')).not.toBeInTheDocument()
         })
     })
 })
