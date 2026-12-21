@@ -1112,6 +1112,15 @@
 "settingsPage.toolsSettings.loginFirstToast" = "Please log in first.";
 "settingsPage.toolsSettings.maxCharsHelp" = "Longer responses are cut off at this length before the assistant sees them.";
 "settingsPage.toolsSettings.maxCharsHint" = "Maximum characters";
+"settingsPage.toolsSettings.mcpActivateHelp" = "An MCP server can be turned on once a test has passed.";
+"settingsPage.toolsSettings.mcpApprovedTools_one" = "{{count}} tool approved when it was connected";
+"settingsPage.toolsSettings.mcpApprovedTools_other" = "{{count}} tools approved when it was connected";
+"settingsPage.toolsSettings.mcpClose" = "Close";
+"settingsPage.toolsSettings.mcpServerAddress" = "Server address";
+"settingsPage.toolsSettings.mcpTest" = "Test";
+"settingsPage.toolsSettings.mcpTestFailed" = "The test didn't pass.";
+"settingsPage.toolsSettings.mcpTestHelp" = "Connects to the server and checks it still offers the approved tools. Nothing is called.";
+"settingsPage.toolsSettings.mcpTestPassed" = "The server answered, and it offers the approved tools.";
 "settingsPage.toolsSettings.methodHint" = "Method";
 "settingsPage.toolsSettings.modelTextChars" = "{{chars}} characters";
 "settingsPage.toolsSettings.modelTextTitle" = "3. Exactly what the assistant receives";

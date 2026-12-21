@@ -75,6 +75,8 @@ struct CustomerTool: Codable, Equatable, Identifiable {
     var originRef: String?
     /// ISO-8601, when the server last recorded a passing dry run of this definition; empty before one.
     var lastDryRunAt: String?
+    /// An MCP connector's approved tools (JSON: `[{name, description, inputSchema}]`); empty for others.
+    var discoveredTools: String?
     var createdAt: String?
     var updatedAt: String?
     var id: String { name }
@@ -92,6 +94,9 @@ struct UpsertCustomerToolRequest: Codable, Equatable {
     var origin: String
     var originRef: String
     var lastDryRunAt: String
+    /// An MCP connector's approved tools; a save without them would drop them. Left out of an
+    /// HTTP tool's request.
+    var discoveredTools: String? = nil
 }
 
 struct ListCustomerToolsResponse: Codable { var tools: [CustomerTool] }
