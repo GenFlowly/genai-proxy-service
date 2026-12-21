@@ -75,7 +75,9 @@ struct ChatView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            if isFreshChat {
+            if conversation.opensInMacApp {
+                opensInMacAppNote
+            } else if isFreshChat {
                 VStack(spacing: 0) {
                     // Above the composer, never over it: the keyboard shrinks the page, not the composer
                     if let projectName = conversation.pendingProjectName(in: history.projects) {
@@ -150,6 +152,18 @@ struct ChatView: View {
         let vendors = auth.aiVendorAPIKeyStatusList.filter(\.isValid).map { AIVendor(rawValue: $0.aiVendor) }
         await ai.fetchModels(token: token, vendors: vendors)
         await ai.fetchAgents(token: token, version: auth.cacheVersions?["agents"])
+    }
+
+    /// A build conversation in place of itself: no messages and no composer.
+    private var opensInMacAppNote: some View {
+        Text(serverMessageText(ConversationStore.opensInMacAppNote))
+            .webText(15, lineHeight: 22.5)
+            .foregroundStyle(AppTheme.textMuted)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("conversation-opens-in-mac-app")
     }
 
     /// A browser's viewport ends above the home indicator. Here the conversation's end stops

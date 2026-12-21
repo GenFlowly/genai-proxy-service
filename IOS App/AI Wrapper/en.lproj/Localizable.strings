@@ -31,6 +31,7 @@
 "agentsPage.agentsPage.retry" = "Retry";
 "agentsPage.agentsPage.title" = "Agents";
 "agentsPage.agentsPage.createAgent" = "Create agent";
+"agentsPage.categories.code" = "Code";
 "agentsPage.categories.conversation" = "Conversation";
 "agentsPage.categories.instructions" = "Instructions";
 "agentsPage.categories.memory" = "Memory";
@@ -222,6 +223,7 @@
 "agentsPage.nodeConfigEditor.thinkingHint_generic" = "Applied to whichever model serves this node at request time; models without thinking controls ignore it.";
 "agentsPage.nodeConfigEditor.thinkingHint_unsupported" = "This model has no thinking controls — the setting is ignored.";
 "agentsPage.nodeConfigEditor.versionControlAriaLabel" = "Instruction version";
+"agentsPage.nodeTypes.codingAgent" = "Coding agent";
 "agentsPage.nodeTypes.queryAnalyzer" = "Query Analyzer";
 "agentsPage.nodeTypes.queryRewriter" = "Query Rewriter";
 "agentsPage.nodeTypes.reflectiveGenerator" = "Reflective Generator";

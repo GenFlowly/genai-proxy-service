@@ -131,7 +131,8 @@ final class AIStore: ObservableObject {
 
     // MARK: - Agents (conversation agent picker)
 
-    /// CONVERSATION agents the picker lists (own + System), excluding internal flows.
+    /// CONVERSATION agents the picker and the default-agent setting list (own + System),
+    /// excluding internal flows and Code agents.
     var conversationAgents: [Agent] {
         agents.filter { $0.requestType == nil && $0.resolvedCategory == .conversation }
     }
@@ -199,14 +200,15 @@ final class AIStore: ObservableObject {
     }
 
     /// A stale pick (agent deleted since last visit) falls back to the graph defaults
-    /// rather than sending a graphId the server will reject.
+    /// rather than sending a graphId the server will reject. So does a Code agent picked before
+    /// Code was its own category: it runs only on the Mac app's Build page.
     private func dropStaleAgentPick() {
+        guard let selectedAgentId else { return }
         let list = conversationAgents
-        guard !list.isEmpty else { return }
-        if let selectedAgentId, !list.contains(where: { $0.graphId == selectedAgentId }) {
-            self.selectedAgentId = nil
-            persistSelections()
-        }
+        let isCodeAgent = agents.contains { $0.graphId == selectedAgentId && $0.resolvedCategory == .code }
+        guard isCodeAgent || (!list.isEmpty && !list.contains { $0.graphId == selectedAgentId }) else { return }
+        self.selectedAgentId = nil
+        persistSelections()
     }
 
     /// Picking an agent makes it the default — stored locally and pushed to the account

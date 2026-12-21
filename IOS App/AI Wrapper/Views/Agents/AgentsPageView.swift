@@ -18,6 +18,7 @@ struct NodeTypeMeta {
         case "RESULT_RANKER": return .init(icon: "📊", label: L("agentsPage.nodeTypes.resultRanker"), hex: "#f39c12")
         case "RESPONSE_GENERATOR": return .init(icon: "💬", label: L("agentsPage.nodeTypes.responseGenerator"), hex: "#e74c3c")
         case "RESPONSE_GENERATOR_WITH_REFLECTION": return .init(icon: "🪞", label: L("agentsPage.nodeTypes.reflectiveGenerator"), hex: "#e67e22")
+        case Agent.codingAgentNodeType: return .init(icon: "💻", label: L("agentsPage.nodeTypes.codingAgent"), hex: "#C2189F")
         default: return .init(icon: "⚙️", label: nodeType, hex: "#6b7280")
         }
     }
@@ -27,18 +28,21 @@ extension AgentCategory {
     var labelKey: String {
         switch self {
         case .conversation: return "agentsPage.categories.conversation"
+        case .code: return "agentsPage.categories.code"
         case .memory: return "agentsPage.categories.memory"
         case .titleCreator: return "agentsPage.categories.titleCreator"
         case .instructions: return "agentsPage.categories.instructions"
         }
     }
 
-    var menuIcon: String {
+    /// The web's icon for the category, or an SF Symbol where the app's icon set has none.
+    var menuIcon: Image {
         switch self {
-        case .conversation: return "chat-bubble"
-        case .memory: return "brain"
-        case .titleCreator: return "tag"
-        case .instructions: return "document-text"
+        case .conversation: return Image("chat-bubble")
+        case .code: return Image(systemName: "chevron.left.forwardslash.chevron.right")
+        case .memory: return Image("brain")
+        case .titleCreator: return Image("tag")
+        case .instructions: return Image("document-text")
         }
     }
 }
@@ -363,7 +367,13 @@ struct AgentsMenuContent: View {
         let count = ai.agents.filter { $0.resolvedCategory == category }.count
         return Button { router.agentsCategory = category } label: {
             HStack(spacing: 8) {
-                WebIcon(name: category.menuIcon, size: 18, color: AppTheme.textMuted)
+                category.menuIcon
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 18, height: 18)
+                    .foregroundStyle(AppTheme.textMuted)
+                    .accessibilityHidden(true)
                 Text(L(category.labelKey))
                     .sidebarRowText(.directory, active: active)
                     .lineLimit(1)

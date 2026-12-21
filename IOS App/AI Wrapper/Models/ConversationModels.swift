@@ -203,6 +203,12 @@ enum ConversationRole: String, Codable {
     case view = "VIEW"
 }
 
+/// Where a conversation lives: Chat, or the Mac app's Build page.
+enum ConversationSpace: String, Codable {
+    case chat
+    case build
+}
+
 /// Parses server timestamps: every backend time is UTC, some without a zone suffix
 /// (timeUtils.parseServerDate).
 enum ServerDate {

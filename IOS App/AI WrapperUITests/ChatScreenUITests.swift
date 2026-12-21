@@ -423,4 +423,24 @@ final class ChatScreenUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(hint.frame.minY, header.frame.maxY)
         XCTAssertLessThanOrEqual(hint.frame.maxY, editor.frame.minY)
     }
+
+    /// UA-324: a build conversation opened by link shows only that it opens in the Mac app: no
+    /// messages and no composer.
+    @MainActor
+    func testABuildConversationShowsOnlyThatItOpensInTheMacApp() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--mock-build-conversation", "--ui-testing"]
+        app.launch()
+        let note = app.staticTexts["conversation-opens-in-mac-app"]
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        XCTAssertEqual(note.label, "Open in Unbiase Code.")
+        XCTAssertEqual(app.staticTexts["mobile-header-title"].label, "Fix the build")
+        XCTAssertFalse(app.textViews.firstMatch.exists, "a composer shows")
+        XCTAssertFalse(element(app.buttons, labelled: "Generate").exists)
+        XCTAssertFalse(app.buttons["mobile-header-pill"].exists, "an Outline opens")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "build-conversation-light"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
 }

@@ -44,6 +44,12 @@ enum ConversationService {
 
     /// The conversation as the app shows it, from what the server returned.
     static func result(conversationId: String, backend: BackendGetConversationResponse) -> GetConversationResult {
+        if backend.contentWithheld || backend.space == .build {
+            return GetConversationResult(
+                conversationId: conversationId, blocks: [], title: backend.title, instructionId: nil,
+                role: backend.role ?? .owner, pendingRunId: nil, pendingRuns: [], opensInMacApp: true
+            )
+        }
         var pendingRuns: [PendingRunRef] = []
         let blocks: [ConversationBlock] = backend.items.enumerated().map { index, item in
             var responses: [Message] = []
