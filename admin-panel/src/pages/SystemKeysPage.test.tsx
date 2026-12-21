@@ -4,7 +4,9 @@ import { clearEtagCache } from '../api/client'
 import { shortDate } from '../lib/format'
 import { adminRoutes, keyList, openaiFreeKey, systemKey, voyageFreeKey } from '../test/fixtures'
 import { callsTo, failure, mockApi, pending } from '../test/fetchMock'
+import { positionedAncestor } from '../test/layout'
 import { renderApp } from '../test/renderApp'
+import table from '../components/AdminTable.module.css'
 
 const LLM_KEYS = 'GET /api/v1/admin/system-api-keys?kind=LLM'
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -138,6 +140,24 @@ describe('the LLM keys page', () => {
         expect(callsTo(fetchMock, 'POST', `/api/v1/admin/system-api-keys/${xaiInvalid.keyId}/rotate`)[0].body).toEqual({ apiKey: 'xai-new-key-123456', graceDays: 7 })
         expect(await screen.findByText('xai-free-02 is active. xai-free-01 is retired.')).toBeInTheDocument()
         await waitFor(() => expect(screen.queryByTestId(`rotate-form-${xaiInvalid.keyId}`)).not.toBeInTheDocument())
+    })
+
+    it('scrolls only a wide key table sideways, never the card that holds the Add and Rotate forms', async () => {
+        mockApi(routes())
+        const { user } = renderApp('/system-api-keys')
+
+        const openai = await screen.findByTestId('vendor-card-openai')
+        const keyTable = within(openai).getByRole('table')
+        const scrollBox = keyTable.parentElement as HTMLElement
+        expect(scrollBox).toHaveClass(table.scroll)
+        expect(getComputedStyle(scrollBox).overflowX).toBe('auto')
+        // The hidden Actions header is laid out against the scroll box, so it can't widen the card
+        expect(positionedAncestor(within(keyTable).getByText('Actions'))).toBe(scrollBox)
+
+        await user.click(within(openai).getByTestId('add-key-openai'))
+        expect(scrollBox).not.toContainElement(within(openai).getByTestId('add-key-form'))
+        await user.click(within(openai).getByTestId(`key-primary-${openaiFreeKey.keyId}`))
+        expect(scrollBox).not.toContainElement(within(openai).getByTestId(`rotate-form-${openaiFreeKey.keyId}`))
     })
 
     it('rotates an active key with the grace period picked, keeping its tier and lock', async () => {

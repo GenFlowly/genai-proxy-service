@@ -1,5 +1,12 @@
 /* The boards' data table: muted uppercase headers, hairlines between rows, figures on the right. */
+
+/*
+ * A wide table scrolls sideways in this box and nowhere else. The box is the containing block of
+ * the table's absolutely positioned parts (a visually hidden header label): laid out against the
+ * card instead, they would widen it and let a focused form field scroll the whole card.
+ */
 .scroll {
+    position: relative;
     overflow-x: auto;
 }
 

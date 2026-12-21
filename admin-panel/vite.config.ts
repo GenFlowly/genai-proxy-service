@@ -22,7 +22,8 @@ export default defineConfig({
     test: {
         environment: 'jsdom',
         setupFiles: ['./src/test/setup.ts'],
-        css: false,
+        // The table stylesheet is applied, so tests can check what keeps a wide table scrolling in its own box
+        css: { include: [/AdminTable\.module\.css$/] },
         restoreMocks: true,
         unstubGlobals: true,
     },
