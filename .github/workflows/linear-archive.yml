@@ -1,0 +1,86 @@
+name: Linear Archive
+
+# Linear's free plan caps a workspace at 250 issues and has no auto-archive, so
+# every 6 hours this archives each closed issue: Done, Canceled and Duplicate
+# (state types "completed", "canceled" and "duplicate"). Archived issues stay in
+# the team's archive and can be restored from there. A run with nothing to
+# archive succeeds; a run where any archive fails is marked failed.
+#
+# Reads the LINEAR_API_KEY secret (a Linear personal API key). The repo is
+# public, so the log names issue identifiers only. Scheduled workflows run from
+# the default branch only.
+on:
+  schedule:
+    - cron: '0 */6 * * *'   # every 6 hours (00/06/12/18 UTC)
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  archive:
+    name: Archive closed issues
+    runs-on: ubuntu-latest
+    environment: development
+    timeout-minutes: 10
+    steps:
+      - name: Archive closed issues
+        env:
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+        shell: python
+        run: |
+          import json, os, sys, urllib.error, urllib.request
+
+          KEY = os.environ.get("LINEAR_API_KEY", "")
+          if not KEY:
+              sys.exit("The LINEAR_API_KEY secret is not set.")
+
+          def gql(query, variables):
+              req = urllib.request.Request(
+                  "https://api.linear.app/graphql", method="POST",
+                  data=json.dumps({"query": query, "variables": variables}).encode(),
+                  headers={"Authorization": KEY, "Content-Type": "application/json"})
+              try:
+                  with urllib.request.urlopen(req, timeout=60) as r:
+                      out = json.load(r)
+              except urllib.error.HTTPError as e:
+                  raise RuntimeError(f"HTTP {e.code}: {e.read().decode(errors='replace')[:400]}")
+              if out.get("errors"):
+                  raise RuntimeError(json.dumps(out["errors"])[:400])
+              return out["data"]
+
+          LIST = """query($after: String) {
+            issues(first: 100, after: $after,
+                   filter: {state: {type: {in: ["completed", "canceled", "duplicate"]}}}) {
+              nodes { id identifier }
+              pageInfo { hasNextPage endCursor } } }"""
+          ARCHIVE = "mutation($id: String!) { issueArchive(id: $id) { success } }"
+
+          try:
+              issues, after = [], None
+              while True:
+                  page = gql(LIST, {"after": after})["issues"]
+                  issues += page["nodes"]
+                  if not page["pageInfo"]["hasNextPage"]:
+                      break
+                  after = page["pageInfo"]["endCursor"]
+          except RuntimeError as e:
+              sys.exit(f"Listing closed issues failed: {e}")
+
+          if not issues:
+              print("Nothing to archive.")
+              sys.exit(0)
+
+          failed = []
+          for issue in issues:
+              try:
+                  ok = gql(ARCHIVE, {"id": issue["id"]})["issueArchive"]["success"]
+              except RuntimeError as e:
+                  ok = False
+                  print(f"{issue['identifier']}: {e}")
+              print(f"{issue['identifier']} {'archived' if ok else 'NOT archived'}")
+              if not ok:
+                  failed.append(issue["identifier"])
+
+          print(f"Archived {len(issues) - len(failed)} of {len(issues)}.")
+          if failed:
+              sys.exit(f"Not archived: {', '.join(failed)}")
