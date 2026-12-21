@@ -181,6 +181,16 @@ export class LambdaStack extends cdk.Stack {
             }
         };
 
+        // Each Milvus call a lambda makes for a customer is counted in their
+        // CustomerAIUsage rollup (encoding_library.utils.usage_tracking
+        // record_vector_db_op): one UpdateItem ADDing to the op's opCount.
+        // create-and-store and the batch poller have it through their
+        // read-write grant for embedding usage.
+        const vectorDbUsageEnv = { CUSTOMER_API_USAGE_TABLE: props.customerApiUsageTableName };
+        const grantVectorDbUsage = (fn: lambda.IFunction) => {
+            customerApiUsageTable.grant(fn, 'dynamodb:UpdateItem');
+        };
+
         // Drives each lambda's log level and user-content gating — see
         // genai-proxy-server/development.md "Logging policy".
         const appEnv = { APP_ENV: props.stage === STAGES.PROD ? 'production' : 'development' };
@@ -482,12 +492,14 @@ export class LambdaStack extends cdk.Stack {
                 ...appEnv,
                 CUSTOMER_VECTOR_DB_CONFIG_TABLE: props.customerVectorDBConfigTableName,
                 ...platformVectorDbEnv,
+                ...vectorDbUsageEnv,
             },
         });
 
         customerProfileTable.grantReadData(this.createCollectionsLambda);
         customerVectorDBConfigTable.grantReadData(this.createCollectionsLambda);
         grantPlatformVectorDb(this.createCollectionsLambda, false);
+        grantVectorDbUsage(this.createCollectionsLambda);
         this.createCollectionsLambda.addToRolePolicy(new iam.PolicyStatement({
             actions: ['kms:Decrypt'],
             resources: ['*'], 
@@ -516,12 +528,14 @@ export class LambdaStack extends cdk.Stack {
                 CUSTOMER_VECTOR_DB_CONFIG_TABLE: props.customerVectorDBConfigTableName,
                 PURGE_ALLOWED_CLIENT_IDS: props.purgeAllowedClientIds || '',
                 ...platformVectorDbEnv,
+                ...vectorDbUsageEnv,
             },
         });
 
         customerProfileTable.grantReadData(this.purgeVectorsLambda);
         customerVectorDBConfigTable.grantReadData(this.purgeVectorsLambda);
         grantPlatformVectorDb(this.purgeVectorsLambda, false);
+        grantVectorDbUsage(this.purgeVectorsLambda);
         this.purgeVectorsLambda.addToRolePolicy(new iam.PolicyStatement({
             actions: ['kms:Decrypt'],
             resources: ['*'],
