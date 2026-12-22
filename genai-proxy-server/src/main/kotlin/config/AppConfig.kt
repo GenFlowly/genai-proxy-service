@@ -53,6 +53,13 @@ data class AppConfig(
      * cluster's endpoint may have; null keeps Zilliz Cloud's (ZillizRestClient).
      */
     val vectorDbHostSuffixes: List<String>? = null,
+    /**
+     * CONTEXT_BUDGET_TOKEN_CAP: caps the thread budget B of every model at
+     * this many tokens, so a test stack reaches the snapshot pin in a few
+     * turns. Unset in deployed environments: each model's catalog window
+     * sets B.
+     */
+    val contextBudgetTokenCap: Int? = null,
 ) {
     val isProduction: Boolean get() = environment == "production"
 
@@ -98,6 +105,7 @@ data class AppConfig(
             customerClassMigration = System.getenv("CUSTOMER_CLASS_MIGRATION"),
             paygoEnabled = System.getenv("PAYGO_ENABLED")?.trim().equals("true", ignoreCase = true),
             vectorDbHostSuffixes = envList("PLATFORM_VECTOR_DB_HOST_SUFFIXES").toList().takeIf { it.isNotEmpty() },
+            contextBudgetTokenCap = System.getenv("CONTEXT_BUDGET_TOKEN_CAP")?.trim()?.toIntOrNull()?.takeIf { it > 0 },
         )
 
         private fun auth0ManagementFromEnv(): Auth0ManagementConfig? {

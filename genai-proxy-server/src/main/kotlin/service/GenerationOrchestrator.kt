@@ -15,13 +15,13 @@ import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.models.retrieval.NdjsonFramer
 import com.genflowly.models.retrieval.mergeGeneratedArtifacts
 import com.genflowly.models.retrieval.parseGeneratedArtifacts
-import com.genflowly.models.retrieval.toConversationMessage
 import com.genflowly.models.retrieval.toFileRefs
 import com.genflowly.models.retrieval.toImageRefs
 import com.genflowly.models.retrieval.toPayloadToolResults
 import com.genflowly.models.retrieval.toPayloadTools
 import com.genflowly.models.retrieval.toResultsJson
 import com.genflowly.config.AppConfig
+import com.genflowly.providers.ContextWindowPayload
 import com.genflowly.providers.MemoryContext
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.RunsClient
@@ -38,6 +38,8 @@ import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AttachmentRef
+import com.genflowly.models.ContextSettings
+import com.genflowly.models.retrieval.ConversationMessage
 import com.genflowly.models.Message
 import com.genflowly.models.toCredentialKey
 import com.genflowly.models.toProviderString
@@ -92,6 +94,10 @@ class GenerationOrchestrator(
     private val chatKeys: ChatKeyResolver = ChatKeyResolver(customerCredentialsService),
     /** Which space each turn's agent runs in: a Code agent's conversations are on the Build page. */
     private val agentSpaces: AgentSpaces = AgentSpaces(graphRepository),
+    /** Builds each turn's thread within the model's budget behind a pinned snapshot, and folds new turns into snapshots. */
+    private val contextSnapshots: ContextSnapshotService? = null,
+    /** A test stack's ceiling on every model's thread budget (AppConfig.contextBudgetTokenCap). */
+    private val contextBudgetTokenCap: Int? = null,
 ) {
     private val logger = LoggerFactory.getLogger("GenerationOrchestrator")
 
@@ -191,6 +197,84 @@ class GenerationOrchestrator(
         messageId: String
     ): List<Message> {
         return conversationService.getMessageThread(conversationId, messageId)
+    }
+
+    /** The thread one turn sends, and what the retrieval server is told of it. */
+    private data class TurnThread(val history: List<ConversationMessage>, val context: ContextWindowPayload?)
+
+    /**
+     * The thread [message] sends to [vendor]'s [model]: whole while it fits
+     * the context settings' share of the model's budget, else the latest
+     * turns behind a pinned snapshot. Launches the fold of the branch's
+     * newest turns when one is due.
+     */
+    private suspend fun turnThread(
+        message: Message,
+        vendor: AIVendor,
+        model: String,
+        maxOutputTokens: Int,
+        systemPrompt: String,
+        settings: ContextSettings?,
+    ): TurnThread {
+        val service = contextSnapshots
+        val window = if (service == null || settings == null || message.conversationId.isBlank()) {
+            ContextWindow(
+                if (message.previousMessageId.isNullOrBlank()) listOf(message)
+                else getThreadContext(message.conversationId, message.previousMessageId) + message
+            )
+        } else {
+            val budget = threadBudget(vendor, model, maxOutputTokens, systemPrompt, settings)
+            service.buildWindow(message.conversationId, message.previousMessageId, message, settings, budget).also {
+                service.onTurnStarted(message.customerId, message.conversationId, message.previousMessageId, it, settings)
+            }
+        }
+        window.pinned?.let { pinned ->
+            logger.info(
+                "Thread of {} for {}/{}: snapshot of turns 1–{} + {} verbatim message(s)",
+                message.conversationId, vendor, model, pinned.turn, window.messages.size
+            )
+        }
+        return TurnThread(window.history(), window.payload(message.conversationId))
+    }
+
+    /** B for [model]: its catalog window less the reply, the prompt and the snapshot (null when unknown). */
+    private suspend fun threadBudget(
+        vendor: AIVendor,
+        model: String,
+        maxOutputTokens: Int,
+        systemPrompt: String,
+        settings: ContextSettings?,
+    ): Int? {
+        val window = try {
+            modelCatalogService.getCatalogEntry(vendor, model)?.maxInputTokens
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        val snapshotCap = settings?.takeIf { it.enabled }?.let { SnapshotCaps.of(it.snapshotSize).hardCapTokens } ?: 0
+        return ContextEstimate.budget(window, maxOutputTokens, systemPrompt, snapshotCap, contextBudgetTokenCap)
+    }
+
+    /**
+     * Refuses a message that alone is larger than [model]'s budget B: no
+     * thread could carry it, and the vendor would only answer with an error.
+     */
+    private suspend fun requireMessageFits(
+        text: String,
+        toolResults: List<ToolResult>,
+        attachments: List<AttachmentRef>,
+        vendor: AIVendor,
+        model: String,
+        maxOutputTokens: Int,
+        systemPrompt: String,
+        settings: ContextSettings?,
+    ) {
+        val budget = threadBudget(vendor, model, maxOutputTokens, systemPrompt, settings) ?: return
+        val size = ContextEstimate.measurable(
+            text, toolResults.toResultsJson(), attachments.count { com.genflowly.models.isImageAttachmentMediaType(it.mediaType) }
+        )
+        requireInput(size <= budget, GenerationMessage.GENERATION_MESSAGE_TOO_LARGE_FOR_MODEL, "model" to model)
     }
 
     /**
@@ -321,6 +405,16 @@ class GenerationOrchestrator(
         val memoryEnabled = useLearnedPreferences && memoryService.getMemorySettings(customerId).useInReplies
         val effectiveInstructionId = instructionResp?.id ?: ""
         val effectiveInstructionVersion = instructionResp?.version?.toString() ?: ""
+        val contextSettings = contextSnapshots?.settingsOf(customerId)
+        aiConfig.forEachIndexed { index, config ->
+            val model = keys[index].model
+            requireMessageFits(
+                userRequestRawPrompt, toolResults, attachments, config.aiVendor, model,
+                modelCatalogService.resolveMaxTokens(config.aiVendor, model, config.maxTokens, streaming = false),
+                ResponseFormatting.decorateSystemPrompt(systemPrompt, client, structuredOutput = responseSchema != null),
+                contextSettings,
+            )
+        }
 
         // Step 1 - Fetch existing or Create new conversation, in the agent's space
         val activeConversationId = conversationService.resolveWritableConversationId(
@@ -380,7 +474,8 @@ class GenerationOrchestrator(
                         agentId = agentId,
                         memoryProjectId = memoryProjectId,
                         turnStartedAt = turnStartedAt,
-                        chatKey = keys[index]
+                        chatKey = keys[index],
+                        contextSettings = contextSettings
                     )
                 }
             }.awaitAll()
@@ -407,18 +502,21 @@ class GenerationOrchestrator(
         memoryProjectId: String? = null,
         turnStartedAt: String? = null,
         /** The key the turn runs on; resolved here when the caller has none. */
-        chatKey: ChatKey? = null
+        chatKey: ChatKey? = null,
+        /** The account's context settings, read once for the turn. */
+        contextSettings: ContextSettings? = null
     ): Message {
         var key = chatKey ?: chatKeys.resolve(message.customerId, aiVendor, model)
         // Chosen before the call so the MEMORY node can log which reply used each memory.
         val responseMessageId = java.util.UUID.randomUUID().toString()
 
-        val thread = if (message.previousMessageId.isNullOrBlank()) {
-            listOf(message)
-        } else {
-            getThreadContext(message.conversationId, message.previousMessageId) + message
-        }
-        val conversationHistory = thread.map { it.toConversationMessage() }
+        val turnThread = turnThread(
+            message, aiVendor, key.model,
+            modelCatalogService.resolveMaxTokens(vendor = aiVendor, model = key.model, requested = maxTokens, streaming = false),
+            ResponseFormatting.decorateSystemPrompt(message.systemPrompt, message.client, structuredOutput = responseSchema != null),
+            contextSettings,
+        )
+        val conversationHistory = turnThread.history
 
         val entitlements = customerEntitlementService.getOrNull(message.customerId)
 
@@ -453,7 +551,8 @@ class GenerationOrchestrator(
                 turn_started_at = turnStartedAt ?: java.time.Instant.now().toString(),
             ),
             entitlements = entitlements,
-            platformKeyId = key.platformKeyId
+            platformKeyId = key.platformKeyId,
+            contextWindow = turnThread.context
         )
 
         var result = generateOn(key)
@@ -592,6 +691,15 @@ class GenerationOrchestrator(
         val memoryEnabled = useLearnedPreferences && memoryService.getMemorySettings(customerId).useInReplies
         val effectiveInstructionId = instructionResp?.id ?: ""
         val effectiveInstructionVersion = instructionResp?.version?.toString() ?: ""
+        val contextSettings = if (testRun) null else contextSnapshots?.settingsOf(customerId)
+        aiConfig.firstOrNull()?.let { config ->
+            val model = chatKey?.model ?: config.model
+            requireMessageFits(
+                userRequestRawPrompt, toolResults, attachments, config.aiVendor, model,
+                modelCatalogService.resolveMaxTokens(config.aiVendor, model, config.maxTokens, streaming = true),
+                vendorSystemPrompt, contextSettings,
+            )
+        }
 
         // Step 1 - Fetch existing or Create new conversation in the agent's space (a test run has none)
         val activeConversationId = if (testRun) "" else conversationService.resolveWritableConversationId(
@@ -697,13 +805,14 @@ class GenerationOrchestrator(
         val firstKey = chatKey ?: chatKeys.resolve(customerId, config.aiVendor, config.model, adminPanel)
         val llmProvider = config.aiVendor.toProviderString()
 
-        // Fetch conversation thread so the LLM sees full history (message is already saved above)
-        val thread = if (message.previousMessageId.isNullOrBlank()) {
-            listOf(message)
-        } else {
-            getThreadContext(activeConversationId, message.previousMessageId) + message
-        }
-        val conversationHistory = thread.map { it.toConversationMessage() }
+        // The thread the model sees (the message is already saved above): whole
+        // while it fits, else the latest turns behind a pinned snapshot.
+        val turnThread = turnThread(
+            message, config.aiVendor, firstKey.model,
+            modelCatalogService.resolveMaxTokens(config.aiVendor, firstKey.model, config.maxTokens, streaming = true),
+            vendorSystemPrompt, contextSettings,
+        )
+        val conversationHistory = turnThread.history
 
         // Pre-calculate the deterministic response ID to send as a response header immediately
         val responseUniqueContent = "${deterministicId}-response-${config.aiVendor}"
@@ -861,7 +970,8 @@ class GenerationOrchestrator(
                         memoryContext = memoryContext,
                         entitlements = entitlements,
                         turnId = turnId,
-                        platformKeyId = key.platformKeyId
+                        platformKeyId = key.platformKeyId,
+                        contextWindow = turnThread.context
                     )
                     // Durable /runs path: every agentic chat starts a durable background
                     // run and reattaches to its event stream. Credentials are NOT sent —
@@ -900,6 +1010,7 @@ class GenerationOrchestrator(
                                 runnerId = runnerId,
                                 codingPreference = runnerId?.let { codingPreferenceOf(customerId, activeConversationId, agentId, testRun) },
                                 platformKeyId = key.platformKeyId,
+                                contextWindow = turnThread.context,
                             )
                             durableRunId = startedRunId
                             if (startedRunId != null) {

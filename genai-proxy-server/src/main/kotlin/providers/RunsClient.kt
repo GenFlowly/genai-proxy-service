@@ -79,6 +79,8 @@ private data class RunStartPayload(
      * customer without a key of their own: an id, never the key.
      */
     val platform_key_id: String? = null,
+    /** Same semantics as RetrievalAgentPayload.context_window. */
+    val context_window: ContextWindowPayload? = null,
 )
 
 @Serializable
@@ -150,6 +152,7 @@ class RunsClient(
         runnerId: String? = null,
         codingPreference: com.genflowly.models.api.ResolvedCodingPreference? = null,
         platformKeyId: String? = null,
+        contextWindow: ContextWindowPayload? = null,
     ): String? {
         val payload = json.encodeToString(
             RunStartPayload(
@@ -180,6 +183,7 @@ class RunsClient(
                 runner_id = runnerId,
                 coding_preference = codingPreference,
                 platform_key_id = platformKeyId,
+                context_window = contextWindow,
             )
         )
         return try {
