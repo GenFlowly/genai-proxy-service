@@ -32,6 +32,8 @@ import { ConnectorsSettings } from './components/ConnectorsSettings'
 import { DeveloperSettings } from './components/DeveloperSettings'
 import { CodingPermissionsSettings } from './components/macApp/CodingPermissionsSettings'
 import { MacFoldersSettings } from './components/macApp/MacFoldersSettings'
+import { AgentDataSettings } from './components/macApp/AgentDataSettings'
+import { ImportedConversationsSettings } from './components/macApp/ImportedConversationsSettings'
 import { findSettingsLocation, isByokPath, SETTINGS_HOME } from './settingsNav'
 import { useIsPaygo } from '../../hooks/usePaygo'
 import { SettingsHeaderInfo, SettingsShellContext } from './SettingsShellContext'
@@ -154,6 +156,8 @@ export default function SettingsPage(): React.ReactElement {
                                 <Route path="connectors/tools" element={<SettingsFrame page="tools"><ToolsSettings /></SettingsFrame>} />
                                 <Route path="mac-app/coding" element={macApp(<CodingPermissionsSettings />)} />
                                 <Route path="mac-app/folders" element={macApp(<MacFoldersSettings />)} />
+                                <Route path="mac-app/agent-data" element={macApp(<AgentDataSettings />)} />
+                                <Route path="mac-app/conversations" element={macApp(<ImportedConversationsSettings />)} />
                                 <Route path="*" element={<Navigate to={SETTINGS_HOME} replace />} />
                             </SentryRoutes>
                         </div>

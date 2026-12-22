@@ -59,24 +59,29 @@ describe('SettingsSidebar', () => {
         });
 
         describe('in the Mac app', () => {
-            test('lists the Mac app section with its two pages', async () => {
+            test('lists the Mac app section with its four pages', async () => {
                 installMacBridge();
                 renderAt('/settings/profile/account');
 
                 await userEvent.click(screen.getByTestId('settings-section-mac-app'));
 
                 expect(mockNavigate).toHaveBeenCalledWith('/settings/mac-app/coding');
-                expect(screen.getByText('Coding permissions')).toBeInTheDocument();
-                expect(screen.getByText('Folders on this Mac')).toBeInTheDocument();
+                for (const label of ['Coding permissions', 'Folders on this Mac', 'Agent data', 'Imported conversations']) {
+                    expect(screen.getByText(label)).toBeInTheDocument();
+                }
             });
 
-            test('search finds its pages', async () => {
+            test.each([
+                ['folders', 'settings-search-hit-mac-app-folders'],
+                ['agent data', 'settings-search-hit-mac-app-agent-data'],
+                ['conversations', 'settings-search-hit-mac-app-conversations'],
+            ])('search for "%s" finds its page', async (words, hit) => {
                 installMacBridge();
                 renderAt('/settings/profile/account');
 
-                await userEvent.type(screen.getByTestId('settings-sidebar-search'), 'folders');
+                await userEvent.type(screen.getByTestId('settings-sidebar-search'), words);
 
-                expect(screen.getByTestId('settings-search-hit-mac-app-folders')).toBeInTheDocument();
+                expect(screen.getByTestId(hit)).toBeInTheDocument();
             });
         });
 

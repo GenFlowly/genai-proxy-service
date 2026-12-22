@@ -103,6 +103,8 @@ export const SETTINGS_SECTIONS: SettingsNavSection[] = [
         pages: [
             page('mac-app', 'coding', 'settingsPage.nav.codingPermissions'),
             page('mac-app', 'folders', 'settingsPage.nav.macFolders'),
+            page('mac-app', 'agent-data', 'settingsPage.nav.macAgentData'),
+            page('mac-app', 'conversations', 'settingsPage.nav.macConversations'),
         ],
     },
 ]
