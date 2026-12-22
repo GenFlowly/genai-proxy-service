@@ -32,9 +32,15 @@ export type AskReply =
   | { behavior: 'allow'; updatedInput?: Record<string, unknown> }
   | { behavior: 'deny'; message: string };
 
-/** Our own server among the job's, and the tool the CLI's questions go through. */
+/**
+ * Our own server among the job's, and its two tools: approval_prompt is Claude Code's permission
+ * prompt tool (it carries AskUserQuestion and permission requests), ask_user is what a model calls
+ * itself to ask the person (Codex and OpenCode have no question tool of their own; UA-490).
+ */
 export const APP_SERVER = 'unbiase';
 export const ASK_TOOL = 'approval_prompt';
+export const ASK_USER_TOOL = 'ask_user';
+export const ASK_USER_DESCRIPTION = 'Asks the person running this task a question and waits for the answer: which option they want, or a detail only they know. Use it instead of guessing or ending with a question. Each question can offer options; the person may also type an answer.';
 const UNANSWERED: AskReply = { behavior: 'deny', message: "The person didn't answer: the run ended." };
 
 export interface McpHostOptions {
@@ -98,6 +104,14 @@ export function serverNames(servers: JobMcpServer[]): string[] {
   });
 }
 
+/** The person's answers, for a model that asked with ask_user; or why there are none. */
+export function answersText(reply: AskReply): string {
+  if (reply.behavior === 'deny') return `The person didn't answer: ${reply.message}`;
+  const answers = (reply.updatedInput?.answers ?? {}) as Record<string, unknown>;
+  const lines = Object.entries(answers).map(([question, answer]) => `"${question}" = "${String(answer)}"`);
+  return lines.length ? `The person answered: ${lines.join('; ')}.` : 'The person answered nothing.';
+}
+
 function text(content: string, isError = false): CallToolResult {
   return { content: [{ type: 'text', text: content }], ...(isError && { isError: true }) };
 }
@@ -156,36 +170,76 @@ export class McpHost {
   /** Where the CLI's questions go: the ask tool, whose reply is the prompt tool's JSON answer. */
   ask?: { server: string; tool: string };
 
-  /** The app's own server: one tool, which puts the CLI's question to the person and returns the answer. */
+  /**
+   * The app's own server: approval_prompt puts Claude Code's request to the person and returns the
+   * prompt tool's JSON; ask_user puts a model's own questions to them and returns the answers in words.
+   */
   private asker(ask: (request: AskRequest) => Promise<AskReply>) {
     this.ask = { server: APP_SERVER, tool: ASK_TOOL };
-    const tool: Tool = {
+    const promptTool: Tool = {
       name: ASK_TOOL,
-      description: 'Asks the person before a tool runs, or puts the questions of AskUserQuestion to them.',
+      description: "Claude Code's permission prompt tool: it carries AskUserQuestion and permission requests to the person and answers in the prompt tool's JSON. To ask the person something yourself, call ask_user.",
       inputSchema: {
         type: 'object',
         properties: { tool_name: { type: 'string' }, input: { type: 'object' }, tool_use_id: { type: 'string' } },
         required: ['tool_name', 'input'],
       },
     };
+    const askUserTool: Tool = {
+      name: ASK_USER_TOOL,
+      description: ASK_USER_DESCRIPTION,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          questions: {
+            type: 'array',
+            minItems: 1,
+            items: {
+              type: 'object',
+              properties: {
+                question: { type: 'string', description: 'The question, as a full sentence.' },
+                header: { type: 'string', description: 'A short label for it, up to 12 characters.' },
+                options: {
+                  type: 'array',
+                  items: { type: 'object', properties: { label: { type: 'string' }, description: { type: 'string' } }, required: ['label'] },
+                },
+                multiSelect: { type: 'boolean', description: 'Whether the person may pick several options.' },
+              },
+              required: ['question'],
+            },
+          },
+        },
+        required: ['questions'],
+      },
+    };
+    const put = async (request: AskRequest): Promise<AskReply> => {
+      let closed: (reply: AskReply) => void = () => undefined;
+      const ended = new Promise<AskReply>((resolve) => (closed = resolve));
+      this.pendingAsks.add(closed);
+      try {
+        return await Promise.race([ask(request).catch((): AskReply => UNANSWERED), ended]);
+      } finally {
+        this.pendingAsks.delete(closed);
+      }
+    };
     return {
-      list: async () => [tool],
+      list: async () => [askUserTool, promptTool],
       call: async (name: string, args: Record<string, unknown>): Promise<CallToolResult> => {
-        if (name !== ASK_TOOL) return text(`No tool named ${name}.`, true);
-        const request: AskRequest = {
-          toolName: String(args.tool_name ?? ''),
-          input: args.input && typeof args.input === 'object' ? (args.input as Record<string, unknown>) : {},
-          ...(typeof args.tool_use_id === 'string' && { toolUseId: args.tool_use_id }),
-        };
-        let closed: (reply: AskReply) => void = () => undefined;
-        const ended = new Promise<AskReply>((resolve) => (closed = resolve));
-        this.pendingAsks.add(closed);
-        try {
-          const reply = await Promise.race([ask(request).catch((): AskReply => UNANSWERED), ended]);
+        if (name === ASK_TOOL) {
+          const reply = await put({
+            toolName: String(args.tool_name ?? ''),
+            input: args.input && typeof args.input === 'object' ? (args.input as Record<string, unknown>) : {},
+            ...(typeof args.tool_use_id === 'string' && { toolUseId: args.tool_use_id }),
+          });
           return text(JSON.stringify(reply));
-        } finally {
-          this.pendingAsks.delete(closed);
         }
+        if (name === ASK_USER_TOOL) {
+          const questions = Array.isArray(args.questions) ? args.questions.filter((q) => q && typeof q === 'object' && typeof (q as { question?: unknown }).question === 'string') : [];
+          if (!questions.length) return text('ask_user needs at least one question: {"questions":[{"question":"…"}]}.', true);
+          const reply = await put({ toolName: 'AskUserQuestion', input: { questions }, toolUseId: `ask_${Date.now().toString(36)}` });
+          return text(answersText(reply));
+        }
+        return text(`No tool named ${name}.`, true);
       },
     };
   }

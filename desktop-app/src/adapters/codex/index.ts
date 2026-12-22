@@ -6,7 +6,7 @@ import { cliEnv, startCli } from '../cliProcess';
 import { appProfilesPrefix, COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, credentialPaths, personalPaths } from '../commandRules';
 import { EventQueue } from '../queue';
 import { resolveCli } from '../shellPath';
-import { Adapter, AdapterErrorCode, AgentEvent, AgentRun, CheckResult, McpStdioServer, PermissionLevel, RunResult, StartOptions } from '../types';
+import { Adapter, AdapterErrorCode, AgentEvent, AgentRun, CheckResult, McpStdioServer, PermissionLevel, RunResult, StartOptions, askUserNote } from '../types';
 import { CodexParser, UnsupportedOutput } from './parser';
 
 const ID = 'codex';
@@ -144,12 +144,16 @@ const ISOLATED = ['--ignore-user-config', '--ignore-rules', '--ephemeral', '--sk
  * The job's MCP servers, as one -c override: Codex's own list is never read (--ignore-user-config),
  * so these are all it has.
  */
+/** How long a call to our own server may take: a question to the person waits as long as the step does (UA-490). */
+export const ASK_TOOL_TIMEOUT_SEC = 7_200;
+
 export function mcpOverride(servers: McpStdioServer[]): string[] {
   if (!servers.length) return [];
   return ['-c', `mcp_servers=${toml(Object.fromEntries(servers.map((s) => [s.name, {
     command: s.command, args: s.args, ...(s.env && { env: s.env }),
     // The job's servers were chosen in our app, so their tools run without asking, at any level.
     default_tools_approval_mode: 'approve',
+    ...(s.kind === 'app' && { tool_timeout_sec: ASK_TOOL_TIMEOUT_SEC }),
   }])))}`];
 }
 
@@ -184,7 +188,11 @@ export const REVIEW_NOTE = "In this run you can read files, and write only in yo
 
 export function codexArgs(start: StartOptions, home = os.homedir()): string[] {
   const { model, effort } = modelAndEffort(start.model);
-  const instructions = [start.review ? REVIEW_NOTE : LEVEL_NOTES[start.level], start.context?.text, skillsText(start)].filter(Boolean).join('\n\n');
+  const instructions = [
+    start.review ? REVIEW_NOTE : LEVEL_NOTES[start.level],
+    ...(start.ask && !start.review ? [askUserNote(`${start.ask.server} ${start.ask.tool}`)] : []),
+    start.context?.text, skillsText(start),
+  ].filter(Boolean).join('\n\n');
   return [
     'exec', '--json',
     ...ISOLATED,

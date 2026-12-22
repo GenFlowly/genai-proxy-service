@@ -7,7 +7,7 @@ import type { McpStdioServer } from '../../adapters/types';
 import type { ApiReply } from '../api';
 import type { JobMcpServer } from '../job';
 import { MemorySecrets } from '../secrets';
-import { APP_SERVER, ASK_TOOL, AskReply, AskRequest, McpHost, McpHostOptions, runFolderPrefix, serverNames, sweepRunFolders } from './host';
+import { APP_SERVER, ASK_TOOL, ASK_USER_TOOL, AskReply, AskRequest, McpHost, McpHostOptions, runFolderPrefix, serverNames, sweepRunFolders } from './host';
 
 const FAKE_SERVER = path.join(__dirname, '../../../test/fake-mcp/server.js');
 const RUNNER = '7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
@@ -199,7 +199,7 @@ describe('McpHost', () => {
       expect(host.servers.map((s) => [s.name, s.kind])).toEqual([['unbiase', 'app'], ['github', 'connector']]);
       const cli = await connect(host.servers[0]);
       clients.push(cli);
-      expect((await cli.listTools()).tools.map((tool) => tool.name)).toEqual([ASK_TOOL]);
+      expect((await cli.listTools()).tools.map((tool) => tool.name)).toEqual([ASK_USER_TOOL, ASK_TOOL]);
       const result = await cli.callTool({ name: ASK_TOOL, arguments: { tool_name: question.toolName, input: question.input, tool_use_id: 'toolu_1' } });
       expect(JSON.parse(textOf(result))).toEqual({ behavior: 'allow', updatedInput: { ...question.input, answers: { 'Which colour?': 'Blue' } } });
       expect(asked).toEqual([question]);
@@ -216,6 +216,27 @@ describe('McpHost', () => {
       const args = { tool_name: 'Bash', input: { command: 'rm -rf /' } };
       expect(JSON.parse(textOf(await cli.callTool({ name: ASK_TOOL, arguments: args })))).toEqual({ behavior: 'deny', message: 'The person said no.' });
       expect(JSON.parse(textOf(await cli.callTool({ name: ASK_TOOL, arguments: args })))).toMatchObject({ behavior: 'deny' });
+    });
+
+    it("ask_user: a model's own questions go to the person the same way and come back in words (UA-490)", async () => {
+      const asked: AskRequest[] = [];
+      const ask = jest.fn(async (request: AskRequest): Promise<AskReply> => {
+        asked.push(request);
+        return { behavior: 'allow', updatedInput: { ...request.input, answers: { 'Which file?': 'greet.js', 'Which style?': 'short, plain' } } };
+      });
+      const t = setup({ servers: [], ask });
+      host = await McpHost.start(t.options);
+      const cli = await connect(host.servers[0]);
+      clients.push(cli);
+      const questions = [{ question: 'Which file?', header: 'File', options: [{ label: 'README.md' }, { label: 'greet.js' }] }, { question: 'Which style?' }];
+      expect(textOf(await cli.callTool({ name: ASK_USER_TOOL, arguments: { questions } })))
+        .toBe('The person answered: "Which file?" = "greet.js"; "Which style?" = "short, plain".');
+      expect(asked).toEqual([{ toolName: 'AskUserQuestion', input: { questions }, toolUseId: expect.stringMatching(/^ask_/) }]);
+      ask.mockResolvedValueOnce({ behavior: 'deny', message: 'the run ended' });
+      expect(textOf(await cli.callTool({ name: ASK_USER_TOOL, arguments: { questions } }))).toBe("The person didn't answer: the run ended");
+      const bad = await cli.callTool({ name: ASK_USER_TOOL, arguments: { questions: [] } });
+      expect(bad.isError).toBe(true);
+      expect(ask).toHaveBeenCalledTimes(2);
     });
 
     it('closing the host while a question waits answers it with a deny', async () => {

@@ -1,3 +1,4 @@
+import { answersGiven, isAskCall, questionsAsked } from '../askEvents';
 import path from 'path';
 import { AdapterErrorCode, AgentEvent, McpStdioServer, Usage } from '../types';
 
@@ -167,6 +168,13 @@ export class OpenCodeParser {
     const time = isObject(state.time) ? state.time : {};
 
     const server = this.mcpServer(name);
+    if (server && isAskCall(server, name.slice(server.length + 1))) {
+      const questions = questionsAsked(input);
+      return [
+        { type: 'question', status: 'asked', text: questions },
+        { type: 'question', status: 'answered', text: questions, answer: excerpt(failed ? reason : answersGiven(output)) },
+      ];
+    }
     if (server) {
       if (this.connectors.has(server)) return [];
       const status = refused ? 'refused' : failed ? 'failed' : 'used';

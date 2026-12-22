@@ -7,7 +7,7 @@ import { startCli, cliEnv } from '../cliProcess';
 import { COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder } from '../commandRules';
 import { EventQueue } from '../queue';
 import { resolveCli } from '../shellPath';
-import { Adapter, AdapterErrorCode, AgentEvent, AgentRun, CheckResult, McpStdioServer, PermissionLevel, RunResult, StartOptions } from '../types';
+import { Adapter, AdapterErrorCode, AgentEvent, AgentRun, CheckResult, McpStdioServer, PermissionLevel, RunResult, StartOptions, askUserNote } from '../types';
 import { OpenCodeParser, UnsupportedOutput } from './parser';
 import { ProcessTracker, sharedList, trackEvery } from './processTree';
 import { RunProxy, startProxy } from './proxy';
@@ -334,7 +334,7 @@ export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: 
         for (const dir of [...Object.values(runHome(runDir)), ...Object.values(runHome(path.join(runDir, CLIENT_FOLDER)))]) fs.mkdirSync(dir, { recursive: true });
         fs.mkdirSync(commandCacheFolder(home), { recursive: true });
         const notesFile = path.join(runDir, 'level.md');
-        fs.writeFileSync(notesFile, `${LEVEL_NOTES[start.level]}\n`, { mode: 0o600 });
+        fs.writeFileSync(notesFile, `${[LEVEL_NOTES[start.level], ...(start.ask ? [askUserNote(`${start.ask.server}_${start.ask.tool}`)] : [])].join('\n\n')}\n`, { mode: 0o600 });
         const linkedOutside = await linksOutside(start.folder);
         // A link to a folder holding this one would open everything around it: no run.
         const around = linkedOutside.find((target) => inside(start.folder, target) || inside(fs.realpathSync(start.folder), target));

@@ -5,7 +5,7 @@ import { describeConformance } from '../../../test/adapters/conformance';
 import { FAKE_CLI_ENV, FAKE_CLI_PATH, fixturePath, runFakeCli, SCENARIOS } from '../../../test/fake-cli/fakeCli';
 import { appProfilesPrefix, COMMAND_DOMAINS, commandCacheFolder, credentialPaths, personalPaths } from '../commandRules';
 import type { AgentEvent } from '../types';
-import { codexArgs, createCodexAdapter, DISABLED_FEATURES, LEVEL_DETAILS, LEVEL_FLAGS, LEVEL_NOTES, modelAndEffort, permissionProfile, PROFILE, toml } from './index';
+import { ASK_TOOL_TIMEOUT_SEC, codexArgs, createCodexAdapter, DISABLED_FEATURES, LEVEL_DETAILS, LEVEL_FLAGS, LEVEL_NOTES, modelAndEffort, permissionProfile, PROFILE, toml } from './index';
 import { CodexParser, errorCode, UnsupportedOutput, unwrapCommand } from './parser';
 
 /** Codex's settings that turn its sandbox or approvals off, or trust what a repo brings: never ours. */
@@ -98,6 +98,54 @@ describe('Codex: the command line', () => {
 
   it('writes -c values as TOML: quoted strings, inline tables, arrays', () => {
     expect(toml({ a: 'x"y', b: [1, 'two'], c: { 'd.e': true } })).toBe('{"a"="x\\"y", "b"=[1, "two"], "c"={"d.e"=true}}');
+  });
+});
+
+describe('Codex: asking the person (UA-490)', () => {
+  const home = '/Users/dev';
+  const start = { prompt: 'Do it.', folder: '/tmp/repo', level: 'read' as const };
+
+  it('with our ask tool, the instructions tell the agent to ask through it; a review pass and a run without it say nothing', () => {
+    const asked = value(codexArgs({ ...start, ask: { server: 'unbiase', tool: 'ask_user' } }, home), 'developer_instructions')!;
+    expect(asked).toContain('call the unbiase ask_user tool and wait for its answer');
+    expect(asked.indexOf(LEVEL_NOTES.read)).toBeLessThan(asked.indexOf('unbiase ask_user'));
+    expect(value(codexArgs(start, home), 'developer_instructions')).not.toContain('ask_user');
+    expect(value(codexArgs({ ...start, review: true, learnedDir: '/tmp/notes', ask: { server: 'unbiase', tool: 'ask_user' } }, home), 'developer_instructions')).not.toContain('ask_user');
+  });
+
+  it('our server gets a long tool timeout, so a question can wait for the person; the job servers keep the default', () => {
+    const servers = [
+      { name: 'unbiase', kind: 'app' as const, command: 'relay', args: ['s0.sock'] },
+      { name: 'github', kind: 'connector' as const, command: 'relay', args: ['s1.sock'] },
+    ];
+    const override = value(codexArgs({ ...start, mcp: { dir: '/tmp/mcp', servers } }, home), 'mcp_servers')!;
+    expect(override).toContain(`"unbiase"={"command"="relay", "args"=["s0.sock"], "default_tools_approval_mode"="approve", "tool_timeout_sec"=${ASK_TOOL_TIMEOUT_SEC}}`);
+    expect(override).toContain('"github"={"command"="relay", "args"=["s1.sock"], "default_tools_approval_mode"="approve"}');
+  });
+
+  it('an ask_user call shows as the question asked, then answered with the answers alone', () => {
+    const parser = new CodexParser([{ name: 'unbiase', kind: 'app', command: 'relay', args: ['s0.sock'] }]);
+    const args = { questions: [{ question: 'Which file?', header: 'File', options: [{ label: 'README.md' }, { label: 'greet.js' }] }] };
+    const started = parser.line(JSON.stringify({ type: 'item.started', item: { id: 'item_7', type: 'mcp_tool_call', server: 'unbiase', tool: 'ask_user', arguments: args, result: null, error: null, status: 'in_progress' } }));
+    const done = parser.line(JSON.stringify({ type: 'item.completed', item: { id: 'item_7', type: 'mcp_tool_call', server: 'unbiase', tool: 'ask_user', arguments: args,
+      result: { content: [{ type: 'text', text: 'The person answered: "Which file?" = "greet.js".' }], structured_content: null }, error: null, status: 'completed' } }));
+    expect(started).toEqual([{ type: 'question', status: 'asked', text: 'Which file?' }]);
+    expect(done).toEqual([{ type: 'question', status: 'answered', text: 'Which file?', answer: 'greet.js' }]);
+    const ended = parser.line(JSON.stringify({ type: 'item.completed', item: { id: 'item_8', type: 'mcp_tool_call', server: 'unbiase', tool: 'ask_user', arguments: args,
+      result: { content: [{ type: 'text', text: "The person didn't answer: the run ended." }], structural_content: null }, error: null, status: 'completed' } }));
+    expect(ended[0]).toMatchObject({ type: 'question', status: 'answered', answer: "The person didn't answer: the run ended." });
+  });
+
+  it("a model that picks approval_prompt instead is read the same way, its answers out of the prompt tool's JSON", () => {
+    const parser = new CodexParser([{ name: 'unbiase', kind: 'app', command: 'relay', args: ['s0.sock'] }]);
+    const input = { questions: [{ question: 'Which file should I describe?', options: [{ label: 'README.md' }, { label: 'greet.js' }] }] };
+    const args = { tool_name: 'AskUserQuestion', input };
+    expect(parser.line(JSON.stringify({ type: 'item.started', item: { id: 'item_9', type: 'mcp_tool_call', server: 'unbiase', tool: 'approval_prompt', arguments: args, result: null, error: null, status: 'in_progress' } })))
+      .toEqual([{ type: 'question', status: 'asked', text: 'Which file should I describe?' }]);
+    const reply = JSON.stringify({ behavior: 'allow', updatedInput: { ...input, answers: { 'Which file should I describe?': 'greet.js' } } });
+    expect(parser.line(JSON.stringify({ type: 'item.completed', item: { id: 'item_9', type: 'mcp_tool_call', server: 'unbiase', tool: 'approval_prompt', arguments: args,
+      result: { content: [{ type: 'text', text: reply }], structured_content: null }, error: null, status: 'completed' } })))
+      .toEqual([{ type: 'question', status: 'answered', text: 'Which file should I describe?', answer: 'greet.js' }]);
   });
 });
 
