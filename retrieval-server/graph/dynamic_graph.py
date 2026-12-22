@@ -145,7 +145,8 @@ def _build_workflow(graph_record: dict, nodes: list[dict]) -> tuple[StateGraph, 
     stateless and durable compile variants so the graph topology is defined once.
 
     The graph record's maxIterations (default 10) is the max rounds of each
-    tool-calling step; the returned recursion limit is derived from it.
+    tool-calling step that sets no max_rounds of its own; the returned
+    recursion limit is derived from the most rounds any step takes.
     """
     node_map: dict[str, str] = {n["nodeId"]: n["nodeType"] for n in nodes}
     max_rounds = int(graph_record.get("maxIterations") or _DEFAULT_MAX_ITERATIONS)
@@ -153,14 +154,18 @@ def _build_workflow(graph_record: dict, nodes: list[dict]) -> tuple[StateGraph, 
     for_eaches = for_each.specs(nodes)
     loops = loop.specs(nodes)
     approvals_ = approval.specs(nodes)
-    # A Loop step's passes count once each toward the run's recursion limit, and
-    # each Approval round after the first can run the whole graph once more.
-    per_pass = recursion_limit_for(max_rounds, len(nodes) + len(parallels))
+    configs = {n["nodeId"]: for_each.config_of(n) for n in nodes}
+    # A step's own max_rounds can go past the graph's, so the limit allows the
+    # most rounds any LLM step takes. A Loop step's passes count once each
+    # toward it, and each Approval round after the first can run the whole
+    # graph once more.
+    most_rounds = max([max_rounds, *(int(configs[n["nodeId"]].get("max_rounds") or 0) for n in nodes
+                                     if node_types.NODE_KINDS.get(n["nodeType"], node_types.LLM) == node_types.LLM)])
+    per_pass = recursion_limit_for(most_rounds, len(nodes) + len(parallels))
     max_iterations = per_pass + sum(spec["maxPasses"] for spec in loops.values()) + per_pass * sum(
         approval.ROUNDS_LIMIT - 1 for spec in approvals_.values() if spec["send_back"])
     in_branch = {step for spec in parallels.values() for branch in spec["branches"] for step in branch}
     in_branch |= {step for spec in [*for_eaches.values(), *loops.values()] for step in spec["steps"]}
-    configs = {n["nodeId"]: for_each.config_of(n) for n in nodes}
     branch_fns = {}
 
     workflow = StateGraph(RetrievalState)

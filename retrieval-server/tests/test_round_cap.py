@@ -57,11 +57,13 @@ class _ScriptedLLM:
         return _Bound(), None
 
 
-def _graph(max_iterations: int, with_memory: bool = False):
+def _graph(max_iterations: int, with_memory: bool = False, step_rounds: int | None = None):
     nodes = [
         {"nodeId": _AGENT, "nodeType": "RESPONSE_GENERATOR"},
         {"nodeId": _TOOLS, "nodeType": "TOOL_EXECUTOR"},
     ]
+    if step_rounds is not None:
+        nodes[0]["config"] = json.dumps({"max_rounds": step_rounds})
     edges = [{"from": _TOOLS, "to": _AGENT}]
     entry = _AGENT
     if with_memory:
@@ -84,8 +86,8 @@ def _graph(max_iterations: int, with_memory: bool = False):
     return workflow.compile(), recursion_limit, {n["nodeId"]: n["nodeType"] for n in nodes}
 
 
-def _state() -> dict:
-    return {
+def _state(step_rounds: int | None = None) -> dict:
+    state = {
         "customer_id": "cust-1",
         "client": "test",
         "data_type": "text",
@@ -112,20 +114,24 @@ def _state() -> dict:
         },
         "request_system_prompt": "You are a helpful assistant.",
     }
+    if step_rounds is not None:
+        state["node_configs"][_AGENT]["max_rounds"] = step_rounds
+    return state
 
 
-async def _run(max_iterations: int, answer_from_call=None, with_memory=False, record_activity=False):
+async def _run(max_iterations: int, answer_from_call=None, with_memory=False, record_activity=False,
+               step_rounds=None):
     llm = _ScriptedLLM(answer_from_call)
-    graph, recursion_limit, node_types = _graph(max_iterations, with_memory)
+    graph, recursion_limit, node_types = _graph(max_iterations, with_memory, step_rounds)
     recorder = ActivityRecorder(node_type_map=node_types, node_name_map={}, streaming_nodes=set()) if record_activity else None
     activity = []
     with patch.object(llm_node_module, "_build_llm_and_structured", side_effect=llm.build), \
             patch.object(llm_node_module, "credentials_for", return_value={}):
         if recorder is None:
-            result = await graph.ainvoke(_state(), config={"recursion_limit": recursion_limit})
+            result = await graph.ainvoke(_state(step_rounds), config={"recursion_limit": recursion_limit})
         else:
             result = None
-            async for event in graph.astream_events(_state(), config={"recursion_limit": recursion_limit}, version="v2"):
+            async for event in graph.astream_events(_state(step_rounds), config={"recursion_limit": recursion_limit}, version="v2"):
                 activity.extend(recorder.observe(event))
                 if event.get("event") == "on_chain_end" and not event.get("metadata", {}).get("langgraph_node"):
                     result = (event.get("data") or {}).get("output")
@@ -245,6 +251,26 @@ class GracefulCapTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(llm.calls), 40)
         self.assertFalse(llm.calls[-1][1])
         self.assertEqual(result["generated_response"], "Final answer after 40 calls.")
+
+    async def test_a_steps_own_max_rounds_wins_over_the_graphs(self):
+        llm, result, _ = await _run(8, step_rounds=3)
+
+        self.assertEqual([bound for _, bound, _ in llm.calls], [True, True, False])
+        self.assertIn("This is round 3 of 3. It is the last round", llm.calls[2][0])
+        self.assertEqual(result["generated_response"], "Final answer after 3 calls.")
+
+    async def test_max_rounds_one_answers_without_a_tool_round(self):
+        llm, result, _ = await _run(8, step_rounds=1)
+
+        self.assertEqual([bound for _, bound, _ in llm.calls], [False])
+        self.assertEqual(result["generated_response"], "Final answer after 1 calls.")
+
+    async def test_a_step_allowed_more_rounds_than_the_graph_never_hits_the_recursion_limit(self):
+        llm, result, _ = await _run(2, step_rounds=12)
+
+        self.assertEqual(len(llm.calls), 12)
+        self.assertFalse(llm.calls[-1][1])
+        self.assertEqual(result["generated_response"], "Final answer after 12 calls.")
 
     async def test_activity_events_carry_round_and_max_rounds(self):
         _, _, activity = await _run(3, record_activity=True)
