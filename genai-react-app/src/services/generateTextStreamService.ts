@@ -207,7 +207,10 @@ export async function readNdjsonStream(response: Response, cb: StreamCallbacks):
             );
         }
     } catch (error) {
-        console.error("Error reading stream", error);
+        // Stop aborts the request: the caller finishes the reply as cancelled, nothing is wrong.
+        if ((error as { name?: unknown } | null)?.name !== "AbortError") {
+            console.error("Error reading stream", error);
+        }
         throw error;
     } finally {
         reader.releaseLock();
