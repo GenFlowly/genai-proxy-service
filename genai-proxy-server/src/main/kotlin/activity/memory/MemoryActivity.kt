@@ -2,6 +2,7 @@ package com.genflowly.activity.memory
 
 import com.genflowly.DynamoDBConstants
 import com.genflowly.Routes
+import com.genflowly.messages.ConversationMessage
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.MemoryMessage
 import com.genflowly.messages.respondError
@@ -20,6 +21,7 @@ import com.genflowly.models.api.MemoryInferenceResponse
 import com.genflowly.models.api.MemoryResponse
 import com.genflowly.models.api.MemoryUsagePage
 import com.genflowly.models.api.MoveMemoryRequest
+import com.genflowly.service.ConversationOpensInMacAppException
 import com.genflowly.service.ConversationService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.MemoryConflictException
@@ -32,6 +34,7 @@ import com.genflowly.activity.admin.adminRoutes
 import com.genflowly.activity.admin.respondingAdminErrors
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import com.genflowly.utils.redactedForLog
+import com.genflowly.utils.withholdsBuildContent
 import io.github.smiley4.ktoropenapi.config.RequestConfig
 import io.github.smiley4.ktoropenapi.config.ResponsesConfig
 import io.github.smiley4.ktoropenapi.delete
@@ -71,7 +74,8 @@ fun Route.registerMemoryRoutes(
             summary = "Facts learned from one exchange"
             description = "Async memory-extraction outcome for an assistant message. " +
                     "status=pending until extraction writes its marker; then status=done " +
-                    "with the facts (possibly empty — nothing was learned)."
+                    "with the facts (possibly empty — nothing was learned). A build " +
+                    "conversation's messages answer only the Mac app."
             request {
                 queryParameter<String>("conversationId") {
                     description = "Conversation"
@@ -84,6 +88,10 @@ fun Route.registerMemoryRoutes(
             }
             response {
                 code(HttpStatusCode.OK) { body<LearnedFactsResponse>() }
+                code(HttpStatusCode.Forbidden) {
+                    description = "A build conversation outside the Mac app (CONVERSATION_OPENS_IN_MAC_APP)"
+                    body<ErrorResponse>()
+                }
                 code(HttpStatusCode.NotFound) { body<ErrorResponse>() }
             }
         }) {
@@ -98,6 +106,7 @@ fun Route.registerMemoryRoutes(
                 if (message == null || message.customerId != customerId) {
                     return@get call.respondMessage(HttpStatusCode.NotFound, MemoryMessage.MEMORY_MESSAGE_NOT_FOUND)
                 }
+                conversationService.requireContentReadable(conversationId, call.withholdsBuildContent())
                 val factsJson = message.learnedFactsJson
                 if (factsJson == null) {
                     call.respond(LearnedFactsResponse(status = "pending"))
@@ -107,6 +116,8 @@ fun Route.registerMemoryRoutes(
                     }.getOrDefault(emptyList())
                     call.respond(LearnedFactsResponse(status = "done", facts = facts))
                 }
+            } catch (e: ConversationOpensInMacAppException) {
+                call.respondError(HttpStatusCode.Forbidden, e, ConversationMessage.CONVERSATION_OPENS_IN_MAC_APP)
             } catch (e: Exception) {
                 logger.error("Error fetching learned facts for $messageId", e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, MemoryMessage.MEMORY_LEARNED_FACTS_FETCH_FAILED)

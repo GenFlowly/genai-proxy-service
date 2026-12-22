@@ -423,6 +423,42 @@ describe('generateTextStreamService', () => {
         )).rejects.toThrow('Session expired');
     });
 
+    const refused = (status: number, statusText: string, body = '') => ({
+        ok: false,
+        status,
+        statusText,
+        text: jest.fn().mockResolvedValue(body),
+        clone: () => ({ json: async () => JSON.parse(body) }),
+    });
+
+    test("generateTextStream shows a 403 that names a code as the server's refusal, in the app's wording, without ending the session", async () => {
+        mockFetchWithRetry.mockResolvedValue(refused(403, 'Forbidden', JSON.stringify({
+            error: 'You can read this chat but not add to it.',
+            code: 'CONVERSATION_WRITE_FORBIDDEN',
+            params: { customerId: 'c-1', conversationId: 'conv-1' },
+        })));
+
+        const error = await generateTextStream(mockToken, mockGenerateTextStreamRequest as GenerateTextStreamRequest, jest.fn())
+            .catch((e: any) => e);
+
+        expect(error.message).toBe('You can read this chat but not add to it. (HTTP 403)');
+        expect(error.error).toBeUndefined();
+    });
+
+    test.each([
+        ['a 403 with no body', refused(403, 'Forbidden')],
+        ['a 403 whose body names no code', refused(403, 'Forbidden', '{"error":"Forbidden"}')],
+        ['a 401 that names a code', refused(401, 'Unauthorized', '{"error":"x","code":"CONVERSATION_WRITE_FORBIDDEN"}')],
+    ])('generateTextStream treats %s as an ended session', async (_case, response) => {
+        mockFetchWithRetry.mockResolvedValue(response);
+
+        const error = await generateTextStream(mockToken, mockGenerateTextStreamRequest as GenerateTextStreamRequest, jest.fn())
+            .catch((e: any) => e);
+
+        expect(error.message).toBe('Session expired');
+        expect(error.error).toBe('login_required');
+    });
+
     test('generateTextStream surfaces an "ai" awaiting_input frame via onAwaitingInput', async () => {
         const encoder = new TextEncoder();
         const payload = { type: 'human_input', node: 'HITL', prompt: 'Approve?', run_id: 'r1' };

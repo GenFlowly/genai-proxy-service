@@ -1,6 +1,7 @@
 import { ConversationSummary, Project, Space } from '../../../models/conversationHistory.models'
 import { CustomerCache, createCustomerCache } from '../../../utils/customerListCache'
 import { StorageSuffix } from '../../../utils/storageKeys'
+import { parseServerDate } from '../../../utils/timeUtils'
 
 export interface HistoryCacheState {
     items: ConversationSummary[]
@@ -86,6 +87,144 @@ export function withoutProject(state: HistoryCacheState, projectId: string): His
     }
 }
 
+/** A pin (`pinnedAs`: the conversation as pinned) or an unpin (null), and when the server confirmed it. */
+export interface PinChange {
+    pinnedAs: ConversationSummary | null
+    confirmedAt: number | null
+}
+
+interface ConversationPins {
+    // The conversation as pinned before the first change, or null when it wasn't
+    before: ConversationSummary | null
+    // Oldest first: a refused change leaves, a confirmed one drops those before it
+    changes: PinChange[]
+}
+
+// The pinned and project lists are read from indexes the server fills shortly
+// after a pin or unpin, so a list requested this soon after one is confirmed
+// may miss it
+const PIN_INDEX_LAG_MS = 2000
+
+// Pins and unpins made this session, per space and conversation. A list
+// requested before the latest of them reached the server's indexes doesn't
+// know about it, so that change is laid over the list rather than undone by
+// it. Session memory, like the expansion maps below.
+const pinChanges: Record<Space, Map<string, ConversationPins>> = { chat: new Map(), build: new Map() }
+
+/** Records a pin or unpin the moment it is made, before the server has it. */
+export function recordPinChange(
+    space: Space,
+    conversationId: string,
+    before: ConversationSummary | null,
+    pinnedAs: ConversationSummary | null
+): PinChange {
+    const change: PinChange = { pinnedAs, confirmedAt: null }
+    const entry = pinChanges[space].get(conversationId)
+    if (entry) entry.changes.push(change)
+    else pinChanges[space].set(conversationId, { before, changes: [change] })
+    return change
+}
+
+/** The server has the change; the ones made before it no longer matter. */
+export function confirmPinChange(space: Space, conversationId: string, change: PinChange): void {
+    change.confirmedAt = Date.now()
+    const entry = pinChanges[space].get(conversationId)
+    const at = entry ? entry.changes.indexOf(change) : -1
+    if (entry && at > 0) entry.changes.splice(0, at)
+}
+
+/**
+ * Forgets a change the server refused. When it was the latest one, returns
+ * what the conversation is now: the latest change still standing, else what
+ * it was before them all (the summary as pinned, or null). Returns undefined
+ * when a later change still stands.
+ */
+export function dropPinChange(
+    space: Space,
+    conversationId: string,
+    change: PinChange
+): ConversationSummary | null | undefined {
+    const entry = pinChanges[space].get(conversationId)
+    const at = entry ? entry.changes.indexOf(change) : -1
+    if (!entry || at < 0) return undefined
+    entry.changes.splice(at, 1)
+    if (at < entry.changes.length) return undefined
+    const latest = entry.changes[entry.changes.length - 1]
+    if (latest) return latest.pinnedAs
+    pinChanges[space].delete(conversationId)
+    return entry.before
+}
+
+/** Forgets every pin change of a conversation that no longer exists. */
+export function forgetPinChanges(space: Space, conversationId: string): void {
+    pinChanges[space].delete(conversationId)
+}
+
+/**
+ * The pin state a list requested at `requestedAt` can't show yet, by
+ * conversation: each latest change that is still on its way to the server,
+ * or was confirmed after that request or less than PIN_INDEX_LAG_MS before.
+ */
+export function pinChangesUnseenBy(space: Space, requestedAt: number): Map<string, ConversationSummary | null> {
+    const unseen = new Map<string, ConversationSummary | null>()
+    pinChanges[space].forEach((entry, conversationId) => {
+        const latest = entry.changes[entry.changes.length - 1]
+        if (latest.confirmedAt === null || requestedAt < latest.confirmedAt + PIN_INDEX_LAG_MS) {
+            unseen.set(conversationId, latest.pinnedAs)
+        }
+    })
+    return unseen
+}
+
+const pinnedTime = (c: ConversationSummary) => parseServerDate(c.pinnedAt)?.getTime() ?? 0
+
+/** The pinned list (most recently pinned first) with the conversation pinned as `pinnedAs`, or without it. */
+export function withPinState(
+    pinned: ConversationSummary[],
+    conversationId: string,
+    pinnedAs: ConversationSummary | null
+): ConversationSummary[] {
+    const rest = pinned.filter(c => c.conversationId !== conversationId)
+    if (!pinnedAs) return rest
+    const at = rest.findIndex(c => pinnedTime(c) <= pinnedTime(pinnedAs))
+    return at < 0 ? [...rest, pinnedAs] : [...rest.slice(0, at), pinnedAs, ...rest.slice(at)]
+}
+
+/**
+ * A fetched pinned list with the pin changes it can't show laid over it. A
+ * conversation it lacks is added as `current` (the list on screen) holds it,
+ * so title and project patches made since the pin survive.
+ */
+export function withUnseenPins(
+    fetched: ConversationSummary[],
+    unseen: Map<string, ConversationSummary | null>,
+    current: ConversationSummary[]
+): ConversationSummary[] {
+    let next = fetched
+    unseen.forEach((pinnedAs, conversationId) => {
+        if (!!pinnedAs === next.some(c => c.conversationId === conversationId)) return
+        next = withPinState(
+            next,
+            conversationId,
+            pinnedAs && (current.find(c => c.conversationId === conversationId) ?? pinnedAs)
+        )
+    })
+    return next
+}
+
+/** Fetched project members with the pin changes their list can't show laid over them. */
+export function withUnseenPinnedAt(
+    fetched: ConversationSummary[],
+    unseen: Map<string, ConversationSummary | null>
+): ConversationSummary[] {
+    if (unseen.size === 0) return fetched
+    return fetched.map(c => {
+        if (!unseen.has(c.conversationId)) return c
+        const pinnedAs = unseen.get(c.conversationId)
+        return { ...c, pinnedAt: pinnedAs ? c.pinnedAt || pinnedAs.pinnedAt : undefined }
+    })
+}
+
 // Session-scoped memory of which project entries are expanded, so the panel
 // keeps its shape across sidebar toggles and route changes. Deliberately not
 // persisted: a fresh browser session starts from the defaults again.
@@ -115,6 +254,7 @@ export function setExpandedSection(sectionId: string, expanded: boolean): void {
 /** Logout hook / test helper: forget everything, for every customer. */
 export function clearHistoryCache(): void {
     Object.values(stores).forEach(store => store.clear())
+    Object.values(pinChanges).forEach(changes => changes.clear())
     expandedProjects.clear()
     expandedSections.clear()
 }

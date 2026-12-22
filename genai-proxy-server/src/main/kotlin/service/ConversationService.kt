@@ -40,6 +40,12 @@ class RunAnswerForbiddenException : Exception(GenerationMessage.GENERATION_RUN_A
     override val params = emptyMap<String, String>()
 }
 
+/** A build conversation's content asked for outside the Mac app; routes answer it with 403. */
+class ConversationOpensInMacAppException : Exception(ConversationMessage.CONVERSATION_OPENS_IN_MAC_APP.english), HasServerMessage {
+    override val serverMessage = ConversationMessage.CONVERSATION_OPENS_IN_MAC_APP
+    override val params = emptyMap<String, String>()
+}
+
 class ConversationArchivedException : Exception(ConversationMessage.CONVERSATION_ARCHIVED_SHARE.english), HasServerMessage {
     override val serverMessage = ConversationMessage.CONVERSATION_ARCHIVED_SHARE
     override val params = emptyMap<String, String>()
@@ -87,13 +93,20 @@ class ConversationService(
      * access it (owner or share recipient); throws ConversationAccessDeniedException
      * otherwise. Used to authorize run reattach: you may only watch a run that
      * is a pending run of a conversation you can access. Answering a paused run
-     * needs more: see pendingRunIdsIfCanAnswer.
+     * needs more: see pendingRunIdsIfCanAnswer. With [withholdBuildContent], a
+     * build conversation's runs are refused ([requireContentReadable]).
      */
-    suspend fun pendingRunIdsIfAccessible(conversationId: String, callerCustomerId: String): Set<String> {
-        getConversationRole(conversationId, callerCustomerId)
-            ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
-        val owner = conversationRepository.getConversationById(conversationId) ?: return emptySet()
-        return conversationRepository.getPendingRuns(owner.customerId, conversationId).map { it.runId }.toSet()
+    suspend fun pendingRunIdsIfAccessible(
+        conversationId: String,
+        callerCustomerId: String,
+        withholdBuildContent: Boolean = false
+    ): Set<String> {
+        val conversation = conversationRepository.getConversationById(conversationId)
+        if (conversation == null || roleOn(conversationId, conversation, callerCustomerId) == null) {
+            throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
+        }
+        conversation.requireContentReadable(withholdBuildContent)
+        return conversationRepository.getPendingRuns(conversation.customerId, conversationId).map { it.runId }.toSet()
     }
 
     /**
@@ -102,9 +115,14 @@ class ConversationService(
      * edit (and not blocked either way). A viewer or a public-link visitor gets
      * RunAnswerForbiddenException; no access at all, ConversationAccessDeniedException.
      * An answer can approve an email or a tool call, so reading the
-     * conversation is not enough.
+     * conversation is not enough. With [withholdBuildContent], a build
+     * conversation's runs are refused ([requireContentReadable]).
      */
-    suspend fun pendingRunIdsIfCanAnswer(conversationId: String, callerCustomerId: String): Set<String> {
+    suspend fun pendingRunIdsIfCanAnswer(
+        conversationId: String,
+        callerCustomerId: String,
+        withholdBuildContent: Boolean = false
+    ): Set<String> {
         val conversation = conversationRepository.getConversationById(conversationId)
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
         val owner = conversation.customerId
@@ -116,7 +134,28 @@ class ConversationService(
                 ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
             throw RunAnswerForbiddenException()
         }
+        conversation.requireContentReadable(withholdBuildContent)
         return conversationRepository.getPendingRuns(owner, conversationId).map { it.runId }.toSet()
+    }
+
+    /**
+     * Refuses a build conversation's content (its messages, their activity,
+     * its runs) to a caller outside the Mac app ([withholdBuildContent], see
+     * `withholdsBuildContent`) with ConversationOpensInMacAppException. Check
+     * access first, so a caller with none learns nothing of the space.
+     */
+    private fun Conversation.requireContentReadable(withholdBuildContent: Boolean) {
+        if (withholdBuildContent && space == Space.BUILD) throw ConversationOpensInMacAppException()
+    }
+
+    /**
+     * [requireContentReadable] where the conversation's row isn't loaded yet:
+     * it's read only for a caller outside the Mac app. A missing row refuses
+     * nothing; the caller's own access check answers for it.
+     */
+    suspend fun requireContentReadable(conversationId: String, withholdBuildContent: Boolean) {
+        if (!withholdBuildContent) return
+        conversationRepository.getConversationById(conversationId)?.requireContentReadable(withholdBuildContent = true)
     }
 
     /**
@@ -149,10 +188,19 @@ class ConversationService(
      * The message [messageId] of [conversationId] if [callerCustomerId] may
      * read it unredacted: they can access the conversation and authored that
      * message, the rule [getConversationHistory] applies to the activity log.
-     * Null otherwise, and when there is no such message.
+     * Null otherwise, and when there is no such message. With
+     * [withholdBuildContent], a build conversation's messages are refused
+     * ([requireContentReadable]).
      */
-    suspend fun messageIfAuthor(conversationId: String, messageId: String, callerCustomerId: String): Message? {
-        getConversationRole(conversationId, callerCustomerId) ?: return null
+    suspend fun messageIfAuthor(
+        conversationId: String,
+        messageId: String,
+        callerCustomerId: String,
+        withholdBuildContent: Boolean = false
+    ): Message? {
+        val conversation = conversationRepository.getConversationById(conversationId) ?: return null
+        roleOn(conversationId, conversation, callerCustomerId) ?: return null
+        conversation.requireContentReadable(withholdBuildContent)
         return conversationRepository.getMessage(conversationId, messageId)?.takeIf { it.customerId == callerCustomerId }
     }
 
@@ -490,15 +538,24 @@ class ConversationService(
      * [messageId]'s usage and cost, for a caller who may read [conversationId]:
      * the turn's author (the row names them, so nothing more is read) or anyone
      * [getConversationRole] lets in. Null otherwise, as when there is no such
-     * message, so a stranger can't tell the two apart.
+     * message, so a stranger can't tell the two apart. With
+     * [withholdBuildContent], a build conversation's messages are refused
+     * ([requireContentReadable]); that reads the conversation's row for the
+     * author too, since a message doesn't carry its conversation's space.
      */
     suspend fun getMessageUsage(
         conversationId: String,
         messageId: String,
-        callerCustomerId: String
+        callerCustomerId: String,
+        withholdBuildContent: Boolean = false
     ): MessageUsageResponse? {
         val message = conversationRepository.getMessage(conversationId, messageId) ?: return null
-        if (message.customerId != callerCustomerId) getConversationRole(conversationId, callerCustomerId) ?: return null
+        val isAuthor = message.customerId == callerCustomerId
+        if (!isAuthor || withholdBuildContent) {
+            val conversation = conversationRepository.getConversationById(conversationId)
+            if (!isAuthor && (conversation == null || roleOn(conversationId, conversation, callerCustomerId) == null)) return null
+            conversation?.requireContentReadable(withholdBuildContent)
+        }
         return MessageUsageResponse(
             inputTokens = message.inputTokens,
             outputTokens = message.outputTokens,

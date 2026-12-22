@@ -1,8 +1,10 @@
 package com.genflowly.activity.generation
 
 import com.genflowly.Routes
+import com.genflowly.messages.ConversationMessage
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.GenerationMessage
+import com.genflowly.messages.respondError
 import com.genflowly.messages.respondInternalError
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
@@ -12,8 +14,10 @@ import io.ktor.server.auth.authenticate
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import com.genflowly.service.CustomerProfileService
+import com.genflowly.service.ConversationOpensInMacAppException
 import com.genflowly.service.ConversationService
 import com.genflowly.utils.requireAuthenticatedCustomerId
+import com.genflowly.utils.withholdsBuildContent
 
 fun Route.registerGetAIUsageActivityRoutes(
     conversationService: ConversationService,
@@ -25,7 +29,8 @@ fun Route.registerGetAIUsageActivityRoutes(
             summary = "Get token usage for a message"
             description = "Returns token usage counters (e.g. inputTokens, outputTokens) for a " +
                     "single message in a conversation the caller can read, split by model when the " +
-                    "turn ran on more than one."
+                    "turn ran on more than one. A build conversation's messages answer only the Mac app " +
+                    "and developer API keys."
             request {
                 queryParameter<String>("conversationId") {
                     description = "Conversation containing the message"
@@ -43,6 +48,10 @@ fun Route.registerGetAIUsageActivityRoutes(
                 }
                 code(HttpStatusCode.BadRequest) {
                     description = "Missing conversationId or messageId"
+                    body<ErrorResponse>()
+                }
+                code(HttpStatusCode.Forbidden) {
+                    description = "A build conversation outside the Mac app (CONVERSATION_OPENS_IN_MAC_APP)"
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.NotFound) {
@@ -70,13 +79,17 @@ fun Route.registerGetAIUsageActivityRoutes(
 
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
 
-                val usage = conversationService.getMessageUsage(conversationId, messageId, customerId)
+                val usage = conversationService.getMessageUsage(
+                    conversationId, messageId, customerId, withholdBuildContent = call.withholdsBuildContent()
+                )
                 if (usage != null) {
                     call.respond(usage)
                 } else {
                     call.respondMessage(HttpStatusCode.NotFound, GenerationMessage.GENERATION_USAGE_NOT_FOUND)
                 }
 
+            } catch (e: ConversationOpensInMacAppException) {
+                call.respondError(HttpStatusCode.Forbidden, e, ConversationMessage.CONVERSATION_OPENS_IN_MAC_APP)
             } catch (e: Exception) {
                 call.respondInternalError(e)
             }

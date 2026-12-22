@@ -246,6 +246,14 @@ enum GenerateTextStreamService {
         return APIError(status: status, message: serverMessageText(message), body: body)
     }
 
+    /// A 401 or 403 refused before any stream. A 403 that names a server message code is the
+    /// server refusing this turn, and the error says why in the app's wording; a 401, or a 403
+    /// with no code, means the session is over.
+    static func authRefusal(status: Int, body: Data) -> Error {
+        let error = APIError(status: status, message: serverMessageText(ServerMessage(body: body)), body: body)
+        return error.isAuthError ? Auth0Service.AuthError.loginRequired : error
+    }
+
     /// Normalize the retrieval-server's snake_case artifact shape to AttachmentRef.
     private static func normalizeAttachment(_ a: [String: Any]) -> AttachmentRef {
         AttachmentRef(
@@ -282,7 +290,9 @@ enum GenerateTextStreamService {
                 throw APIError(status: -1, message: "Invalid response")
             }
             if http.statusCode == 401 || http.statusCode == 403 {
-                throw Auth0Service.AuthError.loginRequired
+                var body = Data()
+                if http.statusCode == 403 { for try await byte in bytes { body.append(byte) } }
+                throw authRefusal(status: http.statusCode, body: body)
             }
             if http.statusCode == 422 {
                 var body = Data()

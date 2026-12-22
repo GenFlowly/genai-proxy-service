@@ -65,6 +65,37 @@ struct ServerMessageTests {
         #expect(messages[2].error == nil)
     }
 
+    /// A turn into a conversation the person can't write to is refused with a coded 403: the reply
+    /// shows why, and the session stays (UA-337).
+    @MainActor @Test func aCoded403IsARefusedTurnNotAnEndedSession() throws {
+        let body = Data(#"{"error":"x","code":"CONVERSATION_WRITE_FORBIDDEN","params":{"customerId":"c-1","conversationId":"conv-1"}}"#.utf8)
+
+        let refusal = try #require(GenerateTextStreamService.authRefusal(status: 403, body: body) as? APIError)
+
+        #expect(refusal.status == 403)
+        #expect(refusal.message == "You can read this chat but not add to it.")
+        #expect(refusal.localizedDescription == refusal.message)
+        #expect(!refusal.isAuthError)
+    }
+
+    /// A 401, or a 403 whose body names no code, still means the session is over.
+    @MainActor @Test(arguments: [
+        (403, ""),
+        (403, #"{"error":"Forbidden"}"#),
+        (403, #"{"error":"Forbidden","code":""}"#),
+        (401, ""),
+        (401, #"{"error":"x","code":"CONVERSATION_WRITE_FORBIDDEN"}"#),
+    ])
+    func anUncoded403OrA401EndsTheSession(status: Int, body: String) {
+        #expect(APIError(status: status, message: "", body: Data(body.utf8)).isAuthError)
+
+        let error = GenerateTextStreamService.authRefusal(status: status, body: Data(body.utf8))
+        guard case .loginRequired? = error as? Auth0Service.AuthError else {
+            Issue.record("expected loginRequired, got \(error)")
+            return
+        }
+    }
+
     /// Localizable.strings holds the same serverMessages text as the web's translation.json.
     @Test func theCatalogMatchesTheWeb() throws {
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
