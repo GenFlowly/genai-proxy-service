@@ -40,6 +40,7 @@ void i18n.use(initReactI18next).init({
                         askSelection: 'Ask',
                         loadingContentRenderer: 'Loading content renderer...',
                     },
+                    toast: { close: 'Close' },
                 },
                 editor: { textEditor: { loadingEditor: 'Loading editor...' } },
             },

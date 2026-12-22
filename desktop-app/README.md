@@ -111,7 +111,7 @@ Unbiase Code ships outside the Mac App Store, as a DMG signed with our Developer
 1. **Bump the version:** change `version` in `package.json`. It is the app's `CFBundleShortVersionString` and the `GenflowlyDesktop/<version>` in its user agent. Versions are `major.minor.patch`, and each release must be above the last.
 2. **Say what's new:** add the version to `release-notes.json`, with `notes`, a sentence or two the update toast shows, and `minimumVersion` when older apps must update (for example when the runner's API changed). Left out, the minimum stays as it was. A Jest test fails while `package.json`'s version has no notes.
 3. **Push to development:** the "Desktop app release" workflow releases the version to development on its own. A push that changes `package.json` or `release-notes.json` but not the version ends at the workflow's check.
-4. **Then production:** run the same workflow by hand with target `production`. Its `notes` and `minimum_version` inputs, when given, win over `release-notes.json`; a run by hand can also release to development again after a failure.
+4. **Merge to main:** the same workflow releases the version to production when the development → main PR merges. A run by hand from the Actions tab picks its stage, releases again after a failure, and its `notes` and `minimum_version` inputs, when given, win over `release-notes.json`.
 
 A version already released, one below the current release, missing notes or a minimum above the version stops the run at its first job, on Linux, before a Mac is taken. Otherwise it builds, signs, notarizes and checks the app, keeps the DMG and the ZIP as the run's artifact, and publishes to that stage's desktop releases bucket (`DesktopReleasesBucketName`, an output of the S3 stack):
 
