@@ -760,10 +760,15 @@ def is_round_line(text: str) -> bool:
     return bool(_ROUND_LINE_RE.match(text.removeprefix(_ROUND_NOTE)))
 
 
+# The fewest output tokens a step may ask for: OpenAI's Responses API (the
+# gpt-5 family) refuses fewer than 16, so every vendor gets at least this.
+MIN_STEP_MAX_TOKENS = 16
+
+
 def step_max_tokens(config: dict, state: dict, provider: str, model: str | None) -> int | None:
     """The output limit of a step's calls: its own max_tokens (the editor's
-    "Max output tokens"), never more than its model can write, else the
-    request's."""
+    "Max output tokens"), at least MIN_STEP_MAX_TOKENS and never more than its
+    model can write, else the request's."""
     own = config.get("max_tokens")
     if own is None or isinstance(own, bool):
         return state.get("llm_max_tokens", 4096)
@@ -773,7 +778,7 @@ def step_max_tokens(config: dict, state: dict, provider: str, model: str | None)
         logger.warning("Step max_tokens %r is not a number — the request's limit applies", own)
         return state.get("llm_max_tokens", 4096)
     cap = max_output_tokens(provider, model)
-    return max(1, min(own, cap) if cap else own)
+    return max(MIN_STEP_MAX_TOKENS, min(own, cap) if cap else own)
 
 
 def _subagent_listing(state: dict) -> str:
@@ -1095,8 +1100,9 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
       include_conversation_history (bool) — prepend prior turns before the user message
       model_override               (str)  — override the request-level llm_model
       max_tokens                   (int)  — the most each call of the step may
-                                            write, capped to its model's own
-                                            limit; unset keeps the request's
+                                            write, 16 at least and capped to its
+                                            model's own limit; unset keeps the
+                                            request's
       temperature                  (num)  — 0 to 2; left out for models that
                                             take only their default (reasoning
                                             models, Anthropic while thinking)

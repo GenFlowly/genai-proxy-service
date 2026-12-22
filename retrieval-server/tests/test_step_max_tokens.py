@@ -1,8 +1,9 @@
 """
 A step's "Max output tokens" (its config max_tokens) is the output limit of
 its own calls, never more than its model can write; without one the step
-keeps the request's limit. The compaction summary and a helper's calls keep
-their own limits. Before, every call took the request's limit and the step's
+keeps the request's limit. It is never fewer than 16: OpenAI refuses fewer for
+its gpt-5 family. The compaction summary and a helper's calls keep their own
+limits. Before, every call took the request's limit and the step's
 setting did nothing (UA-427).
 
 Run with `python -m unittest tests.test_step_max_tokens`.
@@ -77,6 +78,13 @@ class StepMaxTokensTest(unittest.IsolatedAsyncioTestCase):
     async def test_without_one_the_step_keeps_the_requests_limit(self):
         calls = await _run([("Answer", "RESPONSE_GENERATOR", {"output_key": "generated_response"})])
         self.assertEqual(calls, [("openai", "gpt-run", 4000)])
+
+    async def test_fewer_than_16_is_raised_to_16(self):
+        for asked in (1, 8, 15):
+            calls = await _run([("Answer", "RESPONSE_GENERATOR", {"output_key": "generated_response", "max_tokens": asked})])
+            self.assertEqual(calls, [("openai", "gpt-run", 16)], asked)
+        calls = await _run([("Answer", "RESPONSE_GENERATOR", {"output_key": "generated_response", "max_tokens": 16})])
+        self.assertEqual(calls, [("openai", "gpt-run", 16)])
 
     async def test_it_is_capped_to_what_the_model_can_write(self):
         calls = await _run([("Answer", "RESPONSE_GENERATOR", {"output_key": "generated_response",
