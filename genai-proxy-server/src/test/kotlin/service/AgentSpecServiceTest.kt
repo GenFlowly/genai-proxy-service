@@ -360,6 +360,56 @@ class AgentSpecServiceTest {
     }
 
     @Test
+    fun `a legacy tool loop's result size and hard search cap become the step's own and survive a round trip`() = runTest {
+        val legacy = f.graphService.createGraphAgent("A", CreateGraphAgentRequest(
+            name = "Legacy limits",
+            maxIterations = 10,
+            entryPoint = "a",
+            edges = """{"edges":[{"from":"t","to":"a"}],"conditional_edges":[{"from":"a",""" +
+                """"routes":{"builtin":"t","caller":"__end__","none":"__end__"},"condition_type":"tool_route"}]}""",
+            nodes = listOf(
+                NewAgentNode("a", "RESPONSE_GENERATOR", "Agent", """{"output_key":"generated_response","input_template":"{original_query}"}"""),
+                NewAgentNode("t", "TOOL_EXECUTOR", "Tools", """{"tools":["web_search"],"max_tool_result_chars":600,"max_web_searches_hard":4}"""),
+            ),
+        ))
+        val spec = specs.export("A", legacy.graphId)
+        val agentConfig = spec["steps"]!!.jsonArray.single().jsonObject["config"]!!.jsonObject
+        assertEquals(JsonPrimitive(600), agentConfig["maxToolResultChars"])
+        assertEquals(JsonPrimitive(4), agentConfig["maxWebSearchesHard"])
+
+        val imported = specs.import("A", specs.render(spec, "yaml"), null, null).agent
+        val step = Json.parseToJsonElement(imported.nodes.single { it.nodeType == "RESPONSE_GENERATOR" }.config).jsonObject
+        assertEquals(JsonPrimitive(600), step["maxToolResultChars"])
+        assertEquals(JsonPrimitive(4), step["maxWebSearchesHard"])
+        assertEquals("""{"tools":[]}""", imported.nodes.single { it.nodeType == "TOOL_EXECUTOR" }.config)
+        assertEquals(spec, specs.export("A", imported.graphId))
+    }
+
+    @Test
+    fun `a step's own run settings survive a round trip`() = runTest {
+        val settings = """"max_tokens":20,"max_rounds":3,"max_turn_tokens":50000,"compaction_threshold_tokens":20000,""" +
+            """"compaction_model":"gpt-5.4-nano","temperature":0.35,"maxToolResultChars":600,"maxWebSearches":2,"maxWebSearchesHard":4"""
+        val text = """
+            specVersion: 1
+            name: Own settings
+            steps:
+              - id: agent
+                type: RESPONSE_GENERATOR
+                name: Agent
+                config: {"output_key":"generated_response","input_template":"{original_query}","tools":["web_search"],$settings}
+            routes:
+              - { from: START, to: agent }
+              - { from: agent, to: END }
+        """.trimIndent()
+        val imported = specs.import("A", text, null, null).agent
+        val step = Json.parseToJsonElement(imported.nodes.single { it.nodeType == "RESPONSE_GENERATOR" }.config).jsonObject
+        val wanted = Json.parseToJsonElement("{$settings}").jsonObject
+        assertEquals(wanted, JsonObject(step.filterKeys { it in wanted }))
+        val exported = specs.export("A", imported.graphId)
+        assertEquals(exported, specs.export("A", specs.import("A", specs.render(exported, "yaml"), "yaml", null).agent.graphId))
+    }
+
+    @Test
     fun `a tool loop on a GENERATION step with no output name is the answering step's, also before another step`() = runTest {
         f.addInstruction("A", "INS-ANS", "Answers", "Answer well.", version = 1)
         val agent = f.graphService.createGraphAgent("A", CreateGraphAgentRequest(
@@ -395,7 +445,7 @@ class AgentSpecServiceTest {
                 """"condition_type":"tool_route","routes":{"builtin":"t","caller":"__end__","none":"__end__"}}]}""",
             nodes = listOf(
                 NewAgentNode("a", "RESPONSE_GENERATOR", "Agent", """{"output_key":"generated_response"}"""),
-                NewAgentNode("t", "TOOL_EXECUTOR", "Tools", """{"tools":["web_search"],"max_tool_result_chars":4000}"""),
+                NewAgentNode("t", "TOOL_EXECUTOR", "Tools", """{"tools":["web_search"],"ask_before":["web_search"]}"""),
             ),
         ))
         val spec = specs.export("A", agent.graphId)

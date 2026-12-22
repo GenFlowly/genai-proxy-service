@@ -226,13 +226,15 @@ class AgentSpecService(
         else -> AgentSpecFormat.toYaml(spec)
     }
 
-    /** A top-level step's tool loop, written as the step's `tools` list. */
+    /**
+     * A top-level step's tool loop, written as the step's `tools` list, with
+     * the Tools step's settings as the step's own (camelCase) forms.
+     */
     private class Fold(
         val toolsStep: String,
         val next: String,
         val tools: List<String>?,
-        val maxWebSearches: JsonElement?,
-        val similarityThreshold: JsonElement?,
+        val settings: Map<String, JsonElement> = emptyMap(),
     )
 
     /**
@@ -275,10 +277,10 @@ class AgentSpecService(
             val ownList = config.containsKey("tools")
             if (ownList) {
                 if (loopConfig.keys == setOf("tools") && arrayOf(loopConfig["tools"]).isEmpty()) {
-                    folds[step] = Fold(loop, next, null, null, null)
+                    folds[step] = Fold(loop, next, null)
                 }
             } else if (answering && toolsSteps == listOf(loop) && !anyOwnList && loopConfig.all { (k, v) ->
-                    k == "tools" || k == "max_web_searches" || k == "similarity_threshold" || (k == "subagents" && arrayOf(v).isEmpty())
+                    k == "tools" || k in STEP_FORMS || (k == "subagents" && arrayOf(v).isEmpty())
                 }) {
                 val listed = (loopConfig["tools"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 var tools = listed ?: UNLISTED_TOOLS_STEP_RUNS
@@ -286,7 +288,7 @@ class AgentSpecService(
                 if (listed != null && HelperService.callableHelperIdsOf(config.toString()).isNotEmpty() && "spawn_agent" !in tools) {
                     tools = tools + "spawn_agent"
                 }
-                folds[step] = Fold(loop, next, tools, loopConfig["max_web_searches"], loopConfig["similarity_threshold"])
+                folds[step] = Fold(loop, next, tools, STEP_FORMS.mapNotNull { (k, form) -> loopConfig[k]?.let { form to it } }.toMap())
             }
         }
         return folds
@@ -310,8 +312,7 @@ class AgentSpecService(
             }
         }
         if (fold?.tools != null && "tools" !in out) out["tools"] = JsonArray(fold.tools.map(::JsonPrimitive))
-        if (fold?.maxWebSearches != null && "maxWebSearches" !in out) out["maxWebSearches"] = fold.maxWebSearches
-        if (fold?.similarityThreshold != null && "similarityThreshold" !in out) out["similarityThreshold"] = fold.similarityThreshold
+        fold?.settings?.forEach { (form, value) -> if (form !in out) out[form] = value }
         return JsonObject(out)
     }
 
@@ -1175,6 +1176,13 @@ class AgentSpecService(
             ALL_SERVER_MESSAGES.filter { m -> placeholder.replace(m.english, "").let { "nodeId" in it || "'$END_NODE'" in it } }
                 .map { it.name }.toSet()
         }
+        /** A folded Tools step's settings, by the form a step with its own `tools` takes them in. */
+        private val STEP_FORMS = mapOf(
+            "max_web_searches" to "maxWebSearches",
+            "similarity_threshold" to "similarityThreshold",
+            "max_tool_result_chars" to "maxToolResultChars",
+            "max_web_searches_hard" to "maxWebSearchesHard",
+        )
         /** What a Tools step without a `tools` list runs: the built-ins enabled by default. */
         private val UNLISTED_TOOLS_STEP_RUNS = listOf("generate_pdf", "web_search", "search_knowledge_base")
 
