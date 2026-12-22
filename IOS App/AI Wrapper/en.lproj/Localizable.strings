@@ -318,7 +318,10 @@
 "conversation.activity.tile.sources" = "Sources";
 "conversation.activity.tile.sourcesCited" = "{{count}} cited";
 "conversation.activity.tile.sourcesPending" = "cited when answered";
-"conversation.activity.tile.memories" = "Memories";
+"conversation.activity.tile.allSources" = "All sources";
+"conversation.activity.tile.cited" = "Cited";
+"conversation.activity.tile.citedPending" = "when answered";
+"conversation.activity.tile.memoryRecalled" = "Memory recalled";
 "conversation.activity.tile.memoriesSplit" = "{{recalled}} recalled · {{core}} core";
 "conversation.activity.phase.setup" = "Setup";
 "conversation.activity.phase.memory" = "Memory";

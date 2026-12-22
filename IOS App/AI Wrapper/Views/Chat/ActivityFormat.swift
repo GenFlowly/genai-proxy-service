@@ -188,6 +188,38 @@ enum ActivityFormat {
         }
         return (title, summary)
     }
+
+    /// The receipt's tiles, in order: the time, the memories the turn recalled, every source it
+    /// found and how many of them the answer cites (pending while live).
+    static func receiptTiles(_ view: ActivityView) -> [ActivityReceiptTile] {
+        let time = duration(view.totalMs)
+        let cited = view.sourcesCited.map(String.init) ?? (view.sourcesFound == 0 ? "0" : "–")
+        let citedPending = view.sourcesCited == nil && view.sourcesFound > 0 && view.status == .live
+        return [
+            ActivityReceiptTile(label: L("conversation.activity.tile.time"), value: time.isEmpty ? "–" : time,
+                                sub: nil, id: "activity-tile-time"),
+            ActivityReceiptTile(label: L("conversation.activity.tile.memoryRecalled"),
+                                value: "\(view.memoriesCore + view.memoriesRecalled)",
+                                sub: view.memoriesRecalled > 0
+                                    ? L("conversation.activity.tile.memoriesSplit",
+                                        ["recalled": view.memoriesRecalled, "core": view.memoriesCore])
+                                    : nil,
+                                id: "activity-tile-memories"),
+            ActivityReceiptTile(label: L("conversation.activity.tile.allSources"), value: "\(view.sourcesFound)",
+                                sub: nil, id: "activity-tile-sources"),
+            ActivityReceiptTile(label: L("conversation.activity.tile.cited"), value: cited,
+                                sub: citedPending ? L("conversation.activity.tile.citedPending") : nil,
+                                id: "activity-tile-cited"),
+        ]
+    }
+}
+
+/// One of the receipt's tiles; `id` is its accessibility identifier, as the web's test id.
+struct ActivityReceiptTile: Equatable {
+    let label: String
+    let value: String
+    let sub: String?
+    let id: String
 }
 
 extension AppTheme {
