@@ -202,15 +202,22 @@ nonisolated enum ApprovalModel {
         )
     }
 
-    /// Writes the step's settings, and its Ask for changes route to its Send back step.
+    /// An Approval step's decisions: Approved and Not approved go on where the step went.
+    static let decisions = StepsModel.Conditional(key: "", type: "approval", routes: ["approved", "not_approved"])
+
+    /// Writes the step's settings, and its Ask for changes route to its Send back step. A step
+    /// without its decisions' edge gets one.
     static func setApproval(_ graph: AgentGraph, _ id: String, _ value: ApprovalSettingsValue) -> AgentGraph {
         func put(_ text: String) -> JSONValue? { text.isEmpty ? nil : .string(text) }
-        let next = graph.patchingConfig(id, [
+        var next = graph.patchingConfig(id, [
             ("show", put(value.show)),
             ("question", put(value.question)),
             ("send_back", put(value.sendBack)),
             ("max_rounds", .num(value.rounds)),
         ])
+        if next.edgesJSON.conditional(from: id) == nil {
+            next = StepsModel.applyConditional(next, id, decisions)
+        }
         var edges = next.edgesJSON
         guard let index = edges.conditionalEdges.firstIndex(where: { $0.from == id }) else { return next }
         edges.conditionalEdges[index].setTarget("changes", value.sendBack.isEmpty ? nil : value.sendBack)
@@ -222,10 +229,7 @@ nonisolated enum ApprovalModel {
     static func insertApprovalStep(_ graph: AgentGraph, _ name: String, _ position: InsertPosition) -> (graph: AgentGraph, node: GraphNode) {
         let config = JSONValue.object([("question", .string(defaultQuestion)), ("max_rounds", .num(defaultRounds))]).jsStringify
         let node = StepsModel.newStep(graph, approvalNodeType, name, config)
-        var next = StepsModel.applyConditional(
-            StepsModel.insertStep(graph, node, position), node.nodeId,
-            StepsModel.Conditional(key: "", type: "approval", routes: ["approved", "not_approved"])
-        )
+        var next = StepsModel.applyConditional(StepsModel.insertStep(graph, node, position), node.nodeId, decisions)
         let shown = choices(next, node.nodeId, show: "").show.last
         let show = shown?.nodeId ?? ""
         next = setApproval(next, node.nodeId, ApprovalSettingsValue(

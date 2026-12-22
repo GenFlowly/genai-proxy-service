@@ -90,7 +90,7 @@ nonisolated enum StepTypeInfo {
     static func configFields(_ nodeType: String) -> [StepConfigField] {
         switch nodeType {
         case "GENERATION":
-            return [StepConfigField(key: "max_tokens", labelKey: "agentEditor.field.maxTokens", hintKey: "agentEditor.field.maxTokensHint", placeholder: "4096", min: 1, max: 200_000)]
+            return [StepConfigField(key: "max_tokens", labelKey: "agentEditor.field.maxTokens", hintKey: "agentEditor.field.maxTokensHint", placeholder: "4096", min: 16, max: 200_000)]
         case "MEMORY":
             return [
                 StepConfigField(key: "max_memories", labelKey: "agentEditor.field.maxMemories", hintKey: "agentEditor.field.maxMemoriesHint", placeholder: "20", min: 1, max: 100),
