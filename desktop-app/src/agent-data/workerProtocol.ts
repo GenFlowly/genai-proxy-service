@@ -1,0 +1,21 @@
+import type { LogFields } from '../runner/log';
+import type { ImportProgress, ImportSummary, Vendor } from './model';
+import type { VendorHomes } from './paths';
+
+/** What the main process sends an import worker. */
+export type ToWorker =
+  | { type: 'start'; vendor: Vendor; storeRoot: string; homes: VendorHomes }
+  | { type: 'cancel' };
+
+/** What an import worker sends back. */
+export type FromWorker =
+  | { type: 'progress'; progress: ImportProgress }
+  | { type: 'log'; event: string; fields?: LogFields }
+  | { type: 'done'; summary: ImportSummary }
+  | { type: 'failed'; message: string };
+
+/** A message port as both Electron's utility process and Node's child process offer one. */
+export interface WorkerPort {
+  send(message: FromWorker): void;
+  onMessage(listener: (message: ToWorker) => void): void;
+}

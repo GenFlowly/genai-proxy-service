@@ -56,8 +56,12 @@ test.describe('Mac app shell, CI mode', () => {
       return { version: api.version, calls: Object.keys(api).filter((key) => typeof api[key] === 'function').sort(), frozen: Object.isFrozen(api) };
     });
     expect(bridge).toEqual({
-      version: 1,
-      calls: ['changeFolder', 'folders', 'forgetFolder', 'forgetLocalSecret', 'localSecrets', 'setLocalSecret', 'testLocalServer'],
+      version: 2,
+      calls: [
+        'agentDataSources', 'agentDataSummary', 'cancelImport', 'changeFolder', 'deleteNote', 'folderNotes', 'folders', 'forgetFolder', 'forgetLocalSecret',
+        'importAgentData', 'importStatus', 'importedConversation', 'importedConversations', 'localSecrets', 'mcpProposals', 'removeImported', 'revealAgentData',
+        'setLocalSecret', 'testLocalServer',
+      ],
       frozen: true,
     });
   });

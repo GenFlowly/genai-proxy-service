@@ -38,7 +38,7 @@ describe('the preload', () => {
 
   it('gives our site the bridge, each call going to its own channel with its arguments', async () => {
     const bridge = onPage('https://genflowly.com')!;
-    expect(bridge.version).toBe(1);
+    expect(bridge.version).toBe(2);
     expect(Object.keys(bridge).filter((key) => key !== 'version').sort()).toEqual(Object.keys(PRELOAD_CHANNELS).sort());
     for (const call of Object.keys(PRELOAD_CHANNELS) as (keyof typeof PRELOAD_CHANNELS)[]) {
       await bridge[call]('lms_1', 'GITHUB_TOKEN');

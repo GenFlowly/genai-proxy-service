@@ -14,12 +14,160 @@ export interface MacFolder {
     exists: boolean
 }
 
+/** The coding tools whose data on the Mac can be imported. */
+export type MacVendor = 'claude-code' | 'codex' | 'opencode' | 'cursor'
+
+export const MAC_VENDORS: MacVendor[] = ['claude-code', 'codex', 'opencode', 'cursor']
+
+/** How many of each kind of data: what a vendor keeps, or what an import brought. */
+export interface MacDataCounts {
+    conversations: number
+    notes: number
+    instructions: number
+    skills: number
+    mcpServers: number
+}
+
+/** One vendor on this Mac: whether it is there, what it keeps, and what was imported from it. */
+export interface MacAgentDataSource {
+    vendor: MacVendor
+    name: string
+    found: boolean
+    path: string
+    counts: MacDataCounts
+    /** Something the page should say about it, such as data that lives on the vendor's servers. */
+    note?: string
+    lastImportAt: string | null
+    imported: MacDataCounts
+}
+
+export interface MacImportProgress {
+    vendor: MacVendor
+    phase: string
+    done: number
+    total: number
+    bytes: number
+}
+
+export interface MacImportError {
+    path: string
+    code: string
+}
+
+export interface MacImportSummary {
+    vendor: MacVendor
+    startedAt: string
+    finishedAt: string
+    counts: MacDataCounts
+    skipped: number
+    errors: MacImportError[]
+    cancelled: boolean
+}
+
+/** Where an import stands: what runs now, and what the last run of each vendor came to. */
+export interface MacImportStatus {
+    running: boolean
+    vendors: MacVendor[]
+    progress: MacImportProgress[]
+    lastSummaries: MacImportSummary[]
+}
+
+/** One folder's part of the agent data folder. */
+export interface MacWorkspaceSummary {
+    id: string
+    /** The folder's path, or null for conversations whose folder is unknown or gone. */
+    path: string | null
+    /** The workspace names steps have used for it. */
+    names: string[]
+    counts: MacDataCounts
+    learnedNotes: number
+}
+
+export interface MacAgentDataSummary {
+    root: string
+    workspaces: MacWorkspaceSummary[]
+    totals: MacDataCounts
+}
+
+export interface MacConversation {
+    id: string
+    vendor: MacVendor
+    vendorId: string
+    folderId: string
+    title: string
+    startedAt: string | null
+    endedAt: string | null
+    turns: number
+    model: string | null
+    importedAt: string
+}
+
+export interface MacConversationPage {
+    items: MacConversation[]
+    total: number
+}
+
+export interface MacConversationQuery {
+    folderId?: string
+    vendor?: MacVendor
+    query?: string
+    offset?: number
+    limit?: number
+}
+
+export interface MacTurn {
+    seq: number
+    role: 'user' | 'assistant'
+    text: string
+    at: string | null
+}
+
+/** One thing the agent did, in the runner's event shape (desktop-app/src/adapters/types.ts AgentEvent). */
+export interface MacConversationEvent {
+    seq: number
+    at: string | null
+    event: { type: string } & Record<string, unknown>
+}
+
+export interface MacConversationDetail {
+    conversation: MacConversation
+    turns: MacTurn[]
+    events: MacConversationEvent[]
+    turnCount: number
+    eventCount: number
+}
+
+/** An MCP server found in a vendor's config: the env's keys, never its values. */
+export interface MacMcpProposal {
+    id: string
+    vendor: MacVendor
+    name: string
+    sourcePath: string
+    command?: string
+    args?: string[]
+    envKeys: string[]
+    url?: string
+    headerKeys: string[]
+    /** The connector or local server it became in Unbiase AI, once added. */
+    adoptedAs?: string
+}
+
+export interface MacNote {
+    path: string
+    name: string
+    description: string
+    source: string | null
+    modifiedAt: string
+    bytes: number
+}
+
 /**
  * What the Mac app gives our site's pages, as `window.unbiaseCode` (desktop-app/src/main/preload.ts).
- * It is there only in the Mac app's window, on our own site.
+ * It is there only in the Mac app's window, on our own site. Version 1 has the local servers' secrets
+ * and the folders; version 2 adds the agent data folder.
  */
 export interface MacBridge {
-    version: 1
+    version: number
     /** Each local server's secrets on this Mac, by server id. */
     localSecrets(): Promise<Record<string, MacSecretStatus[]>>
     /** Opens the Mac app's own window for typing the value; true when one was kept. */
@@ -33,8 +181,34 @@ export interface MacBridge {
     forgetFolder(name: string): Promise<void>
 }
 
+/** Version 2 of the bridge: the agent data folder, imported from the coding tools on this Mac. */
+export interface MacAgentDataBridge extends MacBridge {
+    agentDataSources(): Promise<MacAgentDataSource[]>
+    /** Starts an import of these vendors; it runs in the Mac app, and importStatus says how it goes. */
+    importAgentData(vendors: MacVendor[]): Promise<void>
+    cancelImport(): Promise<void>
+    importStatus(): Promise<MacImportStatus>
+    agentDataSummary(): Promise<MacAgentDataSummary>
+    importedConversations(query: MacConversationQuery): Promise<MacConversationPage>
+    /** One conversation with a window of its turns and events; null when it is gone. */
+    importedConversation(id: string, window?: { from?: number; to?: number }): Promise<MacConversationDetail | null>
+    mcpProposals(): Promise<MacMcpProposal[]>
+    /** A folder's notes: its memory, its instructions, and what runs learned there. */
+    folderNotes(folderId: string): Promise<{ memory: MacNote[]; instructions: MacNote[]; learned: MacNote[] }>
+    deleteNote(path: string): Promise<boolean>
+    revealAgentData(): Promise<void>
+    /** Deletes what a vendor's imports brought into the agent data folder, and nothing else. */
+    removeImported(vendor: MacVendor): Promise<{ files: number; conversations: number }>
+}
+
 /** The Mac app's bridge, or null outside the Mac app. */
 export function macBridge(): MacBridge | null {
     const bridge = (window as { unbiaseCode?: MacBridge }).unbiaseCode
-    return bridge?.version === 1 ? bridge : null
+    return typeof bridge?.version === 'number' && bridge.version >= 1 ? bridge : null
+}
+
+/** The bridge with the agent data calls, or null outside the Mac app or in an older Mac app. */
+export function agentDataBridge(): MacAgentDataBridge | null {
+    const bridge = macBridge()
+    return bridge && bridge.version >= 2 && typeof (bridge as MacAgentDataBridge).agentDataSources === 'function' ? (bridge as MacAgentDataBridge) : null
 }

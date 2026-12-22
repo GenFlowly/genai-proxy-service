@@ -26,6 +26,7 @@ function setup(overrides: Partial<SettingsBridgeDeps> = {}) {
     workspaces,
     chooseFolder: jest.fn(async () => '/Users/someone/site'),
     folderExists: (folder) => folder === '/Users/someone/site',
+    agentData: {} as SettingsBridgeDeps['agentData'],
     log,
     ...overrides,
   };

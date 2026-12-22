@@ -1,4 +1,6 @@
 import type { WebPreferences } from 'electron';
+import { isVendor, Vendor } from '../agent-data/model';
+import type { AgentDataService } from '../agent-data/service';
 import type { LogFields } from '../runner/log';
 import type { LocalServer } from '../runner/mcpServers';
 import type { TestOutcome } from '../runner/mcp-bridge/localServer';
@@ -19,7 +21,22 @@ export const BRIDGE_CHANNELS = {
   folders: 'unbiase:folders',
   changeFolder: 'unbiase:change-folder',
   forgetFolder: 'unbiase:forget-folder',
+  agentDataSources: 'unbiase:agent-data-sources',
+  importAgentData: 'unbiase:import-agent-data',
+  cancelImport: 'unbiase:cancel-import',
+  importStatus: 'unbiase:import-status',
+  agentDataSummary: 'unbiase:agent-data-summary',
+  importedConversations: 'unbiase:imported-conversations',
+  importedConversation: 'unbiase:imported-conversation',
+  mcpProposals: 'unbiase:mcp-proposals',
+  folderNotes: 'unbiase:folder-notes',
+  deleteNote: 'unbiase:delete-note',
+  revealAgentData: 'unbiase:reveal-agent-data',
+  removeImported: 'unbiase:remove-imported',
 } as const;
+
+/** The bridge's version, as the page reads it: 2 since the agent data calls. */
+export const BRIDGE_VERSION = 2;
 
 /** The switch that tells the preload which origins are our site; the bridge is there only on them. */
 export const APP_ORIGINS_SWITCH = '--unbiase-app-origins=';
@@ -42,11 +59,36 @@ export interface SettingsBridgeDeps {
   /** The Mac's folder picker for a workspace; null when the person cancels. */
   chooseFolder(workspace: string): Promise<string | null>;
   folderExists(folder: string): boolean;
+  /** The agent data folder: imports from the coding tools on this Mac (UA-386). */
+  agentData: AgentDataService;
   log(event: string, fields: LogFields): void;
 }
 
 const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const MAX_ID = 200;
+const MAX_QUERY = 200;
+const MAX_PATH = 1_000;
+
+function vendorList(value: unknown): Vendor[] {
+  if (!Array.isArray(value) || !value.length || value.length > 8 || !value.every(isVendor)) throw new Error('Not a list of coding tools.');
+  return value;
+}
+
+function vendorArg(value: unknown): Vendor {
+  if (!isVendor(value)) throw new Error('Not a coding tool.');
+  return value;
+}
+
+function idArg(value: unknown, what: string): string {
+  if (typeof value !== 'string' || !value || value.length > MAX_ID * 2) throw new Error(`Not ${what}.`);
+  return value;
+}
+
+function countArg(value: unknown, fallback: number, max: number): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > max) throw new Error('Not a count.');
+  return value;
+}
 
 /**
  * What each bridge call does. Arguments come from a web page, so each is checked against what our
@@ -118,6 +160,43 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       deps.workspaces.forget(name);
       deps.log('folder forgotten', { workspace: name });
     },
+    agentDataSources: async () => deps.agentData.sources(),
+    importAgentData: async (vendors) => {
+      const started = deps.agentData.startImport(vendorList(vendors));
+      deps.log('import asked', { vendors: started.join(',') });
+    },
+    cancelImport: async () => {
+      deps.log('import cancel asked', {});
+      await deps.agentData.cancelImport();
+    },
+    importStatus: async () => deps.agentData.status(),
+    agentDataSummary: async () => deps.agentData.summary(),
+    importedConversations: async (query) => {
+      const q = (query && typeof query === 'object' ? query : {}) as Record<string, unknown>;
+      return deps.agentData.conversations({
+        ...(q.folderId !== undefined && { folderId: idArg(q.folderId, 'a folder') }),
+        ...(q.vendor !== undefined && { vendor: vendorArg(q.vendor) }),
+        ...(typeof q.query === 'string' && q.query.trim() && { query: q.query.slice(0, MAX_QUERY) }),
+        offset: countArg(q.offset, 0, 1_000_000),
+        limit: countArg(q.limit, 50, 200),
+      });
+    },
+    importedConversation: async (id, window) => {
+      const w = (window && typeof window === 'object' ? window : {}) as Record<string, unknown>;
+      return deps.agentData.conversation(idArg(id, 'a conversation'), { from: countArg(w.from, 1, 10_000_000), to: countArg(w.to, 200, 10_000_000) });
+    },
+    mcpProposals: async () => deps.agentData.proposals(),
+    folderNotes: async (folderId) => {
+      const notes = deps.agentData.folderNotes(idArg(folderId, 'a folder'));
+      if (!notes) throw new Error('Not a folder in the agent data folder.');
+      return notes;
+    },
+    deleteNote: async (file) => {
+      if (typeof file !== 'string' || !file || file.length > MAX_PATH) throw new Error('Not a note.');
+      return deps.agentData.deleteNote(file);
+    },
+    revealAgentData: async () => deps.agentData.reveal(),
+    removeImported: async (vendor) => deps.agentData.removeImported(vendorArg(vendor)),
   };
 }
 

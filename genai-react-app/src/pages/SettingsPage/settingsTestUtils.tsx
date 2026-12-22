@@ -2,7 +2,7 @@ import React from 'react'
 import { render, RenderResult } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { SettingsShellContext, SettingsShellValue } from './SettingsShellContext'
-import type { MacBridge } from '../../utils/macBridge'
+import type { MacAgentDataBridge, MacBridge } from '../../utils/macBridge'
 
 /** Renders one settings page the way the shell does: in a router, with the shell context. */
 export function renderSettingsPage(
@@ -35,6 +35,31 @@ export function installMacBridge(overrides: Partial<MacBridge> = {}): MacBridge 
         folders: jest.fn().mockResolvedValue([]),
         changeFolder: jest.fn().mockResolvedValue(true),
         forgetFolder: jest.fn().mockResolvedValue(undefined),
+        ...overrides,
+    }
+    ;(window as { unbiaseCode?: MacBridge }).unbiaseCode = bridge
+    return bridge
+}
+
+const EMPTY_COUNTS = { conversations: 0, notes: 0, instructions: 0, skills: 0, mcpServers: 0 }
+
+/** A fake version-2 bridge, with the agent data calls, as a Mac app with the import has it. */
+export function installAgentDataBridge(overrides: Partial<MacAgentDataBridge> = {}): MacAgentDataBridge {
+    const bridge: MacAgentDataBridge = {
+        ...installMacBridge(),
+        version: 2,
+        agentDataSources: jest.fn().mockResolvedValue([]),
+        importAgentData: jest.fn().mockResolvedValue(undefined),
+        cancelImport: jest.fn().mockResolvedValue(undefined),
+        importStatus: jest.fn().mockResolvedValue({ running: false, vendors: [], progress: [], lastSummaries: [] }),
+        agentDataSummary: jest.fn().mockResolvedValue({ root: '/Users/someone/Library/Application Support/Unbiase Code/agent-data', workspaces: [], totals: EMPTY_COUNTS }),
+        importedConversations: jest.fn().mockResolvedValue({ items: [], total: 0 }),
+        importedConversation: jest.fn().mockResolvedValue(null),
+        mcpProposals: jest.fn().mockResolvedValue([]),
+        folderNotes: jest.fn().mockResolvedValue({ memory: [], instructions: [], learned: [] }),
+        deleteNote: jest.fn().mockResolvedValue(true),
+        revealAgentData: jest.fn().mockResolvedValue(undefined),
+        removeImported: jest.fn().mockResolvedValue({ files: 0, conversations: 0 }),
         ...overrides,
     }
     ;(window as { unbiaseCode?: MacBridge }).unbiaseCode = bridge

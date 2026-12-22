@@ -12,7 +12,20 @@ export const PRELOAD_CHANNELS = {
   folders: 'unbiase:folders',
   changeFolder: 'unbiase:change-folder',
   forgetFolder: 'unbiase:forget-folder',
+  agentDataSources: 'unbiase:agent-data-sources',
+  importAgentData: 'unbiase:import-agent-data',
+  cancelImport: 'unbiase:cancel-import',
+  importStatus: 'unbiase:import-status',
+  agentDataSummary: 'unbiase:agent-data-summary',
+  importedConversations: 'unbiase:imported-conversations',
+  importedConversation: 'unbiase:imported-conversation',
+  mcpProposals: 'unbiase:mcp-proposals',
+  folderNotes: 'unbiase:folder-notes',
+  deleteNote: 'unbiase:delete-note',
+  revealAgentData: 'unbiase:reveal-agent-data',
+  removeImported: 'unbiase:remove-imported',
 } as const;
+export const PRELOAD_VERSION = 2;
 export const PRELOAD_ORIGINS_SWITCH = '--unbiase-app-origins=';
 
 /** Our site's origins, as the main process passed them; other pages get no bridge. */
@@ -25,14 +38,8 @@ export function exposeBridge(): void {
   if (!appOrigins(process.argv).includes(window.location.origin)) return;
   const call = (channel: string) => (...args: unknown[]) => ipcRenderer.invoke(channel, ...args);
   contextBridge.exposeInMainWorld('unbiaseCode', {
-    version: 1,
-    localSecrets: call(PRELOAD_CHANNELS.localSecrets),
-    setLocalSecret: call(PRELOAD_CHANNELS.setLocalSecret),
-    forgetLocalSecret: call(PRELOAD_CHANNELS.forgetLocalSecret),
-    testLocalServer: call(PRELOAD_CHANNELS.testLocalServer),
-    folders: call(PRELOAD_CHANNELS.folders),
-    changeFolder: call(PRELOAD_CHANNELS.changeFolder),
-    forgetFolder: call(PRELOAD_CHANNELS.forgetFolder),
+    version: PRELOAD_VERSION,
+    ...Object.fromEntries((Object.keys(PRELOAD_CHANNELS) as (keyof typeof PRELOAD_CHANNELS)[]).map((name) => [name, call(PRELOAD_CHANNELS[name])])),
   });
 }
 
