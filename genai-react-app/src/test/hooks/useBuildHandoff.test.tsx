@@ -1,7 +1,7 @@
 import React from 'react'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { BrowserRouter, Route, Routes, useLocation } from 'react-router'
-import LandingPage from '../../pages/LandingPage'
+import ChatPage from '../../pages/ChatPage'
 import { ConversationProvider, useConversation } from '../../context/ConversationContext'
 import { installAgentDataBridge, removeMacBridge } from '../../pages/SettingsPage/settingsTestUtils'
 
@@ -75,9 +75,9 @@ const renderApp = (url: string) => {
                 <LocationProbe />
                 <ConversationProbe />
                 <Routes>
-                    <Route path="/chat" element={<LandingPage />} />
-                    <Route path="/build" element={<LandingPage />} />
-                    <Route path="/build/:conversationId" element={<LandingPage />} />
+                    <Route path="/chat" element={<ChatPage />} />
+                    <Route path="/build" element={<ChatPage />} />
+                    <Route path="/build/:conversationId" element={<ChatPage />} />
                 </Routes>
             </ConversationProvider>
         </BrowserRouter>
