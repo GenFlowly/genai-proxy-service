@@ -42,6 +42,8 @@ export interface GetCustomerConversationsResponse {
 
 export interface GetPinnedConversationsResponse {
     conversations: ConversationSummary[];
+    // Cursor for the next page of pins; null or absent when they fit in one
+    lastEvaluatedKey?: string | null;
 }
 
 export interface Project {

@@ -18,7 +18,13 @@ import {
     assignConversationToProject,
     unassignConversationFromProject,
 } from '../../../services/conversationHistoryService'
-import { ConversationSummary, ForkConversationResponse, Project, Space } from '../../../models/conversationHistory.models'
+import {
+    ConversationSummary,
+    ForkConversationResponse,
+    GetPinnedConversationsResponse,
+    Project,
+    Space,
+} from '../../../models/conversationHistory.models'
 import { CONVERSATION_FORKED_EVENT, CONVERSATION_LIST_CHANGED_EVENT, ConversationListChange } from '../../../constants/events'
 import { spacePath } from '../../../hooks/useSpace'
 import { forgetConversation } from '../../../hooks/lastConversationPath'
@@ -47,6 +53,9 @@ const PROJECT_PAGE_SIZE = 50
 // There is no Load more button: older pages stream in as the end of the list
 // nears.
 const PAGE_RETRY_DELAYS_MS = [2000, 5000, 15000, 30000]
+// The server pages the pinned list at 50; the Pinned section shows them all,
+// so the fetch follows the cursor, this many pages at most
+const PINNED_MAX_PAGES = 10
 
 /** A project with its own pinned and recent conversations. */
 export interface ProjectBucket {
@@ -151,16 +160,25 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
         }
     }, [isAuthenticated, getAccessTokenSilently, space])
 
-    // The pinned list has no pagination; the server is the source of truth for
-    // which conversations belong in the Pinned section, except for a pin or
-    // unpin made here that it can't show yet
+    // The whole pinned list, page by page (one page for nearly everyone); the
+    // server is the source of truth for which conversations belong in the
+    // Pinned section, except for a pin or unpin made here that it can't show
+    // yet. `requestedAt` is taken before the first page: a pin confirmed while
+    // any page was on its way may be missing from the list.
     const fetchPinned = useCallback(async () => {
         if (!isAuthenticated) return
         const requestedAt = Date.now()
         try {
             const token = await getAccessTokenSilently()
-            const resp = await getPinnedConversations(token, space)
-            const fetched = resp.conversations
+            const fetched: ConversationSummary[] = []
+            let cursor: string | null = null
+            for (let page = 0; page < PINNED_MAX_PAGES; page++) {
+                const resp: GetPinnedConversationsResponse = await getPinnedConversations(token, space, cursor)
+                fetched.push(...resp.conversations)
+                const nextCursor = resp.lastEvaluatedKey ?? null
+                if (!nextCursor || nextCursor === cursor) break
+                cursor = nextCursor
+            }
             const unseen = pinChangesUnseenBy(space, requestedAt)
             setPinned(prev => withUnseenPins(fetched, unseen, prev))
         } catch {

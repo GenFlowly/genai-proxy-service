@@ -55,6 +55,14 @@ const mockUnassignFromProject = unassignConversationFromProject as jest.Mock
 const openRowMenu = (conversationId: string) =>
     fireEvent.click(screen.getByTestId(`conv-history-item-${conversationId}-more`))
 
+// A promise the test answers when it chooses, standing in for a request on its way
+const deferred = <T,>() => {
+    let resolve!: (value: T) => void
+    let reject!: (reason?: unknown) => void
+    const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
+    return { promise, resolve, reject }
+}
+
 const defaultConversations = [
     { conversationId: 'conv-1', title: 'First Chat', createdAt: null, updatedAt: null },
     { conversationId: 'conv-2', title: null, createdAt: null, updatedAt: null },
@@ -808,16 +816,105 @@ describe('ConversationHistoryComponent', () => {
             })
             expect(screen.queryByText('Pinned')).not.toBeInTheDocument()
         })
+
+        describe('more pins than one server page', () => {
+            const pinnedAt = (day: number) => `2026-08-${String(day).padStart(2, '0')}T00:00:00Z`
+            const pinsPage1 = [
+                { conversationId: 'pin-1', title: 'Pin 1', createdAt: null, updatedAt: null, pinnedAt: pinnedAt(30) },
+                { conversationId: 'pin-2', title: 'Pin 2', createdAt: null, updatedAt: null, pinnedAt: pinnedAt(29) },
+            ]
+            const pinsPage2 = [
+                { conversationId: 'pin-3', title: 'Pin 3', createdAt: null, updatedAt: null, pinnedAt: pinnedAt(28) },
+            ]
+            const pinnedRows = () =>
+                within(screen.getByTestId('history-scroll-list'))
+                    .getAllByTestId(/^conv-history-item-pin-\d$/)
+                    .map(row => row.getAttribute('data-testid'))
+
+            test('a two-page pinned answer shows every pin, in order, under Pinned', async () => {
+                mockGetPinnedConversations
+                    .mockResolvedValueOnce({ conversations: pinsPage1, lastEvaluatedKey: 'pins-page-2' })
+                    .mockResolvedValueOnce({ conversations: pinsPage2, lastEvaluatedKey: null })
+                mockGetCustomerConversations.mockResolvedValue({
+                    conversations: [...pinsPage1, ...pinsPage2, ...defaultConversations],
+                    lastEvaluatedKey: null,
+                })
+
+                render(<ConversationHistoryComponent />)
+
+                await screen.findByTestId('conv-history-item-pin-3')
+                expect(mockGetPinnedConversations).toHaveBeenCalledTimes(2)
+                expect(mockGetPinnedConversations).toHaveBeenNthCalledWith(1, 'mock-token', 'chat', null)
+                expect(mockGetPinnedConversations).toHaveBeenNthCalledWith(2, 'mock-token', 'chat', 'pins-page-2')
+                expect(pinnedRows()).toEqual(['conv-history-item-pin-1', 'conv-history-item-pin-2', 'conv-history-item-pin-3'])
+                // Each pin renders once, in Pinned: none fell through to Recents
+                const pinnedHeader = screen.getByText('Pinned')
+                const recentsHeader = screen.getByText('Recents')
+                for (const id of ['pin-1', 'pin-2', 'pin-3']) {
+                    const row = screen.getByTestId(`conv-history-item-${id}`)
+                    expect(pinnedHeader.compareDocumentPosition(row)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+                    expect(recentsHeader.compareDocumentPosition(row)).toBe(Node.DOCUMENT_POSITION_PRECEDING)
+                }
+                expect(screen.getByTestId('conv-history-item-conv-1')).toBeInTheDocument()
+            })
+
+            test('pins that fit in one page take one request', async () => {
+                mockGetPinnedConversations.mockResolvedValue({ conversations: pinsPage1, lastEvaluatedKey: null })
+
+                render(<ConversationHistoryComponent />)
+
+                await screen.findByTestId('conv-history-item-pin-2')
+                await act(async () => {})
+                expect(mockGetPinnedConversations).toHaveBeenCalledTimes(1)
+            })
+
+            test('a failed later page keeps the pins already on screen', async () => {
+                saveHistoryCache('cust-1', 'chat', {
+                    items: defaultConversations, pinned: [...pinsPage1, ...pinsPage2], lastKey: null, hasMore: false, projects: [], projectItems: {},
+                })
+                mockGetPinnedConversations
+                    .mockResolvedValueOnce({ conversations: pinsPage1, lastEvaluatedKey: 'pins-page-2' })
+                    .mockRejectedValueOnce(new Error('boom'))
+
+                render(<ConversationHistoryComponent />)
+
+                await screen.findByTestId('conv-history-item-conv-1')
+                await waitFor(() => expect(mockGetPinnedConversations).toHaveBeenCalledTimes(2))
+                await act(async () => {})
+                expect(pinnedRows()).toEqual(['conv-history-item-pin-1', 'conv-history-item-pin-2', 'conv-history-item-pin-3'])
+                expect(screen.getByText('Pinned')).toBeInTheDocument()
+            })
+
+            test('a pin made while the pages were on their way stays pinned', async () => {
+                const page2 = deferred<{ conversations: object[]; lastEvaluatedKey: string | null }>()
+                mockGetPinnedConversations
+                    .mockResolvedValueOnce({ conversations: pinsPage1, lastEvaluatedKey: 'pins-page-2' })
+                    .mockReturnValueOnce(page2.promise)
+                ;(pinConversation as jest.Mock).mockResolvedValue(undefined)
+
+                render(<ConversationHistoryComponent />)
+
+                await screen.findByTestId('conv-history-item-conv-1')
+                await waitFor(() => expect(mockGetPinnedConversations).toHaveBeenCalledTimes(2))
+                openRowMenu('conv-1')
+                fireEvent.click(screen.getByTestId('conv-pin-btn-conv-1'))
+                await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Conversation pinned'))
+
+                // The second page answers after the pin was confirmed; the list
+                // as a whole was requested before it
+                await act(async () => { page2.resolve({ conversations: pinsPage2, lastEvaluatedKey: null }) })
+
+                expect(pinnedRows()).toEqual(['conv-history-item-pin-1', 'conv-history-item-pin-2', 'conv-history-item-pin-3'])
+                openRowMenu('conv-1')
+                expect(screen.getByTestId('conv-unpin-btn-conv-1')).toBeInTheDocument()
+                fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+                expect(screen.getAllByTestId('conv-history-item-conv-1')).toHaveLength(1)
+            })
+        })
     })
 
     describe('a pin or unpin made while a list is on its way', () => {
         type Page = { conversations: object[]; lastEvaluatedKey?: string | null }
-        const deferred = <T,>() => {
-            let resolve!: (value: T) => void
-            let reject!: (reason?: unknown) => void
-            const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
-            return { promise, resolve, reject }
-        }
         const pinnedConv9 = { conversationId: 'conv-9', title: 'Pinned Chat', createdAt: null, updatedAt: null, pinnedAt: '2026-08-30T00:00:00Z' }
 
         const isPinned = (conversationId: string) => {
@@ -847,7 +944,7 @@ describe('ConversationHistoryComponent', () => {
 
             render(<ConversationHistoryComponent />)
             await screen.findByTestId('conv-history-item-conv-1')
-            expect(mockGetPinnedConversations).toHaveBeenCalledWith('mock-token', space)
+            expect(mockGetPinnedConversations).toHaveBeenCalledWith('mock-token', space, null)
 
             togglePin('conv-1')
             await waitFor(() => expect(pinConversation).toHaveBeenCalledWith('mock-token', 'conv-1'))
@@ -1629,7 +1726,7 @@ describe('ConversationHistoryComponent', () => {
             render(<ConversationHistoryComponent />)
 
             await waitFor(() => expect(mockGetCustomerConversations).toHaveBeenCalledWith('mock-token', 15, null, 'build'))
-            expect(mockGetPinnedConversations).toHaveBeenCalledWith('mock-token', 'build')
+            expect(mockGetPinnedConversations).toHaveBeenCalledWith('mock-token', 'build', null)
             expect(mockGetProjects).toHaveBeenCalledWith('mock-token', 'build')
 
             fireEvent.click(await screen.findByTestId('conv-history-project-proj-b'))
