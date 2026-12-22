@@ -122,12 +122,13 @@ private val logger = KotlinLogging.logger {}
  *     already asks the person). A step inside a flow step can't pause, so it
  *     can't flag any.
  * 26. The run settings a changed step sets are in range: an LLM step's
- *     max_tokens 1 to 200000, max_rounds 1 to 100, max_turn_tokens 0 to
- *     2000000, compaction_threshold_tokens 1000 to 1000000,
- *     maxToolResultChars 500 to 200000 and maxWebSearchesHard 1 to 20, its
- *     compaction_model and helper text; a Tools step's max_tool_result_chars
- *     500 to 200000 and max_web_searches_hard 1 to 20; a Memory step's
- *     recall_recency_weight 0 to 5 and recall_half_life_days 0.1 to 3650.
+ *     max_tokens 16 (OpenAI's gpt-5 family refuses fewer) to 200000,
+ *     max_rounds 1 to 100, max_turn_tokens 0 to 2000000,
+ *     compaction_threshold_tokens 1000 to 1000000, maxToolResultChars 500 to
+ *     200000 and maxWebSearchesHard 1 to 20, its compaction_model and
+ *     helper text; a Tools step's max_tool_result_chars 500 to 200000 and
+ *     max_web_searches_hard 1 to 20; a Memory step's recall_recency_weight 0
+ *     to 5 and recall_half_life_days 0.1 to 3650.
  */
 object GraphValidationService {
 
@@ -150,7 +151,7 @@ object GraphValidationService {
     /** Rule 26, by step kind: the whole-number settings, the number settings and the text settings. */
     private val STEP_WHOLE_NUMBERS = mapOf(
         "llm" to mapOf(
-            "max_tokens" to 1..200_000,
+            "max_tokens" to 16..200_000,
             "max_rounds" to 1..100,
             "max_turn_tokens" to 0..2_000_000,
             "compaction_threshold_tokens" to 1_000..1_000_000,

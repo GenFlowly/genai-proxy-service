@@ -510,7 +510,7 @@ class GraphValidationServiceTest {
     }
 
     private val llmRanges = listOf(
-        Triple("max_tokens", 1, 200_000),
+        Triple("max_tokens", 16, 200_000),
         Triple("max_rounds", 1, 100),
         Triple("max_turn_tokens", 0, 2_000_000),
         Triple("compaction_threshold_tokens", 1_000, 1_000_000),
