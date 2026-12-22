@@ -3,8 +3,10 @@ package com.genflowly.activity.generation
 import com.genflowly.messages.TurnMessage
 import com.genflowly.ResponseHeaders
 import com.genflowly.Routes
+import com.genflowly.messages.ConversationMessage
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.GenerationMessage
+import com.genflowly.messages.respondError
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.models.retrieval.NdjsonFramer
@@ -12,11 +14,13 @@ import com.genflowly.providers.RunsClient
 import com.genflowly.utils.MemoryRedaction
 import com.genflowly.utils.redactedForLog
 import com.genflowly.service.ConversationAccessDeniedException
+import com.genflowly.service.ConversationOpensInMacAppException
 import com.genflowly.service.ConversationService
 import com.genflowly.service.RunAnswerForbiddenException
 import com.genflowly.service.TestRuns
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.utils.requireAuthenticatedCustomerId
+import com.genflowly.utils.withholdsBuildContent
 import io.github.smiley4.ktoropenapi.get
 import io.github.smiley4.ktoropenapi.post
 import io.ktor.http.ContentType
@@ -38,8 +42,10 @@ private val logger = LoggerFactory.getLogger("RunActivity")
  *
  * Authorization: the caller must be able to access the conversation whose
  * pending run this is — you may only touch a run that is the current pending run
- * of a conversation you can read/edit. A test run (agent editor Try it) has no
- * conversation; only the customer its id names may touch it ([TestRuns]). The run frames are the SAME NDJSON wire
+ * of a conversation you can read/edit. A build conversation's runs answer only
+ * the Mac app and developer keys; anyone else gets 403 CONVERSATION_OPENS_IN_MAC_APP.
+ * A test run (agent editor Try it) has no conversation; only the customer its
+ * id names may touch it ([TestRuns]). The run frames are the SAME NDJSON wire
  * protocol as generate-text-stream (via StreamChunk.toNdjsonFrame), so the web
  * app reuses its existing stream reader.
  */
@@ -80,9 +86,14 @@ fun Route.registerRunRoutes(
                     return@get
                 }
                 val pending = try {
-                    conversationService.pendingRunIdsIfAccessible(conversationId, customerId)
+                    conversationService.pendingRunIdsIfAccessible(
+                        conversationId, customerId, withholdBuildContent = call.withholdsBuildContent()
+                    )
                 } catch (e: ConversationAccessDeniedException) {
                     call.respondMessage(HttpStatusCode.Forbidden, GeneralMessage.ACCESS_DENIED)
+                    return@get
+                } catch (e: ConversationOpensInMacAppException) {
+                    call.respondError(HttpStatusCode.Forbidden, e, ConversationMessage.CONVERSATION_OPENS_IN_MAC_APP)
                     return@get
                 }
                 if (runId !in pending) {
@@ -157,12 +168,17 @@ fun Route.registerRunRoutes(
                     return@post
                 }
                 val pending = try {
-                    conversationService.pendingRunIdsIfCanAnswer(conversationId, customerId)
+                    conversationService.pendingRunIdsIfCanAnswer(
+                        conversationId, customerId, withholdBuildContent = call.withholdsBuildContent()
+                    )
                 } catch (e: ConversationAccessDeniedException) {
                     call.respondMessage(HttpStatusCode.Forbidden, GeneralMessage.ACCESS_DENIED)
                     return@post
                 } catch (e: RunAnswerForbiddenException) {
                     call.respondMessage(HttpStatusCode.Forbidden, GenerationMessage.GENERATION_RUN_ANSWER_FORBIDDEN)
+                    return@post
+                } catch (e: ConversationOpensInMacAppException) {
+                    call.respondError(HttpStatusCode.Forbidden, e, ConversationMessage.CONVERSATION_OPENS_IN_MAC_APP)
                     return@post
                 }
                 if (runId !in pending) {

@@ -4,21 +4,18 @@ import com.genflowly.Routes
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.respondInternalError
 import com.genflowly.messages.respondMessage
-import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.GetConversationResponse
 import io.github.smiley4.ktoropenapi.get
-import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.auth.authenticate
-import io.ktor.server.auth.principal
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.ConversationService
 import com.genflowly.service.ConversationAccessDeniedException
-import com.genflowly.utils.desktopRunnerId
 import com.genflowly.utils.getAuthenticatedCustomerId
+import com.genflowly.utils.withholdsBuildContent
 
 
 
@@ -70,11 +67,10 @@ fun Route.registerGetConversationRoutes(
                 }
 
                 val customerId = call.getAuthenticatedCustomerId(customerProfileService) ?: "PUBLIC"
-                // Build conversations are read in the Mac app; a developer key reads its own data as it is.
-                val withholdBuildContent = call.principal<ApiKeyPrincipal>() == null &&
-                    desktopRunnerId(call.request.headers[HttpHeaders.UserAgent]) == null
 
-                val response = conversationService.getConversationHistory(conversationId, customerId, withholdBuildContent)
+                val response = conversationService.getConversationHistory(
+                    conversationId, customerId, withholdBuildContent = call.withholdsBuildContent()
+                )
                 call.respond(response)
 
             } catch (e: ConversationAccessDeniedException) {

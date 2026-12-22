@@ -48,6 +48,15 @@ fun ApplicationCall.bearerToken(): String? =
 /** The developer API key that authenticated this call, or null for a signed-in user. */
 fun ApplicationCall.developerApiKeyId(): String? = principal<ApiKeyPrincipal>()?.keyId
 
+/**
+ * True when this call may not have a build conversation's content (its messages, their activity,
+ * its runs). Build conversations are read in the Mac app, known by its user agent marker
+ * ([desktopRunnerId]); a developer API key reads its own data as it is. Every other caller is
+ * refused that content.
+ */
+fun ApplicationCall.withholdsBuildContent(): Boolean =
+    principal<ApiKeyPrincipal>() == null && desktopRunnerId(request.headers[HttpHeaders.UserAgent]) == null
+
 /** The Auth0 sub claim of the authenticated JWT, or null for API-key auth. */
 fun ApplicationCall.authenticatedSub(): String? =
     principal<JWTPrincipal>()?.payload?.getClaim("sub")?.asString()

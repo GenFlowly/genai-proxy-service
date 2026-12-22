@@ -222,7 +222,7 @@ class TestRunRoutesTest {
         }
         assertEquals(HttpStatusCode.OK, resume.status)
         coVerify(exactly = 1) { runsClient.resumeRun(runId, """{"reply":"yes"}""") }
-        coVerify(exactly = 0) { conversationService.pendingRunIdsIfAccessible(any(), any()) }
+        coVerify(exactly = 0) { conversationService.pendingRunIdsIfAccessible(any(), any(), any()) }
     }
 
     @Test
