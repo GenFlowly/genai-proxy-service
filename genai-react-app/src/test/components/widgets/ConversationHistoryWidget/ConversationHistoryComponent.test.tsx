@@ -1359,6 +1359,107 @@ describe('ConversationHistoryComponent', () => {
             expect(screen.getByTestId('conv-history-item-conv-1')).toBeInTheDocument()
         })
 
+        // A chat moved into a project is kept in it until the server's
+        // projectIndex lists it; what changed meanwhile must show
+        describe('a chat moved into a project and changed before the project first loads', () => {
+            type Page = { conversations: object[]; lastEvaluatedKey: string | null }
+
+            beforeEach(() => {
+                mockGetProjects.mockResolvedValue({
+                    projects: [
+                        { projectId: 'proj-1', name: 'Research', createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-01T00:00:00Z' },
+                    ],
+                })
+                mockAssignToProject.mockResolvedValue(undefined)
+            })
+
+            // Moves conv-1 into the project and expands it for the first time,
+            // leaving its members request on its way
+            const moveAndExpand = async () => {
+                const members = deferred<Page>()
+                mockGetProjectConversations.mockReturnValue(members.promise)
+                await screen.findByTestId('conv-history-item-conv-1')
+                openRowMenu('conv-1')
+                fireEvent.click(screen.getByTestId('conv-move-btn-conv-1'))
+                fireEvent.click(screen.getByTestId('move-to-project-proj-1'))
+                await waitFor(() => expect(assignConversationToProject).toHaveBeenCalledWith('mock-token', 'conv-1', 'proj-1'))
+                fireEvent.click(screen.getByTestId('conv-history-project-proj-1'))
+                await waitFor(() => expect(mockGetProjectConversations).toHaveBeenCalledWith('mock-token', 'proj-1', 50, null, 'chat'))
+                expect(screen.getByTestId('conv-history-item-conv-1')).toBeInTheDocument()
+                return members
+            }
+            // The server does not list the chat in the project yet
+            const answerWithout = (members: ReturnType<typeof deferred<Page>>) =>
+                act(async () => { members.resolve({ conversations: [], lastEvaluatedKey: null }) })
+
+            test("pinned meanwhile, it shows under the project's Pinned", async () => {
+                ;(pinConversation as jest.Mock).mockResolvedValue(undefined)
+                render(<ConversationHistoryComponent />)
+                const members = await moveAndExpand()
+
+                openRowMenu('conv-1')
+                fireEvent.click(screen.getByTestId('conv-pin-btn-conv-1'))
+                await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Conversation pinned'))
+
+                await answerWithout(members)
+
+                expect(screen.getByText('Pinned')).toBeInTheDocument()
+                expect(screen.queryByText('Recent')).not.toBeInTheDocument()
+                expect(screen.getAllByTestId('conv-history-item-conv-1')).toHaveLength(1)
+                openRowMenu('conv-1')
+                expect(screen.getByTestId('conv-unpin-btn-conv-1')).toBeInTheDocument()
+            })
+
+            test('renamed meanwhile, it shows its new title', async () => {
+                setupMocks({ conversationId: 'conv-1' })
+                const { rerender } = render(<ConversationHistoryComponent />)
+                const members = await moveAndExpand()
+
+                setupMocks({ conversationId: 'conv-1', conversationTitle: 'Renamed chat' })
+                rerender(<ConversationHistoryComponent />)
+                expect(screen.getByText('Renamed chat')).toBeInTheDocument()
+
+                await answerWithout(members)
+
+                expect(screen.getByTestId('conv-history-item-conv-1')).toHaveTextContent('Renamed chat')
+                expect(screen.queryByText('First Chat')).not.toBeInTheDocument()
+            })
+
+            test('opened meanwhile, it shows read', async () => {
+                mockGetCustomerConversations.mockResolvedValue({
+                    conversations: [{ ...defaultConversations[0], unread: true }, defaultConversations[1]],
+                    lastEvaluatedKey: null,
+                })
+                render(<ConversationHistoryComponent />)
+                const members = await moveAndExpand()
+                expect(within(screen.getByTestId('conv-history-item-conv-1')).getByTestId('conv-history-unread-dot')).toBeInTheDocument()
+
+                fireEvent.click(screen.getByTestId('conv-history-item-conv-1'))
+                expect(mockNavigate).toHaveBeenCalledWith('/chat/conv-1')
+                expect(screen.queryByTestId('conv-history-unread-dot')).not.toBeInTheDocument()
+
+                await answerWithout(members)
+
+                expect(screen.getByTestId('conv-history-item-conv-1')).toBeInTheDocument()
+                expect(screen.queryByTestId('conv-history-unread-dot')).not.toBeInTheDocument()
+            })
+
+            test('once the server lists it, its row is the server\'s', async () => {
+                render(<ConversationHistoryComponent />)
+                const members = await moveAndExpand()
+
+                await act(async () => {
+                    members.resolve({
+                        conversations: [{ ...defaultConversations[0], title: 'Server title', projectId: 'proj-1', projectName: 'Research' }],
+                        lastEvaluatedKey: null,
+                    })
+                })
+
+                expect(screen.getAllByTestId('conv-history-item-conv-1')).toHaveLength(1)
+                expect(screen.getByTestId('conv-history-item-conv-1')).toHaveTextContent('Server title')
+            })
+        })
+
         test('removes a conversation from its project via the picker', async () => {
             setupMocks({ activeId: 'conv-p1' })
             mockGetCustomerConversations.mockResolvedValue({
