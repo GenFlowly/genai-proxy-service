@@ -90,6 +90,8 @@ export interface RunConfigOptions {
   level: PermissionLevel;
   /** The level's note for the agent, a file OpenCode reads as instructions. */
   notesFile: string;
+  /** The context pack's file, read as instructions after the note. */
+  contextFile?: string;
   servers?: McpStdioServer[];
   maxTurns?: number;
 }
@@ -117,7 +119,7 @@ export function runConfig(options: RunConfigOptions): Record<string, unknown> {
     share: 'disabled',
     formatter: false,
     lsp: false,
-    instructions: [options.notesFile],
+    instructions: [options.notesFile, ...(options.contextFile ? [options.contextFile] : [])],
     default_agent: agent,
     agents: {
       [agent]: {
@@ -293,6 +295,7 @@ export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: 
     id: ID,
     name: NAME,
     levelDetails: LEVEL_DETAILS,
+    contextBudget: 16_000,
     args: (start: StartOptions) => args(start),
 
     async check(): Promise<CheckResult> {
@@ -344,7 +347,7 @@ export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: 
         fs.writeFileSync(clientSandbox, clientProfile({ clientDir: path.join(runDir, CLIENT_FOLDER), home, serverPort: port }), { mode: 0o600 });
         // The server's password, new for each run: the client needs it, and OpenCode's server takes it from here only.
         const password = crypto.randomBytes(32).toString('base64url');
-        const config = runConfig({ level: start.level, notesFile, servers: start.mcp?.servers, maxTurns: start.maxTurns });
+        const config = runConfig({ level: start.level, notesFile, contextFile: start.context?.file, servers: start.mcp?.servers, maxTurns: start.maxTurns });
         const base = cliEnv(searchPath, passEnv);
         try {
           server = await startServer(SANDBOX_EXEC, ['-f', profile, file, 'serve', '--stdio', '--port', String(port)], {

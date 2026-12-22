@@ -164,7 +164,7 @@ export function codexArgs(start: StartOptions, home = os.homedir()): string[] {
     '-c', `permissions.${PROFILE}=${toml(permissionProfile(start.level, home, start.folder))}`,
     ...LEVEL_FLAGS[start.level],
     ...mcpOverride(start.mcp?.servers ?? []),
-    '-c', `developer_instructions=${toml(LEVEL_NOTES[start.level])}`,
+    '-c', `developer_instructions=${toml(start.context ? `${LEVEL_NOTES[start.level]}\n\n${start.context.text}` : LEVEL_NOTES[start.level])}`,
     ...(model ? ['-m', model] : []),
     ...(effort ? ['-c', `model_reasoning_effort=${toml(effort)}`] : []),
     '-C', start.folder,
@@ -216,6 +216,7 @@ export function createCodexAdapter(options: { isPackaged: boolean; passEnv?: rea
     name: NAME,
     levelDetails: LEVEL_DETAILS,
     serverSecretsReadableAt: SERVER_SECRETS_READABLE_AT,
+    contextBudget: 24_000,
     args: (start) => codexArgs(start),
 
     async check(): Promise<CheckResult> {

@@ -79,6 +79,8 @@ describe('Codex: the command line', () => {
   it('tells the agent its level in words, so it answers within it', () => {
     for (const level of ['read', 'edit', 'edit_and_run'] as const) {
       expect(value(codexArgs({ prompt: 'p', folder: '/tmp', level }, home), 'developer_instructions')).toBe(JSON.stringify(LEVEL_NOTES[level]));
+      expect(value(codexArgs({ prompt: 'p', folder: '/tmp', level, context: { dir: '/run', file: '/run/context.md', text: '# Notes\n\nPort 3500.' } }, home), 'developer_instructions'))
+        .toBe(JSON.stringify(`${LEVEL_NOTES[level]}\n\n# Notes\n\nPort 3500.`));
     }
     expect(LEVEL_NOTES.read).toMatch(/can't change any file, connect anywhere, or read personal folders.*or saved credentials/);
     expect(LEVEL_NOTES.edit).toMatch(/can't run commands/);

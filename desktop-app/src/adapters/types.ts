@@ -56,6 +56,12 @@ export interface StartOptions {
    * MCP setup there (the runner deletes the folder). The CLI's own MCP list stays off either way.
    */
   mcp?: { dir: string; servers: McpStdioServer[] };
+  /**
+   * The context pack from the agent data folder (UA-391): the folder's memory and instructions as
+   * one markdown text, already written to `file` in the run's temporary folder `dir`. The adapter
+   * hands it over the way it hands over the level note.
+   */
+  context?: { dir: string; file: string; text: string };
 }
 
 export interface Usage {
@@ -105,6 +111,8 @@ export interface Adapter {
   id: string;
   /** For people: "Claude Code". */
   name: string;
+  /** How much of the context pack this CLI takes, in characters; the default when absent. */
+  contextBudget?: number;
   /**
    * The levels it can run, lowest first; all of them when absent. A step or a saved preference
    * above them is capped to its top level, and the run dialog says why (levelsNote).

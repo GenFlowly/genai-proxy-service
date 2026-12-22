@@ -142,6 +142,20 @@ function failedRun(code: AdapterErrorCode, params: Record<string, string>): Agen
 /** Claude Code's own variables, which a person may set for it: their key, their config folder. */
 const OWN_ENV = ['ANTHROPIC_API_KEY', 'CLAUDE_CONFIG_DIR'];
 
+/** The file the level note and the context pack go in together, as one appended system prompt. */
+export const SYSTEM_PROMPT_FILE = 'claude-code.system.md';
+
+/**
+ * The appended system prompt: the level note alone as a flag, or, with a context pack, the note
+ * and the pack in one file (the two flags are one setting).
+ */
+export function systemPromptArgs(start: StartOptions): string[] {
+  if (!start.context) return ['--append-system-prompt', LEVEL_NOTES[start.level]];
+  const file = path.join(start.context.dir, SYSTEM_PROMPT_FILE);
+  fs.writeFileSync(file, `${LEVEL_NOTES[start.level]}\n\n${start.context.text}`, { mode: 0o600 });
+  return ['--append-system-prompt-file', file];
+}
+
 /** `passEnv`: more variables the CLI gets, for tests (the fake CLI's fixture). */
 export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?: readonly string[] }): Adapter {
   const passEnv = [...OWN_ENV, ...(options.passEnv ?? [])];
@@ -157,7 +171,7 @@ export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?
     ...(allowed.length ? ['--allowedTools', allowed.join(',')] : []),
     ...(start.mcp && servers.length ? ['--mcp-config', path.join(start.mcp.dir, MCP_CONFIG_FILE)] : []),
     ...(start.level === 'edit_and_run' ? ['--settings', JSON.stringify(commandSandbox(os.homedir(), start.folder))] : []),
-    '--append-system-prompt', LEVEL_NOTES[start.level],
+    ...systemPromptArgs(start),
     ...(start.model ? ['--model', start.model] : []),
     ...(start.maxTurns ? ['--max-turns', String(start.maxTurns)] : []),
     ...(start.maxBudgetUsd ? ['--max-budget-usd', String(start.maxBudgetUsd)] : []),
@@ -169,6 +183,7 @@ export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?
     name: NAME,
     levelDetails: LEVEL_DETAILS,
     serverSecretsReadableAt: SERVER_SECRETS_READABLE_AT,
+    contextBudget: 24_000,
     args,
 
     async check(): Promise<CheckResult> {

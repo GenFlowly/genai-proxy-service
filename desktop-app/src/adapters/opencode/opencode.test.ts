@@ -287,6 +287,8 @@ if (process.argv[2] === 'serve') {
     const port = Number(new URL(seen.url).port);
     await expect(new Promise((resolve, reject) => net.connect(port, '127.0.0.1', () => resolve('open')).on('error', reject))).rejects.toThrow(/ECONNREFUSED/);
     expect(runConfig({ level: 'edit_and_run', notesFile: 'n' })).toMatchObject({ agents: { 'unbiase-edit-and-run': { permissions: expect.arrayContaining([{ action: 'shell', resource: '*', effect: 'allow' }]) } } });
+    expect(runConfig({ level: 'edit', notesFile: 'n' }).instructions).toEqual(['n']);
+    expect(runConfig({ level: 'edit', notesFile: 'n', contextFile: '/run/context.md' }).instructions).toEqual(['n', '/run/context.md']);
     expect(fs.readdirSync(temp)).toEqual([]);
   });
 

@@ -1,3 +1,4 @@
+import path from 'path';
 import fs from 'fs';
 import { fixturePath } from '../../../test/fake-cli/fakeCli';
 import { describeConformance } from '../../../test/adapters/conformance';
@@ -61,6 +62,20 @@ describe('Claude Code: the command line', () => {
     for (const level of ['read', 'edit', 'edit_and_run'] as const) {
       const args = adapter.args({ prompt: 'p', folder: '/tmp', level });
       expect(args[args.indexOf('--append-system-prompt') + 1]).toBe(LEVEL_NOTES[level]);
+    }
+  });
+
+  it('hands a context pack over as one appended system prompt file, with the level note first', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-'));
+    try {
+      const args = adapter.args({ prompt: 'p', folder: '/tmp', level: 'edit', context: { dir, file: path.join(dir, 'context.md'), text: '# Notes\n\nThe port is 3500.\n' } });
+      expect(args).not.toContain('--append-system-prompt');
+      const file = args[args.indexOf('--append-system-prompt-file') + 1];
+      expect(file).toBe(path.join(dir, 'claude-code.system.md'));
+      expect(fs.readFileSync(file, 'utf8')).toBe(`${LEVEL_NOTES.edit}\n\n# Notes\n\nThe port is 3500.\n`);
+      expect(adapter.contextBudget).toBe(24_000);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 

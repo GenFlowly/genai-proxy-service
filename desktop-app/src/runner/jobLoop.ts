@@ -1,3 +1,6 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { Adapter, AgentRun, CheckResult, McpStdioServer, PERMISSION_LEVELS, PermissionLevel, RunResult } from '../adapters/types';
 import { RunnerApi, Unreachable } from './api';
 import { EventSender, inFolder, JobEnded } from './events';
@@ -53,6 +56,12 @@ export interface JobDialogs {
   approve(request: ApprovalRequest): Promise<Approval | null>;
 }
 
+/** The context pack a run gets from the agent data folder (UA-391), with the line its record starts with. */
+export interface ContextForRun {
+  text: string;
+  description: string;
+}
+
 /** A job's MCP servers, offered to its CLI for the run (mcp-bridge/host.ts). */
 export interface McpRun {
   dir: string;
@@ -76,6 +85,8 @@ export interface JobLoopOptions {
   mcp?: (job: Job) => Promise<McpRun>;
   /** The account's MCP servers the run dialog offers, when nothing is saved. */
   serverOptions?: () => Promise<McpServerOption[]>;
+  /** The folder's memory and instructions for the run, within the CLI's budget; null when there are none. */
+  contextPack?: (folder: string, budget: number | undefined) => ContextForRun | null;
   sleep?: (ms: number) => Promise<void>;
   waitSec?: number;
 }
@@ -261,14 +272,17 @@ export class JobLoop {
       void current.run?.stop();
     };
     const mcp = await this.mcpFor(job);
+    const context = this.contextFor(job, folder, adapter);
     let result;
     try {
       for (const left of mcp?.skipped ?? []) {
         sender.push({ type: 'message', text: `The MCP server ${left.name} is left out of this run: ${left.reason}.` });
       }
+      if (context) sender.push({ type: 'message', text: context.description });
       const run = await adapter.start({
         prompt: job.prompt, folder, model: settings.model ?? undefined, level,
         ...(mcp && { mcp: { dir: mcp.dir, servers: mcp.servers } }),
+        ...(context && { context: { dir: context.dir, file: context.file, text: context.text } }),
       });
       current.run = run;
       if (current.ending) await run.stop();
@@ -280,6 +294,7 @@ export class JobLoop {
     } finally {
       // The CLI's MCP setup, the sockets and the local servers go with the run, however it ended.
       await mcp?.close().catch(() => this.options.log('mcp close failed', { jobId: job.jobId }));
+      if (context) fs.rmSync(context.dir, { recursive: true, force: true });
     }
     await sender.flush().catch(ended);
     await this.report(current, result, folder, before);
@@ -342,6 +357,23 @@ export class JobLoop {
       }
     }
     return { level: answer.level, approval: { source: 'dialog', remember: answer.remember }, servers: answer.servers };
+  }
+
+  /** The context pack written to a folder of the run's own, or null when the folder has nothing or it can't be built. */
+  private contextFor(job: Job, folder: string, adapter: Adapter): (ContextForRun & { dir: string; file: string }) | null {
+    if (!this.options.contextPack) return null;
+    try {
+      const pack = this.options.contextPack(folder, adapter.contextBudget);
+      if (!pack) return null;
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-run-'));
+      const file = path.join(dir, 'context.md');
+      fs.writeFileSync(file, pack.text, { mode: 0o600 });
+      this.options.log('context pack written', { jobId: job.jobId, characters: pack.text.length });
+      return { ...pack, dir, file };
+    } catch (error) {
+      this.options.log('context pack failed', { jobId: job.jobId, message: (error as Error).message });
+      return null;
+    }
   }
 
   /** The job's MCP servers for its run, or null: none allowed, or they couldn't be set up. */

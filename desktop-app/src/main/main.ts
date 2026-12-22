@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, safeStorage, session, shell, Tray, utilityProcess } from 'electron';
 import os from 'os';
 import path from 'path';
+import { buildContextPack, describeContextPack } from '../agent-data/contextPack';
 import { ImportJob, WorkerHandle } from '../agent-data/importJob';
 import { importers } from '../agent-data/importers/registry';
 import type { Vendor } from '../agent-data/model';
@@ -130,7 +131,7 @@ function spawnImportWorker(vendor: Vendor): WorkerHandle {
  * utility processes, and the sources on this Mac (an unpackaged app can point them at a fixture
  * home with GENFLOWLY_AGENT_SOURCES_HOME). An import a quit cut off is recorded as cancelled.
  */
-function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingServer[]>): AgentDataService {
+function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingServer[]>): { service: AgentDataService; store: AgentDataStore } {
   const store = new AgentDataStore(AgentDataPaths.under(app.getPath('userData')).root);
   const sourcesHome = !app.isPackaged ? process.env.GENFLOWLY_AGENT_SOURCES_HOME : undefined;
   const job = new ImportJob({
@@ -139,7 +140,7 @@ function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingS
     spawn: spawnImportWorker,
     log: (event, fields) => log.write(event, fields),
   });
-  return new AgentDataService({
+  const service = new AgentDataService({
     store,
     job,
     importers: importers(),
@@ -149,6 +150,7 @@ function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingS
     existingServers,
     log: (event, fields) => log.write(event, fields),
   });
+  return { service, store };
 }
 
 /** The account's connectors and local servers, as the proposals are matched against them. */
@@ -182,6 +184,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   if (swept) log.write('mcp leftovers deleted', { folders: swept });
   const reported = new JsonFile<string[]>(path.join(app.getPath('userData'), 'mcp-reported.json'), () => []);
   const secrets = localSecrets(log);
+  const { service: agentData, store: agentDataStore } = startAgentData(log, () => existingServersFrom(api));
   const jobs = new JobLoop({
     api,
     runnerId,
@@ -192,6 +195,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     log: (event, fields) => log.write(event, fields),
     onJob: (running) => runner.setJob(running && { step: running.job.settings.stepName ?? 'Coding agent', agent: running.cli }),
     serverOptions: async () => serverOptions(...(await Promise.all([api.listConnectors(), api.listLocalServers()]))),
+    contextPack: (folder, budget) => {
+      const pack = buildContextPack(agentDataStore, agentDataStore.workspace(folder), budget);
+      return pack && { text: pack.text, description: describeContextPack(pack) };
+    },
     mcp: async (job) => McpHost.start({
       runnerId,
       jobId: job.jobId,
@@ -219,7 +226,6 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     onStopJobs: (jobIds) => jobs.stopJobs(jobIds),
     holding: () => jobs.running?.jobId ?? null,
   });
-  const agentData = startAgentData(log, () => existingServersFrom(api));
   registerSettingsBridge(ipcMain, settingsBridge({
     localServers: async () => localServers(await api.listLocalServers()),
     secrets,

@@ -180,6 +180,42 @@ function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, a
   return { ...server, ...fake, loop, workspaces, dialogs, folderAsks, approvals, onJob, repo, dir, currentJobPath, cleanup };
 }
 
+describe('the context pack (UA-391)', () => {
+  it('gives the run its folder\'s notes in a folder of its own, says so first in the record, and cleans up after', async () => {
+    const seen: { folder: string; budget: number | undefined }[] = [];
+    const t = setup([job()], {}, {}, {
+      contextPack: (folder, budget) => {
+        seen.push({ folder, budget });
+        return { text: '# Notes\n\nThe port is 3500.\n', description: 'Context from the agent data folder: 1 note and 0 instruction files (30 characters).' };
+      },
+    });
+    try {
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      expect(seen).toEqual([{ folder: t.repo, budget: undefined }]);
+      const start = t.starts[0];
+      expect(start.context?.text).toBe('# Notes\n\nThe port is 3500.\n');
+      expect(start.context?.file).toBe(path.join(start.context!.dir, 'context.md'));
+      expect(fs.existsSync(start.context!.dir)).toBe(false);
+      expect(t.events.job_1[0]).toMatchObject({ seq: 1, type: 'message', text: 'Context from the agent data folder: 1 note and 0 instruction files (30 characters).' });
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('runs without a pack when the folder has nothing, or the pack fails', async () => {
+    const t = setup([job()], {}, {}, { contextPack: () => { throw new Error('no store'); } });
+    try {
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      expect(t.starts[0].context).toBeUndefined();
+      expect(t.events.job_1.some((e) => String(e.text ?? '').startsWith('Context from the agent data folder'))).toBe(false);
+    } finally {
+      t.cleanup();
+    }
+  });
+});
+
 describe('JobLoop', () => {
   let cleanup: () => void = () => undefined;
   afterEach(() => cleanup());
