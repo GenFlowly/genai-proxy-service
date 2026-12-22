@@ -4,6 +4,7 @@ import com.genflowly.models.retrieval.STOP_REASON_INTERRUPTED
 import com.genflowly.models.retrieval.StreamChunk
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.respondError
@@ -20,15 +21,15 @@ import io.ktor.utils.io.writeStringUtf8
 import io.mockk.mockk
 import io.mockk.verify
 import kotlin.test.assertEquals
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -50,17 +51,24 @@ class RunsClientTest {
     private val json = Json { ignoreUnknownKeys = true }
     private val logger = KotlinLogging.logger("RunsClientTest")
 
-    private fun client(
+    /** The stream, the mock server and the reconnect window all run on the test's virtual clock. */
+    private fun TestScope.client(
         reconnectWindowMillis: Long = 180_000L,
+        log: KLogger = logger,
         handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData
     ): Pair<RunsClient, MutableList<HttpRequestData>> {
         val captured = mutableListOf<HttpRequestData>()
-        val engine = MockEngine { req ->
-            captured += req
-            handler(req)
-        }
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val engine = MockEngine(MockEngineConfig().apply {
+            this.dispatcher = dispatcher
+            addHandler { req ->
+                captured += req
+                handler(req)
+            }
+        })
         val http = HttpClient(engine) { install(HttpTimeout) }
-        return RunsClient(logger, json, http, "http://retrieval-server:5001", reconnectWindowMillis) { 1L } to captured
+        return RunsClient(log, json, http, "http://retrieval-server:5001", reconnectWindowMillis,
+            testScheduler.timeSource, dispatcher) { 1L } to captured
     }
 
     private fun MockRequestHandleScope.sse(body: String) =
@@ -218,10 +226,8 @@ class RunsClientTest {
         assertEquals(StreamChunk.Usage(1, 2, 3, 0, 0), chunks[3])
     }
 
-    // The reconnect tests below use runBlocking for the same reason as the Stop
-    // test: the SSE read runs on Dispatchers.IO, outside runTest's virtual time.
     @Test
-    fun `a dropped stream reconnects from the last relayed seq`() = runBlocking {
+    fun `a dropped stream reconnects from the last relayed seq`() = runTest {
         var calls = 0
         val (runs, captured) = client { req ->
             if (!req.url.encodedPath.endsWith("/stream")) return@client runStatus("PENDING")
@@ -241,7 +247,7 @@ class RunsClientTest {
     }
 
     @Test
-    fun `a transport error mid-stream is retried rather than ending the reply`() = runBlocking {
+    fun `a transport error mid-stream is retried rather than ending the reply`() = runTest {
         var calls = 0
         val (runs, captured) = client { req ->
             calls++
@@ -256,7 +262,7 @@ class RunsClientTest {
     }
 
     @Test
-    fun `a recovered run resets the reply and falls back to the memoized answer`() = runBlocking {
+    fun `a recovered run resets the reply and falls back to the memoized answer`() = runTest {
         val (runs, _) = client {
             sse(buildString {
                 append("id: 1\ndata: {\"content\":\"Partial\"}\n\n")
@@ -277,7 +283,7 @@ class RunsClientTest {
     }
 
     @Test
-    fun `a rerun that streams its answer is not given the answer twice`() = runBlocking {
+    fun `a rerun that streams its answer is not given the answer twice`() = runTest {
         val (runs, _) = client {
             sse(buildString {
                 append("id: 1\ndata: {\"run_restarted\":true}\n\n")
@@ -293,7 +299,7 @@ class RunsClientTest {
     }
 
     @Test
-    fun `a run whose answer step streams no tokens is given its answer at the end`() = runBlocking {
+    fun `a run whose answer step streams no tokens is given its answer at the end`() = runTest {
         val (runs, _) = client {
             sse(buildString {
                 append("id: 1\ndata: {\"activity\":{\"v\":2,\"at\":0,\"type\":\"turn.start\"}}\n\n")
@@ -310,7 +316,7 @@ class RunsClientTest {
     }
 
     @Test
-    fun `a run whose only text was a reset preamble is given its answer at the end`() = runBlocking {
+    fun `a run whose only text was a reset preamble is given its answer at the end`() = runTest {
         val (runs, _) = client {
             sse(buildString {
                 append("id: 1\ndata: {\"content\":\"Let me check.\"}\n\n")
@@ -326,7 +332,7 @@ class RunsClientTest {
     }
 
     @Test
-    fun `a streamed answer, a reattach and a failed run get no answer at the end`() = runBlocking {
+    fun `a streamed answer, a reattach and a failed run get no answer at the end`() = runTest {
         val terminal = "data: {\"status\":\"completed\",\"run_id\":\"run_abc\",\"generated_response\":\"The report\"}\n\n"
         val streamed = "id: 1\ndata: {\"content\":\"The report\"}\n\nid: 2\n$terminal" + "data: [DONE]\n\n"
         val reattached = "id: 9\n$terminal" + "data: [DONE]\n\n"
@@ -342,19 +348,21 @@ class RunsClientTest {
     }
 
     @Test
-    fun `an unreachable run ends interrupted once the reconnect window passes`() = runBlocking {
+    fun `an unreachable run ends interrupted once the reconnect window passes`() = runTest {
         val (runs, captured) = client(reconnectWindowMillis = 50L) {
             respondError(HttpStatusCode.ServiceUnavailable)
         }
+        val start = testScheduler.timeSource.markNow()
 
         val chunks = runs.streamRun("run_abc").toList().relayed()
 
         assertTrue(streamRequests(captured).size > 1, "retried before giving up")
+        assertEquals(50.milliseconds, start.elapsedNow(), "gave up once the window passed")
         assertEquals(listOf(StreamChunk.StopReason(STOP_REASON_INTERRUPTED)), chunks)
     }
 
     @Test
-    fun `a quiet run's keep-alives reach the client and keep its reconnect window open`() = runBlocking {
+    fun `a quiet run's keep-alives reach the client and keep its reconnect window open`() = runTest {
         var calls = 0
         val (runs, captured) = client(reconnectWindowMillis = 50L) { req ->
             calls++
@@ -373,7 +381,7 @@ class RunsClientTest {
     }
 
     @Test
-    fun `a run that ends without its terminal event is interrupted`() = runBlocking {
+    fun `a run that ends without its terminal event is interrupted`() = runTest {
         val (runs, _) = client { req ->
             if (req.url.encodedPath.endsWith("/stream")) sse("id: 1\ndata: {\"content\":\"Part\"}\n\ndata: [DONE]\n\n")
             else runStatus("MAX_RECOVERY_ATTEMPTS_EXCEEDED")
@@ -385,7 +393,7 @@ class RunsClientTest {
     }
 
     @Test
-    fun `a cancelled run ends without an interrupted note`() = runBlocking {
+    fun `a cancelled run ends without an interrupted note`() = runTest {
         val (runs, _) = client { req ->
             if (req.url.encodedPath.endsWith("/stream")) sse("data: [DONE]\n\n") else runStatus("CANCELLED")
         }
@@ -393,27 +401,25 @@ class RunsClientTest {
         assertEquals(emptyList<StreamChunk>(), runs.streamRun("run_abc").toList().relayed())
     }
 
-    // runBlocking, not runTest: the SSE read runs on Dispatchers.IO (flowOn), and
-    // runTest's virtual-time withTimeout would fire before the real threads get there.
     @Test
-    fun `a stream cut off by the user's Stop is a cancellation, not a failed run`() = runBlocking {
+    fun `a stream cut off by the user's Stop is a cancellation, not a failed run`() = runTest {
         val logger = mockk<KLogger>(relaxed = true)
         val body = ByteChannel(autoFlush = true)
-        val runs = RunsClient(logger, json, HttpClient(MockEngine {
+        val (runs, _) = client(log = logger) {
             respond(content = body, status = HttpStatusCode.OK,
                 headers = headersOf(HttpHeaders.ContentType, "text/event-stream"))
-        }) { install(HttpTimeout) }, "http://retrieval-server:5001")
+        }
         val firstChunk = CompletableDeferred<StreamChunk>()
         // The durable run is still generating: one chunk, then the stream stays open.
         body.writeStringUtf8("data: {\"content\":\"Partial\"}\n\n")
 
-        val generation = launch(Dispatchers.Default) {
+        val generation = launch {
             runs.streamRun("run_abc").collect { if (it is StreamChunk.Content) firstChunk.complete(it) }
         }
-        assertEquals(StreamChunk.Content("Partial"), withTimeout(5_000) { firstChunk.await() })
+        assertEquals(StreamChunk.Content("Partial"), firstChunk.await())
         // What GenerationOrchestrator.cancelGeneration does on Stop.
         generation.cancel(CancellationException("Cancelled by user"))
-        withTimeout(5_000) { generation.join() }
+        generation.join()
 
         assertTrue(generation.isCancelled)
         verify(exactly = 0) { logger.error(any<Throwable>(), any<() -> Any?>()) }
