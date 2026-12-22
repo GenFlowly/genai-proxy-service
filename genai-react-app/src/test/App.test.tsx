@@ -23,7 +23,7 @@ test('renders App shell and verifies authenticated state', async () => {
     expect(onboardCustomer).toHaveBeenCalled();
   });
 
-  // App redirects / -> /chat -> LandingPage -> Navbar
+  // App redirects / -> /chat -> ChatPage -> Navbar
   // Navbar waits for Auth -> Onboard -> Authenticated
   const avatarImage = await screen.findByTestId('user-avatar-button-image', {}, { timeout: 10000 });
   expect(avatarImage).toBeInTheDocument();

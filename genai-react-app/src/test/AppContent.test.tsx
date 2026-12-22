@@ -29,7 +29,7 @@ jest.mock('../components/common/CodingAgentModelGuard/CodingAgentModelGuard', ()
 jest.mock('../hooks/useResponsiveBreakpoints', () => ({ useResponsiveBreakpoints: jest.fn() }))
 jest.mock('../components/sections/L1Menu/L1Menu', () => ({ L1Menu: () => <div data-testid="l1-menu" /> }))
 
-jest.mock('../pages/LandingPage', () => () => <div data-testid="landing-page" />)
+jest.mock('../pages/ChatPage', () => () => <div data-testid="chat-page" />)
 jest.mock('../pages/SettingsPage/SettingsPage', () => () => <div data-testid="settings-page" />)
 jest.mock('../pages/MemoryPage/MemoryPage', () => () => <div data-testid="memory-page" />)
 jest.mock('../pages/PrivacyPolicyPage/PrivacyPolicyPage', () => () => <div data-testid="privacy-policy-page" />)
@@ -111,12 +111,12 @@ describe('AppContent', () => {
 
     test('/ redirects to /chat', () => {
         renderAt('/')
-        expect(screen.getByTestId('landing-page')).toBeInTheDocument()
+        expect(screen.getByTestId('chat-page')).toBeInTheDocument()
     })
 
-    test('/chat renders LandingPage', () => {
+    test('/chat renders ChatPage', () => {
         renderAt('/chat')
-        expect(screen.getByTestId('landing-page')).toBeInTheDocument()
+        expect(screen.getByTestId('chat-page')).toBeInTheDocument()
     })
 
     test('/privacy-policy opens signed out, and desktop pages have the footer', () => {
@@ -173,30 +173,30 @@ describe('AppContent', () => {
         test.each(['/build', '/build/abc'])('%s renders the page in the Mac app', (path) => {
             userAgent = jest.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(MAC_APP)
             renderAt(path)
-            expect(screen.getByTestId('landing-page')).toBeInTheDocument()
+            expect(screen.getByTestId('chat-page')).toBeInTheDocument()
             expect(screen.getByTestId('location')).toHaveTextContent(path)
         })
 
         test.each(['/build', '/build/abc'])('%s sends a browser to /chat', (path) => {
             renderAt(path)
-            expect(screen.getByTestId('landing-page')).toBeInTheDocument()
+            expect(screen.getByTestId('chat-page')).toBeInTheDocument()
             expect(screen.getByTestId('location')).toHaveTextContent(/^\/chat null$/)
         })
     })
 
-    test('/chat/:conversationId renders LandingPage when unauthenticated', () => {
+    test('/chat/:conversationId renders ChatPage when unauthenticated', () => {
         renderAt('/chat/some-id')
-        expect(screen.getByTestId('landing-page')).toBeInTheDocument()
+        expect(screen.getByTestId('chat-page')).toBeInTheDocument()
     })
 
-    test('/chat/:conversationId renders LandingPage when authenticated', () => {
+    test('/chat/:conversationId renders ChatPage when authenticated', () => {
         mockUseAuth0.mockReturnValue({
             isAuthenticated: true,
             isLoading: false,
             loginWithRedirect: mockLoginWithRedirect,
         })
         renderAt('/chat/some-id')
-        expect(screen.getByTestId('landing-page')).toBeInTheDocument()
+        expect(screen.getByTestId('chat-page')).toBeInTheDocument()
     })
 
     test('shows the onboarding wizard instead of routes when onboardingCompleted is false', () => {
@@ -209,7 +209,7 @@ describe('AppContent', () => {
         })
         renderAt('/chat')
         expect(screen.getByTestId('onboarding-wizard-mock')).toBeInTheDocument()
-        expect(screen.queryByTestId('landing-page')).not.toBeInTheDocument()
+        expect(screen.queryByTestId('chat-page')).not.toBeInTheDocument()
     })
 
     test('does not show the onboarding wizard while the /onboard sync is still in flight', () => {
@@ -222,7 +222,7 @@ describe('AppContent', () => {
         })
         renderAt('/chat')
         expect(screen.queryByTestId('onboarding-wizard-mock')).not.toBeInTheDocument()
-        expect(screen.getByTestId('landing-page')).toBeInTheDocument()
+        expect(screen.getByTestId('chat-page')).toBeInTheDocument()
     })
 
     test('does not show the onboarding wizard once onboarding is completed', () => {
@@ -235,7 +235,7 @@ describe('AppContent', () => {
         })
         renderAt('/chat')
         expect(screen.queryByTestId('onboarding-wizard-mock')).not.toBeInTheDocument()
-        expect(screen.getByTestId('landing-page')).toBeInTheDocument()
+        expect(screen.getByTestId('chat-page')).toBeInTheDocument()
     })
 
     describe('AI data consent gate', () => {
@@ -255,7 +255,7 @@ describe('AppContent', () => {
             signedIn({})
             renderAt('/chat')
             expect(screen.getByTestId('ai-consent-mock')).toBeInTheDocument()
-            expect(screen.queryByTestId('landing-page')).not.toBeInTheDocument()
+            expect(screen.queryByTestId('chat-page')).not.toBeInTheDocument()
         })
 
         it('comes before the setup wizard for a new account', () => {
@@ -275,7 +275,7 @@ describe('AppContent', () => {
             signedIn({ aiDataConsentRequired: false })
             renderAt('/chat')
             expect(screen.queryByTestId('ai-consent-mock')).not.toBeInTheDocument()
-            expect(screen.getByTestId('landing-page')).toBeInTheDocument()
+            expect(screen.getByTestId('chat-page')).toBeInTheDocument()
         })
 
         it('leaves the privacy policy readable, for both gates', () => {
@@ -320,7 +320,7 @@ describe('AppContent', () => {
         test('/ is the L1 Menu, not a redirect to /chat', () => {
             renderAt('/')
             expect(screen.getByTestId('l1-menu')).toBeInTheDocument()
-            expect(screen.queryByTestId('landing-page')).not.toBeInTheDocument()
+            expect(screen.queryByTestId('chat-page')).not.toBeInTheDocument()
         })
 
         test('phones have no footer; the policy is in the Settings menu instead', () => {
@@ -337,27 +337,27 @@ describe('AppContent', () => {
 
         test('signed out on a shared conversation link stays on it', () => {
             renderAt('/chat/some-id')
-            expect(screen.getByTestId('landing-page')).toBeInTheDocument()
+            expect(screen.getByTestId('chat-page')).toBeInTheDocument()
             expect(screen.queryByTestId('l1-menu')).not.toBeInTheDocument()
         })
 
         test('signed in on a bare /chat stays on it', () => {
             mockUseAuth.mockReturnValue(signedIn)
             renderAt('/chat')
-            expect(screen.getByTestId('landing-page')).toBeInTheDocument()
+            expect(screen.getByTestId('chat-page')).toBeInTheDocument()
         })
 
         test('the login session alone is enough to stay on /chat while /onboard is in flight', () => {
             mockUseAuth.mockReturnValue({ ...signedIn, isAuthenticated: false, isOnboarding: true })
             renderAt('/chat')
-            expect(screen.getByTestId('landing-page')).toBeInTheDocument()
+            expect(screen.getByTestId('chat-page')).toBeInTheDocument()
         })
 
         test('the appMenu state shows the L1 Menu over the page, which stays mounted', () => {
             mockUseAuth.mockReturnValue(signedIn)
             renderAt({ pathname: '/chat/some-id', state: { appMenu: true } })
             expect(screen.getByTestId('l1-menu')).toBeInTheDocument()
-            expect(screen.getByTestId('landing-page')).toBeInTheDocument()
+            expect(screen.getByTestId('chat-page')).toBeInTheDocument()
         })
 
         test('an L2 Menu request opens it and leaves history clean', async () => {

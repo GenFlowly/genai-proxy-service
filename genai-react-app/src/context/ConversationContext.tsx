@@ -1521,7 +1521,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
 
             // Navigate securely after all streams are done to avoid cancellation
             if (conversationIdRef.current && conversationIdRef.current !== id) {
-                // Sync state so LandingPage knows we match
+                // Sync state so ChatPage knows we match
                 setConversationId(conversationIdRef.current)
                 setConversationSpace(space)
                 navigate(spacePath(space, conversationIdRef.current))

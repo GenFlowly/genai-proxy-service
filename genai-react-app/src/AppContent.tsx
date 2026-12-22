@@ -7,7 +7,7 @@ import { useResponsiveBreakpoints } from './hooks/useResponsiveBreakpoints'
 import { useDocumentTitle } from './hooks/useDocumentTitle'
 import { OPEN_L2_MENU_STATE } from './hooks/useAppMenu'
 import { spacePath } from './hooks/useSpace'
-import LandingPage from './pages/LandingPage'
+import ChatPage from './pages/ChatPage'
 import SettingsPage from './pages/SettingsPage/SettingsPage'
 import MemoryPage from './pages/MemoryPage/MemoryPage'
 import MemoryDetailPage from './pages/MemoryPage/MemoryDetailPage'
@@ -55,7 +55,7 @@ function HomeRoute(): React.ReactElement | null {
 function NewChatRoute(): React.ReactElement {
     const { isNarrow } = useResponsiveBreakpoints()
     const { isSessionAuthenticated } = useAuth()
-    return isNarrow && !isSessionAuthenticated ? <Navigate to="/" replace /> : <LandingPage />
+    return isNarrow && !isSessionAuthenticated ? <Navigate to="/" replace /> : <ChatPage />
 }
 
 export default function AppContent(): React.ReactElement | null {
@@ -109,11 +109,11 @@ export default function AppContent(): React.ReactElement | null {
                                 <Route path="/" element={<HomeRoute />} />
                                 <Route path="/chat">
                                     <Route index element={<NewChatRoute />} />
-                                    <Route path=":conversationId" element={<LandingPage />} />
+                                    <Route path=":conversationId" element={<ChatPage />} />
                                 </Route>
                                 <Route path="/build" element={<DesktopOnlyRoute />}>
                                     <Route index element={<NewChatRoute />} />
-                                    <Route path=":conversationId" element={<LandingPage />} />
+                                    <Route path=":conversationId" element={<ChatPage />} />
                                 </Route>
                                 <Route path="/settings/*" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
                                 <Route path="/history" element={<ProtectedRoute><ConversationHistoryPage /></ProtectedRoute>} />
