@@ -2368,6 +2368,8 @@
 "serverMessages.AGENT_INNER_STEP_USES_HELPERS" = "Node '{{nodeId}}': '{{stepId}}' uses helpers; steps inside a For each or Loop step can't yet.";
 "serverMessages.AGENT_INNER_STEP_ASKS_PERSON" = "Node '{{nodeId}}': '{{stepId}}' asks the person; only steps outside a For each, Parallel or Loop step can.";
 "serverMessages.AGENT_FLOW_SETTING_OUT_OF_RANGE" = "Node '{{nodeId}}': {{setting}} must be a whole number from {{min}} to {{max}}.";
+"serverMessages.AGENT_STEP_SETTING_NUMBER_OUT_OF_RANGE" = "Node '{{nodeId}}': {{setting}} must be a number from {{min}} to {{max}}.";
+"serverMessages.AGENT_STEP_SETTING_TEXT_INVALID" = "Node '{{nodeId}}': {{setting}} must be text.";
 "serverMessages.AGENT_FOR_EACH_STEPS_MISSING" = "Node '{{nodeId}}': a For each step lists the steps each branch runs.";
 "serverMessages.AGENT_FOR_EACH_ITEMS_SOURCE" = "Node '{{nodeId}}': a For each step runs over a fixed list of items or itemsFrom a key, one of the two.";
 "serverMessages.AGENT_FOR_EACH_ITEMS_NOT_LIST" = "Node '{{nodeId}}': items is a list.";
