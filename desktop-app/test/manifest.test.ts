@@ -7,6 +7,7 @@ interface Release {
   version: string;
   build: string;
   pubDate: string;
+  commit?: string;
   notes: string;
   zip: string;
   dmg: string;
@@ -25,9 +26,11 @@ const manifest = require('../scripts/manifest.js') as {
   isVersion(value: unknown): boolean;
   addRelease(current: unknown, release: Partial<Release>, options?: { minimumVersion?: string }): Manifest;
   isReleased(current: unknown, version: string): boolean;
+  nextVersion(current: unknown, floor: string): string;
+  lastCommit(current: unknown): string;
   notesFor(notesFile: unknown, version: string): { notes?: unknown; minimumVersion?: unknown };
   releaseDate(now?: Date): string;
-  cli(argv: string[], options?: { now?: Date; log?: (line: string) => void }): Manifest | boolean;
+  cli(argv: string[], options?: { now?: Date; log?: (line: string) => void }): Manifest | boolean | string;
 };
 /* eslint-enable @typescript-eslint/no-require-imports */
 
@@ -231,14 +234,73 @@ describe('notesFor', () => {
 });
 
 describe('desktop-app/release-notes.json', () => {
-  it('has notes for package.json\'s version, so pushing it to development can release it', () => {
+  it('keys well-formed entries by version, each with notes and a minimum no higher than itself', () => {
     /* eslint-disable @typescript-eslint/no-require-imports */
     const { version } = require('../package.json') as { version: string };
-    const notesFile = require('../release-notes.json') as unknown;
+    const notesFile = require('../release-notes.json') as Record<string, unknown>;
     /* eslint-enable @typescript-eslint/no-require-imports */
-    const { notes, minimumVersion } = manifest.notesFor(notesFile, version);
-    expect(typeof notes === 'string' && notes.trim()).toBeTruthy();
-    if (minimumVersion !== undefined) expect(manifest.compareVersions(String(minimumVersion), version)).toBeLessThanOrEqual(0);
+    expect(manifest.isVersion(version)).toBe(true);
+    for (const listed of Object.keys(notesFile)) {
+      expect(manifest.isVersion(listed)).toBe(true);
+      const { notes, minimumVersion } = manifest.notesFor(notesFile, listed);
+      expect(typeof notes === 'string' && notes.trim()).toBeTruthy();
+      if (minimumVersion !== undefined) expect(manifest.compareVersions(String(minimumVersion), listed)).toBeLessThanOrEqual(0);
+    }
+  });
+});
+
+describe('nextVersion', () => {
+  it('is the floor, package.json\'s version, for the first release', () => {
+    expect(manifest.nextVersion(null, '0.2.1')).toBe('0.2.1');
+    expect(manifest.nextVersion(undefined, '1.0.0')).toBe('1.0.0');
+  });
+
+  it('is one patch above the current release', () => {
+    expect(manifest.nextVersion(published, '0.2.1')).toBe('0.2.2');
+    expect(manifest.nextVersion(published, '0.1.0')).toBe('0.2.2');
+  });
+
+  it('is the floor when package.json moved above the stage', () => {
+    expect(manifest.nextVersion(published, '0.3.0')).toBe('0.3.0');
+    expect(manifest.nextVersion(published, '1.0.0')).toBe('1.0.0');
+  });
+
+  it('counts from the newest listed release when the current release lags', () => {
+    const lagging = { currentRelease: '0.2.0', releases: [release('0.2.5'), release('0.2.0')] };
+    expect(manifest.nextVersion(lagging, '0.2.0')).toBe('0.2.6');
+  });
+
+  it('rolls the patch past 9 as a number', () => {
+    expect(manifest.nextVersion({ currentRelease: '0.2.9', releases: [release('0.2.9')] }, '0.2.0')).toBe('0.2.10');
+  });
+
+  it('refuses a malformed floor or manifest', () => {
+    expect(() => manifest.nextVersion(null, '0.2')).toThrow('version in desktop-app/package.json');
+    expect(() => manifest.nextVersion({ currentRelease: '0.2.1' }, '0.2.1')).toThrow('no "releases" list');
+  });
+});
+
+describe('lastCommit', () => {
+  it('is the current release\'s commit', () => {
+    const current = { currentRelease: '0.2.1', releases: [release('0.2.1', { commit: '8cd7b7cb' }), release('0.2.0', { commit: 'f7d9a639' })] };
+    expect(manifest.lastCommit(current)).toBe('8cd7b7cb');
+  });
+
+  it('is empty for the first release or a release without one', () => {
+    expect(manifest.lastCommit(null)).toBe('');
+    expect(manifest.lastCommit(published)).toBe('');
+  });
+});
+
+describe('the release\'s commit', () => {
+  it('is kept, lower-cased, when given', () => {
+    const next = manifest.addRelease(published, release('0.2.2', { commit: '8CD7B7CB7f7d9a639' }));
+    expect(next.releases[0].commit).toBe('8cd7b7cb7f7d9a639');
+  });
+
+  it('is left out when empty, and refused when not a SHA', () => {
+    expect(manifest.addRelease(published, release('0.2.2', { commit: '' })).releases[0]).not.toHaveProperty('commit');
+    expect(() => manifest.addRelease(published, release('0.2.2', { commit: 'main' }))).toThrow('isn\'t a git SHA');
   });
 });
 
@@ -309,7 +371,7 @@ describe('the command line', () => {
     expect(fs.readFileSync(file, 'utf8')).toBe(before);
     expect(lines[1]).toBe('0.2.1 can be released (after 0.2.0).');
     expect(() => add('--in', file, '--dry-run', ...fields('0.2.0'))).toThrow('0.2.0 is already released');
-    expect(() => add('--in', file, '--dry-run', ...fields('0.2.1', ''))).toThrow('needs notes');
+    expect(() => add('--in', file, '--dry-run', ...fields('0.2.1', ''))).not.toThrow();
   });
 
   it('writes nothing when the release is refused', () => {
@@ -318,6 +380,29 @@ describe('the command line', () => {
     add('--in', file, '--out', file, ...fields('0.2.0'));
     expect(() => add('--in', file, '--out', out, ...fields('0.1.9'))).toThrow('not above the current release 0.2.0');
     expect(fs.existsSync(out)).toBe(false);
+  });
+
+  it('prints the next version and the last commit', () => {
+    const file = path.join(dir, 'releases.json');
+    fs.writeFileSync(file, JSON.stringify({ currentRelease: '0.2.1', releases: [release('0.2.1', { commit: '8cd7b7cb' })] }));
+    expect(manifest.cli(['next', '--in', file, '--floor', '0.2.1'], { log })).toBe('0.2.2');
+    expect(lines.pop()).toBe('0.2.2');
+    expect(manifest.cli(['next', '--in', path.join(dir, 'none.json'), '--floor', '0.2.1'], { log })).toBe('0.2.1');
+    expect(manifest.cli(['last-commit', '--in', file], { log })).toBe('8cd7b7cb');
+    expect(manifest.cli(['last-commit', '--in', path.join(dir, 'none.json')], { log })).toBe('');
+    expect(lines.pop()).toBe('');
+  });
+
+  it('stores the commit, and falls back from given notes to the file\'s entry to the default', () => {
+    const notesFile = path.join(dir, 'release-notes.json');
+    fs.writeFileSync(notesFile, JSON.stringify({ '0.2.2': { notes: 'From the file.' } }));
+    const out = path.join(dir, 'out.json');
+    add(...fields('0.2.2', ''), '--commit', '8cd7b7cb', '--notes-file', notesFile, '--out', out);
+    expect(read(out).releases[0]).toMatchObject({ version: '0.2.2', commit: '8cd7b7cb', notes: 'From the file.' });
+    add(...fields('0.2.3', ''), '--notes-file', notesFile, '--out', out);
+    expect(read(out).releases[0].notes).toBe('Unbiase Code 0.2.3.');
+    add(...fields('0.2.4', 'Given.'), '--notes-file', notesFile, '--out', out);
+    expect(read(out).releases[0].notes).toBe('Given.');
   });
 
   it('says so when --in is not JSON', () => {
@@ -345,9 +430,10 @@ describe('the command line', () => {
       expect(read(out)).toMatchObject({ minimumVersion: '0.1.0', releases: [{ notes: 'By hand.' }] });
     });
 
-    it('says where to add notes for a version it doesn\'t list', () => {
-      expect(() => add('--dry-run', ...fields('0.2.1', ''), '--notes-file', notesFile))
-        .toThrow(`0.2.1 has no notes in ${notesFile}. Add them there, or give notes when running the release by hand.`);
+    it('takes the default note for a version it doesn\'t list', () => {
+      const out = path.join(dir, 'new.json');
+      add('--out', out, ...fields('0.2.1', ''), '--notes-file', notesFile);
+      expect(read(out).releases[0].notes).toBe('Unbiase Code 0.2.1.');
     });
   });
 
@@ -376,6 +462,6 @@ describe('the command line', () => {
     expect(read(file).currentRelease).toBe('0.2.0');
     const again = spawnSync(process.execPath, [script, 'add', '--in', file, '--dry-run', ...fields('0.2.0')], { encoding: 'utf8' });
     expect(again.status).toBe(1);
-    expect(again.stderr).toContain('0.2.0 is already released. Bump "version" in desktop-app/package.json.');
+    expect(again.stderr).toContain('0.2.0 is already released.');
   });
 });
