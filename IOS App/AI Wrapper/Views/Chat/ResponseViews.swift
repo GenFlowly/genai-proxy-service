@@ -871,6 +871,7 @@ struct PulseDot: View {
     var size: CGFloat = 6
     var color: Color = AppTheme.textMuted
     @State private var low = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Circle()
@@ -879,8 +880,21 @@ struct PulseDot: View {
             .scaleEffect(low ? 0.75 : 1)
             .opacity(low ? 0.35 : 1)
             .onAppear {
+                guard Pulse.mayRun(reduceMotion: reduceMotion) else { return }
                 withAnimation(.easeInOut(duration: 0.6).repeatForever(autoreverses: true)) { low = true }
             }
+    }
+}
+
+/// Whether a pulse that loops for as long as its view shows may run. Under Reduce Motion it stays
+/// still. Nor does it run in UI tests: it would never let XCTest see the app go idle, and the
+/// accessibility audit reads pixels that change while it measures them.
+enum Pulse {
+    static func mayRun(reduceMotion: Bool) -> Bool {
+        #if DEBUG
+        if CommandLine.arguments.contains("--ui-testing") { return false }
+        #endif
+        return !reduceMotion
     }
 }
 

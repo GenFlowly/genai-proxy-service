@@ -1547,13 +1547,14 @@ private struct TimelineSegment: View {
     let color: Color
     let running: Bool
     @State private var dim = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         RoundedRectangle(cornerRadius: 2)
             .fill(color)
             .opacity(running && dim ? 0.35 : 1)
             .onAppear {
-                guard running else { return }
+                guard running, Pulse.mayRun(reduceMotion: reduceMotion) else { return }
                 withAnimation(.easeInOut(duration: 0.6).repeatForever(autoreverses: true)) { dim = true }
             }
     }
