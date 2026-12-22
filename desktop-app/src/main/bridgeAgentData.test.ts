@@ -16,6 +16,8 @@ function setup() {
     deleteNote: jest.fn(() => true),
     reveal: jest.fn(),
     removeImported: jest.fn(() => ({ files: 1, conversations: 1 })),
+    planRemoveOriginals: jest.fn(() => ({ id: 'plan-1', offered: true, goes: [], stays: [] })),
+    removeOriginals: jest.fn(async () => ({ trashed: 0, bytes: 0, failed: [] })),
   };
   const log = jest.fn();
   const deps = { agentData: agentData as unknown as AgentDataService, log } as unknown as SettingsBridgeDeps;
@@ -33,6 +35,11 @@ describe('the agent data bridge calls', () => {
     await expect(t.bridge.importAgentData('claude-code')).rejects.toThrow('Not a list of coding tools.');
     await expect(t.bridge.removeImported('cursor-ish')).rejects.toThrow('Not a coding tool.');
     expect(await t.bridge.removeImported('codex')).toEqual({ files: 1, conversations: 1 });
+    expect(await t.bridge.planRemoveOriginals('codex')).toMatchObject({ id: 'plan-1' });
+    expect(await t.bridge.removeOriginals('codex', 'plan-1')).toEqual({ trashed: 0, bytes: 0, failed: [] });
+    expect(t.agentData.removeOriginals).toHaveBeenCalledWith('codex', 'plan-1');
+    await expect(t.bridge.removeOriginals('codex', '')).rejects.toThrow('Not a plan.');
+    await expect(t.bridge.planRemoveOriginals('emacs')).rejects.toThrow('Not a coding tool.');
   });
 
   it('pass a conversation query through with its fields checked and its page capped', async () => {

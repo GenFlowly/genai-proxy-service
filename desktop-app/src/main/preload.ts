@@ -24,6 +24,8 @@ export const PRELOAD_CHANNELS = {
   deleteNote: 'unbiase:delete-note',
   revealAgentData: 'unbiase:reveal-agent-data',
   removeImported: 'unbiase:remove-imported',
+  planRemoveOriginals: 'unbiase:plan-remove-originals',
+  removeOriginals: 'unbiase:remove-originals',
 } as const;
 export const PRELOAD_VERSION = 2;
 export const PRELOAD_ORIGINS_SWITCH = '--unbiase-app-origins=';

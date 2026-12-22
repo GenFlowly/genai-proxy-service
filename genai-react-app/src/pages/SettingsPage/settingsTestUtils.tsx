@@ -60,6 +60,8 @@ export function installAgentDataBridge(overrides: Partial<MacAgentDataBridge> = 
         deleteNote: jest.fn().mockResolvedValue(true),
         revealAgentData: jest.fn().mockResolvedValue(undefined),
         removeImported: jest.fn().mockResolvedValue({ files: 0, conversations: 0 }),
+        planRemoveOriginals: jest.fn().mockResolvedValue({ id: 'plan-1', vendor: 'claude-code', madeAt: '2026-12-21T00:00:00.000Z', offered: true, goes: [], stays: [], bytes: 0 }),
+        removeOriginals: jest.fn().mockResolvedValue({ trashed: 0, bytes: 0, failed: [] }),
         ...overrides,
     }
     ;(window as { unbiaseCode?: MacBridge }).unbiaseCode = bridge

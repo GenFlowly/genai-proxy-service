@@ -14,6 +14,7 @@ describe('the agent data service', () => {
   let t: ReturnType<typeof fakeContext>;
   let existing: ExistingServer[];
   let reveal: jest.Mock;
+  let trash: jest.Mock;
   let job: ImportJob;
   let service: AgentDataService;
 
@@ -22,8 +23,9 @@ describe('the agent data service', () => {
     t = fakeContext(home);
     existing = [];
     reveal = jest.fn();
+    trash = jest.fn(async (target: string) => fs.rmSync(target, { recursive: true, force: true }));
     job = new ImportJob({ store: t.store, homes: () => t.context.homes, spawn: () => ({ send: () => undefined, onMessage: () => undefined, onExit: () => undefined, kill: () => undefined }), log: () => undefined });
-    service = new AgentDataService({ store: t.store, job, importers: importers(), homes: () => t.context.homes, reveal, existingServers: async () => existing, log: () => undefined });
+    service = new AgentDataService({ store: t.store, job, importers: importers(), homes: () => t.context.homes, reveal, trash, existingServers: async () => existing, log: () => undefined });
   });
   afterEach(() => {
     t.cleanup();
@@ -93,6 +95,23 @@ describe('the agent data service', () => {
     expect(removed.conversations).toBe(3);
     expect(service.summary().totals.conversations).toBe(0);
     expect((await service.sources())[0].imported.conversations).toBe(0);
+  });
+
+  it('plans and removes the originals, once per plan, never while an import runs', async () => {
+    layClaudeCodeHome(home);
+    await importers()['claude-code']!.run(t.context);
+    const plan = service.planRemoveOriginals('claude-code');
+    expect(plan.offered).toBe(true);
+    expect(plan.goes.length).toBeGreaterThan(5);
+    await expect(service.removeOriginals('codex', plan.id)).rejects.toThrow('out of date');
+    const result = await service.removeOriginals('claude-code', plan.id);
+    expect(result.trashed).toBe(plan.goes.length);
+    expect(trash.mock.calls.length).toBeGreaterThanOrEqual(result.trashed);
+    expect(fs.existsSync(path.join(home.root, '.claude', 'projects', FakeHome.slug(home.project('api'))))).toBe(false);
+    await expect(service.removeOriginals('claude-code', plan.id)).rejects.toThrow('out of date');
+    expect(fs.existsSync(path.join(home.root, '.claude', '.credentials.json'))).toBe(true);
+    service.startImport(['claude-code']);
+    expect(() => service.planRemoveOriginals('claude-code')).toThrow(ImportRunning);
   });
 
   it('points the sources at a test home when one is given', () => {

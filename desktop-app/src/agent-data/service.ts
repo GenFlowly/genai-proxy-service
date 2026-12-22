@@ -3,6 +3,7 @@ import type { ImportJob, ImportStatus } from './importJob';
 import type { Importer } from './importers/types';
 import { addCounts, Counts, emptyCounts, ImportedConversation, IndexedEvent, isVendor, McpProposalView, NoteInfo, proposalView, SourceInfo, Turn, Vendor, VENDOR_NAMES, VENDORS, WorkspaceSummary } from './model';
 import type { VendorHomes } from './paths';
+import { planRemoveOriginals, RemovalPlan, RemovalResult, removeOriginals, StalePlan } from './removeOriginals';
 import type { AgentDataStore } from './store';
 
 /** A source as the Settings page lists it: what is there, and what was imported already. */
@@ -43,6 +44,8 @@ export interface AgentDataServiceDeps {
   homes: () => VendorHomes;
   /** Shows the folder in Finder. */
   reveal: (folder: string) => void;
+  /** Moves a file or folder to the Trash. */
+  trash: (target: string) => Promise<void>;
   existingServers: () => Promise<ExistingServer[]>;
   log: (event: string, fields?: LogFields) => void;
 }
@@ -63,6 +66,8 @@ const COMING_SOON: Partial<Record<Vendor, string>> = {
  * the store or handed to the import job; nothing secret comes back.
  */
 export class AgentDataService {
+  private readonly plans = new Map<string, RemovalPlan>();
+
   constructor(private readonly deps: AgentDataServiceDeps) {}
 
   async sources(): Promise<SourceView[]> {
@@ -168,6 +173,26 @@ export class AgentDataService {
     if (this.deps.job.active) throw new ImportRunning();
     const result = this.deps.store.removeImported(vendor);
     this.deps.log('imported data removed', { vendor, ...result });
+    return result;
+  }
+
+  /** What Remove the originals would do for a vendor now; the plan is kept for removeOriginals. */
+  planRemoveOriginals(vendor: Vendor): RemovalPlan {
+    if (this.deps.job.active) throw new ImportRunning();
+    const plan = planRemoveOriginals(this.deps.store, vendor);
+    this.plans.set(plan.id, plan);
+    for (const [id, kept] of this.plans) if (Date.now() - new Date(kept.madeAt).getTime() > 60 * 60 * 1000) this.plans.delete(id);
+    return plan;
+  }
+
+  /** Does a plan made by planRemoveOriginals: to the Trash, each file checked again first. */
+  async removeOriginals(vendor: Vendor, planId: string): Promise<RemovalResult> {
+    if (this.deps.job.active) throw new ImportRunning();
+    const plan = this.plans.get(planId);
+    if (!plan || plan.vendor !== vendor) throw new StalePlan();
+    this.plans.delete(planId);
+    const result = await removeOriginals(this.deps.store, plan, this.deps.trash);
+    this.deps.log('originals removed', { vendor, trashed: result.trashed, bytes: result.bytes, failed: result.failed.length });
     return result;
   }
 }

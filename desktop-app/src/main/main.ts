@@ -145,6 +145,7 @@ function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingS
     importers: importers(),
     homes: () => vendorHomes(process.env, os.homedir(), sourcesHome),
     reveal: (folder) => shell.showItemInFolder(folder),
+    trash: (target) => shell.trashItem(target),
     existingServers,
     log: (event, fields) => log.write(event, fields),
   });

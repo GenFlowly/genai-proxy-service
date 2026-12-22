@@ -33,6 +33,8 @@ export const BRIDGE_CHANNELS = {
   deleteNote: 'unbiase:delete-note',
   revealAgentData: 'unbiase:reveal-agent-data',
   removeImported: 'unbiase:remove-imported',
+  planRemoveOriginals: 'unbiase:plan-remove-originals',
+  removeOriginals: 'unbiase:remove-originals',
 } as const;
 
 /** The bridge's version, as the page reads it: 2 since the agent data calls. */
@@ -197,6 +199,8 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     },
     revealAgentData: async () => deps.agentData.reveal(),
     removeImported: async (vendor) => deps.agentData.removeImported(vendorArg(vendor)),
+    planRemoveOriginals: async (vendor) => deps.agentData.planRemoveOriginals(vendorArg(vendor)),
+    removeOriginals: async (vendor, planId) => deps.agentData.removeOriginals(vendorArg(vendor), idArg(planId, 'a plan')),
   };
 }
 

@@ -67,6 +67,16 @@ Nothing in it is any one CLI's.
   - Every adapter passes `test/adapters/conformance.ts`, which runs against its CLI's recorded fixtures in `test/fake-cli/fixtures/<agent>/`.
   - Real runs are opt-in and never in CI: `RUN_REAL_CLI=1 npx jest src/adapters/claude-code/real.test.ts`. Each is one small task on Haiku, capped at 4 turns and $0.05.
 
+## Agent data
+
+The agent data folder, `agent-data/` in the app's user data folder, is the canonical copy of what the coding tools on this Mac keep: memory notes, instruction files, skills, MCP servers and every conversation, imported from Claude Code, Codex and OpenCode (Cursor is coming). It lives in `src/agent-data/`.
+
+- **Import:** Settings › Mac app › Agent data (in the web app, through the bridge) lists the sources found and imports each in a utility process of its own (`importWorker.ts`), reporting progress; a second import adds only what changed. Nothing in a vendor's folder is written. Sign-ins, settings and caches are never opened: `neverRead.ts` is the one list, and every importer reads through `guardedFs`.
+- **The folder:** `store.json` (version, sources, imports), `index.sqlite` (conversations, turns, events in the runner's event shape, full-text search, and which vendor files are already in; Node's own `node:sqlite`), `global/` (memory, instructions, skills, MCP proposals), `workspaces/<id>/` per real folder (`folder.json`, `memory/` with `learned/`, `instructions/`, `skills/`, `history/<vendor>/` raw copies).
+- **Notes** are markdown with a frontmatter naming their `source` and `importedAt`; a vendor's own frontmatter is kept.
+- **Remove imported** deletes a vendor's imports from the folder; **Remove the originals** moves a vendor's imported files out of its own folder, to the Trash, only when their copy still matches, and never a sign-in, a setting or a database (`removeOriginals.ts`).
+- **Tests:** unit tests next to each module against a fake home (`test/agent-data/fakeHomes.ts`); recorded, scrubbed fixtures under `test/fixtures/agent-data/<vendor>/<version>/` (see its README for the recorder); `test/e2e/agentData.spec.ts` imports a fixture home through the bridge in a real utility process. An unpackaged app reads the sources under `GENFLOWLY_AGENT_SOURCES_HOME` instead of the home folder.
+
 ## Releasing
 
 Unbiase Code ships outside the Mac App Store, as a DMG signed with our Developer ID and notarized by Apple. The App Store's sandbox would stop the coding CLIs it runs from reaching their own files and tools.

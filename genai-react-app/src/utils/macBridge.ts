@@ -152,6 +152,24 @@ export interface MacMcpProposal {
     adoptedAs?: string
 }
 
+/** What Remove the originals would do for a vendor: the files that go to the Trash, and the ones that stay. */
+export interface MacRemovalPlan {
+    id: string
+    vendor: MacVendor
+    madeAt: string
+    offered: boolean
+    reason?: string
+    goes: { path: string; bytes: number; kind: string }[]
+    stays: { path: string; reason: string }[]
+    bytes: number
+}
+
+export interface MacRemovalResult {
+    trashed: number
+    bytes: number
+    failed: { path: string; reason: string }[]
+}
+
 export interface MacNote {
     path: string
     name: string
@@ -199,6 +217,10 @@ export interface MacAgentDataBridge extends MacBridge {
     revealAgentData(): Promise<void>
     /** Deletes what a vendor's imports brought into the agent data folder, and nothing else. */
     removeImported(vendor: MacVendor): Promise<{ files: number; conversations: number }>
+    /** What removing a vendor's originals would do now; the plan is good for ten minutes. */
+    planRemoveOriginals(vendor: MacVendor): Promise<MacRemovalPlan>
+    /** Moves the plan's files to the Trash, each checked again first. */
+    removeOriginals(vendor: MacVendor, planId: string): Promise<MacRemovalResult>
 }
 
 /** The Mac app's bridge, or null outside the Mac app. */
