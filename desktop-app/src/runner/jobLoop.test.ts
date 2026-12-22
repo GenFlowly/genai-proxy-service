@@ -665,6 +665,89 @@ describe('JobLoop', () => {
     });
   });
 
+  describe('a job that waits on a dialog when it ends (UA-478)', () => {
+    const asking = () => job({ preferences: { level: null, source: 'none', conversationId: 'C1', projectId: 'P1' } });
+    /** A dialog that stays open until the job's signal aborts it, as the real windows do. */
+    const openUntilAborted = <T,>() => {
+      const closes: string[] = [];
+      const dialog = jest.fn((_request: unknown, signal?: AbortSignal) => new Promise<T | null>((resolve) => {
+        signal?.addEventListener('abort', () => { closes.push('closed'); resolve(null); }, { once: true });
+      }));
+      return { dialog, closes };
+    };
+
+    it('a stop while the run dialog is open closes it, reports nothing, and the next job is taken', async () => {
+      const approve = openUntilAborted<Approval>();
+      const t = setup([asking(), job({ jobId: 'job_2' })]);
+      cleanup = t.cleanup;
+      t.dialogs.approve.mockImplementation(approve.dialog as never);
+      t.loop.start();
+      await until(() => approve.dialog.mock.calls.length === 1);
+      expect(t.loop.running?.jobId).toBe('job_1');
+      const asked = Date.now();
+      t.loop.stopJobs(['job_1']);
+      await until(() => t.loop.running?.jobId !== 'job_1');
+      expect(Date.now() - asked).toBeLessThan(2_000);
+      expect(approve.closes).toEqual(['closed']);
+      expect(t.started.map((s) => s.jobId)).not.toContain('job_1');
+      expect(t.failed).toEqual([]);
+      expect(t.onJob).toHaveBeenCalledWith(null);
+      await until(() => t.finished.length === 1);
+      expect(t.finished[0].jobId).toBe('job_2');
+      expect(t.starts).toHaveLength(1);
+    });
+
+    it('quitting while the run dialog is open closes it and reports the job as stopped', async () => {
+      const approve = openUntilAborted<Approval>();
+      const t = setup([asking()]);
+      cleanup = t.cleanup;
+      t.dialogs.approve.mockImplementation(approve.dialog as never);
+      t.loop.start();
+      await until(() => approve.dialog.mock.calls.length === 1);
+      const asked = Date.now();
+      await t.loop.quit();
+      expect(Date.now() - asked).toBeLessThan(2_000);
+      expect(approve.closes).toEqual(['closed']);
+      expect(t.failed).toEqual([{ jobId: 'job_1', code: 'CODING_AGENT_STOPPED', params: {} }]);
+      expect(t.starts).toHaveLength(0);
+      expect(t.loop.running).toBeNull();
+    });
+
+    it("a stop while the folder picker is open moves on even though a native picker can't be closed", async () => {
+      const t = setup([job(), job({ jobId: 'job_2' })]);
+      cleanup = t.cleanup;
+      t.dialogs.chooseFolder.mockImplementation(() => new Promise<never>(() => undefined));
+      t.loop.start();
+      await until(() => t.dialogs.chooseFolder.mock.calls.length === 1);
+      t.loop.stopJobs(['job_1']);
+      await until(() => t.loop.running?.jobId !== 'job_1');
+      expect(t.failed).toEqual([]);
+      expect(t.started).toEqual([]);
+      // The second job asks again, as the first never chose.
+      await until(() => t.dialogs.chooseFolder.mock.calls.length === 2);
+    });
+
+    it("a stop while a local server's secret is asked closes it and nothing runs", async () => {
+      const setups: { closed: boolean }[] = [];
+      const mcp = jest.fn((_j: Job, signal?: AbortSignal) => new Promise<McpRun>((resolve) => {
+        const state = { closed: false };
+        setups.push(state);
+        signal?.addEventListener('abort', () => resolve({ dir: '/tmp/run', servers: [], skipped: [{ name: 'grafana', reason: "GRAFANA_TOKEN wasn't given" }], close: async () => { state.closed = true; } }), { once: true });
+      }));
+      const t = setup([job({ preferences: { level: 'edit', source: 'chat', conversationId: 'C1', projectId: null, agentId: null,
+        mcpServers: [{ kind: 'local', id: 'lms_1', name: 'grafana', command: 'grafana-mcp', args: [], secretNames: ['GRAFANA_TOKEN'] }] } })], {}, {}, { mcp });
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => mcp.mock.calls.length === 1);
+      expect(t.started).toHaveLength(1);
+      t.loop.stopJobs(['job_1']);
+      await until(() => t.loop.running === null);
+      expect(setups).toEqual([{ closed: true }]);
+      expect(t.starts).toHaveLength(0);
+      expect(t.failed).toEqual([]);
+    });
+  });
+
   it('keeps polling after the server cannot be reached', async () => {
     const t = setup([job()]);
     cleanup = t.cleanup;

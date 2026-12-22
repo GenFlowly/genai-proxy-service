@@ -15,7 +15,8 @@
     "e2e": "npm run build && playwright test",
     "e2e:live": "npm run build && E2E_TARGET=local playwright test",
     "e2e:profile": "npm run build && GENFLOWLY_USER_DATA_DIR=\"$HOME/Library/Application Support/Unbiase Code E2E\" node scripts/devApp.js",
-    "package": "npm run build && node scripts/package.js development",
+    "package": "npm run build && node scripts/package.js local",
+    "package:dev": "npm run build && node scripts/package.js development",
     "package:release": "npm run build && node scripts/package.js production",
     "release": "npm run build && node scripts/release.js production",
     "release:check": "npm run build && node scripts/release.js production --unsigned"

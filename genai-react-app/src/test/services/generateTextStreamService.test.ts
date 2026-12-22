@@ -588,6 +588,36 @@ describe('generateTextStreamService', () => {
 // Trigger coverage run
 // Trigger coverage run
 
+describe('readNdjsonStream, when the reply is stopped (UA-479)', () => {
+    /** A body whose next read rejects the way fetch does once its controller is aborted. */
+    const bodyThatRejects = (error: unknown) => {
+        const read = jest.fn()
+            .mockResolvedValueOnce({ done: false, value: new TextEncoder().encode('{"t":"c","v":"Hel"}\n') })
+            .mockRejectedValueOnce(error);
+        return { body: { getReader: () => ({ read, releaseLock: jest.fn() }) } } as unknown as Response;
+    };
+
+    let consoleError: jest.SpyInstance;
+    beforeEach(() => {
+        consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    });
+    afterEach(() => consoleError.mockRestore());
+
+    test('an aborted read is passed on without a console.error, so Stop makes no Sentry event', async () => {
+        const abort = new DOMException('signal is aborted without reason', 'AbortError');
+        const onDelta = jest.fn();
+        await expect(readNdjsonStream(bodyThatRejects(abort), { onDelta })).rejects.toBe(abort);
+        expect(onDelta).toHaveBeenCalledWith('Hel');
+        expect(consoleError).not.toHaveBeenCalled();
+    });
+
+    test('any other read error is still logged and passed on', async () => {
+        const failure = new TypeError('network error');
+        await expect(readNdjsonStream(bodyThatRejects(failure), { onDelta: jest.fn() })).rejects.toBe(failure);
+        expect(consoleError).toHaveBeenCalledWith('Error reading stream', failure);
+    });
+});
+
 describe('readNdjsonStream, resuming a durable run', () => {
     const responseOf = (lines: string[]) => {
         const encoder = new TextEncoder();
