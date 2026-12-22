@@ -287,7 +287,10 @@ def _render_sources(preamble: str, sources: list, base_index: int) -> str:
         lines.append(_shift_markers(preamble, base_index, len(sources)))
         lines.append("")
     for offset, s in enumerate(sources, start=1):
-        header = f"[{base_index + offset}] {s.title} ({s.url})".rstrip()
+        # A source without a page (a knowledge-base note) is named by its title alone.
+        header = f"[{base_index + offset}] {s.title or ('' if s.url else '(untitled)')}"
+        if s.url:
+            header += f" ({s.url})"
         if s.published_date:
             header += f" — published {s.published_date}"
         lines.append(header)
@@ -311,13 +314,17 @@ def _result_count(name: str, result) -> int | None:
 
 
 def _source_entry(index: int, source) -> dict:
-    """The client-facing form of one numbered source: {index, title, url} plus
-    the site icon and publish date when the tool has them."""
-    entry = {"index": index, "title": source.title, "url": source.url}
+    """The client-facing form of one numbered source: {index, title, url,
+    origin} plus the site icon and publish date when the tool has them, and
+    the ref of a source without a page (what the apps open instead)."""
+    entry = {"index": index, "title": source.title, "url": source.url,
+             "origin": getattr(source, "origin", "") or "web"}
     if getattr(source, "favicon", ""):
         entry["favicon"] = source.favicon
     if source.published_date:
         entry["published_date"] = source.published_date
+    if getattr(source, "ref", None):
+        entry["ref"] = dict(source.ref)
     return entry
 
 

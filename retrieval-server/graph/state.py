@@ -119,7 +119,7 @@ class RetrievalState(TypedDict):
     generated_artifacts: Annotated[list, _append_list]
 
     # Citable sources any built-in tool grounded its results in this request:
-    # [{index, title, url}, ...] with a turn-global 1-based index. The
+    # [{index, title, url, origin, ref?}, ...] with a turn-global 1-based index. The
     # TOOL_EXECUTOR node owns numbering and writes the FULL accumulated snapshot
     # each round (plain overwrite, NOT an append reducer) so the streaming layer
     # can emit the complete set as one `web_sources` event and the inline [n]

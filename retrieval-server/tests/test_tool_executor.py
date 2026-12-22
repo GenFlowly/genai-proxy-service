@@ -182,7 +182,7 @@ class CredentialTests(unittest.IsolatedAsyncioTestCase):
 class SourceTests(unittest.IsolatedAsyncioTestCase):
     """Structured sources are the one citation path for all tools: the host
     numbers them turn-globally, renders them into the tool message the model
-    reads, and returns the {index,title,url,favicon?,published_date?} snapshot the streaming layer emits
+    reads, and returns the {index,title,url,origin,favicon?,published_date?,ref?} snapshot the streaming layer emits
     as web_sources — so inline [n] markers in the answer resolve to links."""
 
     async def test_sources_are_numbered_and_rendered_into_the_tool_message(self):
@@ -199,9 +199,39 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("published 2026-09-01", msg)
         # The publish date rides with the numbered source for the client too.
         self.assertEqual(out["tool_sources"], [
-            {"index": 1, "title": "A", "url": "https://a"},
-            {"index": 2, "title": "B", "url": "https://b", "published_date": "2026-09-01"},
+            {"index": 1, "title": "A", "url": "https://a", "origin": "web"},
+            {"index": 2, "title": "B", "url": "https://b", "origin": "web", "published_date": "2026-09-01"},
         ])
+
+    async def test_origin_and_ref_reach_the_numbered_entry(self):
+        # Every entry says what kind of source it is; a source without a page
+        # carries the ref the apps open instead, and the model reads it by
+        # title alone (no empty "()" where the url would be).
+        tool = _Recorder("search_knowledge_base", sources=[
+            Source(title="Trip plan", url="", content="Lisbon in May", origin="knowledge",
+                   ref={"type": "note", "key": "note-1"}),
+            Source(title="", url="", origin="knowledge",
+                   ref={"type": "conversation", "key": "conv-1", "messageId": "msg-1"}),
+        ])
+        web = _Recorder("web_search", sources=[Source(title="W", url="https://w")])
+        out = await _run(
+            _state([{"id": "1", "name": "search_knowledge_base"}, {"id": "2", "name": "web_search"}],
+                   ["search_knowledge_base", "web_search"]),
+            [tool, web],
+        )
+
+        msg = out["loop_messages"][1]["content"]
+        self.assertIn("[1] Trip plan\nLisbon in May", msg)
+        self.assertIn("[2] (untitled)", msg)
+        self.assertNotIn("()", msg)
+        self.assertEqual(out["tool_sources"], [
+            {"index": 1, "title": "Trip plan", "url": "", "origin": "knowledge",
+             "ref": {"type": "note", "key": "note-1"}},
+            {"index": 2, "title": "", "url": "", "origin": "knowledge",
+             "ref": {"type": "conversation", "key": "conv-1", "messageId": "msg-1"}},
+            {"index": 3, "title": "W", "url": "https://w", "origin": "web"},
+        ])
+        self.assertEqual(out["trace"][0]["calls"][0]["sources"], out["tool_sources"][:2])
 
     async def test_numbering_continues_across_rounds(self):
         # A prior TOOL_EXECUTOR round this turn already emitted two sources.
@@ -219,7 +249,7 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out["tool_sources"], [
             {"index": 1, "title": "X", "url": "u1"},
             {"index": 2, "title": "Y", "url": "u2"},
-            {"index": 3, "title": "C", "url": "https://c"},
+            {"index": 3, "title": "C", "url": "https://c", "origin": "web"},
         ])
 
     async def test_content_markers_are_shifted_to_the_turn_global_numbering(self):
@@ -244,8 +274,8 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[3] PSE (https://pse)", msg)
         self.assertIn("[4] WM (https://wm)", msg)
         self.assertEqual(out["tool_sources"][-2:], [
-            {"index": 3, "title": "PSE", "url": "https://pse"},
-            {"index": 4, "title": "WM", "url": "https://wm"},
+            {"index": 3, "title": "PSE", "url": "https://pse", "origin": "web"},
+            {"index": 4, "title": "WM", "url": "https://wm", "origin": "web"},
         ])
 
     async def test_content_markers_stay_put_when_the_tool_leads_the_turn(self):
@@ -289,8 +319,8 @@ class SourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[1]["args"], {"query": "second"})
         # Each call's sources are numbered turn-globally and attributed only
         # to that call, not merged across both.
-        self.assertEqual(calls[0]["sources"], [{"index": 1, "title": "A", "url": "https://a"}])
-        self.assertEqual(calls[1]["sources"], [{"index": 2, "title": "A", "url": "https://a"}])
+        self.assertEqual(calls[0]["sources"], [{"index": 1, "title": "A", "url": "https://a", "origin": "web"}])
+        self.assertEqual(calls[1]["sources"], [{"index": 2, "title": "A", "url": "https://a", "origin": "web"}])
         self.assertIsNone(calls[0]["error"])
 
 
@@ -348,8 +378,8 @@ class ConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[1] S (https://s)", out["loop_messages"][1]["content"])
         self.assertIn("[2] F (https://f)", out["loop_messages"][2]["content"])
         self.assertEqual(out["tool_sources"], [
-            {"index": 1, "title": "S", "url": "https://s"},
-            {"index": 2, "title": "F", "url": "https://f"},
+            {"index": 1, "title": "S", "url": "https://s", "origin": "web"},
+            {"index": 2, "title": "F", "url": "https://f", "origin": "web"},
         ])
 
 
@@ -871,9 +901,9 @@ class ActivityFactsTests(unittest.IsolatedAsyncioTestCase):
         out = await _run(_state(self._searches(1), ["web_search"]), [tool])
 
         expected = [
-            {"index": 1, "title": "A", "url": "https://a.example/x",
+            {"index": 1, "title": "A", "url": "https://a.example/x", "origin": "web",
              "favicon": "https://a.example/favicon.ico", "published_date": "2026-03-01"},
-            {"index": 2, "title": "B", "url": "https://b.example/y"},
+            {"index": 2, "title": "B", "url": "https://b.example/y", "origin": "web"},
         ]
         self.assertEqual(out["trace"][0]["calls"][0]["sources"], expected)
         self.assertEqual(out["tool_sources"], expected)
@@ -938,7 +968,7 @@ class LookupPoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("parallel run", content)
         self.assertIn("Your query was 'q b'", content)
         self.assertIn("[1] T (https://x)", content)  # rendered + numbered like a real result
-        self.assertEqual(out["tool_sources"], [{"index": 1, "title": "T", "url": "https://x"}])
+        self.assertEqual(out["tool_sources"], [{"index": 1, "title": "T", "url": "https://x", "origin": "web"}])
         self.assertEqual(out["trace"][0]["calls"][0]["details"]["pool"], "shared")
         # The run's own budget still counts the call it issued.
         self.assertEqual(out["scratch"]["web_search_calls"], 1)

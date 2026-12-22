@@ -21,9 +21,14 @@ data class Message(
      */
     val toolResultsJson: String? = null,
     /**
-     * Assistant messages: JSON array of web-search sources backing the [n]
-     * citation markers in the text — [{"index","title","url"}]. Null when no
-     * WEB_SEARCH node ran for the turn.
+     * Assistant messages: JSON array of the sources backing the [n] citation
+     * markers in the text, the reply's one citation store —
+     * [{"index","title","url","origin","ref"?, ...}]. `origin` is web,
+     * knowledge (a note, conversation or email of the customer's; no url),
+     * attachment or training (the model's own knowledge); `ref`
+     * ({"type","key","messageId"?,"page"?}) names the item a source without
+     * a page opens. Stored and served exactly as the retrieval server wrote
+     * it. Null when the turn cited nothing.
      */
     val webSourcesJson: String? = null,
     val client: String,

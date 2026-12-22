@@ -38,22 +38,32 @@ class Source:
     to the client so the inline [n] markers in the answer become clickable
     links. Tools therefore never number their own sources — the host owns the
     numbering, which is the only way it stays consistent across several tool
-    calls in one turn."""
+    calls in one turn.
+
+    `origin` says what kind of thing was cited, so the apps know how to open
+    it: "web" (a page at `url`), "knowledge" (the customer's own note,
+    conversation or email; no url) or "attachment" (a file of the
+    conversation). `ref` points a source without a page at the item it came
+    from: {type: conversation|note|email|attachment, key, messageId?, page?}."""
 
     title: str
     url: str
     content: str = ""          # snippet the model reads under the [n] header
     published_date: str = ""   # optional; surfaced when the tool has it
     favicon: str = ""          # optional site icon URL, shown next to the source
+    origin: str = "web"
+    ref: dict | None = None
 
     def to_dict(self) -> dict:
-        d: dict = {"title": self.title, "url": self.url}
+        d: dict = {"title": self.title, "url": self.url, "origin": self.origin}
         if self.content:
             d["content"] = self.content
         if self.published_date:
             d["published_date"] = self.published_date
         if self.favicon:
             d["favicon"] = self.favicon
+        if self.ref:
+            d["ref"] = dict(self.ref)
         return d
 
 

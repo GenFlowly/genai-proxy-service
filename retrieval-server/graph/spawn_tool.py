@@ -43,8 +43,9 @@ def _cited_sources(report: str, child_sources: list) -> tuple[str, list[Source]]
     to the real panel (the double-"Sources" bug).
 
     A report that cites nothing keeps the child's full source list (the same
-    full-provenance rule as streaming's end-of-turn trim). Titles and urls
-    only, no snippets — the report itself is the content."""
+    full-provenance rule as streaming's end-of-turn trim). Titles, urls and
+    what each source is (origin, ref), no snippets — the report itself is the
+    content."""
     by_index = {s.get("index"): s for s in child_sources if s.get("index")}
     cited = sorted({int(n) for n in _CITATION_MARKER.findall(report)} & by_index.keys())
     if cited:
@@ -56,7 +57,11 @@ def _cited_sources(report: str, child_sources: list) -> tuple[str, list[Source]]
         kept = [by_index[i] for i in cited]
     else:
         kept = child_sources
-    return report, [Source(title=s.get("title", ""), url=s.get("url", "")) for s in kept]
+    return report, [
+        Source(title=s.get("title", ""), url=s.get("url", ""),
+               origin=s.get("origin") or "web", ref=s.get("ref") or None)
+        for s in kept
+    ]
 
 
 class SpawnAgentTool(GraphTool):

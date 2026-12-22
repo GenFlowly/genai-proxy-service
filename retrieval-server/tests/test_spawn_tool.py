@@ -100,6 +100,17 @@ class SpawnAgentToolTests(unittest.IsolatedAsyncioTestCase):
                          [("A", "https://a"), ("B", "https://b")])
         self.assertIn("no inline markers here", out.content)
 
+    async def test_a_childs_knowledge_source_keeps_its_kind_and_ref(self):
+        spawn = _child(content="Per the plan [1] and a page [2].", sources=[
+            {"index": 1, "title": "Trip plan", "url": "", "origin": "knowledge",
+             "ref": {"type": "note", "key": "note-1"}},
+            {"index": 2, "title": "Page", "url": "https://p", "origin": "web"},
+        ])
+        out = await SpawnAgentTool().run({"prompt": "x"}, _context(spawn=spawn))
+
+        self.assertEqual([(s.origin, s.ref) for s in out.sources],
+                         [("knowledge", {"type": "note", "key": "note-1"}), ("web", None)])
+
     async def test_child_without_sources_cites_nothing(self):
         out = await SpawnAgentTool().run({"prompt": "x"}, _context(spawn=_child()))
         self.assertEqual(out.sources, [])

@@ -92,9 +92,11 @@ sealed class StreamChunk {
      */
     data class GeneratedArtifacts(val json: String) : StreamChunk()
     /**
-     * Raw JSON array of web-search sources backing the [n] citation markers in
-     * the generated text: [{"index","title","url"}]. Emitted when a
-     * TOOL_EXECUTOR round surfaces citable tool sources (web_search).
+     * Raw JSON array of the sources backing the [n] citation markers in the
+     * generated text: [{"index","title","url","origin","ref"?, ...}] (see
+     * Message.webSourcesJson). Emitted when a TOOL_EXECUTOR round surfaces
+     * citable tool sources (web_search, search_knowledge_base) and once more
+     * at the end of the turn with the cited ones. Relayed untouched.
      */
     data class WebSources(val json: String) : StreamChunk()
     data class Usage(
