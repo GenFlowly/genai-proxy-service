@@ -127,6 +127,7 @@ export function toolLabel(name: string, t: TFunction): string {
         case 'spawn_agent': return t('agentsPage.agentTile.toolHelpers')
         case 'similarity': return t('agentsPage.agentTile.toolSimilarity')
         case 'ask_user': return t('agentsPage.agentTile.toolAskUser')
+        case 'read_conversation_turn': return t('agentsPage.agentTile.toolReadTurn')
         default: {
             const words = name.replace(/_/g, ' ')
             return words.charAt(0).toUpperCase() + words.slice(1)

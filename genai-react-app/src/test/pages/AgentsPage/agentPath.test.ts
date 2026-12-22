@@ -1,5 +1,5 @@
 import i18n from '../../../i18n'
-import { agentPath, mainRoute } from '../../../pages/AgentsPage/components/agentPath'
+import { agentPath, mainRoute, toolLabel } from '../../../pages/AgentsPage/components/agentPath'
 import { chainAgent, ownAgent, systemAgent, templateAgent } from './agentFixtures'
 
 const t = i18n.t.bind(i18n)
@@ -96,4 +96,10 @@ describe('agentPath', () => {
         expect(named('Answers', { itemsFrom: 'claims' })).toBe('Each claim')
         expect(named('Cities', { items: [{ city: 'Kyoto' }] })).toBe('1 city')
     })
+})
+
+test('the built-in tools read in plain words; an unknown one by its name', () => {
+    expect(toolLabel('read_conversation_turn', t)).toBe('Read an earlier turn')
+    expect(toolLabel('ask_user', t)).toBe('Ask the person')
+    expect(toolLabel('my_lookup', t)).toBe('My lookup')
 })

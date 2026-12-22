@@ -25,6 +25,14 @@ export interface OnboardCustomerResponse {
         memoryUseInReplies?: boolean | null
         /** Index chats for search (Settings > Defaults > Search index); absent/null = off */
         indexChats?: boolean | null
+        /** Context snapshots (Settings > Defaults > Context); absent/null = the default in utils/contextSettings */
+        contextSnapshotsEnabled?: boolean | null
+        contextSummarizeAtPercent?: number | null
+        contextTurnsPerSnapshot?: number | null
+        contextSnapshotSize?: string | null
+        contextRebuildEvery?: number | null
+        /** The model snapshots run on; absent/null or a blank model = automatic */
+        contextSnapshotModel?: AIConfig | null
     }
     aiVendorAPIKeyStatusList: AIVendorAPIKeyStatus[]
     customerInstructions?: InstructionResponse[]

@@ -10,31 +10,41 @@ import styles from './VendorModelSelect.module.scss'
 
 const ALL_VENDORS = Object.values(AIVendor) as AIVendor[]
 
-export interface VendorModelSelectProps {
-    vendor: AIVendor | null
+export interface VendorModelSelectProps<V extends string = AIVendor> {
+    vendor: V | null
     model: string
-    onChange: (vendor: AIVendor | null, model: string) => void
+    onChange: (vendor: V | null, model: string) => void
+    /** The vendors offered, in order; defaults to every first-class vendor. */
+    vendors?: V[]
+    /** Adds a first choice with this label that stands for no vendor (null). */
+    automaticLabel?: string
 }
 
-export default function VendorModelSelect({ vendor, model, onChange }: VendorModelSelectProps) {
+export default function VendorModelSelect<V extends string = AIVendor>({
+    vendor,
+    model,
+    onChange,
+    vendors = ALL_VENDORS as unknown as V[],
+    automaticLabel,
+}: VendorModelSelectProps<V>) {
     const { t } = useTranslation()
     const { aiVendorAPIKeyStatusList } = useAuth()
 
-    // Same query/localStorage seed as AIVendorWidget — requests all vendors so
-    // the picker can show models for any vendor the user may enable.
-    const { data: modelsData } = useTextGenerationModels(ALL_VENDORS)
+    // Same query/localStorage seed as AIVendorWidget, for every vendor offered
+    // so the picker can show models for any vendor the user may enable.
+    const { data: modelsData } = useTextGenerationModels(vendors)
     const vendorModels = modelsData ?? []
 
-    const isVendorEnabled = (v: AIVendor) =>
+    const isVendorEnabled = (v: V) =>
         aiVendorAPIKeyStatusList.find(s => s.aiVendor === v)?.status === APIKeyStatus.VALID
 
-    const getModels = (v: AIVendor): string[] =>
+    const getModels = (v: V): string[] =>
         vendorModels.find(vm => vm.aiVendor === v)?.modelsList ?? []
 
-    const handleVendorClick = (v: AIVendor) => {
+    const handleVendorClick = (v: V) => {
         if (!isVendorEnabled(v)) return
         if (vendor === v) {
-            onChange(null, '')
+            if (!automaticLabel) onChange(null, '')
         } else {
             const models = getModels(v)
             onChange(v, models[0] ?? '')
@@ -44,7 +54,17 @@ export default function VendorModelSelect({ vendor, model, onChange }: VendorMod
     return (
         <div className={styles.container}>
             <div className={styles.vendorRow}>
-                {ALL_VENDORS.map(v => {
+                {automaticLabel && (
+                    <div className={styles.vendorBlock}>
+                        <PillButton
+                            label={automaticLabel}
+                            onClick={() => vendor !== null && onChange(null, '')}
+                            variant={vendor === null ? 'primary' : 'secondary'}
+                            data-testid="vendor-select-automatic"
+                        />
+                    </div>
+                )}
+                {vendors.map(v => {
                     const enabled = isVendorEnabled(v)
                     const active = vendor === v
                     const status = aiVendorAPIKeyStatusList.find(s => s.aiVendor === v)
@@ -76,6 +96,7 @@ export default function VendorModelSelect({ vendor, model, onChange }: VendorMod
                             onChange={e => onChange(vendor, e.target.value)}
                             data-testid="agent-model-select"
                         >
+                            {!model && <option value="" disabled>{t('common.vendorModelSelect.chooseModel')}</option>}
                             {getModels(vendor).map(m => (
                                 <option key={m} value={m}>{m}</option>
                             ))}

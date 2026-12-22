@@ -268,6 +268,7 @@
             "toolHelpers": "Helpers",
             "toolSimilarity": "Similarity",
             "toolAskUser": "Ask the person",
+            "toolReadTurn": "Read an earlier turn",
             "toolFilesCount_one": "Files",
             "toolFilesCount_other": "Files ×{{count}}",
             "stepCount_one": "{{count}} step",
@@ -392,7 +393,8 @@
             "toggleOption": "Toggle {{label}}"
         },
         "vendorModelSelect": {
-            "noModelsAvailable": "No models available"
+            "noModelsAvailable": "No models available",
+            "chooseModel": "Choose a model"
         },
         "search": {
             "notSetUpVectorDb": "Search isn't set up. Connect a vector DB to search.",
@@ -726,7 +728,8 @@
                 "fileWrite": "file write",
                 "fileList": "file list",
                 "pdf": "PDF creation",
-                "askUser": "the ask-the-person tool"
+                "askUser": "the ask-the-person tool",
+                "readTurn": "the earlier-turn reader"
             },
             "round": {
                 "label": "Round {{round}} of {{max}}",
@@ -2043,6 +2046,7 @@
             "defaults": "Defaults",
             "agents": "Agents",
             "memory": "Memory",
+            "context": "Context",
             "searchIndex": "Search index",
             "embeddingModels": "Embedding models",
             "connectors": "Connectors",
@@ -2245,6 +2249,40 @@
             "modelDetails": "Details",
             "platformDefault": "{{model}} · platform default",
             "modelChange": "Change"
+        },
+        "contextDefaults": {
+            "on": "Snapshots on",
+            "off": "Snapshots off",
+            "whatTitle": "What it does",
+            "whatText": "Long conversations keep a short summary of earlier turns, so replies still know what was said.",
+            "whenTitle": "When it's used",
+            "whenText": "Only once a conversation gets long for the model. Your latest turns are always sent word for word.",
+            "runsTitle": "Where it runs",
+            "runsText": "On your own keys, with the snapshot model you pick. Your chat history stays as it is.",
+            "card": "Snapshots",
+            "snapshots": "Context snapshots",
+            "snapshotsText": "Keep a short summary of earlier turns in long conversations.",
+            "summarizeAt": "Summarize at",
+            "summarizeAtText": "When a conversation fills this much of the model's window, older turns are summarized.",
+            "percent": "{{value}}%",
+            "turns": "Turns per snapshot",
+            "turnsText": "This many latest turns stay word for word, and the summary catches up every this many turns.",
+            "size": "Snapshot size",
+            "sizeText": "How much detail the summary keeps.",
+            "sizeSmall": "Small",
+            "sizeMedium": "Medium",
+            "sizeLarge": "Large",
+            "rebuild": "Rebuild every",
+            "rebuildText": "After this many snapshots, the summary is written fresh from the whole conversation.",
+            "rebuildValue_one": "{{count}} snapshot",
+            "rebuildValue_other": "{{count}} snapshots",
+            "defaultValue": "{{value}} (default)",
+            "modelCard": "Snapshot model",
+            "modelText": "The model that writes the summaries. Automatic picks a low-cost model you have a key for.",
+            "automatic": "Automatic",
+            "noKeys": "Add an LLM API key to choose a model.",
+            "loginFirstToast": "Please log in first.",
+            "saveErrorToast": "Couldn't save the setting. Please try again."
         },
         "embeddingModels": {
             "notChosen": "Not chosen",
@@ -3149,6 +3187,12 @@
         "GENERATION_ONE_EMBEDDING_MODEL": "One embedding model is used for all data; send a single embeddingModel.",
         "GENERATION_EMBEDDING_MODEL_UNSUPPORTED": "Unsupported embedding model",
         "GENERATION_EMBEDDING_MODEL_LOCKED": "The embedding model is locked and can't be changed.",
+        "GENERATION_CONTEXT_SUMMARIZE_AT_INVALID": "Summarize at must be one of {{choices}} percent.",
+        "GENERATION_CONTEXT_TURNS_PER_SNAPSHOT_INVALID": "Turns per snapshot must be between {{min}} and {{max}}.",
+        "GENERATION_CONTEXT_SNAPSHOT_SIZE_INVALID": "Snapshot size must be one of {{choices}}.",
+        "GENERATION_CONTEXT_REBUILD_EVERY_INVALID": "Rebuild every must be between {{min}} and {{max}} snapshots.",
+        "GENERATION_CONTEXT_SNAPSHOT_MODEL_NO_KEY": "The snapshot model needs a {{vendor}} key. Add one, or pick a model from a vendor you have a key for.",
+        "GENERATION_MESSAGE_TOO_LARGE_FOR_MODEL": "This message is too long for {{model}} to read at once. Shorten it or attach less.",
         "GENERATION_AGENT_NOT_FOUND": "Agent '{{agentId}}' not found.",
         "GENERATION_SCHEMA_WITH_TOOLS": "responseSchema and tools are mutually exclusive — structured output reserves the vendor's tool channel",
         "GENERATION_API_KEY_NOT_FOUND": "API key not found for vendor: {{vendor}}",
