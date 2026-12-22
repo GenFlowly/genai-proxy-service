@@ -220,7 +220,8 @@ nonisolated struct PlainEdge: Equatable {
 
 nonisolated struct ConditionalEdge: Equatable {
     var from: String
-    var conditionKey: String
+    /// nil when the edge has none, as a stored tool loop's may not: it stays left out.
+    var conditionKey: String?
     /// nil when the edge doesn't say, which reads as `bool`.
     var conditionType: String?
     /// Route label → target node id (or `__end__`), in JavaScript's key order.
@@ -247,7 +248,7 @@ nonisolated struct EdgesJSON: Equatable {
             guard let edge = JSObject(item), let from = edge.string("from") else { return nil }
             return ConditionalEdge(
                 from: from,
-                conditionKey: edge.string("condition_key") ?? "",
+                conditionKey: edge.string("condition_key"),
                 conditionType: edge.string("condition_type"),
                 routes: edge.object("routes") ?? JSObject()
             )
@@ -262,7 +263,8 @@ nonisolated struct EdgesJSON: Equatable {
         .object([
             ("edges", .array(edges.map { .object([("from", .string($0.from)), ("to", .string($0.to))]) })),
             ("conditional_edges", .array(conditionalEdges.map { edge in
-                var pairs: [(String, JSONValue)] = [("from", .string(edge.from)), ("condition_key", .string(edge.conditionKey))]
+                var pairs: [(String, JSONValue)] = [("from", .string(edge.from))]
+                if let key = edge.conditionKey { pairs.append(("condition_key", .string(key))) }
                 if let type = edge.conditionType { pairs.append(("condition_type", .string(type))) }
                 pairs.append(("routes", edge.routes.json))
                 return .object(pairs)
@@ -404,7 +406,9 @@ nonisolated enum GraphCanonical {
         let edgesText = JSONValue.object([
             ("edges", .array(plain.map { .object([("from", .string($0.from)), ("to", .string($0.to))]) })),
             ("conditional_edges", .array(conditional.map { edge in
-                var pairs: [(String, JSONValue)] = [("from", .string(edge.from)), ("condition_key", .string(edge.conditionKey)), ("routes", edge.routes.json)]
+                var pairs: [(String, JSONValue)] = [("from", .string(edge.from))]
+                if let key = edge.conditionKey { pairs.append(("condition_key", .string(key))) }
+                pairs.append(("routes", edge.routes.json))
                 if let type = edge.conditionType { pairs.append(("condition_type", .string(type))) }
                 return .object(pairs)
             })),

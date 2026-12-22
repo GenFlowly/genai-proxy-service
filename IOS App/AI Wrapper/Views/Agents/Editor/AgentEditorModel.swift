@@ -244,6 +244,8 @@ final class AgentEditorModel: ObservableObject {
         let kept = Set(graph.nodes.map(\.nodeId))
         expanded = expanded.filter(kept.contains)
         draft.setPublished(AgentSnapshot(baseline, category: publishedCategory.rawValue), version: publishedVersion)
+        // The committed agent's steps have their stored ids now: the draft follows them.
+        if editable { draft.update(AgentSnapshot(graph, category: category.rawValue)) }
         scheduleCheck()
     }
 

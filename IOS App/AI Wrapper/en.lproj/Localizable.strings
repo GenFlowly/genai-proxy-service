@@ -3115,6 +3115,7 @@
 "agentEditor.issue.loopCap" = "{{name}} needs a pass cap from 1 to 10.";
 "agentEditor.issue.unreachable" = "Unreachable from the entry point: {{names}}.";
 "agentEditor.cancel" = "Cancel";
+"agentEditor.keyboardDone" = "Done";
 "agentEditor.creativity.none" = "None · exact";
 "agentEditor.creativity.low" = "Low · steady responses";
 "agentEditor.creativity.medium" = "Medium · varied responses";

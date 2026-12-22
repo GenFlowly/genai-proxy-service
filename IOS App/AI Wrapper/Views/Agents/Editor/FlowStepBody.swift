@@ -117,6 +117,7 @@ struct ForEachBody: View {
                     }
                 }
             }
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("agent-steps-items-\(id)")
             if form != nil && form?.index == nil { itemFormView }
             settingLines(config)
@@ -156,11 +157,12 @@ struct ForEachBody: View {
         let namesVendors = (items ?? []).contains(where: Self.isVendorItem) || config["minKeyedVendors"] != nil
         FlowLine {
             FlowLabel(L("agentEditor.flow.forEachLabel"))
+            InfoDot(text: L("agentEditor.flow.forEachLabelHint")).frame(height: 30)
             BranchLabelField(value: label, readOnly: model.readOnly, testId: "agent-steps-label-input-\(id)") { text in
                 change([("label", text.isEmpty ? nil : .string(text))])
             }
-            InfoDot(text: L("agentEditor.flow.forEachLabelHint")).frame(height: 30)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("agent-steps-label-\(id)")
         FlowLine {
             FlowLabel(L("agentEditor.flow.forEachRuns"))
@@ -170,6 +172,7 @@ struct ForEachBody: View {
             FlowLabel(L("agentEditor.flow.forEachItems"))
             InfoDot(text: L("agentEditor.flow.forEachLimitsHint")).frame(height: 30)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("agent-steps-limits-\(id)")
         if namesVendors {
             FlowLine {
@@ -178,6 +181,7 @@ struct ForEachBody: View {
                 FlowLabel(L("agentEditor.flow.forEachKeyedVendorsEnd"))
                 InfoDot(text: L("agentEditor.flow.forEachKeyedVendorsHint")).frame(height: 30)
             }
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("agent-steps-keyed-vendors-\(id)")
         }
     }
@@ -379,6 +383,7 @@ struct ForEachBody: View {
                     }
                 }
             }
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("agent-steps-blind-\(id)")
         }
     }
@@ -465,6 +470,7 @@ struct LoopBody: View {
                 }
                 FlowLabel(L("agentEditor.flow.loopPasses"))
             }
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("agent-steps-loop-\(id)")
         }
     }

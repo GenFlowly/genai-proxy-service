@@ -131,7 +131,7 @@ nonisolated enum StepsModel {
                     let laneRows = jumpsTo != nil ? [] : walk((target ?? "").isEmpty ? nil : target, stop)
                     lanes.append(RouteLane(label: label, rows: laneRows, jumpsTo: jumpsTo, endsRun: mergeId == nil && jumpsTo == nil))
                 }
-                rows.append(.route(RouteRow(fromId: id, conditionKey: cond.conditionKey, conditionType: cond.type, lanes: lanes, mergeId: mergeId)))
+                rows.append(.route(RouteRow(fromId: id, conditionKey: cond.conditionKey ?? "", conditionType: cond.type, lanes: lanes, mergeId: mergeId)))
                 current = mergeId
             }
             return rows
@@ -365,7 +365,7 @@ nonisolated enum StepsModel {
 
     static func conditionalOf(_ graph: AgentGraph, _ id: String) -> Conditional? {
         guard let cond = graph.edgesJSON.conditional(from: id) else { return nil }
-        return Conditional(key: cond.conditionKey, type: cond.type, routes: conditionRouteLabels(cond))
+        return Conditional(key: cond.conditionKey ?? "", type: cond.type, routes: conditionRouteLabels(cond))
     }
 
     /// Applies a routing change: routes keep their targets (renamed ones through `renames`); a

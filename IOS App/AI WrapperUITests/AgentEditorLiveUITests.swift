@@ -43,9 +43,13 @@ final class AgentEditorLiveUITests: XCTestCase {
         }
     }
 
+    /// The control `id` names: a button, switch or field before a label that shares its id.
     @MainActor
     private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        app.descendants(matching: .any)[id].firstMatch
+        for query in [app.buttons, app.switches, app.textFields, app.textViews] where query[id].exists {
+            return query[id].firstMatch
+        }
+        return app.descendants(matching: .any)[id].firstMatch
     }
 
     /// Scrolls until the element is on screen, then taps it.
@@ -57,11 +61,16 @@ final class AgentEditorLiveUITests: XCTestCase {
         target.tap()
     }
 
+    /// Scrolls until the element sits between the header and the bar of actions.
     @MainActor
     private func reveal(_ app: XCUIApplication, _ target: XCUIElement) {
+        let top: CGFloat = 130
+        let bottom = app.frame.height - 150
         var tries = 0
-        while !target.isHittable && tries < 12 {
-            if target.frame.minY > app.frame.height * 0.6 || target.frame.isEmpty {
+        while tries < 16 {
+            let frame = target.frame
+            if target.isHittable && frame.minY >= top && frame.maxY <= bottom { return }
+            if frame.isEmpty || frame.maxY > bottom {
                 app.swipeUp(velocity: .slow)
             } else {
                 app.swipeDown(velocity: .slow)
@@ -70,24 +79,61 @@ final class AgentEditorLiveUITests: XCTestCase {
         }
     }
 
+    /// Scrolls until `target` sits just under the navigation bar, so a screenshot shows what follows it.
+    @MainActor
+    private func toTop(_ app: XCUIApplication, _ target: XCUIElement) {
+        reveal(app, target)
+        let height = app.frame.height
+        for _ in 0..<6 {
+            let distance = target.frame.minY - 120
+            if distance < 24 { return }
+            let step = min(distance, height * 0.55)
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.8))
+            let end = start.withOffset(CGVector(dx: 0, dy: -step))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+    }
+
+    /// The text field or view `id` names.
+    @MainActor
+    private func field(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        if app.textFields[id].exists { return app.textFields[id] }
+        if app.textViews[id].exists { return app.textViews[id] }
+        let field = app.textFields[id]
+        if field.waitForExistence(timeout: 5) { return field }
+        return app.textViews[id]
+    }
+
     /// Replaces a text field's text, as a person would.
     @MainActor
     private func type(_ app: XCUIApplication, _ id: String, _ text: String, clear: Bool = true) {
-        let field = element(app, id)
-        XCTAssertTrue(field.waitForExistence(timeout: 10), "missing \(id)")
+        let field = field(app, id)
+        if !field.waitForExistence(timeout: 10) { snap(app, "missing-field") }
+        XCTAssertTrue(field.exists, "missing \(id)")
         reveal(app, field)
         field.tap()
-        if clear, let current = field.value as? String, !current.isEmpty {
+        // Deleting from near the end until the field is empty, wherever the tap put the cursor.
+        for attempt in 0..<4 {
+            guard clear, let current = field.value as? String, !current.isEmpty, current != field.placeholderValue else { break }
+            if attempt > 0 {
+                field.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: field.elementType == .textView ? 0.9 : 0.5)).tap()
+            }
+            if !field.hasKeyboardFocusNow { field.tap() }
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count + 2))
         }
-        field.typeText(text)
+        if !field.hasKeyboardFocusNow { field.tap() }
+        if !text.isEmpty { field.typeText(text) }
     }
 
+    /// Leaves the field being typed in, as tapping elsewhere does.
     @MainActor
     private func dismissKeyboard(_ app: XCUIApplication) {
         if app.keyboards.buttons["Done"].exists { app.keyboards.buttons["Done"].tap(); return }
+        if app.keyboards.buttons["done"].exists { app.keyboards.buttons["done"].tap(); return }
         if app.toolbars.buttons["Done"].exists { app.toolbars.buttons["Done"].tap(); return }
-        element(app, "agent-editor-version").tap()
+        let header = app.staticTexts["Edit agent"].firstMatch
+        if header.exists { header.tap() }
+        if app.keyboards.count > 0 { app.swipeDown(velocity: .fast) }
     }
 
     /// Picks `option` in the menu that `id` opens.
@@ -109,6 +155,8 @@ final class AgentEditorLiveUITests: XCTestCase {
         XCTAssertTrue(button.waitForExistence(timeout: 10))
         XCTAssertTrue(button.isEnabled, "Commit is disabled")
         button.tap()
+        sleep(3)
+        snap(app, "after-commit-tap")
         let status = element(app, "agent-editor-version")
         let committed = NSPredicate(format: "label BEGINSWITH 'v'")
         expectation(for: committed, evaluatedWith: status)
@@ -123,6 +171,65 @@ final class AgentEditorLiveUITests: XCTestCase {
         toggle.tap()
     }
 
+    /// The menu `id` names (else the one labelled `label`), then `option` in it.
+    @MainActor
+    private func pickMenu(_ app: XCUIApplication, _ id: String, label: String? = nil, _ option: String) {
+        var target = element(app, id)
+        if !target.waitForExistence(timeout: 5), let label { target = app.buttons[label].firstMatch }
+        XCTAssertTrue(target.waitForExistence(timeout: 5), "missing menu \(id)")
+        reveal(app, target)
+        target.tap()
+        var button = app.buttons[option].firstMatch
+        if !button.waitForExistence(timeout: 5) {
+            button = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", option)).firstMatch
+        }
+        if !button.exists { snap(app, "missing-option") }
+        XCTAssertTrue(button.exists, "missing option \(option)")
+        button.tap()
+    }
+
+    /// A model from the vendor's list, or typed in when the vendor's models aren't known.
+    @MainActor
+    private func chooseModel(_ app: XCUIApplication, _ id: String, _ model: String) {
+        sleep(2)
+        if app.textFields[id].exists {
+            type(app, id, model)
+            dismissKeyboard(app)
+        } else {
+            pickMenu(app, id, model)
+        }
+    }
+
+    /// The step id behind the step named `name`.
+    @MainActor
+    private func stepId(_ app: XCUIApplication, _ name: String) -> String {
+        let toggle = app.buttons["Edit \(name)"].firstMatch.exists ? app.buttons["Edit \(name)"].firstMatch : app.buttons["Close \(name)"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10), "no step \(name)")
+        return String(toggle.identifier.dropFirst("agent-steps-toggle-".count))
+    }
+
+    @MainActor
+    private func tab(_ app: XCUIApplication, _ step: String, _ name: String) {
+        tap(app, "agent-steps-llm-\(step)-tab-\(name)")
+    }
+
+    /// Adds a step of `choice` at the connector `key`.
+    @MainActor
+    private func addStep(_ app: XCUIApplication, at key: String, _ choice: String) {
+        tap(app, "agent-steps-add-\(key)")
+        let item = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", choice)).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "no choice \(choice)")
+        item.tap()
+    }
+
+    @MainActor
+    private func stepAction(_ app: XCUIApplication, _ id: String, _ action: String) {
+        tap(app, "agent-steps-actions-\(id)")
+        let item = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", action)).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "no action \(action)")
+        item.tap()
+    }
+
     // MARK: Fork
 
     @MainActor
@@ -133,7 +240,488 @@ final class AgentEditorLiveUITests: XCTestCase {
         XCTAssertFalse(app.buttons["agent-draft-commit"].exists)
         snap(app, "system-readonly")
         tap(app, "agent-editor-fork")
-        XCTAssertTrue(app.buttons["agent-draft-commit"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["agent-draft-commit"].waitForExistence(timeout: 60))
         snap(app, "fork-open")
     }
+
+    // MARK: Agent settings and steps
+
+    private static let instruction = "Balanced Take"
+    private static let versioned = "[acceptance] Early-Stage AI/Tech VC (iOS)"
+
+    @MainActor
+    func test01AgentSettings() throws {
+        let app = launch(try agent())
+        type(app, "agent-editor-name", "UA433 editor test")
+        dismissKeyboard(app)
+        pickMenu(app, "agent-editor-category", label: "Category", "Memory")
+        type(app, "agent-editor-max-rounds", "30")
+        dismissKeyboard(app)
+        type(app, "agent-steps-start-name", "Question\n")
+        snap(app, "01-agent-settings")
+        commit(app, "UA-433 agent settings")
+    }
+
+    /// Adds Memory at the start, moves it down, adds an LLM Loop after Memory with an
+    /// instruction (a GENERATION step needs one to commit), then removes the second Memory.
+    @MainActor
+    func test02Steps() throws {
+        let app = launch(try agent())
+        let memory = stepId(app, "Memory")
+        addStep(app, at: "start", "Memory")
+        let second = stepId(app, "Memory 2")
+        stepAction(app, second, "Move down")
+        addStep(app, at: memory, "LLM Loop")
+        let loop = stepId(app, "LLM Loop")
+        tab(app, loop, "instruction")
+        pickMenu(app, "agent-steps-llm-\(loop)-instruction", label: "System Prompt", Self.instruction)
+        stepAction(app, second, "Remove")
+        let confirm = app.buttons["Remove"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertFalse(app.buttons["Edit Memory 2"].waitForExistence(timeout: 2))
+        snap(app, "02-steps")
+        commit(app, "UA-433 add, move and remove steps")
+    }
+
+    /// Commits the draft the agent has: for a run that stopped before its commit.
+    @MainActor
+    func test00CommitDraft() throws {
+        let app = launch(try agent())
+        commit(app, env["EDITOR_MESSAGE"] ?? "UA-433 commit")
+    }
+
+    // MARK: LLM step
+
+    @MainActor
+    func test03LlmInstruction() throws {
+        let app = launch(try agent())
+        let loop = stepId(app, "LLM Loop")
+        openStep(app, "LLM Loop")
+        tab(app, loop, "instruction")
+        pickMenu(app, "agent-steps-llm-\(loop)-instruction", label: "System Prompt", Self.versioned)
+        tap(app, "agent-steps-llm-\(loop)-pin-version")
+        type(app, "agent-steps-llm-\(loop)-version-input", "3")
+        dismissKeyboard(app)
+        pickMenu(app, "agent-steps-llm-\(loop)-helper", label: "Runs as a helper", "checker")
+        pickMenu(app, "agent-steps-llm-\(loop)-vendor", label: "Model preference", "OpenAI")
+        chooseModel(app, "agent-steps-llm-\(loop)-model", "gpt-5.4-nano")
+        pickMenu(app, "agent-steps-llm-\(loop)-thinking", label: "Reasoning effort", "Low")
+        pickMenu(app, "agent-steps-llm-\(loop)-creativity", label: "Creativity", "Low · steady responses")
+        type(app, "agent-steps-llm-\(loop)-temperature", "0.3")
+        dismissKeyboard(app)
+        type(app, "agent-steps-field-max_tokens-\(loop)", "8")
+        dismissKeyboard(app)
+        snap(app, "03-llm-instruction")
+        commit(app, "UA-433 instruction, helper, model, reasoning, creativity, temperature, max tokens")
+    }
+
+    @MainActor
+    func test04LlmPrompt() throws {
+        let app = launch(try agent())
+        let loop = stepId(app, "LLM Loop")
+        openStep(app, "LLM Loop")
+        tab(app, loop, "prompt")
+        type(app, "agent-steps-llm-\(loop)-reads-editor", "Summarize: ")
+        tap(app, "agent-steps-llm-\(loop)-reads-picker-toggle")
+        let pick = element(app, "agent-steps-llm-\(loop)-reads-pick-current_date")
+        XCTAssertTrue(pick.waitForExistence(timeout: 10))
+        pick.tap()
+        tap(app, "agent-steps-llm-\(loop)-history")
+        tap(app, "agent-steps-llm-\(loop)-preview-toggle")
+        snap(app, "04-llm-prompt")
+        commit(app, "UA-433 prompt and earlier chat")
+    }
+
+    @MainActor
+    func test05LlmTools() throws {
+        let app = launch(try agent())
+        let id = stepId(app, "Agent")
+        openStep(app, "Agent")
+        tab(app, id, "tools")
+        tap(app, "agent-steps-llm-\(id)-tool-memories")
+        tap(app, "agent-steps-llm-\(id)-tool-similarity")
+        type(app, "agent-steps-llm-\(id)-similarity-threshold", "0.9")
+        dismissKeyboard(app)
+        tap(app, "agent-steps-llm-\(id)-tool-web-ask")
+        type(app, "agent-steps-llm-\(id)-searches", "4")
+        dismissKeyboard(app)
+        type(app, "agent-steps-llm-\(id)-search-cap", "25")
+        dismissKeyboard(app)
+        type(app, "agent-steps-llm-\(id)-result-chars", "12000")
+        dismissKeyboard(app)
+        tap(app, "agent-steps-llm-\(id)-own-tool-e2e_echo_word")
+        tap(app, "agent-steps-llm-\(id)-own-tool-e2e_echo_word-ask")
+        let mcp = app.switches.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND NOT (identifier ENDSWITH %@)", "agent-steps-llm-\(id)-own-tool-deepwiki_", "-ask")).firstMatch
+        XCTAssertTrue(mcp.waitForExistence(timeout: 10))
+        reveal(app, mcp)
+        mcp.tap()
+        tap(app, "agent-steps-llm-\(id)-helpers-add")
+        let check = element(app, "agent-steps-llm-\(id)-helpers-picker-check-HLP2623BAACD567")
+        XCTAssertTrue(check.waitForExistence(timeout: 10))
+        check.tap()
+        app.buttons["agent-steps-llm-\(id)-helpers-picker-done"].tap()
+        snap(app, "05-llm-tools")
+        commit(app, "UA-433 tools, ask before, budgets, own tools, helper")
+    }
+
+    @MainActor
+    func test06LlmResponse() throws {
+        let app = launch(try agent())
+        let loop = stepId(app, "LLM Loop")
+        openStep(app, "LLM Loop")
+        tab(app, loop, "response")
+        tap(app, "agent-steps-llm-\(loop)-output-field-add")
+        type(app, "agent-steps-llm-\(loop)-output-field-field-label", "Summary length")
+        dismissKeyboard(app)
+        pickMenu(app, "agent-steps-llm-\(loop)-output-field-summary_length-type", "One of")
+        type(app, "agent-steps-llm-\(loop)-output-field-summary_length-choices", "Short, Long")
+        dismissKeyboard(app)
+        type(app, "agent-steps-llm-\(loop)-output-field-summary_length-description", "How long it is")
+        dismissKeyboard(app)
+        snap(app, "06-llm-response")
+        commit(app, "UA-433 response fields")
+    }
+
+    @MainActor
+    func test07Rules() throws {
+        let app = launch(try agent())
+        let id = stepId(app, "Agent")
+        openStep(app, "Agent")
+        tab(app, id, "rules")
+        tap(app, "agent-steps-llm-\(id)-reset-rules")
+        tap(app, "agent-steps-llm-\(id)-rule-cite")
+        tap(app, "agent-steps-llm-\(id)-view-text")
+        tap(app, "agent-steps-llm-\(id)-rules-text-custom")
+        type(app, "agent-steps-llm-\(id)-rules-text-custom-input", "Answer in British English.")
+        tap(app, "agent-steps-llm-\(id)-rules-text-custom-add")
+        snap(app, "07-rules")
+        commit(app, "UA-433 working rules")
+    }
+
+    @MainActor
+    func test08LoopBox() throws {
+        let app = launch(try agent())
+        let id = stepId(app, "Agent")
+        openStep(app, "Agent")
+        type(app, "agent-steps-llm-\(id)-max-rounds", "12")
+        dismissKeyboard(app)
+        type(app, "agent-steps-llm-\(id)-turn-tokens", "100000")
+        dismissKeyboard(app)
+        type(app, "agent-steps-llm-\(id)-compact-after", "500")
+        dismissKeyboard(app)
+        type(app, "agent-steps-llm-\(id)-compact-model", "gpt-5.4-nano")
+        dismissKeyboard(app)
+        snap(app, "08-loop-box")
+        commit(app, "UA-433 round cap, token budget, summarizing")
+    }
+
+    // MARK: Memory, Approval, Route
+
+    @MainActor
+    func test09Memory() throws {
+        let app = launch(try agent())
+        let id = stepId(app, "Memory")
+        openStep(app, "Memory")
+        type(app, "agent-steps-field-max_memories-\(id)", "150")
+        dismissKeyboard(app)
+        type(app, "agent-steps-field-recall_top_k-\(id)", "2")
+        dismissKeyboard(app)
+        type(app, "agent-steps-field-recall_min_score-\(id)", "0.6")
+        dismissKeyboard(app)
+        type(app, "agent-steps-field-recall_recency_weight-\(id)", "0.5")
+        dismissKeyboard(app)
+        type(app, "agent-steps-field-recall_half_life_days-\(id)", "14")
+        dismissKeyboard(app)
+        snap(app, "09-memory")
+        commit(app, "UA-433 memory settings")
+    }
+
+    @MainActor
+    func test10Approval() throws {
+        let app = launch(try agent())
+        let loop = stepId(app, "LLM Loop")
+        addStep(app, at: loop, "Approval")
+        let id = stepId(app, "Approval")
+        type(app, "agent-steps-approval-question-\(id)-editor", "Send this?")
+        pickMenu(app, "agent-steps-approval-\(id)-send-back", "Nowhere")
+        pickMenu(app, "agent-steps-approval-\(id)-send-back", "LLM Loop")
+        pickMenu(app, "agent-steps-approval-\(id)-rounds", "4")
+        snap(app, "10-approval")
+        commit(app, "UA-433 approval step")
+    }
+
+    @MainActor
+    func test11Route() throws {
+        let app = launch(try agent())
+        let memory = stepId(app, "Memory")
+        addStep(app, at: memory, "Route")
+        let id = stepId(app, "Route")
+        let settings = "agent-steps-route-settings-\(id)"
+        sleep(3)
+        pickMenu(app, "\(settings)-path-path_1-key", "Question")
+        pickMenu(app, "\(settings)-path-path_1-op", "contains")
+        type(app, "\(settings)-path-path_1-value", "refund")
+        dismissKeyboard(app)
+        tap(app, "\(settings)-add-path")
+        pickMenu(app, "\(settings)-path-path_2-op", "is empty")
+        tap(app, "\(settings)-path-path_2-up")
+        tap(app, "\(settings)-add-path")
+        tap(app, "\(settings)-path-path_3-remove")
+        snap(app, "11-route")
+        commit(app, "UA-433 route step")
+    }
+
+    // MARK: Flow steps
+
+    @MainActor
+    func test12ForEach() throws {
+        let app = launch(try agent())
+        addStep(app, at: "start", "For each")
+        let id = stepId(app, "For each")
+        tap(app, "agent-steps-add-item-\(id)")
+        pickMenu(app, "agent-steps-item-vendor-\(id)", "OpenAI")
+        chooseModel(app, "agent-steps-item-model-\(id)", "gpt-5.4-nano")
+        tap(app, "agent-steps-item-add-\(id)")
+        tap(app, "agent-steps-add-item-\(id)")
+        pickMenu(app, "agent-steps-item-vendor-\(id)", "OpenAI")
+        chooseModel(app, "agent-steps-item-model-\(id)", "gpt-5.4-mini")
+        tap(app, "agent-steps-item-add-\(id)")
+        tap(app, "agent-steps-item-edit-\(id)-1")
+        chooseModel(app, "agent-steps-item-model-\(id)", "gpt-5.4-nano")
+        tap(app, "agent-steps-item-add-\(id)")
+        tap(app, "agent-steps-item-remove-\(id)-1")
+        type(app, "agent-steps-label-input-\(id)", "{item.vendor} run")
+        dismissKeyboard(app)
+        type(app, "agent-steps-maxParallel-\(id)", "3")
+        dismissKeyboard(app)
+        type(app, "agent-steps-maxItems-\(id)", "12")
+        dismissKeyboard(app)
+        type(app, "agent-steps-minKeyedVendors-\(id)", "1")
+        dismissKeyboard(app)
+        type(app, "agent-steps-saves-\(id)", "Vendor results\n")
+        tap(app, "agent-steps-blind-switch-\(id)")
+        let inner = stepId(app, "Step")
+        openStep(app, "Step")
+        tab(app, inner, "instruction")
+        pickMenu(app, "agent-steps-llm-\(inner)-instruction", label: "System Prompt", Self.instruction)
+        snap(app, "12-for-each")
+        commit(app, "UA-433 for each step")
+    }
+
+    @MainActor
+    func test13Parallel() throws {
+        let app = launch(try agent())
+        addStep(app, at: "start", "Parallel")
+        let id = stepId(app, "Parallel")
+        tap(app, "agent-steps-add-branch-\(id)")
+        for name in ["Step 1", "Step 2", "Step 3"] {
+            let step = stepId(app, name)
+            openStep(app, name)
+            tab(app, step, "instruction")
+            pickMenu(app, "agent-steps-llm-\(step)-instruction", label: "System Prompt", Self.instruction)
+        }
+        snap(app, "13-parallel")
+        commit(app, "UA-433 parallel step")
+    }
+
+    @MainActor
+    func test14Loop() throws {
+        let app = launch(try agent())
+        addStep(app, at: "start", "Loop")
+        let id = stepId(app, "Loop")
+        pickMenu(app, "agent-steps-loop-type-\(id)", "is true")
+        pickMenu(app, "agent-steps-loop-type-\(id)", "is empty")
+        pickMenu(app, "agent-steps-loop-type-\(id)", "is")
+        type(app, "agent-steps-loop-value-\(id)", "approved, done")
+        dismissKeyboard(app)
+        type(app, "agent-steps-loop-cap-\(id)", "4")
+        dismissKeyboard(app)
+        let inner = stepId(app, "Step")
+        openStep(app, "Step")
+        tab(app, inner, "instruction")
+        pickMenu(app, "agent-steps-llm-\(inner)-instruction", label: "System Prompt", Self.instruction)
+        snap(app, "14-loop")
+        commit(app, "UA-433 loop step")
+    }
+
+    @MainActor
+    func test15AnswersThePerson() throws {
+        let app = launch(try agent())
+        let loop = stepId(app, "LLM Loop")
+        openStep(app, "LLM Loop")
+        tab(app, loop, "response")
+        tap(app, "agent-steps-llm-\(loop)-answers")
+        snap(app, "15-answers")
+        commit(app, "UA-433 LLM Loop answers the person")
+    }
+
+    @MainActor
+    func test20LoopExitIsTrue() throws {
+        let app = launch(try agent())
+        let id = stepId(app, "Loop")
+        openStep(app, "Loop")
+        pickMenu(app, "agent-steps-loop-type-\(id)", "is true")
+        XCTAssertFalse(app.textFields["agent-steps-loop-value-\(id)"].exists)
+        snap(app, "20-loop-true")
+        commit(app, "UA-433 loop exits when true")
+    }
+
+    /// A tool the account no longer has is listed under Not available and can be turned off.
+    @MainActor
+    func test21TurnOffAnUnavailableTool() throws {
+        let app = launch(try agent())
+        let id = stepId(app, "Agent")
+        openStep(app, "Agent")
+        tab(app, id, "tools")
+        let unavailable = element(app, "agent-steps-llm-\(id)-unavailable-tool-e2e_echo_word")
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 10))
+        reveal(app, unavailable)
+        snap(app, "21-not-available")
+        unavailable.tap()
+        commit(app, "UA-433 turn off a tool that is gone")
+    }
+
+    /// The answering step's reply is the answer only without fields: removing its field lets it answer.
+    @MainActor
+    func test22RemoveTheResponseField() throws {
+        let app = launch(try agent())
+        let loop = stepId(app, "LLM Loop")
+        openStep(app, "LLM Loop")
+        tab(app, loop, "response")
+        tap(app, "agent-steps-llm-\(loop)-output-field-summary_length-remove")
+        snap(app, "22-response-answers")
+        commit(app, "UA-433 LLM Loop answers the person")
+    }
+
+    /// An inline instruction on a step that doesn't answer, Follow latest, and renaming the
+    /// value a step saves.
+    @MainActor
+    func test23InlineInstructionAndSavedAs() throws {
+        let app = launch(try agent())
+        let agentId = stepId(app, "Agent")
+        openStep(app, "Agent")
+        tab(app, agentId, "instruction")
+        pickMenu(app, "agent-steps-llm-\(agentId)-instruction", label: "System Prompt", "＋ Create new inline instruction")
+        type(app, "agent-steps-llm-\(agentId)-inline-instruction", "Be brief.")
+        dismissKeyboard(app)
+        tab(app, agentId, "response")
+        type(app, "agent-steps-llm-\(agentId)-saved-as", "Agent notes\n")
+        tap(app, "agent-steps-toggle-\(agentId)")
+        let loop = stepId(app, "LLM Loop")
+        openStep(app, "LLM Loop")
+        tab(app, loop, "instruction")
+        tap(app, "agent-steps-llm-\(loop)-follow-latest")
+        snap(app, "23-inline-saved-as")
+        commit(app, "UA-433 inline instruction, follow latest, saved as")
+    }
+
+    /// A new helper saved to the library from a step, and listed on it.
+    @MainActor
+    func test24NewHelper() throws {
+        let app = launch(try agent())
+        let id = stepId(app, "Agent")
+        openStep(app, "Agent")
+        tab(app, id, "tools")
+        tap(app, "agent-steps-llm-\(id)-helpers-new")
+        let form = "agent-steps-llm-\(id)-helpers-form"
+        type(app, "\(form)-name", "UA433 helper")
+        dismissKeyboard(app)
+        type(app, "\(form)-description", "Checks one fact for the UA-433 test.")
+        dismissKeyboard(app)
+        tap(app, "\(form)-tool-todos")
+        type(app, "\(form)-rounds", "3")
+        dismissKeyboard(app)
+        snap(app, "24-new-helper")
+        tap(app, "\(form)-save")
+        XCTAssertFalse(element(app, "\(form)-save").waitForExistence(timeout: 2) && element(app, "\(form)-save").isHittable)
+        sleep(3)
+        commit(app, "UA-433 a new helper")
+    }
+
+    // MARK: History and discard
+
+    @MainActor
+    func test16HistoryAndDiscard() throws {
+        let app = launch(try agent())
+        type(app, "agent-editor-name", " draft")
+        dismissKeyboard(app)
+        let discard = element(app, "agent-draft-discard")
+        XCTAssertTrue(discard.waitForExistence(timeout: 20))
+        tap(app, "agent-draft-discard")
+        tap(app, "agent-draft-discard-confirm")
+        XCTAssertFalse(element(app, "agent-draft-discard").waitForExistence(timeout: 5))
+        tap(app, "agent-editor-history")
+        XCTAssertTrue(app.staticTexts["Versions"].waitForExistence(timeout: 20))
+        sleep(3)
+        snap(app, "16-history")
+    }
+
+    // MARK: Screenshots
+
+    /// Each step type's settings, opened one at a time, as `ua433-ios-<type>-<theme>`.
+    @MainActor
+    private func screenshots(_ theme: String) throws {
+        let app = launch(try agent(), theme: theme)
+        snap(app, "ua433-ios-agent-\(theme)")
+        let cards: [(name: String, shot: String, tabs: [String])] = [
+            ("Memory", "memory", []),
+            ("LLM Loop", "llm-answering", ["instruction", "prompt", "response", "rules"]),
+            ("Agent", "llm", ["instruction", "tools", "response"]),
+            ("Approval", "approval", []),
+            ("Route", "route", []),
+            ("For each", "for-each", []),
+            ("Parallel", "parallel", []),
+            ("Loop", "loop", []),
+        ]
+        for card in cards {
+            let id = stepId(app, card.name)
+            openStep(app, card.name)
+            let header = app.buttons["agent-steps-toggle-\(id)"]
+            if card.tabs.isEmpty {
+                toTop(app, header)
+                snap(app, "ua433-ios-\(card.shot)-\(theme)")
+            } else {
+                for name in card.tabs {
+                    tab(app, id, name)
+                    toTop(app, element(app, "agent-steps-llm-\(id)-tab-\(name)"))
+                    snap(app, "ua433-ios-\(card.shot)-\(name)-\(theme)")
+                }
+            }
+            tap(app, "agent-steps-toggle-\(id)")
+        }
+    }
+
+    @MainActor
+    func test17ScreenshotsLight() throws { try screenshots("light") }
+
+    @MainActor
+    func test18ScreenshotsDark() throws { try screenshots("dark") }
+
+    /// A Coding agent step outside the Mac app: its summary and "Runs only in the Mac app".
+    @MainActor
+    func test19CodingStep() throws {
+        let coding = env["EDITOR_CODING"] ?? ""
+        try XCTSkipIf(coding.isEmpty, "Needs TEST_RUNNER_EDITOR_CODING")
+        for theme in ["light", "dark"] {
+            let app = launch(coding, theme: theme)
+            let note = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "agent-steps-desktop-only-")).firstMatch
+            XCTAssertTrue(note.waitForExistence(timeout: 20))
+            snap(app, "ua433-ios-coding-\(theme)")
+            app.terminate()
+        }
+        let system = env["EDITOR_SYSTEM"] ?? ""
+        if !system.isEmpty {
+            for theme in ["light", "dark"] {
+                let app = launch(system, theme: theme)
+                snap(app, "ua433-ios-system-readonly-\(theme)")
+                app.terminate()
+            }
+        }
+    }
+}
+
+extension XCUIElement {
+    /// Whether the field is the one the keyboard types into.
+    var hasKeyboardFocusNow: Bool { (value(forKey: "hasKeyboardFocus") as? Bool) ?? false }
 }

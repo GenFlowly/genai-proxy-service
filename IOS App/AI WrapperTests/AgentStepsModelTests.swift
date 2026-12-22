@@ -336,6 +336,15 @@ struct CanonicalGraphTests {
         #expect(GraphCanonical.canonical(g).edges == #"{"edges":[{"from":"b","to":"c"},{"from":"c","to":"__end__"}],"conditional_edges":[{"from":"a","condition_key":"ok","routes":{"true":"b","false":"c"}}]}"#)
     }
 
+    @Test func aStoredToolRouteWithoutAConditionKeyStaysWithoutOne() {
+        let g = StepsFixtures.graph(
+            [StepsFixtures.node("mem", "MEMORY"), StepsFixtures.node("agent"), StepsFixtures.node("tools", "TOOL_EXECUTOR")],
+            edges: #"{"edges":[{"from":"mem","to":"agent"},{"from":"tools","to":"agent"}],"conditional_edges":[{"from":"agent","condition_type":"tool_route","routes":{"builtin":"tools","caller":"__end__","none":"__end__"}}]}"#,
+            entry: "mem"
+        )
+        #expect(GraphCanonical.canonical(g).edges == #"{"edges":[{"from":"mem","to":"agent"},{"from":"tools","to":"agent"}],"conditional_edges":[{"from":"agent","routes":{"builtin":"tools","caller":"__end__","none":"__end__"},"condition_type":"tool_route"}]}"#)
+    }
+
     @Test func isStable() {
         let once = GraphCanonical.canonical(F.routed())
         #expect(GraphCanonical.canonical(once) == once)

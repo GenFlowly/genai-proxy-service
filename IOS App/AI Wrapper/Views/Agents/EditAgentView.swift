@@ -64,7 +64,15 @@ struct EditAgentView: View {
         }
         .onChange(of: auth.aiVendorAPIKeyStatusList) { _, statuses in model.keyStatuses = statuses }
         .onDisappear { model.leave() }
-        .accessibilityIdentifier("agent-editor")
+        // A number pad has no return key: Done leaves the field, which keeps what was typed.
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button(L("agentEditor.keyboardDone")) {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
+            }
+        }
     }
 
     // MARK: Bar

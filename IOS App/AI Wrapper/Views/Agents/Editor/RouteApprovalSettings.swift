@@ -108,6 +108,7 @@ struct RouteSettingsView: View {
                             VariableTagView(label: value.label, color: StepTypeInfo.tagColor(value.sourceType))
                         }
                     }
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("agent-steps-route-settings-\(id)-values")
                 }
             }
@@ -121,6 +122,7 @@ struct RouteSettingsView: View {
                     Text(L("agentEditor.route.otherwise")).webText(14, 600).foregroundStyle(AppTheme.textPrimary)
                     InfoDot(text: L("agentEditor.route.otherwiseNote"))
                 }
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("agent-steps-route-settings-\(id)-otherwise")
                 EditorLink(text: L("agentEditor.route.addPath"), id: "agent-steps-route-settings-\(id)-add-path") {
                     set(paths + [RoutePath(id: RouteModel.freshPathId(paths), key: paths.last?.key ?? "", op: "is", value: "")])

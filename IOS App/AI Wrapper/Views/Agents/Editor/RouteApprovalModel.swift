@@ -89,7 +89,7 @@ nonisolated enum RouteModel {
     }
 
     private static func pathsFromCondition(_ cond: ConditionalEdge) -> (paths: [RoutePath], routes: JSObject) {
-        let key = cond.conditionKey
+        let key = cond.conditionKey ?? ""
         if cond.type == "value" {
             let labels = cond.routes.keys.filter { $0 != defaultRouteLabel }
             var routes = JSObject()
@@ -116,7 +116,7 @@ nonisolated enum RouteModel {
             let nodeId = nextTempNodeId(nodes.map(\.nodeId))
             let (paths, routes) = pathsFromCondition(cond)
             let name = StepChoice.uniqueStepName(
-                L("agentEditor.route.routeBy", ["name": StepVariables.variableLabel(cond.conditionKey, [])]),
+                L("agentEditor.route.routeBy", ["name": StepVariables.variableLabel(cond.conditionKey ?? "", [])]),
                 taken: nodes.map(\.name)
             )
             nodes.append(GraphNode(nodeId: nodeId, nodeType: nodeType, name: name, config: JSONValue.object([("paths", .array(paths.map(\.json)))]).jsStringify))

@@ -78,7 +78,7 @@ nonisolated enum GraphValidation {
         for cond in parsed.conditionalEdges {
             if !nodeIds.contains(cond.from) { issue("edge-from-unknown", "conditionalFromUnknown", ["id": cond.from]) }
             let type = cond.type
-            if !["tool_route", "rules", "approval"].contains(type), cond.conditionKey.trimmingCharacters(in: .whitespaces).isEmpty {
+            if !["tool_route", "rules", "approval"].contains(type), (cond.conditionKey ?? "").trimmingCharacters(in: .whitespaces).isEmpty {
                 issue("condition-key-blank", "conditionKeyBlank", ["name": nodeName(cond.from)])
             }
             let declared = cond.routes.keys

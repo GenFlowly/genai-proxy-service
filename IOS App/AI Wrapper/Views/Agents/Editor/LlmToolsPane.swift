@@ -189,11 +189,16 @@ struct LlmToolsPane: View {
     }
 
     func askRow(key: String, label: String, on: Bool, onToggle: @escaping (Bool) -> Void) -> some View {
-        HStack(spacing: 8) {
-            SettingsSwitch(isOn: on, label: "\(L("agentEditor.llm.askBefore")): \(label)", onChange: onToggle)
-                .accessibilityIdentifier("agent-steps-llm-\(id)-\(key)-ask")
-            Text(L("agentEditor.llm.askBefore")).webText(13).foregroundStyle(AppTheme.textPrimary)
-            if on { Text(L("agentEditor.llm.askBeforeOn")).webText(12).foregroundStyle(AppTheme.textMuted).lineLimit(2) }
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                SettingsSwitch(isOn: on, label: "\(L("agentEditor.llm.askBefore")): \(label)", onChange: onToggle)
+                    .accessibilityIdentifier("agent-steps-llm-\(id)-\(key)-ask")
+                Text(L("agentEditor.llm.askBefore")).webText(13).foregroundStyle(AppTheme.textPrimary)
+            }
+            if on {
+                Text(L("agentEditor.llm.askBeforeOn")).webText(12).foregroundStyle(AppTheme.textMuted)
+                    .padding(.leading, 40)
+            }
         }
         .padding(.leading, 4)
     }
