@@ -22,7 +22,8 @@ The window shows the live web app, unchanged. The page gets no access to the Mac
 | `npm run e2e` | End-to-end tests in CI mode (Playwright for Electron). |
 | `npm run e2e:live` | End-to-end tests in live mode. |
 | `npm run e2e:profile` | Opens the app with the live-mode profile, to sign in once. |
-| `npm run package` | An unsigned app in `out/development/` that shows https://development.genflowly.com. |
+| `npm run package` | An unsigned app in `out/local/` that shows http://localhost:3500, like `npm start`: the local web app and, through it, the local stack. |
+| `npm run package:dev` | The same for https://development.genflowly.com, in `out/development/`. It uses the development Fly apps, which stop when idle, so quit it when you're done: its runner's heartbeat keeps them running. |
 | `npm run package:release` | The same for https://genflowly.com, in `out/production/`. |
 | `npm run release` | The release: a universal app, signed, notarized and stapled, in `out/release/Unbiase Code-<version>.dmg` and `Unbiase Code-<version>.zip`. See Releasing. |
 | `npm run release:check` | The same build unsigned, with the checks that don't need a signature (CI runs it). |

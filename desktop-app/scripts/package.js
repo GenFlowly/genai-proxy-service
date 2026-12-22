@@ -1,9 +1,12 @@
 /*
- * Makes the Mac app in out/<target>/. The target decides which web app the window shows:
- *   node scripts/package.js development   -> https://development.genflowly.com
+ * Makes the Mac app in out/<target>/. The target decides which web app the window shows, and so
+ * which API its runner heartbeats to:
+ *   node scripts/package.js               -> http://localhost:3500, the local stack (local)
+ *   node scripts/package.js development   -> https://development.genflowly.com, the dev Fly apps
  *   node scripts/package.js production    -> https://genflowly.com
- * Unsigned and for this Mac's architecture. A signed, notarized universal release is
- * scripts/release.js.
+ * Local is the default so a build made to try something out never wakes the development apps,
+ * which stop when idle. Unsigned and for this Mac's architecture. A signed, notarized universal
+ * release is scripts/release.js.
  */
 const fs = require('fs');
 const path = require('path');
@@ -124,7 +127,7 @@ async function packageApp(target, options) {
 module.exports = { TARGETS, TEAM_ID, MINIMUM_MACOS, ENTITLEMENTS, FUSES, bundleId, appName, packagerOptions, packageApp };
 
 if (require.main === module) {
-  packageApp(process.argv[2] || 'development')
+  packageApp(process.argv[2] || 'local')
     .then((paths) => console.log(`Built ${paths.join(', ')}`))
     .catch((error) => {
       console.error(error.message || error);
