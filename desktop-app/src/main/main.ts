@@ -2,6 +2,8 @@ import { app, BrowserWindow, ipcMain, Menu, nativeImage, safeStorage, session, s
 import os from 'os';
 import path from 'path';
 import { buildContextPack, describeContextPack } from '../agent-data/contextPack';
+import { checkLearnedNotes, describeLearned, learnedNotesInstruction, snapshotLearned } from '../agent-data/learnedNotes';
+import { RunRecorder } from '../agent-data/runRecord';
 import { ImportJob, WorkerHandle } from '../agent-data/importJob';
 import { importers } from '../agent-data/importers/registry';
 import type { Vendor } from '../agent-data/model';
@@ -133,7 +135,7 @@ function spawnImportWorker(vendor: Vendor): WorkerHandle {
  * utility processes, and the sources on this Mac (an unpackaged app can point them at a fixture
  * home with GENFLOWLY_AGENT_SOURCES_HOME). An import a quit cut off is recorded as cancelled.
  */
-function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingServer[]>, secrets: SecretStore): { service: AgentDataService; store: AgentDataStore } {
+function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingServer[]>, secrets: SecretStore, openPage: (path: string) => void): { service: AgentDataService; store: AgentDataStore } {
   const store = new AgentDataStore(AgentDataPaths.under(app.getPath('userData')).root);
   const sourcesHome = !app.isPackaged ? process.env.GENFLOWLY_AGENT_SOURCES_HOME : undefined;
   const realHomes = () => vendorHomes(process.env, os.homedir(), sourcesHome);
@@ -158,6 +160,7 @@ function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingS
     setSecret: (serverId, name, value) => secrets.set(serverId, name, value),
     terminalSwitch,
     watcher,
+    openPage,
     log: write,
   });
   return { service, store };
@@ -194,7 +197,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   if (swept) log.write('mcp leftovers deleted', { folders: swept });
   const reported = new JsonFile<string[]>(path.join(app.getPath('userData'), 'mcp-reported.json'), () => []);
   const secrets = localSecrets(log);
-  const { service: agentData, store: agentDataStore } = startAgentData(log, () => existingServersFrom(api), secrets);
+  const { service: agentData, store: agentDataStore } = startAgentData(log, () => existingServersFrom(api), secrets, (pagePath) => openPage(config, pagePath));
   const jobs = new JobLoop({
     api,
     runnerId,
@@ -209,6 +212,13 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       const pack = buildContextPack(agentDataStore, agentDataStore.workspace(folder), budget);
       return pack && { text: pack.text, description: describeContextPack(pack) };
     },
+    learned: {
+      dir: (folder) => agentDataStore.notesDir(agentDataStore.workspace(folder), 'learned'),
+      instruction: learnedNotesInstruction,
+      snapshot: snapshotLearned,
+      check: (dir, before, jobId) => describeLearned(checkLearnedNotes(agentDataStore, dir, before as ReturnType<typeof snapshotLearned>, jobId)),
+    },
+    recordRun: (job, folder, agent) => new RunRecorder(agentDataStore, agentDataStore.workspace(folder, job.settings.workspace), { jobId: job.jobId, agent, prompt: job.prompt, startedAt: new Date() }),
     mcp: async (job) => McpHost.start({
       runnerId,
       jobId: job.jobId,

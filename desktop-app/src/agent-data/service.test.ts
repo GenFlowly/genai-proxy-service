@@ -18,6 +18,7 @@ describe('the agent data service', () => {
   let reveal: jest.Mock;
   let trash: jest.Mock;
   let secrets: Record<string, string>;
+  let opened: string[];
   let job: ImportJob;
   let watcher: AgentDataWatcher;
   let service: AgentDataService;
@@ -30,12 +31,13 @@ describe('the agent data service', () => {
     trash = jest.fn(async (target: string) => fs.rmSync(target, { recursive: true, force: true }));
     job = new ImportJob({ store: t.store, homes: () => t.context.homes, spawn: () => ({ send: () => undefined, onMessage: () => undefined, onExit: () => undefined, kill: () => undefined }), log: () => undefined });
     secrets = {};
+    opened = [];
     const terminalSwitch = new TerminalSwitch({ store: t.store, homes: () => t.context.homes, shellFile: path.join(home.root, '.zshrc'), importRunning: () => job.active, log: () => undefined });
     watcher = new AgentDataWatcher({ folders: () => [], importVendor: async () => undefined, log: () => undefined, watch: (() => ({ close: () => undefined, on: () => undefined })) as unknown as typeof fs.watch });
     service = new AgentDataService({
       store: t.store, job, importers: importers(), homes: () => t.context.homes, reveal, trash, existingServers: async () => existing,
       setSecret: async (serverId, name, value) => { secrets[`${serverId}/${name}`] = value; },
-      terminalSwitch, watcher, log: () => undefined,
+      terminalSwitch, watcher, openPage: (p) => opened.push(p), log: () => undefined,
     });
   });
   afterEach(() => {
@@ -146,6 +148,21 @@ describe('the agent data service', () => {
     expect(service.removeTerminalSwitchFromShell().inShell).toBe(false);
     expect((await service.setTerminalSwitch(false)).on).toBe(false);
     expect(service.version()).toBe(0);
+  });
+
+  it('builds a handoff for a conversation, opens Build with its token, and hands the text over once', async () => {
+    const { folderA } = layClaudeCodeHome(home);
+    await importers()['claude-code']!.run(t.context);
+    const id = service.conversations({ query: 'flaky' }).items[0].id;
+    service.continueInBuild(id);
+    expect(opened).toHaveLength(1);
+    const token = decodeURIComponent(opened[0].replace('/build?handoff=', ''));
+    const text = service.takeHandoff(token)!;
+    expect(text.startsWith(`Continuing a Claude Code conversation from 2026-12-20 in ${fs.realpathSync(folderA)}.`)).toBe(true);
+    expect(text).toContain('Fix the flaky test in retrieval');
+    expect(text).toContain('Pick up from here.');
+    expect(service.takeHandoff(token)).toBeNull();
+    expect(() => service.continueInBuild('claude-code:nope')).toThrow('Not a conversation');
   });
 
   it('points the sources at a test home when one is given', () => {

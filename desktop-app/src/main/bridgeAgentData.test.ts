@@ -24,6 +24,8 @@ function setup() {
     addTerminalSwitchToShell: jest.fn(() => ({ inShell: true })),
     removeTerminalSwitchFromShell: jest.fn(() => ({ inShell: false })),
     version: jest.fn(() => 3),
+    continueInBuild: jest.fn(),
+    takeHandoff: jest.fn(() => 'text'),
   };
   const log = jest.fn();
   const deps = { agentData: agentData as unknown as AgentDataService, log } as unknown as SettingsBridgeDeps;
@@ -54,6 +56,10 @@ describe('the agent data bridge calls', () => {
     expect(await t.bridge.addTerminalSwitchToShell()).toEqual({ inShell: true });
     expect(await t.bridge.removeTerminalSwitchFromShell()).toEqual({ inShell: false });
     expect(await t.bridge.agentDataVersion()).toBe(3);
+    await t.bridge.continueInBuild('claude-code:abc');
+    expect(t.agentData.continueInBuild).toHaveBeenCalledWith('claude-code:abc');
+    expect(await t.bridge.takeHandoff('tok')).toBe('text');
+    await expect(t.bridge.takeHandoff('')).rejects.toThrow('Not a handoff.');
   });
 
   it('pass a conversation query through with its fields checked and its page capped', async () => {

@@ -203,6 +203,49 @@ describe('the context pack (UA-391)', () => {
     }
   });
 
+  it('gives a run at Edit files its learned notes folder, says the rule in the pack, checks what it wrote, and keeps its own record', async () => {
+    const learnedDir = path.join(os.tmpdir(), `learned-${Date.now()}`);
+    const pushed: string[] = [];
+    let finished: unknown = null;
+    const t = setup([job()], {}, {}, {
+      learned: {
+        dir: () => learnedDir,
+        instruction: (dir) => `# Keeping notes\nWrite in ${dir}.`,
+        snapshot: (dir) => ({ dir, files: 0 }),
+        check: (dir, before, jobId) => `Notes for next time: 1 learned note kept (${dir === learnedDir && (before as { files: number }).files === 0 && jobId}).`,
+      },
+      recordRun: () => ({ push: (event) => void pushed.push(event.type), finish: (result) => { finished = result; } }),
+    });
+    try {
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      const start = t.starts[0];
+      expect(start.learnedDir).toBe(learnedDir);
+      expect(start.context?.text).toContain(`Write in ${learnedDir}.`);
+      expect(t.events.job_1.at(-1)).toMatchObject({ type: 'message', text: 'Notes for next time: 1 learned note kept (job_1).' });
+      expect(pushed.filter((type) => type === 'final')).toHaveLength(1);
+      expect(pushed.at(-1)).toBe('message');
+      expect(finished).toMatchObject({ status: 'finished' });
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('gives a Read only run no learned folder and no note about it', async () => {
+    const t = setup([job({}, { maxLevel: 'read' })], {}, { approval: { level: 'read', remember: 'run', servers: [] } }, {
+      learned: { dir: () => '/never', instruction: () => 'never', snapshot: () => null, check: () => 'never' },
+    });
+    try {
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      expect(t.starts[0].learnedDir).toBeUndefined();
+      expect(t.starts[0].context).toBeUndefined();
+      expect(t.events.job_1.some((e) => String(e.text ?? '').includes('never'))).toBe(false);
+    } finally {
+      t.cleanup();
+    }
+  });
+
   it('runs without a pack when the folder has nothing, or the pack fails', async () => {
     const t = setup([job()], {}, {}, { contextPack: () => { throw new Error('no store'); } });
     try {

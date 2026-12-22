@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import type { AgentEvent } from '../adapters/types';
-import { ConversationRecord, Counts, DataKind, emptyCounts, ImportedConversation, IndexedEvent, isVendor, Turn, Vendor } from './model';
+import { ConversationRecord, ConversationVendor, Counts, DataKind, emptyCounts, ImportedConversation, IndexedEvent, isConversationVendor, Turn, Vendor } from './model';
 
 /** A vendor's file the store has taken in, and where its copy went. */
 export interface FileState {
@@ -19,7 +19,7 @@ export interface FileState {
 
 export interface ConversationQuery {
   folderId?: string;
-  vendor?: Vendor;
+  vendor?: ConversationVendor;
   /** Words to find in titles and turns. */
   query?: string;
   offset?: number;
@@ -96,7 +96,7 @@ function conversationFrom(row: Record<string, SQLOutputValue>): ImportedConversa
   const vendor = String(row.vendor);
   return {
     id: String(row.id),
-    vendor: isVendor(vendor) ? vendor : 'claude-code',
+    vendor: isConversationVendor(vendor) ? vendor : 'claude-code',
     vendorId: String(row.vendor_id),
     folderId: String(row.folder_id),
     title: String(row.title),

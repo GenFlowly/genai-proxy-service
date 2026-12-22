@@ -79,6 +79,9 @@ describe('Codex: the command line', () => {
   it('tells the agent its level in words, so it answers within it', () => {
     for (const level of ['read', 'edit', 'edit_and_run'] as const) {
       expect(value(codexArgs({ prompt: 'p', folder: '/tmp', level }, home), 'developer_instructions')).toBe(JSON.stringify(LEVEL_NOTES[level]));
+      const learned = `${home}/Library/Application Support/Unbiase Code/agent-data/workspaces/x/memory/learned`;
+      const profile = permissionProfile(level, home, '/tmp', learned) as { filesystem: Record<string, string> };
+      expect(profile.filesystem[learned]).toBe(level === 'read' ? undefined : 'write');
       expect(value(codexArgs({ prompt: 'p', folder: '/tmp', level, context: { dir: '/run', file: '/run/context.md', text: '# Notes\n\nPort 3500.' } }, home), 'developer_instructions'))
         .toBe(JSON.stringify(`${LEVEL_NOTES[level]}\n\n# Notes\n\nPort 3500.`));
     }

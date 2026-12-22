@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { Adapter, AgentRun, CheckResult, McpStdioServer, PERMISSION_LEVELS, PermissionLevel, RunResult } from '../adapters/types';
+import { Adapter, AgentEvent, AgentRun, CheckResult, McpStdioServer, PERMISSION_LEVELS, PermissionLevel, RunResult } from '../adapters/types';
 import { RunnerApi, Unreachable } from './api';
 import { EventSender, inFolder, JobEnded } from './events';
 import { GitSnapshot, outcome, snapshot } from './git';
@@ -62,6 +62,21 @@ export interface ContextForRun {
   description: string;
 }
 
+/** The learned notes folder for a run (UA-396): where it is, what is there before, what the run left. */
+export interface LearnedNotes<Snapshot = unknown> {
+  dir(folder: string): string;
+  instruction(dir: string): string;
+  snapshot(dir: string): Snapshot;
+  /** Checks what the run wrote and says it in one line, or null when it wrote nothing. */
+  check(dir: string, before: Snapshot, jobId: string): string | null;
+}
+
+/** The Mac's own copy of a run's record, kept next to the imports (UA-396). */
+export interface RunRecord {
+  push(event: AgentEvent): void;
+  finish(result: RunResult): void;
+}
+
 /** A job's MCP servers, offered to its CLI for the run (mcp-bridge/host.ts). */
 export interface McpRun {
   dir: string;
@@ -87,6 +102,8 @@ export interface JobLoopOptions {
   serverOptions?: () => Promise<McpServerOption[]>;
   /** The folder's memory and instructions for the run, within the CLI's budget; null when there are none. */
   contextPack?: (folder: string, budget: number | undefined) => ContextForRun | null;
+  learned?: LearnedNotes;
+  recordRun?: (job: Job, folder: string, agent: string) => RunRecord;
   sleep?: (ms: number) => Promise<void>;
   waitSec?: number;
 }
@@ -272,22 +289,30 @@ export class JobLoop {
       void current.run?.stop();
     };
     const mcp = await this.mcpFor(job);
-    const context = this.contextFor(job, folder, adapter);
+    const learnedDir = level !== 'read' && this.options.learned ? this.options.learned.dir(folder) : null;
+    const context = this.contextFor(job, folder, adapter, learnedDir);
+    const learnedBefore = learnedDir ? this.options.learned!.snapshot(learnedDir) : null;
+    const record = this.recordFor(job, folder, adapter.name);
+    const push = (event: AgentEvent) => {
+      sender.push(event);
+      record?.push(event);
+    };
     let result;
     try {
       for (const left of mcp?.skipped ?? []) {
-        sender.push({ type: 'message', text: `The MCP server ${left.name} is left out of this run: ${left.reason}.` });
+        push({ type: 'message', text: `The MCP server ${left.name} is left out of this run: ${left.reason}.` });
       }
-      if (context) sender.push({ type: 'message', text: context.description });
+      if (context?.description) push({ type: 'message', text: context.description });
       const run = await adapter.start({
         prompt: job.prompt, folder, model: settings.model ?? undefined, level,
         ...(mcp && { mcp: { dir: mcp.dir, servers: mcp.servers } }),
         ...(context && { context: { dir: context.dir, file: context.file, text: context.text } }),
+        ...(learnedDir && { learnedDir }),
       });
       current.run = run;
       if (current.ending) await run.stop();
       for await (const event of run.events) {
-        sender.push(inFolder(event, folder));
+        push(inFolder(event, folder));
         sender.flush().catch(ended);
       }
       result = await run.result;
@@ -295,6 +320,19 @@ export class JobLoop {
       // The CLI's MCP setup, the sockets and the local servers go with the run, however it ended.
       await mcp?.close().catch(() => this.options.log('mcp close failed', { jobId: job.jobId }));
       if (context) fs.rmSync(context.dir, { recursive: true, force: true });
+    }
+    if (learnedDir && learnedBefore !== null) {
+      try {
+        const said = this.options.learned!.check(learnedDir, learnedBefore, job.jobId);
+        if (said) push({ type: 'message', text: said });
+      } catch (error) {
+        this.options.log('learned notes check failed', { jobId: job.jobId, message: (error as Error).message });
+      }
+    }
+    try {
+      record?.finish(result);
+    } catch (error) {
+      this.options.log('run record failed', { jobId: job.jobId, message: (error as Error).message });
     }
     await sender.flush().catch(ended);
     await this.report(current, result, folder, before);
@@ -359,19 +397,34 @@ export class JobLoop {
     return { level: answer.level, approval: { source: 'dialog', remember: answer.remember }, servers: answer.servers };
   }
 
-  /** The context pack written to a folder of the run's own, or null when the folder has nothing or it can't be built. */
-  private contextFor(job: Job, folder: string, adapter: Adapter): (ContextForRun & { dir: string; file: string }) | null {
-    if (!this.options.contextPack) return null;
+  /**
+   * The context pack, and at the levels that may write, the note about keeping learned notes, in a
+   * folder of the run's own; null when there is nothing to give or it can't be built.
+   */
+  private contextFor(job: Job, folder: string, adapter: Adapter, learnedDir: string | null): (ContextForRun & { dir: string; file: string }) | null {
     try {
-      const pack = this.options.contextPack(folder, adapter.contextBudget);
-      if (!pack) return null;
+      const pack = this.options.contextPack?.(folder, adapter.contextBudget) ?? null;
+      const learned = learnedDir ? this.options.learned!.instruction(learnedDir) : null;
+      if (!pack && !learned) return null;
+      const text = [pack?.text.trimEnd(), learned].filter(Boolean).join('\n\n') + '\n';
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-run-'));
       const file = path.join(dir, 'context.md');
-      fs.writeFileSync(file, pack.text, { mode: 0o600 });
-      this.options.log('context pack written', { jobId: job.jobId, characters: pack.text.length });
-      return { ...pack, dir, file };
+      fs.writeFileSync(file, text, { mode: 0o600 });
+      this.options.log('context pack written', { jobId: job.jobId, characters: text.length, learned: !!learned });
+      return { text, description: pack?.description ?? '', dir, file };
     } catch (error) {
       this.options.log('context pack failed', { jobId: job.jobId, message: (error as Error).message });
+      return null;
+    }
+  }
+
+  /** The Mac's copy of the run's record, or null when it can't be started. */
+  private recordFor(job: Job, folder: string, agent: string): RunRecord | null {
+    if (!this.options.recordRun) return null;
+    try {
+      return this.options.recordRun(job, folder, agent);
+    } catch (error) {
+      this.options.log('run record not started', { jobId: job.jobId, message: (error as Error).message });
       return null;
     }
   }

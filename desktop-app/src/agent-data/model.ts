@@ -15,6 +15,13 @@ export function isVendor(value: unknown): value is Vendor {
   return typeof value === 'string' && (VENDORS as readonly string[]).includes(value);
 }
 
+/** Who a conversation came from: a vendor's import, or a run made by Unbiase Code itself. */
+export type ConversationVendor = Vendor | 'unbiase';
+
+export function isConversationVendor(value: unknown): value is ConversationVendor {
+  return value === 'unbiase' || isVendor(value);
+}
+
 /** What an import counts, per kind of data. */
 export type DataKind = 'conversations' | 'notes' | 'instructions' | 'skills' | 'mcpServers';
 export const DATA_KINDS: readonly DataKind[] = ['conversations', 'notes', 'instructions', 'skills', 'mcpServers'];
@@ -31,7 +38,7 @@ export function addCounts(into: Counts, more: Partial<Counts>): Counts {
 export interface ImportedConversation {
   /** `<vendor>:<vendor id>` */
   id: string;
-  vendor: Vendor;
+  vendor: ConversationVendor;
   vendorId: string;
   /** The workspace record it belongs to, or OTHER_FOLDER_ID. */
   folderId: string;

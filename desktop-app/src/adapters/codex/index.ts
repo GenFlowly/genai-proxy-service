@@ -77,10 +77,11 @@ function folderEntries(folder: string, access: 'read' | 'write'): Record<string,
  * may be in one). Never `:danger-full-access`. (Codex starts the job's MCP servers outside this
  * sandbox, as Claude Code does, so their relays reach the runner's sockets.)
  */
-export function permissionProfile(level: PermissionLevel, home: string, folder: string): Record<string, unknown> {
+export function permissionProfile(level: PermissionLevel, home: string, folder: string, learnedDir?: string): Record<string, unknown> {
   const denied = deniedReads(home);
   if (level === 'read') return { extends: ':read-only', filesystem: { ...denied, ...folderEntries(folder, 'read') } };
-  const filesystem = { ':slash_tmp': 'read', ...denied, ...folderEntries(folder, 'write') };
+  // The learned notes folder is inside the app's profile, which is denied; its own entry, more specific, wins.
+  const filesystem = { ':slash_tmp': 'read', ...denied, ...folderEntries(folder, 'write'), ...(learnedDir && folderEntries(learnedDir, 'write')) };
   if (level === 'edit') return { extends: ':workspace', filesystem: { ...filesystem, ':tmpdir': 'read' } };
   return {
     extends: ':workspace',
@@ -161,7 +162,7 @@ export function codexArgs(start: StartOptions, home = os.homedir()): string[] {
     '-c', 'agents.enabled=false',
     '-c', 'skills.include_instructions=false',
     '-c', `default_permissions=${toml(PROFILE)}`,
-    '-c', `permissions.${PROFILE}=${toml(permissionProfile(start.level, home, start.folder))}`,
+    '-c', `permissions.${PROFILE}=${toml(permissionProfile(start.level, home, start.folder, start.learnedDir))}`,
     ...LEVEL_FLAGS[start.level],
     ...mcpOverride(start.mcp?.servers ?? []),
     '-c', `developer_instructions=${toml(start.context ? `${LEVEL_NOTES[start.level]}\n\n${start.context.text}` : LEVEL_NOTES[start.level])}`,

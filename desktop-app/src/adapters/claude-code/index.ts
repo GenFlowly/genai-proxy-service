@@ -38,8 +38,9 @@ const LEVEL_ALLOWED: Record<PermissionLevel, string[]> = { read: [], edit: [], e
  * commands unsandboxed. Claude Code itself runs outside it, so its sign-in folder stays its own;
  * commands read only its shell snapshots there (shellSnapshots).
  */
-export function commandSandbox(home: string, folder: string, env: NodeJS.ProcessEnv = process.env): { sandbox: Record<string, unknown> } {
-  const reopened = [...workspaceInPersonalFolder(folder, home), shellSnapshots(home, env)];
+export function commandSandbox(home: string, folder: string, env: NodeJS.ProcessEnv = process.env, learnedDir?: string): { sandbox: Record<string, unknown> } {
+  // The learned notes folder sits inside the app's profile, which is denied, so it is read again and written.
+  const reopened = [...workspaceInPersonalFolder(folder, home), shellSnapshots(home, env), ...(learnedDir ? [learnedDir] : [])];
   return {
     sandbox: {
       enabled: true,
@@ -48,7 +49,7 @@ export function commandSandbox(home: string, folder: string, env: NodeJS.Process
       allowUnsandboxedCommands: false,
       network: { allowedDomains: COMMAND_DOMAINS },
       filesystem: {
-        allowWrite: [commandCacheFolder(home)],
+        allowWrite: [commandCacheFolder(home), ...(learnedDir ? [learnedDir] : [])],
         denyRead: [...credentialPaths(home, env), `${appProfilesPrefix(home)}*`, ...personalPaths(home)],
         allowRead: reopened,
       },
@@ -170,7 +171,8 @@ export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?
     ...LEVEL_FLAGS[start.level],
     ...(allowed.length ? ['--allowedTools', allowed.join(',')] : []),
     ...(start.mcp && servers.length ? ['--mcp-config', path.join(start.mcp.dir, MCP_CONFIG_FILE)] : []),
-    ...(start.level === 'edit_and_run' ? ['--settings', JSON.stringify(commandSandbox(os.homedir(), start.folder))] : []),
+    ...(start.level === 'edit_and_run' ? ['--settings', JSON.stringify(commandSandbox(os.homedir(), start.folder, process.env, start.learnedDir))] : []),
+    ...(start.learnedDir && start.level !== 'read' ? ['--add-dir', start.learnedDir] : []),
     ...systemPromptArgs(start),
     ...(start.model ? ['--model', start.model] : []),
     ...(start.maxTurns ? ['--max-turns', String(start.maxTurns)] : []),

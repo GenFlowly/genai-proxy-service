@@ -79,6 +79,17 @@ describe('Claude Code: the command line', () => {
     }
   });
 
+  it('lets the agent write its learned notes folder, and nothing else new, at Edit files and above', () => {
+    const learned = '/Users/p/Library/Application Support/Unbiase Code/agent-data/workspaces/x/memory/learned';
+    expect(adapter.args({ prompt: 'p', folder: '/tmp', level: 'read', learnedDir: learned })).not.toContain('--add-dir');
+    const edit = adapter.args({ prompt: 'p', folder: '/tmp', level: 'edit', learnedDir: learned });
+    expect(edit[edit.indexOf('--add-dir') + 1]).toBe(learned);
+    const run = adapter.args({ prompt: 'p', folder: '/tmp', level: 'edit_and_run', learnedDir: learned });
+    const settings = JSON.parse(run[run.indexOf('--settings') + 1]) as { sandbox: { filesystem: { allowWrite: string[]; allowRead: string[] } } };
+    expect(settings.sandbox.filesystem.allowWrite).toEqual([commandCacheFolder(os.homedir()), learned]);
+    expect(settings.sandbox.filesystem.allowRead).toContain(learned);
+  });
+
   it('runs every command in the sandbox at "Edit files and run commands", and none can leave it', () => {
     const args = adapter.args({ prompt: 'p', folder: '/tmp', level: 'edit_and_run' });
     const settings = JSON.parse(args[args.indexOf('--settings') + 1]);

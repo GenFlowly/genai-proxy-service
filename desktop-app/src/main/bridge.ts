@@ -41,6 +41,8 @@ export const BRIDGE_CHANNELS = {
   addTerminalSwitchToShell: 'unbiase:add-terminal-switch-to-shell',
   removeTerminalSwitchFromShell: 'unbiase:remove-terminal-switch-from-shell',
   agentDataVersion: 'unbiase:agent-data-version',
+  continueInBuild: 'unbiase:continue-in-build',
+  takeHandoff: 'unbiase:take-handoff',
 } as const;
 
 /** The bridge's version, as the page reads it: 2 since the agent data calls. */
@@ -216,6 +218,8 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     addTerminalSwitchToShell: async () => deps.agentData.addTerminalSwitchToShell(),
     removeTerminalSwitchFromShell: async () => deps.agentData.removeTerminalSwitchFromShell(),
     agentDataVersion: async () => deps.agentData.version(),
+    continueInBuild: async (conversationId) => deps.agentData.continueInBuild(idArg(conversationId, 'a conversation')),
+    takeHandoff: async (token) => deps.agentData.takeHandoff(idArg(token, 'a handoff')),
   };
 }
 

@@ -1,7 +1,9 @@
 import type { LogFields } from '../runner/log';
+import { buildHandoff, HandoffBox } from './handoff';
 import type { ImportJob, ImportStatus } from './importJob';
 import type { Importer } from './importers/types';
 import { addCounts, Counts, emptyCounts, ImportedConversation, IndexedEvent, isVendor, McpProposalView, NoteInfo, proposalView, SourceInfo, Turn, Vendor, VENDOR_NAMES, VENDORS, WorkspaceSummary } from './model';
+import { MAX_WINDOW } from './historyIndex';
 import type { VendorHomes } from './paths';
 import { planRemoveOriginals, RemovalPlan, RemovalResult, removeOriginals, StalePlan } from './removeOriginals';
 import type { AgentDataStore } from './store';
@@ -53,6 +55,8 @@ export interface AgentDataServiceDeps {
   setSecret: (serverId: string, name: string, value: string) => Promise<void>;
   terminalSwitch: TerminalSwitch;
   watcher: AgentDataWatcher;
+  /** Opens one of the web app's pages in the window, in place when it shows the web app. */
+  openPage: (path: string) => void;
   log: (event: string, fields?: LogFields) => void;
 }
 
@@ -73,6 +77,7 @@ const COMING_SOON: Partial<Record<Vendor, string>> = {
  */
 export class AgentDataService {
   private readonly plans = new Map<string, RemovalPlan>();
+  private readonly handoffs = new HandoffBox();
 
   constructor(private readonly deps: AgentDataServiceDeps) {}
 
@@ -180,6 +185,29 @@ export class AgentDataService {
     const result = this.deps.store.removeImported(vendor);
     this.deps.log('imported data removed', { vendor, ...result });
     return result;
+  }
+
+  /**
+   * Builds a handoff from an imported conversation and opens Build with it: the page takes the text
+   * from takeHandoff and puts it in the composer, where the person reads it before sending.
+   */
+  continueInBuild(id: string): void {
+    const { index } = this.deps.store;
+    const conversation = index.conversation(id);
+    if (!conversation) throw new Error('Not a conversation in the agent data folder.');
+    const record = this.deps.store.workspaces().find((w) => w.id === conversation.folderId);
+    const vendorName = conversation.vendor === 'unbiase' ? 'Unbiase Code' : VENDOR_NAMES[conversation.vendor];
+    const turns = conversation.turns > MAX_WINDOW ? index.turns(id, conversation.turns - MAX_WINDOW + 1, conversation.turns) : index.turns(id, 1, Math.max(1, conversation.turns));
+    const eventCount = index.eventCount(id);
+    const events = eventCount > MAX_WINDOW ? index.events(id, eventCount - MAX_WINDOW + 1, eventCount) : index.events(id, 1, Math.max(1, eventCount));
+    const text = buildHandoff({ conversation, vendorName, folderPath: record?.path ?? null, turns, events });
+    const token = this.handoffs.put(text);
+    this.deps.log('handoff built', { conversation: id, characters: text.length });
+    this.deps.openPage(`/build?handoff=${encodeURIComponent(token)}`);
+  }
+
+  takeHandoff(token: string): string | null {
+    return this.handoffs.take(token);
   }
 
   /** Puts a proposal's env values in the Keychain as the local server's secrets; the values never go through a page. */

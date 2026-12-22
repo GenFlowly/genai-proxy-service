@@ -62,6 +62,11 @@ export interface StartOptions {
    * hands it over the way it hands over the level note.
    */
   context?: { dir: string; file: string; text: string };
+  /**
+   * The one folder outside the working folder the agent may write in: its learned notes (UA-396).
+   * Given at Edit files and above; the adapter allows writes there and nowhere else new.
+   */
+  learnedDir?: string;
 }
 
 export interface Usage {

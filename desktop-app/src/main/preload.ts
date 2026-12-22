@@ -32,6 +32,8 @@ export const PRELOAD_CHANNELS = {
   addTerminalSwitchToShell: 'unbiase:add-terminal-switch-to-shell',
   removeTerminalSwitchFromShell: 'unbiase:remove-terminal-switch-from-shell',
   agentDataVersion: 'unbiase:agent-data-version',
+  continueInBuild: 'unbiase:continue-in-build',
+  takeHandoff: 'unbiase:take-handoff',
 } as const;
 export const PRELOAD_VERSION = 2;
 export const PRELOAD_ORIGINS_SWITCH = '--unbiase-app-origins=';

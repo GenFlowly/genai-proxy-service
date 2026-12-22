@@ -3,7 +3,7 @@ import path from 'path';
 import { JsonFile } from '../runner/jsonFile';
 import { Frontmatter, parseNote, serializeNote, withFields } from './frontmatter';
 import { HistoryIndex } from './historyIndex';
-import { Counts, emptyCounts, ImportSummary, McpProposal, NoteInfo, Vendor, VENDORS, WorkspaceSummary } from './model';
+import { ConversationVendor, Counts, emptyCounts, ImportSummary, McpProposal, NoteInfo, Vendor, VENDORS, WorkspaceSummary } from './model';
 import { AgentDataPaths, folderId, OTHER_FOLDER_ID } from './paths';
 
 export const STORE_VERSION = 1;
@@ -210,7 +210,7 @@ export class AgentDataStore {
   }
 
   /** Where a vendor's raw copy of a conversation goes in a workspace record. */
-  rawPath(record: WorkspaceRecord, vendor: Vendor, name: string): string {
+  rawPath(record: WorkspaceRecord, vendor: ConversationVendor, name: string): string {
     return path.join(record.dir, 'history', vendor, name);
   }
 
