@@ -1,4 +1,8 @@
+import { version as VERSION } from '../../package.json';
+import { desktopMarker, parseMarker } from '../main/userAgent';
 import { RunnerApi, Unreachable } from './api';
+
+const RUNNER = '7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
 
 function fakeFetch(reply: { status: number; text: string } | Error) {
   return jest.fn(async (_url: string, _init: object) => {
@@ -10,7 +14,7 @@ function fakeFetch(reply: { status: number; text: string } | Error) {
 describe('RunnerApi', () => {
   it('registers with the token, the runner id and its details', async () => {
     const fetchImpl = fakeFetch({ status: 200, text: '{"runnerId":"r-1"}' });
-    const api = new RunnerApi('http://localhost:3000', () => 'tok', fetchImpl);
+    const api = new RunnerApi('http://localhost:3000', () => 'tok', { fetch: fetchImpl });
     const reply = await api.register('r-1', { deviceName: 'Mac', appVersion: '0.1.0', adapters: [] });
     expect(reply).toEqual({ status: 200, body: { runnerId: 'r-1' } });
     const [url, init] = fetchImpl.mock.calls[0] as [string, { method: string; headers: Record<string, string>; body: string }];
@@ -22,22 +26,31 @@ describe('RunnerApi', () => {
 
   it('sends the heartbeat to its runner', async () => {
     const fetchImpl = fakeFetch({ status: 200, text: '{"stopJobIds":[]}' });
-    const api = new RunnerApi('https://api.example.com', () => 'tok', fetchImpl);
+    const api = new RunnerApi('https://api.example.com', () => 'tok', { fetch: fetchImpl });
     expect((await api.heartbeat('r 1', { adapters: [] })).body).toEqual({ stopJobIds: [] });
     expect(fetchImpl.mock.calls[0][0]).toBe('https://api.example.com/api/v1/desktop/runners/r%201/heartbeat');
   });
 
+  it('names the app, its version and the runner in the User-Agent, as the server reads them', async () => {
+    const fetchImpl = fakeFetch({ status: 200, text: '{}' });
+    const userAgent = desktopMarker(VERSION, RUNNER);
+    await new RunnerApi('http://x', () => 'tok', { fetch: fetchImpl, userAgent }).heartbeat(RUNNER, { adapters: [] });
+    const [, init] = fetchImpl.mock.calls[0] as [string, { headers: Record<string, string> }];
+    expect(init.headers['user-agent']).toBe(userAgent);
+    expect(parseMarker(init.headers['user-agent'])).toEqual({ version: VERSION, runnerId: RUNNER });
+  });
+
   it("without a token it's a 401 and nothing is sent", async () => {
     const fetchImpl = fakeFetch({ status: 200, text: '' });
-    const api = new RunnerApi('http://localhost:3000', () => null, fetchImpl);
+    const api = new RunnerApi('http://localhost:3000', () => null, { fetch: fetchImpl });
     expect(await api.heartbeat('r-1', { adapters: [] })).toEqual({ status: 401, body: null });
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it("no connection is Unreachable; an answer that isn't JSON has no body", async () => {
-    await expect(new RunnerApi('http://x', () => 't', fakeFetch(new TypeError('fetch failed'))).heartbeat('r', { adapters: [] }))
+    await expect(new RunnerApi('http://x', () => 't', { fetch: fakeFetch(new TypeError('fetch failed')) }).heartbeat('r', { adapters: [] }))
       .rejects.toBeInstanceOf(Unreachable);
-    expect(await new RunnerApi('http://x', () => 't', fakeFetch({ status: 502, text: '<html>' })).heartbeat('r', { adapters: [] }))
+    expect(await new RunnerApi('http://x', () => 't', { fetch: fakeFetch({ status: 502, text: '<html>' }) }).heartbeat('r', { adapters: [] }))
       .toEqual({ status: 502, body: null });
   });
 });

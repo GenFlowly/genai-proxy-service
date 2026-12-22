@@ -2,9 +2,11 @@
  * Unit tests never load Electron. Code under test takes the Electron pieces it needs as
  * parameters; this stand-in only keeps a stray import from failing.
  */
+import { version } from '../../package.json';
+
 export const app = {
   getName: () => 'Unbiase Code',
-  getVersion: () => '0.1.0',
+  getVersion: () => version,
   getPath: () => '/tmp',
   isPackaged: false,
 };

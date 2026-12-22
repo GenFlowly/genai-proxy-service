@@ -41,7 +41,7 @@ import { buildMenuTemplate } from './menu';
 import { navigateTo, pageUrl } from './navigation';
 import { fileRunnerIdStore, getOrCreateRunnerId } from './runnerId';
 import { ExternalOpener, guardNavigation, permissionHandler } from './security';
-import { buildUserAgent } from './userAgent';
+import { buildUserAgent, desktopMarker } from './userAgent';
 
 // Looked up on every call, so end-to-end tests can replace shell.openExternal in this process.
 const opener: ExternalOpener = { openExternal: (url) => shell.openExternal(url) };
@@ -189,7 +189,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   });
   const log = new RunnerLog(path.join(app.getPath('logs'), 'runner.log'), () => [capture.current()]);
   const heartbeatMs = !app.isPackaged && process.env.GENFLOWLY_TEST_HEARTBEAT_MS ? Number(process.env.GENFLOWLY_TEST_HEARTBEAT_MS) : undefined;
-  const api = new RunnerApi(config.apiOrigin, () => capture.current());
+  const api = new RunnerApi(config.apiOrigin, () => capture.current(), { userAgent: desktopMarker(app.getVersion(), runnerId) });
   const workspaces = new Workspaces(path.join(app.getPath('userData'), 'workspaces.json'));
   const dialogs = new ElectronJobDialogs(!app.isPackaged ? process.env.GENFLOWLY_TEST_FOLDER : undefined);
   // A crash leaves its run's MCP setup and sockets behind; they go before the next job.

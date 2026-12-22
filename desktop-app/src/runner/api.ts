@@ -26,13 +26,27 @@ function parseJson(text: string): unknown {
   }
 }
 
+export interface RunnerApiOptions {
+  /** Sent as the User-Agent: the server reads the app's version and the runner from it (userAgent.ts desktopMarker). */
+  userAgent?: string;
+  fetch?: Fetch;
+  timeoutMs?: number;
+}
+
 export class RunnerApi {
+  private readonly fetchImpl: Fetch;
+  private readonly timeoutMs: number;
+  private readonly userAgent: string | undefined;
+
   constructor(
     private readonly apiOrigin: string,
     private readonly token: () => string | null,
-    private readonly fetchImpl: Fetch = fetch,
-    private readonly timeoutMs = 20_000,
-  ) {}
+    options: RunnerApiOptions = {},
+  ) {
+    this.fetchImpl = options.fetch ?? fetch;
+    this.timeoutMs = options.timeoutMs ?? 20_000;
+    this.userAgent = options.userAgent;
+  }
 
   register(runnerId: string, body: { deviceName: string; appVersion: string; adapters: AdapterInfo[] }): Promise<ApiReply> {
     return this.call('POST', '/api/v1/desktop/runners', { runnerId, ...body });
@@ -107,7 +121,7 @@ export class RunnerApi {
     try {
       response = await this.fetchImpl(`${this.apiOrigin}${path}`, {
         method,
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...(this.userAgent && { 'user-agent': this.userAgent }) },
         ...(body !== undefined && { body: JSON.stringify(body) }),
         signal: AbortSignal.timeout(timeoutMs),
       });
