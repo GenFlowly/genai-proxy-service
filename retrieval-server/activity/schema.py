@@ -45,7 +45,7 @@ TEXT_EXCERPT_CHARS = 1500
 # Bounds each text of a coding agent's event in a step.coding; the audit
 # record keeps every event whole.
 CODING_EVENT_TEXT_CHARS = 2000
-CODING_EVENT_FIELDS = ("seq", "at", "type", "text", "command", "exitCode", "durationMs", "path", "tool", "status")
+CODING_EVENT_FIELDS = ("seq", "at", "type", "text", "command", "exitCode", "durationMs", "path", "tool", "status", "phase", "answer")
 
 # More text than a tool-call preamble ("Let me look that up…") runs to: one or
 # two sentences, 99-174 characters across the dev account's recorded rounds.

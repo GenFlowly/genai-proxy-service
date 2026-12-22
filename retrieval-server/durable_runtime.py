@@ -77,7 +77,7 @@ _PUBLIC_TABLES = (
     "checkpoint_writes",
     "run_events",
     "coding_runners",
-    "coding_jobs",
+    "coding_jobs", "coding_questions",
 )
 
 _dbos_constructed = False  # DBOS() instance exists -> workflows may register/decorate
@@ -211,6 +211,13 @@ async def _publish_coding_events(job: dict, events: list[dict]) -> None:
         await run_events.publish(job["runId"], {"activity": schema.step_coding(at, step_id, job["nodeId"], events)})
 
 
+async def _publish_coding_question(job: dict, request: dict) -> None:
+    """A coding agent's question goes in front of the person as the run's awaiting_input."""
+    import run_events
+
+    await run_events.publish(job["runId"], {"awaiting_input": {**request, "run_id": job["runId"], "node": job["nodeId"], "job": job["jobId"]}})
+
+
 async def startup() -> None:
     """FastAPI startup hook. Fail-safe: on any error durable runs stay disabled
     and the server continues serving /retrieve normally."""
@@ -245,6 +252,7 @@ async def startup() -> None:
         import coding_jobs
         await coding_jobs.setup(_pool)
         coding_jobs.set_event_listener(_publish_coding_events)
+        coding_jobs.set_question_listener(_publish_coding_question)
         await _enable_row_level_security()
 
         DBOS.launch()  # runs migrations + recovers any interrupted workflows
