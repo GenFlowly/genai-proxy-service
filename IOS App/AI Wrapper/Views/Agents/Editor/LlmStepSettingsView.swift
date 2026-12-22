@@ -656,7 +656,7 @@ struct LlmLoopBox: View {
         let graph = model.graph
         let config = graph.config(id)
         let rounds = Self.rounds(graph, id)
-        let line = L("agentEditor.llm.loopLine", ["count": "\u{0}"]).components(separatedBy: "\u{0}")
+        let line = L("agentEditor.llm.loopLine_\(rounds == 1 ? "one" : "other")", ["field": "\u{0}"]).components(separatedBy: "\u{0}")
         VStack(alignment: .leading, spacing: 8) {
             FlowLayout(spacing: 6, lineSpacing: 6) {
                 WebIcon(name: "refresh-icon", size: 13, color: AppTheme.textMuted).frame(height: 36)

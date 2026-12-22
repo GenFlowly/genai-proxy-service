@@ -123,7 +123,7 @@ struct ForEachBody: View {
             settingLines(config)
             InnerStepList(model: model, flowId: id, chain: FlowModel.chainsOf(graph.node(id)).first ?? [])
             FlowLine {
-                FlowLabel(from.isEmpty ? L("agentEditor.flow.forEachJoin", ["n": (items ?? []).count]) : L("agentEditor.flow.forEachJoinList"))
+                FlowLabel(from.isEmpty ? L("agentEditor.flow.forEachJoin", ["count": (items ?? []).count]) : L("agentEditor.flow.forEachJoinList"))
                 if !saves.isEmpty {
                     if model.readOnly {
                         VariableTagView(label: StepVariables.variableLabel(saves, model.knownValues), color: StepTypeInfo.color("FOR_EACH"))
@@ -169,7 +169,7 @@ struct ForEachBody: View {
             numberSetting(config, "maxParallel", min: 1, max: 10, placeholder: "5", label: L("agentEditor.flow.forEachRuns"))
             FlowLabel(L("agentEditor.flow.forEachAtATime"))
             numberSetting(config, "maxItems", min: 1, max: 100, placeholder: "20", label: L("agentEditor.flow.forEachItems"))
-            FlowLabel(L("agentEditor.flow.forEachItems"))
+            FlowLabel(L("agentEditor.flow.forEachItemsAfter", ["count": Self.count(config, "maxItems", empty: 20)]))
             InfoDot(text: L("agentEditor.flow.forEachLimitsHint")).frame(height: 30)
         }
         .accessibilityElement(children: .contain)
@@ -178,7 +178,7 @@ struct ForEachBody: View {
             FlowLine {
                 FlowLabel(L("agentEditor.flow.forEachKeyedVendors"))
                 numberSetting(config, "minKeyedVendors", min: 1, max: 10, placeholder: "", label: L("agentEditor.flow.forEachKeyedVendors"))
-                FlowLabel(L("agentEditor.flow.forEachKeyedVendorsEnd"))
+                FlowLabel(L("agentEditor.flow.forEachKeyedVendorsEnd", ["count": Self.count(config, "minKeyedVendors", empty: 0)]))
                 InfoDot(text: L("agentEditor.flow.forEachKeyedVendorsHint")).frame(height: 30)
             }
             .accessibilityElement(children: .contain)
@@ -352,6 +352,12 @@ struct ForEachBody: View {
     }
 
     /// An item that names a vendor and a model, edited with the vendor and model fields.
+    /// The number a field after it reads, for the word's plural: its value, else what empty means.
+    static func count(_ config: JSObject, _ key: String, empty: Int) -> Int {
+        guard let value = config.number(key), value.isFinite else { return empty }
+        return Int(value)
+    }
+
     static func isVendorItem(_ item: JSONValue?) -> Bool {
         guard let object = JSObject(item) else { return false }
         return object["vendor"] != nil && object["model"] != nil
@@ -361,14 +367,14 @@ struct ForEachBody: View {
     private func blindLine(_ config: JSObject) -> some View {
         let blind = config.string("blind") ?? ""
         if !(model.readOnly && blind.isEmpty) {
-            FlowLine {
-                if !model.readOnly {
-                    SettingsSwitch(isOn: !blind.isEmpty, label: L("agentEditor.flow.forEachBlindSwitch")) { on in
+            VStack(alignment: .leading, spacing: 6) {
+                if model.readOnly {
+                    FlowLabel(L("agentEditor.flow.forEachBlindSwitch"))
+                } else {
+                    EditorSwitchRow(label: L("agentEditor.flow.forEachBlindSwitch"), isOn: !blind.isEmpty, id: "agent-steps-blind-switch-\(id)") { on in
                         model.change(on ? FlowModel.blindOn(model.graph, id) : FlowModel.setFlowConfig(model.graph, id, [("blind", nil)]))
                     }
-                    .accessibilityIdentifier("agent-steps-blind-switch-\(id)")
                 }
-                FlowLabel(L("agentEditor.flow.forEachBlindSwitch"))
                 if !blind.isEmpty {
                     if model.readOnly {
                         VariableTagView(label: StepVariables.variableLabel(blind, model.knownValues), color: StepTypeInfo.color("FOR_EACH"))
@@ -468,7 +474,7 @@ struct LoopBody: View {
                 EditorNumberField(value: config.number("maxPasses"), width: 64, disabled: model.readOnly, id: "agent-steps-loop-cap-\(id)", accessibility: L("agentEditor.flow.loopPasses")) { value in
                     model.change(FlowModel.setFlowConfig(model.graph, id, [("maxPasses", value.map { .num(GraphCanonical.jsRound($0)) })]))
                 }
-                FlowLabel(L("agentEditor.flow.loopPasses"))
+                FlowLabel(L("agentEditor.flow.loopPassesAfter", ["count": ForEachBody.count(config, "maxPasses", empty: 0)]))
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("agent-steps-loop-\(id)")

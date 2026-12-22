@@ -38,7 +38,8 @@ struct EditAgentView: View {
             onLeading: back,
             actions: model.editable && model.opened ? AnyView(
                 VersionDraftActions(draft: model.draft, testId: "agent-draft", invalid: !model.issues.isEmpty, onBack: back, onCommitted: committed)
-            ) : nil
+            ) : nil,
+            headerFade: true
         ) {
             if model.readOnly { systemBanner }
             statusRow

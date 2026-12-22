@@ -96,7 +96,7 @@ struct HelperCardsView: View {
         } else {
             parts.append(L("agentEditor.helpers.sameModel"))
         }
-        if let rounds = helper.maxRounds, rounds > 0 { parts.append(L("agentEditor.helpers.rounds", ["n": rounds])) }
+        if let rounds = helper.maxRounds, rounds > 0 { parts.append(L("agentEditor.helpers.rounds", ["count": rounds])) }
         return parts.joined(separator: " · ")
     }
 

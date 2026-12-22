@@ -56,7 +56,7 @@ nonisolated enum StepSummary {
             let maxRounds = config.number("max_rounds") ?? 0
             let rounds = maxRounds != 0 && maxRounds.isFinite ? JSONValue.jsNumber(maxRounds) : String(graph.maxIterations)
             if hasToolLoop || (config["tools"]?.array?.count ?? 0) > 0 {
-                parts.append(L("agentEditor.summary.rounds", ["n": rounds]))
+                parts.append(L("agentEditor.summary.rounds", ["count": rounds]))
             }
             return parts.joined(separator: " · ")
         }
@@ -67,14 +67,14 @@ nonisolated enum StepSummary {
         case "MEMORY":
             let core = config.number("max_memories").flatMap { $0 == 0 ? nil : $0 } ?? 20
             let recall = config.number("recall_top_k") ?? 4
-            return L("agentEditor.summary.memory", ["core": JSONValue.jsNumber(core), "recall": JSONValue.jsNumber(recall)])
+            return L("agentEditor.summary.memory", ["count": JSONValue.jsNumber(core), "recall": JSONValue.jsNumber(recall)])
         case approvalNodeType:
             let approval = ApprovalModel.approvalOf(node)
             if approval.show.isEmpty { return L("agentEditor.summary.approvalNoShow") }
             let question = approval.question.isEmpty ? ApprovalModel.defaultQuestion : approval.question
             return approval.sendBack.isEmpty
                 ? L("agentEditor.summary.approvalNoRounds", ["name": nameOf(approval.show), "question": question])
-                : L("agentEditor.summary.approval", ["name": nameOf(approval.show), "question": question, "n": approval.rounds])
+                : L("agentEditor.summary.approval", ["name": nameOf(approval.show), "question": question, "count": approval.rounds])
         case "HUMAN_INPUT":
             return L("agentEditor.summary.human", ["prompt": config.string("prompt") ?? ""])
         case Agent.codingAgentNodeType:
@@ -89,16 +89,16 @@ nonisolated enum StepSummary {
         case toolExecutorNodeType:
             return L("agentEditor.summary.toolsStep")
         case "PARALLEL":
-            return L("agentEditor.summary.parallel", ["n": config["branches"]?.array?.count ?? 0])
+            return L("agentEditor.summary.parallel", ["count": config["branches"]?.array?.count ?? 0])
         case "FOR_EACH":
-            let steps = config["steps"]?.array?.count ?? 0
+            let inside = L("agentEditor.summary.stepsInside", ["count": config["steps"]?.array?.count ?? 0])
             if let from = config.string("itemsFrom"), !from.isEmpty {
-                return L("agentEditor.summary.forEachList", ["list": "{\(from)}", "steps": steps])
+                return L("agentEditor.summary.forEachList", ["list": "{\(from)}", "inside": inside])
             }
             if let items = config["items"]?.array {
-                return L("agentEditor.summary.forEachItems", ["n": items.count, "steps": steps])
+                return L("agentEditor.summary.forEachItems", ["items": L("agentEditor.summary.items", ["count": items.count]), "inside": inside])
             }
-            return L("agentEditor.summary.forEach", ["n": steps])
+            return L("agentEditor.summary.forEach", ["inside": inside])
         case "LOOP":
             let exit = config.object("exit")
             let passes = config.number("maxPasses").flatMap { $0 == 0 ? nil : $0 }
@@ -110,9 +110,9 @@ nonisolated enum StepSummary {
                     value = exit?["value"].map { $0.string ?? $0.jsStringify } ?? ""
                 }
                 let template = exit?.string("type") == "bool" ? "agentEditor.summary.loopTrue" : exit?.string("type") == "list_empty" ? "agentEditor.summary.loopEmpty" : "agentEditor.summary.loopUntil"
-                return L(template, ["key": "{\(key)}", "value": value, "n": passes.map(JSONValue.jsNumber) ?? "?"])
+                return L(template, ["key": "{\(key)}", "value": value, "count": passes.map(JSONValue.jsNumber) ?? "?"])
             }
-            return L("agentEditor.summary.loop", ["n": passes.map(JSONValue.jsNumber) ?? "1"])
+            return L("agentEditor.summary.loop", ["count": passes.map(JSONValue.jsNumber) ?? "1"])
         default:
             return ""
         }
