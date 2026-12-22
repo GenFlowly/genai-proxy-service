@@ -353,12 +353,12 @@ struct ForEachBody: View {
 
     /// An item that names a vendor and a model, edited with the vendor and model fields.
     /// The number a field after it reads, for the word's plural: its value, else what empty means.
-    static func count(_ config: JSObject, _ key: String, empty: Int) -> Int {
+    nonisolated static func count(_ config: JSObject, _ key: String, empty: Int) -> Int {
         guard let value = config.number(key), value.isFinite else { return empty }
         return Int(value)
     }
 
-    static func isVendorItem(_ item: JSONValue?) -> Bool {
+    nonisolated static func isVendorItem(_ item: JSONValue?) -> Bool {
         guard let object = JSObject(item) else { return false }
         return object["vendor"] != nil && object["model"] != nil
     }
