@@ -36,8 +36,8 @@ export interface CheckResult {
 export interface McpStdioServer {
   /** The server's name as the CLI shows its tools: mcp__<name>__<tool>. */
   name: string;
-  /** A connector's calls are recorded by our server, so the adapter doesn't report them again. */
-  kind: 'connector' | 'local';
+  /** A connector's calls are recorded by our server, so the adapter doesn't report them again; `app` is our own server (the ask tool). */
+  kind: 'connector' | 'local' | 'app';
   command: string;
   args: string[];
   env?: Record<string, string>;
@@ -56,6 +56,12 @@ export interface StartOptions {
    * MCP setup there (the runner deletes the folder). The CLI's own MCP list stays off either way.
    */
   mcp?: { dir: string; servers: McpStdioServer[] };
+  /**
+   * Where the CLI's questions go (UA-480): the MCP server among `mcp.servers` and its tool that
+   * answers a permission request or an AskUserQuestion with the person's reply. Without it the
+   * CLI asks nothing.
+   */
+  ask?: { server: string; tool: string };
   /**
    * The context pack from the agent data folder (UA-391): the folder's memory and instructions as
    * one markdown text, already written to `file` in the run's temporary folder `dir`. The adapter
@@ -100,6 +106,8 @@ export type AgentEvent =
   | { type: 'tool'; status: 'used' | 'refused' | 'failed'; tool: string; text?: string }
   /** A call to a local MCP server's tool: tool is mcp__<server>__<tool>. */
   | { type: 'mcp_call'; status: 'used' | 'refused' | 'failed'; server: string; tool: string; arguments: string; text?: string; durationMs?: number }
+  /** A question to the person (UA-480): asked when the CLI calls for it, answered once the reply is in. */
+  | { type: 'question'; status: 'asked' | 'answered'; text: string; answer?: string }
   | { type: 'error'; code: AdapterErrorCode; text: string }
   | ({ type: 'usage' } & Usage)
   | { type: 'final'; text: string; isError: boolean };

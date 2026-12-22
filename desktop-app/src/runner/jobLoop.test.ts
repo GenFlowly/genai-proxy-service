@@ -8,6 +8,7 @@ import { ApiReply, Unreachable } from './api';
 import { ServerEvent } from './events';
 import { Job } from './job';
 import { allowedLevels, Approval, ApprovalRequest, JobLoop, JobLoopOptions, McpRun } from './jobLoop';
+import type { AskReply, AskRequest } from './mcp-bridge/host';
 import { Workspaces } from './workspaces';
 
 /**
@@ -104,6 +105,12 @@ function fakeApi(jobs: Job[]) {
   const taken: { jobId: string; at: number }[] = [];
   const ended: { jobId: string; at: number }[] = [];
   const faults: (ApiReply | Error)[] = [];
+  /** Questions the runner asked, by id, with their answers once given. */
+  const questions: { questionId: string; jobId: string; request: Record<string, unknown>; answer?: { reply: string; selections?: string[] }; withdrawn?: boolean }[] = [];
+  const answerQuestion = (questionId: string, reply: string, selections?: string[]) => {
+    const q = questions.find((x) => x.questionId === questionId);
+    if (q) q.answer = { reply, ...(selections && { selections }) };
+  };
   let order = 0;
   const api = {
     nextJob: jest.fn(async (): Promise<ApiReply> => {
@@ -141,8 +148,20 @@ function fakeApi(jobs: Job[]) {
       saved.push({ scope, id, level, ...(servers?.length ? { servers } : {}) });
       return { status: 200, body: {} };
     }),
+    askQuestion: jest.fn(async (_r: string, jobId: string, request: object): Promise<ApiReply> => {
+      const questionId = `cq_${questions.length + 1}`;
+      questions.push({ questionId, jobId, request: request as Record<string, unknown> });
+      return { status: 200, body: { questionId, requestId: (request as { request_id?: string }).request_id } };
+    }),
+    questionAnswer: jest.fn(async (_r: string, _j: string, questionId: string, waitSec: number): Promise<ApiReply> => {
+      const q = questions.find((x) => x.questionId === questionId);
+      const end = Date.now() + Math.min(waitSec, 1) * 1000;
+      while (q && !q.answer && !q.withdrawn && Date.now() < end) await wait(5);
+      if (!q || q.withdrawn) return { status: 410, body: null };
+      return q.answer ? { status: 200, body: { questionId, ...q.answer } } : { status: 204, body: null };
+    }),
   };
-  return { api, events, finished, failed, saved, started, taken, ended, faults, queue };
+  return { api, events, finished, failed, saved, started, taken, ended, faults, queue, questions, answerQuestion };
 }
 
 function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, answers: { folder?: string | null; approval?: Approval | null } = {},
@@ -748,6 +767,125 @@ describe('JobLoop', () => {
     });
   });
 
+  describe('questions to the person (UA-480)', () => {
+    /** A host that keeps the ask handler the loop gives it, so a test can play the CLI's prompt tool. */
+    const askingMcp = () => {
+      const handlers: ((request: AskRequest) => Promise<AskReply>)[] = [];
+      const closed: string[] = [];
+      const make = jest.fn(async (j: Job, _signal: AbortSignal, ask: (request: AskRequest) => Promise<AskReply>): Promise<McpRun> => {
+        handlers.push(ask);
+        return { dir: `/tmp/run-${j.jobId}`, servers: [], skipped: [], ask: { server: 'unbiase', tool: 'approval_prompt' }, close: async () => { closed.push(j.jobId); } };
+      });
+      return { make, handlers, closed };
+    };
+    const colour = (question = 'Which colour?', extra: Record<string, unknown> = {}) => ({
+      question, header: 'Colour', options: [{ label: 'Red', description: 'Choose red' }, { label: 'Blue', description: 'Choose blue' }], multiSelect: false, ...extra,
+    });
+    const askUser = (...questions: Record<string, unknown>[]): AskRequest => ({ toolName: 'AskUserQuestion', input: { questions }, toolUseId: 'toolu_1' });
+
+    it('the adapter is told where questions go; one is put to the person in the chat and the reply becomes the answer', async () => {
+      const mcp = askingMcp();
+      const t = setup([job()], { hold: true }, {}, { mcp: mcp.make });
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.starts.length === 1);
+      expect(t.starts[0].ask).toEqual({ server: 'unbiase', tool: 'approval_prompt' });
+      const reply = mcp.handlers[0](askUser(colour()));
+      await until(() => t.questions.length === 1);
+      expect(t.questions[0]).toMatchObject({ jobId: 'job_1', request: {
+        type: 'coding_question', request_id: 'toolu_1:0', prompt: 'Which colour?', header: 'Colour', tool: 'AskUserQuestion', multiSelect: false,
+        options: [{ label: 'Red', description: 'Choose red' }, { label: 'Blue', description: 'Choose blue' }],
+      } });
+      t.answerQuestion('cq_1', 'Blue', ['Blue']);
+      expect(await reply).toEqual({ behavior: 'allow', updatedInput: { questions: [colour()], answers: { 'Which colour?': 'Blue' } } });
+      t.loop.stopJobs(['job_1']);
+    });
+
+    it('two questions are asked one after the other, and a multi-select reply joins its choices', async () => {
+      const mcp = askingMcp();
+      const t = setup([job()], { hold: true }, {}, { mcp: mcp.make });
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.starts.length === 1);
+      const reply = mcp.handlers[0](askUser(colour(), colour('Which sizes?', { multiSelect: true })));
+      await until(() => t.questions.length === 1);
+      await wait(50);
+      expect(t.questions).toHaveLength(1);
+      t.answerQuestion('cq_1', 'Red');
+      await until(() => t.questions.length === 2);
+      expect(t.questions[1].request).toMatchObject({ request_id: 'toolu_1:1', prompt: 'Which sizes?', multiSelect: true });
+      t.answerQuestion('cq_2', 'S, M', ['S', 'M']);
+      expect(await reply).toMatchObject({ behavior: 'allow', updatedInput: { answers: { 'Which colour?': 'Red', 'Which sizes?': 'S, M' } } });
+      t.loop.stopJobs(['job_1']);
+    });
+
+    it('a Stop while a question waits refuses it at once, and the job ends', async () => {
+      const mcp = askingMcp();
+      const t = setup([job()], { hold: true }, {}, { mcp: mcp.make });
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.starts.length === 1);
+      const reply = mcp.handlers[0](askUser(colour()));
+      await until(() => t.questions.length === 1);
+      const asked = Date.now();
+      t.loop.stopJobs(['job_1']);
+      expect(await reply).toEqual({ behavior: 'deny', message: "The person didn't answer." });
+      await until(() => t.loop.running === null);
+      expect(Date.now() - asked).toBeLessThan(2_000);
+      expect(mcp.closed).toEqual(['job_1']);
+    });
+
+    it('a question the server withdrew (410) is a refusal', async () => {
+      const mcp = askingMcp();
+      const t = setup([job()], { hold: true }, {}, { mcp: mcp.make });
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.starts.length === 1);
+      const reply = mcp.handlers[0](askUser(colour()));
+      await until(() => t.questions.length === 1);
+      t.questions[0].withdrawn = true;
+      expect(await reply).toEqual({ behavior: 'deny', message: "The person didn't answer." });
+      t.loop.stopJobs(['job_1']);
+    });
+
+    it("a server that won't take the question refuses it, and the run goes on", async () => {
+      const mcp = askingMcp();
+      const t = setup([job()], { hold: true }, {}, { mcp: mcp.make });
+      cleanup = t.cleanup;
+      t.api.askQuestion.mockResolvedValueOnce({ status: 409, body: { code: 'DESKTOP_JOB_NOT_RUNNING' } });
+      t.loop.start();
+      await until(() => t.starts.length === 1);
+      expect(await mcp.handlers[0](askUser(colour()))).toEqual({ behavior: 'deny', message: "The person didn't answer." });
+      expect(t.loop.running?.jobId).toBe('job_1');
+      t.loop.stopJobs(['job_1']);
+    });
+
+    it('any other tool is asked about with Allow and Deny; Allow lets it run, anything else refuses with the words given', async () => {
+      const mcp = askingMcp();
+      const t = setup([job()], { hold: true }, {}, { mcp: mcp.make });
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.starts.length === 1);
+      const first = mcp.handlers[0]({ toolName: 'Bash', input: { command: 'npm test' }, toolUseId: 'toolu_2' });
+      await until(() => t.questions.length === 1);
+      expect(t.questions[0].request).toEqual({
+        type: 'coding_question', request_id: 'toolu_2', tool: 'Bash', input: { command: 'npm test' },
+        prompt: 'Fake Code wants to use Bash: {"command":"npm test"}', options: [{ label: 'Allow' }, { label: 'Deny' }],
+      });
+      t.answerQuestion('cq_1', 'Allow', ['Allow']);
+      expect(await first).toEqual({ behavior: 'allow' });
+      const second = mcp.handlers[0]({ toolName: 'Bash', input: { command: 'rm -rf build' }, toolUseId: 'toolu_3' });
+      await until(() => t.questions.length === 2);
+      t.answerQuestion('cq_2', 'Not that folder, use dist.');
+      expect(await second).toEqual({ behavior: 'deny', message: 'Not that folder, use dist.' });
+      const third = mcp.handlers[0]({ toolName: 'Bash', input: { command: 'ls' }, toolUseId: 'toolu_4' });
+      await until(() => t.questions.length === 3);
+      t.answerQuestion('cq_3', 'Deny', ['Deny']);
+      expect(await third).toEqual({ behavior: 'deny', message: 'The person said no.' });
+      t.loop.stopJobs(['job_1']);
+    });
+  });
+
   it('keeps polling after the server cannot be reached', async () => {
     const t = setup([job()]);
     cleanup = t.cleanup;
@@ -800,14 +938,23 @@ describe('JobLoop', () => {
       expect(mcp.runs[0].closed).toBe(true);
     });
 
-    it('a job that allows none gets no setup', async () => {
+    it('a job that allows none still gets the host, for the ask tool, with no job servers in it', async () => {
       const mcp = fakeMcp();
       const t = setup([job()], {}, {}, { mcp: mcp.make });
       cleanup = t.cleanup;
       t.loop.start();
       await until(() => t.finished.length === 1);
-      expect(mcp.make).not.toHaveBeenCalled();
+      expect(mcp.make.mock.calls[0][0].preferences?.mcpServers).toBeUndefined();
+      expect(t.starts[0].mcp?.dir).toBe('/tmp/run-job_1');
+    });
+
+    it('without a host, the run has no servers and asks nothing', async () => {
+      const t = setup([job()]);
+      cleanup = t.cleanup;
+      t.loop.start();
+      await until(() => t.finished.length === 1);
       expect(t.starts[0].mcp).toBeUndefined();
+      expect(t.starts[0].ask).toBeUndefined();
     });
 
     it('when nothing is saved, the run dialog offers the servers, none ticked, and the ticked ones are this run\'s and saved with the choice', async () => {

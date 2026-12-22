@@ -2,12 +2,13 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { Adapter, AgentEvent, AgentRun, CheckResult, McpStdioServer, PERMISSION_LEVELS, PermissionLevel, RunResult } from '../adapters/types';
-import { RunnerApi, Unreachable } from './api';
+import { ApiReply, RunnerApi, Unreachable } from './api';
 import { EventSender, inFolder, JobEnded } from './events';
 import { GitSnapshot, outcome, snapshot } from './git';
 import { isJob, Job, JobMcpServer } from './job';
 import { JsonFile } from './jsonFile';
 import { LogFields } from './log';
+import type { AskReply, AskRequest } from './mcp-bridge/host';
 import { McpServerOption } from './mcpServers';
 import { REVIEW_MAX_TURNS, reviewPrompt } from './reviewRun';
 import { folderExists, Workspaces } from './workspaces';
@@ -18,6 +19,10 @@ export const NEXT_JOB_WAIT_SEC = 25;
 export const POLL_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
 /** How much of the Prompt the run dialog shows. */
 export const PROMPT_PREVIEW_CHARS = 400;
+/** How long one poll for a question's answer waits on the server (its most is 25 s). */
+export const ANSWER_WAIT_SEC = 25;
+/** A question's arguments shown to the person, at most. */
+const ASK_ARGS_CHARS = 300;
 /** How long quitting waits for a job to stop and be reported. */
 export const QUIT_WAIT_MS = 3_000;
 
@@ -85,13 +90,15 @@ export interface RunRecord {
 export interface McpRun {
   dir: string;
   servers: McpStdioServer[];
+  /** The server and tool the CLI's questions go through, when the host serves them (UA-480). */
+  ask?: { server: string; tool: string };
   /** Local servers left out of the run, and why. */
   skipped: { name: string; reason: string }[];
   close(): Promise<void>;
 }
 
 export interface JobLoopOptions {
-  api: Pick<RunnerApi, 'nextJob' | 'sendEvents' | 'finish' | 'fail' | 'savePreference' | 'startJob'>;
+  api: Pick<RunnerApi, 'nextJob' | 'sendEvents' | 'finish' | 'fail' | 'savePreference' | 'startJob' | 'askQuestion' | 'questionAnswer'>;
   runnerId: string;
   adapters: { get(id: string): Adapter | undefined; check(id: string, fresh?: boolean): Promise<CheckResult> };
   workspaces: Workspaces;
@@ -100,8 +107,11 @@ export interface JobLoopOptions {
   currentJobPath: string;
   log: (event: string, fields?: LogFields) => void;
   onJob?: (job: { job: Job; cli: string } | null) => void;
-  /** Sets up the job's MCP servers before its CLI starts; closed when the run ends. `signal` aborts when the job ends while it asks for a secret. */
-  mcp?: (job: Job, signal: AbortSignal) => Promise<McpRun>;
+  /**
+   * Sets up the job's MCP servers before its CLI starts; closed when the run ends. `signal` aborts
+   * when the job ends while it asks for a secret. `ask` answers the CLI's questions to the person.
+   */
+  mcp?: (job: Job, signal: AbortSignal, ask: (request: AskRequest) => Promise<AskReply>) => Promise<McpRun>;
   /** The account's MCP servers the run dialog offers, when nothing is saved. */
   serverOptions?: () => Promise<McpServerOption[]>;
   /** The folder's memory and instructions for the run, within the CLI's budget; null when there are none. */
@@ -316,7 +326,7 @@ export class JobLoop {
       if (!(error instanceof JobEnded) || current.ending) return;
       this.end(current, 'server');
     };
-    const mcp = await this.mcpFor(job, current.ended.signal);
+    const mcp = await this.mcpFor(job, current.ended.signal, adapter);
     if (current.ending) {
       await mcp?.close().catch(() => this.options.log('mcp close failed', { jobId: job.jobId }));
       return;
@@ -343,6 +353,7 @@ export class JobLoop {
       const run = await adapter.start({
         prompt: job.prompt, folder, model: settings.model ?? undefined, level,
         ...(mcp && { mcp: { dir: mcp.dir, servers: mcp.servers } }),
+        ...(mcp?.ask && { ask: mcp.ask }),
         ...(context && { context: { dir: context.dir, file: context.file, text: context.text } }),
         ...(learnedDir && { learnedDir }),
         ...(skills && { skills }),
@@ -528,15 +539,93 @@ export class JobLoop {
     }
   }
 
-  /** The job's MCP servers for its run, or null: none allowed, or they couldn't be set up. */
-  private async mcpFor(job: Job, signal: AbortSignal): Promise<McpRun | null> {
-    if (!job.preferences?.mcpServers?.length || !this.options.mcp) return null;
+  /** The job's MCP servers and the ask tool for its run, or null when they couldn't be set up. */
+  private async mcpFor(job: Job, signal: AbortSignal, adapter: Adapter): Promise<McpRun | null> {
+    if (!this.options.mcp) return null;
     try {
-      return await this.options.mcp(job, signal);
+      return await this.options.mcp(job, signal, this.asker(job, signal, adapter.name));
     } catch (error) {
       this.options.log('mcp setup failed', { jobId: job.jobId, message: String((error as Error).message) });
       return null;
     }
+  }
+
+  /**
+   * Answers the CLI's prompt-tool calls (UA-480). An AskUserQuestion is put to the person one
+   * question at a time, in the chat; the replies go back as the tool's answers. Any other tool is
+   * asked about with Allow / Deny. No answer, because the job ended, is a refusal.
+   */
+  private asker(job: Job, signal: AbortSignal, cli: string): (request: AskRequest) => Promise<AskReply> {
+    const unanswered: AskReply = { behavior: 'deny', message: "The person didn't answer." };
+    return async (request) => {
+      const id = request.toolUseId || `ask_${Date.now()}`;
+      if (request.toolName === 'AskUserQuestion') {
+        const questions = (Array.isArray(request.input.questions) ? request.input.questions : []) as Record<string, unknown>[];
+        const answers: Record<string, string> = {};
+        for (const [index, question] of questions.entries()) {
+          const prompt = typeof question.question === 'string' ? question.question : '';
+          const answer = await this.askPerson(job, signal, {
+            type: 'coding_question', request_id: `${id}:${index}`, prompt, tool: request.toolName,
+            ...(typeof question.header === 'string' && { header: question.header }),
+            ...(Array.isArray(question.options) && { options: question.options }),
+            multiSelect: question.multiSelect === true,
+          });
+          if (!answer) return unanswered;
+          answers[prompt] = answer.selections?.length ? answer.selections.join(', ') : answer.reply;
+        }
+        return { behavior: 'allow', updatedInput: { ...request.input, answers } };
+      }
+      const args = JSON.stringify(request.input);
+      const answer = await this.askPerson(job, signal, {
+        type: 'coding_question', request_id: id, tool: request.toolName, input: request.input,
+        prompt: `${cli} wants to use ${request.toolName}: ${args.length > ASK_ARGS_CHARS ? `${args.slice(0, ASK_ARGS_CHARS)}…` : args}`,
+        options: [{ label: 'Allow' }, { label: 'Deny' }],
+      });
+      if (!answer) return unanswered;
+      if (answer.reply.trim().toLowerCase() === 'allow') return { behavior: 'allow' };
+      return { behavior: 'deny', message: answer.reply.trim().toLowerCase() === 'deny' ? 'The person said no.' : answer.reply };
+    };
+  }
+
+  /** Puts one question to the person through the server and waits for the reply; null when the job ends first, or the server won't take it. */
+  private async askPerson(job: Job, signal: AbortSignal, request: object): Promise<{ reply: string; selections?: string[] } | null> {
+    const { runnerId } = this.options;
+    let asked: ApiReply;
+    try {
+      asked = await this.options.api.askQuestion(runnerId, job.jobId, request);
+    } catch {
+      this.options.log('question not asked', { jobId: job.jobId, reason: 'unreachable' });
+      return null;
+    }
+    const questionId = (asked.body as { questionId?: unknown } | null)?.questionId;
+    if (asked.status !== 200 || typeof questionId !== 'string') {
+      this.options.log('question not asked', { jobId: job.jobId, status: asked.status });
+      return null;
+    }
+    this.options.log('question asked', { jobId: job.jobId, questionId });
+    let attempt = 0;
+    while (!signal.aborted) {
+      let reply: ApiReply | null;
+      try {
+        reply = await untilAborted(this.options.api.questionAnswer(runnerId, job.jobId, questionId, ANSWER_WAIT_SEC), signal);
+      } catch {
+        await this.sleep(POLL_BACKOFF_MS[Math.min(attempt++, POLL_BACKOFF_MS.length - 1)]);
+        continue;
+      }
+      if (reply === null) break;
+      if (reply.status === 204) continue;
+      if (reply.status === 200) {
+        const body = (reply.body ?? {}) as { reply?: unknown; selections?: unknown };
+        const selections = Array.isArray(body.selections) ? body.selections.filter((s): s is string => typeof s === 'string') : undefined;
+        const text = typeof body.reply === 'string' ? body.reply : selections?.join(', ') ?? '';
+        this.options.log('question answered', { jobId: job.jobId, questionId });
+        return { reply: text, ...(selections?.length && { selections }) };
+      }
+      this.options.log('question withdrawn', { jobId: job.jobId, questionId, status: reply.status });
+      return null;
+    }
+    this.options.log('question dropped', { jobId: job.jobId, questionId });
+    return null;
   }
 
   private async report(current: Current, result: RunResult, folder: string, before: GitSnapshot): Promise<void> {

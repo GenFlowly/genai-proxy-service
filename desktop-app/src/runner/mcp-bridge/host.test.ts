@@ -7,7 +7,7 @@ import type { McpStdioServer } from '../../adapters/types';
 import type { ApiReply } from '../api';
 import type { JobMcpServer } from '../job';
 import { MemorySecrets } from '../secrets';
-import { McpHost, McpHostOptions, runFolderPrefix, serverNames, sweepRunFolders } from './host';
+import { APP_SERVER, ASK_TOOL, AskReply, AskRequest, McpHost, McpHostOptions, runFolderPrefix, serverNames, sweepRunFolders } from './host';
 
 const FAKE_SERVER = path.join(__dirname, '../../../test/fake-mcp/server.js');
 const RUNNER = '7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
@@ -174,5 +174,69 @@ describe('McpHost', () => {
   it('names each server as the CLI shows it, unique in the job', () => {
     expect(serverNames([github, { ...github, id: 'mcp-github-2' }, { ...local, name: 'mcp.deepwiki.com' }, { ...local, name: '***' }]))
       .toEqual(['github', 'github-2', 'mcp-deepwiki-com', 'server']);
+  });
+
+  it("keeps the app's own name for the ask tool's server, whatever a job server is called", () => {
+    expect(serverNames([{ ...github, name: 'Unbiase' }])).toEqual(['unbiase-2']);
+  });
+
+  describe('the ask tool (UA-480)', () => {
+    const question: AskRequest = {
+      toolName: 'AskUserQuestion',
+      input: { questions: [{ question: 'Which colour?', header: 'Colour', options: [{ label: 'Red' }, { label: 'Blue' }], multiSelect: false }] },
+      toolUseId: 'toolu_1',
+    };
+
+    it("serves our server with one tool when asked to, hands the CLI's request to the app, and returns its answer as the prompt tool's JSON", async () => {
+      const asked: AskRequest[] = [];
+      const ask = jest.fn(async (request: AskRequest): Promise<AskReply> => {
+        asked.push(request);
+        return { behavior: 'allow', updatedInput: { ...request.input, answers: { 'Which colour?': 'Blue' } } };
+      });
+      const t = setup({ servers: [github], ask });
+      host = await McpHost.start(t.options);
+      expect(host.ask).toEqual({ server: APP_SERVER, tool: ASK_TOOL });
+      expect(host.servers.map((s) => [s.name, s.kind])).toEqual([['unbiase', 'app'], ['github', 'connector']]);
+      const cli = await connect(host.servers[0]);
+      clients.push(cli);
+      expect((await cli.listTools()).tools.map((tool) => tool.name)).toEqual([ASK_TOOL]);
+      const result = await cli.callTool({ name: ASK_TOOL, arguments: { tool_name: question.toolName, input: question.input, tool_use_id: 'toolu_1' } });
+      expect(JSON.parse(textOf(result))).toEqual({ behavior: 'allow', updatedInput: { ...question.input, answers: { 'Which colour?': 'Blue' } } });
+      expect(asked).toEqual([question]);
+    });
+
+    it('a refusal, and an app that fails to answer, come back as a deny the CLI reads', async () => {
+      const ask = jest.fn()
+        .mockResolvedValueOnce({ behavior: 'deny', message: 'The person said no.' })
+        .mockRejectedValueOnce(new Error('boom'));
+      const t = setup({ servers: [], ask });
+      host = await McpHost.start(t.options);
+      const cli = await connect(host.servers[0]);
+      clients.push(cli);
+      const args = { tool_name: 'Bash', input: { command: 'rm -rf /' } };
+      expect(JSON.parse(textOf(await cli.callTool({ name: ASK_TOOL, arguments: args })))).toEqual({ behavior: 'deny', message: 'The person said no.' });
+      expect(JSON.parse(textOf(await cli.callTool({ name: ASK_TOOL, arguments: args })))).toMatchObject({ behavior: 'deny' });
+    });
+
+    it('closing the host while a question waits answers it with a deny', async () => {
+      const ask = jest.fn(() => new Promise<AskReply>(() => undefined));
+      const t = setup({ servers: [], ask });
+      host = await McpHost.start(t.options);
+      const cli = await connect(host.servers[0]);
+      clients.push(cli);
+      const pending = cli.callTool({ name: ASK_TOOL, arguments: { tool_name: question.toolName, input: question.input } });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const closing = host.close();
+      expect(JSON.parse(textOf(await pending))).toMatchObject({ behavior: 'deny' });
+      await closing;
+      host = undefined;
+    });
+
+    it('without an ask handler, only the job servers are served', async () => {
+      const t = setup({ servers: [github] });
+      host = await McpHost.start(t.options);
+      expect(host.ask).toBeUndefined();
+      expect(host.servers.map((s) => s.name)).toEqual(['github']);
+    });
   });
 });

@@ -198,13 +198,31 @@ describe('Claude Code: the command line', () => {
     for (const level of ['read', 'edit'] as const) expect(JSON.parse(adapter.args({ prompt: 'p', folder: '/tmp', level })[adapter.args({ prompt: 'p', folder: '/tmp', level }).indexOf('--settings') + 1])).toEqual({ autoMemoryEnabled: false });
   });
 
+  it("with somewhere to send questions, the person can be asked: AskUserQuestion exists, the prompt tool is named, and Read only asks instead of refusing (UA-480)", () => {
+    const ask = { server: 'unbiase', tool: 'approval_prompt' };
+    const flags = (level: 'read' | 'edit' | 'edit_and_run') => {
+      const args = adapter.args({ prompt: 'p', folder: '/tmp', level, ask });
+      return args.slice(args.indexOf('--tools'), args.indexOf('--permission-prompt-tool') + 2);
+    };
+    expect(flags('read')).toEqual(['--tools', 'Read,Glob,Grep,AskUserQuestion', '--permission-mode', 'default', '--permission-prompt-tool', 'mcp__unbiase__approval_prompt']);
+    expect(flags('edit')).toEqual(['--tools', 'Read,Edit,Write,Glob,Grep,AskUserQuestion', '--permission-mode', 'acceptEdits', '--permission-prompt-tool', 'mcp__unbiase__approval_prompt']);
+    expect(flags('edit_and_run')).toEqual(['--tools', 'Read,Edit,Write,Glob,Grep,Bash,AskUserQuestion', '--permission-mode', 'acceptEdits', '--permission-prompt-tool', 'mcp__unbiase__approval_prompt']);
+    // Without it, nothing changes; a review pass never asks.
+    const bare = adapter.args({ prompt: 'p', folder: '/tmp', level: 'read' });
+    expect(bare).not.toContain('--permission-prompt-tool');
+    expect(bare[bare.indexOf('--permission-mode') + 1]).toBe('dontAsk');
+    const review = adapter.args({ prompt: 'p', folder: '/tmp', level: 'read', review: true, ask });
+    expect(review).not.toContain('--permission-prompt-tool');
+    expect(review[review.indexOf('--tools') + 1]).toBe('Read,Edit,Write,Glob,Grep');
+  });
+
   it('passes no model when the step names none', () => {
     expect(adapter.args({ prompt: 'p', folder: '/tmp', level: 'read' })).not.toContain('--model');
   });
 });
 
 describe('Claude Code: every recorded line', () => {
-  it.each(['happy-path', 'edit-files', 'exit-nonzero', 'long-run', 'stopped', 'not-signed-in', 'unknown-model'])('%s parses', (scenario) => {
+  it.each(['happy-path', 'edit-files', 'exit-nonzero', 'long-run', 'stopped', 'not-signed-in', 'unknown-model', 'ask-question'])('%s parses', (scenario) => {
     expect(() => parse(scenario)).not.toThrow();
   });
 
@@ -238,6 +256,17 @@ describe('Claude Code: every recorded line', () => {
 
   it('a stopped command: exit 137 from what Claude Code prints on the way out', () => {
     expect(parse('stopped').events.find((e) => e.type === 'command' && e.status === 'finished')).toMatchObject({ exitCode: 137 });
+  });
+
+  it('a question to the person: asked when the CLI calls for it, answered with what the prompt tool gave back (UA-480)', () => {
+    const { events, parser } = parse('ask-question');
+    expect(events.filter((e) => e.type === 'question')).toEqual([
+      { type: 'question', status: 'asked', text: 'Which colour do you want?' },
+      { type: 'question', status: 'answered', text: 'Which colour do you want?', answer: 'Blue' },
+    ]);
+    expect(events.find((e) => e.type === 'tool')).toBeUndefined();
+    expect(events.at(-1)).toMatchObject({ type: 'final', isError: false, text: 'COLOUR=Blue' });
+    expect(parser.sawResult).toBe(true);
   });
 
   it('a long run: progress ticks and system notices carry nothing', () => {

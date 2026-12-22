@@ -6,6 +6,8 @@ export class UnsupportedOutput extends Error {}
 /** Keeps a command's output to a size the run's record can hold; the audit record has the rest. */
 export const OUTPUT_EXCERPT_CHARS = 2_000;
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+/** The CLI's question to the person (UA-480): its answer comes through the prompt tool. */
+const ASK_TOOL = 'AskUserQuestion';
 /** Top-level event types that carry nothing for the run: rate limits and progress ticks. */
 const IGNORED_TYPES = new Set(['rate_limit_event', 'tool_progress']);
 const ERRORS: Record<string, AdapterErrorCode> = {
@@ -35,6 +37,18 @@ function text(value: unknown): string {
 
 function excerpt(value: string): string {
   return value.length > OUTPUT_EXCERPT_CHARS ? `${value.slice(0, OUTPUT_EXCERPT_CHARS)}…` : value;
+}
+
+/** The questions of an AskUserQuestion call, in one line. */
+/** The answers alone, out of 'Your questions have been answered: "Q"="A", "Q2"="B". …'; the whole text when it reads differently. */
+function answersOf(content: string): string {
+  const answers = [...content.matchAll(/"((?:[^"\\]|\\.)*)"="((?:[^"\\]|\\.)*)"/g)].map((m) => m[2]);
+  return answers.length ? answers.join(', ') : content;
+}
+
+function questionsOf(input: Record<string, unknown>): string {
+  const questions = Array.isArray(input.questions) ? (input.questions as Block[]) : [];
+  return questions.map((q) => (typeof q?.question === 'string' ? q.question : '')).filter(Boolean).join(' · ');
 }
 
 function str(input: Record<string, unknown>, key: string): string {
@@ -109,6 +123,7 @@ export class ClaudeCodeParser {
         const use = { name: String(block.name), input: (block.input as Record<string, unknown>) ?? {}, startedAt: this.now() };
         this.tools.set(String(block.id), use);
         if (use.name === 'Bash') out.push({ type: 'command', status: 'started', id: String(block.id), command: str(use.input, 'command') });
+        if (use.name === ASK_TOOL) out.push({ type: 'question', status: 'asked', text: questionsOf(use.input) });
       } else {
         throw new UnsupportedOutput(`a message part of type ${JSON.stringify(block.type)}`);
       }
@@ -149,6 +164,8 @@ export class ClaudeCodeParser {
         }
       } else if (refused || block.is_error === true) {
         out.push({ type: 'tool', status: refused ? 'refused' : 'failed', tool: use.name, text: excerpt(reason) });
+      } else if (use.name === ASK_TOOL) {
+        out.push({ type: 'question', status: 'answered', text: questionsOf(use.input), answer: excerpt(answersOf(content)) });
       } else if (use.name === 'Read') {
         out.push({ type: 'file_read', path: str(use.input, 'file_path') });
       } else if (EDIT_TOOLS.has(use.name)) {
