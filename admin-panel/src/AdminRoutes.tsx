@@ -6,6 +6,7 @@ import InstructionsPage from './pages/InstructionsPage'
 import InstructionDetailPage from './pages/InstructionDetailPage'
 import AgentsPage from './pages/AgentsPage'
 import AgentEditorRoute from './pages/AgentEditorPage'
+import AgentHistoryPage from './pages/AgentHistoryPage'
 import DefaultActionsPage from './pages/DefaultActionsPage'
 import VendorAllowlistPage from './pages/VendorAllowlistPage'
 import UsageRateCardPage from './pages/UsageRateCardPage'
@@ -30,7 +31,9 @@ export default function AdminRoutes() {
             <Route path="/instructions/:instructionId" element={<InstructionDetailPage />} />
             <Route path="/default-agents" element={<AgentsPage />} />
             <Route path="/default-agents/default-graph" element={<AgentEditorRoute kind="default" />} />
+            <Route path="/default-agents/default-graph/history" element={<AgentHistoryPage kind="default" />} />
             <Route path="/default-agents/agent/:graphId" element={<AgentEditorRoute kind="agent" />} />
+            <Route path="/default-agents/agent/:graphId/history" element={<AgentHistoryPage kind="agent" />} />
             <Route path="/mappings" element={<DefaultActionsPage />} />
             <Route path="/default-agents/mappings" element={<Navigate to="/mappings" replace />} />
             <Route path="/usage-rate-card" element={<UsageRateCardPage />} />

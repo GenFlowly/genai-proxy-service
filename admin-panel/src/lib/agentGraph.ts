@@ -3,19 +3,12 @@ import type {
     ConditionOption,
     InstructionOption,
 } from '@genflowly/component-library'
-import {
-    DefaultGraphResponse,
-    PublishDefaultGraphNode,
-    UpdateDefaultGraphNodePatch,
-    UpdateDefaultGraphRequest,
-} from '../models/defaultGraph.models'
+import { DefaultGraphResponse } from '../models/defaultGraph.models'
+import { AgentSnapshot } from '../models/agentEditor.models'
 import { InstructionResponse } from '../models/instructions.models'
 import type { QueryClient } from '@tanstack/react-query'
 import { AIVendor } from '../constants/vendors'
 import { queries } from '../api/queries'
-
-/** Ids the editor assigns to nodes created in the current session. */
-export const TEMP_NODE_ID_PREFIX = 'new-'
 
 /**
  * Vendors offered as a node's model preference (system-key context: all).
@@ -74,67 +67,43 @@ export function toEditorGraph(graph: DefaultGraphResponse): AgentGraph {
     }
 }
 
-/** Canonical form for change detection — null when the text is not valid JSON. */
-function canonicalJson(raw: string): string | null {
-    try {
-        return JSON.stringify(JSON.parse(raw))
-    } catch {
-        return null
+/**
+ * An agent as its draft keeps it: the editor's graph and its category, in the field order the
+ * server stores it, so a draft that comes back unchanged is not saved again.
+ */
+export function snapshotOf(graph: AgentGraph, category: string | undefined): AgentSnapshot {
+    return {
+        name: graph.name,
+        category: category ?? null,
+        maxIterations: graph.maxIterations,
+        inputName: graph.inputName ?? null,
+        entryPoint: graph.entryPoint,
+        edges: graph.edges,
+        nodes: graph.nodes.map((node) => ({ nodeId: node.nodeId, nodeType: node.nodeType, name: node.name, config: node.config })),
+        layout: graph.layout ?? null,
     }
 }
 
-/** Comparison key for JSON text: canonical when parseable, verbatim otherwise. */
-function jsonKey(raw: string): string {
-    return canonicalJson(raw) ?? raw
+/** A saved draft as the editor opens it, on the agent it is a draft of. */
+export function graphOfSnapshot(snapshot: AgentSnapshot, agent: Pick<AgentGraph, 'graphId' | 'isDefault'>): AgentGraph {
+    return {
+        graphId: agent.graphId,
+        name: snapshot.name,
+        isDefault: agent.isDefault,
+        entryPoint: snapshot.entryPoint,
+        maxIterations: snapshot.maxIterations,
+        ...(snapshot.inputName ? { inputName: snapshot.inputName } : {}),
+        edges: snapshot.edges,
+        ...(snapshot.layout ? { layout: snapshot.layout } : {}),
+        nodes: snapshot.nodes.map((node) => ({ ...node })),
+    }
 }
 
 /**
- * Diff the graph emitted by the visual editor against the loaded server state
- * into a partial PUT payload: only changed top-level fields, name/config
- * patches for existing nodes, addNodes for editor-created `new-*` nodes, and
- * removeNodeIds for nodes that disappeared.
+ * The category picked for a saved agent: the draft's pick, else the published one. Code is never
+ * a pick (a Coding agent step makes it), so it reads as Conversation.
  */
-export function diffGraphUpdate(
-    base: DefaultGraphResponse,
-    edited: AgentGraph
-): UpdateDefaultGraphRequest {
-    const payload: UpdateDefaultGraphRequest = {}
-    if (edited.name !== base.name) payload.name = edited.name
-    if ((edited.inputName ?? '') !== (base.inputName ?? '')) payload.inputName = edited.inputName ?? ''
-    if (edited.maxIterations !== base.maxIterations) payload.maxIterations = edited.maxIterations
-    if (edited.entryPoint !== base.entryPoint) payload.entryPoint = edited.entryPoint
-    if (jsonKey(edited.edges) !== jsonKey(base.edges)) payload.edges = edited.edges
-    if (edited.layout !== undefined && jsonKey(edited.layout) !== jsonKey(base.layout ?? '')) {
-        payload.layout = edited.layout
-    }
-
-    const baseById = new Map(base.nodes.map((node) => [node.nodeId, node]))
-    const nodePatches: UpdateDefaultGraphNodePatch[] = []
-    const addNodes: PublishDefaultGraphNode[] = []
-    for (const node of edited.nodes) {
-        if (node.nodeId.startsWith(TEMP_NODE_ID_PREFIX)) {
-            addNodes.push({
-                tempId: node.nodeId,
-                nodeType: node.nodeType,
-                name: node.name,
-                config: node.config,
-            })
-            continue
-        }
-        const baseNode = baseById.get(node.nodeId)
-        if (!baseNode) continue
-        const patch: UpdateDefaultGraphNodePatch = { nodeId: node.nodeId }
-        if (node.name !== baseNode.name) patch.name = node.name
-        if (jsonKey(node.config) !== jsonKey(baseNode.config)) patch.config = node.config
-        if (patch.name !== undefined || patch.config !== undefined) nodePatches.push(patch)
-    }
-    const editedIds = new Set(edited.nodes.map((node) => node.nodeId))
-    const removeNodeIds = base.nodes
-        .filter((node) => !editedIds.has(node.nodeId))
-        .map((node) => node.nodeId)
-
-    if (nodePatches.length > 0) payload.nodes = nodePatches
-    if (addNodes.length > 0) payload.addNodes = addNodes
-    if (removeNodeIds.length > 0) payload.removeNodeIds = removeNodeIds
-    return payload
+export function pickedCategoryOf(draftChoice: string | null, published: string | null | undefined): string {
+    const picked = draftChoice ?? published
+    return picked && picked !== 'CODE' ? picked : 'CONVERSATION'
 }

@@ -138,5 +138,10 @@ export function copyOf(agent: AgentResponse): CreateGraphAgentRequest {
     }
 }
 
+/** Where an agent's editor lives ('default': the conversation default's), its history at `/history` under it. */
+export function editorPathOf(kind: 'default' | 'agent', graphId: string): string {
+    return kind === 'default' ? '/default-agents/default-graph' : `/default-agents/agent/${encodeURIComponent(graphId)}`
+}
+
 /** Who made an agent, as the tiles say it. */
 export const createdByOf = (agent: AgentResponse) => (agent.isSystem ? 'System' : 'Admin account')

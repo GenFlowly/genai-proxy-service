@@ -1,0 +1,23 @@
+.picker {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px 0;
+    font-size: 0.75rem;
+    color: var(--color-text-muted);
+}
+
+.label {
+    flex-shrink: 0;
+}
+
+.select {
+    min-width: 0;
+    flex: 1 1 0;
+    padding: 3px 6px;
+    border: 1px solid var(--color-border-subtle);
+    border-radius: 6px;
+    background: var(--color-surface);
+    color: var(--color-text-primary);
+    font: inherit;
+}

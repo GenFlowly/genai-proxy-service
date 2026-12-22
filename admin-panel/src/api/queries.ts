@@ -8,6 +8,9 @@ import { SystemKeyKind } from '../models/systemApiKeys.models'
 import { getUsageRateCard } from '../services/usageRateCardService'
 import { listContentReports, ReportStatus } from '../services/reportsService'
 import { getCustomer, getCustomerUsage, getPaygoLimits, lookupCustomers } from '../services/customersService'
+import { AgentRef, getDraft, getVersion, getVersionHistory } from '../services/agentVersionsService'
+import { listHelpers } from '../services/helpersService'
+import { AgentSnapshot } from '../models/agentEditor.models'
 
 /** The model catalog refresh this session ran last: what it stored per vendor, or why it failed. */
 export interface CatalogRefreshResult {
@@ -28,6 +31,34 @@ export const queries = {
     defaultGraph: () => queryOptions({ queryKey: ['default-graph'], queryFn: getDefaultGraph }),
     agentGraph: (graphId: string) =>
         queryOptions({ queryKey: ['agent-graph', graphId], queryFn: () => getAgentGraph(graphId) }),
+    /**
+     * The admin's draft of an agent, read once each time its editor opens: the editor starts on
+     * it, and its autosave owns it from then on, so it is never refetched while open.
+     */
+    agentDraft: (agent: AgentRef) =>
+        queryOptions({
+            queryKey: ['agent-draft', agent.graphId, agent.system],
+            queryFn: () => getDraft<AgentSnapshot>(agent),
+            staleTime: Infinity,
+            gcTime: 0,
+        }),
+    /** An agent's versions, newest first, a page at a time, with the admin's draft. */
+    agentVersions: (agent: AgentRef) =>
+        infiniteQueryOptions({
+            queryKey: ['agent-versions', agent.graphId, agent.system],
+            queryFn: ({ pageParam }) => getVersionHistory(agent, pageParam),
+            initialPageParam: null as number | null,
+            getNextPageParam: (last) => last.nextBefore ?? undefined,
+        }),
+    /** One version as spec text; a version never changes. */
+    agentVersion: (agent: AgentRef, version: number) =>
+        queryOptions({
+            queryKey: ['agent-version', agent.graphId, agent.system, version],
+            queryFn: () => getVersion(agent, version),
+            staleTime: Infinity,
+        }),
+    /** The helper library System agents call, or the admin account's; a save or delete invalidates 'helpers'. */
+    helpers: (system: boolean) => queryOptions({ queryKey: ['helpers', system], queryFn: () => listHelpers(system) }),
     /** Also the provider catalog's display names, which change rarely. */
     vendorAllowlist: () =>
         queryOptions({ queryKey: ['vendor-allowlist'], queryFn: getVendorAllowlist, staleTime: 5 * 60_000 }),
