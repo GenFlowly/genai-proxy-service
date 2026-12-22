@@ -47,6 +47,14 @@ struct ActivityCompletedTurnTests {
         #expect(view.memoriesRecalled == 2)
     }
 
+    @Test func theReceiptShowsTimeMemoryAllSourcesAndCited() throws {
+        let tiles = ActivityFormat.receiptTiles(try Fixture("completed_six_searches").reduce())
+        #expect(tiles.map(\.id) == ["activity-tile-time", "activity-tile-memories", "activity-tile-sources", "activity-tile-cited"])
+        #expect(tiles.map(\.label) == ["Time", "Memory recalled", "All sources", "Cited"])
+        #expect(tiles.map(\.value) == ["22s", "16", "31", "6"])
+        #expect(tiles.map(\.sub) == [nil, "2 recalled · 14 core", nil, nil])
+    }
+
     @Test func timeSplitsIntoFivePhases() throws {
         let view = try Fixture("completed_six_searches").reduce()
         #expect(phaseMs(view) == ["memory": 400, "plan": 3100, "search": 10000, "reason": 6500, "answer": 2000])
@@ -152,6 +160,15 @@ struct ActivityLiveTurnTests {
         #expect(view.totalMs == 14300)
         #expect(phaseMs(view) == ["memory": 400, "plan": 3100, "search": 7900, "reason": 2900])
         #expect(view.phases.first { $0.running }?.id == .search)
+    }
+
+    @Test func citedWaitsForTheAnswer() throws {
+        let view = try Fixture("live_mid_turn").reduce(nowMs: 14300)
+        let cited = try #require(ActivityFormat.receiptTiles(view).last)
+        #expect(cited.id == "activity-tile-cited")
+        #expect(cited.value == "–")
+        #expect(cited.sub == "when answered")
+        #expect(ActivityFormat.receiptTiles(view)[2].value == "\(view.sourcesFound)")
     }
 
     @Test func runningRoundTicksOffOneQuery() throws {
@@ -663,7 +680,8 @@ struct ThinkingStringsTests {
         let strings = try String(contentsOf: repo.appendingPathComponent("IOS App/AI Wrapper/en.lproj/Localizable.strings"), encoding: .utf8)
         for key in ["steps.count_one", "steps.toolCalls_other", "steps.chipTo", "steps.samePrompt", "steps.cites",
                     "card.todosDone", "card.itsPrompt", "card.score", "lane.reasoning", "lane.barLabel",
-                    "reader.stepOf", "reader.hits", "reader.copyAll", "round.betterQuery", "tile.steps"] {
+                    "reader.stepOf", "reader.hits", "reader.copyAll", "round.betterQuery", "tile.steps",
+                    "tile.memoryRecalled", "tile.allSources", "tile.cited", "tile.citedPending"] {
             #expect(strings.contains("\"conversation.activity.\(key)\" = "), "missing conversation.activity.\(key)")
         }
         #expect(L("conversation.activity.lane.reasoning") == "Reasoning")

@@ -365,29 +365,16 @@ private struct ActivityReceipt: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            let searches = view.searchesMax.map { L("conversation.activity.tile.searchesOf", ["used": view.searchesUsed, "max": $0]) }
-                ?? "\(view.searchesUsed)"
-            let sourcesSub: String? = view.sourcesFound == 0 ? nil
-                : view.sourcesCited.map { L("conversation.activity.tile.sourcesCited", ["count": $0]) }
-                ?? (view.status == .live ? L("conversation.activity.tile.sourcesPending") : nil)
-            let toolCalls = ActivityFormat.toolCallCount(run)
+            let tiles = ActivityFormat.receiptTiles(view)
             VStack(spacing: ActivityTile.gridGap) {
-                HStack(spacing: ActivityTile.gridGap) {
-                    ActivityTile(label: L("conversation.activity.tile.time"),
-                                 value: ActivityFormat.duration(view.totalMs).isEmpty ? "–" : ActivityFormat.duration(view.totalMs),
-                                 sub: nil, identifier: "activity-tile-time")
-                    ActivityTile(label: L("conversation.activity.tile.steps"), value: "\(run.rows.count)",
-                                 sub: toolCalls > 0 ? L("conversation.activity.steps.toolCalls", ["count": toolCalls]) : nil,
-                                 identifier: "activity-tile-steps")
+                ForEach([0, 2], id: \.self) { first in
+                    HStack(spacing: ActivityTile.gridGap) {
+                        ForEach(tiles[first..<first + 2], id: \.id) { tile in
+                            ActivityTile(label: tile.label, value: tile.value, sub: tile.sub, identifier: tile.id)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: ActivityTile.gridGap) {
-                    ActivityTile(label: L("conversation.activity.tile.sources"), value: "\(view.sourcesFound)", sub: sourcesSub,
-                                 identifier: "activity-tile-sources")
-                    ActivityTile(label: L("conversation.activity.tile.searches"), value: searches, sub: nil,
-                                 identifier: "activity-tile-searches")
-                }
-                .fixedSize(horizontal: false, vertical: true)
             }
             let total = view.phases.reduce(0) { $0 + $1.ms }
             if let timeline = run.timeline {
