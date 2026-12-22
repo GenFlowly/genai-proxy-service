@@ -289,6 +289,11 @@ if (process.argv[2] === 'serve') {
     expect(runConfig({ level: 'edit_and_run', notesFile: 'n' })).toMatchObject({ agents: { 'unbiase-edit-and-run': { permissions: expect.arrayContaining([{ action: 'shell', resource: '*', effect: 'allow' }]) } } });
     expect(runConfig({ level: 'edit', notesFile: 'n' }).instructions).toEqual(['n']);
     expect(runConfig({ level: 'edit', notesFile: 'n', contextFile: '/run/context.md' }).instructions).toEqual(['n', '/run/context.md']);
+    expect(runConfig({ level: 'edit', notesFile: 'n', folderInstructions: '/repo/AGENTS.md', contextFile: '/run/context.md' }).instructions).toEqual(['n', '/repo/AGENTS.md', '/run/context.md']);
+    const withSkills = runConfig({ level: 'read', notesFile: 'n', skills: { dir: '/run/plugin/skills', names: ['probe', 'other'] } }) as { skills?: string[]; agents: Record<string, { permissions: { action: string; resource: string; effect: string }[] }> };
+    expect(withSkills.skills).toEqual(['/run/plugin/skills']);
+    expect(withSkills.agents['unbiase-read'].permissions).toEqual(expect.arrayContaining([{ action: 'skill', resource: 'probe', effect: 'allow' }, { action: 'skill', resource: 'other', effect: 'allow' }]));
+    expect(runConfig({ level: 'read', notesFile: 'n' })).not.toHaveProperty('skills');
     expect(fs.readdirSync(temp)).toEqual([]);
   });
 

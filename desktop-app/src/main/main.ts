@@ -218,6 +218,13 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       snapshot: snapshotLearned,
       check: (dir, before, jobId) => describeLearned(checkLearnedNotes(agentDataStore, dir, before as ReturnType<typeof snapshotLearned>, jobId)),
     },
+    skillsFor: (folder) => {
+      const record = agentDataStore.workspace(folder);
+      return [
+        ...agentDataStore.listSkills(path.join(record.dir, 'skills')).map((name) => ({ name, source: path.join(record.dir, 'skills', name) })),
+        ...agentDataStore.listSkills(path.join(agentDataStore.global.dir, 'skills')).map((name) => ({ name, source: path.join(agentDataStore.global.dir, 'skills', name) })),
+      ];
+    },
     recordRun: (job, folder, agent) => new RunRecorder(agentDataStore, agentDataStore.workspace(folder, job.settings.workspace), { jobId: job.jobId, agent, prompt: job.prompt, startedAt: new Date() }),
     mcp: async (job) => McpHost.start({
       runnerId,

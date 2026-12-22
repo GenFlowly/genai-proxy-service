@@ -79,6 +79,12 @@ describe('Codex: the command line', () => {
   it('tells the agent its level in words, so it answers within it', () => {
     for (const level of ['read', 'edit', 'edit_and_run'] as const) {
       expect(value(codexArgs({ prompt: 'p', folder: '/tmp', level }, home), 'developer_instructions')).toBe(JSON.stringify(LEVEL_NOTES[level]));
+      const skillsRun = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-skills-'));
+      fs.mkdirSync(path.join(skillsRun, 'probe'), { recursive: true });
+      fs.writeFileSync(path.join(skillsRun, 'probe', 'SKILL.md'), '---\nname: probe\n---\nSay PROBE-OK.');
+      const withSkills = value(codexArgs({ prompt: 'p', folder: '/tmp', level, skills: { dir: skillsRun, names: ['probe'] } }, home), 'developer_instructions')!;
+      expect(JSON.parse(withSkills)).toBe(`${LEVEL_NOTES[level]}\n\n## Skills for this run\n\nEach skill below says when it applies and what to do. Use one when the task matches it.\n\n### probe\n---\nname: probe\n---\nSay PROBE-OK.`);
+      fs.rmSync(skillsRun, { recursive: true, force: true });
       const learned = `${home}/Library/Application Support/Unbiase Code/agent-data/workspaces/x/memory/learned`;
       const profile = permissionProfile(level, home, '/tmp', learned) as { filesystem: Record<string, string> };
       expect(profile.filesystem[learned]).toBe(level === 'read' ? undefined : 'write');

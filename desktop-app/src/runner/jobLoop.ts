@@ -104,6 +104,8 @@ export interface JobLoopOptions {
   contextPack?: (folder: string, budget: number | undefined) => ContextForRun | null;
   learned?: LearnedNotes;
   recordRun?: (job: Job, folder: string, agent: string) => RunRecord;
+  /** The skills the run gets, the folder's first, then the global ones: each a folder with a SKILL.md. */
+  skillsFor?: (folder: string) => { name: string; source: string }[];
   sleep?: (ms: number) => Promise<void>;
   waitSec?: number;
 }
@@ -290,7 +292,9 @@ export class JobLoop {
     };
     const mcp = await this.mcpFor(job);
     const learnedDir = level !== 'read' && this.options.learned ? this.options.learned.dir(folder) : null;
-    const context = this.contextFor(job, folder, adapter, learnedDir);
+    const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-run-'));
+    const context = this.contextFor(job, folder, adapter, learnedDir, runDir);
+    const skills = this.skillsInto(job, folder, runDir);
     const learnedBefore = learnedDir ? this.options.learned!.snapshot(learnedDir) : null;
     const record = this.recordFor(job, folder, adapter.name);
     const push = (event: AgentEvent) => {
@@ -303,11 +307,13 @@ export class JobLoop {
         push({ type: 'message', text: `The MCP server ${left.name} is left out of this run: ${left.reason}.` });
       }
       if (context?.description) push({ type: 'message', text: context.description });
+      if (skills) push({ type: 'message', text: `Skills from the agent data folder: ${skills.names.join(', ')}.` });
       const run = await adapter.start({
         prompt: job.prompt, folder, model: settings.model ?? undefined, level,
         ...(mcp && { mcp: { dir: mcp.dir, servers: mcp.servers } }),
         ...(context && { context: { dir: context.dir, file: context.file, text: context.text } }),
         ...(learnedDir && { learnedDir }),
+        ...(skills && { skills }),
       });
       current.run = run;
       if (current.ending) await run.stop();
@@ -319,7 +325,7 @@ export class JobLoop {
     } finally {
       // The CLI's MCP setup, the sockets and the local servers go with the run, however it ended.
       await mcp?.close().catch(() => this.options.log('mcp close failed', { jobId: job.jobId }));
-      if (context) fs.rmSync(context.dir, { recursive: true, force: true });
+      fs.rmSync(runDir, { recursive: true, force: true });
     }
     if (learnedDir && learnedBefore !== null) {
       try {
@@ -401,19 +407,37 @@ export class JobLoop {
    * The context pack, and at the levels that may write, the note about keeping learned notes, in a
    * folder of the run's own; null when there is nothing to give or it can't be built.
    */
-  private contextFor(job: Job, folder: string, adapter: Adapter, learnedDir: string | null): (ContextForRun & { dir: string; file: string }) | null {
+  private contextFor(job: Job, folder: string, adapter: Adapter, learnedDir: string | null, dir: string): (ContextForRun & { dir: string; file: string }) | null {
     try {
       const pack = this.options.contextPack?.(folder, adapter.contextBudget) ?? null;
       const learned = learnedDir ? this.options.learned!.instruction(learnedDir) : null;
       if (!pack && !learned) return null;
       const text = [pack?.text.trimEnd(), learned].filter(Boolean).join('\n\n') + '\n';
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-run-'));
       const file = path.join(dir, 'context.md');
       fs.writeFileSync(file, text, { mode: 0o600 });
       this.options.log('context pack written', { jobId: job.jobId, characters: text.length, learned: !!learned });
       return { text, description: pack?.description ?? '', dir, file };
     } catch (error) {
       this.options.log('context pack failed', { jobId: job.jobId, message: (error as Error).message });
+      return null;
+    }
+  }
+
+  /** The run's skills, copied into the run folder in a plugin layout, so a run can't change the store's copy. */
+  private skillsInto(job: Job, folder: string, runDir: string): { dir: string; names: string[] } | null {
+    try {
+      const found = this.options.skillsFor?.(folder) ?? [];
+      if (!found.length) return null;
+      const dir = path.join(runDir, 'plugin', 'skills');
+      const names: string[] = [];
+      for (const skill of found) {
+        if (names.includes(skill.name) || !/^[A-Za-z0-9][\w.-]{0,63}$/.test(skill.name)) continue;
+        fs.cpSync(skill.source, path.join(dir, skill.name), { recursive: true, dereference: false, filter: (source) => !fs.lstatSync(source).isSymbolicLink() });
+        names.push(skill.name);
+      }
+      return names.length ? { dir, names } : null;
+    } catch (error) {
+      this.options.log('skills not copied', { jobId: job.jobId, message: (error as Error).message });
       return null;
     }
   }

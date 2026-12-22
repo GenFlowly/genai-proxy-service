@@ -231,6 +231,27 @@ describe('the context pack (UA-391)', () => {
     }
   });
 
+  it('copies the folder\'s skills into the run folder in a plugin layout, names them, and leaves the store\'s copy alone', async () => {
+    const source = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-src-'));
+    fs.mkdirSync(path.join(source, 'probe'));
+    fs.writeFileSync(path.join(source, 'probe', 'SKILL.md'), 'skill');
+    fs.symlinkSync('/etc/hosts', path.join(source, 'probe', 'outside'));
+    const t = setup([job()], {}, {}, { skillsFor: () => [{ name: 'probe', source: path.join(source, 'probe') }, { name: 'probe', source: '/dup' }, { name: '../bad', source: '/x' }] });
+    try {
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      const skills = t.starts[0].skills!;
+      expect(skills.names).toEqual(['probe']);
+      expect(skills.dir.endsWith(path.join('plugin', 'skills'))).toBe(true);
+      expect(fs.existsSync(skills.dir)).toBe(false);
+      expect(t.events.job_1.some((e) => e.text === 'Skills from the agent data folder: probe.')).toBe(true);
+      expect(fs.existsSync(path.join(source, 'probe', 'SKILL.md'))).toBe(true);
+    } finally {
+      t.cleanup();
+      fs.rmSync(source, { recursive: true, force: true });
+    }
+  });
+
   it('gives a Read only run no learned folder and no note about it', async () => {
     const t = setup([job({}, { maxLevel: 'read' })], {}, { approval: { level: 'read', remember: 'run', servers: [] } }, {
       learned: { dir: () => '/never', instruction: () => 'never', snapshot: () => null, check: () => 'never' },

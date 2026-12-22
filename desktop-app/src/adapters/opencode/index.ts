@@ -92,6 +92,10 @@ export interface RunConfigOptions {
   notesFile: string;
   /** The context pack's file, read as instructions after the note. */
   contextFile?: string;
+  /** The folder's own AGENTS.md or CLAUDE.md. */
+  folderInstructions?: string;
+  /** The run's skills: the folder they are in, and their names, each allowed by name. */
+  skills?: { dir: string; names: string[] };
   servers?: McpStdioServer[];
   maxTurns?: number;
 }
@@ -119,7 +123,7 @@ export function runConfig(options: RunConfigOptions): Record<string, unknown> {
     share: 'disabled',
     formatter: false,
     lsp: false,
-    instructions: [options.notesFile, ...(options.contextFile ? [options.contextFile] : [])],
+    instructions: [options.notesFile, ...(options.folderInstructions ? [options.folderInstructions] : []), ...(options.contextFile ? [options.contextFile] : [])],
     default_agent: agent,
     agents: {
       [agent]: {
@@ -131,6 +135,8 @@ export function runConfig(options: RunConfigOptions): Record<string, unknown> {
           ...LEVEL_TOOLS[options.level].map((tool) => rule(tool, 'allow')),
           // The job's servers were chosen in our app, so their tools run without asking, at any level.
           ...servers.map((server) => rule(`${server.name}_*`, 'allow')),
+          // The run's skills by name: OpenCode's own skills stay hidden behind the deny.
+          ...(options.skills?.names ?? []).map((name) => rule('skill', 'allow', name)),
         ],
       },
     },
@@ -141,6 +147,7 @@ export function runConfig(options: RunConfigOptions): Record<string, unknown> {
       rule('experimental.permission.save', 'deny'),
     ],
     ...(servers.length && { mcp: mcpConfig(servers) }),
+    ...(options.skills?.names.length && { skills: [options.skills.dir] }),
   };
 }
 
@@ -347,7 +354,9 @@ export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: 
         fs.writeFileSync(clientSandbox, clientProfile({ clientDir: path.join(runDir, CLIENT_FOLDER), home, serverPort: port }), { mode: 0o600 });
         // The server's password, new for each run: the client needs it, and OpenCode's server takes it from here only.
         const password = crypto.randomBytes(32).toString('base64url');
-        const config = runConfig({ level: start.level, notesFile, contextFile: start.context?.file, servers: start.mcp?.servers, maxTurns: start.maxTurns });
+        // OPENCODE_DISABLE_PROJECT_CONFIG also drops the folder's own AGENTS.md, so it is named here, as OpenCode would.
+        const folderInstructions = ['AGENTS.md', 'CLAUDE.md'].map((name) => path.join(start.folder, name)).find((file) => fs.existsSync(file));
+        const config = runConfig({ level: start.level, notesFile, contextFile: start.context?.file, folderInstructions, skills: start.skills, servers: start.mcp?.servers, maxTurns: start.maxTurns });
         const base = cliEnv(searchPath, passEnv);
         try {
           server = await startServer(SANDBOX_EXEC, ['-f', profile, file, 'serve', '--stdio', '--port', String(port)], {

@@ -151,8 +151,35 @@ export function mcpOverride(servers: McpStdioServer[]): string[] {
   }])))}`];
 }
 
+/** How much skill text Codex gets inlined; it has no way to read a skill at Edit files. */
+export const SKILLS_TEXT_CAP = 8_000;
+
+/**
+ * The run's skills as text in the developer instructions (UA-393): Codex only reads a SKILL.md
+ * with a shell command, which Edit files hasn't, and its skill folders can't be pointed elsewhere.
+ */
+export function skillsText(start: StartOptions): string {
+  if (!start.skills?.names.length) return '';
+  const parts = ['## Skills for this run', 'Each skill below says when it applies and what to do. Use one when the task matches it.'];
+  let used = parts.join('\n').length;
+  for (const name of start.skills.names) {
+    let text: string;
+    try {
+      text = fs.readFileSync(path.join(start.skills.dir, name, 'SKILL.md'), 'utf8').trim();
+    } catch {
+      continue;
+    }
+    const piece = `### ${name}\n${text}`;
+    if (used + piece.length > SKILLS_TEXT_CAP) break;
+    parts.push(piece);
+    used += piece.length;
+  }
+  return parts.length > 2 ? parts.join('\n\n') : '';
+}
+
 export function codexArgs(start: StartOptions, home = os.homedir()): string[] {
   const { model, effort } = modelAndEffort(start.model);
+  const instructions = [LEVEL_NOTES[start.level], start.context?.text, skillsText(start)].filter(Boolean).join('\n\n');
   return [
     'exec', '--json',
     ...ISOLATED,
@@ -165,7 +192,7 @@ export function codexArgs(start: StartOptions, home = os.homedir()): string[] {
     '-c', `permissions.${PROFILE}=${toml(permissionProfile(start.level, home, start.folder, start.learnedDir))}`,
     ...LEVEL_FLAGS[start.level],
     ...mcpOverride(start.mcp?.servers ?? []),
-    '-c', `developer_instructions=${toml(start.context ? `${LEVEL_NOTES[start.level]}\n\n${start.context.text}` : LEVEL_NOTES[start.level])}`,
+    '-c', `developer_instructions=${toml(instructions)}`,
     ...(model ? ['-m', model] : []),
     ...(effort ? ['-c', `model_reasoning_effort=${toml(effort)}`] : []),
     '-C', start.folder,

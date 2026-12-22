@@ -5,6 +5,9 @@ import type { AgentDataStore } from './store';
 
 /** The most a learned note may be. */
 export const LEARNED_NOTE_MAX_BYTES = 4_096;
+/** Claude Code's own index of its memory folder: no frontmatter, and allowed more room. */
+const INDEX_NOTE = 'MEMORY.md';
+const INDEX_MAX_BYTES = 16_384;
 /** Strings that make a note look like it carries a key; such a note is kept aside. */
 const SECRET_SHAPES = [/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/, /\b(sk|ghp|gho|glsa|glpat|xox[abpr]|AKIA)[-_][A-Za-z0-9_-]{8,}/, /-----BEGIN [A-Z ]*PRIVATE KEY-----/, /\b[a-f0-9]{40,}\b/i];
 
@@ -71,13 +74,14 @@ export function checkLearnedNotes(store: AgentDataStore, dir: string, before: Le
       aside(name, 'not markdown');
       continue;
     }
-    if (stat.size > LEARNED_NOTE_MAX_BYTES) {
+    const index = name === INDEX_NOTE;
+    if (stat.size > (index ? INDEX_MAX_BYTES : LEARNED_NOTE_MAX_BYTES)) {
       aside(name, 'too long');
       continue;
     }
     const text = fs.readFileSync(file, 'utf8');
     const { frontmatter, body } = parseNote(text);
-    if (!frontmatter?.fields.name || !frontmatter.fields.description || !body.trim()) {
+    if (!index && (!frontmatter?.fields.name || !frontmatter.fields.description || !body.trim())) {
       aside(name, 'no name, description or text');
       continue;
     }
@@ -85,7 +89,7 @@ export function checkLearnedNotes(store: AgentDataStore, dir: string, before: Le
       aside(name, 'looks like it holds a key');
       continue;
     }
-    store.writeNote(dir, text, { vendor: 'unbiase', path: `run ${jobId}` }, { fileName: name });
+    if (!index) store.writeNote(dir, text, { vendor: 'unbiase', path: `run ${jobId}` }, { fileName: name });
     outcome.kept.push(name);
   }
   return outcome;

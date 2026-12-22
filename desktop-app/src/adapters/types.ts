@@ -67,6 +67,11 @@ export interface StartOptions {
    * Given at Edit files and above; the adapter allows writes there and nowhere else new.
    */
   learnedDir?: string;
+  /**
+   * Skills from the agent data folder for this run (UA-393): `dir` holds one `<name>/SKILL.md`
+   * folder per skill, copied for the run, inside a plugin layout (`dir`'s parent is the plugin root).
+   */
+  skills?: { dir: string; names: string[] };
 }
 
 export interface Usage {

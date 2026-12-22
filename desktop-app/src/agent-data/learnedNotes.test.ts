@@ -36,8 +36,9 @@ describe('learned notes', () => {
     write('big.md', `---\nname: big\ndescription: too long\n---\n${'x'.repeat(5_000)}\n`);
     write('bare.md', 'No frontmatter here.\n');
     write('key.md', '---\nname: key\ndescription: oops\n---\nToken: ghp_abcdefghijklmnopqrstuvwxyz0123456789\n');
+    write('MEMORY.md', '# Memory Index\n\n- [Ports](ports.md) — dev ports\n');
     const outcome = checkLearnedNotes(store, dir, before, 'job_9');
-    expect(outcome.kept).toEqual(['ports.md']);
+    expect(outcome.kept).toEqual(['MEMORY.md', 'ports.md']);
     expect(outcome.quarantined.map((q) => [q.name, q.reason]).sort()).toEqual([
       ['bare.md', 'no name, description or text'],
       ['big.md', 'too long'],
@@ -47,8 +48,8 @@ describe('learned notes', () => {
     expect(fs.readFileSync(path.join(dir, 'ports.md'), 'utf8')).toContain('source: unbiase run job_9');
     expect(fs.readdirSync(path.join(dir, 'quarantine'))).toHaveLength(4);
     expect(fs.existsSync(path.join(dir, 'old.md'))).toBe(true);
-    expect(store.listNotes(dir).map((n) => n.name)).toEqual(['dev-ports', 'old']);
-    expect(describeLearned(outcome)).toBe('Notes for next time: 1 learned note kept, 4 set aside (bare.md: no name, description or text; big.md: too long; key.md: looks like it holds a key; notes.txt: not markdown).');
+    expect(store.listNotes(dir).map((n) => n.name)).toEqual(['MEMORY', 'dev-ports', 'old']);
+    expect(describeLearned(outcome)).toBe('Notes for next time: 2 learned notes kept, 4 set aside (bare.md: no name, description or text; big.md: too long; key.md: looks like it holds a key; notes.txt: not markdown).');
   });
 
   it('says nothing when the run wrote nothing, and a changed old note is checked again', () => {
