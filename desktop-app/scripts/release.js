@@ -3,7 +3,8 @@
  * Developer ID under the hardened runtime, notarized and stapled. In out/release/ it puts the app in
  * Unbiase Code-<version>.dmg, signed, notarized and stapled, which people download, and in
  * Unbiase Code-<version>.zip, which the app's updater installs from. Then checks both the way
- * Gatekeeper will.
+ * Gatekeeper will. A development release is Unbiase Code Dev.app, in Unbiase Code Dev-<version>.dmg
+ * and .zip.
  *
  *   node scripts/release.js [production|development] [--unsigned | --require-signed]
  *
@@ -17,10 +18,10 @@ const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { packageApp, TEAM_ID, MINIMUM_MACOS, FUSES, bundleId } = require('./package');
+const { packageApp, TEAM_ID, MINIMUM_MACOS, FUSES, bundleId, appName } = require('./package');
 
 const ROOT = path.join(__dirname, '..');
-const { productName, version } = require(path.join(ROOT, 'package.json'));
+const { version } = require(path.join(ROOT, 'package.json'));
 
 function run(command, args, options = {}) {
   return execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...options });
@@ -46,9 +47,10 @@ function notarizeCredentials(env = process.env) {
   return { appleApiKey: APPLE_API_KEY, appleApiKeyId: APPLE_API_KEY_ID, appleApiIssuer: APPLE_API_ISSUER };
 }
 
-/** The release's files in out/release/, named by version; the bucket keeps them under <version>/. */
-function releaseFiles(releaseVersion = version) {
-  return { zip: `${productName}-${releaseVersion}.zip`, dmg: `${productName}-${releaseVersion}.dmg` };
+/** The release's files in out/release/, named by the target's app and the version; the bucket keeps them under <version>/. */
+function releaseFiles(releaseVersion = version, target = 'production') {
+  const name = appName(target);
+  return { zip: `${name}-${releaseVersion}.zip`, dmg: `${name}-${releaseVersion}.dmg` };
 }
 
 /** The app zipped the way Squirrel.Mac installs it: the .app at the top, its metadata kept. */
@@ -64,7 +66,7 @@ function makeDmg(app, dmg) {
     run('ditto', [app, path.join(staging, path.basename(app))]);
     fs.symlinkSync('/Applications', path.join(staging, 'Applications'));
     fs.rmSync(dmg, { force: true });
-    run('hdiutil', ['create', '-volname', productName, '-srcfolder', staging, '-ov', '-format', 'UDZO', '-fs', 'HFS+', dmg]);
+    run('hdiutil', ['create', '-volname', path.basename(app, '.app'), '-srcfolder', staging, '-ov', '-format', 'UDZO', '-fs', 'HFS+', dmg]);
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
   }
@@ -92,11 +94,11 @@ function plistKey(app, name) {
 }
 
 /** Unpacks the ZIP the way the updater will, then checks the app in it: its version, signature and ticket. */
-function verifyZip({ zip, unsigned, unnotarized }) {
+function verifyZip({ zip, name, unsigned, unnotarized }) {
   const unpacked = fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-zip-'));
-  const app = path.join(unpacked, `${productName}.app`);
+  const app = path.join(unpacked, `${name}.app`);
   try {
-    const unzips = check(`the ZIP unpacks to ${productName}.app ${version}`, null, () => {
+    const unzips = check(`the ZIP unpacks to ${name}.app ${version}`, null, () => {
       run('ditto', ['-x', '-k', zip, unpacked]);
       const shown = plistKey(app, 'CFBundleShortVersionString');
       if (shown !== version) throw new Error(`its CFBundleShortVersionString is ${shown}, not ${version}`);
@@ -118,15 +120,16 @@ function verify({ app, dmg, zip, target, signed, notarized }) {
   const key = (name) => plistKey(app, name);
   const unsigned = signed ? null : 'not signed';
   const unnotarized = notarized ? null : 'not notarized';
+  const name = appName(target);
   return [
     check('universal: arm64 and x86_64', null, () => {
-      const archs = run('lipo', ['-archs', path.join(app, 'Contents', 'MacOS', productName)]).trim();
+      const archs = run('lipo', ['-archs', path.join(app, 'Contents', 'MacOS', name)]).trim();
       if (!/arm64/.test(archs) || !/x86_64/.test(archs)) throw new Error(`archs: ${archs}`);
       return archs;
     }),
     check('manifest', null, () => {
       const expected = {
-        CFBundleName: productName, CFBundleIdentifier: bundleId(target), CFBundleShortVersionString: version,
+        CFBundleName: name, CFBundleIdentifier: bundleId(target), CFBundleShortVersionString: version,
         LSApplicationCategoryType: 'public.app-category.developer-tools', LSMinimumSystemVersion: MINIMUM_MACOS,
         ITSAppUsesNonExemptEncryption: 'false', ElectronTeamID: TEAM_ID,
       };
@@ -154,7 +157,7 @@ function verify({ app, dmg, zip, target, signed, notarized }) {
     check('Gatekeeper accepts the DMG (spctl)', unnotarized, () =>
       run('spctl', ['--assess', '--type', 'open', '--context', 'context:primary-signature', '-vv', dmg], { stdio: ['ignore', 'pipe', 'pipe'] })),
     check('ticket stapled to the DMG', unnotarized, () => run('xcrun', ['stapler', 'validate', dmg])),
-    ...verifyZip({ zip, unsigned, unnotarized }),
+    ...verifyZip({ zip, name, unsigned, unnotarized }),
   ];
 }
 
@@ -178,10 +181,10 @@ async function main() {
     sign: identity && { identity },
     notarize: credentials,
   });
-  const app = path.join(appDir, `${productName}.app`);
+  const app = path.join(appDir, `${appName(target)}.app`);
   const releaseDir = path.join(ROOT, 'out', 'release');
   fs.mkdirSync(releaseDir, { recursive: true });
-  const files = releaseFiles();
+  const files = releaseFiles(version, target);
   const zip = path.join(releaseDir, files.zip);
   const dmg = path.join(releaseDir, files.dmg);
   // packageApp has stapled the app, so the ZIP carries the ticket.

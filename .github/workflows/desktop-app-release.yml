@@ -2,7 +2,7 @@ name: Desktop app release
 
 # Releases Unbiase Code to one stage: a universal app, signed with our Developer ID, notarized and
 # stapled, as Unbiase Code-<version>.dmg (the download) and Unbiase Code-<version>.zip (what the
-# app's updater installs). Both go to the stage's desktop releases bucket (the S3 stack's
+# app's updater installs); development's app is Unbiase Code Dev, in Unbiase Code Dev-<version>.*. Both go to the stage's desktop releases bucket (the S3 stack's
 # DesktopReleasesBucketName output) under <version>/, and then the release is added to
 # releases.json at the bucket's root, which the proxy reads to offer the update. The version is
 # desktop-app/package.json's, and its notes and minimum version come from
@@ -100,8 +100,8 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="$(node -p "require('./package.json').version")"
-          ZIP="$(node -p "require('./scripts/release.js').releaseFiles().zip")"
-          DMG="$(node -p "require('./scripts/release.js').releaseFiles().dmg")"
+          ZIP="$(node -p "require('./scripts/release.js').releaseFiles(undefined, process.env.TARGET).zip")"
+          DMG="$(node -p "require('./scripts/release.js').releaseFiles(undefined, process.env.TARGET).dmg")"
           BUCKET="$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-S3Stack \
             --query "Stacks[0].Outputs[?OutputKey=='DesktopReleasesBucketName'].OutputValue" --output text)"
           if [ -z "$BUCKET" ] || [ "$BUCKET" = "None" ]; then

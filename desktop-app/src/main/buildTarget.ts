@@ -17,3 +17,12 @@ export function readBuildTarget(distDir: string, isPackaged: boolean, readFile =
     return fallback;
   }
 }
+
+/**
+ * The name the app runs under for a target: production's is the product name, the others add Dev
+ * or Local. Its profile, logs folder and the Keychain item that locks its secrets are named after
+ * it, so builds for different targets on one Mac share none of them.
+ */
+export function targetAppName(productName: string, target: BuildTarget): string {
+  return target === 'production' ? productName : `${productName} ${target === 'development' ? 'Dev' : 'Local'}`;
+}

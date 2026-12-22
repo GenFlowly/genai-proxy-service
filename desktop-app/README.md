@@ -27,6 +27,10 @@ The window shows the live web app, unchanged. The page gets no access to the Mac
 | `npm run release` | The release: a universal app, signed, notarized and stapled, in `out/release/Unbiase Code-<version>.dmg` and `Unbiase Code-<version>.zip`. See Releasing. |
 | `npm run release:check` | The same build unsigned, with the checks that don't need a signature (CI runs it). |
 
+### One Mac, several builds
+
+Each build target runs under its own name: **Unbiase Code** for production, **Unbiase Code Dev** for development and **Unbiase Code Local** for a local build or `npm start` (`targetAppName` in `src/main/buildTarget.ts`, `appName` in `scripts/package.js`). The bundle is named after it, so a development build installs next to the production one, and so are its profile (`~/Library/Application Support/<name>`), its logs (`~/Library/Logs/<name>`) and the Keychain item that locks its secrets (`<name> Safe Storage`). Builds share none of them, and switching between them asks for no Keychain access. A profile given with `--user-data-dir` keeps its logs in its own `logs` folder.
+
 ## The runner
 
 The runner takes coding jobs for this Mac. It lives in the main process (`src/runner/`).
@@ -34,7 +38,7 @@ The runner takes coding jobs for this Mac. It lives in the main process (`src/ru
 - **Sign-in:** it uses the window's session. It keeps the latest bearer token the page sends to our API, in memory only (`TokenCapture`). Our API's 401, or signing out through Auth0, signs it out.
 - **Connection:** it registers once signed in, then sends a heartbeat every 15 s. When the server can't be reached it retries after 1, 2, 4… up to 60 s, with no restart (`Runner`).
 - **Menu bar:** the logo shows whether it's signed out, connected, offline, running a job, or needs an update to run jobs (see Updates). Its menu has Show Unbiase Code, Open Build, Preferences…, Open Logs Folder and Quit Unbiase Code. Closing the window leaves the app running here, runner and all; Quit, from this menu or the app menu, ends it.
-- **Log:** `~/Library/Logs/Unbiase Code/runner.log` records what it did. It never contains a token, a prompt or a file's contents; every line is scrubbed of tokens anyway.
+- **Log:** `~/Library/Logs/Unbiase Code/runner.log` (or the Dev or Local build's own folder) records what it did. It never contains a token, a prompt or a file's contents; every line is scrubbed of tokens anyway.
 
 ## Updates
 
@@ -111,8 +115,8 @@ Unbiase Code ships outside the Mac App Store, as a DMG signed with our Developer
 
 A version already released, one below the current release, missing notes or a minimum above the version stops the run at its first job, on Linux, before a Mac is taken. Otherwise it builds, signs, notarizes and checks the app, keeps the DMG and the ZIP as the run's artifact, and publishes to that stage's desktop releases bucket (`DesktopReleasesBucketName`, an output of the S3 stack):
 
-- `<version>/Unbiase Code-<version>.dmg`, the download;
-- `<version>/Unbiase Code-<version>.zip`, what the app's updater installs;
+- `<version>/Unbiase Code-<version>.dmg`, the download (`Unbiase Code Dev-<version>.dmg` on development);
+- `<version>/Unbiase Code-<version>.zip`, what the app's updater installs (`Unbiase Code Dev-<version>.zip`);
 - `releases.json` at the root, last, with the release first in its list (`scripts/manifest.js`). A failed upload therefore never offers a release.
 
 The proxy reads `releases.json`, and apps below the new version show a toast with the notes. Nothing installs until the person taps Update.

@@ -1,6 +1,8 @@
 import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
+import { BUILD_TARGETS } from '../src/main/config';
+import { targetAppName } from '../src/main/buildTarget';
 
 interface PackagerOptions {
   [key: string]: unknown;
@@ -17,15 +19,16 @@ const packaging = require('../scripts/package.js') as {
   packagerOptions(target: string, options?: Record<string, unknown>): PackagerOptions;
   FUSES: Record<string, boolean>;
   bundleId(target: string): string;
+  appName(target: string): string;
   ENTITLEMENTS: string;
   TEAM_ID: string;
 };
 const release = require('../scripts/release.js') as {
   pickIdentity(output: string, team?: string): string | null;
   notarizeCredentials(env: Record<string, string | undefined>): Record<string, string> | null;
-  releaseFiles(version?: string): { zip: string; dmg: string };
+  releaseFiles(version?: string, target?: string): { zip: string; dmg: string };
 };
-const { version } = require('../package.json') as { version: string };
+const { version, productName } = require('../package.json') as { version: string; productName: string };
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const NOW = new Date('2026-12-12T00:00:00Z');
@@ -107,6 +110,22 @@ describe("the release's files", () => {
 
   it("default to package.json's version", () => {
     expect(release.releaseFiles()).toEqual({ zip: `Unbiase Code-${version}.zip`, dmg: `Unbiase Code-${version}.dmg` });
+  });
+
+  it("carry a development release's own name", () => {
+    expect(release.releaseFiles('0.2.1', 'development')).toEqual({ zip: 'Unbiase Code Dev-0.2.1.zip', dmg: 'Unbiase Code Dev-0.2.1.dmg' });
+  });
+});
+
+describe("each target's name", () => {
+  it.each(BUILD_TARGETS)('%s: the bundle is named as the running app names itself', (target) => {
+    expect(packaging.appName(target)).toBe(targetAppName(productName, target));
+    expect(packaging.packagerOptions(target).name).toBe(packaging.appName(target));
+  });
+
+  it('lets a development build install next to the production one', () => {
+    expect(new Set(BUILD_TARGETS.map((target) => packaging.packagerOptions(target).name)).size).toBe(BUILD_TARGETS.length);
+    expect(packaging.packagerOptions('production').name).toBe('Unbiase Code');
   });
 });
 

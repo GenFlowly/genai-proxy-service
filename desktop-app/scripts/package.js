@@ -50,6 +50,15 @@ function bundleId(target) {
 }
 
 /**
+ * The app's name for a target, as src/main/buildTarget.ts's targetAppName gives it (a test checks
+ * they agree): the bundle, its executable and the release's files are named after it, so a
+ * development build installs next to the production one.
+ */
+function appName(target) {
+  return { production: productName, development: `${productName} Dev`, local: `${productName} Local` }[target];
+}
+
+/**
  * The options @electron/packager builds with: the app's manifest (Info.plist), what goes in it,
  * and, for a release, how it's signed and notarized.
  *   arch    'universal' for a release, else this Mac's.
@@ -60,7 +69,7 @@ function bundleId(target) {
 function packagerOptions(target, { arch = process.arch, build, sign, notarize, now = new Date() } = {}) {
   return {
     dir: ROOT,
-    name: productName,
+    name: appName(target),
     out: path.join(ROOT, 'out', target),
     overwrite: true,
     platform: 'darwin',
@@ -112,7 +121,7 @@ async function packageApp(target, options) {
   }
 }
 
-module.exports = { TARGETS, TEAM_ID, MINIMUM_MACOS, ENTITLEMENTS, FUSES, bundleId, packagerOptions, packageApp };
+module.exports = { TARGETS, TEAM_ID, MINIMUM_MACOS, ENTITLEMENTS, FUSES, bundleId, appName, packagerOptions, packageApp };
 
 if (require.main === module) {
   packageApp(process.argv[2] || 'development')
