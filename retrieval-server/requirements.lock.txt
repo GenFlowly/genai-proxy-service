@@ -446,7 +446,7 @@ pyjwt==2.15.1
     # via mcp
 pymilvus==3.0.2
     # via -r requirements.txt
-pypdf==6.21.4
+pypdf==7.2.0
     # via xhtml2pdf
 pypdfium2==5.14.0
     # via
