@@ -8,9 +8,10 @@ name: Desktop app release
 # desktop-app/package.json's, and its notes and minimum version come from
 # desktop-app/release-notes.json unless the run gives its own.
 #
-# A push to development that changes either file releases to development, when the version isn't
-# released there yet; one that leaves the version alone (a dependency bump) ends at the check.
-# Production is only ever released by hand, from the Actions tab.
+# A push to development that changes either file releases to development, and a push to main (a
+# merged development → main PR) releases to production, each when the version isn't released
+# there yet; a push that leaves the version alone (a dependency bump) ends at the check. A run
+# from the Actions tab picks its stage, and can release again after a failure.
 #
 # Secrets (organization secrets, named like the iOS release's):
 #   MAC_DEVELOPER_ID_CERT_P12        the "Developer ID Application" certificate and key, .p12, base64
@@ -21,7 +22,7 @@ name: Desktop app release
 # and the target environment's AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, as the deploys use.
 on:
   push:
-    branches: [development]
+    branches: [development, main]
     paths:
       - desktop-app/package.json
       - desktop-app/release-notes.json
@@ -47,14 +48,15 @@ permissions:
   contents: read
 
 # One release per stage at a time, so two runs can't both rewrite releases.json. A push has no
-# inputs, and releases to development.
+# inputs: main releases to production, development to development. The same expression names the
+# stage in `environment:` below, which can't read `env`.
 concurrency:
-  group: desktop-app-release-${{ inputs.target || 'development' }}
+  group: desktop-app-release-${{ inputs.target || (github.ref_name == 'main' && 'production' || 'development') }}
   cancel-in-progress: false
 
 env:
   AWS_REGION: us-east-1
-  TARGET: ${{ inputs.target || 'development' }}
+  TARGET: ${{ inputs.target || (github.ref_name == 'main' && 'production' || 'development') }}
 
 jobs:
   # On Linux, before any Mac is taken: a version already released, one below the current release,
@@ -64,7 +66,7 @@ jobs:
     name: Check the version
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment: ${{ inputs.target || 'development' }}
+    environment: ${{ inputs.target || (github.ref_name == 'main' && 'production' || 'development') }}
     defaults:
       run:
         working-directory: desktop-app
@@ -137,7 +139,7 @@ jobs:
     if: needs.check.outputs.release == 'true'
     runs-on: macos-latest
     timeout-minutes: 60
-    environment: ${{ inputs.target || 'development' }}
+    environment: ${{ inputs.target || (github.ref_name == 'main' && 'production' || 'development') }}
     defaults:
       run:
         working-directory: desktop-app
