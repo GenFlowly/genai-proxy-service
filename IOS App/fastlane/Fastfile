@@ -1,5 +1,6 @@
 # Run from the "AI Wrapper" directory (fastlane cds to the parent of this folder), e.g.
 #   fastlane ios unit_tests            # simulator unit tests, development stage
+#   fastlane ios accessibility_audit   # Apple's accessibility audit on every screen (UI tests, mock backend)
 #   fastlane ios release               # signed production-stage build -> TestFlight + App Store version draft
 #
 # Every credential is an environment variable, set by the GitHub workflow from repository and
@@ -20,6 +21,7 @@ PROJECT = File.join(ROOT, "AI Wrapper.xcodeproj")
 SCHEME = "AI Wrapper"
 APP_TARGET = "AI Wrapper"
 UNIT_TEST_TARGET = "AI WrapperTests"
+AUDIT_TESTS = "AI WrapperUITests/AccessibilityAuditUITests"
 APP_IDENTIFIER = "com.unbiase.ai"
 CI_XCCONFIG = File.join(ROOT, "BuildSettings/CI.xcconfig")
 PACKAGES_DIR = File.join(ROOT, "SourcePackages")
@@ -45,6 +47,28 @@ platform :ios do
       xcargs: "CODE_SIGNING_ALLOWED=NO",
       buildlog_path: "#{OUTPUT_DIR}/logs",
       output_directory: "#{OUTPUT_DIR}/tests",
+      output_types: "junit",
+      result_bundle: true
+    )
+  end
+
+  desc "Apple's accessibility audit on every screen, in light, dark and the largest text size. The app runs on its in-app mock backend (--mock-backend), so the walk needs no server. device: simulator name (default iPhone 18 Pro)."
+  lane :accessibility_audit do |options|
+    write_ci_xcconfig("local")
+    run_tests(
+      project: PROJECT,
+      scheme: SCHEME,
+      configuration: "Debug",
+      device: options[:device] || "iPhone 18 Pro",
+      ensure_devices_found: true,
+      only_testing: [AUDIT_TESTS],
+      xcconfig: CI_XCCONFIG,
+      cloned_source_packages_path: PACKAGES_DIR,
+      # The scheme lets UI tests run in parallel clones of the simulator. The audit is slow and
+      # times out under load, so the walk runs one screen at a time on one simulator.
+      xcargs: "CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO",
+      buildlog_path: "#{OUTPUT_DIR}/logs",
+      output_directory: "#{OUTPUT_DIR}/audit",
       output_types: "junit",
       result_bundle: true
     )

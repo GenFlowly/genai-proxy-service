@@ -1,0 +1,107 @@
+name: Development iOS tests
+
+# Runs on pushes to development that change the app under IOS App/ (Markdown files and Xcode's
+# per-user xcuserdata don't count), and by hand from the Actions tab (or `gh workflow run`). A
+# change to this workflow alone starts nothing, so start a run by hand to try one.
+# Runs the unit tests, the contrast tests among them, and Apple's accessibility audit on every
+# screen in light, dark and the largest text size (AccessibilityAuditUITests). The audit runs the
+# app on its in-app mock backend, so it needs no server and no secrets. A failure names the
+# screen, the configuration and the element; the run keeps the result bundle, whose attachments
+# hold a screenshot of each screen that failed.
+on:
+  push:
+    branches: [development]
+    paths:
+      - 'IOS App/**'
+      - '!IOS App/**/*.md'
+      - '!IOS App/**/xcuserdata/**'
+  workflow_dispatch:
+
+# A newer push tests everything an older one would have, so the older run stops.
+concurrency:
+  group: dev-ios-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    name: Unit tests
+    runs-on: xcode-27
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: IOS App
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      LANG: en_US.UTF-8
+      FASTLANE_SKIP_UPDATE_CHECK: 1
+      FASTLANE_HIDE_CHANGELOG: 1
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: IOS App/SourcePackages
+          key: spm-${{ hashFiles('IOS App/AI Wrapper.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
+      - name: Unit tests
+        run: fastlane ios unit_tests
+
+      - name: Keep logs and test results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-unit-tests
+          path: |
+            IOS App/build/logs
+            IOS App/build/tests
+          if-no-files-found: ignore
+          retention-days: 7
+
+  accessibility-audit:
+    name: Accessibility audit
+    runs-on: xcode-27
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: IOS App
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      LANG: en_US.UTF-8
+      FASTLANE_SKIP_UPDATE_CHECK: 1
+      FASTLANE_HIDE_CHANGELOG: 1
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: IOS App/SourcePackages
+          key: spm-${{ hashFiles('IOS App/AI Wrapper.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
+      - name: Accessibility audit
+        run: fastlane ios accessibility_audit
+
+      - name: Findings
+        if: failure()
+        run: |
+          grep -ho 'AUDIT-FINDING.*' build/logs/*.log 2>/dev/null | sort -u | cut -f2-4,6-7,9 \
+            | sed 's/^/::error::/' | head -100 || true
+
+      # The bundle holds a screenshot of every screen in every configuration, over a gigabyte,
+      # so it's kept only when the audit fails.
+      - name: Keep logs and test results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-accessibility-audit
+          path: |
+            IOS App/build/logs
+            IOS App/build/audit
+          if-no-files-found: ignore
+          retention-days: 7
