@@ -404,6 +404,11 @@
 "conversation.activity.evidence.showNotCited_other" = "Show {{count}} not cited";
 "conversation.activity.evidence.citedBadge" = "cited [{{index}}]";
 "conversation.activity.evidence.training" = "From training knowledge";
+"conversation.activity.evidence.knowledge" = "Knowledge base";
+"conversation.activity.evidence.note" = "Note";
+"conversation.activity.evidence.conversation" = "Past conversation";
+"conversation.activity.evidence.email" = "Email";
+"conversation.activity.evidence.attachment" = "Attachment";
 "conversation.activity.evidence.knowledge_one" = "From training knowledge · {{count}}";
 "conversation.activity.evidence.knowledge_other" = "From training knowledge · {{count}}";
 "conversation.activity.evidence.query" = "query {{seq}}";
@@ -673,6 +678,11 @@
 "conversation.response.selected" = "Selected";
 "conversation.response.sources" = "Sources";
 "conversation.response.fromTraining" = "(from training knowledge)";
+"conversation.response.fromKnowledge" = "(knowledge base)";
+"conversation.response.fromNote" = "(note)";
+"conversation.response.fromConversation" = "(past conversation)";
+"conversation.response.fromEmail" = "(email)";
+"conversation.response.fromAttachment" = "(attachment)";
 "conversation.response.stop" = "Stop";
 "conversation.response.streamInterrupted" = "Response interrupted: {{reason}}";
 "conversation.response.tokensReadFromCache" = "Tokens read from cache in this conversation so far (this vendor)";

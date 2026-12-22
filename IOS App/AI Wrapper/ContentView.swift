@@ -55,6 +55,11 @@ struct ContentView: View {
         .onAppear {
             // web: .splash-hidden's 250ms fade
             withAnimation(.easeOut(duration: 0.25)) { isSplashVisible = false }
+            // A cited past conversation opens in the chat, at the reply the source came from.
+            SourceOpener.shared.openConversation = { [router, conversation] id, messageId in
+                router.navigate(.chat)
+                Task { await conversation.openConversation(id, revealing: messageId) }
+            }
         }
         // FTUE done: on to the Chat L2 Menu, wherever it started.
         .onChange(of: auth.onboardingCompleted) { previous, completed in

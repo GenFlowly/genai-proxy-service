@@ -736,22 +736,26 @@ struct SourcesSection: View {
 
     @ViewBuilder private func row(_ source: WebSource) -> some View {
         let index = "[\(source.index)]"
-        if source.isTraining {
-            // No page to open, so the reference is the only place it can be read: it wraps
+        if let destination = source.destination {
+            linkRow(source, index: index, destination: destination)
+        } else {
+            // Nowhere to open, so the reference is the only place it can be read: it wraps
             // whole, and it can be selected and copied like the reply above it.
             HStack(alignment: .top, spacing: Self.indexGap) {
                 indexText(index)
-                Self.trainingReference(source)
-                    .accessibilityIdentifier("sources-section-training")
+                Self.reference(source)
+                    .accessibilityIdentifier(source.isTraining ? "sources-section-training" : "sources-section-reference")
             }
-        } else {
-            linkRow(source, index: index)
         }
     }
 
-    static func trainingReference(_ source: WebSource) -> WebSelectableText {
-        WebSelectableText(text: source.title, font: font, lineHeight: 20.4, color: AppTheme.UI.textPrimary,
-                          trailing: (L("conversation.response.fromTraining"), AppTheme.UI.textMuted))
+    /// A source with nowhere to open: its title, then what it is (a note, an email, training
+    /// knowledge) in muted text. An untitled one is named by what it is.
+    static func reference(_ source: WebSource) -> WebSelectableText {
+        let titled = !source.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let note = titled ? SourceKind.note(origin: source.origin, ref: source.ref) : nil
+        return WebSelectableText(text: source.displayTitle, font: font, lineHeight: 20.4, color: AppTheme.UI.textPrimary,
+                                 trailing: note.map { ($0, AppTheme.UI.textMuted) })
     }
 
     private func indexText(_ index: String) -> some View {
@@ -761,13 +765,12 @@ struct SourcesSection: View {
             .foregroundStyle(AppTheme.textMuted)
     }
 
-    private func linkRow(_ source: WebSource, index: String) -> some View {
+    private func linkRow(_ source: WebSource, index: String, destination: SourceDestination) -> some View {
         let indexWidth = LayoutUnit.ceiling(index.size(withAttributes: [.font: Self.font]).width)
-        let title = source.title.isEmpty ? source.url : source.title
-        let fitted = title.webTruncated(toFit: width.map { $0 - indexWidth - Self.indexGap } ?? .infinity, font: Self.font)
+        let fitted = source.displayTitle.webTruncated(toFit: width.map { $0 - indexWidth - Self.indexGap } ?? .infinity, font: Self.font)
         return HStack(alignment: .firstTextBaseline, spacing: Self.indexGap) {
             indexText(index)
-            Link(destination: URL(string: source.url) ?? AppConfig.webAppURL) {
+            SourceLink(destination: destination) {
                 // Chrome's ellipsis isn't part of the text, so the underline stops before it.
                 Text(joining: Text(verbatim: fitted.text).underline(), Text(verbatim: fitted.isTruncated ? "\u{2026}" : ""))
                     .webText(12, lineHeight: 20.4)

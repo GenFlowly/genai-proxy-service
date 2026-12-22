@@ -913,11 +913,7 @@ private struct AnsweredRow: View {
                         } else {
                             FlowLayout(spacing: 8, lineSpacing: 8) {
                                 ForEach(cited) { source in
-                                    if source.source.isTraining {
-                                        sourceChip(source)
-                                    } else {
-                                        Link(destination: URL(string: source.source.url) ?? AppConfig.webAppURL) { sourceChip(source) }
-                                    }
+                                    SourceLink(destination: source.source.destination) { sourceChip(source) }
                                 }
                             }
                             .accessibilityIdentifier("thinking-answered-sources")
@@ -935,7 +931,7 @@ private struct AnsweredRow: View {
     private func sourceChip(_ source: ActivitySourceView) -> some View {
         HStack(spacing: 6) {
             if !source.source.isTraining {
-                SiteIcon(url: source.source.url, favicon: source.source.favicon)
+                SiteIcon(url: source.source.url, favicon: source.source.favicon, kindIcon: source.source.kindIcon)
             }
             Text(verbatim: source.answerChipLabel)
                 .webText(13, lineHeight: 18)
@@ -1147,16 +1143,17 @@ private struct CardSources: View {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(Array(sources.enumerated()), id: \.element.id) { index, source in
                     HStack(spacing: 8) {
-                        SiteIcon(url: source.source.url, favicon: source.source.favicon, training: source.source.isTraining)
-                        Link(destination: URL(string: source.source.url) ?? AppConfig.webAppURL) {
-                            Text(source.source.title.isEmpty ? source.source.url : source.source.title)
+                        SiteIcon(url: source.source.url, favicon: source.source.favicon, training: source.source.isTraining,
+                                 kindIcon: source.source.kindIcon)
+                        SourceLink(destination: source.source.destination) {
+                            Text(source.source.displayTitle)
                                 .webText(14, lineHeight: 20)
                                 .foregroundStyle(source.cited == false ? AppTheme.textSecondary : AppTheme.textPrimary)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        Text(source.domain).webText(12).foregroundStyle(AppTheme.textMuted).lineLimit(1)
+                        Text(source.source.kindLabel ?? source.domain).webText(12).foregroundStyle(AppTheme.textMuted).lineLimit(1)
                             .layoutPriority(-1)
                         if source.cited == true {
                             Text(L("conversation.activity.evidence.citedBadge", ["index": source.source.index]))

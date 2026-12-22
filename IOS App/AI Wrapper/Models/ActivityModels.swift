@@ -107,8 +107,11 @@ struct ActivitySource: Equatable {
     var favicon: String?
     /// As the provider sent it (RFC 1123 or ISO); a calendar date, shown in UTC.
     var publishedDate: String?
-    /// "training": cited from the model's own knowledge, with no page.
+    /// "training": cited from the model's own knowledge, with no page. "knowledge" /
+    /// "attachment": the customer's own item, with no page (see WebSource).
     var origin: String?
+    /// What a source without a page opens.
+    var ref: SourceRef?
 
     init?(json: JSONValue) {
         guard let index = json["index"]?.int else { return nil }
@@ -118,6 +121,7 @@ struct ActivitySource: Equatable {
         favicon = json["favicon"]?.string
         publishedDate = json["published_date"]?.string
         origin = json["origin"]?.string
+        ref = SourceRef(json: json["ref"])
     }
 
     var isTraining: Bool { origin == "training" }
