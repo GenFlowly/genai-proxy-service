@@ -16,6 +16,7 @@ export function MacApp(): React.ReactElement {
                     <div>
                         <p className={page.eyebrow}>{t('landing.mac.eyebrow')}</p>
                         <h2 id="mac-title" className={page.title}>{t('landing.mac.title')}</h2>
+                        <p className={page.lead}>{t('landing.mac.line')}</p>
                     </div>
                     <div className={page.macActions}>
                         <DownloadLink label={t('landing.mac.download')} data-testid="landing-download-mac" />
