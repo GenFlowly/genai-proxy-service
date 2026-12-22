@@ -4,11 +4,11 @@ name: Production iOS TestFlight
 # per-user xcuserdata don't count), and by hand from the Actions tab (or `gh workflow run`)
 # with `main` selected; runs from any other branch are skipped. A change to this workflow
 # alone starts nothing, so start a run by hand to try one.
-# Runs the unit tests and the accessibility audit (as the development workflow does), uploads a
-# signed production-stage build to TestFlight for internal testers and selects it on the App Store
-# version draft. Nothing is submitted for review: that is done by hand in App Store Connect after
-# testing the TestFlight build. Each run takes the next patch version above what App Store Connect
-# has seen. The recipe and the credential names are in IOS App/fastlane/Fastfile.
+# Runs the unit tests, uploads a signed production-stage build to TestFlight for internal
+# testers and selects it on the App Store version draft. Nothing is submitted for review:
+# that is done by hand in App Store Connect after testing the TestFlight build. Each run takes
+# the next patch version above what App Store Connect has seen. The recipe and the credential
+# names are in IOS App/fastlane/Fastfile.
 on:
   push:
     branches: [main]
@@ -32,7 +32,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: xcode-27
     environment: production
-    timeout-minutes: 180
+    timeout-minutes: 90
     defaults:
       run:
         working-directory: IOS App
@@ -58,9 +58,6 @@ jobs:
 
       - name: Unit tests
         run: fastlane ios unit_tests stage:production
-
-      - name: Accessibility audit
-        run: fastlane ios accessibility_audit
 
       - name: Sentry CLI
         env:
@@ -91,6 +88,4 @@ jobs:
           path: |
             IOS App/build/logs
             IOS App/build/tests
-            IOS App/build/audit
           if-no-files-found: ignore
-          retention-days: 7

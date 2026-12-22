@@ -1,0 +1,44 @@
+# The iOS unit tests, the contrast tests among them, run here when a push changes the app under
+# IOS App/ (Markdown and Xcode's per-user xcuserdata don't count). They take about ten minutes
+# on a simulator, which is too long for every commit and too short to wait for a CI runner. The
+# accessibility audit takes an hour and runs nightly instead (nightly-ios-accessibility.yml), or
+# by hand: fastlane ios accessibility_audit.
+remote_sha_zero=0000000000000000000000000000000000000000
+touches_ios=false
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ "$local_sha" = "$remote_sha_zero" ] && continue
+  if [ "$remote_sha" = "$remote_sha_zero" ]; then
+    range="$(git merge-base origin/development "$local_sha" 2>/dev/null || echo "$local_sha~1")..$local_sha"
+  else
+    range="$remote_sha..$local_sha"
+  fi
+  if git diff --name-only "$range" -- "IOS App/" ':!IOS App/**/*.md' ':!IOS App/**/xcuserdata/**' | grep -q .; then
+    touches_ios=true
+  fi
+done
+
+if [ "$touches_ios" != true ]; then
+  echo "No changes under IOS App/. Skipping the iOS unit tests."
+  exit 0
+fi
+
+if ! command -v xcodebuild >/dev/null 2>&1; then
+  echo "xcodebuild is not installed: the iOS unit tests need Xcode" >&2
+  exit 1
+fi
+
+# A booted iPhone simulator if there is one, else the first iPhone on the newest installed iOS.
+device=$(xcrun simctl list devices available | grep "iPhone" | grep "(Booted)" | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+if [ -z "$device" ]; then
+  device=$(xcrun simctl list devices available | grep "iPhone" | tail -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+fi
+if [ -z "$device" ]; then
+  echo "No iPhone simulator is installed: add one in Xcode > Settings > Components" >&2
+  exit 1
+fi
+
+echo "Changes under IOS App/. Running the iOS unit tests on simulator $device..."
+cd "IOS App" && xcodebuild test -project "AI Wrapper.xcodeproj" -scheme "AI Wrapper" \
+  -destination "platform=iOS Simulator,id=$device" -derivedDataPath build/dd-prepush \
+  -xcconfig "BuildSettings/Environments/development.xcconfig" \
+  -only-testing:"AI WrapperTests" CODE_SIGNING_ALLOWED=NO -quiet
