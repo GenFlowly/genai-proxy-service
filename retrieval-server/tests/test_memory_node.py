@@ -323,5 +323,82 @@ class MemoryCollectionFilterTests(unittest.TestCase):
         self.assertFalse(_is_memory_collection("cust-1"))
 
 
+class SplitBlockTests(unittest.IsolatedAsyncioTestCase):
+    """The node writes the CORE and recalled sections apart, so the answering
+    step can keep the stable CORE part in the cached system prompt and send
+    the per-message recalled part with the current message."""
+
+    setUp = MemoryNodeTests.setUp
+    _run = MemoryNodeTests._run
+
+    async def test_core_and_recalled_parts_are_written_apart(self):
+        memories = [
+            _mem("MEM#core", "CORE", "Works as an engineer."),
+            _mem("MEM#b", "EPISODIC", "Is building an AI agent platform."),
+        ]
+        result, _ = await self._run(_state(), memories, hits=[_hit("MEM#b", 0.8)])
+
+        core, recalled = result["core_memories_block"], result["recalled_memories_block"]
+        self.assertIn("## What you know about this user", core)
+        self.assertNotIn("Possibly relevant", core)
+        self.assertTrue(recalled.startswith("## Possibly relevant background for this message"))
+        self.assertIn("- Is building an AI agent platform.", recalled)
+        self.assertEqual(result["memories_block"], f"{core}\n\n{recalled}")
+
+    async def test_no_recall_leaves_an_empty_recalled_part(self):
+        result, _ = await self._run(_state(), [_mem("MEM#a", "CORE", "Is named Alex.")])
+        self.assertEqual(result["recalled_memories_block"], "")
+        self.assertEqual(result["core_memories_block"], result["memories_block"])
+
+    async def test_only_recalled_leaves_an_empty_core_part(self):
+        memories = [_mem("MEM#b", "EPISODIC", "Is building an AI agent platform.")]
+        result, _ = await self._run(_state(), memories, hits=[_hit("MEM#b", 0.8)])
+        self.assertEqual(result["core_memories_block"], "")
+        self.assertEqual(result["recalled_memories_block"], result["memories_block"])
+
+
+class CoreOrderTests(unittest.IsolatedAsyncioTestCase):
+    """CORE memories keep their order when one is edited: the order follows
+    creation, so the cached system prompt only changes when the memories do."""
+
+    setUp = MemoryNodeTests.setUp
+    _run = MemoryNodeTests._run
+
+    @staticmethod
+    def _core(key, text, created, updated):
+        return {"memoryId": key, "kind": "CORE", "text": text, "createdAt": created, "updatedAt": updated}
+
+    async def test_an_edit_does_not_reorder_the_block(self):
+        before = [
+            self._core("MEM#a", "Is named Alex.", "2026-01-02T00:00:00Z", "2026-01-02T00:00:00Z"),
+            self._core("MEM#b", "Works as an engineer.", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"),
+        ]
+        edited = [dict(before[0]), {**before[1], "updatedAt": "2026-03-01T00:00:00Z"}]
+        first, _ = await self._run(_state(), before)
+        memory_mod._memory_cache.clear()
+        second, _ = await self._run(_state(), edited)
+        self.assertEqual(first["core_memories_block"], second["core_memories_block"])
+        block = second["core_memories_block"]
+        self.assertLess(block.index("Is named Alex."), block.index("Works as an engineer."))
+
+    async def test_a_newer_memory_comes_first(self):
+        memories = [
+            self._core("MEM#a", "Is named Alex.", "2026-01-01T00:00:00Z", "2026-05-01T00:00:00Z"),
+            self._core("MEM#b", "Works as an engineer.", "2026-02-01T00:00:00Z", "2026-02-01T00:00:00Z"),
+        ]
+        result, _ = await self._run(_state(), memories)
+        block = result["core_memories_block"]
+        self.assertLess(block.index("Works as an engineer."), block.index("Is named Alex."))
+
+    async def test_rows_without_created_at_fall_back_to_updated_at(self):
+        memories = [
+            _mem("MEM#a", "CORE", "Is named Alex.", "2026-01-01T00:00:00Z"),
+            self._core("MEM#b", "Works as an engineer.", "2026-02-01T00:00:00Z", "2026-02-01T00:00:00Z"),
+        ]
+        result, _ = await self._run(_state(), memories)
+        block = result["core_memories_block"]
+        self.assertLess(block.index("Works as an engineer."), block.index("Is named Alex."))
+
+
 if __name__ == "__main__":
     unittest.main()

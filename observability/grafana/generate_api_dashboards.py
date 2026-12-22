@@ -239,11 +239,11 @@ def ts_panel(title, desc, targets, x, y, unit=None, points=False):
     return p
 
 
-def stat_panel(title, desc, expr, legend, x, y, unit=None):
+def stat_panel(title, desc, expr, legend, x, y, unit=None, decimals=2):
     p = {
         "type": "stat", "title": title, "datasource": DS,
         "gridPos": {"x": x, "y": y, "w": PANEL_W, "h": PANEL_H},
-        "fieldConfig": {"defaults": {"decimals": 2}, "overrides": []},
+        "fieldConfig": {"defaults": {"decimals": decimals}, "overrides": []},
         "options": {
             "reduceOptions": {"calcs": ["lastNotNull"], "values": False},
             "textMode": "value_and_name",
@@ -298,15 +298,42 @@ def build_llm_dashboard(env):
                    "Total LLM spend per vendor and model over the dashboard time range.",
                    f'sum by (vendor, model) (increase(llm_cost_usd_total{{{app}}}[$__range]))',
                    "{{vendor}} {{model}}", PANEL_W, 18, unit="currencyUSD"),
+        stat_panel("Total tokens per vendor",
+                   "Total LLM tokens used per vendor over the dashboard time range.",
+                   f'sum by (vendor) (increase(llm_tokens_total{{{app}}}[$__range]))',
+                   "{{vendor}}", 0, 26, unit="short", decimals=0),
+        stat_panel("Total tokens per vendor-model",
+                   "Total LLM tokens used per vendor and model over the dashboard time range.",
+                   f'sum by (vendor, model) (increase(llm_tokens_total{{{app}}}[$__range]))',
+                   "{{vendor}} {{model}}", PANEL_W, 26, unit="short", decimals=0),
+    ]
+
+    # The answering step's prompt-cache read share: cached input over all
+    # input. Split by vendor, and by whether recalled memories rode on the
+    # message (they sit after the cached prefix, so the two should match).
+    cache_row = {"type": "row", "title": "Prompt cache", "collapsed": False,
+                 "gridPos": {"x": 0, "y": 34, "w": 24, "h": 1}}
+    answer_cache = "llm_answer_cache_tokens_total"
+    cache_panels = [
+        ts_panel("Prompt cache read share by vendor (answering step)",
+                 "Share of the answering step's input tokens read from the vendor's prompt cache.",
+                 [{"expr": f'sum by (vendor) (increase({answer_cache}{{{app}, direction="cache_read"}}[$__rate_interval]))'
+                           f' / sum by (vendor) (increase({answer_cache}{{{app}, direction="input"}}[$__rate_interval]))',
+                   "legendFormat": "{{vendor}}"}], 0, 35, unit="percentunit"),
+        ts_panel("Prompt cache read share by recalled memories (answering step)",
+                 "The same share, split by whether recalled memories were sent with the message.",
+                 [{"expr": f'sum by (recalled) (increase({answer_cache}{{{app}, direction="cache_read"}}[$__rate_interval]))'
+                           f' / sum by (recalled) (increase({answer_cache}{{{app}, direction="input"}}[$__rate_interval]))',
+                   "legendFormat": "recalled={{recalled}}"}], PANEL_W, 35, unit="percentunit"),
     ]
 
     # Row repeated per vendor; inside, every metric panel repeats per model so
     # each vendor-model combination gets its own chart — no overlapping series,
     # fully dynamic via the chained $vendor/$model variables.
     vendor_row = {"type": "row", "title": "Vendor: $vendor", "collapsed": True,
-                  "repeat": "vendor", "gridPos": {"x": 0, "y": 26, "w": 24, "h": 1},
+                  "repeat": "vendor", "gridPos": {"x": 0, "y": 35 + PANEL_H, "w": 24, "h": 1},
                   "panels": []}
-    vy = 27
+    vy = 36 + PANEL_H
     vendor_charts = [
         ("Calls — $model",
          "LLM calls per interval.",
@@ -384,7 +411,7 @@ def build_llm_dashboard(env):
                 "current": {"selected": True, "text": ["All"], "value": ["$__all"]},
             },
         ]},
-        "panels": [overview, *pies, cost_row, *cost_panels, vendor_row],
+        "panels": [overview, *pies, cost_row, *cost_panels, cache_row, *cache_panels, vendor_row],
     }
 
 

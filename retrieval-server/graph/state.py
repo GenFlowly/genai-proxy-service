@@ -169,8 +169,13 @@ class RetrievalState(TypedDict):
     entitlements: Optional[dict]
 
     # Written by the MEMORY node: the rendered "what you know about this user"
-    # block. The response-generating nodes append it to their persona.
+    # block (both sections), and its two parts. The response-generating nodes
+    # append the CORE part to their persona and send the per-message recalled
+    # part with the current message, so the cached prefix stays the same from
+    # turn to turn. A checkpoint from before the split has memories_block only.
     memories_block: Optional[str]
+    core_memories_block: Optional[str]
+    recalled_memories_block: Optional[str]
 
     # Execution facts per node run, appended by the nodes: LLM nodes record
     # {node, prompt, response} excerpts, the tool executor its per-call

@@ -35,6 +35,14 @@ class _Crash(BaseException):
     """Stands in for the worker dying: not an Exception, so no branch catches it."""
 
 
+def _text(content) -> str:
+    """A message's text; Anthropic's newest message is a block list carrying
+    the cache mark."""
+    if isinstance(content, list):
+        return "".join(b.get("text", "") for b in content if isinstance(b, dict))
+    return str(content)
+
+
 class _Vendors:
     """The vendor call. Answers "<STEP> <model>"; `delays`, `fail` and
     `crash_once` take (step, model) pairs; `searches` makes the Ans step ask
@@ -53,7 +61,7 @@ class _Vendors:
             async def ainvoke(self, messages):
                 prompt = str(messages[0].content)  # blocks, with Anthropic's cache marks
                 step = "ANS" if "ANS" in prompt else "SUM" if "SUM" in prompt else "AFTER"
-                vendors.calls.append((step, provider, model, str(messages[-1].content)))
+                vendors.calls.append((step, provider, model, _text(messages[-1].content)))
                 vendors.bound.append((step, [s.get("name") or (s.get("function") or {}).get("name")
                                              for s in tool_specs or []]))
                 vendors.running += 1
