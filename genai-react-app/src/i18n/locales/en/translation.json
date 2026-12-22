@@ -3126,6 +3126,7 @@
         "DESKTOP_EVENTS_TOO_MANY": "Send at most {{max}} events at a time.",
         "DESKTOP_FAIL_CODE_MISSING": "Say why the coding job failed: the code is missing.",
         "DESKTOP_UNAVAILABLE": "Coding jobs aren't available right now. Please try again.",
+        "DESKTOP_RELEASES_UNAVAILABLE": "No Mac app release is available right now.",
         "INTERNAL_ERROR": "Internal server error",
         "INVALID_REQUEST": "Invalid request",
         "INVALID_REQUEST_FORMAT": "Invalid request format",

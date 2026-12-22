@@ -1,6 +1,6 @@
 package com.genflowly.messages
 
-/** The Mac app's runner talking to the server: registering, taking coding jobs, reporting them. */
+/** The Mac app talking to the server: its runner registering, taking coding jobs and reporting them; its releases. */
 enum class DesktopMessage(
     override val english: String,
     override val literals: Map<String, String> = emptyMap(),
@@ -16,4 +16,5 @@ enum class DesktopMessage(
     DESKTOP_EVENT_TOO_LARGE("An event of a coding job can be at most {max} characters."),
     DESKTOP_FAIL_CODE_MISSING("Say why the coding job failed: the code is missing."),
     DESKTOP_UNAVAILABLE("Coding jobs aren't available right now. Please try again."),
+    DESKTOP_RELEASES_UNAVAILABLE("No Mac app release is available right now."),
 }

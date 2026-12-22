@@ -13,6 +13,8 @@ data class AppConfig(
     val kmsKeyId: String,
     /** Empty when ATTACHMENTS_BUCKET is unset — attachment presigning then fails at call time. */
     val attachmentsBucket: String,
+    /** The Mac app's releases bucket (RELEASES_BUCKET); empty when unset, and there are no releases then. */
+    val releasesBucket: String = "",
     val adminEmails: Set<String>,
     val adminCustomerIds: Set<String>,
     /** Auth0 SPA tenant domain (JWKS issuer host). Null only when auth is unconfigured. */
@@ -78,6 +80,7 @@ data class AppConfig(
             encodingServerUrl = System.getenv("ENCODING_SERVER_URL")?.takeIf { it.isNotBlank() },
             kmsKeyId = System.getenv("KMS_KEY_ID") ?: error("KMS_KEY_ID is not set"),
             attachmentsBucket = System.getenv("ATTACHMENTS_BUCKET") ?: "",
+            releasesBucket = System.getenv("RELEASES_BUCKET")?.trim().orEmpty(),
             adminEmails = envList("ADMIN_EMAILS"),
             adminCustomerIds = envList("ADMIN_CUSTOMER_IDS"),
             auth0Domain = System.getenv("AUTH0_SPA_DOMAIN"),

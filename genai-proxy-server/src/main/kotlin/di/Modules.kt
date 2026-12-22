@@ -162,6 +162,10 @@ fun appModule(): Module = module {
     }
     single { KMSProvider(get(), get(), get<AppConfig>().kmsKeyId, get()) }
     single { S3Provider(get(), get(), get(), get<AppConfig>().attachmentsBucket) }
+    single {
+        val releasesBucket = get<AppConfig>().releasesBucket.takeIf { it.isNotBlank() }
+        com.genflowly.service.DesktopReleaseService(releasesBucket?.let { S3Provider(get(), get(), get(), it) }, get())
+    }
     single { RetrievalServerClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
     single { RunsClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
     single { com.genflowly.providers.CodingJobsClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }

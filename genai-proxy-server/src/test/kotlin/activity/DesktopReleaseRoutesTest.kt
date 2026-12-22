@@ -1,0 +1,123 @@
+package com.genflowly.activity
+
+import com.genflowly.activity.desktop.registerDesktopReleaseRoutes
+import com.genflowly.di.AppScope
+import com.genflowly.providers.S3Provider
+import com.genflowly.service.DesktopReleaseService
+import io.ktor.client.request.get
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.server.auth.Authentication
+import io.ktor.server.auth.bearer
+import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.routing.routing
+import io.ktor.server.testing.ApplicationTestBuilder
+import io.ktor.server.testing.testApplication
+import io.mockk.coEvery
+import io.mockk.mockk
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.time.Duration
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+/**
+ * The Mac app's public release routes over a mocked releases bucket: the feed, the download, and
+ * the 404 when there is no release. Nobody signs in.
+ */
+class DesktopReleaseRoutesTest {
+
+    private val store = mockk<S3Provider>()
+    private val scope = AppScope()
+    private var manifest: String? = """{"currentRelease":"0.2.1","minimumVersion":"0.2.0","releases":[
+        {"version":"0.2.1","build":"57","pubDate":"2026-12-22T10:00:00Z","notes":"Updates now arrive inside the app.",
+         "zip":"0.2.1/Unbiase Code-0.2.1.zip","dmg":"0.2.1/Unbiase Code-0.2.1.dmg"}]}"""
+
+    init {
+        coEvery { store.getText("releases.json") } answers { manifest }
+        coEvery { store.presignGet(any(), any()) } answers {
+            "https://releases.s3.example/${firstArg<String>()}?X-Amz-Expires=${secondArg<Duration>().seconds}&X-Amz-Signature=abc"
+        }
+    }
+
+    @AfterTest
+    fun tearDown() = scope.shutdown()
+
+    private fun ApplicationTestBuilder.setUp(service: DesktopReleaseService = DesktopReleaseService(store, scope)) {
+        install(ContentNegotiation) { json() }
+        // Signing in is refused outright: the release routes must never ask.
+        install(Authentication) {
+            bearer("auth0") { authenticate { null } }
+            bearer("apiKey") { authenticate { null } }
+        }
+        routing { registerDesktopReleaseRoutes(service) }
+    }
+
+    private suspend fun HttpResponse.code(): String? = Json.parseToJsonElement(bodyAsText()).jsonObject["code"]?.jsonPrimitive?.content
+
+    @Test
+    fun `the feed answers without a sign-in, never to be stored`() = testApplication {
+        setUp()
+        val response = client.get("/api/v1/desktop/releases")
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals("no-store", response.headers[HttpHeaders.CacheControl])
+        val feed = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+        assertEquals("0.2.1", feed["currentRelease"]!!.jsonPrimitive.content)
+        assertEquals("0.2.0", feed["minimumVersion"]!!.jsonPrimitive.content)
+        val update = feed["releases"]!!.jsonArray.single().jsonObject["updateTo"]!!.jsonObject
+        assertEquals(
+            "https://releases.s3.example/0.2.1/Unbiase Code-0.2.1.zip?X-Amz-Expires=3600&X-Amz-Signature=abc",
+            update["url"]!!.jsonPrimitive.content,
+        )
+    }
+
+    @Test
+    fun `the download is a 302 to the DMG, with the link in Location only`() = testApplication {
+        setUp()
+        val noRedirects = createClient { followRedirects = false }
+        val response = noRedirects.get("/api/v1/desktop/releases/download")
+        assertEquals(HttpStatusCode.Found, response.status)
+        assertEquals(
+            "https://releases.s3.example/0.2.1/Unbiase Code-0.2.1.dmg?X-Amz-Expires=900&X-Amz-Signature=abc",
+            response.headers[HttpHeaders.Location],
+        )
+        assertEquals("no-store", response.headers[HttpHeaders.CacheControl])
+        assertEquals("", response.bodyAsText())
+    }
+
+    @Test
+    fun `without the bucket both routes are 404 with the code`() = testApplication {
+        setUp(DesktopReleaseService(null, scope))
+        val noRedirects = createClient { followRedirects = false }
+        listOf("/api/v1/desktop/releases", "/api/v1/desktop/releases/download").forEach { path ->
+            val response = noRedirects.get(path)
+            assertEquals(HttpStatusCode.NotFound, response.status, path)
+            assertEquals("DESKTOP_RELEASES_UNAVAILABLE", response.code(), path)
+            assertEquals(null, response.headers[HttpHeaders.Location], path)
+        }
+    }
+
+    @Test
+    fun `without a manifest both routes are 404 with the code`() = testApplication {
+        manifest = null
+        setUp()
+        val noRedirects = createClient { followRedirects = false }
+        assertEquals("DESKTOP_RELEASES_UNAVAILABLE", noRedirects.get("/api/v1/desktop/releases").code())
+        assertEquals("DESKTOP_RELEASES_UNAVAILABLE", noRedirects.get("/api/v1/desktop/releases/download").code())
+    }
+
+    @Test
+    fun `a malformed manifest is 404 with the code`() = testApplication {
+        manifest = """{"currentRelease":"latest","releases":[]}"""
+        setUp()
+        val response = client.get("/api/v1/desktop/releases")
+        assertEquals(HttpStatusCode.NotFound, response.status)
+        assertEquals("DESKTOP_RELEASES_UNAVAILABLE", response.code())
+    }
+}

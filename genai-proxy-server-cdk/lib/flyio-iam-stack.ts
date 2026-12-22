@@ -15,6 +15,7 @@ export interface FlyioIamStackProps extends cdk.StackProps {
     dynamoDbTableList: ITable[];
     kmsKey: IKey;
     attachmentsBucket: IBucket;
+    desktopReleasesBucket: IBucket;
 }
 
 export class FlyioIamStack extends cdk.Stack {
@@ -111,6 +112,22 @@ export class FlyioIamStack extends cdk.Stack {
                 new iam.PolicyStatement({
                     actions: ['s3:ListBucket'],
                     resources: [props.attachmentsBucket.bucketArn],
+                }),
+            ],
+        });
+
+        // The proxy reads the Mac app's release manifest and presigns downloads of its
+        // releases; it never writes there. ListBucket makes a missing manifest a 404, not a 403.
+        new iam.ManagedPolicy(this, 'FlyioDesktopReleasesRead', {
+            users: [flyioUser],
+            statements: [
+                new iam.PolicyStatement({
+                    actions: ['s3:GetObject'],
+                    resources: [props.desktopReleasesBucket.arnForObjects('*')],
+                }),
+                new iam.PolicyStatement({
+                    actions: ['s3:ListBucket'],
+                    resources: [props.desktopReleasesBucket.bucketArn],
                 }),
             ],
         });
