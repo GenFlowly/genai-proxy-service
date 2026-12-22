@@ -7,7 +7,9 @@ import { version as VERSION } from '../../package.json';
 import type { UpdateState } from '../../src/main/updater';
 import { fixturePath } from '../fake-cli/fakeCli';
 import { contractJob, FakeServer } from '../fake-server/fakeServer';
-import { clickMenuItem, closeApp, JOB_TEST_MS, launchApp, LaunchedApp, LIVE, runnerState, screenshotOnFailure, sinceClaim } from './app';
+import {
+  CLAIM_MS, clickMenuItem, closeApp, JOB_TEST_MS, launchApp, LaunchedApp, LIVE, runnerState, screenshotOnFailure, sinceClaim, windowTitled,
+} from './app';
 
 /** A release after this build's version, whatever package.json says now. */
 const NEXT = VERSION.replace(/\d+$/, (patch) => String(Number(patch) + 1));
@@ -73,6 +75,20 @@ function listen(page: Page): Promise<void> {
 
 function heard(page: Page): Promise<UpdateState[]> {
   return page.evaluate(() => (window as unknown as BridgePage).__updates);
+}
+
+/** Whether a process started with this text in its arguments is still running. */
+function processRunning(marker: string): boolean {
+  try {
+    return execFileSync('pgrep', ['-f', marker]).toString().trim() !== '';
+  } catch {
+    return false;
+  }
+}
+
+async function windowOpen(app: ElectronApplication, title: string): Promise<boolean> {
+  for (const page of app.windows()) if ((await page.title().catch(() => '')) === title) return true;
+  return false;
 }
 
 function gitRepo(): string {
@@ -235,5 +251,98 @@ test.describe('Updates, CI mode', () => {
     server.stopJob(job.job.jobId);
     await expect.poll(async () => (await updates(app)).calls.quitAndInstall, { timeout: 15_000 }).toBe(1);
     expect(next.status).toBe('queued');
+  });
+
+  test("the server's 426: Update required in the menu bar, no jobs, and the dialog, whose Update and Restart downloads and restarts", async () => {
+    server.publishRelease({ currentRelease: NEXT });
+    server.requireUpdate({ minimumVersion: NEXT, currentRelease: NEXT });
+    const queued = server.queueJob(contractJob({ jobId: 'job_e2e_required', preferences: SAVED_FOR_CHAT }, SETTINGS));
+    launched = await launchApp({ startUrl: `${server.url}/`, env: PAGE_CHECKS });
+    const { app, window } = launched;
+    await expect.poll(async () => (await runnerState(app)).kind, { timeout: CLAIM_MS }).toBe('update-required');
+    expect((await runnerState(app)).label).toBe('Update required');
+    const dialog = await windowTitled(app, 'Update required');
+    await expect(dialog.getByText(`Unbiase Code ${NEXT} or later is needed to run coding agents on this Mac. You have ${VERSION}.`)).toBeVisible();
+    const tray = await trayMenu(app);
+    expect(tray.items.slice(0, 4).map((item) => item.label)).toEqual(['Update required', `Version ${NEXT} or later is needed to run coding agents`, 'separator', 'Update and Restart…']);
+    expect(await appMenuItem(app, 'update')).toEqual({ label: 'Update and Restart…', enabled: true });
+    expect(await bridge(window, 'updateState')).toEqual({
+      kind: 'update-required', currentVersion: VERSION, minimumVersion: NEXT, version: NEXT, downloading: false, failed: false,
+    });
+    expect((await updates(app)).calls).toEqual({ setFeedURL: [], checkForUpdates: 0, quitAndInstall: 0 });
+
+    await listen(window);
+    await dialog.getByRole('button', { name: 'Update and Restart' }).click();
+    await expect.poll(async () => (await updates(app)).calls.quitAndInstall).toBe(1);
+    expect((await heard(window)).map((state) => [state.kind, 'downloading' in state ? state.downloading : null])).toEqual([
+      ['update-required', true], ['ready', null],
+    ]);
+    expect(queued.status).toBe('queued');
+    expect(server.requests.some((r) => r.path.endsWith('/jobs/next'))).toBe(false);
+  });
+
+  test('Not now closes the dialog and leaves Update required; the web app works on; the runner comes back, still signed in, once the server takes this version', async () => {
+    server.requireUpdate({ minimumVersion: NEXT });
+    launched = await launchApp({ startUrl: `${server.url}/`, env: { ...PAGE_CHECKS, GENFLOWLY_TEST_UPDATE_RECHECK_MS: '2000' } });
+    const { app, window } = launched;
+    await expect.poll(async () => (await runnerState(app)).kind, { timeout: CLAIM_MS }).toBe('update-required');
+    const dialog = await windowTitled(app, 'Update required');
+    await dialog.getByRole('link', { name: 'Not now' }).click();
+    await expect.poll(() => windowOpen(app, 'Update required')).toBe(false);
+    expect((await runnerState(app)).label).toBe('Update required');
+    expect(await window.evaluate(async () => (await fetch('/api/ping')).status)).toBe(200);
+    expect((await updates(app)).calls).toEqual({ setFeedURL: [], checkForUpdates: 0, quitAndInstall: 0 });
+
+    // The menus' Update and Restart… opens it again.
+    await clickTray(app, 'update');
+    const again = await windowTitled(app, 'Update required');
+    await again.getByRole('link', { name: 'Not now' }).click();
+    await expect.poll(() => windowOpen(app, 'Update required')).toBe(false);
+
+    // The hourly try (2 s here) finds it still refused, then not.
+    const registrations = server.runnerCalls().registrations.length;
+    await expect.poll(() => server.runnerCalls().registrations.length, { timeout: 10_000 }).toBeGreaterThan(registrations);
+    expect((await runnerState(app)).kind).toBe('update-required');
+    server.requireUpdate(null);
+    await expect.poll(async () => (await runnerState(app)).kind, { timeout: 15_000 }).toBe('connected');
+    await expect.poll(() => updateKind(app)).toBe('idle');
+    const log = fs.readFileSync(path.join((await runnerState(app)).logs, 'runner.log'), 'utf8');
+    expect(log).toContain('"event":"update required"');
+    expect(log).not.toContain('"event":"signed out"');
+  });
+
+  test('Update and Restart with a coding job running ends the job first, then restarts', async () => {
+    test.setTimeout(JOB_TEST_MS);
+    repo = gitRepo();
+    server.publishRelease({ currentRelease: NEXT });
+    const marker = `update-required-${Date.now()}`;
+    const job = server.queueJob(contractJob({ jobId: 'job_e2e_update_required', prompt: marker, preferences: SAVED_FOR_CHAT }, SETTINGS));
+    launched = await launchApp({ startUrl: `${server.url}/`, env: { ...PAGE_CHECKS, FAKE_CLI_FIXTURE: fixturePath('claude-code', 'stopped'), GENFLOWLY_TEST_FOLDER: repo } });
+    const { app } = launched;
+    await expect.poll(() => job.events.map((e) => `${e.type}:${e.status}`), { timeout: await sinceClaim(job) }).toEqual(['command:started']);
+    expect(processRunning(marker)).toBe(true);
+
+    // The next heartbeat, every second while a job runs, is refused.
+    server.requireUpdate({ minimumVersion: NEXT, currentRelease: NEXT });
+    const dialog = await windowTitled(app, 'Update required');
+    expect((await runnerState(app)).label).toBe('Update required');
+    expect(processRunning(marker)).toBe(true);
+    await dialog.getByRole('button', { name: 'Update and Restart' }).click();
+    await expect.poll(async () => (await updates(app)).calls.quitAndInstall, { timeout: 15_000 }).toBe(1);
+    expect(processRunning(marker)).toBe(false);
+    const log = fs.readFileSync(path.join((await runnerState(app)).logs, 'runner.log'), 'utf8');
+    expect(log).toContain('"event":"update: ending the coding job to restart"');
+    expect(log).toContain('"code":"CODING_AGENT_STOPPED"');
+  });
+
+  test("a feed whose minimum is above this version shows the dialog before the server refuses anything", async () => {
+    server.publishRelease({ currentRelease: NEXT, minimumVersion: NEXT, notes: 'Required.' });
+    launched = await launchApp({ startUrl: `${server.url}/`, env: FAKE_UPDATER });
+    const { app } = launched;
+    const dialog = await windowTitled(app, 'Update required');
+    await expect(dialog.getByText(`Unbiase Code ${NEXT} or later is needed to run coding agents on this Mac.`)).toBeVisible();
+    expect((await updates(app)).state).toEqual({ kind: 'update-required', currentVersion: VERSION, minimumVersion: NEXT, version: NEXT, downloading: false, failed: false });
+    await expect.poll(async () => (await runnerState(app)).kind, { timeout: CLAIM_MS }).toBe('connected');
+    expect((await updates(app)).calls).toEqual({ setFeedURL: [], checkForUpdates: 0, quitAndInstall: 0 });
   });
 });

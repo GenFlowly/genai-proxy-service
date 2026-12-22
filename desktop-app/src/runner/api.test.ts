@@ -1,6 +1,6 @@
 import { version as VERSION } from '../../package.json';
 import { desktopMarker, parseMarker } from '../main/userAgent';
-import { RunnerApi, Unreachable } from './api';
+import { RunnerApi, Unreachable, updateRequired, UpdateRequiredError } from './api';
 
 const RUNNER = '7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
 
@@ -52,5 +52,42 @@ describe('RunnerApi', () => {
       .rejects.toBeInstanceOf(Unreachable);
     expect(await new RunnerApi('http://x', () => 't', { fetch: fakeFetch({ status: 502, text: '<html>' }) }).heartbeat('r', { adapters: [] }))
       .toEqual({ status: 502, body: null });
+  });
+
+  it("turns the server's 426 for this version into UpdateRequiredError, and tells its listeners", async () => {
+    const body = { code: 'DESKTOP_UPDATE_REQUIRED', params: { minimumVersion: '0.2.0', currentRelease: '0.2.1' } };
+    const api = new RunnerApi('http://x', () => 't', { fetch: fakeFetch({ status: 426, text: JSON.stringify(body) }) });
+    const heard: UpdateRequiredError[] = [];
+    api.onUpdateRequired((required) => heard.push(required));
+    const error = await api.nextJob('r', 25).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(UpdateRequiredError);
+    expect(error).toMatchObject({ minimumVersion: '0.2.0', currentRelease: '0.2.1' });
+    expect(heard).toEqual([error]);
+  });
+});
+
+describe('updateRequired', () => {
+  const reply = (status: number, body: unknown) => ({ status, body });
+
+  it('reads the minimum version and the release to update to', () => {
+    expect(updateRequired(reply(426, { code: 'DESKTOP_UPDATE_REQUIRED', params: { minimumVersion: '0.10.0', currentRelease: '0.10.2' } })))
+      .toMatchObject({ minimumVersion: '0.10.0', currentRelease: '0.10.2' });
+    expect(updateRequired(reply(426, { code: 'DESKTOP_UPDATE_REQUIRED', params: { minimumVersion: '0.2.0', currentRelease: 'latest' } })))
+      .toMatchObject({ minimumVersion: '0.2.0', currentRelease: null });
+  });
+
+  it.each([
+    ['another status', reply(400, { code: 'DESKTOP_UPDATE_REQUIRED', params: { minimumVersion: '0.2.0' } })],
+    ['another code', reply(426, { code: 'SOMETHING_ELSE', params: { minimumVersion: '0.2.0' } })],
+    ['no minimum', reply(426, { code: 'DESKTOP_UPDATE_REQUIRED', params: {} })],
+    ['a minimum that is not a version', reply(426, { code: 'DESKTOP_UPDATE_REQUIRED', params: { minimumVersion: '<b>0.2</b>' } })],
+    ['no body', reply(426, null)],
+  ])('is not one with %s', (_label, answer) => {
+    expect(updateRequired(answer)).toBeNull();
+  });
+
+  it('a 426 that is not one is an ordinary reply', async () => {
+    const api = new RunnerApi('http://x', () => 't', { fetch: fakeFetch({ status: 426, text: '{"code":"OTHER"}' }) });
+    expect(await api.heartbeat('r', { adapters: [] })).toEqual({ status: 426, body: { code: 'OTHER' } });
   });
 });

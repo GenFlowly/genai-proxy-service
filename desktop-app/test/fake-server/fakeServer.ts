@@ -215,10 +215,20 @@ export class FakeServer {
   }
 
   private release: FakeRelease | null = null;
+  private updateRequired: { minimumVersion: string; currentRelease?: string } | null = null;
 
   /** Publishes a release on the update feed, or takes it down (404) with null. */
   publishRelease(release: FakeRelease | null): this {
     this.release = release;
+    return this;
+  }
+
+  /**
+   * Refuses every runner call (/api/v1/desktop/runners/**) with 426 DESKTOP_UPDATE_REQUIRED, as our
+   * server does for an app below the minimum version; null takes this version again.
+   */
+  requireUpdate(required: { minimumVersion: string; currentRelease?: string } | null): this {
+    this.updateRequired = required;
     return this;
   }
 
@@ -404,6 +414,12 @@ export class FakeServer {
     if (fault?.kind === 'status') {
       res.writeHead(fault.status ?? 500, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: 'injected failure' }));
+      return;
+    }
+
+    if (this.updateRequired && (path === '/api/v1/desktop/runners' || path.startsWith('/api/v1/desktop/runners/'))) {
+      res.writeHead(426, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ code: 'DESKTOP_UPDATE_REQUIRED', params: this.updateRequired }));
       return;
     }
 

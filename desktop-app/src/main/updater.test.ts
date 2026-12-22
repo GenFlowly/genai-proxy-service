@@ -38,7 +38,7 @@ function setup(options: { reply?: { status: number; body?: unknown } | Error; ve
   const squirrel = new FakeSquirrel();
   const log = jest.fn();
   let jobRunning = options.jobRunning ?? false;
-  const host = { jobRunning: () => jobRunning, holdJobs: jest.fn(), resumeJobs: jest.fn() };
+  const host = { jobRunning: () => jobRunning, holdJobs: jest.fn(), resumeJobs: jest.fn(), endJob: jest.fn(async () => { jobRunning = false; }) };
   const updater = new Updater({ feedUrl: FEED_URL, currentVersion: options.version ?? '0.1.0', autoUpdater: squirrel, host, log, fetch: fetchImpl });
   const states: UpdateState[] = [];
   updater.onState((state) => states.push(state));
@@ -179,13 +179,20 @@ describe('Updater', () => {
     expect(t.updater.state).toMatchObject({ kind: 'available', version: '0.2.1', dismissed: false });
   });
 
-  it('Check for Updates… shows a put-off release again', async () => {
+  it('Check for Updates… shows a put-off release again, and says what there is even when nothing changed', async () => {
     const t = setup();
     await t.updater.action('check');
     await t.updater.action('later');
     await t.updater.action('check');
     expect(t.updater.state).toMatchObject({ kind: 'available', dismissed: false });
     expect(t.kinds()).toEqual(['available', 'available', 'available']);
+    await t.updater.action('check');
+    expect(t.states.at(-1)).toEqual(t.updater.state);
+    expect(t.kinds()).toEqual(['available', 'available', 'available', 'available']);
+    // The checks every 6 hours say nothing when nothing changed.
+    t.updater.start();
+    await jest.advanceTimersByTimeAsync(FIRST_CHECK_MS);
+    expect(t.states).toHaveLength(4);
   });
 
   it('Check for Updates… with nothing new says so once, then reads idle', async () => {
@@ -383,5 +390,92 @@ describe('Updater', () => {
     t.updater.start();
     await jest.advanceTimersByTimeAsync(FIRST_CHECK_MS);
     expect(t.updater.state.kind).toBe('idle');
+  });
+
+  describe('an update required', () => {
+    it("by the feed's minimum: required even before any runner call, with the release to update to", async () => {
+      const t = setup({ reply: { status: 200, body: feed('0.2.1', { minimumVersion: '0.2.0' }) } });
+      t.updater.start();
+      await jest.advanceTimersByTimeAsync(FIRST_CHECK_MS);
+      expect(t.updater.state).toEqual({ kind: 'update-required', currentVersion: '0.1.0', minimumVersion: '0.2.0', version: '0.2.1', downloading: false, failed: false });
+      expect(t.squirrel.touched).toBe(0);
+      // Not now has nothing to hide: the dialog and the menus keep it.
+      await t.updater.action('later');
+      expect(t.updater.state.kind).toBe('update-required');
+      // A minimum this version meets is no requirement.
+      t.answer({ status: 200, body: feed('0.2.1', { minimumVersion: '0.1.0' }) });
+      await jest.advanceTimersByTimeAsync(CHECK_EVERY_MS);
+      expect(t.updater.state).toMatchObject({ kind: 'available', version: '0.2.1' });
+    });
+
+    it("by the server's 426, until the server takes this version again", async () => {
+      const t = setup({ reply: { status: 404 } });
+      t.updater.required('0.2.0', '0.2.1');
+      expect(t.updater.state).toEqual({ kind: 'update-required', currentVersion: '0.1.0', minimumVersion: '0.2.0', version: '0.2.1', downloading: false, failed: false });
+      // The feed, which Squirrel downloads from, has no release: there's no version to name, and no up-to-date either.
+      await t.updater.action('check');
+      expect(t.updater.state).toEqual({ kind: 'update-required', currentVersion: '0.1.0', minimumVersion: '0.2.0', downloading: false, failed: false });
+      t.updater.notRequired();
+      expect(t.updater.state.kind).toBe('idle');
+      t.updater.notRequired();
+      expect(t.kinds()).toEqual(['update-required', 'update-required', 'idle']);
+    });
+
+    it('asks for the later of the two minimums, and leaves out a release it does not know', async () => {
+      const t = setup({ reply: { status: 200, body: feed('0.3.0', { minimumVersion: '0.2.5' }) } });
+      t.updater.required('0.10.0', null);
+      expect(t.updater.state).toEqual({ kind: 'update-required', currentVersion: '0.1.0', minimumVersion: '0.10.0', downloading: false, failed: false });
+      await t.updater.action('check');
+      expect(t.updater.state).toMatchObject({ minimumVersion: '0.10.0', version: '0.3.0' });
+      t.updater.notRequired();
+      expect(t.updater.state).toMatchObject({ kind: 'update-required', minimumVersion: '0.2.5' });
+    });
+
+    it('Update and Restart downloads, shows it, and restarts once it is in', async () => {
+      const t = setup({ reply: { status: 404 } });
+      t.updater.required('0.2.0', null);
+      await t.updater.action('update-and-restart');
+      expect(t.squirrel.setFeedURL.mock.calls).toEqual([[{ url: FEED_URL, serverType: 'json' }]]);
+      expect(t.updater.state).toEqual({ kind: 'update-required', currentVersion: '0.1.0', minimumVersion: '0.2.0', version: '0.2.0', downloading: true, failed: false });
+      t.squirrel.emit('error', new Error('offline'));
+      expect(t.updater.state).toMatchObject({ kind: 'update-required', downloading: false, failed: true });
+      await t.updater.action('retry');
+      expect(t.updater.state).toMatchObject({ kind: 'update-required', downloading: true, failed: false });
+      t.squirrel.emit('update-downloaded');
+      expect(t.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
+      expect(t.updater.state).toMatchObject({ kind: 'ready', version: '0.2.0' });
+    });
+
+    it('a running coding job is ended and reported stopped before the restart, never waited for', async () => {
+      const t = setup({ jobRunning: true, reply: { status: 404 } });
+      t.updater.required('0.2.0', '0.2.1');
+      await t.updater.action('update-and-restart');
+      t.squirrel.emit('update-downloaded');
+      expect(t.host.holdJobs).toHaveBeenCalled();
+      expect(t.host.endJob).toHaveBeenCalledTimes(1);
+      expect(t.updater.installing).toBe(true);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(t.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
+      expect(t.updater.state).toMatchObject({ kind: 'ready', afterJob: false });
+      expect(t.log).toHaveBeenCalledWith('update: ending the coding job to restart');
+    });
+
+    it('restarts even when ending the job fails', async () => {
+      const t = setup({ jobRunning: true, reply: { status: 404 } });
+      t.host.endJob.mockRejectedValueOnce(new Error('stuck'));
+      t.updater.required('0.2.0', '0.2.1');
+      await t.updater.action('update-and-restart');
+      t.squirrel.emit('update-downloaded');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(t.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
+      expect(t.log).toHaveBeenCalledWith('update: the job did not end', { message: 'stuck' });
+    });
+
+    it('asks nothing of Squirrel before Update and Restart', async () => {
+      const t = setup({ reply: { status: 200, body: feed('0.2.1', { minimumVersion: '0.2.0' }) } });
+      t.updater.required('0.2.0', '0.2.1');
+      for (const action of ['check', 'later', 'restart', 'install-on-quit', 'retry'] as const) await t.updater.action(action);
+      expect(t.squirrel.touched).toBe(0);
+    });
   });
 });

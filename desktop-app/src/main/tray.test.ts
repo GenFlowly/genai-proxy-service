@@ -2,7 +2,7 @@ import { trayIconName, trayMenuTemplate, trayToolTip } from './tray';
 import { RunnerState } from '../runner/runner';
 import type { UpdateState } from './updater';
 
-const actions = () => ({ showWindow: jest.fn(), openPage: jest.fn(), openLogs: jest.fn(), update: jest.fn() });
+const actions = () => ({ showWindow: jest.fn(), openPage: jest.fn(), openLogs: jest.fn(), update: jest.fn(), showUpdateRequired: jest.fn() });
 const V = { currentVersion: '0.1.0' };
 
 describe('the menu bar item', () => {
@@ -12,6 +12,7 @@ describe('the menu bar item', () => {
     [{ kind: 'connected' }, 'Connected: ready for coding steps', 'trayTemplate'],
     [{ kind: 'offline', retryInMs: 4000 }, "Offline: can't reach Unbiase AI, retrying", 'trayOffTemplate'],
     [{ kind: 'running', step: 'Fix it', agent: 'Coder' }, 'Running "Fix it" in Coder', 'trayTemplate'],
+    [{ kind: 'update-required', minimumVersion: '0.2.0' }, 'Update required', 'trayOffTemplate'],
   ])('%j reads "%s" with %s', (state, label, icon) => {
     const menu = trayMenuTemplate(state, actions());
     expect(menu[0]).toMatchObject({ id: 'state', label, enabled: false });
@@ -74,5 +75,21 @@ describe('the menu bar item', () => {
     (item.click as (() => void) | undefined)?.();
     expect(act.update.mock.calls).toEqual(action ? [[action]] : []);
     expect(trayToolTip('Unbiase Code', { kind: 'connected' }, update)).toBe(`Unbiase Code: Connected: ready for coding steps\n${line}`);
+  });
+
+  it.each<[Extract<UpdateState, { kind: 'update-required' }>, string]>([
+    [{ kind: 'update-required', ...V, minimumVersion: '0.2.0', version: '0.2.1', downloading: false, failed: false }, 'Version 0.2.0 or later is needed to run coding agents'],
+    [{ kind: 'update-required', ...V, minimumVersion: '0.2.0', version: '0.2.1', downloading: true, failed: false }, 'Downloading the update to 0.2.1…'],
+    [{ kind: 'update-required', ...V, minimumVersion: '0.2.0', downloading: false, failed: true }, "The update to 0.2.0 didn't download"],
+  ])('an update required: %j says "%s" under Update required, with the off icon, and Update and Restart… opens the dialog', (update, line) => {
+    const act = actions();
+    const state: RunnerState = { kind: 'update-required', minimumVersion: '0.2.0' };
+    const menu = trayMenuTemplate(state, act, update);
+    expect(menu.slice(0, 4).map((entry) => entry.label ?? entry.type)).toEqual(['Update required', line, 'separator', 'Update and Restart…']);
+    expect(trayIconName(state)).toBe('trayOffTemplate');
+    (menu.find((entry) => entry.id === 'update')!.click as () => void)();
+    expect(act.showUpdateRequired).toHaveBeenCalledTimes(1);
+    expect(act.update).not.toHaveBeenCalled();
+    expect(trayToolTip('Unbiase Code', state, update)).toBe(`Unbiase Code: Update required\n${line}`);
   });
 });

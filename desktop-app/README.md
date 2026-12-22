@@ -33,7 +33,7 @@ The runner takes coding jobs for this Mac. It lives in the main process (`src/ru
 
 - **Sign-in:** it uses the window's session. It keeps the latest bearer token the page sends to our API, in memory only (`TokenCapture`). Our API's 401, or signing out through Auth0, signs it out.
 - **Connection:** it registers once signed in, then sends a heartbeat every 15 s. When the server can't be reached it retries after 1, 2, 4… up to 60 s, with no restart (`Runner`).
-- **Menu bar:** the logo shows whether it's signed out, connected, offline or running a job. Its menu has Show Unbiase Code, Open Build, Preferences…, Open Logs Folder and Quit Unbiase Code. Closing the window leaves the app running here, runner and all; Quit, from this menu or the app menu, ends it.
+- **Menu bar:** the logo shows whether it's signed out, connected, offline, running a job, or needs an update to run jobs (see Updates). Its menu has Show Unbiase Code, Open Build, Preferences…, Open Logs Folder and Quit Unbiase Code. Closing the window leaves the app running here, runner and all; Quit, from this menu or the app menu, ends it.
 - **Log:** `~/Library/Logs/Unbiase Code/runner.log` records what it did. It never contains a token, a prompt or a file's contents; every line is scrubbed of tokens anyway.
 
 ## Updates
@@ -42,9 +42,10 @@ Unbiase Code finds new versions on its own and installs one only after the perso
 
 - **Finding one:** it reads our feed, `GET <API origin>/api/v1/desktop/releases` (Squirrel.Mac's JSON format, no sign-in), 30 s after launch, every 6 hours, and on Check for Updates…. A `currentRelease` later than the app's version (compared as numbers, part by part) is available: the app menu and the menu bar's menu offer **Update to 0.2.0…**, and the menu bar's menu and tooltip say an update is there. A feed that can't be read, or has no release yet (404), changes nothing.
 - **Consent first:** once Squirrel.Mac, Electron's updater, has downloaded an update, it installs it at the next quit and can't be told not to. So the app reads the feed itself, and hands it to Squirrel only when the person chooses Update. Until then nothing is downloaded.
-- **Ready:** **Restart to Update** installs it now. With a coding job running it waits for the job to end and takes no new one meanwhile. Left alone, the update installs at the next quit.
+- **Ready:** **Restart to Update** installs it now, closing the window even if its page asks to stay. With a coding job running it waits for the job to end and takes no new one meanwhile. Left alone, the update installs at the next quit.
 - **Failed:** the menus offer **Retry the update to 0.2.0…**; why it failed is in `runner.log`. An unpackaged app (`npm start`) isn't signed, so its downloads always fail.
-- **The web app's toast:** the page hears the updater and answers through the bridge, `window.unbiaseCode` (`src/main/preload.ts`): `updateState()`, `onUpdate(handler)`, which returns the unsubscribe, and `updateAction(action)`, one of `update`, `update-and-restart`, `later` (Not now), `restart`, `install-on-quit` (When I quit), `retry` and `check`. Like the bridge's other calls, they answer only the main window's top frame on our site, and the events go only to that page. The state never holds an error, a URL or a path. With the window closed, the menu bar's menu carries the same choices.
+- **Required:** our server answers the runner's calls with `426 Upgrade Required` (`DESKTOP_UPDATE_REQUIRED`) when the app is below the release's `minimumVersion`, and the feed says the same. Either way the app is in **Update required**: the menu bar shows it with the dimmed icon, the runner takes no jobs and sends no heartbeats but stays signed in, and tries again once an hour in case the minimum was lowered. The app's own dialog says which version is needed, with **Update and Restart** and **Not now** (`src/main/updateDialog.ts`). Update and Restart is the consent: it downloads, shows the download and a failure with Try again, ends a running coding job and reports it stopped (the server refuses its events anyway), then restarts into the new version. Not now closes the dialog until the next launch; the menus keep **Update and Restart…**, which opens it again, and the web app keeps working.
+- **The web app's toast:** the page hears the updater and answers through the bridge, `window.unbiaseCode` (`src/main/preload.ts`): `updateState()`, `onUpdate(handler)`, which returns the unsubscribe, and `updateAction(action)`, one of `update`, `update-and-restart`, `later` (Not now), `restart`, `install-on-quit` (When I quit), `retry` and `check`. A check always answers: `up-to-date` once when nothing is new, else the state again. Like the bridge's other calls, they answer only the main window's top frame on our site, and the events go only to that page. The state never holds an error, a URL or a path. With the window closed, the menu bar's menu carries the same choices.
 - **Log:** every change is a line in `runner.log`, never with a URL.
 
 ## Coding jobs
@@ -135,7 +136,7 @@ To make the live-mode profile, run `npm run e2e:profile`, sign in with the dev t
 
 ### Test doubles
 
-- **Fake server** (`test/fake-server/fakeServer.ts`): every request is recorded for assertions. It serves the stub page and the update feed (`publishRelease`), and can fail the nth call with a status, drop a connection, or delay.
+- **Fake server** (`test/fake-server/fakeServer.ts`): every request is recorded for assertions. It serves the stub page and the update feed (`publishRelease`), can refuse the runner's calls as too old (`requireUpdate`), and can fail the nth call with a status, drop a connection, or delay.
 - **Fake CLI** (`test/fake-cli/fake-cli.js`): replays a fixture of JSON Lines steps (print, write a file, start a child, sleep, exit). Fixtures live in `test/fake-cli/fixtures/<agent>/<scenario>.jsonl`, recorded from the real CLIs.
 - **Outside links**: `recordExternalOpens` in `test/e2e/app.ts` replaces `shell.openExternal` in the app's main process, so tests see links instead of opening a browser.
 
@@ -147,6 +148,7 @@ Switches that work only in an unpackaged app:
 - `GENFLOWLY_USER_DATA_DIR` gives the run its own profile.
 - `GENFLOWLY_TEST_UPDATER=fake` replaces Squirrel with a fake (`src/main/fakeAutoUpdater.ts`) that "downloads" after short waits and records `quitAndInstall` instead of quitting; `fake-fail` makes its download fail.
 - `GENFLOWLY_TEST_UPDATE_DELAY_MS` reads the update feed this long after launch instead of 30 s.
+- `GENFLOWLY_TEST_UPDATE_RECHECK_MS` is how long the runner waits, while the server refuses this version, before it tries again, instead of an hour.
 
 ## Layout
 

@@ -99,6 +99,19 @@ describe('FakeServer', () => {
     expect((await fetch(feedUrl)).status).toBe(404);
   });
 
+  it("refuses every runner call with the server's 426 while an update is required, and nothing else", async () => {
+    server.requireUpdate({ minimumVersion: '0.2.0', currentRelease: '0.2.1' });
+    for (const [method, url] of [['POST', '/api/v1/desktop/runners'], ['POST', '/api/v1/desktop/runners/r-1/heartbeat'], ['GET', '/api/v1/desktop/runners/r-1/jobs/next']]) {
+      const reply = await fetch(`${server.url}${url}`, { method, ...(method === 'POST' && { body: '{}' }) });
+      expect(reply.status).toBe(426);
+      expect(await reply.json()).toEqual({ code: 'DESKTOP_UPDATE_REQUIRED', params: { minimumVersion: '0.2.0', currentRelease: '0.2.1' } });
+    }
+    expect((await fetch(`${server.url}/api/ping`)).status).toBe(200);
+    expect((await fetch(`${server.url}/api/v1/desktop/releases`)).status).toBe(404);
+    server.requireUpdate(null);
+    expect((await fetch(`${server.url}/api/v1/desktop/runners/r-1/heartbeat`, { method: 'POST', body: '{}' })).status).toBe(200);
+  });
+
   it('matches :name segments, preferring an exact route', async () => {
     server.route('GET /api/items/:id', (req) => ({ json: { id: req.params.id } }));
     server.route('GET /api/items/special', () => ({ json: { special: true } }));

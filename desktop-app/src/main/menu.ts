@@ -20,6 +20,8 @@ export const SETTINGS_PATH = '/settings';
 export interface UpdateMenu {
   state: UpdateState;
   act(action: UpdateAction): void;
+  /** Opens the Update required dialog, which asks before it restarts. */
+  showRequired(): void;
 }
 
 /** The one update item both menus carry, by the updater's state; none when there's nothing to do. */
@@ -34,6 +36,8 @@ export function updateMenuItem(update: UpdateMenu): MenuItemConstructorOptions |
       return { id: 'update', label: 'Restart to Update', click: () => update.act('restart') };
     case 'failed':
       return { id: 'update', label: `Retry the update to ${state.version}…`, click: () => update.act('retry') };
+    case 'update-required':
+      return { id: 'update', label: 'Update and Restart…', click: () => update.showRequired() };
     default:
       return null;
   }
@@ -52,6 +56,10 @@ export function updateLine(state: UpdateState): string | null {
       return `Update ${state.version} ready: restart to update`;
     case 'failed':
       return `The update to ${state.version} didn't download`;
+    case 'update-required':
+      if (state.downloading) return `Downloading the update to ${state.version ?? state.minimumVersion}…`;
+      if (state.failed) return `The update to ${state.version ?? state.minimumVersion} didn't download`;
+      return `Version ${state.minimumVersion} or later is needed to run coding agents`;
     default:
       return null;
   }

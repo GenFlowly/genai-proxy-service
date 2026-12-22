@@ -12,7 +12,9 @@ export type UpdateState =
   | { kind: 'available'; currentVersion: string; version: string; notes: string; dismissed: boolean }
   | { kind: 'downloading'; currentVersion: string; version: string }
   | { kind: 'ready'; currentVersion: string; version: string; afterJob: boolean; onQuit: boolean }
-  | { kind: 'failed'; currentVersion: string; version: string; dismissed: boolean };
+  | { kind: 'failed'; currentVersion: string; version: string; dismissed: boolean }
+  /** This version may no longer run coding jobs. `version` is the release to update to, when known. */
+  | { kind: 'update-required'; currentVersion: string; minimumVersion: string; version?: string; downloading: boolean; failed: boolean };
 
 /**
  * What the person can choose. `update` is the consent to download; `later` hides the toast until
@@ -106,6 +108,8 @@ export interface UpdaterHost {
   holdJobs(): void;
   /** The restart was called off: take jobs again. */
   resumeJobs(): void;
+  /** Ends the running job and reports it as stopped. */
+  endJob(): Promise<void>;
 }
 
 export interface UpdaterOptions {
@@ -138,11 +142,16 @@ function parseJson(text: string): unknown {
  * reads our feed itself, 30 s after launch, every 6 hours and on Check for Updates…; a newer
  * release is `available`. Only Update hands the feed to Squirrel, which downloads it (`downloading`,
  * then `ready`, or `failed`). Restart installs it now, or once the running coding job ends; a quit
- * installs it anyway. Every change is a line in the runner's log.
+ * installs it anyway. A feed or a server that needs a later version makes it `update-required`,
+ * whose restart ends a running job rather than wait: the server refuses its events anyway. Every
+ * change is a line in the runner's log.
  */
 export class Updater {
   /** The feed's release, when it is later than this version. */
   private release: Release | null = null;
+  /** The oldest version the feed and the server still take, when later than this one. */
+  private requiredByFeed: string | null = null;
+  private requiredByServer: string | null = null;
   private phase: Phase = 'none';
   /** The version being downloaded, downloaded, or that failed to. */
   private target: string | null = null;
@@ -199,12 +208,12 @@ export class Updater {
       case 'check':
         return this.check(true);
       case 'update':
-        if (this.release || this.phase === 'failed') this.download();
+        if (this.canDownload()) this.download();
         return;
       case 'update-and-restart':
         this.restartWhenReady = true;
         if (this.phase === 'ready') this.restart();
-        else if (this.release || this.phase === 'failed') this.download();
+        else if (this.canDownload()) this.download();
         return;
       case 'retry':
         if (this.phase === 'failed') this.download();
@@ -232,6 +241,23 @@ export class Updater {
     }
   }
 
+  /**
+   * The server refused this version (a runner call's 426): it needs `minimumVersion`, and offers
+   * `currentRelease` when it says.
+   */
+  required(minimumVersion: string, currentRelease: string | null): void {
+    this.requiredByServer = minimumVersion;
+    if (!this.release && currentRelease && isNewer(currentRelease, this.options.currentVersion)) this.release = { version: currentRelease, notes: '' };
+    this.emit();
+  }
+
+  /** The server takes this version again. */
+  notRequired(): void {
+    if (this.requiredByServer === null) return;
+    this.requiredByServer = null;
+    this.emit();
+  }
+
   /** The running coding job ended: a restart that waited for it happens now. */
   jobEnded(): void {
     if (this.afterJob && this.phase === 'ready' && !this.options.host.jobRunning()) this.install();
@@ -250,9 +276,13 @@ export class Updater {
     if (feed === undefined) return;
     const { currentVersion } = this.options;
     this.release = feed && isNewer(feed.currentRelease.version, currentVersion) ? feed.currentRelease : null;
+    this.requiredByFeed = feed?.minimumVersion && isNewer(feed.minimumVersion, currentVersion) ? feed.minimumVersion : null;
     if (manual && this.release) this.dismissed = null;
-    this.emit();
-    if (manual && !this.release && this.phase === 'none') this.upToDate();
+    const changed = this.emit();
+    if (!manual) return;
+    // Check for Updates… always gets an answer: nothing new, or what there is, again if need be.
+    if (this.current.kind === 'idle') this.upToDate();
+    else if (!changed) this.notify(this.current);
   }
 
   /** The feed; null when no release is published (404); undefined when it couldn't be read, which is logged. */
@@ -281,10 +311,21 @@ export class Updater {
     return feed;
   }
 
+  /** The later of the feed's and the server's minimum, while this version is below it. */
+  private minimum(): string | null {
+    const [feed, server] = [this.requiredByFeed, this.requiredByServer];
+    if (feed && server) return isNewer(feed, server) ? feed : server;
+    return feed ?? server;
+  }
+
+  private canDownload(): boolean {
+    return !!this.release || this.phase === 'failed' || !!this.minimum();
+  }
+
   /** The person said yes: Squirrel gets the feed and downloads, one download at a time. */
   private download(): void {
     if (this.phase === 'downloading' || this.phase === 'ready') return;
-    const version = this.release?.version ?? this.target;
+    const version = this.release?.version ?? this.target ?? this.minimum();
     if (!version) return;
     this.target = version;
     this.phase = 'downloading';
@@ -332,9 +373,13 @@ export class Updater {
     this.emit();
   }
 
-  /** Installs now, or once the running coding job ends. */
+  /** Installs now, or once the running coding job ends; a required update ends the job first. */
   private restart(): void {
     if (this.phase !== 'ready' || this.restarting) return;
+    if (this.options.host.jobRunning() && this.minimum()) {
+      void this.endJobAndInstall();
+      return;
+    }
     if (this.options.host.jobRunning()) {
       if (this.afterJob) return;
       this.afterJob = true;
@@ -343,6 +388,14 @@ export class Updater {
       this.emit();
       return;
     }
+    this.install();
+  }
+
+  private async endJobAndInstall(): Promise<void> {
+    this.restarting = true;
+    this.options.host.holdJobs();
+    this.options.log('update: ending the coding job to restart');
+    await this.options.host.endJob().catch((error: unknown) => this.options.log('update: the job did not end', { message: logMessage(error) }));
     this.install();
   }
 
@@ -371,6 +424,14 @@ export class Updater {
   private derive(): UpdateState {
     const currentVersion = this.options.currentVersion;
     const target = this.target ?? '';
+    const minimumVersion = this.minimum();
+    if (minimumVersion && this.phase !== 'ready') {
+      const version = this.phase === 'none' ? this.release?.version : target;
+      return {
+        kind: 'update-required', currentVersion, minimumVersion, ...(version && { version }),
+        downloading: this.phase === 'downloading', failed: this.phase === 'failed',
+      };
+    }
     switch (this.phase) {
       case 'ready':
         return { kind: 'ready', currentVersion, version: target, afterJob: this.afterJob, onQuit: this.onQuit };
@@ -385,11 +446,13 @@ export class Updater {
     }
   }
 
-  private emit(): void {
+  /** Tells the listeners of a change of state; whether there was one. */
+  private emit(): boolean {
     const next = this.derive();
-    if (JSON.stringify(next) === JSON.stringify(this.current)) return;
+    if (JSON.stringify(next) === JSON.stringify(this.current)) return false;
     this.current = next;
     this.notify(next);
+    return true;
   }
 
   private upToDate(): void {

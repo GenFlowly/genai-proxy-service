@@ -8,6 +8,7 @@ export interface TrayActions {
   openPage(path: string): void;
   openLogs(): void;
   update(action: UpdateAction): void;
+  showUpdateRequired(): void;
 }
 
 /** The menu bar icon: the logo when the runner can take jobs, dimmed when it can't. */
@@ -28,7 +29,7 @@ export function trayToolTip(appName: string, state: RunnerState, update?: Update
  */
 export function trayMenuTemplate(state: RunnerState, actions: TrayActions, update?: UpdateState): MenuItemConstructorOptions[] {
   const line = update && updateLine(update);
-  const item = update && updateMenuItem({ state: update, act: (action) => actions.update(action) });
+  const item = update && updateMenuItem({ state: update, act: (action) => actions.update(action), showRequired: () => actions.showUpdateRequired() });
   return [
     { id: 'state', label: stateLabel(state), enabled: false },
     ...(line ? [{ id: 'update-state', label: line, enabled: false }] : []),

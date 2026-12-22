@@ -34,7 +34,7 @@ import { fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendUp
 import { readBuildTarget } from './buildTarget';
 import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage } from './browserSignIn';
 import { AppConfig, resolveConfig } from './config';
-import { ElectronJobDialogs } from './electronDialogs';
+import { ElectronJobDialogs, UpdateRequiredDialog } from './electronDialogs';
 import { FakeAutoUpdater } from './fakeAutoUpdater';
 import { loadErrorPage } from './loadError';
 import { TrayActions, trayIconName, trayMenuTemplate, trayToolTip } from './tray';
@@ -94,10 +94,11 @@ function showRunnerState(state: RunnerState, update: UpdateState, actions: TrayA
   tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(state, actions, update)));
 }
 
-function showAppMenu(config: AppConfig, updates: Updater): void {
+function showAppMenu(config: AppConfig, updates: Updater, showUpdateRequired: () => void): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate(app.getName(), opener, (pagePath) => openPage(config, pagePath), {
     state: updates.state,
     act: (action) => void updates.action(action),
+    showRequired: showUpdateRequired,
   })));
 }
 
@@ -202,13 +203,14 @@ async function existingServersFrom(api: RunnerApi): Promise<ExistingServer[]> {
  * our API, and the runner connects while it holds one. Its state and the updater's show in the
  * menu bar. Our site's Settings page reaches what lives on this Mac through the bridge.
  */
-function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegistry): Updater {
+function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegistry): { updates: Updater; showUpdateRequired: () => void } {
   const capture = new TokenCapture([config.apiOrigin], {
     signedIn: () => runner.signIn(),
     signedOut: () => runner.signOut(),
   });
   const log = new RunnerLog(path.join(app.getPath('logs'), 'runner.log'), () => [capture.current()]);
   const heartbeatMs = !app.isPackaged && process.env.GENFLOWLY_TEST_HEARTBEAT_MS ? Number(process.env.GENFLOWLY_TEST_HEARTBEAT_MS) : undefined;
+  const updateRecheckMs = !app.isPackaged && process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS ? Number(process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS) : undefined;
   const api = new RunnerApi(config.apiOrigin, () => capture.current(), { userAgent: desktopMarker(app.getVersion(), runnerId) });
   const workspaces = new Workspaces(path.join(app.getPath('userData'), 'workspaces.json'));
   const dialogs = new ElectronJobDialogs(!app.isPackaged ? process.env.GENFLOWLY_TEST_FOLDER : undefined);
@@ -273,6 +275,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     adapters: () => adapters.infos(),
     log: (event, fields) => log.write(event, fields),
     heartbeatMs,
+    updateRecheckMs,
     onStopJobs: (jobIds) => jobs.stopJobs(jobIds),
     holding: () => jobs.running?.jobId ?? null,
   });
@@ -282,7 +285,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     feedUrl: `${config.apiOrigin}/api/v1/desktop/releases`,
     currentVersion: app.getVersion(),
     autoUpdater: backend,
-    host: { jobRunning: () => jobs.running !== null, holdJobs: () => jobs.pause(), resumeJobs: () => takeJobs() },
+    host: { jobRunning: () => jobs.running !== null, holdJobs: () => jobs.pause(), resumeJobs: () => takeJobs(), endJob: () => jobs.quit() },
     log: (event, fields) => log.write(event, fields),
     firstCheckMs,
   });
@@ -290,6 +293,18 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   // Jobs come while the runner is connected, unless a restart for an update is waiting for the running one.
   const takeJobs = () => {
     if ((runner.state.kind === 'connected' || runner.state.kind === 'running') && !updates.holdsJobs) jobs.start();
+  };
+  // Any runner call the server refuses for this version stops the runner, signed in, and tells the updater.
+  api.onUpdateRequired((required) => {
+    runner.updateRequired(required.minimumVersion);
+    updates.required(required.minimumVersion, required.currentRelease);
+  });
+  // The dialog comes up once a launch; after Not now, the menus' Update and Restart… opens it again.
+  const requiredDialog = new UpdateRequiredDialog(() => void updates.action('update-and-restart'));
+  let requiredShown = false;
+  const showUpdateRequired = () => {
+    const state = updates.state;
+    if (state.kind === 'update-required' || state.kind === 'ready') requiredDialog.show(state);
   };
   registerSettingsBridge(ipcMain, settingsBridge({
     localServers: async () => localServers(await api.listLocalServers()),
@@ -308,6 +323,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     openPage: (pagePath) => openPage(config, pagePath),
     openLogs: () => void shell.openPath(log.folder),
     update: (action) => void updates.action(action),
+    showUpdateRequired,
   };
   const apiUrls = [`${config.apiOrigin}/api/*`];
   session.defaultSession.webRequest.onBeforeSendHeaders({ urls: apiUrls }, (details, callback) => {
@@ -324,11 +340,18 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     showRunnerState(state, updates.state, trayActions);
     log.write('state', { state: state.kind });
     takeJobs();
-    if (state.kind === 'signed-out') jobs.pause();
+    if (state.kind === 'signed-out' || state.kind === 'update-required') jobs.pause();
+    if (state.kind === 'connected' || state.kind === 'running') updates.notRequired();
   });
   updates.onState((state) => {
     showRunnerState(runner.state, updates.state, trayActions);
     sendUpdate(mainWindow?.webContents ?? null, state, config.appOrigins);
+    if (state.kind === 'update-required' && !requiredShown) {
+      requiredShown = true;
+      requiredDialog.show(state);
+    } else {
+      requiredDialog.update(state);
+    }
   });
   showRunnerState(runner.state, updates.state, trayActions);
   log.write('started', { runnerId, version: app.getVersion() });
@@ -370,7 +393,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       clickTray: (id: string) => (trayMenuTemplate(runner.state, trayActions, updates.state).find((item) => item.id === id)?.click as (() => void) | undefined)?.(),
     };
   }
-  return updates;
+  return { updates, showUpdateRequired };
 }
 
 function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWindow {
@@ -446,9 +469,9 @@ async function start(): Promise<void> {
     createCodexAdapter({ isPackaged: app.isPackaged, passEnv }),
     createOpenCodeAdapter({ isPackaged: app.isPackaged, passEnv }),
   ]);
-  const updates = startRunner(config, runnerId, adapters);
-  showAppMenu(config, updates);
-  updates.onState(() => showAppMenu(config, updates));
+  const { updates, showUpdateRequired } = startRunner(config, runnerId, adapters);
+  showAppMenu(config, updates, showUpdateRequired);
+  updates.onState(() => showAppMenu(config, updates, showUpdateRequired));
   createMainWindow(config);
   app.on('activate', () => {
     if (updates.installing) return;

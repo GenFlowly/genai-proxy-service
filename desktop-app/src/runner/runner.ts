@@ -1,4 +1,4 @@
-import { AdapterInfo, ApiReply, RunnerApi, Unreachable } from './api';
+import { AdapterInfo, ApiReply, RunnerApi, Unreachable, UpdateRequiredError } from './api';
 import { LogFields } from './log';
 
 export const HEARTBEAT_MS = 15_000;
@@ -6,13 +6,16 @@ export const HEARTBEAT_MS = 15_000;
 export const JOB_HEARTBEAT_MS = 1_000;
 /** Waits between attempts after the server can't be reached. */
 export const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000];
+/** While the server refuses this version: it asks again once an hour, in case the minimum was lowered. */
+export const UPDATE_RECHECK_MS = 60 * 60 * 1000;
 
 export type RunnerState =
   | { kind: 'signed-out' }
   | { kind: 'connecting' }
   | { kind: 'connected' }
   | { kind: 'offline'; retryInMs: number }
-  | { kind: 'running'; step: string; agent: string };
+  | { kind: 'running'; step: string; agent: string }
+  | { kind: 'update-required'; minimumVersion: string };
 
 /** The menu bar's line for each state. */
 export function stateLabel(state: RunnerState): string {
@@ -27,6 +30,8 @@ export function stateLabel(state: RunnerState): string {
       return "Offline: can't reach Unbiase AI, retrying";
     case 'running':
       return `Running "${state.step}" in ${state.agent}`;
+    case 'update-required':
+      return 'Update required';
   }
 }
 
@@ -48,13 +53,15 @@ export interface RunnerOptions {
   onStopJobs?: (jobIds: string[]) => void;
   /** The job this app holds now, or null: the server queues again a job it handed out that never arrived. */
   holding?: () => string | null;
+  updateRecheckMs?: number;
   timers?: Timers;
 }
 
 /**
  * The runner's connection: it registers once signed in, sends a heartbeat every 15 s, and after
  * the server can't be reached retries with backoff (1, 2, 4… up to 60 s) without a restart. Our
- * API's 401 signs it out; a heartbeat the server doesn't know registers again.
+ * API's 401 signs it out; a heartbeat the server doesn't know registers again. The server's 426
+ * for this version stops it, still signed in, until an hourly try is taken again.
  */
 export class Runner {
   private current: RunnerState = { kind: 'signed-out' };
@@ -77,9 +84,9 @@ export class Runner {
     this.listeners.push(listener);
   }
 
-  /** The window is signed in: connect, unless already connected. */
+  /** The window is signed in: connect, unless already connected, or this version is refused. */
   signIn(): void {
-    if (this.current.kind === 'connected' || this.current.kind === 'connecting' || this.current.kind === 'running') return;
+    if (['connected', 'connecting', 'running', 'update-required'].includes(this.current.kind)) return;
     this.attempt = 0;
     void this.connect();
   }
@@ -103,6 +110,21 @@ export class Runner {
     }
   }
 
+  /**
+   * The server refuses this version until it is updated: no heartbeats and no jobs, but the token
+   * stays, as this isn't a sign-out. It registers again once an hour, in case the minimum changed.
+   */
+  updateRequired(minimumVersion: string): void {
+    if (this.current.kind === 'update-required' && this.current.minimumVersion === minimumVersion && this.timer !== null) return;
+    this.cancel();
+    const generation = ++this.generation;
+    this.set({ kind: 'update-required', minimumVersion });
+    this.options.log('update required', { minimumVersion });
+    this.schedule(() => {
+      if (generation === this.generation) void this.connect();
+    }, this.options.updateRecheckMs ?? UPDATE_RECHECK_MS);
+  }
+
   /** Stops all work, for quitting the app. */
   stop(): void {
     this.cancel();
@@ -112,7 +134,8 @@ export class Runner {
   private async connect(): Promise<void> {
     const generation = ++this.generation;
     this.cancel();
-    this.set({ kind: 'connecting' });
+    // The hourly try for a refused version shows nothing until it has an answer.
+    if (this.current.kind !== 'update-required') this.set({ kind: 'connecting' });
     const reply = await this.attemptCall(() => this.registerCall(), generation);
     if (!reply || generation !== this.generation) return;
     if (reply.status === 200) {
@@ -167,6 +190,10 @@ export class Runner {
       return await call();
     } catch (error) {
       if (generation !== this.generation) return null;
+      if (error instanceof UpdateRequiredError) {
+        this.updateRequired(error.minimumVersion);
+        return null;
+      }
       if (!(error instanceof Unreachable)) this.options.log('runner error', { message: String((error as Error).message) });
       this.offline(generation);
       return null;

@@ -1,5 +1,5 @@
-import { ApiReply, Unreachable } from './api';
-import { BACKOFF_MS, HEARTBEAT_MS, JOB_HEARTBEAT_MS, Runner, RunnerState } from './runner';
+import { ApiReply, Unreachable, UpdateRequiredError } from './api';
+import { BACKOFF_MS, HEARTBEAT_MS, JOB_HEARTBEAT_MS, Runner, RunnerState, stateLabel, UPDATE_RECHECK_MS } from './runner';
 
 const OK: ApiReply = { status: 200, body: {} };
 const ADAPTERS = [{ id: 'claude-code', installed: true, version: '2.1.309', signedIn: true }];
@@ -188,5 +188,66 @@ describe('Runner', () => {
     await jest.advanceTimersByTimeAsync(HEARTBEAT_MS * 2);
     expect(runner.state.kind).toBe('signed-out');
     expect(api.heartbeat).not.toHaveBeenCalled();
+  });
+
+  it("the server's 426 for this version stops it, still signed in: no heartbeats, no jobs, and a new try each hour", async () => {
+    const { api, runner, states, log } = setup();
+    api.register.mockRejectedValueOnce(new UpdateRequiredError('0.2.0', '0.2.1'));
+    runner.signIn();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(runner.state).toEqual({ kind: 'update-required', minimumVersion: '0.2.0' });
+    expect(stateLabel(runner.state)).toBe('Update required');
+    expect(log).toHaveBeenCalledWith('update required', { minimumVersion: '0.2.0' });
+    expect(log).not.toHaveBeenCalledWith('signed out');
+    // The page's calls go on; signing in again changes nothing.
+    runner.signIn();
+    await jest.advanceTimersByTimeAsync(UPDATE_RECHECK_MS - 1);
+    expect(api.register).toHaveBeenCalledTimes(1);
+    expect(api.heartbeat).not.toHaveBeenCalled();
+    // Still refused an hour later: it stays as it is, with no "Connecting…" between.
+    api.register.mockRejectedValueOnce(new UpdateRequiredError('0.2.0', null));
+    await jest.advanceTimersByTimeAsync(1);
+    expect(api.register).toHaveBeenCalledTimes(2);
+    expect(runner.state.kind).toBe('update-required');
+    // The minimum was lowered: connected again, with the token it kept.
+    await jest.advanceTimersByTimeAsync(UPDATE_RECHECK_MS);
+    expect(api.register).toHaveBeenCalledTimes(3);
+    expect(runner.state.kind).toBe('connected');
+    expect(states).toEqual(['connecting', 'update-required', 'connected']);
+  });
+
+  it('a heartbeat the server refuses for this version stops it too', async () => {
+    const { api, runner } = setup();
+    runner.signIn();
+    await jest.advanceTimersByTimeAsync(0);
+    api.heartbeat.mockRejectedValueOnce(new UpdateRequiredError('0.3.0', null));
+    await jest.advanceTimersByTimeAsync(HEARTBEAT_MS);
+    expect(runner.state).toEqual({ kind: 'update-required', minimumVersion: '0.3.0' });
+    await jest.advanceTimersByTimeAsync(HEARTBEAT_MS * 10);
+    expect(api.heartbeat).toHaveBeenCalledTimes(1);
+  });
+
+  it("another call's 426 stops it the same way; hearing it again keeps the hour's wait", async () => {
+    const { api, runner } = setup();
+    runner.signIn();
+    await jest.advanceTimersByTimeAsync(0);
+    runner.updateRequired('0.2.0');
+    await jest.advanceTimersByTimeAsync(UPDATE_RECHECK_MS / 2);
+    runner.updateRequired('0.2.0');
+    expect(api.register).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(UPDATE_RECHECK_MS / 2);
+    expect(api.register).toHaveBeenCalledTimes(2);
+    expect(runner.state.kind).toBe('connected');
+    expect(api.heartbeat).not.toHaveBeenCalled();
+  });
+
+  it('a job that starts or ends while refused keeps the state; signing out still signs out', async () => {
+    const { runner } = setup();
+    runner.updateRequired('0.2.0');
+    runner.setJob({ step: 'Fix', agent: 'Claude Code' });
+    runner.setJob(null);
+    expect(runner.state.kind).toBe('update-required');
+    runner.signOut();
+    expect(runner.state.kind).toBe('signed-out');
   });
 });

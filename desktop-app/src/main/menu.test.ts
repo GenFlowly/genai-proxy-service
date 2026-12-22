@@ -6,8 +6,8 @@ const V = { currentVersion: '0.1.0' };
 
 type Item = { id?: string; label?: string; role?: string; type?: string; enabled?: boolean; click?: () => void };
 
-function appSubmenu(state: UpdateState, act = jest.fn()): Item[] {
-  return buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, jest.fn(), { state, act })[0].submenu as Item[];
+function appSubmenu(state: UpdateState, act = jest.fn(), showRequired = jest.fn()): Item[] {
+  return buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, jest.fn(), { state, act, showRequired })[0].submenu as Item[];
 }
 
 describe('buildMenuTemplate', () => {
@@ -75,6 +75,19 @@ describe('buildMenuTemplate', () => {
     expect(item.enabled ?? true).toBe(enabled);
     item.click?.();
     expect(act.mock.calls).toEqual(action ? [[action]] : []);
+  });
+
+  it('while an update is required, Update and Restart… opens its dialog, which asks first', () => {
+    const act = jest.fn();
+    const showRequired = jest.fn();
+    for (const flags of [{ downloading: false, failed: false }, { downloading: true, failed: false }, { downloading: false, failed: true }]) {
+      const app = appSubmenu({ kind: 'update-required', ...V, minimumVersion: '0.2.0', version: '0.2.1', ...flags }, act, showRequired);
+      const item = app.find((i) => i.id === 'update')!;
+      expect(item.label).toBe('Update and Restart…');
+      item.click!();
+    }
+    expect(showRequired).toHaveBeenCalledTimes(3);
+    expect(act).not.toHaveBeenCalled();
   });
 
   it('opens support in the default browser from Help', () => {
