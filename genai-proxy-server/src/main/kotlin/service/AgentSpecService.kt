@@ -34,6 +34,7 @@ import com.genflowly.repository.InstructionRepository
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -806,7 +807,7 @@ class AgentSpecService(
             }
             resolveApprovalSteps()
             if (steps.size > MAX_STEPS) issue(listOf("steps"), AgentSpecMessage.AGENT_SPEC_TOO_MANY_STEPS, "count" to steps.size, "max" to MAX_STEPS)
-            checkReferences(helpers.map { it.specId }.toSet(), instructions.map { it.specId }.toSet())
+            checkReferences(helpers.map { it.specId }.toSet(), instructions.map { it.specId }.toSet(), graphService.readsRequestVariables(category))
 
             val (entry, edges) = readRoutes(root["routes"]) ?: return null
             wireToolLoops(edges)
@@ -986,7 +987,7 @@ class AgentSpecService(
         }
 
         /** Helper and instruction names a step uses are the spec's (or a built-in). */
-        private fun checkReferences(helperIds: Set<String>, instructionIds: Set<String>) {
+        private fun checkReferences(helperIds: Set<String>, instructionIds: Set<String>, instructionRequired: Boolean) {
             steps.forEach { step ->
                 val path = step.path + "config"
                 HelperService.helperIdsOf(step.config.toString()).forEach { ref ->
@@ -1001,7 +1002,8 @@ class AgentSpecService(
                             stepId = step.specId, field = "config")
                     }
                 }
-                if (step.type == GENERATION_NODE_TYPE) {
+                // A conversation agent's step may have no instruction; a request agent's resolves its action from one.
+                if (step.type == GENERATION_NODE_TYPE && (instructionRequired || step.config["instruction_id"].let { it != null && it !is JsonNull })) {
                     runCatching { configJson.decodeFromString(GenerationNodeConfig.serializer(), step.config.toString()) }.onFailure {
                         issue(path, AgentSpecMessage.AGENT_SPEC_STEP_GENERATION_CONFIG_INVALID, "stepId" to step.specId,
                             stepId = step.specId, field = "config", detail = "${it.message?.lineSequence()?.firstOrNull()}")
