@@ -12,6 +12,7 @@ import com.genflowly.repository.ContextSnapshotRepository
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.TurnIds
+import com.genflowly.utils.SourceRedaction
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
@@ -414,19 +415,27 @@ internal data class FoldInput(val text: String, val firstShownTurn: Int) {
             }
         }.trimEnd()
 
-        /** The sources the reply cited, from its stored citations ([n] title — url). */
+        /**
+         * The sources the reply cited, from its stored citations ([n] title — url). A
+         * snapshot is pinned for whoever continues the branch, so a knowledge or
+         * attachment source is named by its kind only.
+         */
         private fun replySources(reply: Message): String {
             val raw = reply.webSourcesJson ?: return ""
             val entries = runCatching { Json.parseToJsonElement(raw) as? JsonArray }.getOrNull() ?: return ""
             return entries.mapNotNull { it as? JsonObject }.take(MAX_SOURCES_PER_TURN).joinToString(" · ") { source ->
                 fun field(name: String) = (source[name] as? JsonPrimitive)?.content
                 val number = field("index")?.let { "[$it] " }.orEmpty()
+                val origin = field("origin")
+                if (SourceRedaction.isPrivateOrigin(origin)) return@joinToString "$number(${PRIVATE_SOURCE_KINDS[origin]})"
                 val url = field("url")?.let { " — $it" }.orEmpty()
                 "$number${field("title").orEmpty()}$url"
             }
         }
 
         private const val MAX_SOURCES_PER_TURN = 12
+
+        private val PRIVATE_SOURCE_KINDS = mapOf("knowledge" to "knowledge base", "attachment" to "attachment")
 
         private fun cut(text: String, max: Int): String {
             val clean = text.trim()

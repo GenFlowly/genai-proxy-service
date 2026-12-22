@@ -29,6 +29,9 @@ object SourceRedaction {
 
     private val PRIVATE_ORIGINS = setOf("knowledge", "attachment")
 
+    /** Whether a source of [origin] names the turn author's own material. */
+    fun isPrivateOrigin(origin: String?): Boolean = origin in PRIVATE_ORIGINS
+
     private val PRIVATE_RESULT_TOOLS = setOf("search_knowledge_base", "search_memories")
 
     /** Redacts a reply's source list (the parsed Message.webSourcesJson) for a non-author viewer. */
@@ -56,7 +59,7 @@ object SourceRedaction {
     }
 
     private fun isPrivate(source: JsonElement): Boolean =
-        source is JsonObject && source.string("origin") in PRIVATE_ORIGINS
+        source is JsonObject && isPrivateOrigin(source.string("origin"))
 
     private fun redactSource(source: JsonElement): JsonElement {
         if (source !is JsonObject || !isPrivate(source)) return source

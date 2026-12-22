@@ -77,9 +77,9 @@ data class ContextWindow(
     /** Every message the walk read, by id, so the fold reads none of them again. */
     val read: Map<String, Message> = emptyMap(),
 ) {
-    /** The thread as the retrieval server replays it. */
-    fun history(): List<ConversationMessage> {
-        val replayed = messages.map { it.toConversationMessage() }
+    /** The thread as the retrieval server replays it for [viewer]'s turn. */
+    fun history(viewer: String? = null): List<ConversationMessage> {
+        val replayed = messages.map { it.toConversationMessage(viewer) }
         val block = block ?: return replayed
         val first = replayed.indexOfFirst { it.role == "user" }.takeIf { it >= 0 } ?: return replayed
         return replayed.mapIndexed { index, message ->

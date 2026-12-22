@@ -7,6 +7,7 @@ import com.genflowly.models.ToolResult
 import com.genflowly.models.isImageAttachmentMediaType
 import com.genflowly.models.isPdfAttachmentMediaType
 import com.genflowly.models.normalizeAttachmentMediaType
+import com.genflowly.utils.SourceRedaction
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -90,7 +91,13 @@ fun mergeGeneratedArtifacts(existing: String?, incoming: String): String {
 private fun artifactIdOf(file: JsonElement): String? =
     ((file as? JsonObject)?.get("artifact_id") as? JsonPrimitive)?.contentOrNull
 
-fun Message.toConversationMessage(): ConversationMessage =
+/**
+ * [viewer]: the customer whose turn this history is sent for. A reply another
+ * customer wrote (a share editor's turn, the original of a fork) replays its
+ * knowledge and attachment sources by kind only, as [SourceRedaction] serves
+ * them to people.
+ */
+fun Message.toConversationMessage(viewer: String? = null): ConversationMessage =
     ConversationMessage(
         role = role,
         content = text,
@@ -101,7 +108,9 @@ fun Message.toConversationMessage(): ConversationMessage =
         files = if (role == "user") attachments.toFileRefs() else emptyList(),
         toolCalls = toolCallsJson?.let { runCatching { jsonParser.parseToJsonElement(it) }.getOrNull() },
         toolResults = toolResultsJson?.let { runCatching { jsonParser.parseToJsonElement(it) }.getOrNull() },
-        sources = if (role == "assistant") historySources(webSourcesJson) else emptyList(),
+        sources = if (role == "assistant") {
+            historySources(webSourcesJson, redactPrivate = viewer != null && viewer != customerId)
+        } else emptyList(),
         // An assistant turn's attachments are the files its tools produced.
         fileNames = if (role == "assistant") attachments.mapNotNull { it.filename?.takeIf(String::isNotBlank) } else emptyList(),
         toolsRun = if (role == "assistant") historyToolCalls(activityJson) else emptyList(),
@@ -109,19 +118,22 @@ fun Message.toConversationMessage(): ConversationMessage =
 
 /**
  * A stored source list ([Message.webSourcesJson]) cut to what the replay names: number, title,
- * url and kind. Snippets, icons and refs stay behind. Malformed input gives an empty list.
+ * url and kind. Snippets, icons and refs stay behind; with [redactPrivate], so do a knowledge or
+ * attachment source's title and url. Malformed input gives an empty list.
  */
-fun historySources(json: String?): List<HistorySource> {
+fun historySources(json: String?, redactPrivate: Boolean = false): List<HistorySource> {
     if (json.isNullOrBlank()) return emptyList()
     return runCatching {
         jsonParser.parseToJsonElement(json).jsonArray.mapNotNull { entry ->
             val source = entry as? JsonObject ?: return@mapNotNull null
             val index = (source["index"] as? JsonPrimitive)?.intOrNull ?: return@mapNotNull null
+            val origin = source.text("origin")
+            if (redactPrivate && SourceRedaction.isPrivateOrigin(origin)) return@mapNotNull HistorySource(index, origin = origin)
             HistorySource(
                 index = index,
                 title = source.text("title").orEmpty(),
                 url = source.text("url").orEmpty(),
-                origin = source.text("origin"),
+                origin = origin,
             )
         }
     }.getOrElse { emptyList() }

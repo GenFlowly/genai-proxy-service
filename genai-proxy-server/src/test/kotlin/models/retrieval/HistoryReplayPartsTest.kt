@@ -77,6 +77,21 @@ class HistoryReplayPartsTest {
     }
 
     @Test
+    fun `a reply another customer wrote replays its knowledge sources by kind only`() {
+        val reply = message("assistant")
+
+        assertEquals(
+            listOf(
+                HistorySource(1, "Lisbon guide", "https://lisbon.example", "web"),
+                HistorySource(2, "", "", "knowledge"),
+                HistorySource(3, "Steves, Portugal, 2019", "", "training"),
+            ),
+            reply.toConversationMessage(viewer = "cust-2").sources,
+        )
+        assertEquals("Trip plan", reply.toConversationMessage(viewer = "cust-1").sources[1].title)
+    }
+
+    @Test
     fun `the parts go to the retrieval server under their snake case names`() {
         val wire = Json.parseToJsonElement(
             Json.encodeToString(message("assistant", attachments = listOf(itinerary)).toConversationMessage())

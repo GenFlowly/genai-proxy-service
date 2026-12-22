@@ -234,7 +234,7 @@ class GenerationOrchestrator(
                 message.conversationId, vendor, model, pinned.turn, window.messages.size
             )
         }
-        return TurnThread(window.history(), window.payload(message.conversationId))
+        return TurnThread(window.history(message.customerId), window.payload(message.conversationId))
     }
 
     /** B for [model]: its catalog window less the reply, the prompt and the snapshot (null when unknown). */

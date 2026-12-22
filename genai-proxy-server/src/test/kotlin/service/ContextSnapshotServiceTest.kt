@@ -123,6 +123,21 @@ class ContextSnapshotServiceTest {
     }
 
     @Test
+    fun `a knowledge or attachment source reaches the fold by its kind only, a web page whole`() = runTest {
+        branch(3)
+        messages["a2"] = messages.getValue("a2").copy(
+            webSourcesJson = """[{"index":1,"title":"Lisbon guide","url":"https://lisbon.example","origin":"web"},
+                {"index":2,"title":"Mom's lab results","url":"","origin":"knowledge","ref":{"type":"note","key":"n1"}},
+                {"index":3,"title":"passport-scan.pdf","url":"","origin":"attachment"}]"""
+        )
+        assertEquals(FoldStatus.OK, service.fold(cust, conv, "a3", emptyMap()))
+
+        val turns = variables.captured.getValue("turns")
+        assertTrue("Sources: [1] Lisbon guide — https://lisbon.example · [2] (knowledge base) · [3] (attachment)" in turns, turns)
+        assertFalse("Mom's lab results" in turns || "passport-scan" in turns)
+    }
+
+    @Test
     fun `a fold reads the previous snapshot and only the turns since`() = runTest {
         branch(6)
         snapshotAt(3)
