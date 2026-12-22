@@ -134,12 +134,30 @@ test.describe('Portable context pages, live mode', () => {
     await expect(window).toHaveURL(/\/build/, { timeout: 60_000 });
     const composer = window.getByRole('textbox').first();
     await expect(composer).toContainText(/Continuing a .* conversation/, { timeout: 60_000 });
-    // The composer is a CodeMirror editor, which renders only the lines in view: the whole draft is its document.
-    const draft = (await composer.evaluate((e) => {
-      const content = (e.classList.contains('cm-content') ? e : e.querySelector('.cm-content')) as (HTMLElement & { cmView?: { view: { state: { doc: { toString(): string } } } } }) | null;
-      return content?.cmView?.view.state.doc.toString() ?? (e as HTMLTextAreaElement).value ?? (e as HTMLElement).innerText;
-    })) as string;
-    console.log(`HANDOFF (${draft.length} chars in the editor's document) for "${title}":\n${draft.slice(0, 300)}\n…\n${draft.slice(-200)}`);
+    // The composer is a CodeMirror editor, which renders only the lines in view, so the DOM holds a
+    // part of the draft. The whole draft is the editor's value prop, found on the React tree.
+    const read = (await composer.evaluate((e) => {
+      type Fiber = { memoizedProps?: Record<string, unknown>; return: Fiber | null };
+      const content = (e.classList.contains('cm-content') ? e : e.querySelector('.cm-content')) as HTMLElement | null;
+      // CodeMirror makes its own elements; the nearest React-made ancestor carries the fiber
+      let host: HTMLElement | null = content;
+      let fiberKey: string | undefined;
+      while (host && !fiberKey) {
+        fiberKey = Object.keys(host).find((k) => k.startsWith('__reactFiber$'));
+        if (!fiberKey) host = host.parentElement;
+      }
+      let fiber = host && fiberKey ? ((host as unknown as Record<string, Fiber>)[fiberKey] ?? null) : null;
+      let value: string | null = null;
+      while (fiber) {
+        const candidate = fiber.memoizedProps?.value;
+        if (typeof candidate === 'string' && candidate.length > 50) { value = candidate; break; }
+        fiber = fiber.return;
+      }
+      return { editors: document.querySelectorAll('.cm-editor').length, rendered: (content?.innerText ?? '').length, value };
+    })) as { editors: number; rendered: number; value: string | null };
+    console.log(`HANDOFF for "${title}": editors=${read.editors} rendered=${read.rendered} value=${read.value?.length ?? 'n/a'}`);
+    const draft = read.value ?? '';
+    console.log(`${draft.slice(0, 200)}\n…\n${draft.slice(-200)}`);
     expect(draft).toContain('Pick up from here.');
     expect(draft.length).toBeGreaterThan(500);
     expect(window.url()).not.toContain('handoff=');
