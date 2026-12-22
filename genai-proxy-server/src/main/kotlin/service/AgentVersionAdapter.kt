@@ -15,7 +15,8 @@ import kotlinx.serialization.json.JsonElement
  * Agents in the versioning system. A version is the whole agent as the
  * editor holds it ([EditorGraph]: settings, steps, edges, canvas layout); its
  * published copy is the agent's live graph and step rows, which chats and
- * the retrieval server read. Owners edit their agents; everyone reads System ones.
+ * the retrieval server read. Owners edit their agents; everyone reads System
+ * ones, which admins edit through the admin API.
  */
 class AgentVersionAdapter(
     private val graphService: GraphService,
@@ -26,14 +27,19 @@ class AgentVersionAdapter(
     override suspend fun published(customerId: String, id: String): Published? {
         val agent = graphService.publishedAgent(id) ?: return null
         if (agent.ownerId != customerId && agent.ownerId != SYSTEM_GRAPH_OWNER) return null
-        return Published(
-            ownerId = agent.ownerId,
-            version = agent.version,
-            snapshot = json.encodeToJsonElement(EditorGraph.serializer(), agent.snapshot),
-            editable = agent.ownerId == customerId,
-            createdAt = agent.updatedAt,
-        )
+        return publishedOf(agent, editable = agent.ownerId == customerId)
     }
+
+    override suspend fun publishedSystem(id: String): Published? =
+        graphService.publishedAgent(id)?.takeIf { it.ownerId == SYSTEM_GRAPH_OWNER }?.let { publishedOf(it, editable = true) }
+
+    private fun publishedOf(agent: GraphService.PublishedAgent, editable: Boolean) = Published(
+        ownerId = agent.ownerId,
+        version = agent.version,
+        snapshot = json.encodeToJsonElement(EditorGraph.serializer(), agent.snapshot),
+        editable = editable,
+        createdAt = agent.updatedAt,
+    )
 
     override fun normalize(snapshot: JsonElement): JsonElement =
         json.encodeToJsonElement(EditorGraph.serializer(), decode(snapshot))

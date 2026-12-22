@@ -257,16 +257,17 @@ class GraphService(
     }
 
     /**
-     * Applies an agent update to the published System default graph (admin only).
+     * Applies an agent update to the published System default graph (admin only),
+     * recorded as [adminId]'s version.
      * isDefault is pinned to true — the System graph must stay the default.
      * @throws IllegalStateException when no System graph is published yet.
      */
-    suspend fun updateSystemDefaultGraph(req: UpdateAgentRequest): AgentResponse {
+    suspend fun updateSystemDefaultGraph(req: UpdateAgentRequest, adminId: String): AgentResponse {
         val item = graphRepository.getDefaultCustomerGraph(SYSTEM_GRAPH_OWNER)
             ?: notFound(AgentMessage.AGENT_SYSTEM_DEFAULT_NOT_PUBLISHED)
         val graphId = item[GRAPH_ID_KEY]?.s()
             ?: throw IllegalStateException("System default graph is missing its graphId.")
-        return applyAgentUpdate(item, SYSTEM_GRAPH_OWNER, graphId, req.copy(isDefault = null), isSystem = true, authorId = SYSTEM_GRAPH_OWNER)
+        return applyAgentUpdate(item, SYSTEM_GRAPH_OWNER, graphId, req.copy(isDefault = null), isSystem = true, authorId = adminId)
     }
 
     /**
