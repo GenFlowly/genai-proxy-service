@@ -17,9 +17,9 @@ import styles from './L1Menu.module.scss'
 const ITEMS_WITHOUT_L2_MENU = ['instructions']
 
 /**
- * The app's root on phones. Signed out it is the landing page: brand, headline,
- * login and theme. Signed in it lists where to go, and each pick leads to that
- * page's L2 Menu. There is no back or close: leaving means picking a destination.
+ * The phone's menu, over the page that opened it. It lists where to go, and each
+ * pick leads to that page's L2 Menu. There is no back or close: leaving means
+ * picking a destination, or Back.
  */
 export const L1Menu: React.FC = () => {
     const { t } = useTranslation()
@@ -44,42 +44,30 @@ export const L1Menu: React.FC = () => {
         >
             <header className={styles.header}>
                 {brandLogo}
-                {isSignedIn
-                    ? <h1 className={styles.brandName}>{APP_NAME}</h1>
-                    : <p className={styles.brandName}>{APP_NAME}</p>}
+                <h1 className={styles.brandName}>{APP_NAME}</h1>
             </header>
 
-            {isSignedIn ? (
-                <nav className={styles.nav} aria-label={t('layout.mobileMenu.menu')}>
-                    {visibleNavItems().map((item) => {
-                        const isActive = isNavItemActive(location.pathname, item.path)
-                        const hasL2Menu = !ITEMS_WITHOUT_L2_MENU.includes(item.id)
-                        return (
-                            <Link
-                                key={item.id}
-                                to={itemTarget(item)}
-                                replace={isOverlay}
-                                state={hasL2Menu ? OPEN_L2_MENU_STATE : undefined}
-                                onClick={() => { if (!hasL2Menu) setLeftSidebarExpanded(false) }}
-                                className={`${styles.navItem} ${isActive ? styles.navItemActive : ''}`}
-                                aria-current={isActive ? 'page' : undefined}
-                                data-testid={`l1-menu-item-${item.id}`}
-                            >
-                                {item.label}
-                                {isActive && <span className={styles.activeDot} aria-hidden="true" />}
-                            </Link>
-                        )
-                    })}
-                </nav>
-            ) : (
-                <main className={styles.hero}>
-                    <h1 className={styles.headline}>
-                        <span>{t('layout.l1Menu.headlineOne')}</span>
-                        <span>{t('layout.l1Menu.headlineTwo')}</span>
-                        <span>{t('layout.l1Menu.headlineThree')}</span>
-                    </h1>
-                </main>
-            )}
+            <nav className={styles.nav} aria-label={t('layout.mobileMenu.menu')}>
+                {visibleNavItems().map((item) => {
+                    const isActive = isNavItemActive(location.pathname, item.path)
+                    const hasL2Menu = !ITEMS_WITHOUT_L2_MENU.includes(item.id)
+                    return (
+                        <Link
+                            key={item.id}
+                            to={itemTarget(item)}
+                            replace={isOverlay}
+                            state={hasL2Menu ? OPEN_L2_MENU_STATE : undefined}
+                            onClick={() => { if (!hasL2Menu) setLeftSidebarExpanded(false) }}
+                            className={`${styles.navItem} ${isActive ? styles.navItemActive : ''}`}
+                            aria-current={isActive ? 'page' : undefined}
+                            data-testid={`l1-menu-item-${item.id}`}
+                        >
+                            {item.label}
+                            {isActive && <span className={styles.activeDot} aria-hidden="true" />}
+                        </Link>
+                    )
+                })}
+            </nav>
 
             <div className={styles.footer}>
                 {isSignedIn ? (

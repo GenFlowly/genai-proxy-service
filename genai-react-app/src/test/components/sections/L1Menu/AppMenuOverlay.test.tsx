@@ -1,6 +1,6 @@
 import React from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { Link, MemoryRouter, Navigate, Route, Routes, useLocation } from 'react-router'
+import { MemoryRouter, Navigate, Route, Routes, useLocation } from 'react-router'
 import '@testing-library/jest-dom'
 import { AppMenuOverlay } from '../../../../components/sections/L1Menu/AppMenuOverlay'
 import { useAuth } from '../../../../context/AuthContext'
@@ -88,21 +88,11 @@ describe('AppMenuOverlay', () => {
         expect(screen.queryByTestId('l1-menu')).not.toBeInTheDocument()
     })
 
-    test('on phones it is also the app\'s root, so leaving the root takes it away', async () => {
-        render(
-            <MemoryRouter initialEntries={['/']}>
-                <Routes>
-                    <Route path="/" element={<Link to="/chat" data-testid="leave">Chat</Link>} />
-                    <Route path="*" element={<CollapsingPage />} />
-                </Routes>
-                <AppMenuOverlay />
-            </MemoryRouter>
-        )
-        expect(screen.getByTestId('l1-menu')).toBeInTheDocument()
+    test('the root shows no L1 Menu by itself: it is a page like any other', () => {
+        renderAt('/', {})
+        expect(screen.queryByTestId('l1-menu')).not.toBeInTheDocument()
 
-        fireEvent.click(screen.getByTestId('leave'))
-
-        await waitFor(() => expect(screen.queryByTestId('l1-menu')).not.toBeInTheDocument())
-        expect(screen.getByTestId('page')).toBeInTheDocument()
+        fireEvent.click(screen.getByTestId('page'))
+        expect(screen.queryByTestId('l1-menu')).not.toBeInTheDocument()
     })
 })

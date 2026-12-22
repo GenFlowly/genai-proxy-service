@@ -30,6 +30,7 @@ jest.mock('../hooks/useResponsiveBreakpoints', () => ({ useResponsiveBreakpoints
 jest.mock('../components/sections/L1Menu/L1Menu', () => ({ L1Menu: () => <div data-testid="l1-menu" /> }))
 
 jest.mock('../pages/ChatPage', () => () => <div data-testid="chat-page" />)
+jest.mock('../pages/LandingPage/LandingPage', () => () => <div data-testid="landing-page" />)
 jest.mock('../pages/SettingsPage/SettingsPage', () => () => <div data-testid="settings-page" />)
 jest.mock('../pages/MemoryPage/MemoryPage', () => () => <div data-testid="memory-page" />)
 jest.mock('../pages/PrivacyPolicyPage/PrivacyPolicyPage', () => () => <div data-testid="privacy-policy-page" />)
@@ -109,9 +110,46 @@ describe('AppContent', () => {
         expect(container).toBeEmptyDOMElement()
     })
 
-    test('/ redirects to /chat', () => {
-        renderAt('/')
-        expect(screen.getByTestId('chat-page')).toBeInTheDocument()
+    describe('the root', () => {
+        const MAC_APP = 'Mozilla/5.0 (Macintosh) GenflowlyDesktop/0.1.0 runner/abc'
+        let userAgent: jest.SpyInstance | undefined
+        afterEach(() => userAgent?.mockRestore())
+
+        test('signed out is the landing page, which brings its own footer', () => {
+            renderAt('/')
+            expect(screen.getByTestId('landing-page')).toBeInTheDocument()
+            expect(screen.queryByTestId('chat-page')).not.toBeInTheDocument()
+            expect(screen.queryByTestId('app-footer')).not.toBeInTheDocument()
+            expect(screen.getByTestId('location')).toHaveTextContent('/')
+        })
+
+        test('signed in goes to /chat', () => {
+            mockUseAuth.mockReturnValue({ isLoading: false, isAuthenticated: true, isSessionAuthenticated: true, onboardingCompleted: true })
+            renderAt('/')
+            expect(screen.getByTestId('chat-page')).toBeInTheDocument()
+            expect(screen.getByTestId('location')).toHaveTextContent('/chat')
+        })
+
+        test('the login session alone goes to /chat, so the landing page never flashes while /onboard is in flight', () => {
+            mockUseAuth.mockReturnValue({ isLoading: false, isAuthenticated: false, isSessionAuthenticated: true, isOnboarding: true })
+            renderAt('/')
+            expect(screen.getByTestId('chat-page')).toBeInTheDocument()
+        })
+
+        test('the Mac app goes to /chat signed out, as before', () => {
+            userAgent = jest.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(MAC_APP)
+            renderAt('/')
+            expect(screen.getByTestId('chat-page')).toBeInTheDocument()
+            expect(screen.queryByTestId('landing-page')).not.toBeInTheDocument()
+        })
+
+        test('the Mac app goes to /chat signed in', () => {
+            userAgent = jest.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(MAC_APP)
+            mockUseAuth.mockReturnValue({ isLoading: false, isAuthenticated: true, isSessionAuthenticated: true, onboardingCompleted: true })
+            renderAt('/')
+            expect(screen.getByTestId('chat-page')).toBeInTheDocument()
+            expect(screen.getByTestId('location')).toHaveTextContent('/chat')
+        })
     })
 
     test('/chat renders ChatPage', () => {
@@ -317,10 +355,30 @@ describe('AppContent', () => {
             completeOnboarding: jest.fn(),
         }
 
-        test('/ is the L1 Menu, not a redirect to /chat', () => {
+        test('/ signed out is the landing page, with no L1 Menu over it', () => {
             renderAt('/')
-            expect(screen.getByTestId('l1-menu')).toBeInTheDocument()
+            expect(screen.getByTestId('landing-page')).toBeInTheDocument()
+            expect(screen.queryByTestId('l1-menu')).not.toBeInTheDocument()
             expect(screen.queryByTestId('chat-page')).not.toBeInTheDocument()
+        })
+
+        test('/ signed in lands on the Chat L2 Menu', () => {
+            mockUseAuth.mockReturnValue(signedIn)
+            renderAt('/')
+            expect(screen.getByTestId('chat-page')).toBeInTheDocument()
+            expect(screen.getByTestId('location')).toHaveTextContent('/chat {"openMobileMenu":true}')
+        })
+
+        test('the Mac app at / goes to the chat without the L2 Menu request, and a narrow window never bounces back', () => {
+            const userAgent = jest.spyOn(window.navigator, 'userAgent', 'get')
+                .mockReturnValue('Mozilla/5.0 (Macintosh) GenflowlyDesktop/0.1.0 runner/abc')
+            try {
+                renderAt('/')
+                expect(screen.getByTestId('chat-page')).toBeInTheDocument()
+                expect(screen.getByTestId('location')).toHaveTextContent('/chat null')
+            } finally {
+                userAgent.mockRestore()
+            }
         })
 
         test('phones have no footer; the policy is in the Settings menu instead', () => {
@@ -329,9 +387,10 @@ describe('AppContent', () => {
             expect(screen.queryByTestId('app-footer')).not.toBeInTheDocument()
         })
 
-        test('signed out on a bare /chat lands on the L1 Menu', () => {
+        test('signed out on a bare /chat lands on the landing page', () => {
             renderAt('/chat')
-            expect(screen.getByTestId('l1-menu')).toBeInTheDocument()
+            expect(screen.getByTestId('landing-page')).toBeInTheDocument()
+            expect(screen.queryByTestId('l1-menu')).not.toBeInTheDocument()
             expect(screen.getByTestId('location')).toHaveTextContent('/')
         })
 

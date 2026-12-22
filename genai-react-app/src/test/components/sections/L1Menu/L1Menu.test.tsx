@@ -1,5 +1,5 @@
 import React from 'react'
-import { render, screen, fireEvent, within } from '@testing-library/react'
+import { render, screen, fireEvent } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import '@testing-library/jest-dom'
 import { L1Menu } from '../../../../components/sections/L1Menu/L1Menu'
@@ -54,17 +54,15 @@ describe('L1Menu', () => {
     })
 
     describe('signed out', () => {
-        test('is the landing page: brand, headline, login and theme, with no navigation', () => {
+        test('lists the destinations with Login and theme in place of the account', () => {
             renderMenu()
 
-            expect(screen.getByText('Unbiase AI')).toBeInTheDocument()
-            const headline = screen.getByRole('heading', { level: 1 })
-            expect(within(headline).getByText('One prompt.')).toBeInTheDocument()
-            expect(within(headline).getByText('Many models.')).toBeInTheDocument()
-            expect(within(headline).getByText('Evaluate all.')).toBeInTheDocument()
+            expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Unbiase AI')
+            expect(screen.getByRole('navigation')).toBeInTheDocument()
+            expect(screen.getByTestId('l1-menu-item-chat')).toBeInTheDocument()
             expect(screen.getByTestId('l1-menu-login')).toBeInTheDocument()
             expect(screen.getByTestId('theme-toggle-mock')).toHaveTextContent('surface')
-            expect(screen.queryByRole('navigation')).not.toBeInTheDocument()
+            expect(screen.queryByText('One prompt.')).not.toBeInTheDocument()
         })
 
         test('login returns to the Chat L2 Menu', () => {

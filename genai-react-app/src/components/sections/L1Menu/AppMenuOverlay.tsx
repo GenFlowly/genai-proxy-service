@@ -9,8 +9,7 @@ import { L1Menu } from './L1Menu'
 
 /**
  * Acts on the menu requests in location state: shows the L1 Menu over the
- * current page and opens the L2 Menu of a page just arrived at. On phones it
- * also shows the L1 Menu that is the app's root, so leaving it slides it away.
+ * current page and opens the L2 Menu of a page just arrived at.
  *
  * Must render after <Routes>. Pages collapse the left sidebar in a mount
  * effect, and sibling effects run in order, so this one has to run last.
@@ -24,7 +23,6 @@ export const AppMenuOverlay: React.FC = () => {
 
     const state = location.state as MenuLocationState | null
     const wantsL2Menu = !!state?.openMobileMenu
-    const isHome = location.pathname === '/'
 
     useEffect(() => {
         if (wantsL2Menu) setLeftSidebarExpanded(true)
@@ -41,7 +39,7 @@ export const AppMenuOverlay: React.FC = () => {
     }, [wantsL2Menu, isOnboarding, navigate, location])
 
     return (
-        <SlidePanel layer="l1" open={isNarrow && (isHome || !!state?.appMenu)} appearInPlace={isHome}>
+        <SlidePanel layer="l1" open={isNarrow && !!state?.appMenu}>
             <L1Menu />
         </SlidePanel>
     )
