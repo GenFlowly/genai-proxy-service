@@ -4,6 +4,11 @@
     "CLAUDE": "claude-haiku-4-5",
     "GEMINI": "gemini-2.5-flash"
   },
+  "vendorLowCostModels": {
+    "OPENAI": "gpt-5.4-nano",
+    "CLAUDE": "claude-haiku-4-5",
+    "GEMINI": "gemini-2.5-flash"
+  },
   "defaults": [
     {
       "requestType": "INSTRUCTION_PERSONA",
@@ -43,7 +48,7 @@
       "requestType": "CONTEXT_SNAPSHOT",
       "mapKey": "ContextSnapshotDefault",
       "outputFormat": "JSON",
-      "modelPreference": { "aiVendor": "OPENAI", "model": "gpt-5.6-sol" },
+      "modelPreference": { "aiVendor": "OPENAI", "model": "gpt-5.4-nano" },
       "maxTokens": 6000,
       "thinkingLevel": "none",
       "systemPromptResource": "config/prompts/context-snapshot.system.txt",

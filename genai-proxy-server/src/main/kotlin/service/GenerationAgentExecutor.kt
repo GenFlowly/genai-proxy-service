@@ -152,6 +152,8 @@ class GenerationAgentExecutor(
      * customer's own setting: it runs on [model] when the customer holds a
      * key for its vendor (else on their primary provider, as any background
      * task), with the output capped at [maxTokens] instead of the agent's cap.
+     * With no [model] it runs on the vendor's low-cost model, since such an
+     * action repeats every few turns.
      */
     suspend fun <T> executeDetailedOnModel(
         agent: ResolvedAgent,
@@ -162,7 +164,10 @@ class GenerationAgentExecutor(
         model: com.genflowly.models.AIConfig?,
         maxTokens: Int?,
         parse: (String) -> T
-    ): FailoverOutcome<T> = runWithFailover(agent, variables, customerId, operationName, responseSchema, model, maxTokens) { result, candidate ->
+    ): FailoverOutcome<T> = runWithFailover(
+        agent, variables, customerId, operationName, responseSchema, model, maxTokens,
+        defaults = requestAgentSeeds.vendorLowCostModels,
+    ) { result, candidate ->
         FailoverOutcome(
             parse(result.text), candidate.aiVendor, candidate.model,
             result.inputTokens, result.outputTokens, result.tokensReadFromCache
@@ -177,12 +182,13 @@ class GenerationAgentExecutor(
         responseSchema: kotlinx.serialization.json.JsonObject? = null,
         model: com.genflowly.models.AIConfig? = null,
         maxTokens: Int? = null,
+        defaults: Map<AIVendor, String> = requestAgentSeeds.vendorDefaultModels,
         transform: (AIGenerateResult, CustomerAIProviderConfig) -> T
     ): T {
         paygoCaps?.requireWithinCaps(customerId)
         val failures = mutableListOf<String>()
         val own = model?.let { chosenModelCandidate(it, customerId) }?.let(::listOf)
-            ?: buildOwnKeyCandidates(agent, customerId)
+            ?: buildOwnKeyCandidates(agent, customerId, defaults)
         for (candidate in own) {
             val outcome = attempt(agent, variables, customerId, operationName, candidate, responseSchema, failures, transform, maxTokens)
             if (outcome is Outcome.Success) return outcome.value
@@ -195,7 +201,7 @@ class GenerationAgentExecutor(
                 val tried = mutableSetOf<String>()
                 while (attempts < MAX_PLATFORM_ATTEMPTS) {
                     val selection = platformKeys.select(
-                        SystemKeyKind.LLM, vendor.toProviderString(), tier, platformModel(agent, vendor), exclude = tried
+                        SystemKeyKind.LLM, vendor.toProviderString(), tier, platformModel(agent, vendor, defaults), exclude = tried
                     ) ?: continue@vendors
                     tried += selection.keyId
                     attempts++
@@ -331,7 +337,8 @@ class GenerationAgentExecutor(
 
     private suspend fun buildOwnKeyCandidates(
         agent: ResolvedAgent,
-        customerId: String
+        customerId: String,
+        defaults: Map<AIVendor, String>
     ): List<CustomerAIProviderConfig> {
         val primary = customerCredentialsService.getPrimaryProvider(customerId) ?: return emptyList()
         // A SYSTEM agent's model preference names a vendor the customer never
@@ -340,7 +347,7 @@ class GenerationAgentExecutor(
             ?.takeIf { agent.customerOverride && it.aiVendor == primary.aiVendor }
             ?.model
         val model = ownAgentModel
-            ?: requestAgentSeeds.vendorDefaultModels[primary.aiVendor]
+            ?: defaults[primary.aiVendor]
             ?: primary.chatModel
         if (model == null) {
             logger.warn { "${agent.requestType}: primary vendor ${primary.aiVendor} has no model for customer $customerId" }
@@ -378,9 +385,9 @@ class GenerationAgentExecutor(
     }
 
     /** The model a platform key of [vendor] runs, unless the key is locked to another. */
-    private fun platformModel(agent: ResolvedAgent, vendor: AIVendor): String? =
+    private fun platformModel(agent: ResolvedAgent, vendor: AIVendor, defaults: Map<AIVendor, String>): String? =
         agent.modelPreference?.takeIf { agent.customerOverride && it.aiVendor == vendor }?.model
-            ?: requestAgentSeeds.vendorDefaultModels[vendor]
+            ?: defaults[vendor]
             ?: agent.modelPreference?.takeIf { it.aiVendor == vendor }?.model
 
     private companion object {
