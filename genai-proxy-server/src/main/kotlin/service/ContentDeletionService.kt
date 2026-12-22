@@ -144,6 +144,7 @@ class ContentDeletionService(
                 deleteConversationFiles(job, itemId)
                 deleteActivityDetails(job, itemId)
                 val messages = purge.deleteMessages(itemId)
+                purge.deleteContextSnapshots(itemId)
                 purge.deletePendingVectorRows(job.customerId, itemId)
                 purge.deleteMemoryBookkeeping(job.customerId, itemId)
                 purge.deleteMemoryUsageOfConversation(job.customerId, itemId)

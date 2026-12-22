@@ -346,6 +346,16 @@ object DynamoDBConstants {
     const val PROVIDER_STATS_AGENT_KEY = "agentKey"
     const val PROVIDER_STATS_RECORD_KEY = "recordKey"
 
+    // Context snapshots of conversation branches: PK conversationId, SK
+    // itemKey "SNAP#<replyId>" (the snapshot folding the branch up to that
+    // reply) or "PENDING#<replyId>" (a fold queued for a run or retry; only
+    // these carry pendingShard, so the sparse index is the work queue).
+    const val CONTEXT_SNAPSHOTS_TABLE = "ContextSnapshots"
+    const val CONTEXT_SNAPSHOT_ITEM_KEY = "itemKey"
+    const val CONTEXT_SNAPSHOT_PREFIX = "SNAP#"
+    const val CONTEXT_SNAPSHOT_PENDING_PREFIX = "PENDING#"
+    const val CONTEXT_SNAPSHOT_PENDING_INDEX = "pending-snapshot-index"
+
     // The helper library (spawn_agent subagent profiles). PK customerId
     // ("System" for the built-ins every account sees), SK helperId.
     const val CUSTOMER_HELPERS_TABLE = "CustomerHelpers"

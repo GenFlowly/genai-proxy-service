@@ -37,5 +37,12 @@ enum class RequestType(
     MEMORY_EXTRACTION(
         "Learn about User",
         listOf("{{existingMemories}}", "{{sourceType}}", "{{content}}")
+    ),
+    // Folds a conversation branch's latest turns into its running context
+    // snapshot (or rebuilds it from the transcript); structured output is
+    // the snapshot document (SnapshotDoc.SCHEMA).
+    CONTEXT_SNAPSHOT(
+        "Context Snapshot",
+        listOf("{{mode}}", "{{limits}}", "{{previousSnapshot}}", "{{firstTurn}}", "{{lastTurn}}", "{{turns}}")
     )
 }

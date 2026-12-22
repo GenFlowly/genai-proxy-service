@@ -38,6 +38,16 @@
       "thinkingLevel": "none",
       "systemPromptResource": "config/prompts/memory-extraction.system.txt",
       "userMessageResource": "config/prompts/memory-extraction.user.txt"
+    },
+    {
+      "requestType": "CONTEXT_SNAPSHOT",
+      "mapKey": "ContextSnapshotDefault",
+      "outputFormat": "JSON",
+      "modelPreference": { "aiVendor": "OPENAI", "model": "gpt-5.6-sol" },
+      "maxTokens": 6000,
+      "thinkingLevel": "none",
+      "systemPromptResource": "config/prompts/context-snapshot.system.txt",
+      "userMessageResource": "config/prompts/context-snapshot.user.txt"
     }
   ]
 }

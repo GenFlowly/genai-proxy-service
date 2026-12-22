@@ -277,6 +277,55 @@
       ]
     },
     {
+      "TableName": "ContextSnapshots",
+      "AttributeDefinitions": [
+        {
+          "AttributeName": "conversationId",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "dueAt",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "itemKey",
+          "AttributeType": "S"
+        },
+        {
+          "AttributeName": "pendingShard",
+          "AttributeType": "S"
+        }
+      ],
+      "KeySchema": [
+        {
+          "AttributeName": "conversationId",
+          "KeyType": "HASH"
+        },
+        {
+          "AttributeName": "itemKey",
+          "KeyType": "RANGE"
+        }
+      ],
+      "GlobalSecondaryIndexes": [
+        {
+          "IndexName": "pending-snapshot-index",
+          "KeySchema": [
+            {
+              "AttributeName": "pendingShard",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "dueAt",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "ProjectionType": "ALL"
+          }
+        }
+      ]
+    },
+    {
       "TableName": "Conversation",
       "AttributeDefinitions": [
         {

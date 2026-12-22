@@ -36,11 +36,13 @@ class ConversationForkTest {
     private val conversationService = mockk<ConversationService>()
     private val conversationRepo = mockk<ConversationRepository>(relaxed = true)
     private val indexingService = mockk<ConversationIndexingService>(relaxed = true)
+    private val contextSnapshots = mockk<ContextSnapshotService>(relaxed = true)
     private val service = ConversationManagementService(
         conversationService, conversationRepo, mockk(relaxed = true),
         mockk(relaxed = true), indexingService,
         mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
-        mockk(relaxed = true), com.genflowly.di.AppScope(), mockk(relaxed = true), ContentFilter(emptyList())
+        mockk(relaxed = true), com.genflowly.di.AppScope(), mockk(relaxed = true), ContentFilter(emptyList()),
+        contextSnapshots = contextSnapshots
     )
 
     private fun msg(
@@ -129,6 +131,29 @@ class ConversationForkTest {
         // Original sequence and timestamps are preserved on write
         assertEquals(listOf(0, 1, 2, 3), copies.map { it.sequence })
         coVerify(exactly = 4) { conversationRepo.createMessage(any(), preserveCreatedAt = true) }
+    }
+
+    @Test
+    fun `each copy remembers the message it was copied from, and the snapshots follow onto the copies`() = runTest {
+        stub()
+        val copies = captureCopies()
+
+        val response = service.forkConversation(conv, "a2", owner)
+
+        assertEquals(listOf("u1", "a1", "u2", "a2"), copies.map { it.forkedFromMessageId })
+        val newIds = messages.map { it.messageId }.zip(copies.map { it.messageId }).toMap()
+        coVerify(exactly = 1) { contextSnapshots.copyForFork(conv, response.conversationId, owner, newIds) }
+    }
+
+    @Test
+    fun `a snapshot copy that fails leaves the fork made`() = runTest {
+        stub()
+        captureCopies()
+        coEvery { contextSnapshots.copyForFork(any(), any(), any(), any()) } throws IllegalStateException("ddb down")
+
+        val response = service.forkConversation(conv, "a2", owner)
+
+        assertEquals(conv, response.parentConversationId)
     }
 
     @Test

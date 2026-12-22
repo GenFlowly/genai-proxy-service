@@ -112,6 +112,10 @@ private val usageSharesJson = Json { ignoreUnknownKeys = true }
  */
 private const val MAX_LISTING_QUERIES_PER_PAGE = 20
 
+/** Message attributes: a reply a context snapshot folds up to, and a fork copy's source message. */
+private const val CONTEXT_SNAPSHOT_FLAG = "contextSnapshot"
+private const val FORKED_FROM_MESSAGE_ID = "forkedFromMessageId"
+
 /**
  * A build row's space attributes: `space` and the buildUpdatedAtIndex key
  * (its owner). A chat row carries neither, so it never enters that index.
@@ -1064,6 +1068,31 @@ class ConversationRepository(
         }
     }
 
+    /**
+     * Marks [messageId] as the reply a context snapshot folds up to. False
+     * when the message no longer exists (deleted with its conversation).
+     */
+    suspend fun markContextSnapshot(conversationId: String, messageId: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            dynamoDbClient.updateItem(
+                software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest.builder()
+                    .tableName(MESSAGE_TABLE)
+                    .key(mapOf(
+                        "conversationId" to AttributeValue.builder().s(conversationId).build(),
+                        "messageId" to AttributeValue.builder().s(messageId).build()
+                    ))
+                    .updateExpression("SET #flag = :true")
+                    .conditionExpression("attribute_exists(messageId)")
+                    .expressionAttributeNames(mapOf("#flag" to CONTEXT_SNAPSHOT_FLAG))
+                    .expressionAttributeValues(mapOf(":true" to AttributeValue.builder().bool(true).build()))
+                    .build()
+            )
+            true
+        } catch (e: ConditionalCheckFailedException) {
+            false
+        }
+    }
+
     suspend fun deleteMessage(conversationId: String, messageId: String) = withContext(Dispatchers.IO) {
         dynamoDbClient.deleteItem(
             DeleteItemRequest.builder()
@@ -1250,6 +1279,12 @@ class ConversationRepository(
                     message.learnedFactsJson?.let {
                         map["learnedFactsJson"] = AttributeValue.builder().s(it).build()
                     }
+                    if (message.contextSnapshot) {
+                        map[CONTEXT_SNAPSHOT_FLAG] = AttributeValue.builder().bool(true).build()
+                    }
+                    message.forkedFromMessageId?.let {
+                        map[FORKED_FROM_MESSAGE_ID] = AttributeValue.builder().s(it).build()
+                    }
                 }
             ).let { stamped ->
                 if (preserveCreatedAt && message.createdAt != null) {
@@ -1349,6 +1384,8 @@ class ConversationRepository(
             stopReason = item["stopReason"]?.s()?.takeIf { it.isNotBlank() },
             errorJson = item["errorJson"]?.s()?.takeIf { it.isNotBlank() },
             developerKeyId = item["developerKeyId"]?.s(),
+            contextSnapshot = item[CONTEXT_SNAPSHOT_FLAG]?.bool() == true,
+            forkedFromMessageId = item[FORKED_FROM_MESSAGE_ID]?.s()?.takeIf { it.isNotBlank() },
             createdAt = item["createdAt"]?.s()
         )
     }

@@ -128,6 +128,18 @@ data class Message(
      */
     val usageByModel: List<ModelShare> = emptyList(),
     /**
+     * Assistant messages: a context snapshot folds the branch up to this reply
+     * (ContextSnapshots "SNAP#<messageId>"), so building a later turn's thread
+     * finds the snapshots on its branch from the messages it reads anyway.
+     */
+    val contextSnapshot: Boolean = false,
+    /**
+     * A fork's copy: the message it was copied from. The copy is indexed
+     * under its own id, so knowledge search needs both ids to leave out an
+     * exchange that is already in the prompt.
+     */
+    val forkedFromMessageId: String? = null,
+    /**
      * ISO-8601 instant stamped by the repository's withTimestamps on write.
      * Read-only: populated when loading from DDB, ignored on create (the
      * provider always stamps its own value).

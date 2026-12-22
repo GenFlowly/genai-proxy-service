@@ -435,6 +435,8 @@ fun Application.module() {
     // Memory-extraction reconciler: re-dispatches pending extraction work
     // (restart-lost runs, retryable failures, debounce backstops) every minute.
     get<com.genflowly.service.MemoryExtractionService>().startPendingReconciler()
+    // Context-snapshot reconciler: runs folds a restart or a failure left queued.
+    get<com.genflowly.service.ContextSnapshotService>().startPendingReconciler()
     // Vector retry sweep: re-embeds conversation exchanges and memories whose
     // embed never reached the vector DB, with backoff.
     get<com.genflowly.service.VectorRetryService>().start()

@@ -66,6 +66,25 @@ data class MemoryContext(
 )
 
 /**
+ * What the retrieval server needs of the thread a turn sends: the replies
+ * already in the prompt (knowledge search leaves them, and the messages they
+ * were forked from, out of its hits), and with a pinned snapshot the
+ * T-number → messages map read_conversation_turn resolves turns through,
+ * with the customers who wrote them.
+ */
+@Serializable
+data class ContextWindowPayload(
+    val conversation_id: String,
+    val exclude_message_ids: List<String> = emptyList(),
+    val turns: Map<String, TurnIdsPayload> = emptyMap(),
+    val authors: List<String> = emptyList(),
+    val pinned_turn: Int? = null,
+)
+
+@Serializable
+data class TurnIdsPayload(val user: String, val reply: String)
+
+/**
  * The customer's entitlements, so the retrieval-server binds only tools the
  * customer can use: knowledge and memory search need a vector DB and an
  * embedding key, web search needs a web search key. Absent when unknown;
@@ -134,7 +153,8 @@ private data class RetrievalAgentPayload(
      * credentials it resolves itself (a helper's child run) resolve this key
      * for the same vendor.
      */
-    val platform_key_id: String? = null
+    val platform_key_id: String? = null,
+    val context_window: ContextWindowPayload? = null
 )
 
 @Serializable
@@ -389,7 +409,8 @@ class RetrievalServerClient(
         memoryContext: MemoryContext? = null,
         entitlements: com.genflowly.models.CustomerEntitlements? = null,
         turnId: String? = null,
-        platformKeyId: String? = null
+        platformKeyId: String? = null,
+        contextWindow: ContextWindowPayload? = null
     ): String = json.encodeToString(
         RetrievalAgentPayload(
             customer_id = customerId,
@@ -415,7 +436,8 @@ class RetrievalServerClient(
             thinking_level = thinkingLevel,
             entitlements = entitlements?.let(EntitlementsPayload::of),
             turn_id = turnId,
-            platform_key_id = platformKeyId
+            platform_key_id = platformKeyId,
+            context_window = contextWindow
         )
     )
 
@@ -443,10 +465,11 @@ class RetrievalServerClient(
         memoryContext: MemoryContext? = null,
         entitlements: com.genflowly.models.CustomerEntitlements? = null,
         /** The platform key [llmCredentials] came from; see RetrievalAgentPayload.platform_key_id. */
-        platformKeyId: String? = null
+        platformKeyId: String? = null,
+        contextWindow: ContextWindowPayload? = null
     ): RetrievalResult {
         logger.info { "Calling retrieval-server (non-streaming) for customer $customerId, provider $llmProvider, model $llmModel, maxTokens $llmMaxTokens, history=${conversationHistory.size}, agentic=$agentic, images=${queryImages.size}, tools=${tools.size}, toolResults=${toolResults.size}, hasSystemPrompt=${!systemPrompt.isNullOrBlank()}, structured=${responseSchema != null}, graphId=$graphId" }
-        val payload = buildPayload(customerId, client, query, llmCredentials, llmProvider, llmModel, llmMaxTokens, conversationHistory, systemPrompt, stream = false, agentic = agentic, queryImages = queryImages, queryFiles = queryFiles, tools = tools, toolChoice = toolChoice, toolResults = toolResults, responseSchema = responseSchema, memoryEnabled = memoryEnabled, requestSource = requestSource, graphId = graphId, thinkingLevel = thinkingLevel, memoryContext = memoryContext, entitlements = entitlements, platformKeyId = platformKeyId)
+        val payload = buildPayload(customerId, client, query, llmCredentials, llmProvider, llmModel, llmMaxTokens, conversationHistory, systemPrompt, stream = false, agentic = agentic, queryImages = queryImages, queryFiles = queryFiles, tools = tools, toolChoice = toolChoice, toolResults = toolResults, responseSchema = responseSchema, memoryEnabled = memoryEnabled, requestSource = requestSource, graphId = graphId, thinkingLevel = thinkingLevel, memoryContext = memoryContext, entitlements = entitlements, platformKeyId = platformKeyId, contextWindow = contextWindow)
         return try {
             val response: HttpResponse = httpClient.post("$retrievalServerUrl/retrieve") {
                 contentType(ContentType.Application.Json)
@@ -626,10 +649,11 @@ class RetrievalServerClient(
         entitlements: com.genflowly.models.CustomerEntitlements? = null,
         turnId: String? = null,
         /** The platform key [llmCredentials] came from; see RetrievalAgentPayload.platform_key_id. */
-        platformKeyId: String? = null
+        platformKeyId: String? = null,
+        contextWindow: ContextWindowPayload? = null
     ): Flow<StreamChunk> = channelFlow {
         logger.info { "Calling retrieval-server (streaming) for customer $customerId, provider $llmProvider, model $llmModel, maxTokens $llmMaxTokens, history=${conversationHistory.size}, agentic=$agentic, images=${queryImages.size}, tools=${tools.size}, toolResults=${toolResults.size}, hasSystemPrompt=${!systemPrompt.isNullOrBlank()}, structured=${responseSchema != null}, graphId=$graphId" }
-        val payload = buildPayload(customerId, client, query, llmCredentials, llmProvider, llmModel, llmMaxTokens, conversationHistory, systemPrompt, stream = true, agentic = agentic, queryImages = queryImages, queryFiles = queryFiles, tools = tools, toolChoice = toolChoice, toolResults = toolResults, responseSchema = responseSchema, memoryEnabled = memoryEnabled, requestSource = requestSource, graphId = graphId, thinkingLevel = thinkingLevel, memoryContext = memoryContext, entitlements = entitlements, turnId = turnId, platformKeyId = platformKeyId)
+        val payload = buildPayload(customerId, client, query, llmCredentials, llmProvider, llmModel, llmMaxTokens, conversationHistory, systemPrompt, stream = true, agentic = agentic, queryImages = queryImages, queryFiles = queryFiles, tools = tools, toolChoice = toolChoice, toolResults = toolResults, responseSchema = responseSchema, memoryEnabled = memoryEnabled, requestSource = requestSource, graphId = graphId, thinkingLevel = thinkingLevel, memoryContext = memoryContext, entitlements = entitlements, turnId = turnId, platformKeyId = platformKeyId, contextWindow = contextWindow)
         try {
             httpClient.preparePost("$retrievalServerUrl/retrieve") {
                 contentType(ContentType.Application.Json)

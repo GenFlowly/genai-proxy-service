@@ -42,7 +42,7 @@ class PurgeRepository(
      */
     suspend fun deleteConversation(customerId: String, conversationId: String): Int =
         deleteConversationShares(conversationId) + deleteMessages(conversationId) +
-            deleteConversationRow(customerId, conversationId)
+            deleteContextSnapshots(conversationId) + deleteConversationRow(customerId, conversationId)
 
     /** Deletes every share of the conversation, its public link included. */
     suspend fun deleteConversationShares(conversationId: String): Int =
@@ -69,6 +69,17 @@ class PurgeRepository(
                 DynamoDBConstants.MESSAGE_TABLE,
                 DynamoDBConstants.CONVERSATION_ID_KEY, conversationId,
                 listOf(DynamoDBConstants.CONVERSATION_ID_KEY, DynamoDBConstants.MESSAGE_ID_SORT_KEY)
+            )
+        )
+
+    /** Deletes the conversation's context snapshots and queued folds, every branch's. */
+    suspend fun deleteContextSnapshots(conversationId: String): Int =
+        deleteKeys(
+            DynamoDBConstants.CONTEXT_SNAPSHOTS_TABLE,
+            keys(
+                DynamoDBConstants.CONTEXT_SNAPSHOTS_TABLE,
+                DynamoDBConstants.CONVERSATION_ID_KEY, conversationId,
+                listOf(DynamoDBConstants.CONVERSATION_ID_KEY, DynamoDBConstants.CONTEXT_SNAPSHOT_ITEM_KEY)
             )
         )
 

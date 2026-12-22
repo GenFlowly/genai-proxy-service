@@ -208,6 +208,7 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.VectorSyncPendingRepository(get(), get()) }
     single { com.genflowly.repository.PurgeJobRepository(get()) }
     single { com.genflowly.repository.PurgeRepository(get(), get()) }
+    single { com.genflowly.repository.ContextSnapshotRepository(get(), get()) }
     single { com.genflowly.repository.ProjectRepository(get(), get()) }
     single { InstructionRepository(get(), get()) }
     single { GraphRepository(get(), get()) }
@@ -278,7 +279,7 @@ fun appModule(): Module = module {
     single { com.genflowly.service.BlockService(get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.ContentReportService(get(), get(), get(), get(), get(), get(), get(), get(), get(), cacheVersionService = get()) }
     single { com.genflowly.service.InstructionUsageService(get(), get(), get()) }
-    single { ConversationManagementService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { ConversationManagementService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), contextSnapshots = get()) }
     single { com.genflowly.service.ProjectService(get(), get(), get(), get(), get()) }
     single { GenerationRequestValidator(get()) }
     single { com.genflowly.service.MemoryVectorService(get(), get(), get(), get(), get()) }
@@ -286,6 +287,12 @@ fun appModule(): Module = module {
     single {
         com.genflowly.service.MemoryExtractionService(
             get(), get(), get(), get(), get(), get(), get(), get(),
+            logContent = !get<AppConfig>().isProduction
+        )
+    }
+    single {
+        com.genflowly.service.ContextSnapshotService(
+            get(), get(), get(), get(), get(), get(), get(),
             logContent = !get<AppConfig>().isProduction
         )
     }
