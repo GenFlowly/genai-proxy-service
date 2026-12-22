@@ -175,13 +175,28 @@ describe('Navbar Component', () => {
     test('has no AI-settings toggle away from Chat and Build', () => {
         mockUseAuth.mockReturnValue(defaultAuthValues);
 
+        for (const path of ['/memory', '/']) {
+            const { unmount } = render(
+                <MemoryRouter initialEntries={[path]}>
+                    <LayoutProvider><Navbar /></LayoutProvider>
+                </MemoryRouter>
+            );
+            expect(screen.queryByTestId('mobile-right-sidebar-toggle')).not.toBeInTheDocument();
+            unmount();
+        }
+    });
+
+    test('a page can bring its own centre in place of the page links', () => {
+        mockUseAuth.mockReturnValue(defaultAuthValues);
+
         render(
-            <MemoryRouter initialEntries={['/memory']}>
-                <LayoutProvider><Navbar /></LayoutProvider>
+            <MemoryRouter initialEntries={['/']}>
+                <LayoutProvider><Navbar menu={<span data-testid="own-menu" />} /></LayoutProvider>
             </MemoryRouter>
         );
 
-        expect(screen.queryByTestId('mobile-right-sidebar-toggle')).not.toBeInTheDocument();
+        expect(screen.getByTestId('own-menu')).toBeInTheDocument();
+        expect(screen.queryByTestId('navbar-menu')).not.toBeInTheDocument();
     });
 
     test('handles focus navigation (authenticated)', async () => {

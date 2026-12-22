@@ -17,6 +17,14 @@ export const config = {
         // inside its window, where passkeys and Touch ID can't work.
         signInCallback: process.env.REACT_APP_DESKTOP_SIGNIN_CALLBACK ?? '',
     },
+    landing: {
+        // Where the front page's GitHub links go; empty hides them.
+        githubUrl: process.env.REACT_APP_GITHUB_URL ?? '',
+        // The iPhone app's App Store page; empty hides the link.
+        iosAppUrl: process.env.REACT_APP_IOS_APP_URL ?? '',
+        // The measured improvement the Agent maker section quotes; empty leaves the sentence out.
+        agentImprovementPercent: process.env.REACT_APP_LANDING_AGENT_IMPROVEMENT_PERCENT ?? '',
+    },
     sentry: {
         // Empty turns Sentry off; only the production deploy sets it.
         dsn: process.env.REACT_APP_SENTRY_DSN ?? '',

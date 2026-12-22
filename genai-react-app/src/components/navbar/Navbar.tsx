@@ -13,7 +13,12 @@ import { NavbarMenu } from '../widgets/NavbarMenuWidget/NavbarMenu'
 import ThemeToggle from '../common/ThemeToggle/ThemeToggle'
 import { useOpenAppMenu } from '../../hooks/useAppMenu'
 
-export default function Navbar(): React.ReactElement {
+interface NavbarProps {
+    /** What the centre holds; the app's page links unless a page brings its own. */
+    menu?: React.ReactNode
+}
+
+export default function Navbar({ menu = <NavbarMenu /> }: NavbarProps = {}): React.ReactElement {
     const { t } = useTranslation()
     const { loginWithRedirect, isAuthenticated, isOnboarding, user, customerPicture, customerName } = useAuth()
     const { toggleRightSidebar } = useLayout()
@@ -21,9 +26,7 @@ export default function Navbar(): React.ReactElement {
     const navigate = useNavigate()
     const location = useLocation()
     // The right sidebar (AI settings) only exists on the Chat and Build pages
-    const isChatPage = location.pathname === '/'
-        || location.pathname.startsWith('/chat')
-        || location.pathname.startsWith('/build')
+    const isChatPage = location.pathname.startsWith('/chat') || location.pathname.startsWith('/build')
 
     const displayPicture = customerPicture || user?.picture
     const displayName = customerName || user?.name || t("layout.navbar.account")
@@ -50,7 +53,7 @@ export default function Navbar(): React.ReactElement {
                 </div>
 
                 <div className={styles.centerControls}>
-                    <NavbarMenu />
+                    {menu}
                 </div>
 
                 <div className={styles.rightControls}>

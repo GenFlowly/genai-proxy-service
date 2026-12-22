@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
-import LandingPage from '../../pages/LandingPage';
+import ChatPage from '../../pages/ChatPage';
 import { ConversationProvider } from '../../context/ConversationContext';
 
 // Mock child components
@@ -43,7 +43,7 @@ jest.mock('react-router', () => ({
 const mockUseLocation = jest.requireMock('react-router').useLocation;
 const mockUseParams = jest.requireMock('react-router').useParams;
 
-describe('LandingPage Routing Logic', () => {
+describe('ChatPage Routing Logic', () => {
     beforeEach(() => {
         // Reset mocks and global state
         mockLoadConversation.mockClear();
@@ -71,7 +71,7 @@ describe('LandingPage Routing Logic', () => {
         render(
             <MemoryRouter initialEntries={['/chat']}>
                 <Routes>
-                    <Route path="/chat" element={<LandingPage />} />
+                    <Route path="/chat" element={<ChatPage />} />
                 </Routes>
             </MemoryRouter>
         );
@@ -95,8 +95,8 @@ describe('LandingPage Routing Logic', () => {
     const renderChat = (path = '/chat') => render(
         <MemoryRouter initialEntries={[path]}>
             <Routes>
-                <Route path="/chat" element={<LandingPage />} />
-                <Route path="/chat/:conversationId" element={<LandingPage />} />
+                <Route path="/chat" element={<ChatPage />} />
+                <Route path="/chat/:conversationId" element={<ChatPage />} />
             </Routes>
         </MemoryRouter>
     );
@@ -143,7 +143,7 @@ describe('LandingPage Routing Logic', () => {
         render(
             <MemoryRouter initialEntries={['/chat/123']}>
                 <Routes>
-                    <Route path="/chat/:conversationId" element={<LandingPage />} />
+                    <Route path="/chat/:conversationId" element={<ChatPage />} />
                 </Routes>
             </MemoryRouter>
         );
@@ -159,7 +159,7 @@ describe('LandingPage Routing Logic', () => {
         render(
             <MemoryRouter initialEntries={['/chat/123']}>
                 <Routes>
-                    <Route path="/chat/:conversationId" element={<LandingPage />} />
+                    <Route path="/chat/:conversationId" element={<ChatPage />} />
                 </Routes>
             </MemoryRouter>
         );
@@ -176,7 +176,7 @@ describe('LandingPage Routing Logic', () => {
         render(
             <MemoryRouter initialEntries={['/chat']}>
                 <Routes>
-                    <Route path="/chat" element={<LandingPage />} />
+                    <Route path="/chat" element={<ChatPage />} />
                 </Routes>
             </MemoryRouter>
         );
@@ -192,7 +192,7 @@ describe('LandingPage Routing Logic', () => {
         render(
             <MemoryRouter initialEntries={['/chat/']}>
                 <Routes>
-                    <Route path="/chat" element={<LandingPage />} />
+                    <Route path="/chat" element={<ChatPage />} />
                 </Routes>
             </MemoryRouter>
         );
@@ -206,10 +206,10 @@ describe('LandingPage Routing Logic', () => {
         const renderAt = (path: string) => render(
             <MemoryRouter initialEntries={[path]}>
                 <Routes>
-                    <Route path="/chat" element={<LandingPage />} />
-                    <Route path="/chat/:conversationId" element={<LandingPage />} />
-                    <Route path="/build" element={<LandingPage />} />
-                    <Route path="/build/:conversationId" element={<LandingPage />} />
+                    <Route path="/chat" element={<ChatPage />} />
+                    <Route path="/chat/:conversationId" element={<ChatPage />} />
+                    <Route path="/build" element={<ChatPage />} />
+                    <Route path="/build/:conversationId" element={<ChatPage />} />
                 </Routes>
             </MemoryRouter>
         );
@@ -263,8 +263,8 @@ describe('LandingPage Routing Logic', () => {
         const renderBuild = (path = '/build') => render(
             <MemoryRouter initialEntries={[path]}>
                 <Routes>
-                    <Route path="/build" element={<LandingPage />} />
-                    <Route path="/build/:conversationId" element={<LandingPage />} />
+                    <Route path="/build" element={<ChatPage />} />
+                    <Route path="/build/:conversationId" element={<ChatPage />} />
                 </Routes>
             </MemoryRouter>
         );
@@ -304,7 +304,7 @@ describe('LandingPage Routing Logic', () => {
         mockUseLocation.mockReturnValue({ pathname: '/chat/456' });
 
         render(
-            <LandingPage />
+            <ChatPage />
         );
 
         await waitFor(() => {

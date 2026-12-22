@@ -3482,5 +3482,250 @@
             "copied": "Added to another project",
             "removedFromProject": "Taken out of a project"
         }
+    },
+    "landing": {
+        "nav": {
+            "thinking": "Thinking",
+            "agents": "Agents",
+            "privacy": "Privacy",
+            "memory": "Memory",
+            "mac": "Mac app",
+            "label": "Sections"
+        },
+        "hero": {
+            "cta": "Log in or register",
+            "download": "Download for macOS",
+            "providersLabel": "Works with",
+            "previewDescription": "A prompt answered by three models side by side, with the cost of each answer."
+        },
+        "preview": {
+            "tabs": "Chat · Agents · Memory · Settings",
+            "promptLabel": "Prompt",
+            "prompt": "Compare three ways to structure a Postgres schema for a multi-tenant SaaS, and tell me which one you would pick for 200 tenants growing to 5,000.",
+            "composer": "Ask a follow-up to all three…",
+            "columns": {
+                "openai": {
+                    "model": "GPT-5.4 · OpenAI",
+                    "cost": "$0.004",
+                    "p1": "Three common layouts: one database per tenant, one schema per tenant, and a shared schema with a tenant_id column on every table.",
+                    "li1": "Shared schema with row-level security scales to thousands of tenants with the least operational work.",
+                    "li2": "Schema-per-tenant is a fair middle ground up to a few hundred.",
+                    "p2": "For 200 → 5,000 I would start shared, with RLS policies and a composite index on (tenant_id, id)."
+                },
+                "anthropic": {
+                    "model": "Claude Opus 5.5 · Anthropic",
+                    "cost": "$0.011",
+                    "p1": "The decision hinges on isolation needs versus migration cost. Per-database isolation is strongest but 5,000 databases means 5,000 migrations.",
+                    "li1": "Shared schema + RLS: simplest to operate, one migration.",
+                    "li2": "Schema-per-tenant: good for noisy neighbours, painful past ~1,000.",
+                    "li3": "Database-per-tenant: only for regulated customers.",
+                    "p2": "Pick shared schema with RLS, and reserve a per-database path for enterprise tiers."
+                },
+                "xai": {
+                    "model": "Grok 4.3 · xAI",
+                    "cost": "$0.006",
+                    "p1": "Go shared-schema from day one. Postgres handles billions of rows per table; what breaks first is your migration tooling, not the database.",
+                    "li1": "Tag every table with tenant_id, enforce it with RLS.",
+                    "li2": "Partition the hot tables by tenant hash once they pass ~100 M rows",
+                    "p2": "Schema-per-tenant looks tidy at 200 and becomes a backup and connection-pool problem at 5,000."
+                }
+            }
+        },
+        "thinking": {
+            "eyebrow": "Thinking panel",
+            "title": "AI that doesn't kill your curiosity.",
+            "sub": "AI that doesn't make you dumb.",
+            "description": "A thinking panel listing what the model did: searched the web, read two pages, reasoned, used a memory and wrote the answer.",
+            "panelTitle": "Thinking",
+            "panelMeta": "Claude Opus 5.5 · 14 s",
+            "rows": {
+                "search": {
+                    "label": "Searched the web",
+                    "text": "“postgres multi-tenant schema per tenant limits” · 6 sources"
+                },
+                "read": {
+                    "label": "Read",
+                    "text": "Two pages on row-level security and one on connection pooling at 5,000 schemas."
+                },
+                "reasoned": {
+                    "label": "Reasoned",
+                    "text": "The three layouts differ mostly in migration cost. At 200 tenants any of them works; at 5,000 the per-schema layout runs into migrations and pooling, so the decision is really about how fast the number grows."
+                },
+                "memory": {
+                    "label": "Used a memory",
+                    "text": "“Prefers Postgres over MySQL for new projects.”"
+                },
+                "wrote": {
+                    "label": "Wrote the answer",
+                    "text": "Shared schema with RLS, with a per-database path kept for regulated customers."
+                }
+            }
+        },
+        "agents": {
+            "eyebrow": "Agent maker",
+            "title": "Pro-level fine-tuning for your agents.",
+            "sub": "{{percent}}% better responses than regular consumer apps using the same models.",
+            "description": "An agent editor with four steps and the tuning card of its first LLM step.",
+            "panelTitle": "Release notes agent",
+            "panelMeta": "Draft · 4 steps",
+            "steps": {
+                "llm": {
+                    "kind": "LLM",
+                    "name": "Plan the change",
+                    "state": "Haiku 5.5"
+                },
+                "approval": {
+                    "kind": "Approval",
+                    "name": "Ask before editing",
+                    "state": "on"
+                },
+                "coding": {
+                    "kind": "Coding agent",
+                    "name": "Edit files and run commands",
+                    "state": "Claude Code"
+                },
+                "tools": {
+                    "kind": "Tools",
+                    "name": "Open a pull request",
+                    "state": "GitHub"
+                }
+            },
+            "tuneTitle": "LLM · Plan the change",
+            "fields": {
+                "model": {
+                    "label": "Model",
+                    "value": "Claude Haiku 5.5"
+                },
+                "temperature": {
+                    "label": "Temperature",
+                    "value": "0.2"
+                },
+                "thinking": {
+                    "label": "Thinking budget",
+                    "value": "8k tokens"
+                },
+                "memories": {
+                    "label": "Memories",
+                    "value": "Project only"
+                },
+                "output": {
+                    "label": "Output",
+                    "value": "JSON · plan[]"
+                },
+                "retries": {
+                    "label": "Retries",
+                    "value": "2"
+                }
+            }
+        },
+        "privacy": {
+            "eyebrow": "Privacy",
+            "title": "Your prompts, your keys, your server if you want.",
+            "cards": {
+                "openSource": {
+                    "title": "Open source",
+                    "text": "AGPL on GitHub. Self-host it."
+                },
+                "noAds": {
+                    "title": "No ads"
+                },
+                "noDataSales": {
+                    "title": "No data sales",
+                    "text": "Your data will never be shared or sold to 3rd parties."
+                },
+                "noTraining": {
+                    "title": "No training",
+                    "text": "Your conversations are never used for training."
+                },
+                "byok": {
+                    "title": "BYOK, natively",
+                    "text": "Bring your own keys."
+                }
+            }
+        },
+        "memory": {
+            "eyebrow": "Memory",
+            "title": "Control what AI remembers about you, why and how.",
+            "sub": "See how AI is using your memories.",
+            "description": "Two memory cards with where each came from, how often it was used, Edit and Delete, and the chats that used one.",
+            "panelTitle": "Memories",
+            "panelMeta": "Project · Backend",
+            "edit": "Edit",
+            "delete": "Delete",
+            "cards": {
+                "postgres": {
+                    "text": "Prefers Postgres over MySQL for new projects.",
+                    "source": "From a chat · 12 Dec",
+                    "usage": "Used 4 times this week"
+                },
+                "timezone": {
+                    "text": "Works in UTC; shows dates in Pacific time.",
+                    "source": "From a note · 3 Dec",
+                    "usage": "Used once this week"
+                }
+            },
+            "audit": {
+                "schemas": {
+                    "name": "Compare multi-tenant schemas",
+                    "when": "2 h ago"
+                },
+                "release": {
+                    "name": "Release notes agent · Plan the change",
+                    "when": "yesterday"
+                },
+                "orm": {
+                    "name": "Pick an ORM for the billing service",
+                    "when": "Tue"
+                }
+            }
+        },
+        "mac": {
+            "eyebrow": "Unbiase Code for Mac",
+            "title": "Coding agents as a step in your agents.",
+            "download": "Download Unbiase Code",
+            "fine": "Unbiase Code.dmg · macOS 13 or later · Apple silicon and Intel · notarized by Apple",
+            "description": "The Mac app running an agent: four steps, the coding agent step in progress, and its lane of file reads, edits and commands.",
+            "windowTitle": "Unbiase Code — Release notes agent",
+            "windowMeta": "runner · this Mac",
+            "states": {
+                "llm": "done · 4.2 s",
+                "approval": "approved",
+                "coding": "running · ~/work/site",
+                "tools": "waiting"
+            },
+            "codingName": "Claude Code · Edit files and run commands",
+            "laneTitle": "Coding agent",
+            "events": {
+                "read": {
+                    "tool": "Read",
+                    "text": "CHANGELOG.md, package.json"
+                },
+                "edit1": {
+                    "tool": "Edit",
+                    "text": "CHANGELOG.md · +18 −2"
+                },
+                "bash1": {
+                    "tool": "Bash",
+                    "text": "npm test · 142 passed"
+                },
+                "edit2": {
+                    "tool": "Edit",
+                    "text": "docs/release.md · +6"
+                },
+                "bash2": {
+                    "tool": "Bash",
+                    "text": "git diff --stat"
+                }
+            }
+        },
+        "footer": {
+            "label": "Site",
+            "github": "GitHub",
+            "privacyPolicy": "Privacy policy",
+            "support": "Support",
+            "iphone": "iPhone app",
+            "signIn": "Sign in",
+            "copyright": "© {{year}} Unbiase AI"
+        }
     }
 }

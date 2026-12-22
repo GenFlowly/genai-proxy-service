@@ -7,7 +7,7 @@ import CenterSection from '../components/sections/CenterSection/CenterSection'
 import ChatSidebar from '../components/sections/ChatSidebar/ChatSidebar'
 import AiSettingsDock from '../components/sections/AiSettingsDock/AiSettingsDock'
 import { useConversation } from '../context/ConversationContext'
-import styles from './LandingPage.module.scss'
+import styles from './ChatPage.module.scss'
 
 import { getPageConfig } from '../config/PageWidgetConfig'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
@@ -15,7 +15,7 @@ import { useResponsiveBreakpoints } from '../hooks/useResponsiveBreakpoints'
 import { spacePath, useSpace } from '../hooks/useSpace'
 import { forgetConversationPath, rememberConversationPath } from '../hooks/lastConversationPath'
 
-function LandingPageContent() {
+function ChatPageContent() {
     const { t } = useTranslation()
     const { conversationId, conversationTitle } = useConversation()
     useDocumentTitle([conversationId
@@ -51,7 +51,7 @@ function LandingPageContent() {
  * The Chat page, and in the Mac app the Build page: one page whose sidebar,
  * search and agent picker all follow the space its path names.
  */
-export default function LandingPage() {
+export default function ChatPage() {
     const { conversationId: routeId } = useParams<{ conversationId: string }>()
     const space = useSpace()
     const { loadConversation, conversationId: contextId, conversationSpace, resetConversation } = useConversation()
@@ -117,7 +117,7 @@ export default function LandingPage() {
                 overlay (MobileHeader) over the full-screen content instead */}
             {!isNarrow && <Navbar />}
             {isNarrow && <ConversationHeader />}
-            <LandingPageContent />
+            <ChatPageContent />
         </div>
     )
 }

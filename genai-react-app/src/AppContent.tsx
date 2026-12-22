@@ -7,7 +7,9 @@ import { useResponsiveBreakpoints } from './hooks/useResponsiveBreakpoints'
 import { useDocumentTitle } from './hooks/useDocumentTitle'
 import { OPEN_L2_MENU_STATE } from './hooks/useAppMenu'
 import { spacePath } from './hooks/useSpace'
-import LandingPage from './pages/LandingPage'
+import { isDesktopApp } from './utils/desktopApp'
+import ChatPage from './pages/ChatPage'
+import LandingPage from './pages/LandingPage/LandingPage'
 import SettingsPage from './pages/SettingsPage/SettingsPage'
 import MemoryPage from './pages/MemoryPage/MemoryPage'
 import MemoryDetailPage from './pages/MemoryPage/MemoryDetailPage'
@@ -44,18 +46,32 @@ import { LayoutProvider } from './context/LayoutContext'
 import { ToastProvider } from './context/ToastContext'
 import { SentryRoutes } from './observability/SentryRoutes'
 
-/** On phones the app's root is the L1 Menu, which AppMenuOverlay shows; desktop has the navbar instead. */
-function HomeRoute(): React.ReactElement | null {
+/**
+ * The site's root. Signed out it is the landing page; signed in (the Auth0 session is enough, so
+ * the landing page never flashes while /onboard is in flight) it is the chat, with the L2 Menu
+ * open on phones. The Mac app starts here and finishes its sign-in here, and keeps going to the
+ * chat whatever its sign-in state: its window is never a marketing page.
+ */
+function HomeRoute(): React.ReactElement {
     const { isNarrow } = useResponsiveBreakpoints()
+    const { isSessionAuthenticated } = useAuth()
     useDocumentTitle([])
-    return isNarrow ? null : <Navigate to={spacePath('chat')} replace />
+    if (isDesktopApp(navigator.userAgent)) return <Navigate to={spacePath('chat')} replace />
+    if (isSessionAuthenticated) {
+        return <Navigate to={spacePath('chat')} replace state={isNarrow ? OPEN_L2_MENU_STATE : undefined} />
+    }
+    return <LandingPage />
 }
 
-/** Signed out on a phone, an empty chat has nothing to offer: L1 is the landing page. */
+/**
+ * Signed out on a phone, an empty chat has nothing to offer: the root is the landing page. Not
+ * in the Mac app, whose root comes straight back here however narrow its window is.
+ */
 function NewChatRoute(): React.ReactElement {
     const { isNarrow } = useResponsiveBreakpoints()
     const { isSessionAuthenticated } = useAuth()
-    return isNarrow && !isSessionAuthenticated ? <Navigate to="/" replace /> : <LandingPage />
+    const toLanding = isNarrow && !isSessionAuthenticated && !isDesktopApp(navigator.userAgent)
+    return toLanding ? <Navigate to="/" replace /> : <ChatPage />
 }
 
 export default function AppContent(): React.ReactElement | null {
@@ -109,11 +125,11 @@ export default function AppContent(): React.ReactElement | null {
                                 <Route path="/" element={<HomeRoute />} />
                                 <Route path="/chat">
                                     <Route index element={<NewChatRoute />} />
-                                    <Route path=":conversationId" element={<LandingPage />} />
+                                    <Route path=":conversationId" element={<ChatPage />} />
                                 </Route>
                                 <Route path="/build" element={<DesktopOnlyRoute />}>
                                     <Route index element={<NewChatRoute />} />
-                                    <Route path=":conversationId" element={<LandingPage />} />
+                                    <Route path=":conversationId" element={<ChatPage />} />
                                 </Route>
                                 <Route path="/settings/*" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
                                 <Route path="/history" element={<ProtectedRoute><ConversationHistoryPage /></ProtectedRoute>} />
@@ -141,7 +157,7 @@ export default function AppContent(): React.ReactElement | null {
                             </SentryRoutes>
                             <AppMenuOverlay />
                         </EdgeSwipeProvider>
-                        {!isNarrow && <AppFooter />}
+                        {!isNarrow && pathname !== '/' && <AppFooter />}
                     </ConversationProvider>
                 </AIProvider>
             </ToastProvider>
