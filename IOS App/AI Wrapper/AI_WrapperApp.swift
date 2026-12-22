@@ -137,6 +137,15 @@ struct AI_WrapperApp: App {
                             }
                         }
                     }
+                    // Headless capture: open the agent editor on `-editAgentId <graphId>`.
+                    if let graphId = UserDefaults.standard.string(forKey: "editAgentId"), !graphId.isEmpty {
+                        Task { @MainActor in
+                            for _ in 0..<60 { if auth.isAuthenticated && !auth.isOnboarding { break }; try? await Task.sleep(nanoseconds: 200_000_000) }
+                            if let token = try? await auth.getAccessTokenSilently(), let agent = try? await AgentsService.getAgent(token: token, graphId: graphId) {
+                                router.navigate(.editAgent(agent))
+                            }
+                        }
+                    }
                     if CommandLine.arguments.contains("--open-instruction-picker") {
                         Task { @MainActor in
                             for _ in 0..<40 { if auth.isAuthenticated { break }; try? await Task.sleep(nanoseconds: 200_000_000) }

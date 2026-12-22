@@ -250,6 +250,60 @@ enum AgentsService {
         let url = AppConfig.backendBaseURL.appendingPathComponent("api/v1/agents/\(graphId)/fork")
         return try await APIClient.requestJSON(url, method: .post, token: token, as: Agent.self)
     }
+
+    /// The saved agent's check: its issues and the values each step can read.
+    static func validation(token: String, graphId: String) async throws -> AgentValidationResponse {
+        try await APIClient.requestJSON(Endpoints.agent(graphId).appendingPathComponent("validation"), token: token, as: AgentValidationResponse.self)
+    }
+
+    /// The same check for the agent the editor holds, saved or not: its issues and the values
+    /// each step can read, by the editor's node ids (new steps included). Writes nothing.
+    static func checkDraft(token: String, graph: AgentGraph, category: String?) async throws -> AgentValidationResponse {
+        struct Node: Encodable { let nodeId, nodeType, name, config: String }
+        struct Graph: Encodable {
+            let name: String
+            let category: String?
+            let maxIterations: Int
+            let inputName: String?
+            let entryPoint, edges: String
+            let nodes: [Node]
+        }
+        struct Body: Encodable { let graph: Graph }
+        let body = Body(graph: Graph(
+            name: graph.name, category: category, maxIterations: graph.maxIterations, inputName: graph.inputName,
+            entryPoint: graph.entryPoint, edges: graph.edges,
+            nodes: graph.nodes.map { Node(nodeId: $0.nodeId, nodeType: $0.nodeType, name: $0.name, config: $0.config) }
+        ))
+        let (data, _) = try await APIClient.request(Endpoints.agentCheck, method: .post, token: token, body: body, retries: 0)
+        return try JSONDecoder().decode(AgentValidationResponse.self, from: data)
+    }
+}
+
+// MARK: - Helpers (src/services/helpersService.ts)
+
+enum HelpersService {
+    /// The account's helper library: built-ins first, then its own, each with the agents that use it.
+    static func list(token: String) async throws -> [LibraryHelper] {
+        try await APIClient.requestJSON(Endpoints.helpers, token: token, as: HelperListResponse.self).helpers
+    }
+
+    /// Creates a helper (no id) or updates one; throws with the server's message.
+    static func save(token: String, draft: HelperDraft, helperId: String?) async throws -> LibraryHelper {
+        let url = helperId.map(Endpoints.helper) ?? Endpoints.helpers
+        let (data, _) = try await APIClient.request(url, method: helperId == nil ? .post : .put, token: token, body: draft, retries: 0)
+        return try JSONDecoder().decode(LibraryHelper.self, from: data)
+    }
+
+    /// Deletes a helper; one an agent still uses comes back with those agents (409) and stays.
+    static func delete(token: String, helperId: String) async throws -> HelperDeleteResult {
+        do {
+            _ = try await APIClient.request(Endpoints.helper(helperId), method: .delete, token: token, retries: 0)
+            return .deleted
+        } catch let error as APIError where error.status == 409 {
+            let usedBy = error.body.flatMap { try? JSONDecoder().decode(HelperInUseResponse.self, from: $0) }?.usedBy ?? []
+            return .inUse(usedBy)
+        }
+    }
 }
 
 // MARK: - Instructions (src/services/instructionService.ts)

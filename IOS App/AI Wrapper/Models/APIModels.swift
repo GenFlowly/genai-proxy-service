@@ -486,6 +486,8 @@ struct Agent: Codable, Identifiable, Equatable {
     var edges: String
     var nodes: [AgentNode]
     var layout: String?
+    /// The agent's name for the person's message; nil reads "Prompt".
+    var inputName: String?
     /// True for admin-published System-owned agents (shared, read-only). Editing
     /// requires forking first (POST .../fork).
     var isSystem: Bool?
@@ -500,6 +502,8 @@ struct Agent: Codable, Identifiable, Equatable {
     var lastUsedAt: String?
     /// A ready-made agent to start from (Use template).
     var isTemplate: Bool?
+    /// The published version: what chats run.
+    var version: Int?
 
     var id: String { graphId }
 
@@ -522,7 +526,7 @@ struct Agent: Codable, Identifiable, Equatable {
     /// Empty agent used to open the editor in "create" mode.
     static let blank = Agent(
         graphId: "", name: "", isDefault: false, entryPoint: "",
-        maxIterations: 10, edges: "[]", nodes: [], layout: nil, isSystem: nil,
+        maxIterations: 10, edges: "[]", nodes: [], layout: nil, inputName: nil, isSystem: nil,
         requestType: nil, category: nil, createdAt: nil, updatedAt: nil
     )
 }

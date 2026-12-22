@@ -132,6 +132,10 @@ struct AgentsPageView: View {
                     path: AgentPath(agent: agent),
                     createdBy: createdBy(agent),
                     onUseInChat: agent.resolvedCategory == .conversation ? { useInChat(agent) } : nil,
+                    onEdit: {
+                        isDetailsOpen = false
+                        router.navigate(.editAgent(agent))
+                    },
                     onClose: { isDetailsOpen = false }
                 )
             }
