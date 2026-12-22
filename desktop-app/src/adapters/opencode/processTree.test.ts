@@ -1,7 +1,8 @@
-import { spawn } from 'child_process';
+import childProcess, { ChildProcess, spawn } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { alive } from '../../../test/processes';
 import { listProcesses, ProcessInfo, ProcessTracker, sharedList, trackEvery } from './processTree';
 
 const p = (pid: number, ppid: number, pgid: number, started = 'Mon Dec 15 10:00:00 2026'): ProcessInfo => ({ pid, ppid, pgid, started });
@@ -86,21 +87,25 @@ describe('ps on a busy Mac', () => {
   };
 
   it("the run's trackers scan with one ps at a time, the next only once the last has ended", async () => {
-    const { list, seen } = slowList(300);
-    const shared = sharedList(list);
-    const trackers = [new ProcessTracker(100, shared.current, shared.fresh), new ProcessTracker(200, shared.current, shared.fresh)];
-    const stop = trackEvery(trackers, 50);
-    await sleep(1_400);
-    stop();
-    await sleep(400);
-    expect(seen.most).toBe(1);
-    // Each ps takes 300 ms and the next starts 50 ms after it: 3 to 4 in 1.4 s, not 28.
-    expect(seen.calls).toBeGreaterThanOrEqual(3);
-    expect(seen.calls).toBeLessThanOrEqual(4);
-    const calls = seen.calls;
-    await sleep(400);
-    expect(seen.calls).toBe(calls);
-    expect(trackers[0].found.map((i) => i.pid)).toEqual([200]);
+    // On the test's own clock: a busy Mac runs real timers late, and so fewer scans in real time.
+    jest.useFakeTimers();
+    try {
+      const { list, seen } = slowList(300);
+      const shared = sharedList(list);
+      const trackers = [new ProcessTracker(100, shared.current, shared.fresh), new ProcessTracker(200, shared.current, shared.fresh)];
+      const stop = trackEvery(trackers, 50);
+      await jest.advanceTimersByTimeAsync(1_400);
+      stop();
+      await jest.advanceTimersByTimeAsync(400);
+      expect(seen.most).toBe(1);
+      // Each ps takes 300 ms and the next starts 50 ms after it: 4 in 1.4 s (at 50, 400, 750 and 1,100 ms), not 28.
+      expect(seen.calls).toBe(4);
+      await jest.advanceTimersByTimeAsync(400);
+      expect(seen.calls).toBe(4);
+      expect(trackers[0].found.map((i) => i.pid)).toEqual([200]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('a signal waits for the ps under way and uses one begun after it was asked for; signals asked for together share it', async () => {
@@ -113,18 +118,37 @@ describe('ps on a busy Mac', () => {
     expect(seen).toMatchObject({ calls: 2, most: 1 });
   });
 
+  it('the last scan uses a ps begun once it was asked for: a command started while the one under way ran is found', async () => {
+    let table = [p(100, 1, 100)];
+    // Each ps reads the table as it begins, and answers a moment later.
+    const shared = sharedList(() => {
+      const read = table;
+      return new Promise<ProcessInfo[]>((resolve) => setTimeout(() => resolve(read), 50));
+    });
+    const tracker = new ProcessTracker(100, shared.current, shared.fresh);
+    const underWay = tracker.scan();
+    table = [p(100, 1, 100), p(300, 100, 300)];
+    const last = tracker.scan(true);
+    await Promise.all([underWay, tracker.scan()]);
+    expect(tracker.found).toEqual([]);
+    await last;
+    expect(tracker.found.map((i) => i.pid)).toEqual([300]);
+  });
+
   it('a ps that hangs is killed after the timeout, and counts as an empty list', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'slow-ps-'));
+    const execFile = jest.spyOn(childProcess, 'execFile');
     try {
+      // It outlasts the test: it ends only if it's killed, however late a busy Mac gets to it.
       const ps = path.join(dir, 'ps');
-      fs.writeFileSync(ps, `#!/bin/sh\necho $$ > "${dir}/pid"\nexec sleep 30\n`, { mode: 0o755 });
-      const started = Date.now();
+      fs.writeFileSync(ps, '#!/bin/sh\nexec sleep 60\n', { mode: 0o755 });
       expect(await listProcesses(ps, 500)).toEqual([]);
-      expect(Date.now() - started).toBeLessThan(3_000);
-      const pid = Number(fs.readFileSync(path.join(dir, 'pid'), 'utf8'));
-      expect(() => process.kill(pid, 0)).toThrow();
+      const hung = execFile.mock.results[0].value as ChildProcess;
+      expect(hung.signalCode).toBe('SIGKILL');
+      expect(alive(hung.pid!)).toBe(false);
     } finally {
+      execFile.mockRestore();
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });

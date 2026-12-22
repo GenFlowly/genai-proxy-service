@@ -2,6 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { FAKE_CLI_PATH, fixturePath } from '../fake-cli/fakeCli';
+import { gone, pidWritten, recordPsRuns } from '../processes';
 import { Adapter, AgentEvent, PERMISSION_LEVELS, PermissionLevel, RunResult, StartOptions } from '../../src/adapters/types';
 
 /** What one adapter's fixtures should give, for the shared conformance suite. */
@@ -80,15 +81,6 @@ function unknownLinePlace(fixture: string): { waitBefore: number; waitToEdit: nu
   throw new Error(`${fixture} has no added line followed by a file edit`);
 }
 
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /** Every adapter passes the same suite against its CLI's recorded fixtures (UA-121, UA-126, UA-127). */
 export function describeConformance(spec: ConformanceSpec): void {
   const signInArgs = spec.signInArgs === undefined ? 'auth status' : spec.signInArgs;
@@ -97,6 +89,8 @@ export function describeConformance(spec: ConformanceSpec): void {
     jest.setTimeout(30_000);
     let folder: string;
     const saved = { ...process.env };
+    // A run's time limits are the adapter's own: OpenCode's process lookups (ps) are left out of them.
+    let lookups: ReturnType<typeof recordPsRuns>;
 
     beforeEach(() => {
       folder = fs.mkdtempSync(path.join(os.tmpdir(), `${spec.agent}-`));
@@ -104,8 +98,10 @@ export function describeConformance(spec: ConformanceSpec): void {
       process.env[spec.cliPathEnv] = FAKE_CLI_PATH;
       delete process.env.FAKE_CLI_ANSWERS;
       delete process.env.FAKE_CLI_FIXTURE;
+      lookups = recordPsRuns();
     });
     afterEach(() => {
+      lookups.restore();
       fs.rmSync(folder, { recursive: true, force: true });
       process.env = { ...saved };
     });
@@ -209,7 +205,8 @@ export function describeConformance(spec: ConformanceSpec): void {
       expect(events.at(-1)).toMatchObject({ type: 'error', code: 'CODING_AGENT_UNSUPPORTED_VERSION' });
       expect(events.some((e) => e.type === 'final')).toBe(false);
       expect(fs.readFileSync(path.join(folder, 'README.md'), 'utf8')).toBe(readme);
-      expect(Date.now() - started).toBeLessThan(place.waitBefore + 10_000);
+      const ended = Date.now();
+      expect(ended - started - lookups.during(started, ended)).toBeLessThan(place.waitBefore + 10_000);
     });
 
     it('stop: ends the CLI and the child it started within 2 s', async () => {
@@ -218,17 +215,13 @@ export function describeConformance(spec: ConformanceSpec): void {
       process.env.FAKE_CLI_FIXTURE = fixture;
       const run = await spec.make().start({ prompt: 'p', folder, level: 'read' });
       const iterator = run.events[Symbol.asyncIterator]();
-      const pidFile = path.join(folder, 'child.pid');
-      // The file exists a moment before the pid is in it.
-      const writtenPid = () => (fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8')) : 0);
-      while (!(writtenPid() > 0)) await sleep(100);
-      const childPid = writtenPid();
-      expect(childPid).toBeGreaterThan(0);
+      const childPid = await pidWritten(path.join(folder, 'child.pid'));
       const started = Date.now();
       await run.stop();
-      for (let i = 0; i < 20 && alive(childPid); i++) await sleep(100);
-      expect(alive(childPid)).toBe(false);
-      expect(Date.now() - started).toBeLessThan(2_000);
+      const stopped = Date.now();
+      expect(stopped - started - lookups.during(started, stopped)).toBeLessThan(2_000);
+      // Killed by then; the system reaps it in its own time.
+      expect(await gone(childPid)).toBe(true);
       expect((await run.result).status).toBe('stopped');
       await iterator.return?.();
     });

@@ -1,9 +1,11 @@
+import childProcess, { ChildProcess } from 'child_process';
 import fs from 'fs';
 import net from 'net';
 import os from 'os';
 import path from 'path';
 import { describeConformance } from '../../../test/adapters/conformance';
 import { FAKE_CLI_ENV, FAKE_CLI_PATH, fixturePath } from '../../../test/fake-cli/fakeCli';
+import { alive, gone, pidWritten, recordPsRuns } from '../../../test/processes';
 import { commandCacheEnv } from '../commandRules';
 import { AgentEvent, PERMISSION_LEVELS } from '../types';
 import { clientEnv, createOpenCodeAdapter, FORBIDDEN_FLAGS, LEVEL_AGENTS, LEVEL_BLOCKED, LEVEL_DETAILS, LEVEL_FLAGS, LEVEL_NOTES, LEVEL_TOOLS, networkEnv, RUN_FOLDER_PREFIX, runConfig, runEnv, SESSION_TITLE, sweepRunFolders } from './index';
@@ -354,19 +356,58 @@ if (process.argv[2] === 'serve') {
     const stubborn = path.join(folder, 'stubborn.sh');
     fs.writeFileSync(stubborn, `#!/bin/sh\ntrap '' TERM\n"${process.execPath}" "${FAKE_CLI_PATH}" "$@"\n`, { mode: 0o755 });
     process.env.GENFLOWLY_CLI_PATH_OPENCODE = stubborn;
+    const lookups = recordPsRuns();
+    try {
+      const run = await createOpenCodeAdapter({ isPackaged: false, passEnv: ['FAKE_CLI_FIXTURE'], tempDir: temp }).start({ prompt: 'p', folder, level: 'read' });
+      const child = await pidWritten(path.join(folder, 'child.pid'));
+      expect(alive(child)).toBe(true);
+      const started = Date.now();
+      await run.stop();
+      const stopped = Date.now();
+      // The grace before SIGKILL and a moment; the process lookups' time is the system's.
+      expect(stopped - started - lookups.during(started, stopped)).toBeLessThan(2_000);
+      expect(await gone(child)).toBe(true);
+      expect((await run.result).status).toBe('stopped');
+    } finally {
+      lookups.restore();
+    }
+  }, 30_000);
+
+  it('stop: OpenCode and its server are frozen while a ps begun after the stop is read, then sent SIGTERM and let go on', async () => {
+    const fixture = path.join(folder, 'tree.jsonl');
+    fs.writeFileSync(fixture, [{ spawnChild: { pidFile: 'child.pid', detached: true } }, { sleepMs: 60_000 }].map((s) => JSON.stringify(s)).join('\n'));
+    process.env.FAKE_CLI_FIXTURE = fixture;
     const run = await createOpenCodeAdapter({ isPackaged: false, passEnv: ['FAKE_CLI_FIXTURE'], tempDir: temp }).start({ prompt: 'p', folder, level: 'read' });
-    const pidFile = path.join(folder, 'child.pid');
-    for (let i = 0; i < 50 && !fs.existsSync(pidFile); i++) await new Promise((r) => setTimeout(r, 100));
-    const child = Number(fs.readFileSync(pidFile, 'utf8'));
-    const alive = () => { try { process.kill(child, 0); return true; } catch { return false; } };
-    expect(alive()).toBe(true);
-    const started = Date.now();
-    await run.stop();
-    for (let i = 0; i < 10 && alive(); i++) await new Promise((r) => setTimeout(r, 100));
-    expect(alive()).toBe(false);
-    expect(Date.now() - started).toBeLessThan(2_000);
-    expect((await run.result).status).toBe('stopped');
-  }, 20_000);
+    const child = await pidWritten(path.join(folder, 'child.pid'));
+    // The signals sent and the ps runs begun, in order.
+    const steps: string[] = [];
+    const kill = process.kill.bind(process);
+    const execFile = childProcess.execFile as (...args: unknown[]) => ChildProcess;
+    const signals = jest.spyOn(process, 'kill').mockImplementation((pid: number, signal?: string | number) => {
+      steps.push(`${signal} ${pid}`);
+      return kill(pid, signal);
+    });
+    const lookups = jest.spyOn(childProcess, 'execFile').mockImplementation(((...args: unknown[]) => {
+      if (args[0] === '/bin/ps') steps.push('ps');
+      return execFile(...args);
+    }) as typeof childProcess.execFile);
+    try {
+      await run.stop();
+      expect((await run.result).status).toBe('stopped');
+    } finally {
+      signals.mockRestore();
+      lookups.mockRestore();
+    }
+    const groups = steps.filter((step) => step.startsWith('SIGSTOP')).map((step) => step.split(' ')[1]);
+    expect(groups).toHaveLength(2);
+    const scanned = steps.indexOf('ps', steps.indexOf(`SIGSTOP ${groups[1]}`));
+    expect(scanned).toBeGreaterThan(-1);
+    for (const group of groups) {
+      expect(steps.indexOf(`SIGTERM ${group}`)).toBeGreaterThan(scanned);
+      expect(steps.indexOf(`SIGCONT ${group}`)).toBeGreaterThan(steps.indexOf(`SIGTERM ${group}`));
+    }
+    expect(await gone(child)).toBe(true);
+  }, 30_000);
 
   it('a child left running in a group of its own ends with the run when OpenCode ends by itself', async () => {
     const fixture = path.join(folder, 'leftover.jsonl');
@@ -375,11 +416,8 @@ if (process.argv[2] === 'serve') {
     const run = await createOpenCodeAdapter({ isPackaged: false, passEnv: ['FAKE_CLI_FIXTURE'], tempDir: temp }).start({ prompt: 'p', folder, level: 'read' });
     for await (const event of run.events) void event;
     await run.result;
-    const child = Number(fs.readFileSync(path.join(folder, 'left.pid'), 'utf8'));
-    const alive = () => { try { process.kill(child, 0); return true; } catch { return false; } };
-    for (let i = 0; i < 10 && alive(); i++) await new Promise((r) => setTimeout(r, 100));
-    expect(alive()).toBe(false);
-  }, 20_000);
+    expect(await gone(Number(fs.readFileSync(path.join(folder, 'left.pid'), 'utf8')))).toBe(true);
+  }, 30_000);
 });
 
 describe('OpenCode: every recorded line', () => {

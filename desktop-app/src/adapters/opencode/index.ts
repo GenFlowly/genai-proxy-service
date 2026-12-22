@@ -384,15 +384,40 @@ export function createOpenCodeAdapter(options: { isPackaged: boolean; passEnv?: 
     // One ps at a time, for both trackers, however long it takes.
     const list = sharedList();
     const trackers = [cli.pid, server.pid].filter((pid): pid is number => pid !== undefined).map((pid) => new ProcessTracker(pid, list.current, list.fresh));
-    const scan = () => Promise.all(trackers.map((tracker) => tracker.scan()));
+    // Each is the last scan before the CLI and the server end: from a ps begun once it's asked for.
+    const scan = () => Promise.all(trackers.map((tracker) => tracker.scan(true)));
     const kill = () => Promise.all(trackers.map((tracker) => tracker.signal('SIGKILL').catch(() => 0)));
     const stopTracking = trackEvery(trackers, TRACK_EVERY_MS);
     let unsupported = false;
 
-    /** Ends OpenCode, its server and everything they started, in whatever process group, within 2 s. */
+    /** Sends a signal to the CLI's and the server's process groups, whichever are still there. */
+    const signalBoth = (signal: NodeJS.Signals) => {
+      for (const pid of [cli.pid, server.pid]) {
+        if (pid === undefined) continue;
+        try {
+          process.kill(-pid, signal);
+        } catch {
+          // That group is gone.
+        }
+      }
+    };
+
+    /**
+     * Ends OpenCode, its server and everything they started, in whatever process group, within 2 s
+     * and the time its ps runs take (seconds each on a busy Mac). They're frozen (SIGSTOP) while the
+     * last scan runs: the run does nothing more from the moment it's stopped, and nothing they
+     * started loses its parent before the scan has found it.
+     */
     const stopAll = async () => {
-      await scan();
-      await Promise.all([cli.stop(), server.stop()]);
+      signalBoth('SIGSTOP');
+      try {
+        await scan();
+      } finally {
+        // Never left frozen: each is sent SIGTERM, and acts on it once it runs again.
+        const ending = Promise.all([cli.stop(), server.stop()]);
+        signalBoth('SIGCONT');
+        await ending;
+      }
       await kill();
     };
 
