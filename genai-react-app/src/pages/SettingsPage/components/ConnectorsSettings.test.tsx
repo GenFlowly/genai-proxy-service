@@ -1,6 +1,7 @@
 import React from 'react'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { render as renderInDom, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { MemoryRouter } from 'react-router'
 import { ConnectorsSettings } from './ConnectorsSettings'
 import { SettingsShellContext } from '../SettingsShellContext'
 import { installMacBridge, removeMacBridge } from '../settingsTestUtils'
@@ -73,6 +74,13 @@ const mockAddLocal = addLocalMcpServer as jest.Mock
 const mockChangeLocal = changeLocalMcpServer as jest.Mock
 
 const SECRET = 'sk-live-super-secret'
+
+const CONNECTORS_PATH = '/settings/connectors/connectors'
+
+/** The page lives under a route, and reads the address it was opened with. */
+const render = (ui: React.ReactElement, path = CONNECTORS_PATH) => renderInDom(
+    <MemoryRouter initialEntries={[path]}>{ui}</MemoryRouter>
+)
 
 const SPEC_URL = 'https://api.example.com/openapi.json'
 const SERVER_URL = 'https://mcp.notion.com/mcp'
@@ -430,6 +438,26 @@ describe('ConnectorsSettings', () => {
         })
         expect(screen.queryByTestId('mcp-connector-form')).not.toBeInTheDocument()
         expect(document.body.textContent).not.toContain(SECRET)
+    })
+
+    test('opened from another page with a server address, the MCP form is already filled in', async () => {
+        mockDiscover.mockResolvedValue({ ...DISCOVERY, server_name: 'Docs MCP' })
+        render(<ConnectorsSettings />, `${CONNECTORS_PATH}?addMcp=${encodeURIComponent('https://docs.example.com/mcp')}&name=Docs`)
+
+        expect(await screen.findByTestId('mcp-connector-form')).toBeInTheDocument()
+        expect(screen.queryByTestId('connector-chooser')).not.toBeInTheDocument()
+        expect(screen.getByPlaceholderText('https://mcp.example.com/mcp')).toHaveValue('https://docs.example.com/mcp')
+        expect(screen.getByTestId('connector-key')).toHaveValue('')
+
+        await userEvent.click(screen.getByTestId('discover-mcp'))
+
+        expect(await screen.findByTestId('mcp-approval')).toBeInTheDocument()
+        expect(mockDiscover).toHaveBeenCalledWith('test-token', {
+            serverUrl: 'https://docs.example.com/mcp',
+            credentialRef: '',
+            headers: {},
+        })
+        expect(screen.getByLabelText('What to call this connection')).toHaveValue('Docs')
     })
 
     test('shows the error a server reports instead of an approval list', async () => {

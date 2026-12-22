@@ -38,10 +38,12 @@ jest.mock('../../context/ConversationContext', () => ({
 jest.mock('react-router', () => ({
     ...jest.requireActual('react-router'),
     useLocation: jest.fn(),
-    useParams: jest.fn()
+    useParams: jest.fn(),
+    useNavigate: jest.fn()
 }));
 const mockUseLocation = jest.requireMock('react-router').useLocation;
 const mockUseParams = jest.requireMock('react-router').useParams;
+const mockUseNavigate = jest.requireMock('react-router').useNavigate;
 
 describe('ChatPage Routing Logic', () => {
     beforeEach(() => {
@@ -60,6 +62,7 @@ describe('ChatPage Routing Logic', () => {
         // Default behavior: use actual implementation
         mockUseLocation.mockImplementation(() => jest.requireActual('react-router').useLocation());
         mockUseParams.mockImplementation(() => jest.requireActual('react-router').useParams());
+        mockUseNavigate.mockImplementation(() => jest.requireActual('react-router').useNavigate());
     });
 
     test('pins residual window scroll to 0 on mount and on pageshow', () => {
@@ -302,6 +305,7 @@ describe('ChatPage Routing Logic', () => {
         // Route ID says '123', but Pathname is '/chat/456'
         mockUseParams.mockReturnValue({ conversationId: '123' });
         mockUseLocation.mockReturnValue({ pathname: '/chat/456' });
+        mockUseNavigate.mockReturnValue(jest.fn());
 
         render(
             <ChatPage />

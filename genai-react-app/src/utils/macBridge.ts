@@ -221,7 +221,22 @@ export interface MacAgentDataBridge extends MacBridge {
     planRemoveOriginals(vendor: MacVendor): Promise<MacRemovalPlan>
     /** Moves the plan's files to the Trash, each checked again first. */
     removeOriginals(vendor: MacVendor, planId: string): Promise<MacRemovalResult>
+    /**
+     * Copies a proposal's env values from the vendor's config into the Keychain as the new local
+     * server's secrets, on this Mac. The values never reach the page; `stored` says how many were kept.
+     */
+    adoptProposalSecrets(proposalId: string, serverId: string): Promise<{ stored: number }>
+    /**
+     * Continues an imported conversation in Build: the Mac app writes a handoff from it and opens
+     * /build?handoff=<token> in the window. Absent in a Mac app older than the handoff.
+     */
+    continueInBuild?(conversationId: string): Promise<void>
+    /** The handoff kept under the token, once; null when it was taken, expired, or never existed. */
+    takeHandoff?(token: string): Promise<string | null>
 }
+
+/** The address parameter a handoff token travels in, from the Mac app to the Build page. */
+export const HANDOFF_PARAM = 'handoff'
 
 /** The Mac app's bridge, or null outside the Mac app. */
 export function macBridge(): MacBridge | null {

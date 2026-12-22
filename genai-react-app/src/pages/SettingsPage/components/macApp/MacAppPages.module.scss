@@ -81,6 +81,31 @@
 
 // Agent data and imported conversations
 
+.planSection {
+    margin: 0 0 14px;
+}
+
+.planTitle {
+    margin: 0 0 4px;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: $color-text-primary;
+}
+
+.planGroup {
+    margin: 6px 0 0;
+    font-size: 0.8125rem;
+    color: $color-text-muted;
+}
+
+.planList {
+    margin: 2px 0 0;
+    padding: 0 0 0 18px;
+    font-size: 0.8125rem;
+    color: $color-text-primary;
+    line-height: 1.5;
+}
+
 .note {
     margin: 6px 0 0;
     font-size: 0.8125rem;
@@ -146,6 +171,13 @@
     flex-direction: column;
     gap: 8px;
     margin-bottom: 16px;
+}
+
+.detailActions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 4px;
 }
 
 .detailTitle {

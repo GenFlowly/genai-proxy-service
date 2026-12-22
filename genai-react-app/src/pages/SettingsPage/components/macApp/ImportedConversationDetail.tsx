@@ -268,6 +268,15 @@ export function ImportedConversationDetail({ bridge, id, onBack }: ImportedConve
 
     const { conversation } = detail
     const agent = vendorLabel(t, conversation.vendor)
+    const continueInBuild = async () => {
+        if (!bridge.continueInBuild) return
+        try {
+            await bridge.continueInBuild(id)
+        } catch (error) {
+            console.error(error)
+            showToast(t(`${key}.continueFailed`))
+        }
+    }
     const timeline = buildTimeline(detail.turns, detail.events)
     const hasMore = !exhausted && (detail.turns.length < detail.turnCount || detail.events.length < detail.eventCount)
     const dates = [
@@ -285,6 +294,17 @@ export function ImportedConversationDetail({ bridge, id, onBack }: ImportedConve
                     {conversation.model && <StatusPill kind="unset">{conversation.model}</StatusPill>}
                 </div>
                 {dates && <span className={styles.meta}>{dates}</span>}
+                {bridge.continueInBuild && (
+                    <div className={styles.detailActions}>
+                        <PillButton
+                            label={t(`${key}.continueInBuild`)}
+                            icon={ICONS.ALT_ARROW_RIGHT}
+                            size="sm"
+                            onClick={() => void continueInBuild()}
+                            data-testid="imported-continue"
+                        />
+                    </div>
+                )}
             </div>
             <div className={styles.timeline} data-testid="imported-timeline">
                 {timeline.turns.map(({ turn, events }) => (

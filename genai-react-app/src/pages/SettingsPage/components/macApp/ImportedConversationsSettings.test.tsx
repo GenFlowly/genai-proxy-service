@@ -281,6 +281,42 @@ describe('ImportedConversationsSettings', () => {
         expect(await screen.findByTestId('imported-conversation-c1')).toBeInTheDocument()
         expect(bridge.importedConversations).toHaveBeenCalledTimes(2)
     })
+
+    describe('Continue in Build', () => {
+        test('asks the Mac app to continue the open conversation in Build', async () => {
+            const bridge = install()
+            renderSettingsPage(<ImportedConversationsSettings />)
+            await userEvent.click(await screen.findByTestId('imported-open-c1'))
+
+            const button = await screen.findByTestId('imported-continue')
+            expect(button).toHaveTextContent('Continue in Build')
+            await userEvent.click(button)
+
+            expect(bridge.continueInBuild).toHaveBeenCalledWith('c1')
+            expect(showToast).not.toHaveBeenCalled()
+            expect(screen.getByTestId('imported-detail')).toBeInTheDocument()
+        })
+
+        test('a Mac app without the handoff shows no button', async () => {
+            install({ continueInBuild: undefined })
+            renderSettingsPage(<ImportedConversationsSettings />)
+            await userEvent.click(await screen.findByTestId('imported-open-c1'))
+
+            expect(await screen.findByTestId('imported-detail')).toBeInTheDocument()
+            expect(screen.queryByTestId('imported-continue')).not.toBeInTheDocument()
+        })
+
+        test('says so when the Mac app could not open it', async () => {
+            install({ continueInBuild: jest.fn().mockRejectedValue(new Error('no window')) })
+            jest.spyOn(console, 'error').mockImplementation(() => {})
+            renderSettingsPage(<ImportedConversationsSettings />)
+            await userEvent.click(await screen.findByTestId('imported-open-c1'))
+
+            await userEvent.click(await screen.findByTestId('imported-continue'))
+
+            await waitFor(() => expect(showToast).toHaveBeenCalledWith("The Mac app couldn't open this conversation in Build. Please try again."))
+        })
+    })
 })
 
 describe('buildTimeline', () => {

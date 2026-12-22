@@ -41,6 +41,11 @@ export interface AppConversationContext extends IConversationContext {
     conversationSpace: Space | null
     /** The server kept the conversation's messages back: a build conversation outside the Mac app. */
     contentWithheld: boolean
+    /**
+     * Puts text into the composer, unsent: the prompt of the block the composer edits (the last
+     * one not yet resolved). Nothing happens when every block is resolved.
+     */
+    setDraftPrompt: (prompt: string) => void
 }
 
 const ConversationContext = createContext<AppConversationContext | undefined>(undefined)
@@ -806,6 +811,13 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
     const updatePromptInConversationBlock = useCallback((conversationBlockId: string, prompt: string) => {
         updateConversationBlock(conversationBlockId, { prompt })
     }, [updateConversationBlock])
+
+    const setDraftPrompt = useCallback((prompt: string) => {
+        setConversationBlockList(prev => {
+            const index = prev.map(block => block.status !== 'resolved' && !block.isLoading).lastIndexOf(true)
+            return index < 0 ? prev : prev.map((block, i) => (i === index ? { ...block, prompt } : block))
+        })
+    }, [])
 
     const validateAndPrepareGeneration = (id: string, overridePrompt?: string, selectedMessageId?: string | null) => {
         const conversationBlock = conversationBlockList.find(c => c.conversationBlockId === id)
@@ -1614,6 +1626,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         addNewConversationBlock,
         addNewConversationBlockWithId,
         updateResponseInConversationBlock: updatePromptInConversationBlock,
+        setDraftPrompt,
         generateResponses: generateResponsesStable,
         generateResponsesStream: generateResponsesStreamStable,
         stopGenerating,
@@ -1643,6 +1656,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         addNewConversationBlock,
         addNewConversationBlockWithId,
         updatePromptInConversationBlock,
+        setDraftPrompt,
         generateResponsesStable,
         generateResponsesStreamStable,
         stopGenerating,

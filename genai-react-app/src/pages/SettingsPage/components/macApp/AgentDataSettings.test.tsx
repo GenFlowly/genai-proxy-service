@@ -2,13 +2,28 @@ import React from 'react'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { AgentDataSettings } from './AgentDataSettings'
+import { useAuth } from '../../../../context/AuthContext'
 import { useToast } from '../../../../context/ToastContext'
+import { addLocalMcpServer, listConnectors } from '../../../../services/connectorsService'
 import { installAgentDataBridge, installMacBridge, removeMacBridge, renderSettingsPage } from '../../settingsTestUtils'
-import type { MacAgentDataSource, MacDataCounts, MacImportStatus } from '../../../../utils/macBridge'
+import type { MacAgentDataSource, MacDataCounts, MacImportStatus, MacMcpProposal, MacRemovalPlan } from '../../../../utils/macBridge'
 
+jest.mock('../../../../context/AuthContext')
 jest.mock('../../../../context/ToastContext')
+jest.mock('../../../../services/connectorsService', () => ({
+    listConnectors: jest.fn(),
+    addLocalMcpServer: jest.fn(),
+}))
+const mockNavigate = jest.fn()
+jest.mock('react-router', () => ({
+    ...jest.requireActual('react-router'),
+    useNavigate: () => mockNavigate,
+}))
 
+const mockUseAuth = useAuth as jest.Mock
 const mockUseToast = useToast as jest.Mock
+const mockListConnectors = listConnectors as jest.Mock
+const mockAddLocal = addLocalMcpServer as jest.Mock
 
 const counts = (over: Partial<MacDataCounts> = {}): MacDataCounts =>
     ({ conversations: 0, notes: 0, instructions: 0, skills: 0, mcpServers: 0, ...over })
@@ -66,6 +81,47 @@ const SUMMARY = {
     totals: counts({ conversations: 12 }),
 }
 
+const GITHUB_PROPOSAL: MacMcpProposal = {
+    id: 'p1',
+    vendor: 'claude-code',
+    name: 'GitHub',
+    sourcePath: '/Users/nk/.claude.json',
+    command: 'npx',
+    args: ['-y', '@github/mcp'],
+    envKeys: ['GITHUB_TOKEN'],
+    headerKeys: [],
+}
+const DOCS_PROPOSAL: MacMcpProposal = {
+    id: 'p2',
+    vendor: 'cursor',
+    name: 'Docs',
+    sourcePath: '/Users/nk/.cursor/mcp.json',
+    url: 'https://docs.example.com/mcp',
+    envKeys: [],
+    headerKeys: ['Authorization'],
+}
+const GITHUB_SERVER = {
+    id: 'lms_github',
+    name: 'GitHub',
+    command: 'npx',
+    args: ['-y', '@github/mcp'],
+    secretNames: ['GITHUB_TOKEN'],
+    tools: [],
+    toolsReportedAt: null,
+}
+
+const MiB = 1024 * 1024
+const transcript = (index: number) => ({ path: `/Users/nk/.claude/projects/site/${index}.jsonl`, bytes: 200 * MiB, kind: 'conversations' })
+const PLAN: MacRemovalPlan = {
+    id: 'plan-7',
+    vendor: 'claude-code',
+    madeAt: '2026-12-21T10:00:00Z',
+    offered: true,
+    goes: [...[1, 2, 3, 4, 5, 6].map(transcript), { path: '/Users/nk/.claude/skills/review', bytes: MiB, kind: 'skills' }],
+    stays: [1, 2, 3, 4, 5, 6, 7].map(index => ({ path: `/Users/nk/.claude/projects/site/memory/${index}.md`, reason: 'changed since the import' })),
+    bytes: 6 * 200 * MiB + MiB,
+}
+
 const install = (overrides: Parameters<typeof installAgentDataBridge>[0] = {}) => installAgentDataBridge({
     agentDataSources: jest.fn().mockResolvedValue(SOURCES),
     agentDataSummary: jest.fn().mockResolvedValue(SUMMARY),
@@ -74,10 +130,14 @@ const install = (overrides: Parameters<typeof installAgentDataBridge>[0] = {}) =
 
 describe('AgentDataSettings', () => {
     const showToast = jest.fn()
+    const getAccessTokenSilently = jest.fn()
 
     beforeEach(() => {
         jest.clearAllMocks()
+        getAccessTokenSilently.mockResolvedValue('test-token')
+        mockUseAuth.mockReturnValue({ customerId: 'CU-A', isAuthenticated: true, getAccessTokenSilently })
         mockUseToast.mockReturnValue({ showToast })
+        mockListConnectors.mockResolvedValue({ connectors: [] })
     })
 
     afterEach(() => removeMacBridge())
@@ -215,30 +275,9 @@ describe('AgentDataSettings', () => {
         expect(within(card).getByTestId('agent-data-summary-claude-code')).toHaveTextContent('Nothing new')
     })
 
-    test('MCP servers found in the agents are listed, with the ones already added marked', async () => {
+    test('MCP servers found in the agents are listed; the ones already added are marked, the others can be added', async () => {
         install({
-            mcpProposals: jest.fn().mockResolvedValue([
-                {
-                    id: 'p1',
-                    vendor: 'claude-code',
-                    name: 'GitHub',
-                    sourcePath: '/Users/nk/.claude.json',
-                    command: 'npx',
-                    args: ['-y', '@github/mcp'],
-                    envKeys: ['GITHUB_TOKEN'],
-                    headerKeys: [],
-                    adoptedAs: 'mcp-github',
-                },
-                {
-                    id: 'p2',
-                    vendor: 'cursor',
-                    name: 'Docs',
-                    sourcePath: '/Users/nk/.cursor/mcp.json',
-                    url: 'https://docs.example.com/mcp',
-                    envKeys: [],
-                    headerKeys: ['Authorization'],
-                },
-            ]),
+            mcpProposals: jest.fn().mockResolvedValue([{ ...GITHUB_PROPOSAL, adoptedAs: 'mcp-github' }, DOCS_PROPOSAL]),
         })
         renderSettingsPage(<AgentDataSettings />)
 
@@ -248,13 +287,25 @@ describe('AgentDataSettings', () => {
         expect(github).toHaveTextContent('From Claude Code')
         expect(github).toHaveTextContent('Needs GITHUB_TOKEN')
         expect(within(github).getByTestId('agent-data-adopted-p1')).toHaveTextContent('Already in Unbiase AI')
+        expect(within(github).queryByTestId('agent-data-add-p1')).not.toBeInTheDocument()
 
         const docs = screen.getByTestId('agent-data-proposal-p2')
         expect(docs).toHaveTextContent('https://docs.example.com/mcp')
         expect(docs).toHaveTextContent('Needs Authorization')
         expect(within(docs).queryByTestId('agent-data-adopted-p2')).not.toBeInTheDocument()
+        expect(within(docs).getByTestId('agent-data-add-p2')).toHaveTextContent('Add to Unbiase AI')
+    })
 
-        expect(screen.getByTestId('agent-data-mcp')).toHaveTextContent('Adding these to Unbiase AI is coming soon.')
+    test('a proposal with the name of a connector the account already has is marked, with no button', async () => {
+        install({ mcpProposals: jest.fn().mockResolvedValue([GITHUB_PROPOSAL]) })
+        mockListConnectors.mockResolvedValue({
+            connectors: [{ id: 'lms_github', kind: 'local', label: 'github', ref: 'npx -y @github/mcp', toolCount: 0, credentialRef: '' }],
+        })
+        renderSettingsPage(<AgentDataSettings />)
+
+        const github = await screen.findByTestId('agent-data-proposal-p1')
+        expect(within(github).getByTestId('agent-data-adopted-p1')).toBeInTheDocument()
+        expect(within(github).queryByTestId('agent-data-add-p1')).not.toBeInTheDocument()
     })
 
     test('with no MCP servers found the card says so', async () => {
@@ -263,7 +314,182 @@ describe('AgentDataSettings', () => {
 
         const card = await screen.findByTestId('agent-data-mcp')
         expect(card).toHaveTextContent("No MCP servers found in the coding agents' settings.")
-        expect(card).not.toHaveTextContent('coming soon')
+    })
+
+    test('Add to Unbiase AI adds a command server with its secret names only, then copies the values on the Mac', async () => {
+        const bridge = install({
+            mcpProposals: jest.fn()
+                .mockResolvedValueOnce([GITHUB_PROPOSAL])
+                .mockResolvedValue([{ ...GITHUB_PROPOSAL, adoptedAs: 'lms_github' }]),
+            adoptProposalSecrets: jest.fn().mockResolvedValue({ stored: 1 }),
+        })
+        mockAddLocal.mockResolvedValue(GITHUB_SERVER)
+        renderSettingsPage(<AgentDataSettings />)
+
+        await userEvent.click(await screen.findByTestId('agent-data-add-p1'))
+
+        await waitFor(() => expect(mockAddLocal).toHaveBeenCalledWith('test-token', {
+            name: 'GitHub',
+            command: 'npx',
+            args: ['-y', '@github/mcp'],
+            secretNames: ['GITHUB_TOKEN'],
+        }))
+        expect(Object.keys(mockAddLocal.mock.calls[0][1]).sort()).toEqual(['args', 'command', 'name', 'secretNames'])
+        await waitFor(() => expect(bridge.adoptProposalSecrets).toHaveBeenCalledWith('p1', 'lms_github'))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith('GitHub added. 1 secret set on this Mac.'))
+        expect(await screen.findByTestId('agent-data-adopted-p1')).toHaveTextContent('Already in Unbiase AI')
+        expect(screen.queryByTestId('agent-data-add-p1')).not.toBeInTheDocument()
+        expect(mockNavigate).not.toHaveBeenCalled()
+    })
+
+    test('Add to Unbiase AI for a server at an address opens Connectors with the form filled in', async () => {
+        install({ mcpProposals: jest.fn().mockResolvedValue([DOCS_PROPOSAL]) })
+        renderSettingsPage(<AgentDataSettings />)
+
+        await userEvent.click(await screen.findByTestId('agent-data-add-p2'))
+
+        expect(mockNavigate).toHaveBeenCalledWith('/settings/connectors/connectors?addMcp=https%3A%2F%2Fdocs.example.com%2Fmcp&name=Docs')
+        expect(mockAddLocal).not.toHaveBeenCalled()
+    })
+
+    test("when the server's refusal has a reason, the toast says it", async () => {
+        install({ mcpProposals: jest.fn().mockResolvedValue([GITHUB_PROPOSAL]) })
+        mockAddLocal.mockRejectedValue(new Error("You already have a local MCP server named 'GitHub'."))
+        renderSettingsPage(<AgentDataSettings />)
+
+        await userEvent.click(await screen.findByTestId('agent-data-add-p1'))
+
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith("You already have a local MCP server named 'GitHub'."))
+        expect(screen.getByTestId('agent-data-add-p1')).toBeEnabled()
+    })
+
+    test('when the Mac app cannot copy the secrets, the server is still added and the toast says where to set them', async () => {
+        install({
+            mcpProposals: jest.fn().mockResolvedValue([GITHUB_PROPOSAL]),
+            adoptProposalSecrets: jest.fn().mockRejectedValue(new Error('keychain locked')),
+        })
+        mockAddLocal.mockResolvedValue(GITHUB_SERVER)
+        renderSettingsPage(<AgentDataSettings />)
+
+        await userEvent.click(await screen.findByTestId('agent-data-add-p1'))
+
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith("GitHub added, but its secrets couldn't be copied. Set them under Connectors."))
+    })
+
+    test('Remove the originals shows what goes and what stays, then moves the files to the Trash', async () => {
+        const bridge = install({
+            planRemoveOriginals: jest.fn().mockResolvedValue(PLAN),
+            removeOriginals: jest.fn().mockResolvedValue({ trashed: 7, bytes: PLAN.bytes, failed: [] }),
+        })
+        renderSettingsPage(<AgentDataSettings />)
+
+        const folder = await screen.findByTestId('agent-data-folder')
+        await userEvent.click(within(folder).getByTestId('agent-data-originals-claude-code'))
+
+        const dialog = await screen.findByTestId('agent-data-originals-dialog')
+        await waitFor(() => expect(bridge.planRemoveOriginals).toHaveBeenCalledWith('claude-code'))
+        expect(await within(dialog).findByTestId('agent-data-originals-total')).toHaveTextContent('7 files, 1.2 GB')
+
+        const conversations = within(dialog).getByTestId('agent-data-originals-kind-conversations')
+        expect(conversations).toHaveTextContent('Conversations · 6 files, 1.2 GB')
+        expect(within(conversations).getAllByRole('listitem')).toHaveLength(6)
+        expect(conversations).toHaveTextContent('/Users/nk/.claude/projects/site/5.jsonl')
+        expect(conversations).not.toHaveTextContent('/Users/nk/.claude/projects/site/6.jsonl')
+        expect(conversations).toHaveTextContent('and 1 more')
+        expect(within(dialog).getByTestId('agent-data-originals-kind-skills')).toHaveTextContent('Skills · 1 file, 1 MB')
+
+        expect(dialog).toHaveTextContent('What stays · 7 files stay')
+        const stays = within(dialog).getByTestId('agent-data-originals-stays')
+        expect(within(stays).getAllByRole('listitem')).toHaveLength(5)
+        expect(stays).toHaveTextContent('/Users/nk/.claude/projects/site/memory/1.md — changed since the import')
+        await userEvent.click(within(dialog).getByTestId('agent-data-originals-stays-toggle'))
+        expect(within(within(dialog).getByTestId('agent-data-originals-stays')).getAllByRole('listitem')).toHaveLength(7)
+        expect(within(dialog).getByTestId('agent-data-originals-stays-toggle')).toHaveTextContent('Show fewer')
+
+        expect(dialog).toHaveTextContent("Files go to the Trash, so you can put them back from Finder. Sign-ins, settings and the tool's own database stay, so Claude Code keeps working. To keep new sessions out of Claude Code's folder, turn on the Terminal switch.")
+        expect(bridge.removeOriginals).not.toHaveBeenCalled()
+
+        await userEvent.click(within(dialog).getByTestId('agent-data-originals-confirm'))
+
+        await waitFor(() => expect(bridge.removeOriginals).toHaveBeenCalledWith('claude-code', 'plan-7'))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Moved 7 files to the Trash.'))
+        await waitFor(() => expect(screen.queryByTestId('agent-data-originals-dialog')).not.toBeInTheDocument())
+        expect(bridge.agentDataSources).toHaveBeenCalledTimes(2)
+    })
+
+    test('when removing the originals is not offered for a tool, the dialog says why and only closes', async () => {
+        const bridge = install({
+            planRemoveOriginals: jest.fn().mockResolvedValue({
+                ...PLAN,
+                offered: false,
+                reason: "Cursor keeps its chats in one database, so its files can't be trimmed.",
+                goes: [],
+                stays: [],
+                bytes: 0,
+            }),
+        })
+        renderSettingsPage(<AgentDataSettings />)
+
+        await userEvent.click(await screen.findByTestId('agent-data-originals-claude-code'))
+
+        const dialog = await screen.findByTestId('agent-data-originals-dialog')
+        expect(await within(dialog).findByText("Cursor keeps its chats in one database, so its files can't be trimmed.")).toBeInTheDocument()
+        expect(within(dialog).queryByTestId('agent-data-originals-confirm')).not.toBeInTheDocument()
+
+        await userEvent.click(within(dialog).getByTestId('agent-data-originals-close'))
+
+        await waitFor(() => expect(screen.queryByTestId('agent-data-originals-dialog')).not.toBeInTheDocument())
+        expect(bridge.removeOriginals).not.toHaveBeenCalled()
+    })
+
+    test('with nothing left to remove, the dialog says so and only closes', async () => {
+        install({ planRemoveOriginals: jest.fn().mockResolvedValue({ ...PLAN, goes: [], bytes: 0 }) })
+        renderSettingsPage(<AgentDataSettings />)
+
+        await userEvent.click(await screen.findByTestId('agent-data-originals-claude-code'))
+
+        const dialog = await screen.findByTestId('agent-data-originals-dialog')
+        expect(await within(dialog).findByText("Nothing to remove: Claude Code's imported files are already gone, or they changed since the import.")).toBeInTheDocument()
+        expect(within(dialog).queryByTestId('agent-data-originals-confirm')).not.toBeInTheDocument()
+        expect(within(dialog).getByTestId('agent-data-originals-close')).toBeInTheDocument()
+    })
+
+    test('files that could not be moved are listed in the dialog, which stays open', async () => {
+        const bridge = install({
+            planRemoveOriginals: jest.fn().mockResolvedValue(PLAN),
+            removeOriginals: jest.fn().mockResolvedValue({
+                trashed: 5,
+                bytes: 5 * 200 * MiB,
+                failed: [
+                    { path: '/Users/nk/.claude/projects/site/6.jsonl', reason: 'changed since the plan' },
+                    { path: '/Users/nk/.claude/skills/review', reason: 'EPERM' },
+                ],
+            }),
+        })
+        renderSettingsPage(<AgentDataSettings />)
+
+        await userEvent.click(await screen.findByTestId('agent-data-originals-claude-code'))
+        await userEvent.click(await screen.findByTestId('agent-data-originals-confirm'))
+
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith("Moved 5 files to the Trash. 2 couldn't be moved."))
+        const dialog = screen.getByTestId('agent-data-originals-dialog')
+        const failed = within(dialog).getByTestId('agent-data-originals-failed')
+        expect(dialog).toHaveTextContent("Couldn't be moved · 2 couldn't be moved")
+        expect(failed).toHaveTextContent('/Users/nk/.claude/projects/site/6.jsonl — changed since the plan')
+        expect(failed).toHaveTextContent('/Users/nk/.claude/skills/review — EPERM')
+        expect(within(dialog).queryByTestId('agent-data-originals-confirm')).not.toBeInTheDocument()
+        expect(within(dialog).getByTestId('agent-data-originals-close')).toBeInTheDocument()
+        await waitFor(() => expect(bridge.agentDataSources).toHaveBeenCalledTimes(2))
+    })
+
+    test('when the Mac app cannot make the plan, the standard toast shows and no dialog stays open', async () => {
+        install({ planRemoveOriginals: jest.fn().mockRejectedValue(new Error('ipc closed')) })
+        renderSettingsPage(<AgentDataSettings />)
+
+        await userEvent.click(await screen.findByTestId('agent-data-originals-claude-code'))
+
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith("The Mac app couldn't do that. Please try again."))
+        await waitFor(() => expect(screen.queryByTestId('agent-data-originals-dialog')).not.toBeInTheDocument())
     })
 
     test('Reveal in Finder opens the agent data folder', async () => {
