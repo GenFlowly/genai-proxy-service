@@ -1,4 +1,6 @@
 import { expect, Page, test } from '@playwright/test';
+import fs from 'fs';
+import path from 'path';
 import { version as VERSION } from '../../package.json';
 import { parseMarker } from '../../src/main/userAgent';
 import { FakeServer, STUB_TOKEN } from '../fake-server/fakeServer';
@@ -244,6 +246,15 @@ test.describe('Mac app shell, CI mode', () => {
     expect(marker?.version).toBe(VERSION);
     expect(marker?.runnerId).toMatch(/^[0-9a-f-]{36}$/);
     expect(ping.headers['user-agent']).not.toMatch(/Electron\//);
+    expect(ping.headers['user-agent']).not.toMatch(/UnbiaseCode/);
+  });
+
+  test("runs under the local build's own name, with the test's profile and logs", async () => {
+    launched = await launchApp({ startUrl: `${server.url}/` });
+    const paths = await launched.app.evaluate(({ app }) => ({ name: app.getName(), userData: app.getPath('userData'), logs: app.getPath('logs') }));
+    expect(paths.name).toBe('Unbiase Code Local');
+    expect(paths.userData).toBe(launched.userDataDir);
+    expect(fs.realpathSync(paths.logs)).toBe(path.join(fs.realpathSync(launched.userDataDir), 'logs'));
   });
 
   test('keeps the same runner id across launches', async () => {

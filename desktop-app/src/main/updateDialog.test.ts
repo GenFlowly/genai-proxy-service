@@ -33,7 +33,7 @@ describe('the Update required dialog', () => {
   });
 
   it('once downloaded, says it installs as the app restarts, under the minimum it was asked for', () => {
-    const page = html(updateRequiredPage({ kind: 'ready', currentVersion: '0.1.0', version: '0.2.1', afterJob: false, onQuit: false }, '0.2.0'));
+    const page = html(updateRequiredPage({ kind: 'ready', currentVersion: '0.1.0', version: '0.2.1', afterJob: false, afterImport: false, onQuit: false }, '0.2.0'));
     expect(page).toContain('Unbiase Code 0.2.0 or later is needed');
     expect(page).toContain('<p class="note" role="status">Unbiase Code 0.2.1 is downloaded. It installs as the app restarts.</p>');
     expect(page).toContain('>Update and Restart</button>');

@@ -50,19 +50,183 @@ $font-family-reading: 'Source Serif 4', Georgia, 'Times New Roman', serif;
     color: $color-text-primary;
 }
 
-// Agent editor: steps beside the tuning card
-.editor {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 240px;
+// Agent editor: step cards, the first open on its instruction and model settings
+.editorList {
+    display: flex;
+    flex-direction: column;
     gap: 0.5rem;
-    padding: 0.5rem;
+    padding: 0.75rem;
     background-color: $color-background;
+}
+
+.card {
+    --card-accent: #{$color-accent-violet};
+    background-color: $color-surface;
+    border: 1px solid $color-border;
+    border-left: 4px solid var(--card-accent);
+    border-radius: 12px;
+}
+
+.cardLlm { --card-accent: #{$color-accent-violet}; }
+.cardHuman { --card-accent: #{$color-accent-amber}; }
+.cardCoding { --card-accent: var(--color-accent-fuchsia); }
+.cardTools { --card-accent: #{$color-accent-teal}; }
+
+.cardHead {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.75rem 0.875rem;
+}
+
+.cardDot {
+    flex: none;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    border: 1px solid var(--card-accent);
+    background-color: color-mix(in srgb, var(--card-accent) 14%, transparent);
+}
+
+.cardText {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.125rem;
+}
+
+.cardTitle {
+    font-size: 0.9375rem;
+    font-weight: 500;
+}
+
+.cardSummary {
+    font-size: 0.75rem;
+    color: $color-text-muted;
+}
+
+.chevron {
+    display: flex;
+    color: $color-text-muted;
+}
+
+.chevronOpen {
+    transform: rotate(90deg);
+}
+
+.cardBody {
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    padding: 0.75rem 0.875rem 0.875rem;
+    border-top: 1px solid $color-border-subtle;
+}
+
+.tabs {
+    display: flex;
+    flex-wrap: wrap;
+    align-self: flex-start;
+    gap: 3px;
+    padding: 3px;
+    border-radius: 10px;
+    background-color: $color-surface-inset;
 
     @include respond-to-mobile {
-        grid-template-columns: minmax(0, 1fr);
+        align-self: stretch;
+        flex-wrap: nowrap;
+        justify-content: space-between;
     }
 }
 
+.tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-height: 30px;
+    padding: 0.25rem 0.625rem;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    font-size: 0.8125rem;
+
+    i {
+        font-style: normal;
+        font-size: 0.6875rem;
+        line-height: 16px;
+        padding: 0 0.375rem;
+        border-radius: 8px;
+        background-color: $color-surface;
+        color: $color-text-muted;
+    }
+
+    @include respond-to-mobile {
+        padding: 0.25rem 0.375rem;
+        gap: 0.25rem;
+        font-size: 0.75rem;
+
+        i {
+            display: none;
+        }
+    }
+}
+
+.tabOn {
+    background-color: $color-primary-subtle;
+    border-color: $color-primary;
+}
+
+.fieldLabel {
+    font-size: 0.75rem;
+    font-weight: 500;
+}
+
+.input {
+    padding: 0.5rem 0.625rem;
+    border: 1px solid $color-border;
+    border-radius: 8px;
+    background-color: $color-background;
+    font-size: 0.8125rem;
+    line-height: 1.5;
+}
+
+.fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+}
+
+.fieldBox {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid $color-border;
+    border-radius: 10px;
+    overflow: hidden;
+}
+
+.fieldStrip {
+    padding: 0.3125rem 0.75rem;
+    border-bottom: 1px solid $color-border;
+    background-color: $color-surface-inset;
+    font-size: 0.75rem;
+    font-weight: 500;
+}
+
+.fieldValue {
+    min-height: 38px;
+    padding: 0 0.75rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.375rem;
+    font-size: 0.875rem;
+
+    @include respond-to-mobile {
+        padding: 0 0.625rem;
+        font-size: 0.75rem;
+    }
+}
+
+// The Mac window's run list
 .steps {
     display: flex;
     flex-direction: column;
@@ -111,41 +275,6 @@ $font-family-reading: 'Source Serif 4', Georgia, 'Times New Roman', serif;
     font-size: 0.75rem;
     color: $color-text-muted;
     white-space: nowrap;
-}
-
-.tune {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-    padding: 0.875rem;
-    border-radius: $radius-lg;
-    border: 1px solid $color-border-subtle;
-    background-color: $color-surface;
-}
-
-.tuneTitle {
-    margin: 0 0 0.375rem;
-    font-size: 0.75rem;
-    font-weight: 500;
-    color: $color-text-muted;
-}
-
-.field {
-    display: flex;
-    justify-content: space-between;
-    gap: 0.75rem;
-    padding: 0.375rem 0;
-    border-bottom: 1px solid $color-border-subtle;
-    font-size: 0.8125rem;
-
-    &:last-child {
-        border-bottom: none;
-    }
-
-    dd {
-        margin: 0;
-        font-weight: 500;
-    }
 }
 
 // Memory cards

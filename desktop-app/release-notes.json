@@ -1,4 +1,7 @@
 {
+  "0.2.1": {
+    "notes": "Restarting to update now waits for a running import to finish. The development app is now Unbiase Code Dev, with a profile of its own."
+  },
   "0.2.0": {
     "notes": "Unbiase Code now updates itself. When a new version is out it asks first, then installs when you say.",
     "minimumVersion": "0.2.0"

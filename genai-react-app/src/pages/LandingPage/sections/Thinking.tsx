@@ -6,10 +6,10 @@ import styles from './Panels.module.scss'
 
 const ROWS = [
     { id: 'search', tone: styles.teal },
-    { id: 'read', tone: styles.indigo },
-    { id: 'reasoned', tone: styles.violet },
+    { id: 'sources', tone: styles.indigo },
+    { id: 'analysis', tone: styles.violet },
     { id: 'memory', tone: styles.amber },
-    { id: 'wrote', tone: styles.primary },
+    { id: 'response', tone: styles.primary },
 ]
 
 export function Thinking(): React.ReactElement {

@@ -14,7 +14,10 @@ import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.utils.io.*
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -117,6 +120,9 @@ class RunsClient(
     /** How long [streamRun] keeps reconnecting without receiving an event. A
      *  retrieval-server restart takes ~15 s; this spans a few back-to-back ones. */
     private val reconnectWindowMillis: Long = 180_000L,
+    /** The clock that window is measured on and the dispatcher [streamRun] reads on; tests pass virtual ones. */
+    private val timeSource: TimeSource = TimeSource.Monotonic,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val reconnectBackoffMillis: (attempt: Int) -> Long = { attempt -> minOf(1_000L shl minOf(attempt, 4), 10_000L) }
 ) {
     /**
@@ -232,7 +238,7 @@ class RunsClient(
         var sawDone = false
         var announced = false
         var attempt = 0
-        var lastProgressAt = System.currentTimeMillis()
+        var lastProgress = timeSource.markNow()
         while (true) {
             try {
                 httpClient.prepareGet("$retrievalServerUrl/runs/$runId/stream?from_seq=$lastSeq") {
@@ -260,7 +266,7 @@ class RunsClient(
                         if (line.startsWith(":")) {
                             send(StreamChunk.KeepAlive)
                             attempt = 0
-                            lastProgressAt = System.currentTimeMillis()
+                            lastProgress = timeSource.markNow()
                             continue
                         }
                         if (!line.startsWith("data: ")) continue
@@ -308,7 +314,7 @@ class RunsClient(
                         eventSeq?.let { lastSeq = it }
                         eventSeq = null
                         attempt = 0
-                        lastProgressAt = System.currentTimeMillis()
+                        lastProgress = timeSource.markNow()
                     }
                 }
             } catch (e: CancellationException) {
@@ -329,14 +335,14 @@ class RunsClient(
                 }
                 break
             }
-            if (System.currentTimeMillis() - lastProgressAt >= reconnectWindowMillis) {
+            if (lastProgress.elapsedNow() >= reconnectWindowMillis.milliseconds) {
                 logger.error { "Durable run $runId unreachable since seq $lastSeq — giving up" }
                 send(StreamChunk.StopReason(STOP_REASON_INTERRUPTED))
                 break
             }
             delay(reconnectBackoffMillis(attempt++))
         }
-    }.flowOn(Dispatchers.IO)
+    }.flowOn(ioDispatcher)
 
     /**
      * Delivers client-tool results / human input to a waiting run

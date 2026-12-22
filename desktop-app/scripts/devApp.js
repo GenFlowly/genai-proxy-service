@@ -1,7 +1,7 @@
 /*
  * Runs the unpackaged app under its own name and icon. macOS names an app in the menu bar and the
  * Dock after the running bundle, which for `electron .` is Electron's own Electron.app. This keeps
- * an APFS clone of it in .dev-app/ named Unbiase Code, with the app's icon and bundle ID, rebuilt
+ * an APFS clone of it in .dev-app/ named Unbiase Code Local, with the app's icon and bundle ID, rebuilt
  * when Electron or the icon changes; node_modules is never touched.
  *
  *   node scripts/devApp.js [electron args...]   prepares the clone, then runs it on this folder
@@ -12,8 +12,8 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
-const { productName } = require(path.join(ROOT, 'package.json'));
-const BUNDLE_ID = 'com.unbiase.code.local';
+const { appName, bundleId } = require('./package');
+const BUNDLE_ID = bundleId('local');
 
 function hashFile(file) {
   return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -37,7 +37,7 @@ function plist(file, key, value) {
  * Makes `<devDir>/<name>.app` from Electron.app unless an up-to-date one is there. Returns its
  * executable. `sign` re-signs the clone ad hoc, which Apple silicon needs after the edits.
  */
-function prepareDevApp({ electronApp, icon, devDir, name = productName, sign = true }) {
+function prepareDevApp({ electronApp, icon, devDir, name = appName('local'), sign = true }) {
   const app = path.join(devDir, `${name}.app`);
   const stampFile = path.join(devDir, 'stamp.json');
   const stamp = stampFor({ electronApp, icon, name });

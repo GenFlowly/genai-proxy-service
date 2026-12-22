@@ -188,7 +188,8 @@ export type UpdateState =
     | { kind: 'up-to-date'; currentVersion: string }
     | { kind: 'available'; currentVersion: string; version: string; notes: string; dismissed: boolean }
     | { kind: 'downloading'; currentVersion: string; version: string }
-    | { kind: 'ready'; currentVersion: string; version: string; afterJob: boolean; onQuit: boolean }
+    /** `afterImport` comes from Mac app versions after 0.2.0; earlier ones wait for coding jobs only. */
+    | { kind: 'ready'; currentVersion: string; version: string; afterJob: boolean; afterImport?: boolean; onQuit: boolean }
     | { kind: 'failed'; currentVersion: string; version: string; dismissed: boolean }
     | { kind: 'update-required'; currentVersion: string; minimumVersion: string; version?: string; downloading: boolean; failed: boolean }
 

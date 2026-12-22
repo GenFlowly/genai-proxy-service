@@ -27,6 +27,10 @@ The window shows the live web app, unchanged. The page gets no access to the Mac
 | `npm run release` | The release: a universal app, signed, notarized and stapled, in `out/release/Unbiase Code-<version>.dmg` and `Unbiase Code-<version>.zip`. See Releasing. |
 | `npm run release:check` | The same build unsigned, with the checks that don't need a signature (CI runs it). |
 
+### One Mac, several builds
+
+Each build target runs under its own name: **Unbiase Code** for production, **Unbiase Code Dev** for development and **Unbiase Code Local** for a local build or `npm start` (`targetAppName` in `src/main/buildTarget.ts`, `appName` in `scripts/package.js`). The bundle is named after it, so a development build installs next to the production one, and so are its profile (`~/Library/Application Support/<name>`), its logs (`~/Library/Logs/<name>`) and the Keychain item that locks its secrets (`<name> Safe Storage`). Builds share none of them, and switching between them asks for no Keychain access. A profile given with `--user-data-dir` keeps its logs in its own `logs` folder.
+
 ## The runner
 
 The runner takes coding jobs for this Mac. It lives in the main process (`src/runner/`).
@@ -34,7 +38,7 @@ The runner takes coding jobs for this Mac. It lives in the main process (`src/ru
 - **Sign-in:** it uses the window's session. It keeps the latest bearer token the page sends to our API, in memory only (`TokenCapture`). Our API's 401, or signing out through Auth0, signs it out.
 - **Connection:** it registers once signed in, then sends a heartbeat every 15 s. When the server can't be reached it retries after 1, 2, 4… up to 60 s, with no restart (`Runner`).
 - **Menu bar:** the logo shows whether it's signed out, connected, offline, running a job, or needs an update to run jobs (see Updates). Its menu has Show Unbiase Code, Open Build, Preferences…, Open Logs Folder and Quit Unbiase Code. Closing the window leaves the app running here, runner and all; Quit, from this menu or the app menu, ends it.
-- **Log:** `~/Library/Logs/Unbiase Code/runner.log` records what it did. It never contains a token, a prompt or a file's contents; every line is scrubbed of tokens anyway.
+- **Log:** `~/Library/Logs/Unbiase Code/runner.log` (or the Dev or Local build's own folder) records what it did. It never contains a token, a prompt or a file's contents; every line is scrubbed of tokens anyway.
 
 ## Updates
 
@@ -42,9 +46,9 @@ Unbiase Code finds new versions on its own and installs one only after the perso
 
 - **Finding one:** it reads our feed, `GET <API origin>/api/v1/desktop/releases` (Squirrel.Mac's JSON format, no sign-in), 30 s after launch, every 6 hours, and on Check for Updates…. A `currentRelease` later than the app's version (compared as numbers, part by part) is available: the app menu and the menu bar's menu offer **Update to 0.2.0…**, and the menu bar's menu and tooltip say an update is there. A feed that can't be read, or has no release yet (404), changes nothing.
 - **Consent first:** once Squirrel.Mac, Electron's updater, has downloaded an update, it installs it at the next quit and can't be told not to. So the app reads the feed itself, and hands it to Squirrel only when the person chooses Update. Until then nothing is downloaded.
-- **Ready:** **Restart to Update** installs it now, closing the window even if its page asks to stay. With a coding job running it waits for the job to end and takes no new one meanwhile. Left alone, the update installs at the next quit.
+- **Ready:** **Restart to Update** installs it now, closing the window even if its page asks to stay. With a coding job or an agent data import running it waits for both to end, takes no new job meanwhile, and the toast and the menus say what it waits for. Left alone, the update installs at the next quit.
 - **Failed:** the menus offer **Retry the update to 0.2.0…**; why it failed is in `runner.log`. An unpackaged app (`npm start`) isn't signed, so its downloads always fail.
-- **Required:** our server answers the runner's calls with `426 Upgrade Required` (`DESKTOP_UPDATE_REQUIRED`) when the app is below the release's `minimumVersion`, and the feed says the same. Either way the app is in **Update required**: the menu bar shows it with the dimmed icon, the runner takes no jobs and sends no heartbeats but stays signed in, and tries again once an hour in case the minimum was lowered. The app's own dialog says which version is needed, with **Update and Restart** and **Not now** (`src/main/updateDialog.ts`). Update and Restart is the consent: it downloads, shows the download and a failure with Try again, ends a running coding job and reports it stopped (the server refuses its events anyway), then restarts into the new version. Not now closes the dialog until the next launch; the menus keep **Update and Restart…**, which opens it again, and the web app keeps working.
+- **Required:** our server answers the runner's calls with `426 Upgrade Required` (`DESKTOP_UPDATE_REQUIRED`) when the app is below the release's `minimumVersion`, and the feed says the same. Either way the app is in **Update required**: the menu bar shows it with the dimmed icon, the runner takes no jobs and sends no heartbeats but stays signed in, and tries again once an hour in case the minimum was lowered. The app's own dialog says which version is needed, with **Update and Restart** and **Not now** (`src/main/updateDialog.ts`). Update and Restart is the consent: it downloads, shows the download and a failure with Try again, ends a running coding job and reports it stopped (the server refuses its events anyway), cancels a running import, which is recorded as cancelled, then restarts into the new version. Not now closes the dialog until the next launch; the menus keep **Update and Restart…**, which opens it again, and the web app keeps working.
 - **The web app's toast:** the page hears the updater and answers through the bridge, `window.unbiaseCode` (`src/main/preload.ts`): `updateState()`, `onUpdate(handler)`, which returns the unsubscribe, and `updateAction(action)`, one of `update`, `update-and-restart`, `later` (Not now), `restart`, `install-on-quit` (When I quit), `retry` and `check`. A check always answers: `up-to-date` once when nothing is new, else the state again. Like the bridge's other calls, they answer only the main window's top frame on our site, and the events go only to that page. The state never holds an error, a URL or a path. With the window closed, the menu bar's menu carries the same choices.
 - **Log:** every change is a line in `runner.log`, never with a URL.
 
@@ -111,8 +115,8 @@ Unbiase Code ships outside the Mac App Store, as a DMG signed with our Developer
 
 A version already released, one below the current release, missing notes or a minimum above the version stops the run at its first job, on Linux, before a Mac is taken. Otherwise it builds, signs, notarizes and checks the app, keeps the DMG and the ZIP as the run's artifact, and publishes to that stage's desktop releases bucket (`DesktopReleasesBucketName`, an output of the S3 stack):
 
-- `<version>/Unbiase Code-<version>.dmg`, the download;
-- `<version>/Unbiase Code-<version>.zip`, what the app's updater installs;
+- `<version>/Unbiase Code-<version>.dmg`, the download (`Unbiase Code Dev-<version>.dmg` on development);
+- `<version>/Unbiase Code-<version>.zip`, what the app's updater installs (`Unbiase Code Dev-<version>.zip`);
 - `releases.json` at the root, last, with the release first in its list (`scripts/manifest.js`). A failed upload therefore never offers a release.
 
 The proxy reads `releases.json`, and apps below the new version show a toast with the notes. Nothing installs until the person taps Update.

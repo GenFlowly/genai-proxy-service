@@ -5,6 +5,7 @@ import os from 'os';
 import path from 'path';
 import { version as VERSION } from '../../package.json';
 import type { UpdateState } from '../../src/main/updater';
+import { FakeHome, layClaudeCodeHome } from '../agent-data/fakeHomes';
 import { fixturePath } from '../fake-cli/fakeCli';
 import { contractJob, FakeServer } from '../fake-server/fakeServer';
 import {
@@ -110,6 +111,7 @@ test.describe('Updates, CI mode', () => {
   let server: FakeServer;
   let launched: LaunchedApp | undefined;
   let repo: string | undefined;
+  let home: FakeHome | undefined;
 
   test.beforeEach(async () => {
     server = await new FakeServer().start();
@@ -122,6 +124,8 @@ test.describe('Updates, CI mode', () => {
     await server.stop();
     if (repo) fs.rmSync(repo, { recursive: true, force: true });
     repo = undefined;
+    home?.remove();
+    home = undefined;
   });
 
   test('a newer release shows in both menus soon after launch, and nothing is downloaded before Update', async () => {
@@ -195,7 +199,7 @@ test.describe('Updates, CI mode', () => {
     await expect.poll(() => heard(window)).toEqual([
       available, { ...available, dismissed: true }, available,
       { kind: 'downloading', currentVersion: VERSION, version: NEXT },
-      { kind: 'ready', currentVersion: VERSION, version: NEXT, afterJob: false, onQuit: false },
+      { kind: 'ready', currentVersion: VERSION, version: NEXT, afterJob: false, afterImport: false, onQuit: false },
     ]);
     expect(await window.evaluate(() => (window as unknown as BridgePage).__later)).toEqual([available]);
     await expect(bridge(window, 'updateAction', 'quit')).rejects.toThrow('Not an update action.');
@@ -241,7 +245,7 @@ test.describe('Updates, CI mode', () => {
     await clickMenuItem(app, 'update');
     await expect.poll(() => updateKind(app)).toBe('ready');
     await clickMenuItem(app, 'update');
-    await expect.poll(async () => (await updates(app)).state).toMatchObject({ kind: 'ready', afterJob: true, onQuit: false });
+    await expect.poll(async () => (await updates(app)).state).toMatchObject({ kind: 'ready', afterJob: true, afterImport: false, onQuit: false });
     expect((await trayMenu(app)).items.find((item) => item.id === 'update-state')?.label).toBe(`Update ${NEXT} ready: restarts when the coding job ends`);
     const next = server.queueJob(contractJob({ jobId: 'job_e2e_update_next', preferences: SAVED_FOR_CHAT }, SETTINGS));
     await new Promise((resolve) => setTimeout(resolve, 2_000));
@@ -251,6 +255,33 @@ test.describe('Updates, CI mode', () => {
     server.stopJob(job.job.jobId);
     await expect.poll(async () => (await updates(app)).calls.quitAndInstall, { timeout: 15_000 }).toBe(1);
     expect(next.status).toBe('queued');
+  });
+
+  test('Restart to Update during an agent data import waits for the import, then restarts, and the import ends whole', async () => {
+    home = new FakeHome();
+    layClaudeCodeHome(home);
+    server.publishRelease({ currentRelease: NEXT });
+    launched = await launchApp({
+      startUrl: `${server.url}/`,
+      env: { ...FAKE_UPDATER, GENFLOWLY_AGENT_SOURCES_HOME: home.root, GENFLOWLY_TEST_IMPORT_DELAY_MS: '6000' },
+    });
+    const { app, window } = launched;
+    const importStatus = async () => (await bridge(window, 'importStatus')) as { running: boolean; lastSummaries: { vendor: string; cancelled: boolean; errors: unknown[] }[] };
+    await expect.poll(() => updateKind(app), { timeout: 15_000 }).toBe('available');
+    await clickMenuItem(app, 'update');
+    await expect.poll(() => updateKind(app)).toBe('ready');
+    await bridge(window, 'importAgentData', ['claude-code']);
+    expect((await importStatus()).running).toBe(true);
+
+    await clickMenuItem(app, 'update');
+    await expect.poll(async () => (await updates(app)).state).toMatchObject({ kind: 'ready', afterJob: false, afterImport: true, onQuit: false });
+    expect((await trayMenu(app)).items.find((item) => item.id === 'update-state')?.label).toBe(`Update ${NEXT} ready: restarts when the import ends`);
+    expect((await updates(app)).calls.quitAndInstall).toBe(0);
+
+    await expect.poll(async () => (await updates(app)).calls.quitAndInstall, { timeout: 30_000 }).toBe(1);
+    const status = await importStatus();
+    expect(status.running).toBe(false);
+    expect(status.lastSummaries).toEqual([expect.objectContaining({ vendor: 'claude-code', cancelled: false, errors: [] })]);
   });
 
   test("the server's 426: Update required in the menu bar, no jobs, and the dialog, whose Update and Restart downloads and restarts", async () => {

@@ -51,7 +51,9 @@ export function updateLine(state: UpdateState): string | null {
     case 'downloading':
       return `Downloading the update to ${state.version}…`;
     case 'ready':
+      if (state.afterJob && state.afterImport) return `Update ${state.version} ready: restarts when the coding job and the import end`;
       if (state.afterJob) return `Update ${state.version} ready: restarts when the coding job ends`;
+      if (state.afterImport) return `Update ${state.version} ready: restarts when the import ends`;
       if (state.onQuit) return `Update ${state.version} ready: installs when you quit`;
       return `Update ${state.version} ready: restart to update`;
     case 'failed':

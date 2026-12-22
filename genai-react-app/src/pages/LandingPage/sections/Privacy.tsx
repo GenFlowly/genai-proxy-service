@@ -1,9 +1,20 @@
 import React from 'react'
 import { useTranslation } from 'react-i18next'
+import { Icon } from '@genflowly/component-library'
+import { ICONS } from '../../../constants/icons'
 import { config } from '../../../config/env'
+import { PROVIDERS } from './Hero'
 import styles from '../LandingPage.module.scss'
 
-const CARDS = ['openSource', 'noAds', 'noDataSales', 'noTraining', 'byok']
+// Icons come from the app's own set: code brackets for the source, the models icon for
+// provider keys, the brain for training, and the valid check for the two guarantees.
+const CARDS = [
+    { id: 'openSource', icon: ICONS.CODE, wide: true, chips: ['AGPL', 'GitHub', 'Self-hosted'] },
+    { id: 'keys', icon: ICONS.MODELS, wide: true, chips: PROVIDERS },
+    { id: 'noAds', icon: ICONS.VALID, wide: false },
+    { id: 'noDataSales', icon: ICONS.VALID, wide: false },
+    { id: 'noTraining', icon: ICONS.BRAIN, wide: false },
+]
 
 export function Privacy(): React.ReactElement {
     const { t } = useTranslation()
@@ -12,26 +23,33 @@ export function Privacy(): React.ReactElement {
     return (
         <section id="privacy" className={styles.section} aria-labelledby="privacy-title">
             <div className={styles.wrap}>
-                <p className={styles.eyebrow}>{t('landing.privacy.eyebrow')}</p>
-                <h2 id="privacy-title" className={styles.title} style={{ maxWidth: '42rem', marginBottom: '2.5rem' }}>
-                    {t('landing.privacy.title')}
-                </h2>
-                <div className={styles.privacyCards}>
+                <div className={styles.sectionHead}>
+                    <p className={styles.eyebrow}>{t('landing.privacy.eyebrow')}</p>
+                    <h2 id="privacy-title" className={styles.title}>{t('landing.privacy.title')}</h2>
+                </div>
+                <div className={styles.privacyGrid}>
                     {CARDS.map(card => {
-                        const textKey = `landing.privacy.cards.${card}.text`
-                        const text = t(textKey)
+                        const className = `${styles.privacyCard} ${card.wide ? styles.privacyCardWide : ''}`
                         const body = (
                             <>
-                                <h3>{t(`landing.privacy.cards.${card}.title`)}</h3>
-                                {text !== textKey && <p>{text}</p>}
+                                <div className={styles.privacyHead}>
+                                    <span className={styles.privacyIcon}><Icon src={card.icon} size={16} aria-hidden={true} /></span>
+                                    <h3>{t(`landing.privacy.cards.${card.id}.title`)}</h3>
+                                </div>
+                                <p>{t(`landing.privacy.cards.${card.id}.text`)}</p>
+                                {card.chips && (
+                                    <div className={styles.privacyChips}>
+                                        {card.chips.map(chip => <span key={chip}>{chip}</span>)}
+                                    </div>
+                                )}
                             </>
                         )
-                        return card === 'openSource' && githubUrl ? (
-                            <a key={card} className={styles.privacyCard} href={githubUrl} rel="noopener noreferrer" target="_blank" data-testid="landing-privacy-github">
+                        return card.id === 'openSource' && githubUrl ? (
+                            <a key={card.id} className={className} href={githubUrl} rel="noopener noreferrer" target="_blank" data-testid="landing-privacy-github">
                                 {body}
                             </a>
                         ) : (
-                            <div key={card} className={styles.privacyCard} data-testid={`landing-privacy-${card}`}>{body}</div>
+                            <div key={card.id} className={className} data-testid={`landing-privacy-${card.id}`}>{body}</div>
                         )
                     })}
                 </div>

@@ -71,17 +71,16 @@ describe('useMacAppUpdates', () => {
             expect(buttonNames()).toEqual(buttons)
         })
 
-        test.each<[string, UpdateState]>([
-            ['ready, restarting after the coding job', { ...ready, afterJob: true }],
-            ['up to date', { kind: 'up-to-date', ...current }],
-        ])('%s goes away on its own, with no buttons', async (_, state) => {
+        test.each<[string, UpdateState, string]>([
+            ['ready, restarting after the coding job', { ...ready, afterJob: true }, 'Restarting to update after this coding job finishes.'],
+            ['ready, restarting after the import', { ...ready, afterImport: true }, 'Restarting to update after this import finishes.'],
+            ['ready, restarting after both', { ...ready, afterJob: true, afterImport: true }, 'Restarting to update after this coding job and this import finish.'],
+            ['up to date', { kind: 'up-to-date', ...current }, 'Unbiase Code is up to date.'],
+        ])('%s goes away on its own, with no buttons', async (_, state, message) => {
             jest.useFakeTimers()
             installUpdater(state)
             await renderHook()
 
-            const message = state.kind === 'up-to-date'
-                ? 'Unbiase Code is up to date.'
-                : 'Restarting to update after this coding job finishes.'
             expect(screen.getByRole('status')).toHaveTextContent(message)
             expect(within(screen.getByRole('status')).queryAllByRole('button')).toEqual([])
             act(() => {

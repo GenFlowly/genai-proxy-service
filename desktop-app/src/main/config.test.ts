@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { readBuildTarget } from './buildTarget';
+import { readBuildTarget, targetAppName } from './buildTarget';
 import { APP_ORIGINS, AUTH0_ORIGIN, isBuildTarget, resolveConfig, SIGN_IN_ORIGINS } from './config';
 
 describe('resolveConfig', () => {
@@ -81,6 +81,14 @@ describe('isBuildTarget', () => {
     expect(['local', 'development', 'production'].every(isBuildTarget)).toBe(true);
     expect(isBuildTarget('staging')).toBe(false);
     expect(isBuildTarget(undefined)).toBe(false);
+  });
+});
+
+describe('targetAppName', () => {
+  it('is the product name for production, and its own name for each other target', () => {
+    expect(targetAppName('Unbiase Code', 'production')).toBe('Unbiase Code');
+    expect(targetAppName('Unbiase Code', 'development')).toBe('Unbiase Code Dev');
+    expect(targetAppName('Unbiase Code', 'local')).toBe('Unbiase Code Local');
   });
 });
 

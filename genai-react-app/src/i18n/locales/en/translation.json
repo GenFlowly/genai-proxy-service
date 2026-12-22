@@ -3618,126 +3618,117 @@
         "hero": {
             "cta": "Log in or register",
             "download": "Download for macOS",
-            "providersLabel": "Works with",
-            "previewDescription": "A prompt answered by three models side by side, with the cost of each answer."
-        },
-        "preview": {
-            "tabs": "Chat · Agents · Memory · Settings",
-            "promptLabel": "Prompt",
-            "prompt": "Compare three ways to structure a Postgres schema for a multi-tenant SaaS, and tell me which one you would pick for 200 tenants growing to 5,000.",
-            "composer": "Ask a follow-up to all three…",
-            "columns": {
-                "openai": {
-                    "model": "GPT-5.4 · OpenAI",
-                    "cost": "$0.004",
-                    "p1": "Three common layouts: one database per tenant, one schema per tenant, and a shared schema with a tenant_id column on every table.",
-                    "li1": "Shared schema with row-level security scales to thousands of tenants with the least operational work.",
-                    "li2": "Schema-per-tenant is a fair middle ground up to a few hundred.",
-                    "p2": "For 200 → 5,000 I would start shared, with RLS policies and a composite index on (tenant_id, id)."
-                },
-                "anthropic": {
-                    "model": "Claude Opus 5.5 · Anthropic",
-                    "cost": "$0.011",
-                    "p1": "The decision hinges on isolation needs versus migration cost. Per-database isolation is strongest but 5,000 databases means 5,000 migrations.",
-                    "li1": "Shared schema + RLS: simplest to operate, one migration.",
-                    "li2": "Schema-per-tenant: good for noisy neighbours, painful past ~1,000.",
-                    "li3": "Database-per-tenant: only for regulated customers.",
-                    "p2": "Pick shared schema with RLS, and reserve a per-database path for enterprise tiers."
-                },
-                "xai": {
-                    "model": "Grok 4.3 · xAI",
-                    "cost": "$0.006",
-                    "p1": "Go shared-schema from day one. Postgres handles billions of rows per table; what breaks first is your migration tooling, not the database.",
-                    "li1": "Tag every table with tenant_id, enforce it with RLS.",
-                    "li2": "Partition the hot tables by tenant hash once they pass ~100 M rows",
-                    "p2": "Schema-per-tenant looks tidy at 200 and becomes a backup and connection-pool problem at 5,000."
-                }
-            }
+            "providersLabel": "Works with"
         },
         "thinking": {
             "eyebrow": "Thinking panel",
-            "title": "AI that doesn't kill your curiosity.",
-            "sub": "AI that doesn't make you dumb.",
-            "description": "A thinking panel listing what the model did: searched the web, read two pages, reasoned, used a memory and wrote the answer.",
+            "title": "See how each answer was reached.",
+            "sub": "The thinking panel shows each search, source and memory behind a response, so you can verify it and learn from it.",
+            "description": "A thinking panel listing the web search, the sources read, the analysis, the memory used and the response.",
             "panelTitle": "Thinking",
             "panelMeta": "Claude Opus 5.5 · 14 s",
             "rows": {
                 "search": {
-                    "label": "Searched the web",
+                    "label": "Web search",
                     "text": "“postgres multi-tenant schema per tenant limits” · 6 sources"
                 },
-                "read": {
-                    "label": "Read",
-                    "text": "Two pages on row-level security and one on connection pooling at 5,000 schemas."
+                "sources": {
+                    "label": "Sources",
+                    "text": "Three pages opened: two on row-level security, one on connection pooling with 5,000 schemas."
                 },
-                "reasoned": {
-                    "label": "Reasoned",
-                    "text": "The three layouts differ mostly in migration cost. At 200 tenants any of them works; at 5,000 the per-schema layout runs into migrations and pooling, so the decision is really about how fast the number grows."
+                "analysis": {
+                    "label": "Analysis",
+                    "text": "All three layouts work at 200 tenants. At 5,000, one schema per tenant makes migrations slow and strains connection pooling."
                 },
                 "memory": {
-                    "label": "Used a memory",
+                    "label": "Memory",
                     "text": "“Prefers Postgres over MySQL for new projects.”"
                 },
-                "wrote": {
-                    "label": "Wrote the answer",
-                    "text": "Shared schema with RLS, with a per-database path kept for regulated customers."
+                "response": {
+                    "label": "Response",
+                    "text": "Recommends a shared schema with row-level security, and separate databases for regulated customers."
                 }
             }
         },
         "agents": {
             "eyebrow": "Agent maker",
-            "title": "Pro-level fine-tuning for your agents.",
-            "sub": "{{percent}}% better responses than regular consumer apps using the same models.",
-            "description": "An agent editor with four steps and the tuning card of its first LLM step.",
+            "title": "Configure every step of your agents.",
+            "sub": "Set the instruction, model, reasoning effort and tools for each step.",
+            "subPercent": "Responses are {{percent}}% better than consumer apps running the same models.",
+            "description": "An agent editor with four step cards; the first, an LLM step, is open on its instruction and model settings.",
             "panelTitle": "Release notes agent",
             "panelMeta": "Draft · 4 steps",
-            "steps": {
+            "cards": {
                 "llm": {
-                    "kind": "LLM",
-                    "name": "Plan the change",
-                    "state": "Haiku 5.5"
+                    "title": "Plan the change",
+                    "summary": "Claude Haiku 5.5 · 2 tools · Formatted response"
                 },
                 "approval": {
-                    "kind": "Approval",
-                    "name": "Ask before editing",
-                    "state": "on"
+                    "title": "Ask before editing",
+                    "summary": "Approval · pauses until you reply"
                 },
                 "coding": {
-                    "kind": "Coding agent",
-                    "name": "Edit files and run commands",
-                    "state": "Claude Code"
+                    "title": "Edit files and run commands",
+                    "summary": "Coding agent · Claude Code"
                 },
                 "tools": {
-                    "kind": "Tools",
-                    "name": "Open a pull request",
-                    "state": "GitHub"
+                    "title": "Open a pull request",
+                    "summary": "Tools · GitHub"
                 }
             },
-            "tuneTitle": "LLM · Plan the change",
+            "tabs": {
+                "instruction": {
+                    "label": "Instruction"
+                },
+                "prompt": {
+                    "label": "Prompt"
+                },
+                "tools": {
+                    "label": "Tools",
+                    "count": "2"
+                },
+                "response": {
+                    "label": "Response",
+                    "count": "1"
+                }
+            },
+            "instructionLabel": "Instruction",
+            "instruction": "Read the merged pull requests since the last release. List the changes that affect users, grouped by feature.",
+            "modelLabel": "Model",
             "fields": {
+                "preference": {
+                    "label": "Model preference",
+                    "value": "Anthropic"
+                },
                 "model": {
                     "label": "Model",
                     "value": "Claude Haiku 5.5"
                 },
-                "temperature": {
-                    "label": "Temperature",
-                    "value": "0.2"
+                "effort": {
+                    "label": "Reasoning effort",
+                    "value": "Vendor default"
                 },
-                "thinking": {
-                    "label": "Thinking budget",
-                    "value": "8k tokens"
+                "creativity": {
+                    "label": "Creativity",
+                    "value": "None · exact"
+                }
+            },
+            "steps": {
+                "llm": {
+                    "kind": "LLM",
+                    "name": "Plan the change"
                 },
-                "memories": {
-                    "label": "Memories",
-                    "value": "Project only"
+                "approval": {
+                    "kind": "Approval",
+                    "name": "Ask before editing"
                 },
-                "output": {
-                    "label": "Output",
-                    "value": "JSON · plan[]"
+                "coding": {
+                    "kind": "Coding agent",
+                    "name": "Edit files and run commands"
                 },
-                "retries": {
-                    "label": "Retries",
-                    "value": "2"
+                "tools": {
+                    "kind": "Tools",
+                    "name": "Open a pull request"
                 }
             }
         },
@@ -3747,22 +3738,23 @@
             "cards": {
                 "openSource": {
                     "title": "Open source",
-                    "text": "AGPL on GitHub. Self-host it."
+                    "text": "Licensed under AGPL. Review the code on GitHub or host it yourself."
+                },
+                "keys": {
+                    "title": "Your own API keys",
+                    "text": "Connect keys from each provider and pay them directly."
                 },
                 "noAds": {
-                    "title": "No ads"
+                    "title": "No ads",
+                    "text": "The app shows no advertising."
                 },
                 "noDataSales": {
                     "title": "No data sales",
-                    "text": "Your data will never be shared or sold to 3rd parties."
+                    "text": "We never sell or share your data with third parties."
                 },
                 "noTraining": {
                     "title": "No training",
-                    "text": "Your conversations are never used for training."
-                },
-                "byok": {
-                    "title": "BYOK, natively",
-                    "text": "Bring your own keys."
+                    "text": "Your conversations are never used to train models."
                 }
             }
         },
@@ -3804,7 +3796,8 @@
         },
         "mac": {
             "eyebrow": "Unbiase Code for Mac",
-            "title": "Coding agents as a step in your agents.",
+            "title": "Put a coding agent to work inside every workflow.",
+            "line": "Plan, approve, edit and test, then open the pull request, all from your Mac.",
             "download": "Download Unbiase Code",
             "fine": "Unbiase Code.dmg · macOS 13 or later · Apple silicon and Intel · notarized by Apple",
             "description": "The Mac app running an agent: four steps, the coding agent step in progress, and its lane of file reads, edits and commands.",
@@ -3862,6 +3855,8 @@
             "restartNow": "Restart now",
             "whenIQuit": "When I quit",
             "afterJob": "Restarting to update after this coding job finishes.",
+            "afterImport": "Restarting to update after this import finishes.",
+            "afterJobAndImport": "Restarting to update after this coding job and this import finish.",
             "failed": "Couldn't download Unbiase Code {{version}}.",
             "tryAgain": "Try again",
             "upToDate": "Unbiase Code is up to date.",

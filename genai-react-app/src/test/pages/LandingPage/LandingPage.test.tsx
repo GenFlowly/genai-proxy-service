@@ -44,6 +44,8 @@ describe('LandingPage', () => {
         expect(headline).toHaveTextContent('One prompt.Many models.Evaluate all.')
         expect(screen.getByTestId('landing-login')).toHaveTextContent('Log in or register')
         expect(screen.getByTestId('landing-download-hero')).toHaveTextContent('Download for macOS')
+        const providers = within(screen.getByRole('list', { name: 'Works with' })).getAllByRole('listitem')
+        expect(providers.map(item => item.textContent)).toEqual(['OpenAI', 'Anthropic', 'Google', 'xAI'])
         expect(document.title).toBe('Unbiase AI')
     })
 
@@ -85,45 +87,54 @@ describe('LandingPage', () => {
         expect(screen.getByText(/Unbiase Code\.dmg · macOS 13 or later/)).toBeInTheDocument()
     })
 
-    test('the four feature sections carry their lines', () => {
+    test('the feature sections carry their lines', () => {
         renderPage()
-        expect(screen.getByRole('heading', { name: "AI that doesn't kill your curiosity." })).toBeInTheDocument()
-        expect(screen.getByText("AI that doesn't make you dumb.")).toBeInTheDocument()
-        expect(screen.getByRole('heading', { name: 'Pro-level fine-tuning for your agents.' })).toBeInTheDocument()
+        expect(screen.getByRole('heading', { name: 'See how each answer was reached.' })).toBeInTheDocument()
+        expect(screen.getByText('The thinking panel shows each search, source and memory behind a response, so you can verify it and learn from it.')).toBeInTheDocument()
+        expect(screen.getByRole('heading', { name: 'Configure every step of your agents.' })).toBeInTheDocument()
         expect(screen.getByRole('heading', { name: 'Your prompts, your keys, your server if you want.' })).toBeInTheDocument()
         expect(screen.getByRole('heading', { name: 'Control what AI remembers about you, why and how.' })).toBeInTheDocument()
         expect(screen.getByText('See how AI is using your memories.')).toBeInTheDocument()
-        expect(screen.getByRole('heading', { name: 'Coding agents as a step in your agents.' })).toBeInTheDocument()
+        expect(screen.getByRole('heading', { name: 'Put a coding agent to work inside every workflow.' })).toBeInTheDocument()
+        expect(screen.getByText('Plan, approve, edit and test, then open the pull request, all from your Mac.')).toBeInTheDocument()
     })
 
-    test('the Agent maker percentage stays out until it is measured', () => {
+    test('the Agent maker line adds the percentage only once it is measured', () => {
         const { unmount } = renderPage()
-        expect(screen.queryByText(/better responses than regular consumer apps/)).not.toBeInTheDocument()
+        expect(screen.getByText('Set the instruction, model, reasoning effort and tools for each step.')).toBeInTheDocument()
+        expect(screen.queryByText(/better than consumer apps/)).not.toBeInTheDocument()
         unmount()
 
         config.landing.agentImprovementPercent = '12'
         renderPage()
-        expect(screen.getByText('12% better responses than regular consumer apps using the same models.')).toBeInTheDocument()
+        expect(screen.getByText('Set the instruction, model, reasoning effort and tools for each step. Responses are 12% better than consumer apps running the same models.')).toBeInTheDocument()
     })
 
-    test('the privacy cards: five points, Open source linking to the configured GitHub', () => {
+    test('the privacy tiles: five points with their tags, Open source linking to the configured GitHub', () => {
         renderPage()
-        for (const title of ['Open source', 'No ads', 'No data sales', 'No training', 'BYOK, natively']) {
+        for (const title of ['Open source', 'Your own API keys', 'No ads', 'No data sales', 'No training']) {
             expect(screen.getByRole('heading', { level: 3, name: title })).toBeInTheDocument()
         }
-        expect(screen.getByTestId('landing-privacy-github')).toHaveAttribute('href', 'https://github.example.test/repo')
-        expect(screen.getByText('Your data will never be shared or sold to 3rd parties.')).toBeInTheDocument()
-        expect(screen.getByTestId('landing-privacy-noAds')).toHaveTextContent(/^No ads$/)
+        const openSource = screen.getByTestId('landing-privacy-github')
+        expect(openSource).toHaveAttribute('href', 'https://github.example.test/repo')
+        expect(within(openSource).getByText('Self-hosted')).toBeInTheDocument()
+        expect(within(screen.getByTestId('landing-privacy-keys')).getByText('xAI')).toBeInTheDocument()
+        expect(screen.getByText('We never sell or share your data with third parties.')).toBeInTheDocument()
+        expect(screen.getByText('The app shows no advertising.')).toBeInTheDocument()
     })
 
     test('the drawings are decorative, each with a spoken line instead', () => {
         renderPage()
-        for (const id of ['landing-chat-preview', 'landing-thinking-panel', 'landing-agents-panel', 'landing-memory-panel', 'landing-mac-window']) {
+        for (const id of ['landing-thinking-panel', 'landing-agents-panel', 'landing-memory-panel', 'landing-mac-window']) {
             expect(screen.getByTestId(id)).toHaveAttribute('aria-hidden', 'true')
         }
-        expect(screen.getByText('A prompt answered by three models side by side, with the cost of each answer.')).toBeInTheDocument()
-        expect(screen.getByTestId('landing-preview-openai')).toHaveTextContent('GPT-5.4 · OpenAI')
-        expect(screen.getByTestId('landing-preview-xai')).toHaveTextContent('$0.006')
+        expect(screen.getByText(/A thinking panel listing the web search/)).toBeInTheDocument()
+        const thinking = screen.getByTestId('landing-thinking-panel')
+        expect(within(thinking).getByText('Web search')).toBeInTheDocument()
+        expect(within(thinking).getByText('Response')).toBeInTheDocument()
+        const editor = screen.getByTestId('landing-agents-panel')
+        expect(within(editor).getByText('Reasoning effort')).toBeInTheDocument()
+        expect(within(editor).getByText('Approval · pauses until you reply')).toBeInTheDocument()
     })
 
     test('the footer links: GitHub and the iPhone app only when configured', () => {
