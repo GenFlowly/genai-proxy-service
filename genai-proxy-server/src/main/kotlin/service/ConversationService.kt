@@ -28,6 +28,7 @@ import com.genflowly.repository.ShareRepository
 import com.genflowly.repository.ReadStamp
 import com.genflowly.repository.TouchResult
 import com.genflowly.utils.MemoryRedaction
+import com.genflowly.utils.SourceRedaction
 import org.slf4j.LoggerFactory
 
 class ConversationAccessDeniedException(
@@ -279,7 +280,8 @@ class ConversationService(
                         // (assistant messages inherit the author's customerId).
                         // Only that author gets the contents; every other viewer —
                         // owner reading a recipient's turn, share recipients,
-                        // PUBLIC/logged-out — gets counts only.
+                        // PUBLIC/logged-out — gets counts only. The reply's knowledge
+                        // sources (its own and its tool calls') follow the same rule.
                         val viewerIsAuthor = nextMsg.customerId == customerId
                         responses.add(
                             GenerateTextResponse(
@@ -308,7 +310,7 @@ class ConversationService(
                                 } else null,
                                 webSources = nextMsg.webSourcesJson?.let {
                                     runCatching { webSourcesJsonParser.parseToJsonElement(it) }.getOrNull()
-                                },
+                                }?.let { if (viewerIsAuthor) it else SourceRedaction.redactSources(it) },
                                 generatedAttachments = nextMsg.attachments
                             )
                         )

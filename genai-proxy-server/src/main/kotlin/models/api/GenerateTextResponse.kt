@@ -72,8 +72,10 @@ data class GenerateTextResponse(
      */
     val toolCalls: kotlinx.serialization.json.JsonElement? = null,
     /**
-     * Web-search sources backing the [n] citation markers in the text:
-     * [{"index","title","url"}]. Null when no web search ran for the turn.
+     * Sources backing the [n] citation markers in the text:
+     * [{"index","title","url","origin"?, ...}]. A knowledge or attachment
+     * source keeps only its index and origin (empty title and url) for anyone
+     * but the turn's author. Null when the turn cited nothing.
      */
     val webSources: kotlinx.serialization.json.JsonElement? = null,
     /**

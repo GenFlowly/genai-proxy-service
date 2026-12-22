@@ -19,6 +19,7 @@ import kotlinx.serialization.json.JsonObject
  * recipient, a PUBLIC-link visitor, a logged-out reader) learns how many
  * memories were applied, from the memory step's `counts`, and nothing else;
  * a step's prompt keeps its sources (`inputs`, `history`), not its text.
+ * The tool calls' knowledge sources go the same way (see [SourceRedaction]).
  */
 object MemoryRedaction {
 
@@ -51,7 +52,7 @@ object MemoryRedaction {
         val calls = out["calls"] as? JsonArray
         if (calls != null) {
             out = JsonObject(out + ("calls" to JsonArray(calls.map { c ->
-                if (c is JsonObject) JsonObject(c - "details") else c
+                if (c is JsonObject) SourceRedaction.redactCall(JsonObject(c - "details")) else c
             })))
         }
         return out

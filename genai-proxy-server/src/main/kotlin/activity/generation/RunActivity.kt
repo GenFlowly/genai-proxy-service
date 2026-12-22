@@ -12,6 +12,7 @@ import com.genflowly.models.retrieval.StreamChunk
 import com.genflowly.models.retrieval.NdjsonFramer
 import com.genflowly.providers.RunsClient
 import com.genflowly.utils.MemoryRedaction
+import com.genflowly.utils.SourceRedaction
 import com.genflowly.utils.redactedForLog
 import com.genflowly.service.ConversationAccessDeniedException
 import com.genflowly.service.ConversationOpensInMacAppException
@@ -102,7 +103,9 @@ fun Route.registerRunRoutes(
                 }
             }
             // Memory privacy: the activity log's memory step and developer
-            // excerpts carry the turn author's memory texts. The in-flight turn's author is the
+            // excerpts carry the turn author's memory texts, and the sources
+            // (`ws` frames, tool calls) name their notes, conversations and
+            // emails. The in-flight turn's author is the
             // customerId of the conversation's latest persisted message (the
             // turn's user message lands before generation starts, and any
             // already-persisted sibling response inherits the same author).
@@ -121,9 +124,14 @@ fun Route.registerRunRoutes(
                     write(" ")  // heartbeat so the client sees TTFB immediately
                     flush()
                     runsClient.streamRun(runId, fromSeq).collect { chunk ->
-                        val safeChunk = if (redactForViewer && chunk is StreamChunk.Activity) {
-                            MemoryRedaction.redactActivityEventJson(chunk.json)?.let { chunk.copy(json = it) }
-                        } else chunk
+                        val safeChunk = when {
+                            !redactForViewer -> chunk
+                            chunk is StreamChunk.Activity ->
+                                MemoryRedaction.redactActivityEventJson(chunk.json)?.let { chunk.copy(json = it) }
+                            chunk is StreamChunk.WebSources ->
+                                SourceRedaction.redactSourcesJson(chunk.json)?.let { chunk.copy(json = it) }
+                            else -> chunk
+                        }
                         safeChunk?.let(framer::frame)?.let { write(it); flush() }
                     }
                     // Terminal frame so a client reconnecting via reattach can
