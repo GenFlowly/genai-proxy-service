@@ -10,7 +10,7 @@ import {
     formatUsd,
     runRequestOf,
 } from '@genflowly/component-library'
-import type { AgentGraph, AgentSpecApi, CompareRun, HelperLibrary, ReadableKeys, SpecFormat } from '@genflowly/component-library'
+import type { AgentGraph, AgentSpecApi, CompareRun, HelperLibrary, OwnToolOption, ReadableKeys, SpecFormat } from '@genflowly/component-library'
 import { queries } from '../api/queries'
 import { DefaultGraphResponse } from '../models/defaultGraph.models'
 import { AgentSnapshot, AgentValidationResponse, SavedTestRun } from '../models/agentEditor.models'
@@ -48,6 +48,9 @@ const DRAFT_CHECK_DELAY_MS = 400
 
 /** Before an agent has an id: nothing to read. */
 const NO_AGENT: AgentRef = { graphId: '', system: true }
+
+/** A System agent's steps can list built-in tools only. */
+const NO_OWN_TOOLS: OwnToolOption[] = []
 
 const RUN_ENDED: Record<string, string> = { done: 'Answered', stopped: 'Stopped', failed: 'Failed', running: 'Running' }
 
@@ -94,6 +97,8 @@ export function AgentEditorPage({ kind }: AgentEditorPageProps) {
     const draftQuery = useQuery({ ...queries.agentDraft(agentRef ?? NO_AGENT), enabled: agentRef !== null })
     const helpersQuery = useQuery({ ...queries.helpers(system), enabled: !query.isPending })
     const catalogQuery = useQuery(queries.providerCatalog())
+    // System has no tools of its own; the admin account's agents offer its tools
+    const ownToolsQuery = useQuery({ ...queries.ownTools(), enabled: graph !== null && !graph.isSystem })
 
     const [saving, setSaving] = useState(false)
     const [committing, setCommitting] = useState(false)
@@ -431,6 +436,7 @@ export function AgentEditorPage({ kind }: AgentEditorPageProps) {
                 onRefreshInstructions={refreshInstructions}
                 readableKeys={readableKeys}
                 helperLibrary={helperLibrary}
+                ownTools={system ? NO_OWN_TOOLS : ownToolsQuery.data}
                 specApi={specApi}
                 labels={system ? { commitHint: 'Commit makes your draft v{version}, the version every chat and action that runs this agent uses.' } : undefined}
                 tryIt={(

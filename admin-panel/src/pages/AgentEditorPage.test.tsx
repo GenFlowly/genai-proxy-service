@@ -186,9 +186,11 @@ describe('the agent editor', () => {
         // Opening saves nothing: each draft save is an audited admin change
         await new Promise((resolve) => setTimeout(resolve, 1500))
         expect(callsTo(fetchMock, 'PUT', `${ADMIN_AGENT}/draft`)).toHaveLength(0)
+        // System has no tools of its own: the admin account's are never read for a System agent
+        expect(callsTo(fetchMock, 'GET', '/api/v1/tools')).toHaveLength(0)
     })
 
-    it('edits one of the admin account’s own agents through its own versioning API and helpers', async () => {
+    it('edits one of the admin account’s own agents through its own versioning API, helpers and tools', async () => {
         const fetchMock = mockApi(routes({
             'GET /api/v1/agents/GRPOWN': { body: ownAgent },
             'GET /api/v1/versioning/agents/GRPOWN/draft': noDraft(1),
@@ -196,6 +198,8 @@ describe('the agent editor', () => {
             'GET /api/v1/helpers': helpers,
             'GET /api/v1/agents/GRPOWN/validation': check,
             'GET /api/v1/agents/GRPOWN/test-runs': { body: { runs: [] } },
+            'GET /api/v1/tools': { body: { tools: [] } },
+            'GET /api/v1/connectors': { body: { connectors: [] } },
         }))
         const { user } = renderApp('/default-agents/agent/GRPOWN')
 
@@ -204,6 +208,8 @@ describe('the agent editor', () => {
         expect(callsTo(fetchMock, 'GET', '/api/v1/helpers')).toHaveLength(1)
         expect(callsTo(fetchMock, 'GET', '/api/v1/admin/helpers')).toHaveLength(0)
         expect(screen.queryByTestId('agent-editor-system-note')).not.toBeInTheDocument()
+        expect(callsTo(fetchMock, 'GET', '/api/v1/tools')).toHaveLength(1)
+        expect(callsTo(fetchMock, 'GET', '/api/v1/connectors')).toHaveLength(1)
     })
 
     it('opens History from the editor', async () => {

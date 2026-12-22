@@ -56,6 +56,8 @@ export const endpoints = {
     /** The helper library an agent's steps call: System's for a System agent, the admin account's for its own. */
     helpers: (system: boolean) => `${BASE}${API_PREFIX}${system ? '/admin' : ''}/helpers`,
     helper: (helperId: string, system: boolean) => `${BASE}${API_PREFIX}${system ? '/admin' : ''}/helpers/${encodeURIComponent(helperId)}`,
+    customerTools: `${BASE}${API_PREFIX}/tools`,
+    connectors: `${BASE}${API_PREFIX}/connectors`,
     generateTextStream: `${BASE}${API_PREFIX}/generate-text-stream`,
     cancelGeneration: (generationId: string) =>
         `${BASE}${API_PREFIX}/generations/cancel?responseMessageId=${encodeURIComponent(generationId)}`,

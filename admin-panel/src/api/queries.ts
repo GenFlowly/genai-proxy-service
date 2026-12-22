@@ -10,6 +10,8 @@ import { listContentReports, ReportStatus } from '../services/reportsService'
 import { getCustomer, getCustomerUsage, getPaygoLimits, lookupCustomers } from '../services/customersService'
 import { AgentRef, getDraft, getVersion, getVersionHistory } from '../services/agentVersionsService'
 import { listHelpers } from '../services/helpersService'
+import { listConnectors, listCustomerTools } from '../services/ownToolsService'
+import { toOwnToolOptions } from '../lib/ownTools'
 import { AgentSnapshot } from '../models/agentEditor.models'
 
 /** The model catalog refresh this session ran last: what it stored per vendor, or why it failed. */
@@ -56,6 +58,18 @@ export const queries = {
             queryKey: ['agent-version', agent.graphId, agent.system, version],
             queryFn: () => getVersion(agent, version),
             staleTime: Infinity,
+        }),
+    /**
+     * The admin account's own tools for its agents' Tools tab: the names from GET /tools, the MCP
+     * connectors' labels from GET /connectors (a failed list only costs the labels).
+     */
+    ownTools: () =>
+        queryOptions({
+            queryKey: ['own-tools'],
+            queryFn: async () => {
+                const [tools, connectors] = await Promise.all([listCustomerTools(), listConnectors().catch(() => [])])
+                return toOwnToolOptions(tools, connectors)
+            },
         }),
     /** The helper library System agents call, or the admin account's; a save or delete invalidates 'helpers'. */
     helpers: (system: boolean) => queryOptions({ queryKey: ['helpers', system], queryFn: () => listHelpers(system) }),
