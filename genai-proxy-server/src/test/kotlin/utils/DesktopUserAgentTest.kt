@@ -1,5 +1,6 @@
 package com.genflowly.utils
 
+import com.genflowly.models.DesktopVersion
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -50,5 +51,31 @@ class DesktopUserAgentTest {
         assertFalse(isRunnerId("7F1C2D3E-4A5B-4C6D-8E9F-0A1B2C3D4E5F"))
         assertFalse(isRunnerId("../../etc"))
         assertFalse(isRunnerId(null))
+    }
+
+    @Test
+    fun `the Mac app's marker gives its version`() {
+        assertEquals(DesktopVersion(0, 2, 1), desktopAppVersion("$chrome GenflowlyDesktop/0.2.1 runner/7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f"))
+        assertEquals(DesktopVersion(0, 10, 12), desktopAppVersion("$chrome GenflowlyDesktop/0.10.12"))
+        assertEquals(DesktopVersion(1, 2, 3), desktopAppVersion("GenflowlyDesktop/1.2.3 runner/abc"))
+    }
+
+    @Test
+    fun `no marker, or a version that isn't major dot minor dot patch, gives no version`() {
+        assertNull(desktopAppVersion(chrome))
+        assertNull(desktopAppVersion("AI Wrapper/1.0 CFNetwork/1500 Darwin/24.0.0"))
+        assertNull(desktopAppVersion(null))
+        assertNull(desktopAppVersion(""))
+        assertNull(desktopAppVersion("$chrome GenflowlyDesktop/"))
+        assertNull(desktopAppVersion("$chrome GenflowlyDesktop/0.2.1-beta.1 runner/7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f"))
+        assertNull(desktopAppVersion("$chrome GenflowlyDesktop/dev"))
+        assertNull(desktopAppVersion("$chrome NotGenflowlyDesktop/0.2.1"))
+    }
+
+    @Test
+    fun `reading the version leaves the runner id as it was`() {
+        val agent = "$chrome GenflowlyDesktop/0.2.1 runner/7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f"
+        assertEquals(DesktopVersion(0, 2, 1), desktopAppVersion(agent))
+        assertEquals("7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f", desktopRunnerId(agent))
     }
 }

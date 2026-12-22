@@ -32,6 +32,9 @@ final class ConversationStore: ObservableObject {
     var handledFocusDraftRequest = 0
     /// Bumped when the conversation is dragged back up: a draft editor in use is put away.
     @Published var putAwayDraftRequest = 0
+    /// A reply to show once its conversation has loaded (a cited past conversation opened at the
+    /// reply the source came from).
+    @Published var revealMessageId: String?
 
     var streamTasks: [String: Task<Void, Error>] = [:]
     /// The text of each reply still streaming, by message id: its placeholder's, then the
@@ -262,6 +265,17 @@ final class ConversationStore: ObservableObject {
     }
 
     // MARK: - Load / reset
+
+    /// Opens a conversation at one of its replies: the view scrolls to it once it has loaded.
+    func openConversation(_ id: String, revealing messageId: String?) async {
+        revealMessageId = messageId
+        await loadConversation(id)
+    }
+
+    /// The turn holding the reply with this id, if it is on screen.
+    func blockId(holding messageId: String) -> String? {
+        blocks.first { $0.responseMessages.contains { $0.messageId == messageId } }?.conversationBlockId
+    }
 
     func loadConversation(_ id: String) async {
         guard let auth else { return }

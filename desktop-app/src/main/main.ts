@@ -1,12 +1,17 @@
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, safeStorage, session, shell, Tray, utilityProcess } from 'electron';
+import { app, autoUpdater, BrowserWindow, ipcMain, Menu, nativeImage, safeStorage, session, shell, Tray, utilityProcess } from 'electron';
 import os from 'os';
 import path from 'path';
+import { buildContextPack, describeContextPack } from '../agent-data/contextPack';
+import { checkLearnedNotes, describeLearned, learnedNotesInstruction, snapshotLearned } from '../agent-data/learnedNotes';
+import { RunRecorder } from '../agent-data/runRecord';
 import { ImportJob, WorkerHandle } from '../agent-data/importJob';
 import { importers } from '../agent-data/importers/registry';
 import type { Vendor } from '../agent-data/model';
 import { AgentDataPaths, vendorHomes } from '../agent-data/paths';
 import { AgentDataService, ExistingServer } from '../agent-data/service';
 import { AgentDataStore } from '../agent-data/store';
+import { TerminalSwitch } from '../agent-data/terminalSwitch';
+import { AgentDataWatcher } from '../agent-data/watcher';
 import type { FromWorker, ToWorker } from '../agent-data/workerProtocol';
 import { createClaudeCodeAdapter } from '../adapters/claude-code';
 import { createCodexAdapter } from '../adapters/codex';
@@ -21,22 +26,24 @@ import { localServers, serverOptions } from '../runner/mcpServers';
 import { after, EncryptedSecrets, keychainOnly, LegacyKeychainSecrets, MemorySecrets, moveLegacySecrets, SecretStore } from '../runner/secrets';
 import { cliEnv } from '../adapters/cliProcess';
 import { loginShellPath } from '../adapters/shellPath';
-import { RunnerLog } from '../runner/log';
+import { LogFields, RunnerLog } from '../runner/log';
 import { Runner, RunnerState, stateLabel } from '../runner/runner';
 import { TokenCapture } from '../runner/tokenCapture';
 import { folderExists, Workspaces } from '../runner/workspaces';
-import { fromSettingsPage, mainWindowPreferences, registerSettingsBridge, settingsBridge } from './bridge';
+import { fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendUpdate, settingsBridge } from './bridge';
 import { readBuildTarget } from './buildTarget';
 import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage } from './browserSignIn';
 import { AppConfig, resolveConfig } from './config';
-import { ElectronJobDialogs } from './electronDialogs';
+import { ElectronJobDialogs, UpdateRequiredDialog } from './electronDialogs';
+import { FakeAutoUpdater } from './fakeAutoUpdater';
 import { loadErrorPage } from './loadError';
-import { TrayActions, trayIconName, trayMenuTemplate } from './tray';
+import { TrayActions, trayIconName, trayMenuTemplate, trayToolTip } from './tray';
 import { buildMenuTemplate } from './menu';
 import { navigateTo, pageUrl } from './navigation';
 import { fileRunnerIdStore, getOrCreateRunnerId } from './runnerId';
 import { ExternalOpener, guardNavigation, permissionHandler } from './security';
-import { buildUserAgent } from './userAgent';
+import { AutoUpdaterLike, Updater, UpdateState } from './updater';
+import { buildUserAgent, desktopMarker } from './userAgent';
 
 // Looked up on every call, so end-to-end tests can replace shell.openExternal in this process.
 const opener: ExternalOpener = { openExternal: (url) => shell.openExternal(url) };
@@ -53,6 +60,8 @@ if (!app.isPackaged && process.env.GENFLOWLY_USER_DATA_DIR) {
 let tray: Tray | null = null;
 // The web app's window; the run dialog and the secret window are others.
 let mainWindow: BrowserWindow | null = null;
+// Read by the main window, whose page mustn't keep it open while a restart installs an update.
+let updater: Updater | null = null;
 
 function showWindow(): void {
   const window = mainWindow;
@@ -76,13 +85,30 @@ function openPage(config: AppConfig, pagePath: string): void {
   void navigateTo(window.webContents, pagePath, config);
 }
 
-function showRunnerState(state: RunnerState, actions: TrayActions): void {
+function showRunnerState(state: RunnerState, update: UpdateState, actions: TrayActions): void {
   if (!tray) {
     tray = new Tray(nativeImage.createFromPath(path.join(ASSETS, `${trayIconName(state)}.png`)));
   }
   tray.setImage(nativeImage.createFromPath(path.join(ASSETS, `${trayIconName(state)}.png`)));
-  tray.setToolTip(`${app.getName()}: ${stateLabel(state)}`);
-  tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(state, actions)));
+  tray.setToolTip(trayToolTip(app.getName(), state, update));
+  tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(state, actions, update)));
+}
+
+function showAppMenu(config: AppConfig, updates: Updater, showUpdateRequired: () => void): void {
+  Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate(app.getName(), opener, (pagePath) => openPage(config, pagePath), {
+    state: updates.state,
+    act: (action) => void updates.action(action),
+    showRequired: showUpdateRequired,
+  })));
+}
+
+/**
+ * Squirrel.Mac, Electron's updater. An unpackaged app under test gets the fake instead with
+ * GENFLOWLY_TEST_UPDATER=fake, or fake-fail for a download that fails.
+ */
+function updateBackend(): AutoUpdaterLike {
+  const test = app.isPackaged ? undefined : process.env.GENFLOWLY_TEST_UPDATER;
+  return test === 'fake' || test === 'fake-fail' ? new FakeAutoUpdater(test === 'fake-fail') : autoUpdater;
 }
 
 /**
@@ -130,25 +156,35 @@ function spawnImportWorker(vendor: Vendor): WorkerHandle {
  * utility processes, and the sources on this Mac (an unpackaged app can point them at a fixture
  * home with GENFLOWLY_AGENT_SOURCES_HOME). An import a quit cut off is recorded as cancelled.
  */
-function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingServer[]>): AgentDataService {
+function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingServer[]>, secrets: SecretStore, openPage: (path: string) => void): { service: AgentDataService; store: AgentDataStore } {
   const store = new AgentDataStore(AgentDataPaths.under(app.getPath('userData')).root);
   const sourcesHome = !app.isPackaged ? process.env.GENFLOWLY_AGENT_SOURCES_HOME : undefined;
-  const job = new ImportJob({
-    store,
-    homes: () => vendorHomes(process.env, os.homedir(), sourcesHome),
-    spawn: spawnImportWorker,
-    log: (event, fields) => log.write(event, fields),
+  const realHomes = () => vendorHomes(process.env, os.homedir(), sourcesHome);
+  const write = (event: string, fields?: LogFields) => log.write(event, fields);
+  // With the Terminal switch on, the vendor copies in the folder are the sources, and the watcher keeps them indexed.
+  const terminalSwitch: TerminalSwitch = new TerminalSwitch({ store, homes: realHomes, importRunning: () => job.active, log: write });
+  const job = new ImportJob({ store, homes: () => terminalSwitch.homes(), spawn: spawnImportWorker, log: write });
+  const watcher = new AgentDataWatcher({
+    folders: () => (terminalSwitch.state().on ? [{ vendor: 'claude-code', dir: terminalSwitch.homes().claudeCode }, { vendor: 'codex', dir: terminalSwitch.homes().codex }] : []),
+    importVendor: (vendor) => job.start([vendor]),
+    log: write,
   });
-  return new AgentDataService({
+  if (terminalSwitch.state().on) watcher.start();
+  const service = new AgentDataService({
     store,
     job,
     importers: importers(),
-    homes: () => vendorHomes(process.env, os.homedir(), sourcesHome),
+    homes: () => terminalSwitch.homes(),
     reveal: (folder) => shell.showItemInFolder(folder),
     trash: (target) => shell.trashItem(target),
     existingServers,
-    log: (event, fields) => log.write(event, fields),
+    setSecret: (serverId, name, value) => secrets.set(serverId, name, value),
+    terminalSwitch,
+    watcher,
+    openPage,
+    log: write,
   });
+  return { service, store };
 }
 
 /** The account's connectors and local servers, as the proposals are matched against them. */
@@ -164,17 +200,18 @@ async function existingServersFrom(api: RunnerApi): Promise<ExistingServer[]> {
 
 /**
  * The runner, signed in with the window's session: the token capture watches the page's calls to
- * our API, and the runner connects while it holds one. Its state shows in the menu bar. Our site's
- * Settings page reaches what lives on this Mac through the bridge.
+ * our API, and the runner connects while it holds one. Its state and the updater's show in the
+ * menu bar. Our site's Settings page reaches what lives on this Mac through the bridge.
  */
-function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegistry): Runner {
+function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegistry): { updates: Updater; showUpdateRequired: () => void } {
   const capture = new TokenCapture([config.apiOrigin], {
     signedIn: () => runner.signIn(),
     signedOut: () => runner.signOut(),
   });
   const log = new RunnerLog(path.join(app.getPath('logs'), 'runner.log'), () => [capture.current()]);
   const heartbeatMs = !app.isPackaged && process.env.GENFLOWLY_TEST_HEARTBEAT_MS ? Number(process.env.GENFLOWLY_TEST_HEARTBEAT_MS) : undefined;
-  const api = new RunnerApi(config.apiOrigin, () => capture.current());
+  const updateRecheckMs = !app.isPackaged && process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS ? Number(process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS) : undefined;
+  const api = new RunnerApi(config.apiOrigin, () => capture.current(), { userAgent: desktopMarker(app.getVersion(), runnerId) });
   const workspaces = new Workspaces(path.join(app.getPath('userData'), 'workspaces.json'));
   const dialogs = new ElectronJobDialogs(!app.isPackaged ? process.env.GENFLOWLY_TEST_FOLDER : undefined);
   // A crash leaves its run's MCP setup and sockets behind; they go before the next job.
@@ -182,6 +219,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   if (swept) log.write('mcp leftovers deleted', { folders: swept });
   const reported = new JsonFile<string[]>(path.join(app.getPath('userData'), 'mcp-reported.json'), () => []);
   const secrets = localSecrets(log);
+  const { service: agentData, store: agentDataStore } = startAgentData(log, () => existingServersFrom(api), secrets, (pagePath) => openPage(config, pagePath));
   const jobs = new JobLoop({
     api,
     runnerId,
@@ -190,8 +228,29 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     dialogs,
     currentJobPath: path.join(app.getPath('userData'), 'current-job.json'),
     log: (event, fields) => log.write(event, fields),
-    onJob: (running) => runner.setJob(running && { step: running.job.settings.stepName ?? 'Coding agent', agent: running.cli }),
+    onJob: (running) => {
+      runner.setJob(running && { step: running.job.settings.stepName ?? 'Coding agent', agent: running.cli });
+      if (!running) updates.jobEnded();
+    },
     serverOptions: async () => serverOptions(...(await Promise.all([api.listConnectors(), api.listLocalServers()]))),
+    contextPack: (folder, budget) => {
+      const pack = buildContextPack(agentDataStore, agentDataStore.workspace(folder), budget);
+      return pack && { text: pack.text, description: describeContextPack(pack) };
+    },
+    learned: {
+      dir: (folder) => agentDataStore.notesDir(agentDataStore.workspace(folder), 'learned'),
+      instruction: learnedNotesInstruction,
+      snapshot: snapshotLearned,
+      check: (dir, before, jobId) => describeLearned(checkLearnedNotes(agentDataStore, dir, before as ReturnType<typeof snapshotLearned>, jobId)),
+    },
+    skillsFor: (folder) => {
+      const record = agentDataStore.workspace(folder);
+      return [
+        ...agentDataStore.listSkills(path.join(record.dir, 'skills')).map((name) => ({ name, source: path.join(record.dir, 'skills', name) })),
+        ...agentDataStore.listSkills(path.join(agentDataStore.global.dir, 'skills')).map((name) => ({ name, source: path.join(agentDataStore.global.dir, 'skills', name) })),
+      ];
+    },
+    recordRun: (job, folder, agent) => new RunRecorder(agentDataStore, agentDataStore.workspace(folder, job.settings.workspace), { jobId: job.jobId, agent, prompt: job.prompt, startedAt: new Date() }),
     mcp: async (job) => McpHost.start({
       runnerId,
       jobId: job.jobId,
@@ -216,10 +275,37 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     adapters: () => adapters.infos(),
     log: (event, fields) => log.write(event, fields),
     heartbeatMs,
+    updateRecheckMs,
     onStopJobs: (jobIds) => jobs.stopJobs(jobIds),
     holding: () => jobs.running?.jobId ?? null,
   });
-  const agentData = startAgentData(log, () => existingServersFrom(api));
+  const backend = updateBackend();
+  const firstCheckMs = !app.isPackaged && process.env.GENFLOWLY_TEST_UPDATE_DELAY_MS ? Number(process.env.GENFLOWLY_TEST_UPDATE_DELAY_MS) : undefined;
+  const updates = new Updater({
+    feedUrl: `${config.apiOrigin}/api/v1/desktop/releases`,
+    currentVersion: app.getVersion(),
+    autoUpdater: backend,
+    host: { jobRunning: () => jobs.running !== null, holdJobs: () => jobs.pause(), resumeJobs: () => takeJobs(), endJob: () => jobs.quit() },
+    log: (event, fields) => log.write(event, fields),
+    firstCheckMs,
+  });
+  updater = updates;
+  // Jobs come while the runner is connected, unless a restart for an update is waiting for the running one.
+  const takeJobs = () => {
+    if ((runner.state.kind === 'connected' || runner.state.kind === 'running') && !updates.holdsJobs) jobs.start();
+  };
+  // Any runner call the server refuses for this version stops the runner, signed in, and tells the updater.
+  api.onUpdateRequired((required) => {
+    runner.updateRequired(required.minimumVersion);
+    updates.required(required.minimumVersion, required.currentRelease);
+  });
+  // The dialog comes up once a launch; after Not now, the menus' Update and Restart… opens it again.
+  const requiredDialog = new UpdateRequiredDialog(() => void updates.action('update-and-restart'));
+  let requiredShown = false;
+  const showUpdateRequired = () => {
+    const state = updates.state;
+    if (state.kind === 'update-required' || state.kind === 'ready') requiredDialog.show(state);
+  };
   registerSettingsBridge(ipcMain, settingsBridge({
     localServers: async () => localServers(await api.listLocalServers()),
     secrets,
@@ -229,12 +315,15 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     chooseFolder: (workspace) => dialogs.chooseFolder({ workspace, stepName: null }),
     folderExists,
     agentData,
+    updates,
     log: (event, fields) => log.write(event, fields),
   }), (event) => fromSettingsPage(event, mainWindow?.webContents ?? null, config.appOrigins));
   const trayActions: TrayActions = {
     showWindow,
     openPage: (pagePath) => openPage(config, pagePath),
     openLogs: () => void shell.openPath(log.folder),
+    update: (action) => void updates.action(action),
+    showUpdateRequired,
   };
   const apiUrls = [`${config.apiOrigin}/api/*`];
   session.defaultSession.webRequest.onBeforeSendHeaders({ urls: apiUrls }, (details, callback) => {
@@ -248,12 +337,23 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     callback({});
   });
   runner.onState((state) => {
-    showRunnerState(state, trayActions);
+    showRunnerState(state, updates.state, trayActions);
     log.write('state', { state: state.kind });
-    if (state.kind === 'connected' || state.kind === 'running') jobs.start();
-    if (state.kind === 'signed-out') jobs.pause();
+    takeJobs();
+    if (state.kind === 'signed-out' || state.kind === 'update-required') jobs.pause();
+    if (state.kind === 'connected' || state.kind === 'running') updates.notRequired();
   });
-  showRunnerState(runner.state, trayActions);
+  updates.onState((state) => {
+    showRunnerState(runner.state, updates.state, trayActions);
+    sendUpdate(mainWindow?.webContents ?? null, state, config.appOrigins);
+    if (state.kind === 'update-required' && !requiredShown) {
+      requiredShown = true;
+      requiredDialog.show(state);
+    } else {
+      requiredDialog.update(state);
+    }
+  });
+  showRunnerState(runner.state, updates.state, trayActions);
   log.write('started', { runnerId, version: app.getVersion() });
   let quitting = false;
   app.on('before-quit', (event) => {
@@ -284,9 +384,16 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       // Tests run with GENFLOWLY_TEST_SECRETS: in-memory secrets, never on the Mac.
       secret: (serverId: string, name: string) => secrets.get(serverId, name),
       agentData: () => agentData.summary(),
+      // The fake updater's record (GENFLOWLY_TEST_UPDATER), and the menu bar's menu as it reads now.
+      updates: () => ({ state: updates.state, calls: backend instanceof FakeAutoUpdater ? backend.calls : null }),
+      tray: () => ({
+        toolTip: trayToolTip(app.getName(), runner.state, updates.state),
+        items: trayMenuTemplate(runner.state, trayActions, updates.state).map((item) => ({ id: item.id ?? null, label: item.label ?? item.type ?? null, enabled: item.enabled ?? true })),
+      }),
+      clickTray: (id: string) => (trayMenuTemplate(runner.state, trayActions, updates.state).find((item) => item.id === id)?.click as (() => void) | undefined)?.(),
     };
   }
-  return runner;
+  return { updates, showUpdateRequired };
 }
 
 function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWindow {
@@ -325,6 +432,10 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
     // -3 is an aborted load, such as a redirect during sign-in.
     if (isMainFrame && errorCode !== -3) void window.loadURL(loadErrorPage(config.startUrl, description));
   });
+  // Restarting to install an update closes every window: a page's beforeunload mustn't stop it halfway.
+  window.webContents.on('will-prevent-unload', (event) => {
+    if (updater?.installing) event.preventDefault();
+  });
   window.once('ready-to-show', () => window.show());
   window.on('closed', () => {
     if (mainWindow === window) mainWindow = null;
@@ -358,12 +469,15 @@ async function start(): Promise<void> {
     createCodexAdapter({ isPackaged: app.isPackaged, passEnv }),
     createOpenCodeAdapter({ isPackaged: app.isPackaged, passEnv }),
   ]);
-  startRunner(config, runnerId, adapters);
-  Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate(app.getName(), opener, (pagePath) => openPage(config, pagePath))));
+  const { updates, showUpdateRequired } = startRunner(config, runnerId, adapters);
+  showAppMenu(config, updates, showUpdateRequired);
+  updates.onState(() => showAppMenu(config, updates, showUpdateRequired));
   createMainWindow(config);
   app.on('activate', () => {
+    if (updates.installing) return;
     if (!mainWindow || mainWindow.isDestroyed()) createMainWindow(config);
   });
+  updates.start();
   // A menu bar app: with its windows closed the runner keeps taking jobs. Quit ends it.
   app.on('window-all-closed', () => undefined);
 }

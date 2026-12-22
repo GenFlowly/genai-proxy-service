@@ -492,11 +492,11 @@ private struct PhaseLegend: View {
 }
 
 extension ActivitySourceView {
-    /// A page shows its site; a citation from training knowledge has no site, so it shows its reference.
+    /// A page shows its site; a source without a site (training knowledge, a note, a past
+    /// conversation) shows its title, or what it is when untitled.
     var answerChipLabel: String {
-        guard source.isTraining else { return "[\(source.index)] \(domain)" }
-        let reference = source.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "[\(source.index)] \(reference.isEmpty ? L("conversation.activity.evidence.training") : reference)"
+        guard source.kindLabel != nil else { return "[\(source.index)] \(domain)" }
+        return "[\(source.index)] \(source.displayTitle)"
     }
 }
 
@@ -539,12 +539,18 @@ struct SiteIcon: View {
     var size: CGFloat = 16
     /// A source cited from the model's own knowledge has no site and shows the thinking icon.
     var training = false
+    /// A source without a site (a note, a past conversation) shows the icon of what it is.
+    var kindIcon: String?
 
     var body: some View {
         if training {
             WebIcon(name: "lucide-brain", size: size, color: AppTheme.textMuted)
                 .frame(width: size, height: size)
                 .accessibilityIdentifier("activity-training-icon")
+        } else if let kindIcon {
+            WebIcon(name: kindIcon, size: size, color: AppTheme.textMuted)
+                .frame(width: size, height: size)
+                .accessibilityIdentifier("activity-kind-icon")
         } else {
             siteIcon
         }
@@ -584,13 +590,13 @@ struct SourceRow: View {
     var plain = false
 
     var body: some View {
-        let title = source.source.title.isEmpty ? source.source.url : source.source.title
+        let title = source.source.displayTitle
         let training = source.source.isTraining
-        let domain = training ? L("conversation.activity.evidence.training") : source.domain
+        let domain = source.source.kindLabel ?? source.domain
         switch variant {
         case .compact:
             HStack(spacing: 8) {
-                SiteIcon(url: source.source.url, favicon: source.source.favicon, training: training)
+                SiteIcon(url: source.source.url, favicon: source.source.favicon, training: training, kindIcon: source.source.kindIcon)
                 Text(domain).webText(12).foregroundStyle(AppTheme.textMuted).lineLimit(1).fixedSize()
                 linked {
                     Text(title).webText(13).foregroundStyle(AppTheme.textPrimary).lineLimit(1).truncationMode(.tail)
@@ -613,7 +619,7 @@ struct SourceRow: View {
                             .overlay(Capsule().strokeBorder(AppTheme.primary, lineWidth: 1))
                     }
                 }
-                SiteIcon(url: source.source.url, favicon: source.source.favicon, size: 20, training: training)
+                SiteIcon(url: source.source.url, favicon: source.source.favicon, size: 20, training: training, kindIcon: source.source.kindIcon)
                 VStack(alignment: .leading, spacing: 0) {
                     linked {
                         Text(title).webText(13, lineHeight: 18.85).foregroundStyle(AppTheme.textPrimary)
@@ -631,13 +637,9 @@ struct SourceRow: View {
         }
     }
 
-    /// The source's page as a link; a source with no page (training knowledge) is plain text.
-    @ViewBuilder private func linked(@ViewBuilder _ label: () -> some View) -> some View {
-        if source.source.isTraining {
-            label()
-        } else {
-            Link(destination: URL(string: source.source.url) ?? AppConfig.webAppURL, label: label)
-        }
+    /// What the source opens (its page, its conversation); one with nowhere to open is plain text.
+    private func linked<Label: View>(@ViewBuilder _ label: @escaping () -> Label) -> some View {
+        SourceLink(destination: source.source.destination, label: label)
     }
 
     private var citedBadge: some View {

@@ -63,6 +63,7 @@ export const SETTINGS_SECTIONS: SettingsNavSection[] = [
         pages: [
             page('defaults', 'agents', 'settingsPage.nav.agents'),
             page('defaults', 'memory', 'settingsPage.nav.memory'),
+            page('defaults', 'context', 'settingsPage.nav.context'),
             page('defaults', 'search-index', 'settingsPage.nav.searchIndex'),
             page('defaults', 'embedding-models', 'settingsPage.nav.embeddingModels', 'defaults-embedding-models'),
         ],

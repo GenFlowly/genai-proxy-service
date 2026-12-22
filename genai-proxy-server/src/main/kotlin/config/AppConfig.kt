@@ -13,6 +13,8 @@ data class AppConfig(
     val kmsKeyId: String,
     /** Empty when ATTACHMENTS_BUCKET is unset — attachment presigning then fails at call time. */
     val attachmentsBucket: String,
+    /** The Mac app's releases bucket (RELEASES_BUCKET); empty when unset, and there are no releases then. */
+    val releasesBucket: String = "",
     val adminEmails: Set<String>,
     val adminCustomerIds: Set<String>,
     /** Auth0 SPA tenant domain (JWKS issuer host). Null only when auth is unconfigured. */
@@ -51,6 +53,13 @@ data class AppConfig(
      * cluster's endpoint may have; null keeps Zilliz Cloud's (ZillizRestClient).
      */
     val vectorDbHostSuffixes: List<String>? = null,
+    /**
+     * CONTEXT_BUDGET_TOKEN_CAP: caps the thread budget B of every model at
+     * this many tokens, so a test stack reaches the snapshot pin in a few
+     * turns. Unset in deployed environments: each model's catalog window
+     * sets B.
+     */
+    val contextBudgetTokenCap: Int? = null,
 ) {
     val isProduction: Boolean get() = environment == "production"
 
@@ -78,6 +87,7 @@ data class AppConfig(
             encodingServerUrl = System.getenv("ENCODING_SERVER_URL")?.takeIf { it.isNotBlank() },
             kmsKeyId = System.getenv("KMS_KEY_ID") ?: error("KMS_KEY_ID is not set"),
             attachmentsBucket = System.getenv("ATTACHMENTS_BUCKET") ?: "",
+            releasesBucket = System.getenv("RELEASES_BUCKET")?.trim().orEmpty(),
             adminEmails = envList("ADMIN_EMAILS"),
             adminCustomerIds = envList("ADMIN_CUSTOMER_IDS"),
             auth0Domain = System.getenv("AUTH0_SPA_DOMAIN"),
@@ -95,6 +105,7 @@ data class AppConfig(
             customerClassMigration = System.getenv("CUSTOMER_CLASS_MIGRATION"),
             paygoEnabled = System.getenv("PAYGO_ENABLED")?.trim().equals("true", ignoreCase = true),
             vectorDbHostSuffixes = envList("PLATFORM_VECTOR_DB_HOST_SUFFIXES").toList().takeIf { it.isNotEmpty() },
+            contextBudgetTokenCap = System.getenv("CONTEXT_BUDGET_TOKEN_CAP")?.trim()?.toIntOrNull()?.takeIf { it > 0 },
         )
 
         private fun auth0ManagementFromEnv(): Auth0ManagementConfig? {

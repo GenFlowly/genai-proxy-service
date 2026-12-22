@@ -2,7 +2,43 @@ import Foundation
 
 /// Mirrors component-library ConversationWidget/conversation.models.ts + attachment.models.ts.
 
-/// A web-search source backing an inline `[n]` citation marker in the response.
+/// What a source without a page points at, so the app can open it instead: a note, a
+/// conversation (at the reply the hit came from), an email or an attachment.
+struct SourceRef: Codable, Equatable, Hashable {
+    /// conversation | note | email | attachment
+    var type: String
+    var key: String
+    var messageId: String?
+    var page: Int?
+
+    init(type: String, key: String, messageId: String? = nil, page: Int? = nil) {
+        self.type = type
+        self.key = key
+        self.messageId = messageId
+        self.page = page
+    }
+
+    init?(json: JSONValue?) {
+        guard let json, let type = json["type"]?.string, let key = json["key"]?.string, !key.isEmpty else { return nil }
+        self.type = type
+        self.key = key
+        messageId = json["messageId"]?.string
+        page = json["page"]?.int
+    }
+
+    private enum CodingKeys: String, CodingKey { case type, key, messageId, page }
+
+    /// Lenient, so one odd entry never costs the reply its whole source list.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        type = (try? c.decode(String.self, forKey: .type)) ?? ""
+        key = (try? c.decode(String.self, forKey: .key)) ?? ""
+        messageId = try? c.decodeIfPresent(String.self, forKey: .messageId)
+        page = try? c.decodeIfPresent(Int.self, forKey: .page)
+    }
+}
+
+/// A source backing an inline `[n]` citation marker in the response.
 struct WebSource: Codable, Equatable, Hashable {
     var index: Int
     var title: String
@@ -11,17 +47,22 @@ struct WebSource: Codable, Equatable, Hashable {
     var favicon: String?
     /// Publish date as the provider sent it; a calendar date.
     var publishedDate: String?
-    /// "training": the model cited its own knowledge. Such a source has a reference for a
-    /// title and no page (`url` is empty).
+    /// "web" (or none): a page at `url`. "knowledge": the customer's own note, conversation or
+    /// email, with no page (see `ref`). "attachment": a file of the conversation.
+    /// "training": the model cited its own knowledge; a reference for a title and no page.
     var origin: String?
+    /// What a source without a page opens.
+    var ref: SourceRef?
 
-    init(index: Int, title: String, url: String, favicon: String? = nil, publishedDate: String? = nil, origin: String? = nil) {
+    init(index: Int, title: String, url: String, favicon: String? = nil, publishedDate: String? = nil,
+         origin: String? = nil, ref: SourceRef? = nil) {
         self.index = index
         self.title = title
         self.url = url
         self.favicon = favicon
         self.publishedDate = publishedDate
         self.origin = origin
+        self.ref = ref
     }
 
     init?(json: JSONValue) {
@@ -32,6 +73,7 @@ struct WebSource: Codable, Equatable, Hashable {
         favicon = json["favicon"]?.string
         publishedDate = json["published_date"]?.string
         origin = json["origin"]?.string
+        ref = SourceRef(json: json["ref"])
     }
 
     /// A citation from the model's own knowledge, which has no page to open.

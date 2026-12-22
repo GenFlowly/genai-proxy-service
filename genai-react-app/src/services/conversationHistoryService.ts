@@ -83,11 +83,19 @@ export const getProjectConversations = async (
     return response.json();
 };
 
+/**
+ * One page of the customer's pinned conversations, most recently pinned
+ * first. The server pages at 50; follow lastEvaluatedKey for the rest.
+ */
 export const getPinnedConversations = async (
     token: string,
-    space: Space = 'chat'
+    space: Space = 'chat',
+    lastEvaluatedKey?: string | null
 ): Promise<GetPinnedConversationsResponse> => {
     const params = new URLSearchParams({ space });
+    if (lastEvaluatedKey) {
+        params.set('lastEvaluatedKey', lastEvaluatedKey);
+    }
     const response = await fetchWithRetry(`${endpoints.getPinnedConversations}?${params.toString()}`, {
         method: HttpMethod.GET,
         headers: {

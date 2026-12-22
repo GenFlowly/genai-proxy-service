@@ -50,7 +50,9 @@ class ConversationManagementService(
     private val contentDeletionService: ContentDeletionService,
     private val appScope: AppScope,
     private val blockService: BlockService,
-    private val contentFilter: ContentFilter
+    private val contentFilter: ContentFilter,
+    /** Copies the source's context snapshots onto a fork's messages. */
+    private val contextSnapshots: ContextSnapshotService? = null,
 ) {
     private val logger = LoggerFactory.getLogger("ConversationManagementService")
 
@@ -166,7 +168,7 @@ class ConversationManagementService(
             val title = result.text.trim().removePrefix("\"").removeSuffix("\"").trim().take(200)
             if (title.isNotBlank()) {
                 updateConversationTitle(conversationId, customerId, title)
-                logger.info("Conversation title set for $conversationId: '$title'")
+                logger.info("Conversation title set for $conversationId (${title.length} chars)")
                 title
             } else {
                 null
@@ -331,7 +333,9 @@ class ConversationManagementService(
         // Fresh message ids so vector-index keys and future stream writes can
         // never collide with the source's; previousMessageId chains are
         // remapped onto the new ids. Author customerId is kept as-is so a
-        // forked shared conversation still attributes turns correctly.
+        // forked shared conversation still attributes turns correctly. Each
+        // copy remembers its source message: knowledge search leaves out both
+        // when the exchange is already in the prompt.
         val newIdByOldId = toCopy.associate { it.messageId to UUID.randomUUID().toString() }
         for (message in toCopy) {
             conversationRepository.createMessage(
@@ -341,10 +345,18 @@ class ConversationManagementService(
                     previousMessageId = message.previousMessageId
                         ?.takeIf { it.isNotBlank() }
                         ?.let { newIdByOldId[it] }
-                        ?: ""
+                        ?: "",
+                    forkedFromMessageId = message.messageId
                 ),
                 preserveCreatedAt = true
             )
+        }
+        // Best effort: a fork without its snapshots rebuilds them from the
+        // transcript at its next fold, and pins nothing until then.
+        contextSnapshots?.let { service ->
+            runCatching { service.copyForFork(conversationId, fork.conversationId, callerCustomerId, newIdByOldId) }
+                .onSuccess { copied -> if (copied > 0) logger.info("Copied $copied context snapshot(s) into fork ${fork.conversationId}") }
+                .onFailure { logger.warn("Could not copy the context snapshots of $conversationId into fork ${fork.conversationId}: ${it.message}") }
         }
         logger.info(
             "Forked conversation $conversationId at $forkAtMessageId into ${fork.conversationId} " +

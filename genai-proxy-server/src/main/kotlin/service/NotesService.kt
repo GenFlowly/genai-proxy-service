@@ -132,7 +132,7 @@ class NotesService(
                 val title = createNoteTitle(customerId, request.data.note_value)
                 if (!title.isNullOrBlank()) {
                     notesRepository.updateNoteTitle(customerId, request.data.note_key, title)
-                    logger.info("Generated title for note ${request.data.note_key}: '$title'")
+                    logger.info("Generated title for note ${request.data.note_key} (${title.length} chars)")
                     effectiveTitle = title
                 }
             } catch (e: Exception) {

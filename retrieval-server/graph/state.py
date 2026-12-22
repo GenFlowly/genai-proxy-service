@@ -119,7 +119,7 @@ class RetrievalState(TypedDict):
     generated_artifacts: Annotated[list, _append_list]
 
     # Citable sources any built-in tool grounded its results in this request:
-    # [{index, title, url}, ...] with a turn-global 1-based index. The
+    # [{index, title, url, origin, ref?}, ...] with a turn-global 1-based index. The
     # TOOL_EXECUTOR node owns numbering and writes the FULL accumulated snapshot
     # each round (plain overwrite, NOT an append reducer) so the streaming layer
     # can emit the complete set as one `web_sources` event and the inline [n]
@@ -168,9 +168,21 @@ class RetrievalState(TypedDict):
     # none (see graph.entitlements). Gates the tools bound and EPISODIC recall.
     entitlements: Optional[dict]
 
+    # The request's ContextWindow as a dict (conversation_id,
+    # exclude_message_ids, turns, authors, pinned_turn), or None when the run
+    # isn't a conversation turn. Knowledge search leaves the excluded replies
+    # out and scopes "this_conversation" by it; read_conversation_turn
+    # resolves T-numbers through its turns.
+    context_window: Optional[dict]
+
     # Written by the MEMORY node: the rendered "what you know about this user"
-    # block. The response-generating nodes append it to their persona.
+    # block (both sections), and its two parts. The response-generating nodes
+    # append the CORE part to their persona and send the per-message recalled
+    # part with the current message, so the cached prefix stays the same from
+    # turn to turn. A checkpoint from before the split has memories_block only.
     memories_block: Optional[str]
+    core_memories_block: Optional[str]
+    recalled_memories_block: Optional[str]
 
     # Execution facts per node run, appended by the nodes: LLM nodes record
     # {node, prompt, response} excerpts, the tool executor its per-call

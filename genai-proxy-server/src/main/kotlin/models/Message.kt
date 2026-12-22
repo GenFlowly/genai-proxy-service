@@ -21,9 +21,14 @@ data class Message(
      */
     val toolResultsJson: String? = null,
     /**
-     * Assistant messages: JSON array of web-search sources backing the [n]
-     * citation markers in the text — [{"index","title","url"}]. Null when no
-     * WEB_SEARCH node ran for the turn.
+     * Assistant messages: JSON array of the sources backing the [n] citation
+     * markers in the text, the reply's one citation store —
+     * [{"index","title","url","origin","ref"?, ...}]. `origin` is web,
+     * knowledge (a note, conversation or email of the customer's; no url),
+     * attachment or training (the model's own knowledge); `ref`
+     * ({"type","key","messageId"?,"page"?}) names the item a source without
+     * a page opens. Stored and served exactly as the retrieval server wrote
+     * it. Null when the turn cited nothing.
      */
     val webSourcesJson: String? = null,
     val client: String,
@@ -127,6 +132,18 @@ data class Message(
      * write or reasoning split.
      */
     val usageByModel: List<ModelShare> = emptyList(),
+    /**
+     * Assistant messages: a context snapshot folds the branch up to this reply
+     * (ContextSnapshots "SNAP#<messageId>"), so building a later turn's thread
+     * finds the snapshots on its branch from the messages it reads anyway.
+     */
+    val contextSnapshot: Boolean = false,
+    /**
+     * A fork's copy: the message it was copied from. The copy is indexed
+     * under its own id, so knowledge search needs both ids to leave out an
+     * exchange that is already in the prompt.
+     */
+    val forkedFromMessageId: String? = null,
     /**
      * ISO-8601 instant stamped by the repository's withTimestamps on write.
      * Read-only: populated when loading from DDB, ignored on create (the

@@ -125,6 +125,7 @@ class ContentDeletionServiceTest {
         coVerifyOrder {
             s3.deleteObjects(match { it.toSet() == setOf(upload, generated) })
             purge.deleteMessages("C1")
+            purge.deleteContextSnapshots("C1")
             purge.deletePendingVectorRows("CU1", "C1")
             purge.deleteMemoryBookkeeping("CU1", "C1")
             purge.deleteMemoryUsageOfConversation("CU1", "C1")

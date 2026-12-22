@@ -2,6 +2,11 @@ export const MARKER_PRODUCT = 'GenflowlyDesktop';
 
 const MARKER_PATTERN = new RegExp(`${MARKER_PRODUCT}/(\\S+) runner/([0-9a-f-]{36})`, 'i');
 
+/** What the server reads to know a call came from this Mac app: its version and its runner. */
+export function desktopMarker(version: string, runnerId: string): string {
+  return `${MARKER_PRODUCT}/${version} runner/${runnerId}`;
+}
+
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -22,7 +27,7 @@ export function buildUserAgent(
     .replace(appToken, '')
     .replace(/\s+/g, ' ')
     .trim();
-  return `${base} ${MARKER_PRODUCT}/${app.version} runner/${app.runnerId}`;
+  return `${base} ${desktopMarker(app.version, app.runnerId)}`;
 }
 
 export function parseMarker(userAgent: string | undefined): { version: string; runnerId: string } | null {

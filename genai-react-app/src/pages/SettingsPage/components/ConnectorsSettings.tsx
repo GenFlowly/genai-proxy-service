@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useSearchParams } from 'react-router'
 import { useAuth } from '../../../context/AuthContext'
 import { useToast } from '../../../context/ToastContext'
 import { InputTextWithHint, PillButton, StatusPill } from '@genflowly/component-library'
@@ -36,6 +37,14 @@ const AUTH_TYPE = 'api_key'
 
 /** Where imported drafts land, so the page can point at them. */
 const TOOLS_PATH = '/settings/connectors/tools'
+
+/**
+ * Another page can open this one with the MCP server form filled in:
+ * `?addMcp=<server address>&name=<what to call it>`. Nothing else is prefilled;
+ * the key, if the server needs one, is typed here.
+ */
+const PREFILL_URL_PARAM = 'addMcp'
+const PREFILL_NAME_PARAM = 'name'
 
 const isHttps = (url: string): boolean => url.trim().toLowerCase().startsWith('https://')
 
@@ -89,6 +98,7 @@ export function ConnectorsSettings(): React.ReactElement {
     const { customerId, getAccessTokenSilently, isAuthenticated } = useAuth()
     const { showToast } = useToast()
     const { narrow } = useSettingsShell()
+    const [searchParams, setSearchParams] = useSearchParams()
     const fieldLayout = narrow ? 'stacked' : 'inline'
 
     const [connectors, setConnectors] = useState<Connector[]>([])
@@ -161,6 +171,19 @@ export function ConnectorsSettings(): React.ReactElement {
     useEffect(() => {
         loadConnectors()
     }, [loadConnectors])
+
+    useEffect(() => {
+        const address = searchParams.get(PREFILL_URL_PARAM)
+        if (!address) return
+        resetFlow()
+        setChooserOpen(false)
+        setFlow('mcp')
+        setUrl(address)
+        setLabel(searchParams.get(PREFILL_NAME_PARAM) ?? '')
+        // Read once: a reload or a Back later doesn't reopen the form
+        setSearchParams({}, { replace: true })
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [searchParams])
 
     const loadMacSecrets = useCallback(async () => {
         if (!bridge) return
@@ -358,7 +381,7 @@ export function ConnectorsSettings(): React.ReactElement {
             }
             setKeyless(!withKey)
             setDiscovery(result)
-            setLabel(result.server_name || hostOf(url))
+            setLabel(previous => previous.trim() || result.server_name || hostOf(url))
         } catch (error: any) {
             console.error(error)
             setDiscoverError(error.message || t('settingsPage.connectorsSettings.discoverErrorToast'))

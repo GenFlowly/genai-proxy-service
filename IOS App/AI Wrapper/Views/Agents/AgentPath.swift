@@ -307,6 +307,7 @@ extension AgentPath {
         case "write_todos": return L("agentsPage.agentTile.toolTodos")
         case "spawn_agent": return L("agentsPage.agentTile.toolHelpers")
         case "similarity": return L("agentsPage.agentTile.toolSimilarity")
+        case "read_conversation_turn": return L("agentsPage.agentTile.toolReadTurn")
         default:
             let words = name.replacingOccurrences(of: "_", with: " ")
             return words.prefix(1).uppercased() + words.dropFirst()

@@ -68,6 +68,7 @@ struct AI_WrapperApp: App {
                         case "websearchkey": router.navigate(.settings(.webSearchKey))
                         case "defaults", "agents-defaults": router.navigate(.settings(.agents))
                         case "memorysettings": router.navigate(.settings(.memory))
+                        case "contextsettings": router.navigate(.settings(.context))
                         case "searchindex": router.navigate(.settings(.searchIndex))
                         case "embeddingmodels": router.navigate(.settings(.embeddingModels))
                         case "usage": router.navigate(.settings(.usageLlm))

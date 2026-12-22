@@ -1,0 +1,10 @@
+Mode: {{mode}}
+Limits: {{limits}}
+
+Previous snapshot (JSON):
+{{previousSnapshot}}
+
+Turns {{firstTurn}}–{{lastTurn}}:
+{{turns}}
+
+Return the snapshot JSON covering turns 1–{{lastTurn}}.

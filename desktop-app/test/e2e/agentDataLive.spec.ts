@@ -100,3 +100,75 @@ test.describe('Agent data pages, live mode', () => {
     }
   });
 });
+
+/**
+ * Live mode, the P-UA-31 pages: Continue in Build lands a handoff in the Build composer; the
+ * Terminal switch's dialog, lines and shell block; Remove the originals' plan dialog (Cancel only).
+ * Set E2E_SWITCH=1 to turn the switch on and off for real (it copies ~/.claude and ~/.codex into
+ * the test profile's agent data folder).
+ */
+test.describe('Portable context pages, live mode', () => {
+  test.skip(!LIVE, 'set E2E_TARGET=local');
+  test.skip(LIVE && !fs.existsSync(LIVE_PROFILE_DIR), `sign in once with \`npm run e2e:profile\` (${LIVE_PROFILE_DIR})`);
+
+  let launched: LaunchedApp | undefined;
+
+  test.afterEach(async ({}, testInfo) => {
+    await screenshotOnFailure(launched?.window, testInfo);
+    await launched?.app.close();
+    launched = undefined;
+  });
+
+  test('Continue in Build, the Terminal switch dialog, and the Remove the originals plan', async () => {
+    test.setTimeout(10 * 60_000);
+    launched = await launchApp({ userDataDir: LIVE_PROFILE_DIR, env: { GENFLOWLY_API_ORIGIN: API } });
+    const { window } = launched;
+    await expect(window.getByTestId('navbar-menu').getByRole('link', { name: 'Agents', exact: true })).toBeVisible({ timeout: 60_000 });
+
+    await window.goto(`${WEB}/settings/mac-app/conversations`);
+    await expect(window.getByTestId('imported-list')).toBeVisible({ timeout: 60_000 });
+    await window.getByTestId('imported-list').locator('[data-testid^="imported-open-"]').first().click();
+    await expect(window.getByTestId('imported-timeline')).toBeVisible({ timeout: 60_000 });
+    const title = (await window.getByTestId('imported-detail').locator('h2, h3').first().innerText().catch(() => '')).slice(0, 80);
+    await window.getByTestId('imported-continue').click();
+    await expect(window).toHaveURL(/\/build/, { timeout: 60_000 });
+    const composer = window.getByRole('textbox').first();
+    await expect(composer).toContainText(/Continuing a .* conversation/, { timeout: 60_000 });
+    // The composer is a CodeMirror editor, which renders only the lines in view: the whole draft is its document.
+    const draft = (await composer.evaluate((e) => {
+      const content = (e.classList.contains('cm-content') ? e : e.querySelector('.cm-content')) as (HTMLElement & { cmView?: { view: { state: { doc: { toString(): string } } } } }) | null;
+      return content?.cmView?.view.state.doc.toString() ?? (e as HTMLTextAreaElement).value ?? (e as HTMLElement).innerText;
+    })) as string;
+    console.log(`HANDOFF (${draft.length} chars in the editor's document) for "${title}":\n${draft.slice(0, 300)}\n…\n${draft.slice(-200)}`);
+    expect(draft).toContain('Pick up from here.');
+    expect(draft.length).toBeGreaterThan(500);
+    expect(window.url()).not.toContain('handoff=');
+    await keepScreenshot(window, '10-build-handoff');
+
+    await window.goto(`${WEB}/settings/mac-app/agent-data`);
+    await expect(window.getByTestId('agent-data-terminal')).toBeVisible({ timeout: 60_000 });
+    await window.getByTestId('agent-data-terminal-toggle').click();
+    await expect(window.getByTestId('agent-data-terminal-dialog')).toBeVisible();
+    console.log('SWITCH DIALOG:\n' + (await window.getByTestId('agent-data-terminal-dialog').innerText()));
+    await keepScreenshot(window, '11-terminal-dialog');
+    if (process.env.E2E_SWITCH === '1') {
+      await window.getByTestId('agent-data-terminal-confirm').click();
+      await expect(window.getByTestId('agent-data-terminal-shell-add')).toBeVisible({ timeout: 10 * 60_000 });
+      console.log('SWITCH ON:\n' + (await window.getByTestId('agent-data-terminal').innerText()));
+      await keepScreenshot(window, '12-terminal-on');
+      await window.getByTestId('agent-data-terminal-toggle').click();
+      await expect(window.getByTestId('agent-data-terminal-shell-add')).toHaveCount(0, { timeout: 60_000 });
+    } else {
+      await window.getByRole('button', { name: /cancel/i }).click();
+    }
+
+    const originals = window.locator('[data-testid^="agent-data-originals-"]:not([data-testid*="dialog"]):not([data-testid*="confirm"]):not([data-testid*="close"])').first();
+    await originals.click();
+    await expect(window.getByTestId('agent-data-originals-dialog')).toBeVisible();
+    await expect(window.getByTestId('agent-data-originals-total')).toBeVisible({ timeout: 5 * 60_000 });
+    console.log('ORIGINALS PLAN:\n' + (await window.getByTestId('agent-data-originals-dialog').innerText()).slice(0, 1500));
+    await keepScreenshot(window, '13-originals-plan');
+    await window.getByRole('button', { name: /cancel/i }).click();
+    await expect(window.getByTestId('agent-data-originals-dialog')).toHaveCount(0);
+  });
+});

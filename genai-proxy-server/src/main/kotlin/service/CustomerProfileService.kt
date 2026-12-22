@@ -54,7 +54,8 @@ class CustomerProfileService(
         memoryLearnFromNotes: Boolean? = null,
         memoryUseInReplies: Boolean? = null,
         indexChats: Boolean? = null,
-        preferredCodeAgentId: String? = null
+        preferredCodeAgentId: String? = null,
+        context: com.genflowly.models.ContextPreferences? = null
     ) {
         customerProfileRepository.savePreferences(
             customerId,
@@ -67,9 +68,14 @@ class CustomerProfileService(
             memoryLearnFromNotes,
             memoryUseInReplies,
             indexChats,
-            preferredCodeAgentId
+            preferredCodeAgentId,
+            context
         )
     }
+
+    /** The account's context settings, defaults filling what was never set. */
+    suspend fun getContextSettings(customerId: String): com.genflowly.models.ContextSettings =
+        customerProfileRepository.getContextSettings(customerId)
 
     suspend fun replaceUnusableEmbeddingModel(customerId: String, from: String, to: String) =
         customerProfileRepository.replaceUnusableEmbeddingModel(customerId, from, to)

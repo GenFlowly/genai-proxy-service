@@ -15,6 +15,28 @@ export interface ApiReply {
 /** The server couldn't be reached at all: no answer, or no answer in time. */
 export class Unreachable extends Error {}
 
+const VERSION = /^\d{1,9}\.\d{1,9}\.\d{1,9}$/;
+
+/**
+ * The server refuses this version of the app (426 Upgrade Required, DESKTOP_UPDATE_REQUIRED): it
+ * needs `minimumVersion` or later. `currentRelease` is the release to update to, when it says.
+ */
+export class UpdateRequiredError extends Error {
+  constructor(readonly minimumVersion: string, readonly currentRelease: string | null) {
+    super('update required');
+  }
+}
+
+/** The reply's update-required answer, or null when it isn't one. */
+export function updateRequired(reply: ApiReply): UpdateRequiredError | null {
+  if (reply.status !== 426) return null;
+  const body = reply.body as { code?: unknown; params?: { minimumVersion?: unknown; currentRelease?: unknown } } | null;
+  if (body?.code !== 'DESKTOP_UPDATE_REQUIRED') return null;
+  const { minimumVersion, currentRelease } = body.params ?? {};
+  if (typeof minimumVersion !== 'string' || !VERSION.test(minimumVersion)) return null;
+  return new UpdateRequiredError(minimumVersion, typeof currentRelease === 'string' && VERSION.test(currentRelease) ? currentRelease : null);
+}
+
 type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal }) =>
   Promise<{ status: number; text(): Promise<string> }>;
 
@@ -26,13 +48,33 @@ function parseJson(text: string): unknown {
   }
 }
 
+export interface RunnerApiOptions {
+  /** Sent as the User-Agent: the server reads the app's version and the runner from it (userAgent.ts desktopMarker). */
+  userAgent?: string;
+  fetch?: Fetch;
+  timeoutMs?: number;
+}
+
 export class RunnerApi {
+  private readonly fetchImpl: Fetch;
+  private readonly timeoutMs: number;
+  private readonly userAgent: string | undefined;
+  private readonly updateListeners: ((required: UpdateRequiredError) => void)[] = [];
+
   constructor(
     private readonly apiOrigin: string,
     private readonly token: () => string | null,
-    private readonly fetchImpl: Fetch = fetch,
-    private readonly timeoutMs = 20_000,
-  ) {}
+    options: RunnerApiOptions = {},
+  ) {
+    this.fetchImpl = options.fetch ?? fetch;
+    this.timeoutMs = options.timeoutMs ?? 20_000;
+    this.userAgent = options.userAgent;
+  }
+
+  /** Hears every call the server refused because this version is too old; the call then throws UpdateRequiredError. */
+  onUpdateRequired(listener: (required: UpdateRequiredError) => void): void {
+    this.updateListeners.push(listener);
+  }
 
   register(runnerId: string, body: { deviceName: string; appVersion: string; adapters: AdapterInfo[] }): Promise<ApiReply> {
     return this.call('POST', '/api/v1/desktop/runners', { runnerId, ...body });
@@ -107,7 +149,7 @@ export class RunnerApi {
     try {
       response = await this.fetchImpl(`${this.apiOrigin}${path}`, {
         method,
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...(this.userAgent && { 'user-agent': this.userAgent }) },
         ...(body !== undefined && { body: JSON.stringify(body) }),
         signal: AbortSignal.timeout(timeoutMs),
       });
@@ -115,6 +157,12 @@ export class RunnerApi {
       throw new Unreachable((error as Error).name === 'TimeoutError' ? 'timed out' : 'no connection');
     }
     const text = await response.text().catch(() => '');
-    return { status: response.status, body: parseJson(text) };
+    const reply = { status: response.status, body: parseJson(text) };
+    const required = updateRequired(reply);
+    if (required) {
+      for (const listener of this.updateListeners) listener(required);
+      throw required;
+    }
+    return reply;
   }
 }

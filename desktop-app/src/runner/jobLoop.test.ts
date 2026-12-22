@@ -180,6 +180,106 @@ function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, a
   return { ...server, ...fake, loop, workspaces, dialogs, folderAsks, approvals, onJob, repo, dir, currentJobPath, cleanup };
 }
 
+describe('the context pack (UA-391)', () => {
+  it('gives the run its folder\'s notes in a folder of its own, says so first in the record, and cleans up after', async () => {
+    const seen: { folder: string; budget: number | undefined }[] = [];
+    const t = setup([job()], {}, {}, {
+      contextPack: (folder, budget) => {
+        seen.push({ folder, budget });
+        return { text: '# Notes\n\nThe port is 3500.\n', description: 'Context from the agent data folder: 1 note and 0 instruction files (30 characters).' };
+      },
+    });
+    try {
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      expect(seen).toEqual([{ folder: t.repo, budget: undefined }]);
+      const start = t.starts[0];
+      expect(start.context?.text).toBe('# Notes\n\nThe port is 3500.\n');
+      expect(start.context?.file).toBe(path.join(start.context!.dir, 'context.md'));
+      expect(fs.existsSync(start.context!.dir)).toBe(false);
+      expect(t.events.job_1[0]).toMatchObject({ seq: 1, type: 'message', text: 'Context from the agent data folder: 1 note and 0 instruction files (30 characters).' });
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('gives a run at Edit files its learned notes folder, says the rule in the pack, checks what it wrote, and keeps its own record', async () => {
+    const learnedDir = path.join(os.tmpdir(), `learned-${Date.now()}`);
+    const pushed: string[] = [];
+    let finished: unknown = null;
+    const t = setup([job()], {}, {}, {
+      learned: {
+        dir: () => learnedDir,
+        instruction: (dir) => `# Keeping notes\nWrite in ${dir}.`,
+        snapshot: (dir) => ({ dir, files: 0 }),
+        check: (dir, before, jobId) => `Notes for next time: 1 learned note kept (${dir === learnedDir && (before as { files: number }).files === 0 && jobId}).`,
+      },
+      recordRun: () => ({ push: (event) => void pushed.push(event.type), finish: (result) => { finished = result; } }),
+    });
+    try {
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      const start = t.starts[0];
+      expect(start.learnedDir).toBe(learnedDir);
+      expect(start.context?.text).toContain(`Write in ${learnedDir}.`);
+      expect(t.events.job_1.at(-1)).toMatchObject({ type: 'message', text: 'Notes for next time: 1 learned note kept (job_1).' });
+      expect(pushed.filter((type) => type === 'final')).toHaveLength(1);
+      expect(pushed.at(-1)).toBe('message');
+      expect(finished).toMatchObject({ status: 'finished' });
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('copies the folder\'s skills into the run folder in a plugin layout, names them, and leaves the store\'s copy alone', async () => {
+    const source = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-src-'));
+    fs.mkdirSync(path.join(source, 'probe'));
+    fs.writeFileSync(path.join(source, 'probe', 'SKILL.md'), 'skill');
+    fs.symlinkSync('/etc/hosts', path.join(source, 'probe', 'outside'));
+    const t = setup([job()], {}, {}, { skillsFor: () => [{ name: 'probe', source: path.join(source, 'probe') }, { name: 'probe', source: '/dup' }, { name: '../bad', source: '/x' }] });
+    try {
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      const skills = t.starts[0].skills!;
+      expect(skills.names).toEqual(['probe']);
+      expect(skills.dir.endsWith(path.join('plugin', 'skills'))).toBe(true);
+      expect(fs.existsSync(skills.dir)).toBe(false);
+      expect(t.events.job_1.some((e) => e.text === 'Skills from the agent data folder: probe.')).toBe(true);
+      expect(fs.existsSync(path.join(source, 'probe', 'SKILL.md'))).toBe(true);
+    } finally {
+      t.cleanup();
+      fs.rmSync(source, { recursive: true, force: true });
+    }
+  });
+
+  it('gives a Read only run no learned folder and no note about it', async () => {
+    const t = setup([job({}, { maxLevel: 'read' })], {}, { approval: { level: 'read', remember: 'run', servers: [] } }, {
+      learned: { dir: () => '/never', instruction: () => 'never', snapshot: () => null, check: () => 'never' },
+    });
+    try {
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      expect(t.starts[0].learnedDir).toBeUndefined();
+      expect(t.starts[0].context).toBeUndefined();
+      expect(t.events.job_1.some((e) => String(e.text ?? '').includes('never'))).toBe(false);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('runs without a pack when the folder has nothing, or the pack fails', async () => {
+    const t = setup([job()], {}, {}, { contextPack: () => { throw new Error('no store'); } });
+    try {
+      t.loop.start();
+      await until(() => t.finished.length === 1);
+      expect(t.starts[0].context).toBeUndefined();
+      expect(t.events.job_1.some((e) => String(e.text ?? '').startsWith('Context from the agent data folder'))).toBe(false);
+    } finally {
+      t.cleanup();
+    }
+  });
+});
+
 describe('JobLoop', () => {
   let cleanup: () => void = () => undefined;
   afterEach(() => cleanup());

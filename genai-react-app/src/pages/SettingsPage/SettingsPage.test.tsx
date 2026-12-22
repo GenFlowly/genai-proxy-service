@@ -34,6 +34,7 @@ jest.mock('./components/VectorDBSettings', () => ({ VectorDBSettings: () => <div
 jest.mock('./components/WebSearchToolSettings', () => ({ WebSearchToolSettings: () => <div data-testid="page-web-search" /> }));
 jest.mock('./components/DefaultsSettings', () => ({ DefaultsSettings: () => <div data-testid="page-agents" /> }));
 jest.mock('./components/LearnedFactsSettings', () => ({ LearnedFactsSettings: () => <div data-testid="page-memory" /> }));
+jest.mock('./components/ContextSettings', () => ({ ContextSettings: () => <div data-testid="page-context" /> }));
 jest.mock('./components/ChatIndexingSettings', () => ({ ChatIndexingSettings: () => <div data-testid="page-search-index" /> }));
 jest.mock('./components/EmbeddingModelDefaults', () => ({ EmbeddingModelDefaults: () => <div data-testid="page-embedding-models" /> }));
 jest.mock('./components/usage/LlmUsageSettings', () => ({ LlmUsageSettings: () => <div data-testid="page-usage-llm" /> }));
@@ -197,6 +198,22 @@ describe('SettingsPage', () => {
             expect(screen.getByTestId('page-account')).toBeInTheDocument();
             expect(screen.queryByTestId('settings-section-mac-app')).not.toBeInTheDocument();
         });
+    });
+
+    test('Defaults › Context opens under Defaults, after Memory', () => {
+        renderAt('/settings/defaults/context');
+
+        expect(screen.getByTestId('page-context')).toBeInTheDocument();
+        expect(screen.getByTestId('settings-section-defaults')).toHaveAttribute('aria-expanded', 'true');
+        expect(document.title).toContain('Context');
+        expect(screen.getByTestId('settings-page-defaults-context')).toHaveAttribute('aria-current', 'page');
+        expect(screen.getAllByTestId(/^settings-page-defaults-/).map(item => item.getAttribute('data-testid'))).toEqual([
+            'settings-page-defaults-agents',
+            'settings-page-defaults-memory',
+            'settings-page-defaults-context',
+            'settings-page-defaults-search-index',
+            'settings-page-defaults-embedding-models',
+        ]);
     });
 
     test('clicking a menu page switches pages', () => {

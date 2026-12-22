@@ -8,6 +8,7 @@ The window shows the live web app, unchanged. The page gets no access to the Mac
 
 - **Go:** Chat ⌘1, Build ⌘2, Memory ⌘3, Agents ⌘4 and Instructions ⌘5 open the web app's pages (`src/main/menu.ts`), and the menu bar's Open Build does the same for Build. When the window shows the web app, the main process runs `history.pushState` and a `popstate` event in the page, so its router changes page without a reload and what's open there stays open. Chat and Build go back to the conversation last open there, which the web app keeps per tab in `sessionStorage` (`unbiase:lastConversationPath:chat` and `:build`); the script reads and checks it inside the page, and a bare /chat or /build, a new chat, is the fallback. On any other page, such as sign-in or the "Can't reach" page, the window loads the page instead (`src/main/navigation.ts`). Nothing comes back from the page.
 - **Settings…** (⌘,) in the app menu opens Preferences.
+- **Check for Updates…**, after About, reads the update feed now (see Updates).
 - **Help** opens support in the default browser.
 
 ## Scripts
@@ -23,7 +24,7 @@ The window shows the live web app, unchanged. The page gets no access to the Mac
 | `npm run e2e:profile` | Opens the app with the live-mode profile, to sign in once. |
 | `npm run package` | An unsigned app in `out/development/` that shows https://development.genflowly.com. |
 | `npm run package:release` | The same for https://genflowly.com, in `out/production/`. |
-| `npm run release` | The release: a universal app, signed, notarized and stapled, in `out/release/Unbiase Code.dmg`. See Releasing. |
+| `npm run release` | The release: a universal app, signed, notarized and stapled, in `out/release/Unbiase Code-<version>.dmg` and `Unbiase Code-<version>.zip`. See Releasing. |
 | `npm run release:check` | The same build unsigned, with the checks that don't need a signature (CI runs it). |
 
 ## The runner
@@ -32,8 +33,20 @@ The runner takes coding jobs for this Mac. It lives in the main process (`src/ru
 
 - **Sign-in:** it uses the window's session. It keeps the latest bearer token the page sends to our API, in memory only (`TokenCapture`). Our API's 401, or signing out through Auth0, signs it out.
 - **Connection:** it registers once signed in, then sends a heartbeat every 15 s. When the server can't be reached it retries after 1, 2, 4… up to 60 s, with no restart (`Runner`).
-- **Menu bar:** the logo shows whether it's signed out, connected, offline or running a job. Its menu has Show Unbiase Code, Open Build, Preferences…, Open Logs Folder and Quit Unbiase Code. Closing the window leaves the app running here, runner and all; Quit, from this menu or the app menu, ends it.
+- **Menu bar:** the logo shows whether it's signed out, connected, offline, running a job, or needs an update to run jobs (see Updates). Its menu has Show Unbiase Code, Open Build, Preferences…, Open Logs Folder and Quit Unbiase Code. Closing the window leaves the app running here, runner and all; Quit, from this menu or the app menu, ends it.
 - **Log:** `~/Library/Logs/Unbiase Code/runner.log` records what it did. It never contains a token, a prompt or a file's contents; every line is scrubbed of tokens anyway.
+
+## Updates
+
+Unbiase Code finds new versions on its own and installs one only after the person says yes (`src/main/updater.ts`).
+
+- **Finding one:** it reads our feed, `GET <API origin>/api/v1/desktop/releases` (Squirrel.Mac's JSON format, no sign-in), 30 s after launch, every 6 hours, and on Check for Updates…. A `currentRelease` later than the app's version (compared as numbers, part by part) is available: the app menu and the menu bar's menu offer **Update to 0.2.0…**, and the menu bar's menu and tooltip say an update is there. A feed that can't be read, or has no release yet (404), changes nothing.
+- **Consent first:** once Squirrel.Mac, Electron's updater, has downloaded an update, it installs it at the next quit and can't be told not to. So the app reads the feed itself, and hands it to Squirrel only when the person chooses Update. Until then nothing is downloaded.
+- **Ready:** **Restart to Update** installs it now, closing the window even if its page asks to stay. With a coding job running it waits for the job to end and takes no new one meanwhile. Left alone, the update installs at the next quit.
+- **Failed:** the menus offer **Retry the update to 0.2.0…**; why it failed is in `runner.log`. An unpackaged app (`npm start`) isn't signed, so its downloads always fail.
+- **Required:** our server answers the runner's calls with `426 Upgrade Required` (`DESKTOP_UPDATE_REQUIRED`) when the app is below the release's `minimumVersion`, and the feed says the same. Either way the app is in **Update required**: the menu bar shows it with the dimmed icon, the runner takes no jobs and sends no heartbeats but stays signed in, and tries again once an hour in case the minimum was lowered. The app's own dialog says which version is needed, with **Update and Restart** and **Not now** (`src/main/updateDialog.ts`). Update and Restart is the consent: it downloads, shows the download and a failure with Try again, ends a running coding job and reports it stopped (the server refuses its events anyway), then restarts into the new version. Not now closes the dialog until the next launch; the menus keep **Update and Restart…**, which opens it again, and the web app keeps working.
+- **The web app's toast:** the page hears the updater and answers through the bridge, `window.unbiaseCode` (`src/main/preload.ts`): `updateState()`, `onUpdate(handler)`, which returns the unsubscribe, and `updateAction(action)`, one of `update`, `update-and-restart`, `later` (Not now), `restart`, `install-on-quit` (When I quit), `retry` and `check`. A check always answers: `up-to-date` once when nothing is new, else the state again. Like the bridge's other calls, they answer only the main window's top frame on our site, and the events go only to that page. The state never holds an error, a URL or a path. With the window closed, the menu bar's menu carries the same choices.
+- **Log:** every change is a line in `runner.log`, never with a URL.
 
 ## Coding jobs
 
@@ -77,14 +90,36 @@ The agent data folder, `agent-data/` in the app's user data folder, is the canon
 - **Remove imported** deletes a vendor's imports from the folder; **Remove the originals** moves a vendor's imported files out of its own folder, to the Trash, only when their copy still matches, and never a sign-in, a setting or a database (`removeOriginals.ts`).
 - **Tests:** unit tests next to each module against a fake home (`test/agent-data/fakeHomes.ts`); recorded, scrubbed fixtures under `test/fixtures/agent-data/<vendor>/<version>/` (see its README for the recorder); `test/e2e/agentData.spec.ts` imports a fixture home through the bridge in a real utility process. An unpackaged app reads the sources under `GENFLOWLY_AGENT_SOURCES_HOME` instead of the home folder.
 
+## Portable context
+
+What a coding run gets from the agent data folder, whichever CLI runs it (`src/agent-data/contextPack.ts`, `learnedNotes.ts`, `handoff.ts`, `terminalSwitch.ts`, `watcher.ts`):
+
+- **The context pack:** the folder's instructions and memory, then the global ones, in a fixed order within the CLI's budget, written to the run's own folder and handed over the way the level note is: Claude Code as one appended system prompt file, Codex in `developer_instructions`, OpenCode as a second instructions file. The run's record starts with a line saying what it was given. The folder's own CLAUDE.md or AGENTS.md is read too: Claude Code through `--add-dir` with `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`, Codex natively, OpenCode by name in its instructions.
+- **Skills** from the folder are copied into the run folder in a plugin layout: Claude Code gets `--plugin-dir` and the Skill tool only then; Codex gets the skills' text in its developer instructions, since it can't read a skill without a command; OpenCode gets the folder and one allow rule per skill.
+- **Learned notes:** at Edit files and above, the pack tells the agent it may keep durable learnings in the workspace record's `memory/learned/`, and that folder is the only one outside the working folder the adapters allow (Claude Code `--add-dir` and the sandbox's `allowWrite`, Codex a `write` entry in the permission profile; OpenCode none yet). Claude Code's own auto memory is pointed there, or switched off at Read only, so no run writes under `~/.claude`. After the run, new notes are checked (markdown, under 4 KB, with text and nothing key-shaped); the rest goes to `learned/quarantine/`. Every run is also kept as the Mac's own record under `history/unbiase/`.
+- **Continue in Build:** an imported conversation becomes a capped handoff (the goal, what was done, the latest turns, the final answer), opened in Build through a one-time token and placed in the composer, never sent.
+- **The Terminal switch** (opt-in, Settings › Mac app › Agent data): copies `~/.claude` and `~/.codex` into `agent-data/vendors/` once and gives the two `export` lines (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`), adding them to `~/.zshrc` only on request; while on, the copies are the import sources and a watcher indexes new Terminal sessions as they are saved. Claude Code asks to sign in once more under the new folder; Codex's sign-in is copied with its folder.
+
 ## Releasing
 
 Unbiase Code ships outside the Mac App Store, as a DMG signed with our Developer ID and notarized by Apple. The App Store's sandbox would stop the coding CLIs it runs from reaching their own files and tools.
 
-- **Manifest:** `scripts/package.js` (`packagerOptions`). It sets the bundle ID `com.unbiase.code`, the category Developer Tools, macOS 12 or later, the copyright, and `ITSAppUsesNonExemptEncryption` false (HTTPS only).
+1. **Bump the version:** change `version` in `package.json` in a commit of its own. It is the app's `CFBundleShortVersionString` and the `GenflowlyDesktop/<version>` in its user agent. Versions are `major.minor.patch`, and each release must be above the last.
+2. **Release to development:** run the "Desktop app release" workflow with target `development` and `notes`, a sentence or two on what's new. Set `minimum_version` when older apps must update, for example when the runner's API changed; left empty, the minimum stays as it was.
+3. **Then production:** the same run, same version and notes, with target `production`.
+
+A version already released, one below the current release, or a minimum above the version stops the run before it builds. Otherwise it builds, signs, notarizes and checks the app, keeps the DMG and the ZIP as the run's artifact, and publishes to that stage's desktop releases bucket (`DesktopReleasesBucketName`, an output of the S3 stack):
+
+- `<version>/Unbiase Code-<version>.dmg`, the download;
+- `<version>/Unbiase Code-<version>.zip`, what the app's updater installs;
+- `releases.json` at the root, last, with the release first in its list (`scripts/manifest.js`). A failed upload therefore never offers a release.
+
+The proxy reads `releases.json`, and apps below the new version show a toast with the notes. Nothing installs until the person taps Update.
+
+- **Manifest:** `scripts/package.js` (`packagerOptions`). It sets the bundle ID `com.unbiase.code`, the category Developer Tools, macOS 13 or later, the copyright, and `ITSAppUsesNonExemptEncryption` false (HTTPS only).
 - **Entitlements:** `distribution/entitlements.mac.plist`. It has JIT only, under the hardened runtime, and no sandbox.
-- **Locally:** `npm run release`. It signs with the keychain's "Developer ID Application" identity for team FQ229A9NBM, and notarizes with an App Store Connect API key from `APPLE_API_KEY` (the .p8 path), `APPLE_API_KEY_ID` and `APPLE_API_ISSUER`. It then checks the build as Gatekeeper will: the signature, the hardened runtime, `spctl`, and the stapled tickets on the app and the DMG.
-- **CI:** the "Desktop app release" workflow, run by hand. It signs and notarizes from repository secrets and keeps the DMG as an artifact.
+- **Locally:** `npm run release`. It signs with the keychain's "Developer ID Application" identity for team FQ229A9NBM, and notarizes with an App Store Connect API key from `APPLE_API_KEY` (the .p8 path), `APPLE_API_KEY_ID` and `APPLE_API_ISSUER`. It makes the ZIP from the stapled app, then checks the build as Gatekeeper will: the signature, the hardened runtime, `spctl`, the stapled tickets on the app and the DMG, and the app the ZIP unpacks to. It publishes nothing.
+- **CI:** the "Desktop app release" workflow above. It signs and notarizes from organization secrets, and writes to the bucket with the target environment's AWS keys.
 - **Icon:** `python3 scripts/make_icon.py` remakes `assets/icon.icns` and `assets/icon.png` from the iOS app's icon.
 
 ## Signing in
@@ -111,7 +146,7 @@ To make the live-mode profile, run `npm run e2e:profile`, sign in with the dev t
 
 ### Test doubles
 
-- **Fake server** (`test/fake-server/fakeServer.ts`): every request is recorded for assertions. It serves the stub page, and can fail the nth call with a status, drop a connection, or delay.
+- **Fake server** (`test/fake-server/fakeServer.ts`): every request is recorded for assertions. It serves the stub page and the update feed (`publishRelease`), can refuse the runner's calls as too old (`requireUpdate`), and can fail the nth call with a status, drop a connection, or delay.
 - **Fake CLI** (`test/fake-cli/fake-cli.js`): replays a fixture of JSON Lines steps (print, write a file, start a child, sleep, exit). Fixtures live in `test/fake-cli/fixtures/<agent>/<scenario>.jsonl`, recorded from the real CLIs.
 - **Outside links**: `recordExternalOpens` in `test/e2e/app.ts` replaces `shell.openExternal` in the app's main process, so tests see links instead of opening a browser.
 
@@ -121,6 +156,9 @@ Switches that work only in an unpackaged app:
 
 - `GENFLOWLY_TEST_START_URL` points the window at a test page, and allows only its origin.
 - `GENFLOWLY_USER_DATA_DIR` gives the run its own profile.
+- `GENFLOWLY_TEST_UPDATER=fake` replaces Squirrel with a fake (`src/main/fakeAutoUpdater.ts`) that "downloads" after short waits and records `quitAndInstall` instead of quitting; `fake-fail` makes its download fail.
+- `GENFLOWLY_TEST_UPDATE_DELAY_MS` reads the update feed this long after launch instead of 30 s.
+- `GENFLOWLY_TEST_UPDATE_RECHECK_MS` is how long the runner waits, while the server refuses this version, before it tries again, instead of an hour.
 
 ## Layout
 

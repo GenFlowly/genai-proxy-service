@@ -9,7 +9,8 @@ import kotlinx.serialization.json.Json
 @Serializable
 private data class RequestAgentSeedManifest(
     val defaults: List<RequestAgentSeedEntry>,
-    val vendorDefaultModels: Map<String, String> = emptyMap()
+    val vendorDefaultModels: Map<String, String> = emptyMap(),
+    val vendorLowCostModels: Map<String, String> = emptyMap()
 )
 
 @Serializable
@@ -67,18 +68,34 @@ class RequestAgentSeeds {
      */
     val vendorDefaultModels: Map<com.genflowly.models.AIVendor, String> by lazy { loadVendorDefaults() }
 
-    fun loadVendorDefaults(): Map<com.genflowly.models.AIVendor, String> {
+    /**
+     * The cheapest capable model per vendor, for background work that runs on
+     * every few turns (the context snapshot) when the customer chose no model
+     * for it. Fails fast at startup when a known vendor is missing.
+     */
+    val vendorLowCostModels: Map<com.genflowly.models.AIVendor, String> by lazy { loadVendorLowCostModels() }
+
+    fun loadVendorDefaults(): Map<com.genflowly.models.AIVendor, String> =
+        vendorModels("vendorDefaultModels") { it.vendorDefaultModels }
+
+    fun loadVendorLowCostModels(): Map<com.genflowly.models.AIVendor, String> =
+        vendorModels("vendorLowCostModels") { it.vendorLowCostModels }
+
+    private fun vendorModels(
+        field: String,
+        select: (RequestAgentSeedManifest) -> Map<String, String>
+    ): Map<com.genflowly.models.AIVendor, String> {
         val manifest = json.decodeFromString<RequestAgentSeedManifest>(readResource(MANIFEST_RESOURCE))
-        val parsed = manifest.vendorDefaultModels.mapKeys { (vendorName, _) ->
+        val parsed = select(manifest).mapKeys { (vendorName, _) ->
             try {
                 com.genflowly.models.AIVendor.valueOf(vendorName)
             } catch (e: IllegalArgumentException) {
-                throw IllegalStateException("Unknown vendor '$vendorName' in vendorDefaultModels of $MANIFEST_RESOURCE", e)
+                throw IllegalStateException("Unknown vendor '$vendorName' in $field of $MANIFEST_RESOURCE", e)
             }
         }
         val missing = com.genflowly.models.AIVendor.entries.filter { it !in parsed }
         check(missing.isEmpty()) {
-            "$MANIFEST_RESOURCE vendorDefaultModels is missing vendors: $missing"
+            "$MANIFEST_RESOURCE $field is missing vendors: $missing"
         }
         return parsed
     }

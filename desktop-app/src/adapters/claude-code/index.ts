@@ -38,8 +38,9 @@ const LEVEL_ALLOWED: Record<PermissionLevel, string[]> = { read: [], edit: [], e
  * commands unsandboxed. Claude Code itself runs outside it, so its sign-in folder stays its own;
  * commands read only its shell snapshots there (shellSnapshots).
  */
-export function commandSandbox(home: string, folder: string, env: NodeJS.ProcessEnv = process.env): { sandbox: Record<string, unknown> } {
-  const reopened = [...workspaceInPersonalFolder(folder, home), shellSnapshots(home, env)];
+export function commandSandbox(home: string, folder: string, env: NodeJS.ProcessEnv = process.env, learnedDir?: string): { sandbox: Record<string, unknown> } {
+  // The learned notes folder sits inside the app's profile, which is denied, so it is read again and written.
+  const reopened = [...workspaceInPersonalFolder(folder, home), shellSnapshots(home, env), ...(learnedDir ? [learnedDir] : [])];
   return {
     sandbox: {
       enabled: true,
@@ -48,7 +49,7 @@ export function commandSandbox(home: string, folder: string, env: NodeJS.Process
       allowUnsandboxedCommands: false,
       network: { allowedDomains: COMMAND_DOMAINS },
       filesystem: {
-        allowWrite: [commandCacheFolder(home)],
+        allowWrite: [commandCacheFolder(home), ...(learnedDir ? [learnedDir] : [])],
         denyRead: [...credentialPaths(home, env), `${appProfilesPrefix(home)}*`, ...personalPaths(home)],
         allowRead: reopened,
       },
@@ -102,6 +103,41 @@ export const SERVER_SECRETS_READABLE_AT: PermissionLevel[] = ['edit_and_run'];
  */
 const ISOLATED = ['--setting-sources', '', '--strict-mcp-config', '--no-session-persistence'];
 
+/**
+ * The run's settings, as one --settings object (UA-392): the command sandbox at the run-commands
+ * level, and Claude Code's own auto memory pointed at the run's learned notes folder, or switched
+ * off when there is none, so no run of ours writes under ~/.claude/projects. --setting-sources ""
+ * leaves auto memory on, and its default folder is the person's.
+ */
+export function runSettings(start: StartOptions, home = os.homedir(), env: NodeJS.ProcessEnv = process.env): Record<string, unknown> {
+  const sandbox = start.level === 'edit_and_run' ? commandSandbox(home, start.folder, env, start.learnedDir) : {};
+  const memory = start.learnedDir && start.level !== 'read' ? { autoMemoryDirectory: start.learnedDir } : { autoMemoryEnabled: false };
+  return { ...sandbox, ...memory };
+}
+
+/**
+ * --setting-sources "" also drops the folder's own CLAUDE.md; --add-dir with this variable brings
+ * it back (and .claude/rules), without the folder's settings or skills.
+ */
+export const FOLDER_CLAUDE_MD_ENV = { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' };
+
+/** The plugin's name, so its skills show as unbiase:<skill>. */
+export const SKILLS_PLUGIN = 'unbiase';
+
+/**
+ * The run's skills as a plugin (UA-393): --setting-sources "" drops every other skill source, a
+ * plugin folder is the one that survives it, and the Skill tool is only offered when there is
+ * something to use it on.
+ */
+export function skillArgs(start: StartOptions): { tools: string; args: string[] } {
+  const base = LEVEL_FLAGS[start.level][1];
+  if (!start.skills?.names.length) return { tools: base, args: [] };
+  const plugin = path.dirname(start.skills.dir);
+  fs.mkdirSync(path.join(plugin, '.claude-plugin'), { recursive: true });
+  fs.writeFileSync(path.join(plugin, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: SKILLS_PLUGIN, description: 'Skills from the agent data folder', version: '0.0.1' }), { mode: 0o600 });
+  return { tools: `${base},Skill`, args: ['--plugin-dir', plugin] };
+}
+
 const MESSAGES: Record<AdapterErrorCode, (params: Record<string, string>) => string> = {
   CODING_AGENT_CLI_MISSING: () => `${NAME} isn't installed on this Mac. Install it (claude.com/claude-code), then try again.`,
   CODING_AGENT_CLI_SIGNED_OUT: () => `${NAME} isn't signed in on this Mac. Run "claude" in Terminal and sign in, then try again.`,
@@ -142,6 +178,20 @@ function failedRun(code: AdapterErrorCode, params: Record<string, string>): Agen
 /** Claude Code's own variables, which a person may set for it: their key, their config folder. */
 const OWN_ENV = ['ANTHROPIC_API_KEY', 'CLAUDE_CONFIG_DIR'];
 
+/** The file the level note and the context pack go in together, as one appended system prompt. */
+export const SYSTEM_PROMPT_FILE = 'claude-code.system.md';
+
+/**
+ * The appended system prompt: the level note alone as a flag, or, with a context pack, the note
+ * and the pack in one file (the two flags are one setting).
+ */
+export function systemPromptArgs(start: StartOptions): string[] {
+  if (!start.context) return ['--append-system-prompt', LEVEL_NOTES[start.level]];
+  const file = path.join(start.context.dir, SYSTEM_PROMPT_FILE);
+  fs.writeFileSync(file, `${LEVEL_NOTES[start.level]}\n\n${start.context.text}`, { mode: 0o600 });
+  return ['--append-system-prompt-file', file];
+}
+
 /** `passEnv`: more variables the CLI gets, for tests (the fake CLI's fixture). */
 export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?: readonly string[] }): Adapter {
   const passEnv = [...OWN_ENV, ...(options.passEnv ?? [])];
@@ -149,15 +199,18 @@ export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?
     const servers = start.mcp?.servers ?? [];
     // The job's servers were chosen in our app, so their tools run without asking, at any level.
     const allowed = [...LEVEL_ALLOWED[start.level], ...servers.map((s) => `mcp__${s.name}`)];
+    const skills = skillArgs(start);
     return [
     '-p', start.prompt,
     '--output-format', 'stream-json', '--verbose',
     ...ISOLATED,
-    ...LEVEL_FLAGS[start.level],
+    '--tools', skills.tools, ...LEVEL_FLAGS[start.level].slice(2),
+    ...skills.args,
     ...(allowed.length ? ['--allowedTools', allowed.join(',')] : []),
     ...(start.mcp && servers.length ? ['--mcp-config', path.join(start.mcp.dir, MCP_CONFIG_FILE)] : []),
-    ...(start.level === 'edit_and_run' ? ['--settings', JSON.stringify(commandSandbox(os.homedir(), start.folder))] : []),
-    '--append-system-prompt', LEVEL_NOTES[start.level],
+    '--settings', JSON.stringify(runSettings(start)),
+    '--add-dir', start.folder, ...(start.learnedDir && start.level !== 'read' ? [start.learnedDir] : []),
+    ...systemPromptArgs(start),
     ...(start.model ? ['--model', start.model] : []),
     ...(start.maxTurns ? ['--max-turns', String(start.maxTurns)] : []),
     ...(start.maxBudgetUsd ? ['--max-budget-usd', String(start.maxBudgetUsd)] : []),
@@ -169,6 +222,7 @@ export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?
     name: NAME,
     levelDetails: LEVEL_DETAILS,
     serverSecretsReadableAt: SERVER_SECRETS_READABLE_AT,
+    contextBudget: 24_000,
     args,
 
     async check(): Promise<CheckResult> {
@@ -187,7 +241,7 @@ export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?
       if (start.mcp?.servers.length) {
         fs.writeFileSync(path.join(start.mcp.dir, MCP_CONFIG_FILE), JSON.stringify(mcpConfig(start.mcp.servers), null, 2), { mode: 0o600 });
       }
-      const env = { ...cliEnv(searchPath, passEnv), ...(start.level === 'edit_and_run' && commandCacheEnv(os.homedir())) };
+      const env = { ...cliEnv(searchPath, passEnv), ...FOLDER_CLAUDE_MD_ENV, ...(start.level === 'edit_and_run' && commandCacheEnv(os.homedir())) };
       const cli = startCli(file, args(start), { cwd: start.folder, env });
       const parser = new ClaudeCodeParser(start.mcp?.servers ?? []);
       const queue = new EventQueue<AgentEvent>();

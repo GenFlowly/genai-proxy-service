@@ -122,6 +122,19 @@ class PurgeRepositoryTest {
     }
 
     @Test
+    fun `deleting a conversation removes its context snapshots and queued folds`() = runTest {
+        pages["${DynamoDBConstants.CONTEXT_SNAPSHOTS_TABLE}/"] = listOf(listOf(
+            mapOf("conversationId" to s("C1"), "itemKey" to s("SNAP#A3")),
+            mapOf("conversationId" to s("C1"), "itemKey" to s("PENDING#A6")),
+        ))
+
+        val deleted = repo.deleteConversation("CU1", "C1")
+
+        assertEquals(3, deleted)
+        assertEquals(listOf("SNAP#A3", "PENDING#A6"), deletedKeys(DynamoDBConstants.CONTEXT_SNAPSHOTS_TABLE).map { it.getValue("itemKey").s() })
+    }
+
+    @Test
     fun `reads ask only for the key attributes and page through every result`() = runTest {
         pages["${DynamoDBConstants.CONVERSATION_TABLE}/"] = listOf(
             listOf(mapOf("customerId" to s("CU1"), "conversationId" to s("C1"))),

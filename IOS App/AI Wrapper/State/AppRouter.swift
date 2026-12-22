@@ -25,7 +25,7 @@ final class AppRouter: ObservableObject {
     enum SettingsSection: Hashable {
         case account, privacy, blocked, deleteData
         case llmKeys, embeddingKeys, vectorDb, webSearchKey
-        case agents, memory, searchIndex, embeddingModels
+        case agents, memory, context, searchIndex, embeddingModels
         case usageLlm, usageEmbedding, usageVectorDb, usageWebSearch
         case developer
         case tools, connectors

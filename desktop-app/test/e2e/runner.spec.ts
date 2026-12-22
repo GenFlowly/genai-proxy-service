@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test';
 import fs from 'fs';
 import path from 'path';
+import { version as VERSION } from '../../package.json';
+import { parseMarker } from '../../src/main/userAgent';
 import { FakeServer, STUB_TOKEN } from '../fake-server/fakeServer';
 import { closeApp, filesContaining, launchApp, LaunchedApp, LIVE, runnerState, screenshotOnFailure } from './app';
 
@@ -51,7 +53,7 @@ test.describe('The runner, CI mode', () => {
     const { registrations } = server.runnerCalls();
     expect(registrations).toHaveLength(1);
     const body = JSON.parse(registrations[0].body);
-    expect(body).toMatchObject({ appVersion: '0.1.0' });
+    expect(body).toMatchObject({ appVersion: VERSION });
     // Every adapter the app has, each with what it found; in CI mode only Claude Code is installed.
     expect(body.adapters).toHaveLength(3);
     expect(body.adapters).toEqual(expect.arrayContaining([
@@ -61,6 +63,8 @@ test.describe('The runner, CI mode', () => {
     ]));
     expect(body.runnerId).toMatch(/^[0-9a-f-]{36}$/);
     expect(registrations[0].headers.authorization).toBe(`Bearer ${STUB_TOKEN}`);
+    // The server reads the app's version from the runner's own calls too (P-UA-25).
+    expect(parseMarker(registrations[0].headers['user-agent'])).toEqual({ version: VERSION, runnerId: body.runnerId });
     const registeredAt = registrations[0].at;
     await expect.poll(() => server.runnerCalls().heartbeats.length, {
       timeout: registeredAt + 2 * (HEARTBEAT_MS + HEARTBEAT_LATE_MS) - Date.now(),

@@ -435,6 +435,8 @@ fun Application.module() {
     // Memory-extraction reconciler: re-dispatches pending extraction work
     // (restart-lost runs, retryable failures, debounce backstops) every minute.
     get<com.genflowly.service.MemoryExtractionService>().startPendingReconciler()
+    // Context-snapshot reconciler: runs folds a restart or a failure left queued.
+    get<com.genflowly.service.ContextSnapshotService>().startPendingReconciler()
     // Vector retry sweep: re-embeds conversation exchanges and memories whose
     // embed never reached the vector DB, with backoff.
     get<com.genflowly.service.VectorRetryService>().start()
@@ -445,6 +447,8 @@ fun Application.module() {
     get<com.genflowly.service.ProfileEmailLowerBackfill>().start()
     // One-time: accountClass (BYOK or PAYGO) on profiles written before classes existed.
     get<com.genflowly.service.CustomerClassBackfill>().start()
+    // The Mac app's release manifest, loaded in the background before the first runner asks.
+    val desktopReleases = get<com.genflowly.service.DesktopReleaseService>().also { it.start() }
     val exchangeSideEffects = get<com.genflowly.service.ExchangeSideEffects>()
     val unifiedSearchService = get<com.genflowly.service.UnifiedSearchService>()
 
@@ -455,5 +459,5 @@ fun Application.module() {
     val usageSummaryService = get<com.genflowly.service.UsageSummaryService>()
     val usageRateCardRepository = get<com.genflowly.repository.UsageRateCardRepository>()
     val accountDeletionService = get<com.genflowly.service.AccountDeletionService>()
-    configureRouting(generationOrchestrator, runsClient, customerProfileService, customerCredentialsService, instructionService, conversationService, conversationManagementService, aiModelsService, graphService, attachmentService, voiceSessionService, notesService, developerApiKeyService, systemApiKeyService, modelCatalogService, requestAgentMapAdminService, customerRequestAgentMapService, memoryService, instructionUsageService, exchangeSideEffects, unifiedSearchService, vendorAllowlistService, customerToolsService, connectorsService, projectService, usageSummaryService, usageRateCardRepository, accountDeletionService, get<com.genflowly.service.ConversationIndexingService>(), get<com.genflowly.service.ContentReportService>(), get<com.genflowly.service.BlockService>(), get<com.genflowly.service.HelperService>(), get<com.genflowly.service.AgentSpecService>(), get<com.genflowly.service.ProviderStatsService>(), appConfig, get<com.genflowly.service.VersioningService>(), get<com.genflowly.repository.AgentTestRunRepository>(), get<com.genflowly.repository.ActivityDetailRepository>(), get<com.genflowly.providers.CodingJobsClient>(), get<com.genflowly.service.CodingPreferenceService>(), get<com.genflowly.repository.CodingAuditRepository>(), get<com.genflowly.service.LocalMcpServerService>(), get<com.genflowly.activity.admin.AdminGuard>(), get<com.genflowly.service.CacheVersionService>(), customerAccounts = get(), paygoCaps = get(), customerUsage = get())
+    configureRouting(generationOrchestrator, runsClient, customerProfileService, customerCredentialsService, instructionService, conversationService, conversationManagementService, aiModelsService, graphService, attachmentService, voiceSessionService, notesService, developerApiKeyService, systemApiKeyService, modelCatalogService, requestAgentMapAdminService, customerRequestAgentMapService, memoryService, instructionUsageService, exchangeSideEffects, unifiedSearchService, vendorAllowlistService, customerToolsService, connectorsService, projectService, usageSummaryService, usageRateCardRepository, accountDeletionService, get<com.genflowly.service.ConversationIndexingService>(), get<com.genflowly.service.ContentReportService>(), get<com.genflowly.service.BlockService>(), get<com.genflowly.service.HelperService>(), get<com.genflowly.service.AgentSpecService>(), get<com.genflowly.service.ProviderStatsService>(), appConfig, get<com.genflowly.service.VersioningService>(), get<com.genflowly.repository.AgentTestRunRepository>(), get<com.genflowly.repository.ActivityDetailRepository>(), get<com.genflowly.providers.CodingJobsClient>(), get<com.genflowly.service.CodingPreferenceService>(), get<com.genflowly.repository.CodingAuditRepository>(), get<com.genflowly.service.LocalMcpServerService>(), get<com.genflowly.activity.admin.AdminGuard>(), get<com.genflowly.service.CacheVersionService>(), customerAccounts = get(), paygoCaps = get(), customerUsage = get(), desktopReleases = desktopReleases)
 }

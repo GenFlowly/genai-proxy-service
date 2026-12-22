@@ -31,4 +31,10 @@ enum class GenerationMessage(override val english: String) : ServerMessage {
     GENERATION_TOOL_RESULT_IMAGE_NOT_OWNED("Tool result image s3Key does not belong to the authenticated customer"),
     GENERATION_TEST_RUN_NEEDS_AGENT("testRun needs an agentId."),
     GENERATION_TEST_RUN_IN_CONVERSATION("A test run can't continue a conversation."),
+    GENERATION_CONTEXT_SUMMARIZE_AT_INVALID("Summarize at must be one of {choices} percent."),
+    GENERATION_CONTEXT_TURNS_PER_SNAPSHOT_INVALID("Turns per snapshot must be between {min} and {max}."),
+    GENERATION_CONTEXT_SNAPSHOT_SIZE_INVALID("Snapshot size must be one of {choices}."),
+    GENERATION_CONTEXT_REBUILD_EVERY_INVALID("Rebuild every must be between {min} and {max} snapshots."),
+    GENERATION_CONTEXT_SNAPSHOT_MODEL_NO_KEY("The snapshot model needs a {vendor} key. Add one, or pick a model from a vendor you have a key for."),
+    GENERATION_MESSAGE_TOO_LARGE_FOR_MODEL("This message is too long for {model} to read at once. Shorten it or attach less."),
 }

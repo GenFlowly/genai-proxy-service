@@ -7,8 +7,10 @@ conversation and note hit is checked against its DynamoDB row, the source
 of truth, before it can reach a prompt. Email has no source table and
 passes through.
 """
+import hashlib
 import logging
 import os
+import re
 import time
 from typing import Optional
 
@@ -62,15 +64,16 @@ def _batch_get(dynamodb, table: str, keys: list[dict], projection: str, names: d
     return items
 
 
-def _visible_conversations(dynamodb, customer_id: str, keys: set[str]) -> set[str]:
+def _visible_conversations(dynamodb, customer_id: str, keys: set[str]) -> dict[str, str]:
+    """Visible conversation ids and their titles ("" when untitled)."""
     if not keys:
-        return set()
+        return {}
     rows = _batch_get(
         dynamodb, CONVERSATION_TABLE_NAME,
         [{"customerId": customer_id, "conversationId": key} for key in sorted(keys)],
-        "#id, #archived", {"#id": "conversationId", "#archived": "archivedAt"},
+        "#id, #archived, #title", {"#id": "conversationId", "#archived": "archivedAt", "#title": "title"},
     )
-    return {row["conversationId"] for row in rows if not row.get("archivedAt")}
+    return {row["conversationId"]: row.get("title") or "" for row in rows if not row.get("archivedAt")}
 
 
 def _visible_notes(dynamodb, customer_id: str, keys: set[str]) -> set[str]:
@@ -84,11 +87,62 @@ def _visible_notes(dynamodb, customer_id: str, keys: set[str]) -> set[str]:
     return {row["noteKey"] for row in rows if row.get("is_delete") is not True}
 
 
+_WHITESPACE = re.compile(r"\s+")
+
+
+def _text_hash(result: dict) -> Optional[str]:
+    text = _WHITESPACE.sub(" ", str((result.get("entity") or {}).get("note_value") or "")).strip().lower()
+    return hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None
+
+
+def unique_texts(results: list[dict]) -> list[dict]:
+    """One hit per text: a fork's copy of an exchange is indexed under its own
+    ids next to the original, so the same chunk can come back twice. The
+    best-scoring copy stays, in its place; hits without text are kept."""
+    best: dict[str, dict] = {}
+    for result in results:
+        key = _text_hash(result)
+        if key is not None and (key not in best or result.get("distance", 0.0) > best[key].get("distance", 0.0)):
+            best[key] = result
+    kept = [result for result in results if (key := _text_hash(result)) is None or best[key] is result]
+    if len(kept) < len(results):
+        logger.info("Knowledge search: dropped %d hit(s) repeating another hit's text", len(results) - len(kept))
+    return kept
+
+
+def conversation_lineage(customer_id: str, conversation_id: str, dynamodb=None, max_depth: int = 10) -> list[str]:
+    """The conversation and the conversations it was forked from, nearest
+    first, as far as they are the customer's own (the vector rows of another
+    owner's conversation are in that owner's partition anyway)."""
+    dynamodb = dynamodb or _resource()
+    lineage = [conversation_id]
+    table = dynamodb.Table(CONVERSATION_TABLE_NAME)
+    current = conversation_id
+    while len(lineage) <= max_depth:
+        row = table.get_item(
+            Key={"customerId": customer_id, "conversationId": current},
+            ProjectionExpression="#parent",
+            ExpressionAttributeNames={"#parent": "parentConversationId"},
+        ).get("Item") or {}
+        parent = row.get("parentConversationId")
+        if not parent or parent in lineage:
+            break
+        lineage.append(parent)
+        current = parent
+    return lineage
+
+
 def visible_results(customer_id: str, results: list[dict], dynamodb=None) -> list[dict]:
     """The hits whose conversation or note still exists, belongs to the
-    customer and isn't archived or soft-deleted. A conversation or note hit
-    without its key is dropped: it can't be checked. Raises when DynamoDB
-    can't answer, so nothing unchecked is returned."""
+    customer and isn't archived or soft-deleted, one per text (unique_texts).
+    A conversation or note hit without its key is dropped: it can't be
+    checked. Raises when DynamoDB can't answer, so nothing unchecked is
+    returned.
+
+    A conversation hit comes back with its conversation's title as
+    "conversation_title" (its chunks carry none), read in the same request,
+    so a citation of it can be named."""
+    results = unique_texts(results)
     typed = [(result, *_source_key(result)) for result in results]
     if all(data_type not in ("conversation", "notes") for _, data_type, _ in typed):
         return results
@@ -100,8 +154,10 @@ def visible_results(customer_id: str, results: list[dict], dynamodb=None) -> lis
         "conversation": _visible_conversations(dynamodb, customer_id, conversation_keys),
         "notes": _visible_notes(dynamodb, customer_id, note_keys),
     }
+    titles = visible["conversation"]
     kept = [
-        result for result, data_type, key in typed
+        {**result, "conversation_title": titles[key]} if data_type == "conversation" and titles[key] else result
+        for result, data_type, key in typed
         if data_type not in visible or key in visible[data_type]
     ]
     if len(kept) < len(results):

@@ -360,29 +360,44 @@ def _recall_episodic(
     return [{"memory": recallable_by_key[key], "score": score} for key, score in ranked]
 
 
-def _render_block(core: list[dict], max_memories: int, recalled: list[dict]) -> str:
+def _render_core(core: list[dict], max_memories: int) -> str:
     """CORE section in the exact block format the Kotlin layer used to inject
-    (kept for continuity), followed by the per-message EPISODIC recall section."""
-    sections = []
+    (kept for continuity)."""
     shown = core[:max_memories]
-    if shown:
-        lines = [
-            "## What you know about this user",
-            "Learned from earlier conversations and notes; apply when relevant, "
-            "never claim the user just told you:",
-        ]
-        lines.extend(f"- {m['text']}" for m in shown)
-        sections.append("\n".join(lines))
-    if recalled:
-        lines = [
-            "## Possibly relevant background for this message",
-            "Recalled from what you learned earlier because it looks related to "
-            "the current message. It may be stale or off-topic — use only what "
-            "actually applies, and never claim the user just told you:",
-        ]
-        lines.extend(f"- {r['memory']['text']}" for r in recalled)
-        sections.append("\n".join(lines))
-    return "\n\n".join(sections)
+    if not shown:
+        return ""
+    lines = [
+        "## What you know about this user",
+        "Learned from earlier conversations and notes; apply when relevant, "
+        "never claim the user just told you:",
+    ]
+    lines.extend(f"- {m['text']}" for m in shown)
+    return "\n".join(lines)
+
+
+def _render_recalled(recalled: list[dict]) -> str:
+    """The per-message EPISODIC recall section."""
+    if not recalled:
+        return ""
+    lines = [
+        "## Possibly relevant background for this message",
+        "Recalled from what you learned earlier because it looks related to "
+        "the current message. It may be stale or off-topic — use only what "
+        "actually applies, and never claim the user just told you:",
+    ]
+    lines.extend(f"- {r['memory']['text']}" for r in recalled)
+    return "\n".join(lines)
+
+
+def _render_block(core: list[dict], max_memories: int, recalled: list[dict]) -> str:
+    """The CORE section followed by the EPISODIC recall section."""
+    return "\n\n".join(s for s in (_render_core(core, max_memories), _render_recalled(recalled)) if s)
+
+
+def _core_order(item: dict) -> str:
+    """Newest-created first. Creation time, not last edit: editing a memory
+    must not reorder the block, or the cached prompt behind it misses."""
+    return item.get("createdAt") or item.get("updatedAt") or ""
 
 
 def memory(node_id: Optional[str] = None):
@@ -390,7 +405,12 @@ def memory(node_id: Optional[str] = None):
     Factory: the MEMORY primitive — no model call. Loads what is known about
     the customer and writes the rendered block to state:
 
-      - memories_block: appended to the response node's persona (system prompt)
+      - memories_block: both sections, for the activity log
+      - core_memories_block: the CORE section, appended to the response
+        node's persona (system prompt); stable across turns
+      - recalled_memories_block: the EPISODIC section, which changes per
+        message, so the response node sends it with the current message
+        instead (after the cached prefix)
       - scratch["memories"]: usable as {memories} in any later node's templates
       - scratch["memory_stats"]: {"core": n, "recalled": n} for the activity log's memory step
 
@@ -460,7 +480,7 @@ def memory(node_id: Optional[str] = None):
         project_id = (state.get("memory_context") or {}).get("project_id")
         here = [(i, kind) for i in memories if i.get("text") and (kind := kind_here(i, project_id))]
         core = [i for i, kind in here if kind == "CORE"]
-        core.sort(key=lambda i: i.get("updatedAt", ""), reverse=True)
+        core.sort(key=_core_order, reverse=True)
         overflow_core = [i for i in core[max_memories:] if i.get("memoryId")]
         if overflow_core:
             # Past the cap, CORE stops being "always injected". Don't let it
@@ -525,6 +545,8 @@ def memory(node_id: Optional[str] = None):
             memory_stats["core_overflow"] = len(overflow_core)
         return {
             "memories_block": block,
+            "core_memories_block": _render_core(core, max_memories),
+            "recalled_memories_block": _render_recalled(recalled),
             "scratch": {
                 "memories": block,
                 "memory_stats": memory_stats,

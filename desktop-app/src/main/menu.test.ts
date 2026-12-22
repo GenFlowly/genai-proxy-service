@@ -1,5 +1,14 @@
 import { loadErrorPage } from './loadError';
 import { buildMenuTemplate, GO_PAGES, SETTINGS_PATH, SUPPORT_URL } from './menu';
+import type { UpdateState } from './updater';
+
+const V = { currentVersion: '0.1.0' };
+
+type Item = { id?: string; label?: string; role?: string; type?: string; enabled?: boolean; click?: () => void };
+
+function appSubmenu(state: UpdateState, act = jest.fn(), showRequired = jest.fn()): Item[] {
+  return buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, jest.fn(), { state, act, showRequired })[0].submenu as Item[];
+}
 
 describe('buildMenuTemplate', () => {
   it('has the standard Mac menus', () => {
@@ -41,6 +50,44 @@ describe('buildMenuTemplate', () => {
     for (const item of items) item.click();
     expect(openPage.mock.calls).toEqual([['/chat'], ['/build'], ['/memory'], ['/agents'], ['/instructions']]);
     expect(GO_PAGES.map((page) => page.path)).toEqual(['/chat', '/build', '/memory', '/agents', '/instructions']);
+  });
+
+  it('puts Check for Updates… right after About, and nothing more while there is no update', () => {
+    const act = jest.fn();
+    const app = appSubmenu({ kind: 'idle', ...V }, act);
+    expect(app.map((i) => i.role ?? i.label ?? i.type).slice(0, 3)).toEqual(['about', 'Check for Updates…', 'separator']);
+    const check = app.find((i) => i.id === 'check-for-updates')!;
+    check.click!();
+    expect(act.mock.calls).toEqual([['check']]);
+    expect(appSubmenu({ kind: 'up-to-date', ...V }).some((i) => i.id === 'update')).toBe(false);
+  });
+
+  it.each<[UpdateState, string, boolean, string | null]>([
+    [{ kind: 'available', ...V, version: '0.10.0', notes: '', dismissed: true }, 'Update to 0.10.0…', true, 'update'],
+    [{ kind: 'downloading', ...V, version: '0.10.0' }, 'Downloading 0.10.0…', false, null],
+    [{ kind: 'ready', ...V, version: '0.10.0', afterJob: true, onQuit: false }, 'Restart to Update', true, 'restart'],
+    [{ kind: 'failed', ...V, version: '0.10.0', dismissed: true }, 'Retry the update to 0.10.0…', true, 'retry'],
+  ])('%j: the app menu offers "%s" after Check for Updates…', (state, label, enabled, action) => {
+    const act = jest.fn();
+    const app = appSubmenu(state, act);
+    expect(app.map((i) => i.role ?? i.label ?? i.type).slice(0, 4)).toEqual(['about', 'Check for Updates…', label, 'separator']);
+    const item = app.find((i) => i.id === 'update')!;
+    expect(item.enabled ?? true).toBe(enabled);
+    item.click?.();
+    expect(act.mock.calls).toEqual(action ? [[action]] : []);
+  });
+
+  it('while an update is required, Update and Restart… opens its dialog, which asks first', () => {
+    const act = jest.fn();
+    const showRequired = jest.fn();
+    for (const flags of [{ downloading: false, failed: false }, { downloading: true, failed: false }, { downloading: false, failed: true }]) {
+      const app = appSubmenu({ kind: 'update-required', ...V, minimumVersion: '0.2.0', version: '0.2.1', ...flags }, act, showRequired);
+      const item = app.find((i) => i.id === 'update')!;
+      expect(item.label).toBe('Update and Restart…');
+      item.click!();
+    }
+    expect(showRequired).toHaveBeenCalledTimes(3);
+    expect(act).not.toHaveBeenCalled();
   });
 
   it('opens support in the default browser from Help', () => {

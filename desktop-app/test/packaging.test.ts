@@ -23,6 +23,7 @@ const packaging = require('../scripts/package.js') as {
 const release = require('../scripts/release.js') as {
   pickIdentity(output: string, team?: string): string | null;
   notarizeCredentials(env: Record<string, string | undefined>): Record<string, string> | null;
+  releaseFiles(version?: string): { zip: string; dmg: string };
 };
 const { version } = require('../package.json') as { version: string };
 /* eslint-enable @typescript-eslint/no-require-imports */
@@ -96,6 +97,16 @@ describe('what goes in the app', () => {
 
   it.each(['/dist/main/main.js', '/package.json', '/assets/icon.png', '/node_modules/x/index.js'])('keeps %s', (file) => {
     expect(ignored(file)).toBe(false);
+  });
+});
+
+describe("the release's files", () => {
+  it('are named by version, the ZIP the updater installs and the DMG people download', () => {
+    expect(release.releaseFiles('0.2.1')).toEqual({ zip: 'Unbiase Code-0.2.1.zip', dmg: 'Unbiase Code-0.2.1.dmg' });
+  });
+
+  it("default to package.json's version", () => {
+    expect(release.releaseFiles()).toEqual({ zip: `Unbiase Code-${version}.zip`, dmg: `Unbiase Code-${version}.dmg` });
   });
 });
 

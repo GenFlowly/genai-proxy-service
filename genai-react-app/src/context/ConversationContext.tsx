@@ -41,6 +41,11 @@ export interface AppConversationContext extends IConversationContext {
     conversationSpace: Space | null
     /** The server kept the conversation's messages back: a build conversation outside the Mac app. */
     contentWithheld: boolean
+    /**
+     * Puts text into the composer, unsent: the prompt of the block the composer edits (the last
+     * one not yet resolved). Nothing happens when every block is resolved.
+     */
+    setDraftPrompt: (prompt: string) => void
 }
 
 const ConversationContext = createContext<AppConversationContext | undefined>(undefined)
@@ -181,12 +186,14 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
     const navigate = useNavigate()
     // The page's space. A turn's whole run reads the one of the render it
     // started from, so its navigations stay on that page.
-    const { pathname } = useLocation()
+    const { pathname, state: locationState } = useLocation()
     const space = spaceOf(pathname)
     const spaceRef = useRef(space)
     spaceRef.current = space
     const pathnameRef = useRef(pathname)
     pathnameRef.current = pathname
+    const locationStateRef = useRef(locationState)
+    locationStateRef.current = locationState
 
     // The agent the page's chats run: Chat's pick (null follows the server's
     // default), or on Build the Code agent its picker shows, out of the agents
@@ -513,7 +520,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 // The page showed none of its own: its Chat or Build link opens a new chat
                 if (onOtherPage) forgetConversationPath(spaceRef.current)
                 if (onOtherPage && isDesktopApp(navigator.userAgent)) {
-                    navigate(spacePath(loadedSpace, data.conversationId), { replace: true })
+                    // Keeps what the navigation asked for, e.g. a cited reply to show
+                    navigate(spacePath(loadedSpace, data.conversationId), { replace: true, state: locationStateRef.current })
                 }
                 setConversationId(data.conversationId)
                 setConversationSpace(loadedSpace)
@@ -806,6 +814,13 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
     const updatePromptInConversationBlock = useCallback((conversationBlockId: string, prompt: string) => {
         updateConversationBlock(conversationBlockId, { prompt })
     }, [updateConversationBlock])
+
+    const setDraftPrompt = useCallback((prompt: string) => {
+        setConversationBlockList(prev => {
+            const index = prev.map(block => block.status !== 'resolved' && !block.isLoading).lastIndexOf(true)
+            return index < 0 ? prev : prev.map((block, i) => (i === index ? { ...block, prompt } : block))
+        })
+    }, [])
 
     const validateAndPrepareGeneration = (id: string, overridePrompt?: string, selectedMessageId?: string | null) => {
         const conversationBlock = conversationBlockList.find(c => c.conversationBlockId === id)
@@ -1614,6 +1629,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         addNewConversationBlock,
         addNewConversationBlockWithId,
         updateResponseInConversationBlock: updatePromptInConversationBlock,
+        setDraftPrompt,
         generateResponses: generateResponsesStable,
         generateResponsesStream: generateResponsesStreamStable,
         stopGenerating,
@@ -1643,6 +1659,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         addNewConversationBlock,
         addNewConversationBlockWithId,
         updatePromptInConversationBlock,
+        setDraftPrompt,
         generateResponsesStable,
         generateResponsesStreamStable,
         stopGenerating,

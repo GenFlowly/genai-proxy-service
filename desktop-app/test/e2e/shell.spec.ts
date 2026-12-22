@@ -1,4 +1,5 @@
 import { expect, Page, test } from '@playwright/test';
+import { version as VERSION } from '../../package.json';
 import { parseMarker } from '../../src/main/userAgent';
 import { FakeServer, STUB_TOKEN } from '../fake-server/fakeServer';
 import { clickMenuItem, closeApp, externalOpens, launchApp, LaunchedApp, LIVE, recordExternalOpens, runnerState, screenshotOnFailure, windowTitled } from './app';
@@ -58,9 +59,11 @@ test.describe('Mac app shell, CI mode', () => {
     expect(bridge).toEqual({
       version: 2,
       calls: [
-        'agentDataSources', 'agentDataSummary', 'cancelImport', 'changeFolder', 'deleteNote', 'folderNotes', 'folders', 'forgetFolder', 'forgetLocalSecret',
-        'importAgentData', 'importStatus', 'importedConversation', 'importedConversations', 'localSecrets', 'mcpProposals', 'planRemoveOriginals', 'removeImported',
-        'removeOriginals', 'revealAgentData', 'setLocalSecret', 'testLocalServer',
+        'addTerminalSwitchToShell', 'adoptProposalSecrets', 'agentDataSources', 'agentDataSummary', 'agentDataVersion', 'cancelImport', 'changeFolder',
+        'continueInBuild', 'deleteNote', 'folderNotes', 'folders', 'forgetFolder', 'forgetLocalSecret', 'importAgentData', 'importStatus',
+        'importedConversation', 'importedConversations', 'localSecrets', 'mcpProposals', 'onUpdate', 'planRemoveOriginals', 'removeImported', 'removeOriginals',
+        'removeTerminalSwitchFromShell', 'revealAgentData', 'setLocalSecret', 'setTerminalSwitch', 'takeHandoff', 'terminalSwitch', 'testLocalServer',
+        'updateAction', 'updateState',
       ],
       frozen: true,
     });
@@ -238,7 +241,7 @@ test.describe('Mac app shell, CI mode', () => {
     const ping = server.requestsTo('/api/ping')[0];
     expect(ping.headers.authorization).toBe(`Bearer ${STUB_TOKEN}`);
     const marker = parseMarker(ping.headers['user-agent']);
-    expect(marker?.version).toBe('0.1.0');
+    expect(marker?.version).toBe(VERSION);
     expect(marker?.runnerId).toMatch(/^[0-9a-f-]{36}$/);
     expect(ping.headers['user-agent']).not.toMatch(/Electron\//);
   });

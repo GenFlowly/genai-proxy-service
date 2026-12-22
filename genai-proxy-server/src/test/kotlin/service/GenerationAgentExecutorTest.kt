@@ -210,6 +210,51 @@ class GenerationAgentExecutorTest {
     }
 
     @Test
+    fun `an action on the customer's own model setting, left unset, runs on the primary vendor's low-cost model`() = runTest {
+        primary(AIVendor.OPENAI, key = "key-o", chatModel = "gpt-5.6-sol")
+        coEvery {
+            retrievalClient.executeAgentGraph(
+                graphId = any(), customerId = any(), variables = any(),
+                llmCredentials = mapOf("openai_api_key" to "key-o"),
+                llmProvider = "openai", llmModel = "gpt-5.4-nano", llmMaxTokens = 900,
+                modelType = any(), modelName = any(), responseSchema = any(),
+                requestSource = any(), durable = any()
+            )
+        } returns graphResult("ok")
+
+        val out = executor.executeDetailedOnModel(
+            agent = agent(AIConfig(AIVendor.OPENAI, "gpt-5.6-sol")), variables = emptyMap(), customerId = "CU1",
+            operationName = "context_snapshot", responseSchema = null, model = null, maxTokens = 900
+        ) { it }
+
+        assertEquals("gpt-5.4-nano", out.model)
+        assertEquals("ok", out.value)
+    }
+
+    @Test
+    fun `an action on the customer's own model setting runs on the chosen model with that vendor's key`() = runTest {
+        primary(AIVendor.OPENAI)
+        coEvery { credentials.getCustomerApiKeyForVendor(AIVendor.GEMINI, "CU1") } returns "key-g"
+        coEvery {
+            retrievalClient.executeAgentGraph(
+                graphId = any(), customerId = any(), variables = any(),
+                llmCredentials = mapOf("gemini_api_key" to "key-g"),
+                llmProvider = "gemini", llmModel = "gemini-2.5-flash", llmMaxTokens = any(),
+                modelType = any(), modelName = any(), responseSchema = any(),
+                requestSource = any(), durable = any()
+            )
+        } returns graphResult("ok")
+
+        val out = executor.executeDetailedOnModel(
+            agent = agent(), variables = emptyMap(), customerId = "CU1", operationName = "context_snapshot",
+            responseSchema = null, model = AIConfig(AIVendor.GEMINI, "gemini-2.5-flash"), maxTokens = null
+        ) { it }
+
+        assertEquals(AIVendor.GEMINI, out.vendor)
+        assertEquals("gemini-2.5-flash", out.model)
+    }
+
+    @Test
     fun `a primary with no known model degrades to empty output`() = runTest {
         primary(AIVendor.of("groq"), chatModel = null)
 

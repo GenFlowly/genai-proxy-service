@@ -490,12 +490,217 @@
     },
     {
       "type": "row",
+      "title": "Prompt cache",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 34,
+        "w": 24,
+        "h": 1
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Prompt cache read share by vendor (answering step)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROM}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 35,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          },
+          "unit": "percentunit"
+        },
+        "overrides": [
+          {
+            "__schemeRef": "status-color-scheme",
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "__schemeRef": "status-color-scheme",
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "yellow"
+                }
+              }
+            ]
+          },
+          {
+            "__schemeRef": "status-color-scheme",
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (vendor) (increase(llm_answer_cache_tokens_total{app=~\".*-development\", direction=\"cache_read\"}[$__rate_interval])) / sum by (vendor) (increase(llm_answer_cache_tokens_total{app=~\".*-development\", direction=\"input\"}[$__rate_interval]))",
+          "legendFormat": "{{vendor}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROM}"
+          },
+          "refId": "A"
+        }
+      ],
+      "description": "Share of the answering step's input tokens read from the vendor's prompt cache."
+    },
+    {
+      "type": "timeseries",
+      "title": "Prompt cache read share by recalled memories (answering step)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROM}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 35,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          },
+          "unit": "percentunit"
+        },
+        "overrides": [
+          {
+            "__schemeRef": "status-color-scheme",
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "__schemeRef": "status-color-scheme",
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "yellow"
+                }
+              }
+            ]
+          },
+          {
+            "__schemeRef": "status-color-scheme",
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (recalled) (increase(llm_answer_cache_tokens_total{app=~\".*-development\", direction=\"cache_read\"}[$__rate_interval])) / sum by (recalled) (increase(llm_answer_cache_tokens_total{app=~\".*-development\", direction=\"input\"}[$__rate_interval]))",
+          "legendFormat": "recalled={{recalled}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROM}"
+          },
+          "refId": "A"
+        }
+      ],
+      "description": "The same share, split by whether recalled memories were sent with the message."
+    },
+    {
+      "type": "row",
       "title": "Vendor: $vendor",
       "collapsed": true,
       "repeat": "vendor",
       "gridPos": {
         "x": 0,
-        "y": 34,
+        "y": 43,
         "w": 24,
         "h": 1
       },
@@ -509,7 +714,7 @@
           },
           "gridPos": {
             "x": 0,
-            "y": 35,
+            "y": 44,
             "w": 12,
             "h": 8
           },
@@ -607,7 +812,7 @@
           },
           "gridPos": {
             "x": 0,
-            "y": 43,
+            "y": 52,
             "w": 12,
             "h": 8
           },
@@ -705,7 +910,7 @@
           },
           "gridPos": {
             "x": 0,
-            "y": 51,
+            "y": 60,
             "w": 12,
             "h": 8
           },
@@ -804,7 +1009,7 @@
           },
           "gridPos": {
             "x": 0,
-            "y": 59,
+            "y": 68,
             "w": 12,
             "h": 8
           },
@@ -902,7 +1107,7 @@
           },
           "gridPos": {
             "x": 0,
-            "y": 67,
+            "y": 76,
             "w": 12,
             "h": 8
           },
@@ -1000,7 +1205,7 @@
           },
           "gridPos": {
             "x": 0,
-            "y": 75,
+            "y": 84,
             "w": 12,
             "h": 8
           },

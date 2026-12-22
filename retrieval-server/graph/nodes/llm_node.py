@@ -27,6 +27,7 @@ from graph.ask_user_tool import ASK_USER_INSTRUCTION, ASK_USER_TOOL
 from graph.llm_factory import THINKING_LEVELS, get_llm, thinking_level_for_asking
 from graph.messages import CodedMessage
 from graph.model_capabilities import supports_structured_output
+from graph.reply_footer import with_reply_footer
 from graph.reply_text import reply_text
 from graph.image_normalize import ImageLimits, ImageNormalizationError, limits_for_request, max_images_for_request
 from graph.s3_images import image_data_url
@@ -523,7 +524,95 @@ def _history_ai_message(content: str, tool_calls: list, cache: bool) -> AIMessag
         {"name": c.get("name", ""), "args": c.get("args") or {}, "id": c.get("id", ""), "type": "tool_call"}
         for c in tool_calls
     ]
+    if cache and content:
+        return AIMessage(
+            content=[{"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}],
+            tool_calls=normalized,
+        )
     return AIMessage(content=content or "", tool_calls=normalized)
+
+
+def _with_cache_marker(message):
+    """The message with an Anthropic cache marker on its last content block,
+    or None when it has no content to carry one (an assistant turn that only
+    calls tools)."""
+    content = message.content
+    if isinstance(content, str):
+        if not content:
+            return None
+        blocks = [{"type": "text", "text": content}]
+    elif isinstance(content, list) and content:
+        blocks = [dict(b) if isinstance(b, dict) else {"type": "text", "text": str(b)} for b in content]
+    else:
+        return None
+    blocks[-1] = {**blocks[-1], "cache_control": {"type": "ephemeral"}}
+    return message.model_copy(update={"content": blocks})
+
+
+def _mark_newest(messages: list) -> None:
+    """Puts a cache marker on the newest message (the current turn, or the
+    last tool result once a tool loop runs), so each round of a turn reads the
+    rounds before it from the cache instead of paying for them again. With the
+    system prompt's and the last history turn's markers that makes three of
+    Anthropic's four."""
+    for i in range(len(messages) - 1, 0, -1):
+        if isinstance(messages[i], SystemMessage):
+            continue
+        marked = _with_cache_marker(messages[i])
+        if marked is not None:
+            messages[i] = marked
+            return
+
+
+# The recalled memories travel inside the current user message, wrapped in this
+# tag; the activity log strips it to show the person's own words as the prompt.
+RECALLED_MEMORIES_TAG = "recalled_memories"
+_RECALLED_MEMORIES_RE = re.compile(
+    rf"^<{RECALLED_MEMORIES_TAG}>\n.*?\n</{RECALLED_MEMORIES_TAG}>\n\n", re.DOTALL
+)
+
+
+def with_recalled_memories(text: str, block: str) -> str:
+    """The current message's text with the recalled memories in front. They
+    change with every message, so they ride here, after the cached prefix,
+    rather than in the system prompt; the proxy stores the person's text alone,
+    so later turns' history never carries them."""
+    if not block:
+        return text
+    return (
+        f"<{RECALLED_MEMORIES_TAG}>\n"
+        "Added by the app, not written by the user.\n"
+        f"{block}\n"
+        f"</{RECALLED_MEMORIES_TAG}>\n\n{text}"
+    )
+
+
+def strip_recalled_memories(text: str) -> tuple[str, bool]:
+    """(text without a leading recalled-memories block, whether it had one)."""
+    stripped, n = _RECALLED_MEMORIES_RE.subn("", text or "", count=1)
+    return stripped, bool(n)
+
+
+def count_answer_cache(usage: dict, provider: str, recalled: bool) -> None:
+    """The answering call's input and cache-read tokens, by vendor and by
+    whether recalled memories rode on the message: the prompt-cache read share
+    panel divides the two."""
+    labels = {"vendor": provider, "recalled": "yes" if recalled else "no"}
+    if usage.get("input_tokens"):
+        count("llm_answer_cache_tokens_total", usage["input_tokens"], direction="input", **labels)
+    if usage.get("cache_read_tokens"):
+        count("llm_answer_cache_tokens_total", usage["cache_read_tokens"], direction="cache_read", **labels)
+
+
+def memory_parts(state: dict) -> tuple[str, str]:
+    """(core block for the system prompt, recalled block for the current
+    message). A checkpoint written before the MEMORY node split its block has
+    only memories_block; that keeps riding on the persona as it did."""
+    core = state.get("core_memories_block")
+    recalled = state.get("recalled_memories_block")
+    if core is None and recalled is None:
+        return state.get("memories_block") or "", ""
+    return core or "", recalled or ""
 
 
 async def _tool_messages(tool_results: list, provider: str, limits: ImageLimits | None = None) -> list:
@@ -1062,10 +1151,11 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         if is_response_node:
             own_prompt = (config.get("system_prompt") or "").strip()
             system_prompt = own_prompt or state.get("request_system_prompt") or "You are a helpful assistant."
-            # Learned user memories (MEMORY node) ride on the persona.
-            memories_block = state.get("memories_block")
-            if memories_block:
-                system_prompt = f"{system_prompt}\n\n{memories_block}"
+            # Learned user memories (MEMORY node): the core ones ride on the
+            # persona; the recalled ones go with the current message (below).
+            core_memories, recalled_memories = memory_parts(state)
+            if core_memories:
+                system_prompt = f"{system_prompt}\n\n{core_memories}"
             # Harness scaffolding (agent-loop discipline: planning, tool use,
             # delegation, stop conditions) PRECEDES the customer persona — the
             # persona says who the agent is, the harness says how it works.
@@ -1113,6 +1203,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                 system_prompt += f"\n\n{_KNOWLEDGE_CITATION_INSTRUCTION}"
         else:
             system_prompt = config.get("system_prompt", "You are a helpful assistant.")
+            recalled_memories = ""
         if not tools_off and ASK_USER_TOOL in step_tool_names:
             system_prompt += f"\n\n{ASK_USER_INSTRUCTION}"
         # A step with its own model runs on it (on its own vendor, when it names
@@ -1289,7 +1380,10 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
             query_file_blocks = await _file_blocks(
                 state.get("query_files", []), provider, effective_model, image_plan,
             )
-        current_content = _user_content(rendered_input, query_image_blocks + query_file_blocks)
+        current_text = (
+            with_recalled_memories(rendered_input, recalled_memories) if rendered_input.strip() else rendered_input
+        )
+        current_content = _user_content(current_text, query_image_blocks + query_file_blocks)
 
         # Tool results for the current turn — must directly follow the assistant
         # message whose tool_calls they answer (the last history turn).
@@ -1332,6 +1426,9 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                         if content or turn_blocks:
                             messages.append(_make_human(_user_content(content, turn_blocks), cache_this))
                     else:
+                        # What the reply cited, made and ran, so its [n]
+                        # markers keep their meaning (static per message).
+                        content = with_reply_footer(content, turn)
                         turn_tool_calls = turn.get("tool_calls") or []
                         if turn_tool_calls:
                             messages.append(_history_ai_message(content, turn_tool_calls, cache_this))
@@ -1385,6 +1482,9 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         if isinstance(feedback, dict) and feedback.get("note"):
             messages.append(AIMessage(content=feedback.get("response") or ""))
             messages.append(HumanMessage(content=approvals.changes_message(feedback["note"])))
+
+        if cache_anthropic:
+            _mark_newest(messages)
 
         # Where the loop stands goes last, after the replayed tool exchange: the
         # system prompt stays the same in every round, so rounds 2..N read the
@@ -1455,6 +1555,8 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         # Every bucket the vendor reported (graph.token_usage); reasoning
         # tokens are part of output_tokens, broken out for spend granularity.
         usage = usage_of(response)
+        if is_response_node:
+            count_answer_cache(usage, provider, bool(recalled_memories))
         if compaction_usage:
             # The compaction summarization call's spend belongs to this node's
             # turn — fold it in so the run's usage accounting stays complete.

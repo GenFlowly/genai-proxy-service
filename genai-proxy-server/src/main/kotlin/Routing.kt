@@ -44,6 +44,7 @@ import com.genflowly.activity.generation.registerRunRoutes
 import com.genflowly.activity.coding.registerCodingJobRecordRoutes
 import com.genflowly.activity.coding.registerCodingPreferenceRoutes
 import com.genflowly.activity.coding.registerLocalMcpServerRoutes
+import com.genflowly.activity.desktop.registerDesktopReleaseRoutes
 import com.genflowly.activity.desktop.registerDesktopRunnerRoutes
 import com.genflowly.activity.generation.registerGenerateTextRoutes
 import com.genflowly.activity.generation.registerGenerateTextStreamRoutes
@@ -127,6 +128,8 @@ object Routes {
     const val DESKTOP_JOB_START = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/start"
     const val DESKTOP_JOB_MCP_TOOLS = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/mcp/tools"
     const val DESKTOP_JOB_MCP_CALL = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/mcp/call"
+    const val DESKTOP_RELEASES = "$API_V1/desktop/releases"
+    const val DESKTOP_RELEASE_DOWNLOAD = "$API_V1/desktop/releases/download"
     const val CODING_JOB_RECORD = "$API_V1/coding-jobs/{jobId}"
     const val CODING_JOB_DIFF = "$API_V1/coding-jobs/{jobId}/diff"
     const val STORE_API_KEY = "$API_V1/store-api-key"
@@ -341,6 +344,7 @@ fun Application.configureRouting(
     customerAccounts: com.genflowly.service.CustomerAccountAdminService? = null,
     paygoCaps: com.genflowly.service.PaygoCapService? = null,
     customerUsage: com.genflowly.service.CustomerUsageAdminService? = null,
+    desktopReleases: com.genflowly.service.DesktopReleaseService? = null,
 ) {
     routing {
         get(Routes.API_ROOT) {
@@ -378,7 +382,8 @@ fun Application.configureRouting(
         )
         registerCancelGenerationRoute(generationOrchestrator, customerProfileService)
         registerRunRoutes(runsClient, customerProfileService, conversationService)
-        registerDesktopRunnerRoutes(codingJobsClient, customerProfileService, codingAudit, codingPreferenceService)
+        registerDesktopRunnerRoutes(codingJobsClient, customerProfileService, codingAudit, codingPreferenceService, desktopReleases)
+        desktopReleases?.let { registerDesktopReleaseRoutes(it) }
         codingAudit?.let { registerCodingJobRecordRoutes(it, customerProfileService) }
         registerCodingPreferenceRoutes(codingPreferenceService, customerProfileService)
         localMcpServers?.let { registerLocalMcpServerRoutes(it, customerProfileService) }
@@ -402,7 +407,10 @@ fun Application.configureRouting(
         registerGetInstructionVersionRoutes(instructionService, customerProfileService)
         registerGetInstructionSharedUsersRoutes(instructionService, customerProfileService)
         registerGetInstructionUsageRoutes(instructionUsageService, customerProfileService)
-        registerCreateConversationTitleRoutes(conversationManagementService, customerProfileService)
+        registerCreateConversationTitleRoutes(
+            conversationManagementService, customerProfileService,
+            logContent = !appConfig.isProduction
+        )
         registerGetAIUsageActivityRoutes(conversationService, customerProfileService)
         registerGetCustomerConversationsPaginatedRoutes(customerProfileService, conversationManagementService)
         registerDeleteConversationRoutes(customerProfileService, conversationManagementService)

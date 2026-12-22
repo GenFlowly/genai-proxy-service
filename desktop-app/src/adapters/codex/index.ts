@@ -77,10 +77,11 @@ function folderEntries(folder: string, access: 'read' | 'write'): Record<string,
  * may be in one). Never `:danger-full-access`. (Codex starts the job's MCP servers outside this
  * sandbox, as Claude Code does, so their relays reach the runner's sockets.)
  */
-export function permissionProfile(level: PermissionLevel, home: string, folder: string): Record<string, unknown> {
+export function permissionProfile(level: PermissionLevel, home: string, folder: string, learnedDir?: string): Record<string, unknown> {
   const denied = deniedReads(home);
   if (level === 'read') return { extends: ':read-only', filesystem: { ...denied, ...folderEntries(folder, 'read') } };
-  const filesystem = { ':slash_tmp': 'read', ...denied, ...folderEntries(folder, 'write') };
+  // The learned notes folder is inside the app's profile, which is denied; its own entry, more specific, wins.
+  const filesystem = { ':slash_tmp': 'read', ...denied, ...folderEntries(folder, 'write'), ...(learnedDir && folderEntries(learnedDir, 'write')) };
   if (level === 'edit') return { extends: ':workspace', filesystem: { ...filesystem, ':tmpdir': 'read' } };
   return {
     extends: ':workspace',
@@ -150,8 +151,35 @@ export function mcpOverride(servers: McpStdioServer[]): string[] {
   }])))}`];
 }
 
+/** How much skill text Codex gets inlined; it has no way to read a skill at Edit files. */
+export const SKILLS_TEXT_CAP = 8_000;
+
+/**
+ * The run's skills as text in the developer instructions (UA-393): Codex only reads a SKILL.md
+ * with a shell command, which Edit files hasn't, and its skill folders can't be pointed elsewhere.
+ */
+export function skillsText(start: StartOptions): string {
+  if (!start.skills?.names.length) return '';
+  const parts = ['## Skills for this run', 'Each skill below says when it applies and what to do. Use one when the task matches it.'];
+  let used = parts.join('\n').length;
+  for (const name of start.skills.names) {
+    let text: string;
+    try {
+      text = fs.readFileSync(path.join(start.skills.dir, name, 'SKILL.md'), 'utf8').trim();
+    } catch {
+      continue;
+    }
+    const piece = `### ${name}\n${text}`;
+    if (used + piece.length > SKILLS_TEXT_CAP) break;
+    parts.push(piece);
+    used += piece.length;
+  }
+  return parts.length > 2 ? parts.join('\n\n') : '';
+}
+
 export function codexArgs(start: StartOptions, home = os.homedir()): string[] {
   const { model, effort } = modelAndEffort(start.model);
+  const instructions = [LEVEL_NOTES[start.level], start.context?.text, skillsText(start)].filter(Boolean).join('\n\n');
   return [
     'exec', '--json',
     ...ISOLATED,
@@ -161,10 +189,10 @@ export function codexArgs(start: StartOptions, home = os.homedir()): string[] {
     '-c', 'agents.enabled=false',
     '-c', 'skills.include_instructions=false',
     '-c', `default_permissions=${toml(PROFILE)}`,
-    '-c', `permissions.${PROFILE}=${toml(permissionProfile(start.level, home, start.folder))}`,
+    '-c', `permissions.${PROFILE}=${toml(permissionProfile(start.level, home, start.folder, start.learnedDir))}`,
     ...LEVEL_FLAGS[start.level],
     ...mcpOverride(start.mcp?.servers ?? []),
-    '-c', `developer_instructions=${toml(LEVEL_NOTES[start.level])}`,
+    '-c', `developer_instructions=${toml(instructions)}`,
     ...(model ? ['-m', model] : []),
     ...(effort ? ['-c', `model_reasoning_effort=${toml(effort)}`] : []),
     '-C', start.folder,
@@ -216,6 +244,7 @@ export function createCodexAdapter(options: { isPackaged: boolean; passEnv?: rea
     name: NAME,
     levelDetails: LEVEL_DETAILS,
     serverSecretsReadableAt: SERVER_SECRETS_READABLE_AT,
+    contextBudget: 24_000,
     args: (start) => codexArgs(start),
 
     async check(): Promise<CheckResult> {

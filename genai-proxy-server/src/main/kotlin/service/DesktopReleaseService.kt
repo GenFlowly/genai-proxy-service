@@ -1,0 +1,138 @@
+package com.genflowly.service
+
+import com.genflowly.di.AppScope
+import com.genflowly.models.DesktopReleaseManifest
+import com.genflowly.providers.S3Provider
+import java.time.Duration
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.nanoseconds
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import mu.KotlinLogging
+
+private val logger = KotlinLogging.logger {}
+
+/** The Mac app's name, as the update feed shows it. */
+private const val APP_NAME = "Unbiase Code"
+
+/** How long after the first load of the manifest began the feed and the download still wait for it. */
+private val FEED_WAIT: Duration = Duration.ofSeconds(10)
+
+/** How long the links the feed and the download hand out work. */
+private val ZIP_LINK_VALIDITY: Duration = Duration.ofHours(1)
+private val DMG_LINK_VALIDITY: Duration = Duration.ofMinutes(15)
+
+/**
+ * The Mac app's releases: releases.json ([DesktopReleaseManifest]) from the releases bucket, kept in
+ * memory. A copy is answered at once however old; once [refreshInterval] has passed since the last
+ * load began, the next caller starts another in the background, one at a time. A load that fails,
+ * or finds a malformed manifest, keeps the last good copy. [store] is the releases bucket, null when
+ * RELEASES_BUCKET isn't set: there are no releases then.
+ */
+class DesktopReleaseService(
+    private val store: S3Provider?,
+    private val appScope: AppScope,
+    private val nanoTime: () -> Long = System::nanoTime,
+    private val refreshInterval: Duration = Duration.ofMinutes(5),
+) {
+    /** What a load found: the manifest, or null when the bucket has none. */
+    private class Loaded(val manifest: DesktopReleaseManifest?)
+
+    /** A load of the manifest: when it began, and what it found (null when it failed). */
+    private class Load(val startedAt: Long, val result: Deferred<Loaded?>)
+
+    @Volatile
+    private var loaded: Loaded? = null
+
+    private val lock = Any()
+    private var lastLoad: Load? = null
+
+    /** Loads the manifest in the background, so the first caller finds it there. */
+    fun start() {
+        refreshIfDue()
+    }
+
+    /**
+     * The manifest as last loaded. Before a load has succeeded, waits for the one under way until
+     * [wait] after it began; later callers don't wait. Null when there is no bucket or no manifest,
+     * or none could be loaded in time.
+     */
+    suspend fun manifest(wait: Duration): DesktopReleaseManifest? {
+        val pending = refreshIfDue()
+        loaded?.let { return it.manifest }
+        val load = pending ?: return null
+        val left = wait.toNanos() - (nanoTime() - load.startedAt)
+        if (left <= 0) return null
+        return withTimeoutOrNull(left.nanoseconds) { load.result.await() }?.manifest
+    }
+
+    /**
+     * Electron's JSON update feed (Squirrel.Mac's static format), with the current release only and
+     * a link to its zip; null when there is no release.
+     */
+    suspend fun feed(): JsonObject? {
+        val store = store ?: return null
+        val manifest = manifest(FEED_WAIT) ?: return null
+        val release = manifest.current
+        val url = store.presignGet(release.zipKey, ZIP_LINK_VALIDITY)
+        return buildJsonObject {
+            put("currentRelease", release.version.toString())
+            manifest.minimumVersion?.let { put("minimumVersion", it.toString()) }
+            putJsonArray("releases") {
+                addJsonObject {
+                    put("version", release.version.toString())
+                    putJsonObject("updateTo") {
+                        put("version", release.version.toString())
+                        put("name", "$APP_NAME ${release.version}")
+                        put("notes", release.notes)
+                        release.pubDate?.let { put("pub_date", it) }
+                        put("url", url)
+                    }
+                }
+            }
+        }
+    }
+
+    /** A link to the current release's DMG; null when there is no release. */
+    suspend fun downloadUrl(): String? {
+        val store = store ?: return null
+        val manifest = manifest(FEED_WAIT) ?: return null
+        return store.presignGet(manifest.current.dmgKey, DMG_LINK_VALIDITY)
+    }
+
+    /** The load under way: one starts when none is and the last began [refreshInterval] ago or more. */
+    private fun refreshIfDue(): Load? {
+        val store = store ?: return null
+        synchronized(lock) {
+            val last = lastLoad
+            if (last != null && last.result.isActive) return last
+            val now = nanoTime()
+            if (last != null && now - last.startedAt < refreshInterval.toNanos()) return null
+            return Load(now, appScope.async { fetch(store) }).also { lastLoad = it }
+        }
+    }
+
+    private suspend fun fetch(store: S3Provider): Loaded? {
+        val text = try {
+            store.getText(DesktopReleaseManifest.KEY)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn { "Desktop releases: reading ${DesktopReleaseManifest.KEY} failed (${e.javaClass.simpleName}: ${e.message}); keeping the last copy" }
+            return null
+        }
+        val manifest = try {
+            text?.let { DesktopReleaseManifest.parse(it) }
+        } catch (e: IllegalArgumentException) {
+            logger.warn { "Desktop releases: ${DesktopReleaseManifest.KEY} is malformed (${e.message}); keeping the last copy" }
+            return null
+        }
+        return Loaded(manifest).also { loaded = it }
+    }
+}

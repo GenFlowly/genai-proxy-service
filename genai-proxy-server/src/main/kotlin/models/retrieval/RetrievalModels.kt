@@ -92,9 +92,11 @@ sealed class StreamChunk {
      */
     data class GeneratedArtifacts(val json: String) : StreamChunk()
     /**
-     * Raw JSON array of web-search sources backing the [n] citation markers in
-     * the generated text: [{"index","title","url"}]. Emitted when a
-     * TOOL_EXECUTOR round surfaces citable tool sources (web_search).
+     * Raw JSON array of the sources backing the [n] citation markers in the
+     * generated text: [{"index","title","url","origin","ref"?, ...}] (see
+     * Message.webSourcesJson). Emitted when a TOOL_EXECUTOR round surfaces
+     * citable tool sources (web_search, search_knowledge_base) and once more
+     * at the end of the turn with the cited ones. Relayed untouched.
      */
     data class WebSources(val json: String) : StreamChunk()
     data class Usage(
@@ -382,8 +384,30 @@ data class ConversationMessage(
     /** Assistant turns: [{"id","name","args"}] tool calls the model made */
     @SerialName("tool_calls") val toolCalls: kotlinx.serialization.json.JsonElement? = null,
     /** User turns: [{"tool_call_id","content"}] results the caller executed */
-    @SerialName("tool_results") val toolResults: kotlinx.serialization.json.JsonElement? = null
+    @SerialName("tool_results") val toolResults: kotlinx.serialization.json.JsonElement? = null,
+    /**
+     * Assistant turns, from what the reply stored: the sources its [n] markers cite, the files
+     * its tools produced and the lookups it ran. The retrieval server ends the replayed turn
+     * with them, so a later turn can still tell what [2] was.
+     */
+    val sources: List<HistorySource> = emptyList(),
+    @SerialName("file_names") val fileNames: List<String> = emptyList(),
+    @SerialName("tools_run") val toolsRun: List<HistoryToolCall> = emptyList(),
 )
+
+/** One entry of a past reply's source list, as much of it as the replay names. */
+@Serializable
+data class HistorySource(
+    val index: Int,
+    val title: String = "",
+    val url: String = "",
+    /** web | knowledge | attachment | training */
+    val origin: String? = null,
+)
+
+/** One tool call a past reply ran: the tool, and its query when it took one. */
+@Serializable
+data class HistoryToolCall(val name: String, val query: String? = null)
 
 @Serializable
 data class PayloadToolDefinition(

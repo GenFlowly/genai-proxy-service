@@ -1,5 +1,5 @@
 import React from 'react'
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ImportedConversationsSettings } from './ImportedConversationsSettings'
 import { buildTimeline } from './ImportedConversationDetail'
@@ -280,6 +280,108 @@ describe('ImportedConversationsSettings', () => {
 
         expect(await screen.findByTestId('imported-conversation-c1')).toBeInTheDocument()
         expect(bridge.importedConversations).toHaveBeenCalledTimes(2)
+    })
+
+    describe('live imports', () => {
+        afterEach(() => jest.useRealTimers())
+
+        test('when the agent data folder changes, the folders and the list are read again', async () => {
+            jest.useFakeTimers()
+            const bridge = install({
+                agentDataVersion: jest.fn().mockResolvedValueOnce(3).mockResolvedValueOnce(3).mockResolvedValue(4),
+            })
+            renderSettingsPage(<ImportedConversationsSettings />)
+
+            await screen.findByTestId('imported-conversation-c1')
+            expect(bridge.importedConversations).toHaveBeenCalledTimes(1)
+            expect(bridge.agentDataSummary).toHaveBeenCalledTimes(1)
+
+            await act(async () => {
+                jest.advanceTimersByTime(3000)
+            })
+            expect(bridge.agentDataVersion).toHaveBeenCalledTimes(2)
+            expect(bridge.importedConversations).toHaveBeenCalledTimes(1)
+
+            await act(async () => {
+                jest.advanceTimersByTime(3000)
+            })
+            expect(bridge.agentDataVersion).toHaveBeenCalledTimes(3)
+            await waitFor(() => expect(bridge.importedConversations).toHaveBeenCalledTimes(2))
+            expect(bridge.agentDataSummary).toHaveBeenCalledTimes(2)
+            expect(bridge.importedConversations).toHaveBeenLastCalledWith({ folderId: undefined, query: undefined, offset: 0, limit: 50 })
+
+            await act(async () => {
+                jest.advanceTimersByTime(3000)
+            })
+            expect(bridge.importedConversations).toHaveBeenCalledTimes(2)
+        })
+
+        test('an open conversation stays open while the list is read again', async () => {
+            jest.useFakeTimers()
+            const bridge = install({
+                agentDataVersion: jest.fn().mockResolvedValueOnce(1).mockResolvedValue(2),
+            })
+            renderSettingsPage(<ImportedConversationsSettings />)
+            await userEvent.click(await screen.findByTestId('imported-open-c1'))
+            await screen.findByTestId('imported-detail')
+
+            await act(async () => {
+                jest.advanceTimersByTime(3000)
+            })
+
+            await waitFor(() => expect(bridge.importedConversations).toHaveBeenCalledTimes(2))
+            expect(screen.getByTestId('imported-detail')).toBeInTheDocument()
+            expect(screen.queryByTestId('imported-list')).not.toBeInTheDocument()
+        })
+
+        test('a Mac app without live imports is not asked', async () => {
+            jest.useFakeTimers()
+            const bridge = install({ agentDataVersion: undefined })
+            renderSettingsPage(<ImportedConversationsSettings />)
+
+            await screen.findByTestId('imported-conversation-c1')
+            await act(async () => {
+                jest.advanceTimersByTime(6500)
+            })
+
+            expect(bridge.importedConversations).toHaveBeenCalledTimes(1)
+        })
+    })
+
+    describe('Continue in Build', () => {
+        test('asks the Mac app to continue the open conversation in Build', async () => {
+            const bridge = install()
+            renderSettingsPage(<ImportedConversationsSettings />)
+            await userEvent.click(await screen.findByTestId('imported-open-c1'))
+
+            const button = await screen.findByTestId('imported-continue')
+            expect(button).toHaveTextContent('Continue in Build')
+            await userEvent.click(button)
+
+            expect(bridge.continueInBuild).toHaveBeenCalledWith('c1')
+            expect(showToast).not.toHaveBeenCalled()
+            expect(screen.getByTestId('imported-detail')).toBeInTheDocument()
+        })
+
+        test('a Mac app without the handoff shows no button', async () => {
+            install({ continueInBuild: undefined })
+            renderSettingsPage(<ImportedConversationsSettings />)
+            await userEvent.click(await screen.findByTestId('imported-open-c1'))
+
+            expect(await screen.findByTestId('imported-detail')).toBeInTheDocument()
+            expect(screen.queryByTestId('imported-continue')).not.toBeInTheDocument()
+        })
+
+        test('says so when the Mac app could not open it', async () => {
+            install({ continueInBuild: jest.fn().mockRejectedValue(new Error('no window')) })
+            jest.spyOn(console, 'error').mockImplementation(() => {})
+            renderSettingsPage(<ImportedConversationsSettings />)
+            await userEvent.click(await screen.findByTestId('imported-open-c1'))
+
+            await userEvent.click(await screen.findByTestId('imported-continue'))
+
+            await waitFor(() => expect(showToast).toHaveBeenCalledWith("The Mac app couldn't open this conversation in Build. Please try again."))
+        })
     })
 })
 

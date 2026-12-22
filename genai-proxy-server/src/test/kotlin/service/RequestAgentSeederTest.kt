@@ -202,7 +202,7 @@ class RequestAgentSeederTest {
 
         seeder.seedMissing()
 
-        // First type blew up; the remaining three still seeded their map rows.
-        coVerify(exactly = 3) { mapRepo.putMapEntryIfAbsent(any()) }
+        // First type blew up; every other type still seeded its map row.
+        coVerify(exactly = RequestType.entries.size - 1) { mapRepo.putMapEntryIfAbsent(any()) }
     }
 }

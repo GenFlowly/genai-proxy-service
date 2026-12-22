@@ -154,6 +154,27 @@ class TrimmingTests(unittest.IsolatedAsyncioTestCase):
             payloads.index(next(p for p in payloads if "usage" in p)),
         )
 
+    async def test_the_trim_keeps_each_entrys_origin_and_ref(self):
+        sources = [
+            {"index": 1, "title": "Page", "url": "https://page.example", "origin": "web"},
+            {"index": 2, "title": "Trip plan", "url": "", "origin": "knowledge",
+             "ref": {"type": "note", "key": "note-1"}},
+            {"index": 3, "title": "Earlier chat", "url": "", "origin": "knowledge",
+             "ref": {"type": "conversation", "key": "conv-1", "messageId": "msg-1"}},
+        ]
+        payloads = await _collect([
+            _model_end_event(["search_knowledge_base"]),
+            _executor_end_event(sources),
+            _stream_event("Book it [1], as planned [2]. Known too [5].\n\n[5]: Atlas, 2020"),
+            _model_end_event([]),
+        ])
+
+        self.assertEqual(_web_sources_events(payloads)[-1], [
+            sources[0],
+            sources[1],
+            {"index": 5, "title": "Atlas, 2020", "url": "", "origin": "training"},
+        ])
+
     async def test_uncited_answer_keeps_the_full_list(self):
         # A model that searched but cited nothing keeps full provenance.
         payloads = await _collect([

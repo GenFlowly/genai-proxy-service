@@ -38,6 +38,7 @@ enum SettingsNav {
         SettingsNavSection(key: "defaults", labelKey: "settingsPage.nav.defaults", icon: "prompt-icon", pages: [
             SettingsNavPage(page: .agents, key: "agents", labelKey: "settingsPage.nav.agents"),
             SettingsNavPage(page: .memory, key: "memory", labelKey: "settingsPage.nav.memory"),
+            SettingsNavPage(page: .context, key: "context", labelKey: "settingsPage.nav.context"),
             SettingsNavPage(page: .searchIndex, key: "search-index", labelKey: "settingsPage.nav.searchIndex"),
             SettingsNavPage(page: .embeddingModels, key: "embedding-models", labelKey: "settingsPage.nav.embeddingModels")
         ]),

@@ -52,14 +52,17 @@ let mockCodeAgentNeeded = false
 jest.mock('../../../../../hooks/useSpaceAgents', () => ({ useCodeAgentNeeded: () => mockCodeAgentNeeded }))
 
 function Location(): React.ReactElement {
-    return <div data-testid="location">{useLocation().pathname}</div>
+    const { pathname, state } = useLocation()
+    return <div data-testid="location" data-state={JSON.stringify(state)}>{pathname}</div>
 }
 
-const renderWidget = (path = '/chat') => render(
+const renderWidget = (path: string | { pathname: string; state: unknown } = '/chat') => render(
     <MemoryRouter initialEntries={[path]}>
         <Routes>
             <Route path="/chat" element={<ConversationListWidget />} />
-            <Route path="/build/*" element={<ConversationListWidget />} />
+            <Route path="/chat/c-open" element={<ConversationListWidget />} />
+            <Route path="/build" element={<ConversationListWidget />} />
+            <Route path="/build/c1" element={<ConversationListWidget />} />
             <Route path="*" element={<Location />} />
         </Routes>
     </MemoryRouter>
@@ -140,6 +143,53 @@ describe('ConversationListWidget', () => {
         renderWidget()
         act(() => mockWidgetValue.services.openMemoryPage())
         expect(screen.getByTestId('location')).toHaveTextContent('/memory')
+    })
+
+    describe("a source citing one of the customer's past conversations", () => {
+        const cited = {
+            index: 2,
+            title: 'Trip planning',
+            url: '',
+            origin: 'knowledge' as const,
+            ref: { type: 'conversation' as const, key: 'c-7', messageId: 'msg-3' },
+        }
+
+        test('opens that conversation on the page, asking for the cited reply', () => {
+            renderWidget()
+            act(() => mockWidgetValue.services.openSource(cited))
+            const location = screen.getByTestId('location')
+            expect(location).toHaveTextContent('/chat/c-7')
+            expect(JSON.parse(location.dataset.state!)).toEqual({ revealMessageId: 'msg-3' })
+        })
+
+        test('opens on the Build page from there, and without a reply to show when it names none', () => {
+            renderWidget('/build')
+            act(() => mockWidgetValue.services.openSource({ ...cited, ref: { type: 'conversation', key: 'c-7' } }))
+            const location = screen.getByTestId('location')
+            expect(location).toHaveTextContent('/build/c-7')
+            expect(JSON.parse(location.dataset.state!)).toEqual({})
+        })
+
+        test('a note or a page goes nowhere through it', () => {
+            renderWidget()
+            act(() => {
+                mockWidgetValue.services.openSource({ ...cited, ref: { type: 'note', key: 'n-1' } })
+                mockWidgetValue.services.openSource({ index: 1, title: 'Fed', url: 'https://example.com/fed' })
+            })
+            expect(screen.queryByTestId('location')).not.toBeInTheDocument()
+            expect(screen.getByTestId('widget')).toBeInTheDocument()
+        })
+
+        test('the widget is told which reply the navigation asked for', () => {
+            renderWidget({ pathname: '/chat/c-open', state: { revealMessageId: 'msg-3' } })
+            expect(mockWidgetValue.conversation.revealMessageId).toBe('msg-3')
+            expect(mockWidgetValue.conversation.conversationRole).toBe('OWNER')
+        })
+
+        test('and of none on an ordinary visit', () => {
+            renderWidget()
+            expect(mockWidgetValue.conversation.revealMessageId).toBeNull()
+        })
     })
 
     describe('Build without a Code agent', () => {

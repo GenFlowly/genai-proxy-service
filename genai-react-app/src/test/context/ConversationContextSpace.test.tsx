@@ -60,6 +60,7 @@ const Tester = () => {
     return (
         <div>
             <div data-testid="path">{location.pathname}</div>
+            <div data-testid="state">{JSON.stringify(location.state)}</div>
             <div data-testid="navigation">{navigationType}</div>
             <div data-testid="space">{conversation.conversationSpace ?? 'none'}</div>
             <div data-testid="withheld">{String(conversation.contentWithheld)}</div>
@@ -72,8 +73,8 @@ const Tester = () => {
     );
 };
 
-const renderAt = (path: string) =>
-    render(<MemoryRouter initialEntries={[path]}><ConversationProvider><Tester /></ConversationProvider></MemoryRouter>);
+const renderAt = (path: string, state?: unknown) =>
+    render(<MemoryRouter initialEntries={[{ pathname: path, state }]}><ConversationProvider><Tester /></ConversationProvider></MemoryRouter>);
 
 const agent = (graphId: string, coding: boolean, overrides: Record<string, unknown> = {}) => ({
     graphId,
@@ -224,6 +225,17 @@ describe('ConversationContext on Build', () => {
             expect(getByTestId('navigation')).toHaveTextContent('REPLACE');
             expect(getByTestId('space')).toHaveTextContent('build');
             expect(getByTestId('blocks')).toHaveTextContent('1');
+        });
+
+        test('in the Mac app, the reply a cited source asked for comes along', async () => {
+            inMacApp();
+            loaded({ space: 'build' });
+            const { getByTestId } = renderAt('/chat/c-9', { revealMessageId: 'msg-3' });
+
+            await act(async () => { getByTestId('load').click(); });
+
+            expect(getByTestId('path')).toHaveTextContent(/^\/build\/c-9$/);
+            expect(JSON.parse(getByTestId('state').textContent!)).toEqual({ revealMessageId: 'msg-3' });
         });
 
         test("it is no longer the conversation the page's Chat or Build link comes back to", async () => {

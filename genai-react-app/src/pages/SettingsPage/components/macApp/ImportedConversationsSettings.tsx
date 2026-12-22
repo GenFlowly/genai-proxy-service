@@ -32,6 +32,8 @@ const AGENT_DATA_PATH = '/settings/mac-app/agent-data'
 const ALL_FOLDERS = 'all'
 const PAGE_SIZE = 50
 const SEARCH_DEBOUNCE_MS = 300
+/** How often the page asks the Mac app whether a live import (a Terminal session saved) finished. */
+const VERSION_POLL_MS = 3000
 
 const lastSegment = (path: string): string => path.split('/').filter(Boolean).pop() ?? path
 
@@ -127,6 +129,30 @@ export function ImportedConversationsSettings(): React.ReactElement {
             stale = true
         }
     }, [bridge, folderId, search, attempt])
+
+    // When the agent data folder changes under the page, the folders and the list are read again; an open conversation stays
+    useEffect(() => {
+        const readVersion = bridge?.agentDataVersion
+        if (!bridge || typeof readVersion !== 'function') return
+        let last: number | null = null
+        let stopped = false
+        const check = async () => {
+            try {
+                const version = await readVersion.call(bridge)
+                if (stopped) return
+                if (last != null && version !== last) setAttempt(previous => previous + 1)
+                last = version
+            } catch (error) {
+                console.error(error)
+            }
+        }
+        void check()
+        const timer = setInterval(() => void check(), VERSION_POLL_MS)
+        return () => {
+            stopped = true
+            clearInterval(timer)
+        }
+    }, [bridge])
 
     const showMore = async () => {
         if (!bridge) return

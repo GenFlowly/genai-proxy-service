@@ -259,6 +259,7 @@ struct ChatView: View {
             .onChange(of: latestTurn?.isLoading == true) { _, loading in
                 if loading { turnScroll.isFollowPaused = false }
             }
+            .onChange(of: conversation.revealMessageId) { _, _ in reveal(proxy) }
             .onChange(of: conversation.focusDraftRequest) { _, _ in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                     withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo("conversation-end", anchor: .bottom) }
@@ -269,6 +270,7 @@ struct ChatView: View {
             // puts its prompt at the top of the view. From there the view follows the agent's
             // thinking (ResponseCardView), not the answer: that grows down from the response's top.
             .onChange(of: conversation.blocks.filter { !$0.responseMessages.isEmpty }.map(\.conversationBlockId), initial: true) { _, ids in
+                defer { reveal(proxy) }
                 let fresh = ids.filter { !scrolledBlocks.contains($0) }
                 guard let target = fresh.last else { return }
                 scrolledBlocks.formUnion(fresh)
@@ -282,6 +284,16 @@ struct ChatView: View {
                     withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(Self.turnAnchor(target), anchor: .top) }
                 }
             }
+        }
+    }
+
+    /// A cited reply opened from a source: once its turn is on screen the view goes to it, after
+    /// the landing on the latest response.
+    private func reveal(_ proxy: ScrollViewProxy) {
+        guard let messageId = conversation.revealMessageId, let blockId = conversation.blockId(holding: messageId) else { return }
+        conversation.revealMessageId = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(Self.turnAnchor(blockId), anchor: .top) }
         }
     }
 

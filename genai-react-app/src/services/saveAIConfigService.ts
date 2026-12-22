@@ -24,6 +24,14 @@ export interface SaveAIConfigPreferencesRequest {
         memoryUseInReplies?: boolean
         /** Whether new chats are indexed for search; omitted keeps the stored value. */
         indexChats?: boolean
+        /** Context settings; omitted ones keep their stored value, out-of-range ones are refused. */
+        contextSnapshotsEnabled?: boolean
+        contextSummarizeAtPercent?: number
+        contextTurnsPerSnapshot?: number
+        contextSnapshotSize?: string
+        contextRebuildEvery?: number
+        /** The model snapshots run on; a blank model goes back to automatic. */
+        contextSnapshotModel?: AIConfig
     }
     otherPreferences?: Record<string, string>
 }

@@ -89,9 +89,12 @@ export interface MacAgentDataSummary {
     totals: MacDataCounts
 }
 
+/** Who a conversation came from: a vendor's import, or a run made by Unbiase Code itself. */
+export type MacConversationVendor = MacVendor | 'unbiase'
+
 export interface MacConversation {
     id: string
-    vendor: MacVendor
+    vendor: MacConversationVendor
     vendorId: string
     folderId: string
     title: string
@@ -180,6 +183,22 @@ export interface MacNote {
 }
 
 /**
+ * The Terminal switch: whether the `claude` and `codex` commands run in Terminal keep their data
+ * in the agent data folder, where each tool's copy is, the two export lines that point the
+ * commands there, and whether the Mac app has put those lines in the shell file.
+ */
+export interface MacTerminalSwitchState {
+    on: boolean
+    /** When the tools' folders were copied into the agent data folder; null before the first time. */
+    copiedAt: string | null
+    claudeCopy: string
+    codexCopy: string
+    lines: string[]
+    shellFile: string
+    inShell: boolean
+}
+
+/**
  * What the Mac app gives our site's pages, as `window.unbiaseCode` (desktop-app/src/main/preload.ts).
  * It is there only in the Mac app's window, on our own site. Version 1 has the local servers' secrets
  * and the folders; version 2 adds the agent data folder.
@@ -221,7 +240,34 @@ export interface MacAgentDataBridge extends MacBridge {
     planRemoveOriginals(vendor: MacVendor): Promise<MacRemovalPlan>
     /** Moves the plan's files to the Trash, each checked again first. */
     removeOriginals(vendor: MacVendor, planId: string): Promise<MacRemovalResult>
+    /**
+     * Copies a proposal's env values from the vendor's config into the Keychain as the new local
+     * server's secrets, on this Mac. The values never reach the page; `stored` says how many were kept.
+     */
+    adoptProposalSecrets(proposalId: string, serverId: string): Promise<{ stored: number }>
+    /**
+     * Continues an imported conversation in Build: the Mac app writes a handoff from it and opens
+     * /build?handoff=<token> in the window. Absent in a Mac app older than the handoff.
+     */
+    continueInBuild?(conversationId: string): Promise<void>
+    /** The handoff kept under the token, once; null when it was taken, expired, or never existed. */
+    takeHandoff?(token: string): Promise<string | null>
+    /** The Terminal switch as it stands. Absent in a Mac app older than the switch. */
+    terminalSwitch?(): Promise<MacTerminalSwitchState>
+    /**
+     * On: copies ~/.claude and ~/.codex into the agent data folder once, which can take a while for
+     * a large folder, and starts watching them. Off: stops watching; the copies stay.
+     */
+    setTerminalSwitch?(on: boolean): Promise<MacTerminalSwitchState>
+    /** Appends a marked block with the two export lines to the shell file. */
+    addTerminalSwitchToShell?(): Promise<MacTerminalSwitchState>
+    removeTerminalSwitchFromShell?(): Promise<MacTerminalSwitchState>
+    /** Goes up whenever a live import (a Terminal session saved) finished. Absent in an older Mac app. */
+    agentDataVersion?(): Promise<number>
 }
+
+/** The address parameter a handoff token travels in, from the Mac app to the Build page. */
+export const HANDOFF_PARAM = 'handoff'
 
 /** The Mac app's bridge, or null outside the Mac app. */
 export function macBridge(): MacBridge | null {

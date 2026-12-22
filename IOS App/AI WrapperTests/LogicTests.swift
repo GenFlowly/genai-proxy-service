@@ -156,7 +156,7 @@ struct CitationLinkTests {
     /// selected and copied, with the muted note running on after it.
     @MainActor @Test func aTrainingReferenceIsShownWholeAndSelectable() throws {
         let reference = "Kendall et al., Muscles: Testing and Function with Posture and Pain, 5th ed., 2005"
-        let view = SourcesSection.trainingReference(WebSource(index: 4, title: reference, url: "", origin: "training"))
+        let view = SourcesSection.reference(WebSource(index: 4, title: reference, url: "", origin: "training"))
         let text = view.attributed
         #expect(text.string == reference.webHyphenBreakable + " (from training knowledge)")
         let primary = text.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor

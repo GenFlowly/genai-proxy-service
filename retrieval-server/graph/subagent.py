@@ -255,6 +255,8 @@ async def run_subagent(
         "memory_enabled": False,  # learned user memories are the root agent's
         "entitlements": parent_state.get("entitlements"),
         "memories_block": None,
+        "core_memories_block": None,
+        "recalled_memories_block": None,
         "trace": [],
         # Share the parent's scratch-FS namespace so files flow down AND up
         # the agent tree (a child's report can say "details in fs://…"), and

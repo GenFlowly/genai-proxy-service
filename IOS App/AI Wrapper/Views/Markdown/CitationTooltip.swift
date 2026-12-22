@@ -9,14 +9,15 @@ extension ActivitySource {
         favicon = source.favicon
         publishedDate = source.publishedDate
         origin = source.origin
+        ref = source.ref
     }
 }
 
 /// The web's CitationTooltip, the library Tooltip's card variant opened from a citation chip:
 /// each source as the thinking panel lists it (site icon, title, then domain · date · how often
-/// the answer cites it), above the chip when there is room. Its title opens the page. Any other
-/// touch closes it, a scroll included; a second tap on the same chip closes it and opens the
-/// page, as a second click does on the web.
+/// the answer cites it), above the chip when there is room. Its title opens the page (or the
+/// conversation a knowledge-base source came from). Any other touch closes it, a scroll included;
+/// a second tap on the same chip closes it and opens the source, as a second click does on the web.
 @MainActor
 final class CitationTooltipPresenter {
     static let shared = CitationTooltipPresenter()
@@ -29,13 +30,13 @@ final class CitationTooltipPresenter {
     private var openRange: NSRange?
     private var openKey: String?
     private var closedKey: String?
-    private var closedURL: URL?
+    private var closedDestination: SourceDestination?
     private var closedAt = Date.distantPast
 
     func toggle(url: URL, range: NSRange, in textView: MarkdownUITextView, lookup: CitationLookup) {
         let key = "\(ObjectIdentifier(textView).hashValue)@\(range.location)"
         if closedKey == key, Date().timeIntervalSince(closedAt) < Self.reopenGuard {
-            if let page = closedURL { UIApplication.shared.open(page) }
+            if let destination = closedDestination { SourceOpener.shared.open(destination) }
             closedKey = nil
             return
         }
@@ -55,7 +56,7 @@ final class CitationTooltipPresenter {
         window.addSubview(cardLayer)
         layer = cardLayer
         openKey = key
-        closedURL = URL(string: first.url)
+        closedDestination = first.destination
         setOpen(true, range: range, in: textView)
     }
 

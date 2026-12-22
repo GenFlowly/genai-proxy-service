@@ -87,7 +87,8 @@
           "fs_write",
           "fs_read",
           "fs_list",
-          "spawn_agent"
+          "spawn_agent",
+          "read_conversation_turn"
         ],
         "subagents": []
       }

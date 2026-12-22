@@ -7,13 +7,13 @@ import com.genflowly.messages.respondMessage
 import com.genflowly.providers.CodingJobsClient
 import com.genflowly.repository.CodingAuditRepository
 import com.genflowly.service.CustomerProfileService
+import com.genflowly.service.DesktopReleaseService
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.get
 import io.github.smiley4.ktoropenapi.post
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
-import io.ktor.server.auth.authenticate
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
 import kotlinx.serialization.json.JsonArray
@@ -64,14 +64,16 @@ private data class AllowedConnector(val id: String, val name: String)
  * connectors' tools to the CLI and sends each call here; the retrieval server makes it with the
  * stored key, so the key and the connector's URL never reach the Mac. Every call is checked (the
  * caller's account and runner, the job running, the connector allowed, at most
- * [MAX_MCP_CALLS_PER_JOB] calls) and kept in the job's audit record and its run.
+ * [MAX_MCP_CALLS_PER_JOB] calls) and kept in the job's audit record and its run. With [releases], a
+ * Mac app below the release manifest's minimum version is refused ([DesktopVersionGate]).
  */
 fun Route.registerMcpBridgeRoutes(
     codingJobs: CodingJobsClient,
     customerProfileService: CustomerProfileService,
     audit: CodingAuditRepository,
+    releases: DesktopReleaseService? = null,
 ) {
-    authenticate("auth0", "apiKey") {
+    desktopRunnerRoutes(releases) {
         get(Routes.DESKTOP_JOB_MCP_TOOLS, {
             tags("Desktop")
             summary = "The connector tools a running coding job may use"

@@ -1,10 +1,11 @@
+import path from 'path';
 import fs from 'fs';
 import { fixturePath } from '../../../test/fake-cli/fakeCli';
 import { describeConformance } from '../../../test/adapters/conformance';
 import { FAKE_CLI_ENV } from '../../../test/fake-cli/fakeCli';
 import os from 'os';
 import { appProfilesPrefix, credentialPaths, personalPaths } from '../commandRules';
-import { COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, commandSandbox, createClaudeCodeAdapter, LEVEL_DETAILS, LEVEL_FLAGS, LEVEL_NOTES, shellSnapshots } from './index';
+import { COMMAND_DOMAINS, commandCacheEnv, commandCacheFolder, commandSandbox, createClaudeCodeAdapter, FOLDER_CLAUDE_MD_ENV, LEVEL_DETAILS, LEVEL_FLAGS, LEVEL_NOTES, shellSnapshots } from './index';
 import { ClaudeCodeParser, UnsupportedOutput } from './parser';
 
 describeConformance({
@@ -38,7 +39,8 @@ describe('Claude Code: the command line', () => {
     const args = adapter.args({ prompt: 'Do it.', folder: '/tmp', level: 'edit', model: 'haiku', maxTurns: 6, maxBudgetUsd: 0.5 });
     expect(args).toEqual(['-p', 'Do it.', '--output-format', 'stream-json', '--verbose',
       '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence',
-      ...LEVEL_FLAGS.edit, '--append-system-prompt', LEVEL_NOTES.edit, '--model', 'haiku', '--max-turns', '6', '--max-budget-usd', '0.5']);
+      ...LEVEL_FLAGS.edit, '--settings', '{"autoMemoryEnabled":false}', '--add-dir', '/tmp',
+      '--append-system-prompt', LEVEL_NOTES.edit, '--model', 'haiku', '--max-turns', '6', '--max-budget-usd', '0.5']);
   });
 
   it('says at Edit files and run commands that commands can read what other programs were started with (UA-233)', () => {
@@ -64,10 +66,58 @@ describe('Claude Code: the command line', () => {
     }
   });
 
+  it('hands a context pack over as one appended system prompt file, with the level note first', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-'));
+    try {
+      const args = adapter.args({ prompt: 'p', folder: '/tmp', level: 'edit', context: { dir, file: path.join(dir, 'context.md'), text: '# Notes\n\nThe port is 3500.\n' } });
+      expect(args).not.toContain('--append-system-prompt');
+      const file = args[args.indexOf('--append-system-prompt-file') + 1];
+      expect(file).toBe(path.join(dir, 'claude-code.system.md'));
+      expect(fs.readFileSync(file, 'utf8')).toBe(`${LEVEL_NOTES.edit}\n\n# Notes\n\nThe port is 3500.\n`);
+      expect(adapter.contextBudget).toBe(24_000);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('lets the agent write its learned notes folder, and nothing else new, at Edit files and above, with its own auto memory there too', () => {
+    const learned = '/Users/p/Library/Application Support/Unbiase Code/agent-data/workspaces/x/memory/learned';
+    const read = adapter.args({ prompt: 'p', folder: '/tmp', level: 'read', learnedDir: learned });
+    expect(read.slice(read.indexOf('--add-dir'), read.indexOf('--add-dir') + 2)).toEqual(['--add-dir', '/tmp']);
+    expect(JSON.parse(read[read.indexOf('--settings') + 1])).toEqual({ autoMemoryEnabled: false });
+    const edit = adapter.args({ prompt: 'p', folder: '/tmp', level: 'edit', learnedDir: learned });
+    expect(edit.slice(edit.indexOf('--add-dir'), edit.indexOf('--add-dir') + 3)).toEqual(['--add-dir', '/tmp', learned]);
+    expect(JSON.parse(edit[edit.indexOf('--settings') + 1])).toEqual({ autoMemoryDirectory: learned });
+    const run = adapter.args({ prompt: 'p', folder: '/tmp', level: 'edit_and_run', learnedDir: learned });
+    const settings = JSON.parse(run[run.indexOf('--settings') + 1]) as { autoMemoryDirectory: string; sandbox: { filesystem: { allowWrite: string[]; allowRead: string[] } } };
+    expect(settings.autoMemoryDirectory).toBe(learned);
+    expect(settings.sandbox.filesystem.allowWrite).toEqual([commandCacheFolder(os.homedir()), learned]);
+    expect(settings.sandbox.filesystem.allowRead).toContain(learned);
+    expect(FOLDER_CLAUDE_MD_ENV).toEqual({ CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' });
+  });
+
+  it('ships the run\'s skills as a plugin and offers the Skill tool only then', () => {
+    const run = fs.mkdtempSync(path.join(os.tmpdir(), 'skills-'));
+    try {
+      const dir = path.join(run, 'plugin', 'skills');
+      fs.mkdirSync(path.join(dir, 'probe'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'probe', 'SKILL.md'), '---\nname: probe\n---\nSay PROBE-OK.');
+      const args = adapter.args({ prompt: 'p', folder: '/tmp', level: 'read', skills: { dir, names: ['probe'] } });
+      expect(args[args.indexOf('--tools') + 1]).toBe('Read,Glob,Grep,Skill');
+      expect(args[args.indexOf('--plugin-dir') + 1]).toBe(path.join(run, 'plugin'));
+      expect(JSON.parse(fs.readFileSync(path.join(run, 'plugin', '.claude-plugin', 'plugin.json'), 'utf8'))).toMatchObject({ name: 'unbiase' });
+      const bare = adapter.args({ prompt: 'p', folder: '/tmp', level: 'read' });
+      expect(bare[bare.indexOf('--tools') + 1]).toBe('Read,Glob,Grep');
+      expect(bare).not.toContain('--plugin-dir');
+    } finally {
+      fs.rmSync(run, { recursive: true, force: true });
+    }
+  });
+
   it('runs every command in the sandbox at "Edit files and run commands", and none can leave it', () => {
     const args = adapter.args({ prompt: 'p', folder: '/tmp', level: 'edit_and_run' });
     const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
-    expect(settings).toEqual(commandSandbox(os.homedir(), '/tmp'));
+    expect(settings).toEqual({ ...commandSandbox(os.homedir(), '/tmp'), autoMemoryEnabled: false });
     expect(settings.sandbox).toMatchObject({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false });
     expect(settings.sandbox.network.allowedDomains).toEqual(COMMAND_DOMAINS);
     expect(settings.sandbox.network.allowedDomains).not.toContain('*');
@@ -130,7 +180,7 @@ describe('Claude Code: the command line', () => {
   });
 
   it('adds no sandbox at the levels without commands', () => {
-    for (const level of ['read', 'edit'] as const) expect(adapter.args({ prompt: 'p', folder: '/tmp', level })).not.toContain('--settings');
+    for (const level of ['read', 'edit'] as const) expect(JSON.parse(adapter.args({ prompt: 'p', folder: '/tmp', level })[adapter.args({ prompt: 'p', folder: '/tmp', level }).indexOf('--settings') + 1])).toEqual({ autoMemoryEnabled: false });
   });
 
   it('passes no model when the step names none', () => {

@@ -20,7 +20,7 @@ server-held connection the RETRIEVAL node uses, not a caller credential.
 import logging
 
 from content_logging import redact
-from graph_tools.base import GraphTool, ToolContext, ToolResult
+from graph_tools.base import GraphTool, Source, ToolContext, ToolResult
 
 logger = logging.getLogger(__name__)
 
@@ -33,32 +33,51 @@ _DEFAULT_MIN_SCORE = 0.6
 _DEFAULT_SEARCH_PARAMS = {"metric_type": "COSINE", "params": {"nprobe": 10}}
 
 
-def _render_results(query: str, results: list[dict]) -> str:
-    """Numbered chunks with titles and similarity scores. Scores are shown so
-    the model can judge relevance itself instead of trusting a cutoff."""
-    lines = [
-        f"Knowledge base results for '{query}' ({len(results)} match(es), "
-        "highest similarity first):",
-        "",
-    ]
-    for i, r in enumerate(results, 1):
-        entity = r.get("entity", {}) or {}
-        # Conversation chunks carry no title; name the source so the model can
-        # attribute ("in an earlier conversation you said...") instead of
-        # citing an "(untitled)" document.
-        is_conversation = str(r.get("source_collection", "")).split("_", 1)[0] == "conversation"
-        fallback = "(past conversation)" if is_conversation else "(untitled)"
-        title = entity.get("title") or entity.get("subject") or fallback
-        body = (entity.get("note_value") or "").strip()
-        lines.append(f"[{i}] {title} (similarity {r.get('distance', 0.0):.2f})")
-        if body:
-            lines.append(body)
-        lines.append("")
-    lines.append(
-        "Answer using these results where they are relevant. If they do not "
-        "cover the question, you may search again with different keywords."
+# A hit's data type (its shared collection's first name token) -> the ref type
+# the apps open it by, and how the model is told what it is reading.
+_REF_TYPES = {"notes": "note", "conversation": "conversation", "email": "email"}
+_KIND_LABELS = {"notes": "Note", "conversation": "Past conversation", "email": "Email"}
+
+
+def _ref(data_type: str, result: dict, customer_id: str) -> dict | None:
+    """Where the apps open a hit: the note, the conversation at the reply the
+    chunk came from, or the email. None when the hit lacks its key."""
+    entity = result.get("entity") or {}
+    ref_type = _REF_TYPES.get(data_type)
+    if ref_type == "note":
+        key = entity.get("note_key")
+    elif ref_type == "conversation":
+        key = entity.get("conversation_key")
+    elif ref_type == "email":
+        # Email rows are keyed "<customer id>:<Message-ID>" in the shared collection.
+        key = str(result.get("id") or "").removeprefix(f"{customer_id}:")
+    else:
+        return None
+    if not key:
+        return None
+    ref = {"type": ref_type, "key": key}
+    if ref_type == "conversation" and entity.get("message_key"):
+        ref["messageId"] = entity["message_key"]
+    return ref
+
+
+def _source(result: dict, customer_id: str) -> Source:
+    """One hit as a citable source: titled by the note's title, the
+    conversation's title or the email's subject. The model reads what kind
+    of item it is and its similarity score (to judge relevance itself instead
+    of trusting a cutoff) above the chunk; neither is stored."""
+    entity = result.get("entity") or {}
+    data_type = str(result.get("source_collection") or "").split("_", 1)[0]
+    title = entity.get("title") or entity.get("subject") or result.get("conversation_title") or ""
+    head = f"{_KIND_LABELS.get(data_type, 'Document')} · similarity {result.get('distance', 0.0):.2f}"
+    body = (entity.get("note_value") or "").strip()
+    return Source(
+        title=title.strip(),
+        url="",
+        content=f"{head}\n{body}" if body else head,
+        origin="knowledge",
+        ref=_ref(data_type, result, customer_id),
     )
-    return "\n".join(lines).strip()
 
 
 class SearchKnowledgeBaseTool(GraphTool):
@@ -101,6 +120,15 @@ class SearchKnowledgeBaseTool(GraphTool):
                     "net when a first search returns nothing."
                 ),
             },
+            "scope": {
+                "type": "string",
+                "enum": ["all", "this_conversation"],
+                "description": (
+                    "'all' (default) searches everything; 'this_conversation' "
+                    "searches only the earlier exchanges of this conversation, "
+                    "e.g. details the conversation snapshot summarized away."
+                ),
+            },
         },
         "required": ["query"],
     }
@@ -132,13 +160,29 @@ class SearchKnowledgeBaseTool(GraphTool):
         from encoding_library.utils.vector_db import VectorDBNotConfigured
         from graph.nodes.retrieval import search_knowledge
 
+        # The exchanges already in the prompt (and the ones they were forked
+        # from) never come back as hits; the ones a snapshot folded do.
+        window = context.runtime.get("context_window") or {}
+        this_conversation = args.get("scope") == "this_conversation"
+        if this_conversation and not window.get("conversation_id"):
+            return ToolResult(content=(
+                "This conversation has no earlier exchanges to search. Answer from the "
+                "conversation, or search with scope 'all'."
+            ))
         try:
+            conversation_keys = None
+            if this_conversation:
+                from graph.visibility import conversation_lineage
+
+                conversation_keys = conversation_lineage(context.customer_id, window["conversation_id"])
             results = await search_knowledge(
                 customer_id=context.customer_id,
                 query=query,
                 top_n=top_k,
                 similarity_threshold=min_score,
                 search_params=_DEFAULT_SEARCH_PARAMS,
+                exclude_message_ids=set(window.get("exclude_message_ids") or []),
+                conversation_keys=conversation_keys,
             )
         except EmbeddingKeyMissing:
             # Chat stays ungrounded rather than failing the turn: no stored
@@ -198,4 +242,14 @@ class SearchKnowledgeBaseTool(GraphTool):
                     "likely does not cover this topic."
                 )
             )
-        return ToolResult(content=_render_results(query, results))
+        # The host numbers these with the turn's other sources and renders
+        # them, so the answer cites a note the way it cites a web page.
+        return ToolResult(
+            content=(
+                f"Knowledge base results for '{query}' ({len(results)} match(es), "
+                "highest similarity first). Use them where they are relevant; if "
+                "they do not cover the question, you may search again with "
+                "different keywords."
+            ),
+            sources=[_source(r, context.customer_id) for r in results],
+        )

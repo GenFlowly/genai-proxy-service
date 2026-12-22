@@ -183,6 +183,16 @@ describe('conversationHistoryService', () => {
 
             expect((fetchWithRetry as jest.Mock).mock.calls[0][0]).toBe(`${endpoints.getPinnedConversations}?space=build`);
         });
+
+        it('asks for the next page of pins with the cursor', async () => {
+            (fetchWithRetry as jest.Mock).mockResolvedValueOnce({ ok: true, json: async () => ({ conversations: [] }) });
+
+            await getPinnedConversations(mockToken, 'chat', 'pins-page-2');
+
+            expect((fetchWithRetry as jest.Mock).mock.calls[0][0]).toBe(
+                `${endpoints.getPinnedConversations}?space=chat&lastEvaluatedKey=pins-page-2`
+            );
+        });
     });
 
     describe('getCustomerConversations', () => {

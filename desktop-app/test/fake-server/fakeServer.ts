@@ -82,6 +82,13 @@ export interface FakeMcpCall {
   arguments?: Record<string, unknown>;
 }
 
+/** A release on the update feed, as the release workflow publishes it. */
+export interface FakeRelease {
+  currentRelease: string;
+  minimumVersion?: string;
+  notes?: string;
+}
+
 /** A saved coding preference, as preference.response.json has it. */
 export interface FakePreference {
   scope: string;
@@ -175,6 +182,19 @@ export class FakeServer {
       const allowed = (contract('mcp-tools.response.json') as { tools: { connector: string }[] }).tools.some((t) => t.connector === call.connector);
       return allowed ? { json: contract('mcp-call.response.json') } : { status: 403, json: { code: 'CODING_MCP_CONNECTOR_NOT_ALLOWED' } };
     });
+    // The update feed, in Squirrel.Mac's JSON format; 404 while no release is published.
+    this.route('GET /api/v1/desktop/releases', () => {
+      const release = this.release;
+      if (!release) return { status: 404, json: { code: 'DESKTOP_RELEASE_NOT_FOUND' } };
+      const version = release.currentRelease;
+      return { json: {
+        currentRelease: version,
+        ...(release.minimumVersion && { minimumVersion: release.minimumVersion }),
+        releases: [{ version, updateTo: {
+          version, name: `Unbiase Code ${version}`, notes: release.notes ?? '', pub_date: new Date().toISOString(), url: `${this.url}/api/v1/desktop/releases/${version}/zip`,
+        } }],
+      } };
+    });
     this.route('GET /api/v1/connectors', () => ({ json: { connectors: this.connectors } }));
     this.route('GET /api/v1/local-mcp-servers', () => ({ json: { servers: this.localServers } }));
     this.route('PUT /api/v1/local-mcp-servers/:serverId/tools', (req) => {
@@ -192,6 +212,24 @@ export class FakeServer {
     });
     this.route('DELETE /api/v1/coding-preferences/:scope/:id', (req) =>
       this.preferences.delete(`${req.params.scope}#${req.params.id}`) ? { status: 204 } : { status: 404, json: { code: 'CODING_PREFERENCE_NOT_FOUND' } });
+  }
+
+  private release: FakeRelease | null = null;
+  private updateRequired: { minimumVersion: string; currentRelease?: string } | null = null;
+
+  /** Publishes a release on the update feed, or takes it down (404) with null. */
+  publishRelease(release: FakeRelease | null): this {
+    this.release = release;
+    return this;
+  }
+
+  /**
+   * Refuses every runner call (/api/v1/desktop/runners/**) with 426 DESKTOP_UPDATE_REQUIRED, as our
+   * server does for an app below the minimum version; null takes this version again.
+   */
+  requireUpdate(required: { minimumVersion: string; currentRelease?: string } | null): this {
+    this.updateRequired = required;
+    return this;
   }
 
   /** The tools runners reported for local MCP servers, in order. */
@@ -376,6 +414,12 @@ export class FakeServer {
     if (fault?.kind === 'status') {
       res.writeHead(fault.status ?? 500, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: 'injected failure' }));
+      return;
+    }
+
+    if (this.updateRequired && (path === '/api/v1/desktop/runners' || path.startsWith('/api/v1/desktop/runners/'))) {
+      res.writeHead(426, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ code: 'DESKTOP_UPDATE_REQUIRED', params: this.updateRequired }));
       return;
     }
 

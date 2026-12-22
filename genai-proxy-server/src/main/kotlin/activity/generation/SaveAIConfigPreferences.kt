@@ -2,9 +2,12 @@ package com.genflowly.activity.generation
 
 import com.genflowly.Routes
 import com.genflowly.messages.GenerationMessage
+import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondInternalError
 import com.genflowly.messages.respondMessage
+import com.genflowly.models.ContextPreferences
+import com.genflowly.models.ContextSettings
 import com.genflowly.models.EmbeddingModelLockedException
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.PreferencesRequest
@@ -46,7 +49,9 @@ fun Route.registerSaveAIConfigPreferencesRoutes(
                     body<StatusResponse>()
                 }
                 code(HttpStatusCode.BadRequest) {
-                    description = "Unsupported embedding model, or more than one embedding model in one request"
+                    description = "Unsupported embedding model, more than one embedding model in one request, " +
+                        "a context setting out of range (GENERATION_CONTEXT_*), or a snapshot model from a " +
+                        "vendor the customer has no key for"
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.Conflict) {
@@ -88,6 +93,25 @@ fun Route.registerSaveAIConfigPreferencesRoutes(
                     logger.warn("Rejected preferences save for customer {}: {}", customerId, e.message)
                     call.respondError(HttpStatusCode.BadRequest, e, GenerationMessage.GENERATION_EMBEDDING_MODEL_UNSUPPORTED)
                     return@post
+                }
+
+                try {
+                    ContextSettings.validate(prefs)
+                } catch (e: InvalidInputException) {
+                    call.respondError(HttpStatusCode.BadRequest, e, GenerationMessage.GENERATION_CONTEXT_SUMMARIZE_AT_INVALID)
+                    return@post
+                }
+                // The snapshots run on the customer's own key, so the model
+                // must come from a vendor they hold one for.
+                prefs?.contextSnapshotModel?.takeIf { it.model.isNotBlank() && it.aiVendor.name.isNotBlank() }?.let { model ->
+                    if (customerCredentialsService.getCustomerApiKeyForVendor(model.aiVendor, customerId) == null) {
+                        call.respondMessage(
+                            HttpStatusCode.BadRequest,
+                            GenerationMessage.GENERATION_CONTEXT_SNAPSHOT_MODEL_NO_KEY,
+                            "vendor" to model.aiVendor.name
+                        )
+                        return@post
+                    }
                 }
 
                 try {
@@ -139,7 +163,8 @@ private suspend fun saveWithLockRecovery(
             prefs?.memoryLearnFromNotes,
             prefs?.memoryUseInReplies,
             prefs?.indexChats,
-            prefs?.preferredCodeAgentId
+            prefs?.preferredCodeAgentId,
+            ContextPreferences.of(prefs)
         )
     }
     try {

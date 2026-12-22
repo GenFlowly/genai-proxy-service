@@ -1,7 +1,9 @@
-import { trayIconName, trayMenuTemplate } from './tray';
+import { trayIconName, trayMenuTemplate, trayToolTip } from './tray';
 import { RunnerState } from '../runner/runner';
+import type { UpdateState } from './updater';
 
-const actions = () => ({ showWindow: jest.fn(), openPage: jest.fn(), openLogs: jest.fn() });
+const actions = () => ({ showWindow: jest.fn(), openPage: jest.fn(), openLogs: jest.fn(), update: jest.fn(), showUpdateRequired: jest.fn() });
+const V = { currentVersion: '0.1.0' };
 
 describe('the menu bar item', () => {
   it.each<[RunnerState, string, string]>([
@@ -10,6 +12,7 @@ describe('the menu bar item', () => {
     [{ kind: 'connected' }, 'Connected: ready for coding steps', 'trayTemplate'],
     [{ kind: 'offline', retryInMs: 4000 }, "Offline: can't reach Unbiase AI, retrying", 'trayOffTemplate'],
     [{ kind: 'running', step: 'Fix it', agent: 'Coder' }, 'Running "Fix it" in Coder', 'trayTemplate'],
+    [{ kind: 'update-required', minimumVersion: '0.2.0' }, 'Update required', 'trayOffTemplate'],
   ])('%j reads "%s" with %s', (state, label, icon) => {
     const menu = trayMenuTemplate(state, actions());
     expect(menu[0]).toMatchObject({ id: 'state', label, enabled: false });
@@ -43,5 +46,50 @@ describe('the menu bar item', () => {
     (menu.find((entry) => entry.label === 'Open Build')!.click as () => void)();
     expect(act.openPage).toHaveBeenCalledWith('/build');
     expect(act.showWindow).not.toHaveBeenCalled();
+  });
+
+  it('with no update to show, has no update lines and a one-line tooltip', () => {
+    const menu = trayMenuTemplate({ kind: 'connected' }, actions(), { kind: 'idle', ...V });
+    expect(menu.some((entry) => entry.id === 'update' || entry.id === 'update-state')).toBe(false);
+    expect(trayToolTip('Unbiase Code', { kind: 'connected' }, { kind: 'idle', ...V })).toBe('Unbiase Code: Connected: ready for coding steps');
+    expect(trayToolTip('Unbiase Code', { kind: 'connected' })).toBe('Unbiase Code: Connected: ready for coding steps');
+  });
+
+  it.each<[UpdateState, string, string, boolean, string | null]>([
+    [{ kind: 'available', ...V, version: '0.2.0', notes: 'Faster.', dismissed: true }, 'Update available: 0.2.0', 'Update to 0.2.0…', true, 'update'],
+    [{ kind: 'downloading', ...V, version: '0.2.0' }, 'Downloading the update to 0.2.0…', 'Downloading 0.2.0…', false, null],
+    [{ kind: 'ready', ...V, version: '0.2.0', afterJob: false, onQuit: false }, 'Update 0.2.0 ready: restart to update', 'Restart to Update', true, 'restart'],
+    [{ kind: 'ready', ...V, version: '0.2.0', afterJob: true, onQuit: false }, 'Update 0.2.0 ready: restarts when the coding job ends', 'Restart to Update', true, 'restart'],
+    [{ kind: 'ready', ...V, version: '0.2.0', afterJob: false, onQuit: true }, 'Update 0.2.0 ready: installs when you quit', 'Restart to Update', true, 'restart'],
+    [{ kind: 'failed', ...V, version: '0.2.0', dismissed: false }, "The update to 0.2.0 didn't download", 'Retry the update to 0.2.0…', true, 'retry'],
+  ])('%j: says "%s", and offers "%s"', (update, line, label, enabled, action) => {
+    const act = actions();
+    const menu = trayMenuTemplate({ kind: 'connected' }, act, update);
+    expect(menu.map((entry) => entry.label ?? entry.type)).toEqual([
+      'Connected: ready for coding steps', line, 'separator', label, 'separator', 'Show Unbiase Code', 'Open Build', 'Settings…',
+      'Open Logs Folder', 'separator', 'Quit Unbiase Code',
+    ]);
+    expect(menu[1]).toMatchObject({ id: 'update-state', enabled: false });
+    const item = menu.find((entry) => entry.id === 'update')!;
+    expect(item.enabled ?? true).toBe(enabled);
+    (item.click as (() => void) | undefined)?.();
+    expect(act.update.mock.calls).toEqual(action ? [[action]] : []);
+    expect(trayToolTip('Unbiase Code', { kind: 'connected' }, update)).toBe(`Unbiase Code: Connected: ready for coding steps\n${line}`);
+  });
+
+  it.each<[Extract<UpdateState, { kind: 'update-required' }>, string]>([
+    [{ kind: 'update-required', ...V, minimumVersion: '0.2.0', version: '0.2.1', downloading: false, failed: false }, 'Version 0.2.0 or later is needed to run coding agents'],
+    [{ kind: 'update-required', ...V, minimumVersion: '0.2.0', version: '0.2.1', downloading: true, failed: false }, 'Downloading the update to 0.2.1…'],
+    [{ kind: 'update-required', ...V, minimumVersion: '0.2.0', downloading: false, failed: true }, "The update to 0.2.0 didn't download"],
+  ])('an update required: %j says "%s" under Update required, with the off icon, and Update and Restart… opens the dialog', (update, line) => {
+    const act = actions();
+    const state: RunnerState = { kind: 'update-required', minimumVersion: '0.2.0' };
+    const menu = trayMenuTemplate(state, act, update);
+    expect(menu.slice(0, 4).map((entry) => entry.label ?? entry.type)).toEqual(['Update required', line, 'separator', 'Update and Restart…']);
+    expect(trayIconName(state)).toBe('trayOffTemplate');
+    (menu.find((entry) => entry.id === 'update')!.click as () => void)();
+    expect(act.showUpdateRequired).toHaveBeenCalledTimes(1);
+    expect(act.update).not.toHaveBeenCalled();
+    expect(trayToolTip('Unbiase Code', state, update)).toBe(`Unbiase Code: Update required\n${line}`);
   });
 });

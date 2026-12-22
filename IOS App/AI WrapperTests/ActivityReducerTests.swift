@@ -386,6 +386,14 @@ struct ThinkingRunTests {
         #expect(align.rounds[1].calls.isEmpty)
     }
 
+    @Test func readingAnEarlierTurnHasItsOwnLaneAndEveryLaneAName() {
+        #expect(laneOfTool("read_conversation_turn") == .turns)
+        #expect(ActivityFormat.toolLabel("read_conversation_turn") == "the earlier-turn reader")
+        for lane in ThinkingLane.allCases {
+            #expect(ActivityFormat.laneLabel(lane) != "conversation.activity.lane.\(lane.rawValue)")
+        }
+    }
+
     @Test func aRouteStepFoldsIntoTheStepBeforeIt() throws {
         let reviewer = try row(try thinking("claim_comparison").run, "Reviewer")
         #expect(reviewer.route == ActivityRoute(key: nil, value: "unsafe", to: "Revise"))

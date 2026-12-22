@@ -21,6 +21,7 @@ import { VectorDBSettings } from './components/VectorDBSettings'
 import { WebSearchToolSettings } from './components/WebSearchToolSettings'
 import { DefaultsSettings } from './components/DefaultsSettings'
 import { LearnedFactsSettings } from './components/LearnedFactsSettings'
+import { ContextSettings } from './components/ContextSettings'
 import { ChatIndexingSettings } from './components/ChatIndexingSettings'
 import { EmbeddingModelDefaults } from './components/EmbeddingModelDefaults'
 import { LlmUsageSettings } from './components/usage/LlmUsageSettings'
@@ -145,6 +146,7 @@ export default function SettingsPage(): React.ReactElement {
                                 <Route path="byok/web-search" element={byok(<WebSearchToolSettings />)} />
                                 <Route path="defaults/agents" element={<DefaultsSettings />} />
                                 <Route path="defaults/memory" element={<LearnedFactsSettings />} />
+                                <Route path="defaults/context" element={<ContextSettings />} />
                                 <Route path="defaults/search-index" element={<ChatIndexingSettings />} />
                                 <Route path="defaults/embedding-models" element={<EmbeddingModelDefaults />} />
                                 <Route path="usage/llm-models" element={<LlmUsageSettings />} />

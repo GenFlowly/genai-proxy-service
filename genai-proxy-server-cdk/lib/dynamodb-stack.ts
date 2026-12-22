@@ -885,6 +885,41 @@ export class DynamoDBStack extends cdk.Stack {
             },
         };
 
+        // Context snapshots of conversation branches, kept apart from the
+        // Message table so the per-turn message reads (one Query per
+        // conversation, unpaginated) never carry snapshot documents. PK
+        // conversationId, SK itemKey: "SNAP#<replyId>" for the snapshot that
+        // folds the branch up to that reply, "PENDING#<replyId>" for a fold
+        // waiting to run or retry. Only pending rows carry `pendingShard`
+        // (constant "PENDING"), so the sparse index holds exactly the queued
+        // folds and the proxy's reconciler drains it by dueAt. Deleting a
+        // conversation deletes its partition.
+        const contextSnapshotsTableProps: CreateTableProps = {
+            tableName: 'ContextSnapshots',
+            partitionKey: {
+                name: 'conversationId',
+                type: dynamodb.AttributeType.STRING,
+            },
+            sortKey: {
+                name: 'itemKey',
+                type: dynamodb.AttributeType.STRING,
+            },
+            globalSecondaryIndexes: [
+                {
+                    indexName: 'pending-snapshot-index',
+                    partitionKey: {
+                        name: 'pendingShard',
+                        type: dynamodb.AttributeType.STRING,
+                    },
+                    sortKey: {
+                        name: 'dueAt',
+                        type: dynamodb.AttributeType.STRING,
+                    },
+                    projectionType: dynamodb.ProjectionType.ALL,
+                },
+            ],
+        };
+
         // The versioning system's history and drafts, for every versioned item
         // (agents, instructions, memories). PK entityKey "<TYPE>#<id>"; SK
         // versionKey "V#<10-digit version>" for a frozen version, or
@@ -1092,6 +1127,7 @@ export class DynamoDBStack extends cdk.Stack {
         const systemApiKeysTable = createDefaultDynamoDbTable(this, systemApiKeysTableProps);
         const systemApiKeyUsageTable = createDefaultDynamoDbTable(this, systemApiKeyUsageTableProps);
         const adminAuditLogTable = createDefaultDynamoDbTable(this, adminAuditLogTableProps);
+        const contextSnapshotsTable = createDefaultDynamoDbTable(this, contextSnapshotsTableProps);
         (adminAuditLogTable.node.defaultChild as dynamodb.CfnTable).timeToLiveSpecification = {
             attributeName: 'expiresAt',
             enabled: true,
@@ -1113,7 +1149,7 @@ export class DynamoDBStack extends cdk.Stack {
             customerHelpersTable, agentProviderStatsTable, customerAgentUsageTable,
             entityVersionsTable, agentTestRunsTable, codingPreferencesTable,
             codingJobsTable, codingJobEventsTable, localMcpServersTable,
-            systemApiKeysTable, systemApiKeyUsageTable, adminAuditLogTable
+            systemApiKeysTable, systemApiKeyUsageTable, adminAuditLogTable, contextSnapshotsTable
         );
     }
 }

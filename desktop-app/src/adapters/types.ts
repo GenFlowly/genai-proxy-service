@@ -56,6 +56,22 @@ export interface StartOptions {
    * MCP setup there (the runner deletes the folder). The CLI's own MCP list stays off either way.
    */
   mcp?: { dir: string; servers: McpStdioServer[] };
+  /**
+   * The context pack from the agent data folder (UA-391): the folder's memory and instructions as
+   * one markdown text, already written to `file` in the run's temporary folder `dir`. The adapter
+   * hands it over the way it hands over the level note.
+   */
+  context?: { dir: string; file: string; text: string };
+  /**
+   * The one folder outside the working folder the agent may write in: its learned notes (UA-396).
+   * Given at Edit files and above; the adapter allows writes there and nowhere else new.
+   */
+  learnedDir?: string;
+  /**
+   * Skills from the agent data folder for this run (UA-393): `dir` holds one `<name>/SKILL.md`
+   * folder per skill, copied for the run, inside a plugin layout (`dir`'s parent is the plugin root).
+   */
+  skills?: { dir: string; names: string[] };
 }
 
 export interface Usage {
@@ -105,6 +121,8 @@ export interface Adapter {
   id: string;
   /** For people: "Claude Code". */
   name: string;
+  /** How much of the context pack this CLI takes, in characters; the default when absent. */
+  contextBudget?: number;
   /**
    * The levels it can run, lowest first; all of them when absent. A step or a saved preference
    * above them is capped to its top level, and the run dialog says why (levelsNote).

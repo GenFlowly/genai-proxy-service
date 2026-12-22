@@ -140,6 +140,58 @@ describe('VendorModelSelect Component', () => {
         expect(await screen.findByText('No models available')).toBeInTheDocument();
     });
 
+    test('a vendor picked before its models arrive leaves the model unchosen', async () => {
+        localStorage.setItem('customer-123_ai_vendor_models', JSON.stringify(mockModelsResponse.aiVendorModelList));
+
+        render(withQueryClient(<VendorModelSelect vendor={AIVendor.CLAUDE} model="" onChange={mockOnChange} />));
+
+        expect(await screen.findByTestId('agent-model-select')).toHaveValue('');
+        expect(screen.getByRole('option', { name: 'Choose a model' })).toBeDisabled();
+    });
+
+    describe('with its own vendors and an Automatic choice', () => {
+        const vendors = ['GEMINI', 'xai'];
+
+        beforeEach(() => {
+            mockUseAuth.mockReturnValue({
+                ...defaultAuthValues,
+                aiVendorAPIKeyStatusList: [
+                    ...defaultAuthValues.aiVendorAPIKeyStatusList,
+                    { aiVendor: 'xai', status: APIKeyStatus.VALID },
+                ],
+            });
+            mockGetModels.mockResolvedValue({
+                aiVendorModelList: [
+                    { aiVendor: AIVendor.GEMINI, modelsList: ['gemini-1.5-pro'] },
+                    { aiVendor: 'xai', modelsList: ['grok-4.3'] },
+                ],
+            });
+        });
+
+        test('offers Automatic first and only the given vendors, and asks for their models', async () => {
+            render(withQueryClient(
+                <VendorModelSelect<string> vendor={null} model="" onChange={mockOnChange} vendors={vendors} automaticLabel="Automatic" />
+            ));
+
+            expect(screen.getByTestId('vendor-select-automatic')).toHaveTextContent('Automatic');
+            expect(screen.getByTestId('vendor-select-xai')).toBeInTheDocument();
+            expect(screen.queryByTestId('vendor-select-CLAUDE')).not.toBeInTheDocument();
+            await waitFor(() => expect(mockGetModels).toHaveBeenCalledWith('mock-token', 'customer-123', { aiVendor: vendors }));
+        });
+
+        test('Automatic stands for no vendor; the active vendor stays picked when clicked again', async () => {
+            render(withQueryClient(
+                <VendorModelSelect<string> vendor="xai" model="grok-4.3" onChange={mockOnChange} vendors={vendors} automaticLabel="Automatic" />
+            ));
+
+            await userEvent.click(screen.getByTestId('vendor-select-xai'));
+            expect(mockOnChange).not.toHaveBeenCalled();
+
+            await userEvent.click(screen.getByTestId('vendor-select-automatic'));
+            expect(mockOnChange).toHaveBeenCalledWith(null, '');
+        });
+    });
+
     test('does not fetch models if unauthenticated', async () => {
         mockUseAuth.mockReturnValue({
             ...defaultAuthValues,

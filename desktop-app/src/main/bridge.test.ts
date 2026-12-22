@@ -6,12 +6,14 @@ import { MemorySecrets } from '../runner/secrets';
 import { Workspaces } from '../runner/workspaces';
 import {
   APP_ORIGINS_SWITCH, BRIDGE_CHANNELS, BridgeEvent, fromSettingsPage, mainWindowPreferences, registerSettingsBridge,
-  settingsBridge, SettingsBridgeDeps,
+  sendUpdate, settingsBridge, SettingsBridgeDeps, UPDATE_EVENT, UpdateTarget,
 } from './bridge';
-import { PRELOAD_CHANNELS, PRELOAD_ORIGINS_SWITCH } from './preload';
+import { PRELOAD_CHANNELS, PRELOAD_ORIGINS_SWITCH, PRELOAD_UPDATE_EVENT } from './preload';
 import { WEB_PREFERENCES } from './security';
+import { UPDATE_ACTIONS, UpdateState } from './updater';
 
 const SERVER: LocalServer = { kind: 'local', id: 'lms_1', name: 'GitHub tools', command: 'npx', args: [], secretNames: ['GITHUB_TOKEN'] };
+const AVAILABLE: UpdateState = { kind: 'available', currentVersion: '0.1.0', version: '0.2.0', notes: 'Faster runs.', dismissed: false };
 
 function setup(overrides: Partial<SettingsBridgeDeps> = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-'));
@@ -27,6 +29,7 @@ function setup(overrides: Partial<SettingsBridgeDeps> = {}) {
     chooseFolder: jest.fn(async () => '/Users/someone/site'),
     folderExists: (folder) => folder === '/Users/someone/site',
     agentData: {} as SettingsBridgeDeps['agentData'],
+    updates: { state: AVAILABLE, action: jest.fn(async () => undefined) },
     log,
     ...overrides,
   };
@@ -154,6 +157,60 @@ describe('the Settings bridge', () => {
   });
 });
 
+describe("the bridge's updates", () => {
+  let cleanup = () => undefined as void;
+  afterEach(() => cleanup());
+
+  it("answers the updater's state, for a page that loads after an event", async () => {
+    const t = setup();
+    cleanup = t.cleanup;
+    expect(await t.bridge.updateState()).toEqual(AVAILABLE);
+  });
+
+  it('passes each of the actions to the updater', async () => {
+    const t = setup();
+    cleanup = t.cleanup;
+    for (const action of UPDATE_ACTIONS) await t.bridge.updateAction(action);
+    expect((t.deps.updates.action as jest.Mock).mock.calls).toEqual(UPDATE_ACTIONS.map((action) => [action]));
+  });
+
+  it.each([['an action that is not one', 'quit'], ['a different case', 'Update'], ['no action', undefined], ['an object', { action: 'update' }]])(
+    'refuses %s before the updater hears of it', async (_label, action) => {
+      const t = setup();
+      cleanup = t.cleanup;
+      await expect(t.bridge.updateAction(action)).rejects.toThrow('Not an update action.');
+      expect(t.deps.updates.action).not.toHaveBeenCalled();
+    });
+});
+
+describe('update events', () => {
+  const origins = ['https://genflowly.com', 'https://www.genflowly.com'];
+  const target = (url: string, destroyed = false) => {
+    const send = jest.fn();
+    const contents: UpdateTarget = { isDestroyed: () => destroyed, getURL: () => url, send };
+    return { contents, send };
+  };
+
+  it("go to the main window's page on our site, on their own channel", () => {
+    const page = target('https://genflowly.com/chat/C1');
+    expect(sendUpdate(page.contents, AVAILABLE, origins)).toBe(true);
+    expect(page.send.mock.calls).toEqual([[UPDATE_EVENT, AVAILABLE]]);
+    expect(UPDATE_EVENT).toBe('unbiase:update');
+  });
+
+  it('never go to a sign-in page, another site, a page of our own, a window that is gone, or no window', () => {
+    for (const url of ['https://auth.genflowly.com/authorize', 'https://evil.example/', 'data:text/html,hello', 'about:blank', '']) {
+      const page = target(url);
+      expect(sendUpdate(page.contents, AVAILABLE, origins)).toBe(false);
+      expect(page.send).not.toHaveBeenCalled();
+    }
+    const gone = target('https://genflowly.com/', true);
+    expect(sendUpdate(gone.contents, AVAILABLE, origins)).toBe(false);
+    expect(gone.send).not.toHaveBeenCalled();
+    expect(sendUpdate(null, AVAILABLE, origins)).toBe(false);
+  });
+});
+
 describe('who may call the bridge', () => {
   const main = { id: 'main window' };
   const top = (url: string): BridgeEvent => ({ sender: main, senderFrame: { url, parent: null } });
@@ -199,6 +256,7 @@ describe("the main window's page", () => {
 
   it("uses the preload's own copy of the channels", () => {
     expect(PRELOAD_CHANNELS).toEqual(BRIDGE_CHANNELS);
+    expect(PRELOAD_UPDATE_EVENT).toBe(UPDATE_EVENT);
     expect(PRELOAD_ORIGINS_SWITCH).toBe(APP_ORIGINS_SWITCH);
   });
 });

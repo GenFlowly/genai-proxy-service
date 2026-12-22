@@ -1,10 +1,14 @@
 import type { LogFields } from '../runner/log';
+import { buildHandoff, HandoffBox } from './handoff';
 import type { ImportJob, ImportStatus } from './importJob';
 import type { Importer } from './importers/types';
 import { addCounts, Counts, emptyCounts, ImportedConversation, IndexedEvent, isVendor, McpProposalView, NoteInfo, proposalView, SourceInfo, Turn, Vendor, VENDOR_NAMES, VENDORS, WorkspaceSummary } from './model';
+import { MAX_WINDOW } from './historyIndex';
 import type { VendorHomes } from './paths';
 import { planRemoveOriginals, RemovalPlan, RemovalResult, removeOriginals, StalePlan } from './removeOriginals';
 import type { AgentDataStore } from './store';
+import type { TerminalSwitch, TerminalSwitchState } from './terminalSwitch';
+import type { AgentDataWatcher } from './watcher';
 
 /** A source as the Settings page lists it: what is there, and what was imported already. */
 export interface SourceView extends SourceInfo {
@@ -47,6 +51,12 @@ export interface AgentDataServiceDeps {
   /** Moves a file or folder to the Trash. */
   trash: (target: string) => Promise<void>;
   existingServers: () => Promise<ExistingServer[]>;
+  /** Stores a local server's secret on this Mac (the Keychain-backed store). */
+  setSecret: (serverId: string, name: string, value: string) => Promise<void>;
+  terminalSwitch: TerminalSwitch;
+  watcher: AgentDataWatcher;
+  /** Opens one of the web app's pages in the window, in place when it shows the web app. */
+  openPage: (path: string) => void;
   log: (event: string, fields?: LogFields) => void;
 }
 
@@ -67,6 +77,7 @@ const COMING_SOON: Partial<Record<Vendor, string>> = {
  */
 export class AgentDataService {
   private readonly plans = new Map<string, RemovalPlan>();
+  private readonly handoffs = new HandoffBox();
 
   constructor(private readonly deps: AgentDataServiceDeps) {}
 
@@ -174,6 +185,72 @@ export class AgentDataService {
     const result = this.deps.store.removeImported(vendor);
     this.deps.log('imported data removed', { vendor, ...result });
     return result;
+  }
+
+  /**
+   * Builds a handoff from an imported conversation and opens Build with it: the page takes the text
+   * from takeHandoff and puts it in the composer, where the person reads it before sending.
+   */
+  continueInBuild(id: string): void {
+    const { index } = this.deps.store;
+    const conversation = index.conversation(id);
+    if (!conversation) throw new Error('Not a conversation in the agent data folder.');
+    const record = this.deps.store.workspaces().find((w) => w.id === conversation.folderId);
+    const vendorName = conversation.vendor === 'unbiase' ? 'Unbiase Code' : VENDOR_NAMES[conversation.vendor];
+    const turns = conversation.turns > MAX_WINDOW ? index.turns(id, conversation.turns - MAX_WINDOW + 1, conversation.turns) : index.turns(id, 1, Math.max(1, conversation.turns));
+    const eventCount = index.eventCount(id);
+    const events = eventCount > MAX_WINDOW ? index.events(id, eventCount - MAX_WINDOW + 1, eventCount) : index.events(id, 1, Math.max(1, eventCount));
+    const text = buildHandoff({ conversation, vendorName, folderPath: record?.path ?? null, turns, events });
+    const token = this.handoffs.put(text);
+    this.deps.log('handoff built', { conversation: id, characters: text.length });
+    this.deps.openPage(`/build?handoff=${encodeURIComponent(token)}`);
+  }
+
+  takeHandoff(token: string): string | null {
+    return this.handoffs.take(token);
+  }
+
+  /** Puts a proposal's env values in the Keychain as the local server's secrets; the values never go through a page. */
+  async adoptProposalSecrets(proposalId: string, serverId: string): Promise<{ stored: number }> {
+    const proposal = this.deps.store.proposals().find((p) => p.id === proposalId);
+    if (!proposal) throw new Error('Not a proposal in the agent data folder.');
+    let stored = 0;
+    for (const [name, value] of Object.entries(proposal.env ?? {})) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name) || !value) continue;
+      await this.deps.setSecret(serverId, name, value);
+      stored++;
+    }
+    this.deps.store.adoptProposal(proposalId, serverId);
+    this.deps.log('proposal adopted', { proposal: proposalId, server: serverId, secrets: stored });
+    return { stored };
+  }
+
+  terminalSwitch(): TerminalSwitchState {
+    return this.deps.terminalSwitch.state();
+  }
+
+  /** Turns the Terminal switch on or off; on, the watcher follows the vendor copies. */
+  async setTerminalSwitch(on: boolean): Promise<TerminalSwitchState> {
+    const state = on ? await this.deps.terminalSwitch.turnOn() : await this.deps.terminalSwitch.turnOff();
+    if (on) this.deps.watcher.start();
+    else this.deps.watcher.stop();
+    this.deps.log('terminal switch', { on });
+    return state;
+  }
+
+  addTerminalSwitchToShell(): TerminalSwitchState {
+    this.deps.log('terminal switch added to shell');
+    return this.deps.terminalSwitch.addToShell();
+  }
+
+  removeTerminalSwitchFromShell(): TerminalSwitchState {
+    this.deps.log('terminal switch removed from shell');
+    return this.deps.terminalSwitch.removeFromShell();
+  }
+
+  /** Goes up whenever the folder changes behind the pages' back: a live import ended. */
+  version(): number {
+    return this.deps.watcher.version;
   }
 
   /** What Remove the originals would do for a vendor now; the plan is kept for removeOriginals. */

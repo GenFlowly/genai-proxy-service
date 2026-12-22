@@ -41,4 +41,20 @@ data class AIConfigPreferences(
     // never set, which means off; null on a save leaves the stored value
     // unchanged.
     val indexChats: Boolean? = null,
+    // Context snapshots (Settings > Defaults > Context); see ContextSettings
+    // for ranges and defaults. Null = never set, which means the default;
+    // null on a save leaves the stored value unchanged, and an out-of-range
+    // value is refused with a GENERATION_CONTEXT_* code.
+    val contextSnapshotsEnabled: Boolean? = null,
+    // 50, 70 or 85.
+    val contextSummarizeAtPercent: Int? = null,
+    // C, 3..20.
+    val contextTurnsPerSnapshot: Int? = null,
+    // "small" | "medium" | "large".
+    val contextSnapshotSize: String? = null,
+    // K, 1..20 snapshots.
+    val contextRebuildEvery: Int? = null,
+    // Vendor + model the snapshots run on; the vendor needs a stored key. A
+    // blank model on a save clears it back to the default helper model.
+    val contextSnapshotModel: AIConfig? = null,
 )

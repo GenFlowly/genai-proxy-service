@@ -11,6 +11,7 @@ export interface S3StackProps extends cdk.StackProps {
 
 export class S3Stack extends Stack {
     public readonly attachmentsBucket: s3.Bucket;
+    public readonly desktopReleasesBucket: s3.Bucket;
 
     constructor(scope: Construct, id: string, props: S3StackProps) {
         super(scope, id, props);
@@ -56,6 +57,24 @@ export class S3Stack extends Stack {
 
         new CfnOutput(this, 'AttachmentsBucketArn', {
             value: this.attachmentsBucket.bucketArn,
+        });
+
+        // The Mac app's releases and releases.json, the manifest that names the current one.
+        // The release workflow writes them; the proxy hands out presigned links to them. Nothing
+        // is public, and no CORS: the app and browsers follow the links, no page script fetches them.
+        this.desktopReleasesBucket = new s3.Bucket(this, `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${props.stage}-desktop-releases`, {
+            bucketName: `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-${props.stage}-desktop-releases`,
+            encryption: s3.BucketEncryption.S3_MANAGED,
+            blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+            enforceSSL: true,
+            // Every published build stays downloadable, and an overwritten manifest can be restored.
+            versioned: true,
+            removalPolicy: RemovalPolicy.RETAIN,
+        });
+
+        new CfnOutput(this, 'DesktopReleasesBucketName', {
+            value: this.desktopReleasesBucket.bucketName,
+            description: 'Set this as RELEASES_BUCKET on the proxy server Fly.io app',
         });
     }
 }

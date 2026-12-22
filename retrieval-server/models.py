@@ -70,6 +70,13 @@ class ConversationMessage(BaseModel):
     tool_calls: Optional[list] = None
     # User turns: results for the preceding assistant turn's tool calls
     tool_results: Optional[list] = None
+    # Assistant turns, from what the proxy stored for the reply: the sources
+    # its [n] markers cite ({index, title, url, origin}), the files its tools
+    # produced and the tool calls it ran ({name, query?}). Replayed as the
+    # turn's closing record (graph/reply_footer.py).
+    sources: list[dict] = []
+    file_names: list[str] = []
+    tools_run: list[dict] = []
 
 
 class ExecuteAgentGraphRequest(BaseModel):
@@ -124,6 +131,28 @@ class MemoryContext(BaseModel):
     conversation_id: str
     response_message_id: str
     turn_started_at: str
+
+
+class TurnIds(BaseModel):
+    """The messages of one turn: the user message and the reply the branch
+    continued from."""
+    user: str
+    reply: str
+
+
+class ContextWindow(BaseModel):
+    """What the proxy tells the run about the thread it sent (the proxy's
+    ContextWindowPayload). exclude_message_ids are the assistant replies sent
+    verbatim plus the messages they were forked from: knowledge search drops
+    hits of those exchanges, since the model already has them. With a pinned
+    snapshot, turns maps each T-number the snapshot and the verbatim turns
+    cover to its messages (read_conversation_turn resolves through it) and
+    authors are the customers who wrote them."""
+    conversation_id: str
+    exclude_message_ids: list[str] = []
+    turns: dict[str, TurnIds] = {}
+    authors: list[str] = []
+    pinned_turn: Optional[int] = None
 
 
 class Entitlements(BaseModel):
@@ -207,6 +236,10 @@ class RetrieveRequest(BaseModel):
     # Steps that resolve credentials themselves (a helper's child run on the
     # same vendor) use this key (graph.credentials.platform_key_credentials).
     platform_key_id: Optional[str] = None
+    # The thread's conversation, the replies already in the prompt and, behind
+    # a pinned snapshot, its turns (see ContextWindow). None for requests that
+    # aren't a conversation turn.
+    context_window: Optional[ContextWindow] = None
 
 
 class RunRequest(BaseModel):
@@ -260,3 +293,5 @@ class RunRequest(BaseModel):
     # checkpointed; each call resolves the key (graph.credentials
     # .platform_key_credentials), so no secret is persisted.
     platform_key_id: Optional[str] = None
+    # Same semantics as RetrieveRequest.context_window.
+    context_window: Optional[ContextWindow] = None

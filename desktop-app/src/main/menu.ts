@@ -1,5 +1,6 @@
 import type { MenuItemConstructorOptions } from 'electron';
 import { ExternalOpener, openOutside } from './security';
+import type { UpdateAction, UpdateState } from './updater';
 
 export const SUPPORT_URL = 'https://genflowly.com/support';
 
@@ -15,16 +16,69 @@ export const GO_PAGES: readonly { id: string; label: string; path: string; accel
 /** The web app's Settings page, which Settings… (⌘,) and the menu bar's Settings… open. */
 export const SETTINGS_PATH = '/settings';
 
+/** The updater's state and what its menu items do, for the app menu and the menu bar's menu. */
+export interface UpdateMenu {
+  state: UpdateState;
+  act(action: UpdateAction): void;
+  /** Opens the Update required dialog, which asks before it restarts. */
+  showRequired(): void;
+}
+
+/** The one update item both menus carry, by the updater's state; none when there's nothing to do. */
+export function updateMenuItem(update: UpdateMenu): MenuItemConstructorOptions | null {
+  const { state } = update;
+  switch (state.kind) {
+    case 'available':
+      return { id: 'update', label: `Update to ${state.version}…`, click: () => update.act('update') };
+    case 'downloading':
+      return { id: 'update', label: `Downloading ${state.version}…`, enabled: false };
+    case 'ready':
+      return { id: 'update', label: 'Restart to Update', click: () => update.act('restart') };
+    case 'failed':
+      return { id: 'update', label: `Retry the update to ${state.version}…`, click: () => update.act('retry') };
+    case 'update-required':
+      return { id: 'update', label: 'Update and Restart…', click: () => update.showRequired() };
+    default:
+      return null;
+  }
+}
+
+/** A line saying where the update stands, for the menu bar's menu and its tooltip; null when there's none. */
+export function updateLine(state: UpdateState): string | null {
+  switch (state.kind) {
+    case 'available':
+      return `Update available: ${state.version}`;
+    case 'downloading':
+      return `Downloading the update to ${state.version}…`;
+    case 'ready':
+      if (state.afterJob) return `Update ${state.version} ready: restarts when the coding job ends`;
+      if (state.onQuit) return `Update ${state.version} ready: installs when you quit`;
+      return `Update ${state.version} ready: restart to update`;
+    case 'failed':
+      return `The update to ${state.version} didn't download`;
+    case 'update-required':
+      if (state.downloading) return `Downloading the update to ${state.version ?? state.minimumVersion}…`;
+      if (state.failed) return `The update to ${state.version ?? state.minimumVersion} didn't download`;
+      return `Version ${state.minimumVersion} or later is needed to run coding agents`;
+    default:
+      return null;
+  }
+}
+
 /**
  * The standard Mac menus, Settings… (⌘,) opening the web app's Settings, Go opening the web app's
- * pages, and Help opening support in the default browser.
+ * pages, and Help opening support in the default browser. With the updater, Check for Updates…
+ * follows About, then the update item when there is one.
  */
-export function buildMenuTemplate(appName: string, opener: ExternalOpener, openPage?: (path: string) => void): MenuItemConstructorOptions[] {
+export function buildMenuTemplate(appName: string, opener: ExternalOpener, openPage?: (path: string) => void, update?: UpdateMenu): MenuItemConstructorOptions[] {
+  const updateItem = update && updateMenuItem(update);
   return [
     {
       label: appName,
       submenu: [
         { role: 'about' },
+        ...(update ? [{ id: 'check-for-updates', label: 'Check for Updates…', click: () => update.act('check') }] : []),
+        ...(updateItem ? [updateItem] : []),
         { type: 'separator' },
         ...(openPage ? [{ id: 'settings', label: 'Settings…', accelerator: 'CommandOrControl+,', click: () => openPage(SETTINGS_PATH) }, { type: 'separator' as const }] : []),
         { role: 'services' },

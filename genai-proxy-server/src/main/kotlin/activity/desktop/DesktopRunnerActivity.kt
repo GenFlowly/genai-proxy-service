@@ -13,6 +13,7 @@ import com.genflowly.providers.CodingReply
 import com.genflowly.repository.CodingAuditRepository
 import com.genflowly.service.CodingPreferenceService
 import com.genflowly.service.CustomerProfileService
+import com.genflowly.service.DesktopReleaseService
 import com.genflowly.utils.isRunnerId
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.get
@@ -20,7 +21,6 @@ import io.github.smiley4.ktoropenapi.post
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
-import io.ktor.server.auth.authenticate
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondText
@@ -58,13 +58,15 @@ private const val STOPPED = "stopped"
  * The Mac app's runner: it registers, sends heartbeats, waits for coding jobs, and reports each
  * job's events and its result. The account comes from the sign-in, the runner from the path;
  * the retrieval server keeps the runners and jobs (CodingJobsClient), so another account's
- * runner or job is not found.
+ * runner or job is not found. With [releases], a Mac app below the release manifest's minimum
+ * version is refused on every route ([DesktopVersionGate]).
  */
 fun Route.registerDesktopRunnerRoutes(
     codingJobs: CodingJobsClient,
     customerProfileService: CustomerProfileService,
     audit: CodingAuditRepository? = null,
     preferences: CodingPreferenceService? = null,
+    releases: DesktopReleaseService? = null,
 ) {
     /** The audit record follows the runner; a write that fails is logged and the runner's call still answers. */
     suspend fun audited(what: String, jobId: String, write: suspend (CodingAuditRepository) -> Unit) {
@@ -72,7 +74,7 @@ fun Route.registerDesktopRunnerRoutes(
         runCatching { write(repository) }.onFailure { logger.error("Coding audit: {} for job {} failed", what, jobId, it) }
     }
 
-    authenticate("auth0", "apiKey") {
+    desktopRunnerRoutes(releases) {
         post(Routes.DESKTOP_RUNNERS, {
             tags("Desktop")
             summary = "Register a Mac app runner"
@@ -247,7 +249,7 @@ fun Route.registerDesktopRunnerRoutes(
             call.respond(HttpStatusCode.NoContent)
         }
     }
-    audit?.let { registerMcpBridgeRoutes(codingJobs, customerProfileService, it) }
+    audit?.let { registerMcpBridgeRoutes(codingJobs, customerProfileService, it, releases) }
 }
 
 private fun JsonElement.hasPositiveSeq(): Boolean =

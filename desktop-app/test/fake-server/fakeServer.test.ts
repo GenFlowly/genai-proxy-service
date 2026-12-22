@@ -86,6 +86,32 @@ describe('FakeServer', () => {
     expect((await fetch(`${server.url}/api/v1/desktop/runners/r-1/jobs/job_none/mcp/tools`)).status).toBe(404);
   });
 
+  it('serves the update feed in Squirrel.Mac\'s JSON format once a release is published, and 404 before', async () => {
+    const feedUrl = `${server.url}/api/v1/desktop/releases`;
+    expect((await fetch(feedUrl)).status).toBe(404);
+    server.publishRelease({ currentRelease: '0.2.1', minimumVersion: '0.2.0', notes: 'Faster runs.' });
+    const feed = await (await fetch(feedUrl)).json();
+    expect(feed).toMatchObject({ currentRelease: '0.2.1', minimumVersion: '0.2.0', releases: [{ version: '0.2.1', updateTo: { version: '0.2.1', name: 'Unbiase Code 0.2.1', notes: 'Faster runs.' } }] });
+    expect(feed.releases[0].updateTo.url).toBe(`${server.url}/api/v1/desktop/releases/0.2.1/zip`);
+    server.publishRelease({ currentRelease: '0.2.2' });
+    expect(await (await fetch(feedUrl)).json()).not.toHaveProperty('minimumVersion');
+    server.publishRelease(null);
+    expect((await fetch(feedUrl)).status).toBe(404);
+  });
+
+  it("refuses every runner call with the server's 426 while an update is required, and nothing else", async () => {
+    server.requireUpdate({ minimumVersion: '0.2.0', currentRelease: '0.2.1' });
+    for (const [method, url] of [['POST', '/api/v1/desktop/runners'], ['POST', '/api/v1/desktop/runners/r-1/heartbeat'], ['GET', '/api/v1/desktop/runners/r-1/jobs/next']]) {
+      const reply = await fetch(`${server.url}${url}`, { method, ...(method === 'POST' && { body: '{}' }) });
+      expect(reply.status).toBe(426);
+      expect(await reply.json()).toEqual({ code: 'DESKTOP_UPDATE_REQUIRED', params: { minimumVersion: '0.2.0', currentRelease: '0.2.1' } });
+    }
+    expect((await fetch(`${server.url}/api/ping`)).status).toBe(200);
+    expect((await fetch(`${server.url}/api/v1/desktop/releases`)).status).toBe(404);
+    server.requireUpdate(null);
+    expect((await fetch(`${server.url}/api/v1/desktop/runners/r-1/heartbeat`, { method: 'POST', body: '{}' })).status).toBe(200);
+  });
+
   it('matches :name segments, preferring an exact route', async () => {
     server.route('GET /api/items/:id', (req) => ({ json: { id: req.params.id } }));
     server.route('GET /api/items/special', () => ({ json: { special: true } }));

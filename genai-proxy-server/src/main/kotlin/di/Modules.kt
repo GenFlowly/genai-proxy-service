@@ -162,6 +162,10 @@ fun appModule(): Module = module {
     }
     single { KMSProvider(get(), get(), get<AppConfig>().kmsKeyId, get()) }
     single { S3Provider(get(), get(), get(), get<AppConfig>().attachmentsBucket) }
+    single {
+        val releasesBucket = get<AppConfig>().releasesBucket.takeIf { it.isNotBlank() }
+        com.genflowly.service.DesktopReleaseService(releasesBucket?.let { S3Provider(get(), get(), get(), it) }, get())
+    }
     single { RetrievalServerClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
     single { RunsClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
     single { com.genflowly.providers.CodingJobsClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
@@ -204,6 +208,7 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.VectorSyncPendingRepository(get(), get()) }
     single { com.genflowly.repository.PurgeJobRepository(get()) }
     single { com.genflowly.repository.PurgeRepository(get(), get()) }
+    single { com.genflowly.repository.ContextSnapshotRepository(get(), get()) }
     single { com.genflowly.repository.ProjectRepository(get(), get()) }
     single { InstructionRepository(get(), get()) }
     single { GraphRepository(get(), get()) }
@@ -274,7 +279,7 @@ fun appModule(): Module = module {
     single { com.genflowly.service.BlockService(get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.ContentReportService(get(), get(), get(), get(), get(), get(), get(), get(), get(), cacheVersionService = get()) }
     single { com.genflowly.service.InstructionUsageService(get(), get(), get()) }
-    single { ConversationManagementService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { ConversationManagementService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), contextSnapshots = get()) }
     single { com.genflowly.service.ProjectService(get(), get(), get(), get(), get()) }
     single { GenerationRequestValidator(get()) }
     single { com.genflowly.service.MemoryVectorService(get(), get(), get(), get(), get()) }
@@ -282,6 +287,12 @@ fun appModule(): Module = module {
     single {
         com.genflowly.service.MemoryExtractionService(
             get(), get(), get(), get(), get(), get(), get(), get(),
+            logContent = !get<AppConfig>().isProduction
+        )
+    }
+    single {
+        com.genflowly.service.ContextSnapshotService(
+            get(), get(), get(), get(), get(), get(), get(),
             logContent = !get<AppConfig>().isProduction
         )
     }
@@ -315,7 +326,7 @@ fun appModule(): Module = module {
     single { com.genflowly.service.ExchangeSideEffects(get(), get(), get()) }
     single { com.genflowly.service.UnifiedSearchService(get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.AgentSpaces(get()) }
-    single { GenerationOrchestrator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), testRunStore = get(), activityDetails = get(), codingPreferences = get(), paygoCaps = get(), chatKeys = get(), agentSpaces = get()) }
+    single { GenerationOrchestrator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), testRunStore = get(), activityDetails = get(), codingPreferences = get(), paygoCaps = get(), chatKeys = get(), agentSpaces = get(), contextSnapshots = get(), contextBudgetTokenCap = get<AppConfig>().contextBudgetTokenCap) }
     single { com.genflowly.service.ChatKeyResolver(get(), get(), get()) }
     single { com.genflowly.service.AttachmentService(get()) }
     single { com.genflowly.service.VoiceSessionService(get(), get(), get(), get(), get(), get(), get(), agentSpaces = get()) }

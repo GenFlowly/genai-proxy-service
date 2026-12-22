@@ -602,7 +602,8 @@ class CustomerProfileRepository(
         memoryLearnFromNotes: Boolean? = null,
         memoryUseInReplies: Boolean? = null,
         indexChats: Boolean? = null,
-        preferredCodeAgentId: String? = null
+        preferredCodeAgentId: String? = null,
+        context: com.genflowly.models.ContextPreferences? = null
     ) = withContext(Dispatchers.IO) {
         try {
             val now = Instant.now().toString()
@@ -664,6 +665,33 @@ class CustomerProfileRepository(
 
             // Blank = clear (revert to the default agent), non-blank = set.
             val removeParts = mutableListOf<String>()
+            if (context != null) {
+                fun set(attribute: String, value: AttributeValue?) {
+                    if (value == null) return
+                    updateParts.add("#$attribute = :$attribute")
+                    attrNames["#$attribute"] = attribute
+                    attrValues[":$attribute"] = value
+                }
+                set(CONTEXT_SNAPSHOTS_ENABLED, context.snapshotsEnabled?.let { AttributeValue.builder().bool(it).build() })
+                set(CONTEXT_SUMMARIZE_AT, context.summarizeAtPercent?.let { AttributeValue.builder().n(it.toString()).build() })
+                set(CONTEXT_TURNS_PER_SNAPSHOT, context.turnsPerSnapshot?.let { AttributeValue.builder().n(it.toString()).build() })
+                set(CONTEXT_SNAPSHOT_SIZE, context.snapshotSize?.let { AttributeValue.builder().s(it).build() })
+                set(CONTEXT_REBUILD_EVERY, context.rebuildEvery?.let { AttributeValue.builder().n(it.toString()).build() })
+                context.snapshotModel?.let { model ->
+                    if (model.model.isBlank() || model.aiVendor.name.isBlank()) {
+                        attrNames["#$CONTEXT_SNAPSHOT_MODEL"] = CONTEXT_SNAPSHOT_MODEL
+                        removeParts.add("#$CONTEXT_SNAPSHOT_MODEL")
+                    } else {
+                        set(
+                            CONTEXT_SNAPSHOT_MODEL,
+                            AttributeValue.builder().m(mapOf(
+                                "aiVendor" to AttributeValue.builder().s(model.aiVendor.name).build(),
+                                "model" to AttributeValue.builder().s(model.model).build(),
+                            )).build()
+                        )
+                    }
+                }
+            }
             listOf(
                 PREFERRED_AGENT_ID to preferredAgentId,
                 PREFERRED_CODE_AGENT_ID to preferredCodeAgentId,
@@ -800,9 +828,52 @@ class CustomerProfileRepository(
                 memoryLearnFromChats = item[MEMORY_LEARN_FROM_CHATS]?.bool(),
                 memoryLearnFromNotes = item[MEMORY_LEARN_FROM_NOTES]?.bool(),
                 memoryUseInReplies = item[MEMORY_USE_IN_REPLIES]?.bool(),
-                indexChats = item[INDEX_CHATS]?.bool()
+                indexChats = item[INDEX_CHATS]?.bool(),
+                contextSnapshotsEnabled = item[CONTEXT_SNAPSHOTS_ENABLED]?.bool(),
+                contextSummarizeAtPercent = item[CONTEXT_SUMMARIZE_AT]?.n()?.toIntOrNull(),
+                contextTurnsPerSnapshot = item[CONTEXT_TURNS_PER_SNAPSHOT]?.n()?.toIntOrNull(),
+                contextSnapshotSize = item[CONTEXT_SNAPSHOT_SIZE]?.s(),
+                contextRebuildEvery = item[CONTEXT_REBUILD_EVERY]?.n()?.toIntOrNull(),
+                contextSnapshotModel = snapshotModelOf(item[CONTEXT_SNAPSHOT_MODEL]),
             )
         }
+
+    /**
+     * The context settings alone, read in one projected call: generation
+     * reads them on every turn. Defaults fill what was never set.
+     */
+    suspend fun getContextSettings(customerId: String): com.genflowly.models.ContextSettings =
+        withContext(Dispatchers.IO) {
+            val attributes = listOf(
+                CONTEXT_SNAPSHOTS_ENABLED, CONTEXT_SUMMARIZE_AT, CONTEXT_TURNS_PER_SNAPSHOT,
+                CONTEXT_SNAPSHOT_SIZE, CONTEXT_REBUILD_EVERY, CONTEXT_SNAPSHOT_MODEL,
+            )
+            val item = dynamoDbClient.getItem(
+                GetItemRequest.builder()
+                    .tableName(CUSTOMER_PREFERENCES_TABLE)
+                    .key(mapOf(CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build()))
+                    .projectionExpression(attributes.joinToString(", ") { "#$it" })
+                    .expressionAttributeNames(attributes.associateBy { "#$it" })
+                    .build()
+            ).item().orEmpty()
+            com.genflowly.models.ContextSettings.of(
+                AIConfigPreferences(
+                    contextSnapshotsEnabled = item[CONTEXT_SNAPSHOTS_ENABLED]?.bool(),
+                    contextSummarizeAtPercent = item[CONTEXT_SUMMARIZE_AT]?.n()?.toIntOrNull(),
+                    contextTurnsPerSnapshot = item[CONTEXT_TURNS_PER_SNAPSHOT]?.n()?.toIntOrNull(),
+                    contextSnapshotSize = item[CONTEXT_SNAPSHOT_SIZE]?.s(),
+                    contextRebuildEvery = item[CONTEXT_REBUILD_EVERY]?.n()?.toIntOrNull(),
+                    contextSnapshotModel = snapshotModelOf(item[CONTEXT_SNAPSHOT_MODEL]),
+                )
+            )
+        }
+
+    private fun snapshotModelOf(value: AttributeValue?): AIConfig? {
+        val map = value?.m() ?: return null
+        val vendor = map["aiVendor"]?.s()?.takeIf { it.isNotBlank() } ?: return null
+        val model = map["model"]?.s()?.takeIf { it.isNotBlank() } ?: return null
+        return AIConfig(com.genflowly.models.AIVendor.of(vendor), model)
+    }
 
     /**
      * The memory switches (null = never set) and the legacy master switch
@@ -1247,6 +1318,12 @@ class CustomerProfileRepository(
         private const val MEMORY_LEARN_FROM_NOTES = "memoryLearnFromNotes"
         private const val MEMORY_USE_IN_REPLIES = "memoryUseInReplies"
         private const val INDEX_CHATS = "indexChats"
+        private const val CONTEXT_SNAPSHOTS_ENABLED = "contextSnapshotsEnabled"
+        private const val CONTEXT_SUMMARIZE_AT = "contextSummarizeAtPercent"
+        private const val CONTEXT_TURNS_PER_SNAPSHOT = "contextTurnsPerSnapshot"
+        private const val CONTEXT_SNAPSHOT_SIZE = "contextSnapshotSize"
+        private const val CONTEXT_REBUILD_EVERY = "contextRebuildEvery"
+        private const val CONTEXT_SNAPSHOT_MODEL = "contextSnapshotModel"
         private const val PREFERRED_AGENT_ID = "preferredAgentId"
         private const val PREFERRED_CODE_AGENT_ID = "preferredCodeAgentId"
         private const val IS_VECTOR_DB_STORING_ENABLED = "isVectorDbStoringEnabled"

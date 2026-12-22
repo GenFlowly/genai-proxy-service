@@ -89,11 +89,11 @@ def chunk_calls_tool(chunk) -> bool:
 
 
 def _harness():
-    """(compaction system prompt, round-line test) of graph.nodes.llm_node,
-    imported on first use: llm_node imports graph modules that import this
-    package."""
-    from graph.nodes.llm_node import COMPACTION_SYSTEM, is_round_line
-    return COMPACTION_SYSTEM, is_round_line
+    """(compaction system prompt, round-line test, recalled-memories stripper)
+    of graph.nodes.llm_node, imported on first use: llm_node imports graph
+    modules that import this package."""
+    from graph.nodes.llm_node import COMPACTION_SYSTEM, is_round_line, strip_recalled_memories
+    return COMPACTION_SYSTEM, is_round_line, strip_recalled_memories
 
 
 def _role(message) -> str:
@@ -114,12 +114,14 @@ def message_text(message) -> str:
 
 
 def model_call(messages) -> dict:
-    """What one model call sent: {system, prompt, history, compaction}.
-    `prompt` is the last human message that isn't the tool loop's round line
-    (the rendered input template), `history` the messages between the system
-    message and it, and `compaction` marks the call that summarizes a long
-    tool loop's earlier rounds rather than running the step."""
-    compaction_system, is_round_line = _harness()
+    """What one model call sent: {system, prompt, history, compaction,
+    recalled}. `prompt` is the last human message that isn't the tool loop's
+    round line (the rendered input template), without the recalled memories
+    that ride in front of it (`recalled` says whether they did), `history` the
+    messages between the system message and it, and `compaction` marks the
+    call that summarizes a long tool loop's earlier rounds rather than running
+    the step."""
+    compaction_system, is_round_line, strip_recalled_memories = _harness()
     if messages and isinstance(messages[0], (list, tuple)):
         messages = messages[0]
     messages = list(messages or [])
@@ -129,9 +131,10 @@ def model_call(messages) -> dict:
     system = "\n\n".join(texts[:leading])
     at = next((i for i in range(len(roles) - 1, -1, -1)
                if roles[i] == "human" and not is_round_line(texts[i])), None)
-    return {"system": system, "prompt": texts[at] if at is not None else "",
+    prompt, recalled = strip_recalled_memories(texts[at]) if at is not None else ("", False)
+    return {"system": system, "prompt": prompt,
             "history": max(0, at - leading) if at is not None else 0,
-            "compaction": system == compaction_system}
+            "compaction": system == compaction_system, "recalled": recalled}
 
 
 def output_fields(raw) -> Optional[list]:
@@ -407,6 +410,9 @@ class ActivityRecorder:
         self._held: dict[str, str] = {}                # node -> key of its step waiting on the Mac app
         self._writers: dict[str, str] = {}             # key -> the node that last wrote it this turn
         self._memories_block = ""
+        # The CORE part, once a MEMORY node wrote the split blocks; None means
+        # the whole memories_block rides on the system prompt (older state).
+        self._core_memories_block: Optional[str] = None
         self._last_prompt: dict[str, str] = {}         # _place_key -> the last step.prompt's text
         self._last_detail: dict[str, dict] = {}        # _place_key -> the last step.detail's system, prompt
         self._replies = StreamedReplies()             # a phased reply's answer text, as it streams
@@ -613,6 +619,8 @@ class ActivityRecorder:
         keys = written_keys(output)
         if kind_of(self._types.get(node, "")) == schema.KIND_MEMORY and isinstance(output, dict):
             self._memories_block = output.get("memories_block") or self._memories_block
+            if output.get("core_memories_block") is not None or output.get("recalled_memories_block") is not None:
+                self._core_memories_block = output.get("core_memories_block") or ""
         if not self._is_flow(node):
             self._writers.update(dict.fromkeys(keys, node))
             return
@@ -641,10 +649,11 @@ class ActivityRecorder:
             return {"key": key, "from": "question"}
         return None
 
-    def _inputs(self, step: _Step, system: str) -> list:
+    def _inputs(self, step: _Step, system: str, recalled: bool = False) -> list:
         template = (self._configs.get(step.node) or {}).get("input_template") or "{original_query}"
         found = [self._source(key, step) for key in _PLACEHOLDER_RE.findall(template)]
-        if self._memories_block and self._memories_block in system:
+        core = self._memories_block if self._core_memories_block is None else self._core_memories_block
+        if recalled or (core and core in system):
             found.append({"key": "memories", "from": "memory"})
         out, seen = [], set()
         for entry in found:
@@ -670,7 +679,8 @@ class ActivityRecorder:
         self._last_prompt[step.place] = call["prompt"]
         step.prompted = True
         return schema.step_prompt(self._at(), step.id, call["prompt"][:schema.PROMPT_EXCERPT_CHARS],
-                                  len(call["prompt"]), self._inputs(step, call["system"]), call["history"])
+                                  len(call["prompt"]), self._inputs(step, call["system"], call["recalled"]),
+                                  call["history"])
 
     def _pop(self, node: str, run_id: Optional[str]) -> Optional[_Step]:
         keys = self._open_by_node.get(node) or []

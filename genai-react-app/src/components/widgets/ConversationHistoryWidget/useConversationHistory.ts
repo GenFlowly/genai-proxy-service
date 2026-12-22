@@ -18,7 +18,13 @@ import {
     assignConversationToProject,
     unassignConversationFromProject,
 } from '../../../services/conversationHistoryService'
-import { ConversationSummary, ForkConversationResponse, Project, Space } from '../../../models/conversationHistory.models'
+import {
+    ConversationSummary,
+    ForkConversationResponse,
+    GetPinnedConversationsResponse,
+    Project,
+    Space,
+} from '../../../models/conversationHistory.models'
 import { CONVERSATION_FORKED_EVENT, CONVERSATION_LIST_CHANGED_EVENT, ConversationListChange } from '../../../constants/events'
 import { spacePath } from '../../../hooks/useSpace'
 import { forgetConversation } from '../../../hooks/lastConversationPath'
@@ -47,6 +53,9 @@ const PROJECT_PAGE_SIZE = 50
 // There is no Load more button: older pages stream in as the end of the list
 // nears.
 const PAGE_RETRY_DELAYS_MS = [2000, 5000, 15000, 30000]
+// The server pages the pinned list at 50; the Pinned section shows them all,
+// so the fetch follows the cursor, this many pages at most
+const PINNED_MAX_PAGES = 10
 
 /** A project with its own pinned and recent conversations. */
 export interface ProjectBucket {
@@ -151,16 +160,25 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
         }
     }, [isAuthenticated, getAccessTokenSilently, space])
 
-    // The pinned list has no pagination; the server is the source of truth for
-    // which conversations belong in the Pinned section, except for a pin or
-    // unpin made here that it can't show yet
+    // The whole pinned list, page by page (one page for nearly everyone); the
+    // server is the source of truth for which conversations belong in the
+    // Pinned section, except for a pin or unpin made here that it can't show
+    // yet. `requestedAt` is taken before the first page: a pin confirmed while
+    // any page was on its way may be missing from the list.
     const fetchPinned = useCallback(async () => {
         if (!isAuthenticated) return
         const requestedAt = Date.now()
         try {
             const token = await getAccessTokenSilently()
-            const resp = await getPinnedConversations(token, space)
-            const fetched = resp.conversations
+            const fetched: ConversationSummary[] = []
+            let cursor: string | null = null
+            for (let page = 0; page < PINNED_MAX_PAGES; page++) {
+                const resp: GetPinnedConversationsResponse = await getPinnedConversations(token, space, cursor)
+                fetched.push(...resp.conversations)
+                const nextCursor = resp.lastEvaluatedKey ?? null
+                if (!nextCursor || nextCursor === cursor) break
+                cursor = nextCursor
+            }
             const unseen = pinChangesUnseenBy(space, requestedAt)
             setPinned(prev => withUnseenPins(fetched, unseen, prev))
         } catch {
@@ -183,11 +201,13 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
         }
     }, [isAuthenticated, getAccessTokenSilently, space])
 
-    // Conversations assigned to a project THIS session, keyed by projectId.
-    // A members fetch landing right after an assignment can predate the
-    // projectIndex GSI catching up — these must survive a replacing fetch
-    // until the server page confirms them (then the mark clears).
-    const optimisticMembersRef = useRef<Map<string, ConversationSummary[]>>(new Map())
+    // Ids of the conversations assigned to a project THIS session, keyed by
+    // projectId. A members fetch landing right after an assignment can predate
+    // the projectIndex GSI catching up — these must survive a replacing fetch
+    // until the server page confirms them (then the mark clears). Only the
+    // ids: their rows are read from the project's live list, which every pin,
+    // title and read-mark patch keeps current.
+    const optimisticMemberIdsRef = useRef<Map<string, Set<string>>>(new Map())
 
     // Fetches a project's members from [startKey] through its last page, so an
     // expanded project always shows all of them (there is no Load more row)
@@ -205,17 +225,13 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
                 const nextCursor = resp.lastEvaluatedKey
                 const appending = !!cursor
                 hasLoadedRef.current = true
-                const pending = optimisticMembersRef.current.get(projectId) ?? []
-                const confirmed = new Set(fetched.map(c => c.conversationId))
-                const stillPending = pending.filter(c => !confirmed.has(c.conversationId))
-                if (stillPending.length !== pending.length) {
-                    optimisticMembersRef.current.set(projectId, stillPending)
-                }
+                const pending = optimisticMemberIdsRef.current.get(projectId)
+                fetched.forEach(c => pending?.delete(c.conversationId))
                 setProjectItems(prev => {
                     const existing = prev[projectId] ?? []
                     const merged = appending
                         ? [...existing, ...fetched.filter(c => !existing.some(e => e.conversationId === c.conversationId))]
-                        : [...stillPending, ...fetched]
+                        : [...existing.filter(c => pending?.has(c.conversationId)), ...fetched]
                     return { ...prev, [projectId]: merged }
                 })
                 if (nextCursor === cursor) break
@@ -240,9 +256,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
     // Unloaded projects simply get the change when their fetch runs.
 
     const removeFromProjectItems = useCallback((convId: string) => {
-        optimisticMembersRef.current.forEach((list, pid) => {
-            optimisticMembersRef.current.set(pid, list.filter(c => c.conversationId !== convId))
-        })
+        optimisticMemberIdsRef.current.forEach(ids => ids.delete(convId))
         setProjectItems(prev => {
             let changed = false
             const next: Record<string, ConversationSummary[]> = {}
@@ -256,13 +270,10 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
     }, [])
 
     const upsertIntoProjectItems = useCallback((projectId: string, conv: ConversationSummary) => {
-        optimisticMembersRef.current.forEach((list, pid) => {
-            optimisticMembersRef.current.set(pid, list.filter(c => c.conversationId !== conv.conversationId))
-        })
-        optimisticMembersRef.current.set(projectId, [
-            conv,
-            ...(optimisticMembersRef.current.get(projectId) ?? []),
-        ])
+        optimisticMemberIdsRef.current.forEach(ids => ids.delete(conv.conversationId))
+        const pending = optimisticMemberIdsRef.current.get(projectId) ?? new Set<string>()
+        pending.add(conv.conversationId)
+        optimisticMemberIdsRef.current.set(projectId, pending)
         setProjectItems(prev => {
             const without = Object.fromEntries(
                 Object.entries(prev).map(([pid, list]) => [
@@ -651,7 +662,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
             // Pinned and Recents where those lists hold them
             const unassign = (c: ConversationSummary) =>
                 c.projectId === target.id ? { ...c, projectId: null, projectName: null } : c
-            optimisticMembersRef.current.delete(target.id)
+            optimisticMemberIdsRef.current.delete(target.id)
             loadedProjectsRef.current.delete(target.id)
             setProjects(prev => prev.filter(p => p.projectId !== target.id))
             setItems(prev => prev.map(unassign))

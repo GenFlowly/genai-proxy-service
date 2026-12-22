@@ -27,6 +27,14 @@ struct AIConfigPreferences: Codable {
     var indexChats: Bool?
     /// When the one embedding model was chosen and locked (ISO-8601); nil for models chosen before locking existed.
     var embeddingModelChosenAt: String?
+    /// Context snapshots (Settings › Defaults › Context). Unset means the default in ContextSettings.
+    var contextSnapshotsEnabled: Bool?
+    var contextSummarizeAtPercent: Int?
+    var contextTurnsPerSnapshot: Int?
+    var contextSnapshotSize: String?
+    var contextRebuildEvery: Int?
+    /// The model snapshots run on; unset or a blank model means automatic.
+    var contextSnapshotModel: AIConfig?
 }
 
 struct AIVendorAPIKeyStatus: Codable, Equatable {
@@ -655,6 +663,14 @@ struct SaveAIConfigPreferencesRequest: Codable {
         var memoryLearnFromNotes: Bool?
         var memoryUseInReplies: Bool?
         var indexChats: Bool?
+        /// Context settings; nil ones keep their stored value, out-of-range ones are refused.
+        var contextSnapshotsEnabled: Bool?
+        var contextSummarizeAtPercent: Int?
+        var contextTurnsPerSnapshot: Int?
+        var contextSnapshotSize: String?
+        var contextRebuildEvery: Int?
+        /// A blank model goes back to automatic.
+        var contextSnapshotModel: AIConfig?
     }
 }
 
