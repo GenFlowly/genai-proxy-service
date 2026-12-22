@@ -288,6 +288,32 @@ extension AgentsService {
     }
 }
 
+// MARK: - Test runs (src/services/agentTestRunsService.ts)
+
+enum AgentTestRunsService {
+    private struct RunList: Decodable { let runs: [SavedTestRun] }
+
+    /// Your kept test runs of an agent, newest first.
+    static func list(token: String, graphId: String) async throws -> [SavedTestRun] {
+        try await APIClient.requestJSON(Endpoints.agentTestRuns(graphId), token: token, as: RunList.self).runs
+    }
+
+    /// A kept run with its response and activity log, as it ran.
+    static func get(token: String, graphId: String, runId: String) async throws -> SavedTestRunDetail {
+        let (data, _) = try await APIClient.request(Endpoints.agentTestRun(graphId, runId), token: token)
+        return try SavedTestRunDetail(data: data)
+    }
+
+    static func delete(token: String, graphId: String, runId: String) async throws {
+        _ = try await APIClient.request(Endpoints.agentTestRun(graphId, runId), method: .delete, token: token, retries: 0)
+    }
+
+    /// Deletes all your test runs of an agent.
+    static func deleteAll(token: String, graphId: String) async throws {
+        _ = try await APIClient.request(Endpoints.agentTestRuns(graphId), method: .delete, token: token, retries: 0)
+    }
+}
+
 // MARK: - Helpers (src/services/helpersService.ts)
 
 enum HelpersService {

@@ -183,6 +183,13 @@ final class AgentEditorLiveUITests: XCTestCase {
         if !button.waitForExistence(timeout: 5) {
             button = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", option)).firstMatch
         }
+        // A long menu only builds the rows on screen: scroll it until the option shows.
+        var scrolls = 0
+        while !button.exists && scrolls < 25, let menu = app.collectionViews.allElementsBoundByIndex.last {
+            menu.swipeUp(velocity: .slow)
+            scrolls += 1
+            button = app.buttons.matching(NSPredicate(format: "label ==[c] %@ OR label BEGINSWITH[c] %@", option, option)).firstMatch
+        }
         if !button.exists { snap(app, "missing-option") }
         XCTAssertTrue(button.exists, "missing option \(option)")
         button.tap()
@@ -762,6 +769,160 @@ final class AgentEditorLiveUITests: XCTestCase {
         tap(app, "agent-steps-item-add-\(each)")
         snap(app, "28-for-each-item")
         commit(app, "UA-433 the remaining controls")
+    }
+
+    // MARK: Try it, a new agent, the instruction links
+
+    /// Try it on the fork: a question runs the agent (its draft, else the committed version), the
+    /// thinking panel shows its steps and tool calls, the response follows, and the run is kept.
+    @MainActor
+    func test33TryIt() throws {
+        let theme = env["EDITOR_THEME"] ?? "light"
+        let app = launch(try agent(), theme: theme)
+        tap(app, "agent-editor-try-it")
+        let status = element(app, "agent-try-it-status-1")
+        if env["EDITOR_RUN"] == "1" {
+            type(app, "agent-try-it-prompt", "Write a three-item todo list for boiling an egg with your todo tool, then give the steps in one short paragraph.")
+            tap(app, "agent-try-it-run")
+            XCTAssertTrue(status.waitForExistence(timeout: 20))
+            snap(app, "33-try-it-running-\(theme)")
+            expectation(for: NSPredicate(format: "label != 'running'"), evaluatedWith: status)
+            waitForExpectations(timeout: 300)
+        } else {
+            XCTAssertTrue(element(app, "agent-try-it-run-1").waitForExistence(timeout: 20))
+            tap(app, "agent-try-it-run-1")
+        }
+        let header = app.descendants(matching: .any)["activity-header"].firstMatch
+        XCTAssertTrue(header.waitForExistence(timeout: 30))
+        sleep(2)
+        header.tap()
+        sleep(2)
+        snap(app, "ua433-ios-try-it-\(theme)")
+        let answer = app.descendants(matching: .any)["agent-try-it-answer"].firstMatch
+        XCTAssertTrue(answer.waitForExistence(timeout: 30))
+        reveal(app, answer)
+        snap(app, "ua433-ios-try-it-answer-\(theme)")
+        let runs = app.descendants(matching: .any)["agent-try-it-runs"].firstMatch
+        reveal(app, runs)
+        snap(app, "ua433-ios-try-it-runs-\(theme)")
+    }
+
+    /// Deletes the fork's kept runs from Try it: one from its row, the rest with Delete all.
+    @MainActor
+    func test35DeleteTryItRuns() throws {
+        let app = launch(try agent())
+        tap(app, "agent-editor-try-it")
+        XCTAssertTrue(element(app, "agent-try-it-run-1").waitForExistence(timeout: 20))
+        if env["EDITOR_DELETE_ALL"] == "1" {
+            tap(app, "agent-try-it-more")
+            snap(app, "35-try-it-delete-all")
+            tap(app, "agent-try-it-delete-all")
+        } else {
+            tap(app, "agent-try-it-delete-1")
+        }
+        XCTAssertTrue(element(app, "agent-try-it-run-1").waitForNonExistence(timeout: 20))
+        snap(app, "35-try-it-deleted")
+    }
+
+    /// The answering step's instruction: "Create new instruction" and "Edit in Instructions" open
+    /// the app's Instructions screens over the editor, and closing them comes back to it.
+    @MainActor
+    func test34InstructionLinks() throws {
+        let app = launch(try agent())
+        let id = stepId(app, "Agent")
+        openStep(app, "Agent")
+        tab(app, id, "instruction")
+        pickMenu(app, "agent-steps-llm-\(id)-instruction", label: "System Prompt", "＋ Create new instruction")
+        let sheet = app.descendants(matching: .any)["instruction-screen-sheet"].firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 15))
+        sleep(2)
+        snap(app, "34-create-instruction")
+        app.buttons["Cancel"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 15))
+        pickMenu(app, "agent-steps-llm-\(id)-instruction", label: "System Prompt", Self.instruction)
+        tap(app, "agent-steps-llm-\(id)-instruction-edit")
+        XCTAssertTrue(sheet.waitForExistence(timeout: 15))
+        sleep(3)
+        snap(app, "34-edit-instruction")
+        app.buttons.matching(NSPredicate(format: "label == 'Back'")).element(boundBy: app.buttons.matching(NSPredicate(format: "label == 'Back'")).count - 1)
+            .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 15))
+        XCTAssertTrue(app.otherElements["agent-steps"].exists)
+        snap(app, "34-back-in-editor")
+    }
+
+    /// A conversation agent's new LLM step with no instruction commits.
+    @MainActor
+    func test30LlmStepWithoutAnInstruction() throws {
+        let app = launch(try agent())
+        addStep(app, at: "start", "LLM Loop")
+        snap(app, "30-llm-no-instruction")
+        commit(app, "UA-433 an LLM step with no instruction")
+    }
+
+    /// Create agent in the Agents menu opens a blank editor; a step and Save store it, and it
+    /// opens as the saved agent.
+    @MainActor
+    func test31CreateANewAgent() throws {
+        let theme = env["EDITOR_THEME"] ?? "light"
+        let app = XCUIApplication()
+        app.launchArguments = ["-debugAccessToken", token, "--ui-testing", "--no-autofocus", "-theme", theme]
+        app.launch()
+        tap(app, "l1-menu-item-agents")
+        tap(app, "menu-create-agent-button")
+        XCTAssertTrue(app.otherElements["agent-steps"].waitForExistence(timeout: 30))
+        sleep(2)
+        snap(app, "ua433-ios-new-agent-\(theme)")
+        type(app, "agent-editor-name", "UA433 new agent")
+        dismissKeyboard(app)
+        addStep(app, at: "start", "Memory")
+        sleep(2)
+        snap(app, "ua433-ios-new-agent-step-\(theme)")
+        guard env["EDITOR_SAVE"] == "1" else { return }
+        // A Conversation agent needs a step that writes the answer: the server says so.
+        tap(app, "agent-editor-save")
+        let error = app.descendants(matching: .any)["agent-editor-error"].firstMatch
+        XCTAssertTrue(error.waitForExistence(timeout: 30))
+        snap(app, "31-new-agent-refused")
+        let memory = stepId(app, "Memory")
+        addStep(app, at: memory, "LLM Loop")
+        sleep(2)
+        tap(app, "agent-editor-save")
+        let status = element(app, "agent-editor-version")
+        expectation(for: NSPredicate(format: "label BEGINSWITH 'v'"), evaluatedWith: status)
+        waitForExpectations(timeout: 40)
+        snap(app, "31-new-agent-saved")
+    }
+
+    /// The editor scrolled so its content sits under the header (the fade keeps it from reading
+    /// through), for the LLM step's Tools and Instruction tabs and a For each step. The For each
+    /// is a draft; the run's script discards it afterwards.
+    @MainActor
+    func test36HeaderScreens() throws {
+        let theme = env["EDITOR_THEME"] ?? "light"
+        let app = launch(try agent(), theme: theme)
+        let id = stepId(app, "Agent")
+        openStep(app, "Agent")
+        for name in ["tools", "instruction"] {
+            tab(app, id, name)
+            toTop(app, element(app, "agent-steps-llm-\(id)-tab-\(name)"))
+            snap(app, "ua433-ios-llm-\(name)-\(theme)")
+        }
+        tap(app, "agent-steps-toggle-\(id)")
+        addStep(app, at: "start", "For each")
+        let each = stepId(app, "For each")
+        tap(app, "agent-steps-add-item-\(each)")
+        pickMenu(app, "agent-steps-item-vendor-\(each)", "OpenAI")
+        chooseModel(app, "agent-steps-item-model-\(each)", "gpt-5.4-nano")
+        tap(app, "agent-steps-item-add-\(each)")
+        tap(app, "agent-steps-blind-switch-\(each)")
+        toTop(app, app.buttons["agent-steps-toggle-\(each)"])
+        let line = app.descendants(matching: .any)["agent-steps-items-\(each)"].firstMatch
+        if line.exists, line.frame.minY > 140 {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.8))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -(line.frame.minY - 100))), withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        snap(app, "ua433-ios-for-each-\(theme)")
     }
 
     // MARK: History and discard

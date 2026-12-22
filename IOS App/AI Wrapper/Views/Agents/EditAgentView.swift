@@ -14,6 +14,9 @@ struct EditAgentView: View {
     @State private var showIssues = false
     @State private var confirmingDiscard = false
     @State private var confirmingLeave = false
+    /// Try it's runs, kept while the editor is open; `shownTryIt` is set while its sheet shows.
+    @State private var tryIt: AgentTryItModel?
+    @State private var shownTryIt: AgentTryItModel?
 
     init(agent: Agent) {
         _model = StateObject(wrappedValue: AgentEditorModel(agent: agent))
@@ -40,6 +43,7 @@ struct EditAgentView: View {
             title: L(model.isNew ? "agentEditor.newTitle" : "agentEditor.title"),
             subtitle: model.graph.name,
             menuItems: model.isNew ? [] : [
+                MobileHeaderMenuItem(label: L("agentsPage.graphEditorPage.tryIt.title"), action: openTryIt),
                 MobileHeaderMenuItem(label: L("agentEditor.history"), action: openHistory),
             ],
             backLabel: L("agentEditor.back"),
@@ -72,7 +76,14 @@ struct EditAgentView: View {
             await model.open { try await auth.getAccessTokenSilently() }
         }
         .onChange(of: auth.aiVendorAPIKeyStatusList) { _, statuses in model.keyStatuses = statuses }
-        .onDisappear { model.leave() }
+        .onDisappear {
+            model.leave()
+            tryIt?.cancelAll()
+        }
+        .sheet(item: $shownTryIt) { tryIt in
+            AgentTryItSheet(model: tryIt, config: AgentTryItModel.config(ai.config), publishedVersion: model.publishedVersion) { shownTryIt = nil }
+                .presentationDragIndicator(.visible)
+        }
         .sheet(item: $model.instructionScreen, onDismiss: { Task { await model.loadInstructions() } }) { screen in
             InstructionScreenSheet(screen: screen) { model.instructionScreen = nil }
         }
@@ -144,6 +155,7 @@ struct EditAgentView: View {
             }
             if !model.isNew {
                 VersionTextButton(label: L("agentEditor.history"), id: "agent-editor-history", action: openHistory)
+                VersionTextButton(label: L("agentsPage.graphEditorPage.tryIt.title"), id: "agent-editor-try-it", action: openTryIt)
             }
             if model.editable {
                 Button { showIssues.toggle() } label: {
@@ -242,6 +254,20 @@ struct EditAgentView: View {
         ai.applyAgent(created)
         toasts.showToast(L("agentEditor.created", ["name": created.name]))
         router.navigate(.editAgent(created))
+    }
+
+    private func openTryIt() {
+        guard !model.isNew else { return }
+        let runs: AgentTryItModel
+        if let tryIt {
+            runs = tryIt
+        } else {
+            let auth = auth
+            runs = AgentTryItModel(agentId: model.agent.graphId) { try await auth.getAccessTokenSilently() }
+            tryIt = runs
+            Task { await runs.loadKept() }
+        }
+        shownTryIt = runs
     }
 
     private func openHistory() {

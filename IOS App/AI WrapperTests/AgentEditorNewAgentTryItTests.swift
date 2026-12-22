@@ -2,7 +2,8 @@ import Testing
 import Foundation
 @testable import AI_Wrapper
 
-/// A new agent's Save payload (GraphAgentEditorPage's handleSave) and the editor's counted wording.
+/// A new agent's Save payload (GraphAgentEditorPage's handleSave), Try it's runs
+/// (useAgentTestRuns.ts) and the editor's counted wording.
 @MainActor
 struct NewAgentAndTryItTests {
     @Test func aNewAgentSavesItsStepsUnderTheirTempIds() {
@@ -33,6 +34,48 @@ struct NewAgentAndTryItTests {
         #expect(json["category"] as? String == "CONVERSATION")
     }
 
+    private func event(_ json: String) -> ActivityEvent {
+        ActivityEvent(json: JSONValue.parse(json)!)!
+    }
+
+    @Test func aRunThatStreamedToItsEndIsDoneStoppedOrFailed() {
+        var run = AgentTryItRun(id: "r1", number: 1, question: "Hi", generationId: "g1", startedAt: Date(timeIntervalSince1970: 0))
+        run.events = [event(#"{"v":2,"type":"turn.start","at":0}"#), event(#"{"v":2,"type":"turn.end","at":900,"duration_ms":850,"outcome":"done"}"#)]
+        let done = run.ended(stopReason: nil)
+        #expect(done.status == .done)
+        #expect(done.durationMs == 850)
+        #expect(run.ended(stopReason: "cancelled").status == .stopped)
+        run.events = [event(#"{"v":2,"type":"turn.end","at":10,"outcome":"error"}"#)]
+        let failed = run.ended(stopReason: nil, now: Date(timeIntervalSince1970: 2))
+        #expect(failed.status == .failed)
+        #expect(failed.durationMs == 2000)
+    }
+
+    @Test func aKeptRunReadsItsStatusAndStart() {
+        let saved = SavedTestRun(id: "r#1", graphId: "GRP1", question: "Hi", version: 3, draft: true, vendor: "OPENAI", model: "gpt-5.4-nano",
+                                 startedAt: "2026-12-22T21:00:00.123Z", durationMs: 1200, status: "stopped")
+        let run = AgentTryItRun(saved: saved, number: 2)
+        #expect(run.status == .stopped)
+        #expect(run.number == 2)
+        #expect(!run.loaded)
+        #expect(run.startedAt == AgentTryItRun.date("2026-12-22T21:00:00.123Z"))
+        #expect(AgentTryItRun.date("2026-12-22T21:00:00Z") != nil)
+    }
+
+    @Test func aKeptRunsDetailBringsItsActivityLog() throws {
+        let body = #"{"run":{"id":"r#1","graphId":"GRP1","question":"Hi","version":1,"draft":false,"vendor":"OPENAI","model":"gpt-5.4-nano","startedAt":"2026-12-22T21:00:00Z","status":"done"},"response":"Hello","activity":[{"v":2,"type":"turn.start","at":0},{"v":2,"type":"step.start","at":5,"id":"s1","name":"Agent","kind":"llm"},{"v":2,"type":"turn.end","at":40,"outcome":"done"}],"error":null}"#
+        let detail = try SavedTestRunDetail(data: Data(body.utf8))
+        #expect(detail.response == "Hello")
+        #expect(detail.activity.map(\.type) == [.turnStart, .stepStart, .turnEnd])
+        #expect(detail.error == nil)
+    }
+
+    @Test func tryItRunsOnTheChatsFirstModel() {
+        let configs = [AIConfig(aiVendor: AIVendor("OPENAI"), model: " "), AIConfig(aiVendor: AIVendor("XAI"), model: "grok-4.3")]
+        #expect(AgentTryItModel.config(configs)?.model == "grok-4.3")
+        #expect(AgentTryItModel.config([]) == nil)
+    }
+
     @Test func countsReadInTheSingularForOne() {
         let graph = AgentGraph(
             name: "A", entryPoint: "fe", maxIterations: 1,
@@ -56,6 +99,7 @@ struct NewAgentAndTryItTests {
         #expect(L("agentEditor.flow.forEachJoin", ["count": 3]) == "When all 3 finish, their results become")
         #expect(L("agentEditor.summary.rounds", ["count": "1"]) == "up to 1 round")
         #expect(L("agentEditor.helpers.rounds", ["count": 4]) == "up to 4 rounds")
+        #expect(L("agentsPage.graphEditorPage.tryIt.deleteAllConfirm", ["count": 1]) == "Delete 1 run?")
         #expect(L("agentEditor.summary.memory", ["count": "1", "recall": "4"]) == "1 core memory · recalls up to 4 related")
         #expect(L("agentEditor.summary.memory", ["count": "20", "recall": "4"]) == "20 core memories · recalls up to 4 related")
     }

@@ -243,6 +243,50 @@ struct CreateGraphAgentRequest: Codable, Equatable {
     var nodes: [Node]
 }
 
+/// A test run kept with its agent (agentTestRunsService.ts): what was asked, what ran it and
+/// how it went.
+struct SavedTestRun: Codable, Equatable, Identifiable {
+    var id: String
+    var graphId: String
+    var question: String
+    /// The agent version it ran; with `draft`, the version your draft started from.
+    var version: Int
+    var draft: Bool
+    var vendor: String
+    var model: String
+    var startedAt: String
+    var durationMs: Int?
+    /// done | stopped | failed
+    var status: String
+    var inputTokens: Int?
+    var outputTokens: Int?
+    var costUsd: Double?
+}
+
+/// A kept run with its response and activity log.
+struct SavedTestRunDetail {
+    var run: SavedTestRun
+    var response: String
+    var activity: [ActivityEvent]
+    var error: String?
+    var stopReason: String?
+
+    init(data: Data) throws {
+        struct Fields: Decodable {
+            var run: SavedTestRun
+            var response: String
+            var error: String?
+            var stopReason: String?
+        }
+        let fields = try JSONDecoder().decode(Fields.self, from: data)
+        run = fields.run
+        response = fields.response
+        error = fields.error
+        stopReason = fields.stopReason
+        activity = (JSONValue.parse(data)?["activity"]?.array ?? []).compactMap(ActivityEvent.init(json:))
+    }
+}
+
 struct SaveDraftRequest<Snapshot: Codable>: Codable {
     var baseVersion: Int
     var rev: Int?
