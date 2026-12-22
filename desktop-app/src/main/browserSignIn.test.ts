@@ -142,6 +142,53 @@ describe('BrowserSignIn', () => {
     expect(opened).toHaveLength(2);
   });
 
+  it('a newer sign-in on the same port keeps listening there, so a port macOS still holds for a moment cannot fail it', async () => {
+    await signIn.start(request);
+    const stillTaken = jest.spyOn(http.Server.prototype, 'listen').mockImplementation(function (this: http.Server) {
+      process.nextTick(() => this.emit('error', Object.assign(new Error('listen EADDRINUSE'), { code: 'EADDRINUSE' })));
+      return this;
+    });
+    try {
+      const again = { ...request, state: 'n3wer' };
+      await signIn.start(again);
+      expect(stillTaken).not.toHaveBeenCalled();
+      expect(view.failed).not.toHaveBeenCalled();
+      expect(view.waiting).toHaveBeenLastCalledWith(again);
+      expect(opened).toEqual([request.authorizeUrl, again.authorizeUrl]);
+    } finally {
+      stillTaken.mockRestore();
+    }
+    expect((await get(port, '/callback?code=c0de&state=st4te')).status).toBe(400);
+    expect((await get(port, '/callback?code=c0de&state=n3wer')).status).toBe(200);
+    expect(view.finish).toHaveBeenCalledWith(`${APP}/?code=c0de&state=n3wer`);
+  });
+
+  it('a newer sign-in on another port moves the return page there', async () => {
+    await signIn.start(request);
+    const otherPort = await freePort();
+    const moved = { authorizeUrl: authorize({ redirect_uri: `http://127.0.0.1:${otherPort}/callback` }), port: otherPort, state: 'n3wer' };
+    await signIn.start(moved);
+    await expect(get(port, '/callback?code=c0de&state=st4te')).rejects.toThrow(/ECONNREFUSED/);
+    expect((await get(otherPort, '/callback?code=c0de&state=n3wer')).status).toBe(200);
+    expect(opened).toEqual([request.authorizeUrl, moved.authorizeUrl]);
+  });
+
+  it('a sign-in started again keeps its full time limit from then on', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
+    try {
+      const timed = new BrowserSignIn({ appOrigin: APP, opener: { openExternal: () => undefined }, view, timeoutMs: 1000 });
+      await timed.start(request);
+      jest.advanceTimersByTime(600);
+      await timed.start({ ...request, state: 'n3wer' });
+      jest.advanceTimersByTime(600);
+      expect(timed.isWaiting()).toBe(true);
+      jest.advanceTimersByTime(400);
+      expect(timed.isWaiting()).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('stops waiting after the time limit', async () => {
     jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
     try {

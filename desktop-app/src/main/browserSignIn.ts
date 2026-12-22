@@ -69,23 +69,31 @@ export class BrowserSignIn {
     private readonly options: { appOrigin: string; opener: ExternalOpener; view: SignInView; timeoutMs?: number },
   ) {}
 
-  /** Opens the sign-in in the browser. A newer sign-in replaces one still waiting. */
+  /**
+   * Opens the sign-in in the browser. A newer sign-in replaces one still waiting. On the same port
+   * it keeps the return page already listening there: on macOS a port can stay taken for a moment
+   * after its server closes, so listening on it again at once could fail as if another app held it.
+   */
   async start(request: SignInRequest): Promise<void> {
-    await this.cancel();
-    const server = http.createServer((req, res) => this.answer(request, req, res));
-    try {
-      await listen(server, request.port);
-    } catch (error) {
-      const busy = (error as NodeJS.ErrnoException).code === 'EADDRINUSE';
-      this.options.view.failed(
-        request,
-        busy ? `Another app on this Mac is using port ${request.port}. Quit it, then try again.` : String(error),
-      );
-      return;
+    const pending = this.pending;
+    if (pending?.request.port === request.port) {
+      clearTimeout(pending.timer);
+      this.pending = { request, server: pending.server, timer: this.timeLimit() };
+    } else {
+      await this.cancel();
+      const server = http.createServer((req, res) => this.answer(server, req, res));
+      try {
+        await listen(server, request.port);
+      } catch (error) {
+        const busy = (error as NodeJS.ErrnoException).code === 'EADDRINUSE';
+        this.options.view.failed(
+          request,
+          busy ? `Another app on this Mac is using port ${request.port}. Quit it, then try again.` : String(error),
+        );
+        return;
+      }
+      this.pending = { request, server, timer: this.timeLimit() };
     }
-    const timer = setTimeout(() => void this.cancel(), this.options.timeoutMs ?? SIGN_IN_TIMEOUT_MS);
-    timer.unref();
-    this.pending = { request, server, timer };
     this.options.view.waiting(request);
     openOutside(request.authorizeUrl, this.options.opener);
   }
@@ -103,14 +111,21 @@ export class BrowserSignIn {
     await new Promise<void>((resolve) => pending.server.close(() => resolve()));
   }
 
-  private answer(request: SignInRequest, req: http.IncomingMessage, res: http.ServerResponse): void {
+  private timeLimit(): NodeJS.Timeout {
+    const timer = setTimeout(() => void this.cancel(), this.options.timeoutMs ?? SIGN_IN_TIMEOUT_MS);
+    timer.unref();
+    return timer;
+  }
+
+  private answer(server: http.Server, req: http.IncomingMessage, res: http.ServerResponse): void {
     const url = new URL(req.url ?? '/', `http://${CALLBACK_HOST}`);
     if (req.method !== 'GET' || url.pathname !== CALLBACK_PATH) {
       send(res, 404, simplePage('Not found', `This page only finishes a sign-in to ${APP_NAME}.`));
       return;
     }
     const answered = url.searchParams.has('code') || url.searchParams.has('error');
-    if (this.pending?.request !== request || url.searchParams.get('state') !== request.state || !answered) {
+    const request = this.pending?.server === server ? this.pending.request : undefined;
+    if (!request || url.searchParams.get('state') !== request.state || !answered) {
       send(res, 400, simplePage("This sign-in isn't for this app", `Go back to ${APP_NAME} and sign in from there.`));
       return;
     }
