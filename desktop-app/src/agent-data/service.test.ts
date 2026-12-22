@@ -6,6 +6,8 @@ import { importers } from './importers/registry';
 import { vendorHomes } from './paths';
 import { AgentDataService, ExistingServer, ImportRunning } from './service';
 import { AgentDataStore } from './store';
+import { TerminalSwitch } from './terminalSwitch';
+import { AgentDataWatcher } from './watcher';
 import { FakeHome, layClaudeCodeHome } from '../../test/agent-data/fakeHomes';
 import { fakeContext } from '../../test/agent-data/fakeStore';
 
@@ -15,7 +17,9 @@ describe('the agent data service', () => {
   let existing: ExistingServer[];
   let reveal: jest.Mock;
   let trash: jest.Mock;
+  let secrets: Record<string, string>;
   let job: ImportJob;
+  let watcher: AgentDataWatcher;
   let service: AgentDataService;
 
   beforeEach(() => {
@@ -25,7 +29,14 @@ describe('the agent data service', () => {
     reveal = jest.fn();
     trash = jest.fn(async (target: string) => fs.rmSync(target, { recursive: true, force: true }));
     job = new ImportJob({ store: t.store, homes: () => t.context.homes, spawn: () => ({ send: () => undefined, onMessage: () => undefined, onExit: () => undefined, kill: () => undefined }), log: () => undefined });
-    service = new AgentDataService({ store: t.store, job, importers: importers(), homes: () => t.context.homes, reveal, trash, existingServers: async () => existing, log: () => undefined });
+    secrets = {};
+    const terminalSwitch = new TerminalSwitch({ store: t.store, homes: () => t.context.homes, shellFile: path.join(home.root, '.zshrc'), importRunning: () => job.active, log: () => undefined });
+    watcher = new AgentDataWatcher({ folders: () => [], importVendor: async () => undefined, log: () => undefined, watch: (() => ({ close: () => undefined, on: () => undefined })) as unknown as typeof fs.watch });
+    service = new AgentDataService({
+      store: t.store, job, importers: importers(), homes: () => t.context.homes, reveal, trash, existingServers: async () => existing,
+      setSecret: async (serverId, name, value) => { secrets[`${serverId}/${name}`] = value; },
+      terminalSwitch, watcher, log: () => undefined,
+    });
   });
   afterEach(() => {
     t.cleanup();
@@ -112,6 +123,29 @@ describe('the agent data service', () => {
     expect(fs.existsSync(path.join(home.root, '.claude', '.credentials.json'))).toBe(true);
     service.startImport(['claude-code']);
     expect(() => service.planRemoveOriginals('claude-code')).toThrow(ImportRunning);
+  });
+
+  it("puts a proposal's env values in the Keychain as the server's secrets, and marks it adopted", async () => {
+    layClaudeCodeHome(home);
+    await importers()['claude-code']!.run(t.context);
+    expect(await service.adoptProposalSecrets('claude-code:grafana', 'lms_7')).toEqual({ stored: 1 });
+    expect(secrets).toEqual({ 'lms_7/GRAFANA_TOKEN': 'glsa_FAKE_TOKEN' });
+    expect((await service.proposals())[0].adoptedAs).toBe('lms_7');
+    await expect(service.adoptProposalSecrets('claude-code:nope', 'lms_7')).rejects.toThrow('Not a proposal');
+  });
+
+  it('turns the Terminal switch on and off, with the shell lines, and reports the watcher\'s version', async () => {
+    layClaudeCodeHome(home);
+    expect(service.terminalSwitch().on).toBe(false);
+    const on = await service.setTerminalSwitch(true);
+    expect(on.on).toBe(true);
+    expect(on.lines[0]).toBe(`export CLAUDE_CONFIG_DIR="${t.store.paths.vendorCopy('claude-code')}"`);
+    expect(fs.existsSync(path.join(t.store.paths.vendorCopy('claude-code'), 'CLAUDE.md'))).toBe(true);
+    expect(service.addTerminalSwitchToShell().inShell).toBe(true);
+    expect(fs.readFileSync(path.join(home.root, '.zshrc'), 'utf8')).toContain('CODEX_HOME');
+    expect(service.removeTerminalSwitchFromShell().inShell).toBe(false);
+    expect((await service.setTerminalSwitch(false)).on).toBe(false);
+    expect(service.version()).toBe(0);
   });
 
   it('points the sources at a test home when one is given', () => {

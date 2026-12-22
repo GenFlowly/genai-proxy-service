@@ -8,6 +8,8 @@ import type { Vendor } from '../agent-data/model';
 import { AgentDataPaths, vendorHomes } from '../agent-data/paths';
 import { AgentDataService, ExistingServer } from '../agent-data/service';
 import { AgentDataStore } from '../agent-data/store';
+import { TerminalSwitch } from '../agent-data/terminalSwitch';
+import { AgentDataWatcher } from '../agent-data/watcher';
 import type { FromWorker, ToWorker } from '../agent-data/workerProtocol';
 import { createClaudeCodeAdapter } from '../adapters/claude-code';
 import { createCodexAdapter } from '../adapters/codex';
@@ -22,7 +24,7 @@ import { localServers, serverOptions } from '../runner/mcpServers';
 import { after, EncryptedSecrets, keychainOnly, LegacyKeychainSecrets, MemorySecrets, moveLegacySecrets, SecretStore } from '../runner/secrets';
 import { cliEnv } from '../adapters/cliProcess';
 import { loginShellPath } from '../adapters/shellPath';
-import { RunnerLog } from '../runner/log';
+import { LogFields, RunnerLog } from '../runner/log';
 import { Runner, RunnerState, stateLabel } from '../runner/runner';
 import { TokenCapture } from '../runner/tokenCapture';
 import { folderExists, Workspaces } from '../runner/workspaces';
@@ -131,24 +133,32 @@ function spawnImportWorker(vendor: Vendor): WorkerHandle {
  * utility processes, and the sources on this Mac (an unpackaged app can point them at a fixture
  * home with GENFLOWLY_AGENT_SOURCES_HOME). An import a quit cut off is recorded as cancelled.
  */
-function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingServer[]>): { service: AgentDataService; store: AgentDataStore } {
+function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingServer[]>, secrets: SecretStore): { service: AgentDataService; store: AgentDataStore } {
   const store = new AgentDataStore(AgentDataPaths.under(app.getPath('userData')).root);
   const sourcesHome = !app.isPackaged ? process.env.GENFLOWLY_AGENT_SOURCES_HOME : undefined;
-  const job = new ImportJob({
-    store,
-    homes: () => vendorHomes(process.env, os.homedir(), sourcesHome),
-    spawn: spawnImportWorker,
-    log: (event, fields) => log.write(event, fields),
+  const realHomes = () => vendorHomes(process.env, os.homedir(), sourcesHome);
+  const write = (event: string, fields?: LogFields) => log.write(event, fields);
+  // With the Terminal switch on, the vendor copies in the folder are the sources, and the watcher keeps them indexed.
+  const terminalSwitch: TerminalSwitch = new TerminalSwitch({ store, homes: realHomes, importRunning: () => job.active, log: write });
+  const job = new ImportJob({ store, homes: () => terminalSwitch.homes(), spawn: spawnImportWorker, log: write });
+  const watcher = new AgentDataWatcher({
+    folders: () => (terminalSwitch.state().on ? [{ vendor: 'claude-code', dir: terminalSwitch.homes().claudeCode }, { vendor: 'codex', dir: terminalSwitch.homes().codex }] : []),
+    importVendor: (vendor) => job.start([vendor]),
+    log: write,
   });
+  if (terminalSwitch.state().on) watcher.start();
   const service = new AgentDataService({
     store,
     job,
     importers: importers(),
-    homes: () => vendorHomes(process.env, os.homedir(), sourcesHome),
+    homes: () => terminalSwitch.homes(),
     reveal: (folder) => shell.showItemInFolder(folder),
     trash: (target) => shell.trashItem(target),
     existingServers,
-    log: (event, fields) => log.write(event, fields),
+    setSecret: (serverId, name, value) => secrets.set(serverId, name, value),
+    terminalSwitch,
+    watcher,
+    log: write,
   });
   return { service, store };
 }
@@ -184,7 +194,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   if (swept) log.write('mcp leftovers deleted', { folders: swept });
   const reported = new JsonFile<string[]>(path.join(app.getPath('userData'), 'mcp-reported.json'), () => []);
   const secrets = localSecrets(log);
-  const { service: agentData, store: agentDataStore } = startAgentData(log, () => existingServersFrom(api));
+  const { service: agentData, store: agentDataStore } = startAgentData(log, () => existingServersFrom(api), secrets);
   const jobs = new JobLoop({
     api,
     runnerId,

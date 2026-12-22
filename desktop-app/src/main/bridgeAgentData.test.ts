@@ -18,6 +18,12 @@ function setup() {
     removeImported: jest.fn(() => ({ files: 1, conversations: 1 })),
     planRemoveOriginals: jest.fn(() => ({ id: 'plan-1', offered: true, goes: [], stays: [] })),
     removeOriginals: jest.fn(async () => ({ trashed: 0, bytes: 0, failed: [] })),
+    adoptProposalSecrets: jest.fn(async () => ({ stored: 2 })),
+    terminalSwitch: jest.fn(() => ({ on: false })),
+    setTerminalSwitch: jest.fn(async (on: boolean) => ({ on })),
+    addTerminalSwitchToShell: jest.fn(() => ({ inShell: true })),
+    removeTerminalSwitchFromShell: jest.fn(() => ({ inShell: false })),
+    version: jest.fn(() => 3),
   };
   const log = jest.fn();
   const deps = { agentData: agentData as unknown as AgentDataService, log } as unknown as SettingsBridgeDeps;
@@ -40,6 +46,14 @@ describe('the agent data bridge calls', () => {
     expect(t.agentData.removeOriginals).toHaveBeenCalledWith('codex', 'plan-1');
     await expect(t.bridge.removeOriginals('codex', '')).rejects.toThrow('Not a plan.');
     await expect(t.bridge.planRemoveOriginals('emacs')).rejects.toThrow('Not a coding tool.');
+    expect(await t.bridge.adoptProposalSecrets('claude-code:grafana', 'lms_1')).toEqual({ stored: 2 });
+    await expect(t.bridge.adoptProposalSecrets('', 'lms_1')).rejects.toThrow('Not a proposal.');
+    expect(await t.bridge.terminalSwitch()).toEqual({ on: false });
+    expect(await t.bridge.setTerminalSwitch(true)).toEqual({ on: true });
+    await expect(t.bridge.setTerminalSwitch('yes')).rejects.toThrow('Not a switch position.');
+    expect(await t.bridge.addTerminalSwitchToShell()).toEqual({ inShell: true });
+    expect(await t.bridge.removeTerminalSwitchFromShell()).toEqual({ inShell: false });
+    expect(await t.bridge.agentDataVersion()).toBe(3);
   });
 
   it('pass a conversation query through with its fields checked and its page capped', async () => {

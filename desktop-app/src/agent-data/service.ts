@@ -5,6 +5,8 @@ import { addCounts, Counts, emptyCounts, ImportedConversation, IndexedEvent, isV
 import type { VendorHomes } from './paths';
 import { planRemoveOriginals, RemovalPlan, RemovalResult, removeOriginals, StalePlan } from './removeOriginals';
 import type { AgentDataStore } from './store';
+import type { TerminalSwitch, TerminalSwitchState } from './terminalSwitch';
+import type { AgentDataWatcher } from './watcher';
 
 /** A source as the Settings page lists it: what is there, and what was imported already. */
 export interface SourceView extends SourceInfo {
@@ -47,6 +49,10 @@ export interface AgentDataServiceDeps {
   /** Moves a file or folder to the Trash. */
   trash: (target: string) => Promise<void>;
   existingServers: () => Promise<ExistingServer[]>;
+  /** Stores a local server's secret on this Mac (the Keychain-backed store). */
+  setSecret: (serverId: string, name: string, value: string) => Promise<void>;
+  terminalSwitch: TerminalSwitch;
+  watcher: AgentDataWatcher;
   log: (event: string, fields?: LogFields) => void;
 }
 
@@ -174,6 +180,49 @@ export class AgentDataService {
     const result = this.deps.store.removeImported(vendor);
     this.deps.log('imported data removed', { vendor, ...result });
     return result;
+  }
+
+  /** Puts a proposal's env values in the Keychain as the local server's secrets; the values never go through a page. */
+  async adoptProposalSecrets(proposalId: string, serverId: string): Promise<{ stored: number }> {
+    const proposal = this.deps.store.proposals().find((p) => p.id === proposalId);
+    if (!proposal) throw new Error('Not a proposal in the agent data folder.');
+    let stored = 0;
+    for (const [name, value] of Object.entries(proposal.env ?? {})) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name) || !value) continue;
+      await this.deps.setSecret(serverId, name, value);
+      stored++;
+    }
+    this.deps.store.adoptProposal(proposalId, serverId);
+    this.deps.log('proposal adopted', { proposal: proposalId, server: serverId, secrets: stored });
+    return { stored };
+  }
+
+  terminalSwitch(): TerminalSwitchState {
+    return this.deps.terminalSwitch.state();
+  }
+
+  /** Turns the Terminal switch on or off; on, the watcher follows the vendor copies. */
+  async setTerminalSwitch(on: boolean): Promise<TerminalSwitchState> {
+    const state = on ? await this.deps.terminalSwitch.turnOn() : await this.deps.terminalSwitch.turnOff();
+    if (on) this.deps.watcher.start();
+    else this.deps.watcher.stop();
+    this.deps.log('terminal switch', { on });
+    return state;
+  }
+
+  addTerminalSwitchToShell(): TerminalSwitchState {
+    this.deps.log('terminal switch added to shell');
+    return this.deps.terminalSwitch.addToShell();
+  }
+
+  removeTerminalSwitchFromShell(): TerminalSwitchState {
+    this.deps.log('terminal switch removed from shell');
+    return this.deps.terminalSwitch.removeFromShell();
+  }
+
+  /** Goes up whenever the folder changes behind the pages' back: a live import ended. */
+  version(): number {
+    return this.deps.watcher.version;
   }
 
   /** What Remove the originals would do for a vendor now; the plan is kept for removeOriginals. */

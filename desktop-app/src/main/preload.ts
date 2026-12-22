@@ -26,6 +26,12 @@ export const PRELOAD_CHANNELS = {
   removeImported: 'unbiase:remove-imported',
   planRemoveOriginals: 'unbiase:plan-remove-originals',
   removeOriginals: 'unbiase:remove-originals',
+  adoptProposalSecrets: 'unbiase:adopt-proposal-secrets',
+  terminalSwitch: 'unbiase:terminal-switch',
+  setTerminalSwitch: 'unbiase:set-terminal-switch',
+  addTerminalSwitchToShell: 'unbiase:add-terminal-switch-to-shell',
+  removeTerminalSwitchFromShell: 'unbiase:remove-terminal-switch-from-shell',
+  agentDataVersion: 'unbiase:agent-data-version',
 } as const;
 export const PRELOAD_VERSION = 2;
 export const PRELOAD_ORIGINS_SWITCH = '--unbiase-app-origins=';

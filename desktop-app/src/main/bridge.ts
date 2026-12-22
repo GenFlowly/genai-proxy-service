@@ -35,6 +35,12 @@ export const BRIDGE_CHANNELS = {
   removeImported: 'unbiase:remove-imported',
   planRemoveOriginals: 'unbiase:plan-remove-originals',
   removeOriginals: 'unbiase:remove-originals',
+  adoptProposalSecrets: 'unbiase:adopt-proposal-secrets',
+  terminalSwitch: 'unbiase:terminal-switch',
+  setTerminalSwitch: 'unbiase:set-terminal-switch',
+  addTerminalSwitchToShell: 'unbiase:add-terminal-switch-to-shell',
+  removeTerminalSwitchFromShell: 'unbiase:remove-terminal-switch-from-shell',
+  agentDataVersion: 'unbiase:agent-data-version',
 } as const;
 
 /** The bridge's version, as the page reads it: 2 since the agent data calls. */
@@ -201,6 +207,15 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     removeImported: async (vendor) => deps.agentData.removeImported(vendorArg(vendor)),
     planRemoveOriginals: async (vendor) => deps.agentData.planRemoveOriginals(vendorArg(vendor)),
     removeOriginals: async (vendor, planId) => deps.agentData.removeOriginals(vendorArg(vendor), idArg(planId, 'a plan')),
+    adoptProposalSecrets: async (proposalId, serverId) => deps.agentData.adoptProposalSecrets(idArg(proposalId, 'a proposal'), idArg(serverId, 'a server')),
+    terminalSwitch: async () => deps.agentData.terminalSwitch(),
+    setTerminalSwitch: async (on) => {
+      if (typeof on !== 'boolean') throw new Error('Not a switch position.');
+      return deps.agentData.setTerminalSwitch(on);
+    },
+    addTerminalSwitchToShell: async () => deps.agentData.addTerminalSwitchToShell(),
+    removeTerminalSwitchFromShell: async () => deps.agentData.removeTerminalSwitchFromShell(),
+    agentDataVersion: async () => deps.agentData.version(),
   };
 }
 
