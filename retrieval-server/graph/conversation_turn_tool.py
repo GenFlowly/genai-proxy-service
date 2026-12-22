@@ -70,8 +70,11 @@ class ReadConversationTurnTool(GraphTool):
     description = (
         "Read an earlier turn of this conversation word for word: the user's "
         "message and the reply. Use it when the conversation snapshot at the "
-        "start of the conversation summarizes a turn (tagged T1, T2, …) and you "
-        "need its exact wording, numbers, code or details the summary left out."
+        "start of the conversation summarizes a turn (tagged T1, T2, …; the "
+        "user's first message is T1) and you need its exact wording, numbers, "
+        "code or details the summary left out, such as when the user asks what "
+        "they or you said earlier. Read the turn instead of saying you can't "
+        "see it."
     )
     parameters = {
         "type": "object",

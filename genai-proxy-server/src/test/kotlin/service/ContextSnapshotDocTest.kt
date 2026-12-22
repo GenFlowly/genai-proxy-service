@@ -138,7 +138,8 @@ class ContextSnapshotDocTest {
             Turn by turn:
             T1–T8: planning
             T9: asked about trams
-            Turns 13 onward follow verbatim. Exact wording of an earlier turn: read_conversation_turn(t).
+            Turns 13 onward follow verbatim; the turns before are only summarized here.
+            To quote or check an earlier turn word for word (the first message is T1), call read_conversation_turn(t).
             Search earlier exchanges: search_knowledge_base(scope="this_conversation").
             </conversation_snapshot>
             """.trimIndent(),
@@ -152,7 +153,8 @@ class ContextSnapshotDocTest {
         val block = SnapshotRenderer.render(SnapshotDoc(goal = "g"), 3, 4)
         assertEquals(
             "<conversation_snapshot turns=\"1–3\">\nGoal: g\n" +
-                "Turns 4 onward follow verbatim. Exact wording of an earlier turn: read_conversation_turn(t).\n" +
+                "Turns 4 onward follow verbatim; the turns before are only summarized here.\n" +
+                "To quote or check an earlier turn word for word (the first message is T1), call read_conversation_turn(t).\n" +
                 "Search earlier exchanges: search_knowledge_base(scope=\"this_conversation\").\n</conversation_snapshot>",
             block
         )

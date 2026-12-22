@@ -359,7 +359,8 @@ object SnapshotRenderer {
                 appendLine("$label: ${oneLine(line.line)}")
             }
         }
-        appendLine("Turns $nextTurn onward follow verbatim. Exact wording of an earlier turn: read_conversation_turn(t).")
+        appendLine("Turns $nextTurn onward follow verbatim; the turns before are only summarized here.")
+        appendLine("To quote or check an earlier turn word for word (the first message is T1), call read_conversation_turn(t).")
         appendLine("Search earlier exchanges: search_knowledge_base(scope=\"this_conversation\").")
         append("</conversation_snapshot>")
     }
