@@ -19,7 +19,7 @@ export function baseEnv(env: NodeJS.ProcessEnv): Record<string, string> {
 export type TestOutcome = { tools: string[]; reported: boolean } | { error: string };
 
 /**
- * Preferences' Test: starts the server with the secrets kept for it, lists its tools,
+ * Settings' Test: starts the server with the secrets kept for it, lists its tools,
  * reports them to our app (Settings → Connectors shows them), and stops it. A missing secret is
  * said, never filled in.
  */

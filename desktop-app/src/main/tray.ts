@@ -1,10 +1,10 @@
 import type { MenuItemConstructorOptions } from 'electron';
 import { RunnerState, stateLabel } from '../runner/runner';
+import { SETTINGS_PATH } from './menu';
 
 export interface TrayActions {
   showWindow(): void;
   openPage(path: string): void;
-  openPreferences(): void;
   openLogs(): void;
 }
 
@@ -14,8 +14,8 @@ export function trayIconName(state: RunnerState): 'trayTemplate' | 'trayOffTempl
 }
 
 /**
- * The menu bar item's menu: the runner's state, then the window, the Build page, Preferences, the log
- * folder, and Quit, the way out once the window is closed.
+ * The menu bar item's menu: the runner's state, then the window, the Build page, the web app's
+ * Settings, the log folder, and Quit, the way out once the window is closed.
  */
 export function trayMenuTemplate(state: RunnerState, actions: TrayActions): MenuItemConstructorOptions[] {
   return [
@@ -23,7 +23,7 @@ export function trayMenuTemplate(state: RunnerState, actions: TrayActions): Menu
     { type: 'separator' },
     { label: 'Show Unbiase Code', click: () => actions.showWindow() },
     { label: 'Open Build', click: () => actions.openPage('/build') },
-    { label: 'Preferences…', click: () => actions.openPreferences() },
+    { label: 'Settings…', click: () => actions.openPage(SETTINGS_PATH) },
     { label: 'Open Logs Folder', click: () => actions.openLogs() },
     { type: 'separator' },
     { label: 'Quit Unbiase Code', role: 'quit' },

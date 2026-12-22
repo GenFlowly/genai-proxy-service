@@ -30,10 +30,13 @@ import { WebSearchUsageSettings } from './components/usage/WebSearchUsageSetting
 import { ToolsSettings } from './components/ToolsSettings'
 import { ConnectorsSettings } from './components/ConnectorsSettings'
 import { DeveloperSettings } from './components/DeveloperSettings'
+import { CodingPermissionsSettings } from './components/macApp/CodingPermissionsSettings'
+import { MacFoldersSettings } from './components/macApp/MacFoldersSettings'
 import { findSettingsLocation, isByokPath, SETTINGS_HOME } from './settingsNav'
 import { useIsPaygo } from '../../hooks/usePaygo'
 import { SettingsHeaderInfo, SettingsShellContext } from './SettingsShellContext'
 import { SentryRoutes } from '../../observability/SentryRoutes'
+import { macBridge } from '../../utils/macBridge'
 import styles from './SettingsPage.module.scss'
 
 const SETTINGS_SIDEBAR_WIDTH_STORAGE_KEY = 'settings_sidebar_width_rem'
@@ -53,6 +56,9 @@ const REDIRECTS: Record<string, string> = {
     actions: '/settings/defaults/agents',
     defaults: '/settings/defaults/agents',
     usage: '/settings/usage/llm-models',
+    tools: '/settings/connectors/tools',
+    connectors: '/settings/connectors/connectors',
+    'mac-app': '/settings/mac-app/coding',
 }
 
 export default function SettingsPage(): React.ReactElement {
@@ -67,6 +73,8 @@ export default function SettingsPage(): React.ReactElement {
     // A PAYGO customer adds no keys: the BYOK pages send them to Settings home.
     const paygo = useIsPaygo()
     const byok = (page: React.ReactElement) => paygo ? <Navigate to={SETTINGS_HOME} replace /> : page
+    // Outside the Mac app, its pages send to Settings home.
+    const macApp = (page: React.ReactElement) => macBridge() ? page : <Navigate to={SETTINGS_HOME} replace />
 
     const openInfo = useCallback(() => setInfoOpen(true), [])
     const closeInfo = useCallback(() => setInfoOpen(false), [])
@@ -142,8 +150,10 @@ export default function SettingsPage(): React.ReactElement {
                                 <Route path="usage/vector-db" element={<VectorDbUsageSettings />} />
                                 <Route path="usage/web-search" element={<WebSearchUsageSettings />} />
                                 <Route path="developer" element={<DeveloperSettings />} />
-                                <Route path="tools" element={<SettingsFrame page="tools"><ToolsSettings /></SettingsFrame>} />
-                                <Route path="connectors" element={<SettingsFrame page="connectors"><ConnectorsSettings /></SettingsFrame>} />
+                                <Route path="connectors/connectors" element={<SettingsFrame page="connectors"><ConnectorsSettings /></SettingsFrame>} />
+                                <Route path="connectors/tools" element={<SettingsFrame page="tools"><ToolsSettings /></SettingsFrame>} />
+                                <Route path="mac-app/coding" element={macApp(<CodingPermissionsSettings />)} />
+                                <Route path="mac-app/folders" element={macApp(<MacFoldersSettings />)} />
                                 <Route path="*" element={<Navigate to={SETTINGS_HOME} replace />} />
                             </SentryRoutes>
                         </div>

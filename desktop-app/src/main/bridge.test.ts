@@ -1,0 +1,203 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import type { LocalServer } from '../runner/mcpServers';
+import { MemorySecrets } from '../runner/secrets';
+import { Workspaces } from '../runner/workspaces';
+import {
+  APP_ORIGINS_SWITCH, BRIDGE_CHANNELS, BridgeEvent, fromSettingsPage, mainWindowPreferences, registerSettingsBridge,
+  settingsBridge, SettingsBridgeDeps,
+} from './bridge';
+import { PRELOAD_CHANNELS, PRELOAD_ORIGINS_SWITCH } from './preload';
+import { WEB_PREFERENCES } from './security';
+
+const SERVER: LocalServer = { kind: 'local', id: 'lms_1', name: 'GitHub tools', command: 'npx', args: [], secretNames: ['GITHUB_TOKEN'] };
+
+function setup(overrides: Partial<SettingsBridgeDeps> = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-'));
+  const secrets = new MemorySecrets();
+  const workspaces = new Workspaces(path.join(dir, 'workspaces.json'));
+  const log = jest.fn();
+  const deps: SettingsBridgeDeps = {
+    localServers: async () => [SERVER],
+    secrets,
+    askSecret: jest.fn(async () => 'ghp_typed_in_the_mac_window'),
+    test: jest.fn(async () => ({ tools: ['search', 'read'], reported: true })),
+    workspaces,
+    chooseFolder: jest.fn(async () => '/Users/someone/site'),
+    folderExists: (folder) => folder === '/Users/someone/site',
+    log,
+    ...overrides,
+  };
+  return { bridge: settingsBridge(deps), deps, secrets, workspaces, log, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+describe('the Settings bridge', () => {
+  let cleanup = () => undefined as void;
+  afterEach(() => cleanup());
+
+  it("says which of each local server's secrets are kept, never their values", async () => {
+    const t = setup();
+    cleanup = t.cleanup;
+    expect(await t.bridge.localSecrets()).toEqual({ lms_1: [{ name: 'GITHUB_TOKEN', set: false }] });
+    await t.secrets.set('lms_1', 'GITHUB_TOKEN', 'ghp_kept');
+    const reply = await t.bridge.localSecrets();
+    expect(reply).toEqual({ lms_1: [{ name: 'GITHUB_TOKEN', set: true }] });
+    expect(JSON.stringify(reply)).not.toContain('ghp_kept');
+  });
+
+  it("keeps a secret typed in the Mac app's own window, and answers the page only whether one was kept", async () => {
+    const t = setup();
+    cleanup = t.cleanup;
+    expect(await t.bridge.setLocalSecret('lms_1', 'GITHUB_TOKEN')).toBe(true);
+    expect(t.deps.askSecret).toHaveBeenCalledWith({ server: 'GitHub tools', name: 'GITHUB_TOKEN' });
+    expect(await t.secrets.get('lms_1', 'GITHUB_TOKEN')).toBe('ghp_typed_in_the_mac_window');
+    expect(JSON.stringify(t.log.mock.calls)).not.toContain('ghp_typed_in_the_mac_window');
+  });
+
+  it('keeps nothing when the window is cancelled', async () => {
+    const t = setup({ askSecret: jest.fn(async () => null) });
+    cleanup = t.cleanup;
+    expect(await t.bridge.setLocalSecret('lms_1', 'GITHUB_TOKEN')).toBe(false);
+    expect(await t.secrets.get('lms_1', 'GITHUB_TOKEN')).toBeNull();
+  });
+
+  it('opens one window for a secret, however often Set… is pressed while it is open', async () => {
+    let type: (value: string) => void = () => undefined;
+    const askSecret = jest.fn(() => new Promise<string | null>((resolve) => { type = resolve; }));
+    const t = setup({ askSecret });
+    cleanup = t.cleanup;
+    const first = t.bridge.setLocalSecret('lms_1', 'GITHUB_TOKEN');
+    const second = t.bridge.setLocalSecret('lms_1', 'GITHUB_TOKEN');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(askSecret).toHaveBeenCalledTimes(1);
+    type('ghp_once');
+    expect(await Promise.all([first, second])).toEqual([true, true]);
+    const later = t.bridge.setLocalSecret('lms_1', 'GITHUB_TOKEN');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(askSecret).toHaveBeenCalledTimes(2);
+    type('ghp_again');
+    expect(await later).toBe(true);
+  });
+
+  it('forgets a secret', async () => {
+    const t = setup();
+    cleanup = t.cleanup;
+    await t.secrets.set('lms_1', 'GITHUB_TOKEN', 'ghp_kept');
+    await t.bridge.forgetLocalSecret('lms_1', 'GITHUB_TOKEN');
+    expect(await t.secrets.get('lms_1', 'GITHUB_TOKEN')).toBeNull();
+  });
+
+  it.each([
+    ['another server', 'lms_other', 'GITHUB_TOKEN'],
+    ['a name the server does not need', 'lms_1', 'AWS_SECRET'],
+    ['a name that is not one', 'lms_1', 'GITHUB_TOKEN; rm -rf /'],
+    ['no name', 'lms_1', undefined],
+    ['an id that is not a string', 42, 'GITHUB_TOKEN'],
+  ])('refuses a secret of %s', async (_label, serverId, name) => {
+    const t = setup();
+    cleanup = t.cleanup;
+    await expect(t.bridge.setLocalSecret(serverId, name)).rejects.toThrow('Not a secret of a local server.');
+    await expect(t.bridge.forgetLocalSecret(serverId, name)).rejects.toThrow('Not a secret of a local server.');
+    expect(t.deps.askSecret).not.toHaveBeenCalled();
+  });
+
+  it("tests a local server and gives back what it found", async () => {
+    const t = setup();
+    cleanup = t.cleanup;
+    expect(await t.bridge.testLocalServer('lms_1')).toEqual({ tools: ['search', 'read'], reported: true });
+    expect(t.deps.test).toHaveBeenCalledWith(SERVER);
+    expect(t.log).toHaveBeenCalledWith('mcp server tested', { server: 'lms_1', ok: true });
+  });
+
+  it('says why a test failed, and that a server gone from our app has nothing to test', async () => {
+    const t = setup({ test: jest.fn(async () => { throw new Error('spawn npx ENOENT'); }) });
+    cleanup = t.cleanup;
+    expect(await t.bridge.testLocalServer('lms_1')).toEqual({ error: 'spawn npx ENOENT' });
+    expect(await t.bridge.testLocalServer('lms_gone')).toEqual({ error: 'This server is no longer in Unbiase AI.' });
+    await expect(t.bridge.testLocalServer({ id: 'lms_1' })).rejects.toThrow('Not a local server.');
+  });
+
+  it("lists this Mac's folders, flagging one that's gone", async () => {
+    const t = setup();
+    cleanup = t.cleanup;
+    t.workspaces.set('site', '/Users/someone/site');
+    t.workspaces.set('old', '/Users/someone/deleted');
+    expect(await t.bridge.folders()).toEqual([
+      { name: 'old', folder: '/Users/someone/deleted', exists: false },
+      { name: 'site', folder: '/Users/someone/site', exists: true },
+    ]);
+  });
+
+  it("changes a folder with the Mac's folder picker, and keeps it when the picker is cancelled", async () => {
+    const t = setup();
+    cleanup = t.cleanup;
+    t.workspaces.set('old', '/Users/someone/deleted');
+    expect(await t.bridge.changeFolder('old')).toBe(true);
+    expect(t.deps.chooseFolder).toHaveBeenCalledWith('old');
+    expect(t.workspaces.folder('old')).toBe('/Users/someone/site');
+    (t.deps.chooseFolder as jest.Mock).mockResolvedValueOnce(null);
+    expect(await t.bridge.changeFolder('old')).toBe(false);
+    expect(t.workspaces.folder('old')).toBe('/Users/someone/site');
+  });
+
+  it('forgets a folder, and touches only folders this Mac has', async () => {
+    const t = setup();
+    cleanup = t.cleanup;
+    t.workspaces.set('site', '/Users/someone/site');
+    await expect(t.bridge.changeFolder('new')).rejects.toThrow('Not a folder on this Mac.');
+    await expect(t.bridge.forgetFolder(['site'])).rejects.toThrow('Not a folder on this Mac.');
+    expect(t.deps.chooseFolder).not.toHaveBeenCalled();
+    await t.bridge.forgetFolder('site');
+    expect(t.workspaces.list()).toEqual([]);
+  });
+});
+
+describe('who may call the bridge', () => {
+  const main = { id: 'main window' };
+  const top = (url: string): BridgeEvent => ({ sender: main, senderFrame: { url, parent: null } });
+  const origins = ['https://genflowly.com', 'https://www.genflowly.com'];
+
+  it("answers the main window's top frame on our site", () => {
+    expect(fromSettingsPage(top('https://genflowly.com/settings/mac-app/coding'), main, origins)).toBe(true);
+    expect(fromSettingsPage(top('https://www.genflowly.com/settings'), main, origins)).toBe(true);
+  });
+
+  it('refuses sign-in pages, other sites, local pages, frames, other windows, and a window that is gone', () => {
+    expect(fromSettingsPage(top('https://auth.genflowly.com/authorize'), main, origins)).toBe(false);
+    expect(fromSettingsPage(top('https://evil.example/settings'), main, origins)).toBe(false);
+    expect(fromSettingsPage(top('data:text/html,hello'), main, origins)).toBe(false);
+    expect(fromSettingsPage({ sender: main, senderFrame: { url: 'https://genflowly.com/', parent: {} } }, main, origins)).toBe(false);
+    expect(fromSettingsPage({ sender: { id: 'run dialog' }, senderFrame: { url: 'https://genflowly.com/', parent: null } }, main, origins)).toBe(false);
+    expect(fromSettingsPage({ sender: main, senderFrame: null }, main, origins)).toBe(false);
+    expect(fromSettingsPage(top('https://genflowly.com/'), null, origins)).toBe(false);
+  });
+
+  it('registers every call, and refuses one from anywhere else before it runs', async () => {
+    const listeners = new Map<string, (event: BridgeEvent, ...args: unknown[]) => unknown>();
+    const handlers = Object.fromEntries(Object.keys(BRIDGE_CHANNELS).map((call) => [call, jest.fn(async () => 'ran')])) as never;
+    registerSettingsBridge({ handle: (channel, listener) => listeners.set(channel, listener) }, handlers, (event) => event.sender === main);
+    expect([...listeners.keys()].sort()).toEqual(Object.values(BRIDGE_CHANNELS).sort());
+    const forget = listeners.get(BRIDGE_CHANNELS.forgetFolder)!;
+    await expect(forget(top('https://genflowly.com/'), 'site')).resolves.toBe('ran');
+    expect(() => forget({ sender: {}, senderFrame: null }, 'site')).toThrow('Refused');
+    expect((handlers as Record<string, jest.Mock>).forgetFolder).toHaveBeenCalledTimes(1);
+    expect((handlers as Record<string, jest.Mock>).forgetFolder).toHaveBeenCalledWith('site');
+  });
+});
+
+describe("the main window's page", () => {
+  it('is sandboxed like every window, with the preload and our origins added', () => {
+    const prefs = mainWindowPreferences('/app/dist/main/preload.js', ['https://genflowly.com', 'https://www.genflowly.com']);
+    expect(prefs).toEqual({
+      ...WEB_PREFERENCES,
+      preload: '/app/dist/main/preload.js',
+      additionalArguments: [`${APP_ORIGINS_SWITCH}https://genflowly.com,https://www.genflowly.com`],
+    });
+  });
+
+  it("uses the preload's own copy of the channels", () => {
+    expect(PRELOAD_CHANNELS).toEqual(BRIDGE_CHANNELS);
+    expect(PRELOAD_ORIGINS_SWITCH).toBe(APP_ORIGINS_SWITCH);
+  });
+});

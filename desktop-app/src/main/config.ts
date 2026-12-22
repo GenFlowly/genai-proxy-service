@@ -41,7 +41,10 @@ export const SIGN_IN_ORIGINS: readonly string[] = [
 export interface AppConfig {
   target: BuildTarget;
   startUrl: string;
-  /** The web app's own origins: its pages there have its router, so the Go menu changes page in place. */
+  /**
+   * The web app's own origins, sign-in pages left out: its pages there have its router, so the Go
+   * menu changes page in place, and only they get the Settings bridge.
+   */
   appOrigins: string[];
   /** Origins the window may navigate to. Anything else opens in the default browser. */
   allowedOrigins: string[];

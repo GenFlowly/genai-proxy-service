@@ -143,7 +143,7 @@ routes:
     }
   });
 
-  test('a server added in Settings → Connectors is in the Preferences window, waiting for its secret', async () => {
+  test('a server added in Settings → Connectors shows its secret on this Mac, not set yet', async () => {
     test.setTimeout(90_000);
     // The runner signs in from the window's calls to our API, which this web app makes to API directly.
     launched = await launch();
@@ -151,7 +151,7 @@ routes:
     await expectSignedIn(window);
     await expect.poll(async () => (await runnerState(app)).kind, { timeout: 30_000 }).toBe('connected');
     const name = `E2E local ${Date.now()}`;
-    await window.goto(`${WEB}/settings/connectors`);
+    await window.goto(`${WEB}/settings/connectors/connectors`);
     await window.getByTestId('add-connector').click();
     await window.getByTestId('choose-local-server').click();
     const form = window.getByTestId('local-connector-form');
@@ -167,13 +167,10 @@ routes:
     const serverId = (await row.getAttribute('data-testid'))!.replace('connector-row-', '');
     window.on('dialog', (dialog) => void dialog.accept());
     try {
-      await app.evaluate(() => (globalThis as unknown as { __unbiaseRunner: { openPreferences(): void } }).__unbiaseRunner.openPreferences());
-      const preferences = await windowTitled(app, 'Preferences');
-      const listed = preferences.getByTestId('local-servers').locator(`tr[data-server="${serverId}"]`);
-      await expect(listed).toContainText(name, { timeout: 15_000 });
-      await expect(listed.locator('[data-secret="E2E_TOKEN"]')).toContainText('E2E_TOKEN: not set');
+      await expect(row.getByTestId(`local-secret-${serverId}-E2E_TOKEN`)).toContainText('Not set', { timeout: 15_000 });
+      await expect(row.getByTestId(`set-secret-${serverId}-E2E_TOKEN`)).toBeVisible();
+      await expect(row.getByTestId(`test-local-${serverId}`)).toBeVisible();
     } finally {
-      await window.bringToFront();
       await window.getByTestId(`disconnect-connector-${serverId}`).click();
       await expect(row).toHaveCount(0, { timeout: 15_000 });
     }
@@ -397,11 +394,9 @@ test.describe('The Build page and the Code category, live mode', () => {
         const workspaces = () => app().evaluate(() => (globalThis as unknown as { __unbiaseRunner: { workspaces(): { name: string }[] } })
           .__unbiaseRunner.workspaces().map((w) => w.name));
         if ((await workspaces()).includes(WORKSPACE)) {
-          await app().evaluate(() => (globalThis as unknown as { __unbiaseRunner: { openPreferences(): void } }).__unbiaseRunner.openPreferences());
-          const preferences = await windowTitled(app(), 'Preferences');
-          await preferences.getByTestId('workspaces').locator('tr', { hasText: WORKSPACE }).getByRole('link', { name: 'Forget' }).click();
+          await page().goto(`${WEB}/settings/mac-app/folders`);
+          await page().getByTestId(`mac-folder-forget-${WORKSPACE}`).click();
           await expect.poll(workspaces).not.toContain(WORKSPACE);
-          await preferences.close();
         }
       }
     } finally {

@@ -76,8 +76,6 @@ export interface JobLoopOptions {
   mcp?: (job: Job) => Promise<McpRun>;
   /** The account's MCP servers the run dialog offers, when nothing is saved. */
   serverOptions?: () => Promise<McpServerOption[]>;
-  /** After the run dialog's choice is saved in our app, so an open Preferences window can show it. */
-  onPreferenceSaved?: () => void;
   sleep?: (ms: number) => Promise<void>;
   waitSec?: number;
 }
@@ -339,7 +337,6 @@ export class JobLoop {
       try {
         const saved = await this.options.api.savePreference(answer.remember, id, answer.level, answer.servers);
         this.options.log('preference saved', { scope: answer.remember, status: saved.status });
-        if (saved.status >= 200 && saved.status < 300) this.options.onPreferenceSaved?.();
       } catch {
         this.options.log('preference not saved', { scope: answer.remember });
       }

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, nativeImage, safeStorage, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, safeStorage, session, shell, Tray } from 'electron';
 import os from 'os';
 import path from 'path';
 import { createClaudeCodeAdapter } from '../adapters/claude-code';
@@ -17,18 +17,18 @@ import { loginShellPath } from '../adapters/shellPath';
 import { RunnerLog } from '../runner/log';
 import { Runner, RunnerState, stateLabel } from '../runner/runner';
 import { TokenCapture } from '../runner/tokenCapture';
-import { Workspaces } from '../runner/workspaces';
+import { folderExists, Workspaces } from '../runner/workspaces';
+import { fromSettingsPage, mainWindowPreferences, registerSettingsBridge, settingsBridge } from './bridge';
 import { readBuildTarget } from './buildTarget';
 import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage } from './browserSignIn';
 import { AppConfig, resolveConfig } from './config';
-import { ElectronJobDialogs, PreferencesSource } from './electronDialogs';
-import { parsePreferences } from '../runner/preferences';
+import { ElectronJobDialogs } from './electronDialogs';
 import { loadErrorPage } from './loadError';
 import { TrayActions, trayIconName, trayMenuTemplate } from './tray';
 import { buildMenuTemplate } from './menu';
 import { navigateTo, pageUrl } from './navigation';
 import { fileRunnerIdStore, getOrCreateRunnerId } from './runnerId';
-import { ExternalOpener, guardNavigation, permissionHandler, WEB_PREFERENCES } from './security';
+import { ExternalOpener, guardNavigation, permissionHandler } from './security';
 import { buildUserAgent } from './userAgent';
 
 // Looked up on every call, so end-to-end tests can replace shell.openExternal in this process.
@@ -44,7 +44,7 @@ if (!app.isPackaged && process.env.GENFLOWLY_USER_DATA_DIR) {
 
 // Held for the app's life: a tray the garbage collector takes leaves the menu bar.
 let tray: Tray | null = null;
-// The web app's window; the run dialog and the Preferences window are others.
+// The web app's window; the run dialog and the secret window are others.
 let mainWindow: BrowserWindow | null = null;
 
 function showWindow(): void {
@@ -56,7 +56,7 @@ function showWindow(): void {
 }
 
 /**
- * Opens one of the web app's pages, from the Go menu or the menu bar. The menus are made before the
+ * Opens one of the web app's pages, from the Go menu, Settings… or the menu bar. The menus are made before the
  * window, and the window may have been closed since, so it is looked up here and made again if gone.
  */
 function openPage(config: AppConfig, pagePath: string): void {
@@ -109,19 +109,13 @@ function localSecrets(log: RunnerLog): SecretStore {
 
 /**
  * The runner, signed in with the window's session: the token capture watches the page's calls to
- * our API, and the runner connects while it holds one. Its state shows in the menu bar.
+ * our API, and the runner connects while it holds one. Its state shows in the menu bar. Our site's
+ * Settings page reaches what lives on this Mac through the bridge.
  */
-function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegistry): { runner: Runner; openPreferences: () => void } {
-  // An open Preferences window follows the sign-in: it lists the preferences once there is one.
+function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegistry): Runner {
   const capture = new TokenCapture([config.apiOrigin], {
-    signedIn: () => {
-      runner.signIn();
-      dialogs.refreshPreferences();
-    },
-    signedOut: () => {
-      runner.signOut();
-      dialogs.refreshPreferences();
-    },
+    signedIn: () => runner.signIn(),
+    signedOut: () => runner.signOut(),
   });
   const log = new RunnerLog(path.join(app.getPath('logs'), 'runner.log'), () => [capture.current()]);
   const heartbeatMs = !app.isPackaged && process.env.GENFLOWLY_TEST_HEARTBEAT_MS ? Number(process.env.GENFLOWLY_TEST_HEARTBEAT_MS) : undefined;
@@ -142,7 +136,6 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     currentJobPath: path.join(app.getPath('userData'), 'current-job.json'),
     log: (event, fields) => log.write(event, fields),
     onJob: (running) => runner.setJob(running && { step: running.job.settings.stepName ?? 'Coding agent', agent: running.cli }),
-    onPreferenceSaved: () => dialogs.refreshPreferences(),
     serverOptions: async () => serverOptions(...(await Promise.all([api.listConnectors(), api.listLocalServers()]))),
     mcp: async (job) => McpHost.start({
       runnerId,
@@ -171,53 +164,19 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     onStopJobs: (jobIds) => jobs.stopJobs(jobIds),
     holding: () => jobs.running?.jobId ?? null,
   });
-  // Preferences live in our app: the window reads and changes them through our API.
-  const preferences: PreferencesSource = {
-    load: async () => {
-      if (!capture.current()) return { kind: 'signed-out' };
-      const [reply, connectors, locals] = await Promise.all([api.listPreferences(), api.listConnectors(), api.listLocalServers()]);
-      if (reply.status === 401) return { kind: 'signed-out' };
-      if (reply.status !== 200) return { kind: 'failed' };
-      const servers = localServers(locals);
-      return {
-        kind: 'loaded',
-        preferences: parsePreferences(reply.body),
-        servers: serverOptions(connectors, locals),
-        locals: await Promise.all(servers.map(async (server) => ({
-          server,
-          secrets: await Promise.all(server.secretNames.map(async (name) => ({ name, set: (await secrets.get(server.id, name)) !== null }))),
-        }))),
-      };
-    },
-    save: async (scope, id, level, servers) => {
-      const reply = await api.savePreference(scope, id, level, servers);
-      log.write('preference changed', { scope, status: reply.status, ...(servers && { servers: servers.length }) });
-    },
-    storeSecret: async (serverId, name, value) => {
-      await secrets.set(serverId, name, value);
-      log.write('mcp secret kept', { server: serverId, name });
-    },
-    forgetSecret: async (serverId, name) => {
-      await secrets.delete(serverId, name);
-      log.write('mcp secret removed', { server: serverId, name });
-    },
-    test: async (serverId) => {
-      const server = localServers(await api.listLocalServers()).find((s) => s.id === serverId);
-      if (!server) return { error: 'This server is no longer in Unbiase AI.' };
-      const outcome = await testLocalServer(server, { secrets, env: cliEnv(await loginShellPath(), []), report: (id, tools) => api.reportLocalTools(id, tools) });
-      log.write('mcp server tested', { server: serverId, ok: !('error' in outcome) });
-      return outcome;
-    },
-    clear: async (scope, id) => {
-      const reply = await api.clearPreference(scope, id);
-      log.write('preference cleared', { scope, status: reply.status });
-    },
-  };
-  const openPreferences = () => dialogs.openPreferences(workspaces, preferences);
+  registerSettingsBridge(ipcMain, settingsBridge({
+    localServers: async () => localServers(await api.listLocalServers()),
+    secrets,
+    askSecret: (request) => dialogs.askSecret(request, 'Cancel'),
+    test: async (server) => testLocalServer(server, { secrets, env: cliEnv(await loginShellPath(), []), report: (id, tools) => api.reportLocalTools(id, tools) }),
+    workspaces,
+    chooseFolder: (workspace) => dialogs.chooseFolder({ workspace, stepName: null }),
+    folderExists,
+    log: (event, fields) => log.write(event, fields),
+  }), (event) => fromSettingsPage(event, mainWindow?.webContents ?? null, config.appOrigins));
   const trayActions: TrayActions = {
     showWindow,
     openPage: (pagePath) => openPage(config, pagePath),
-    openPreferences,
     openLogs: () => void shell.openPath(log.folder),
   };
   const apiUrls = [`${config.apiOrigin}/api/*`];
@@ -264,13 +223,12 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       logs: log.folder,
       job: () => jobs.running?.jobId ?? null,
       workspaces: () => workspaces.list(),
-      openPreferences,
       openPage: trayActions.openPage,
       // Tests run with GENFLOWLY_TEST_SECRETS: in-memory secrets, never on the Mac.
       secret: (serverId: string, name: string) => secrets.get(serverId, name),
     };
   }
-  return { runner, openPreferences };
+  return runner;
 }
 
 function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWindow {
@@ -281,7 +239,7 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
     minHeight: 600,
     title: app.getName(),
     show: false,
-    webPreferences: { ...WEB_PREFERENCES },
+    webPreferences: mainWindowPreferences(path.join(__dirname, 'preload.js'), config.appOrigins),
   });
   const appOrigin = new URL(config.startUrl).origin;
   const signIn = new BrowserSignIn({
@@ -342,8 +300,8 @@ async function start(): Promise<void> {
     createCodexAdapter({ isPackaged: app.isPackaged, passEnv }),
     createOpenCodeAdapter({ isPackaged: app.isPackaged, passEnv }),
   ]);
-  const { openPreferences } = startRunner(config, runnerId, adapters);
-  Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate(app.getName(), opener, openPreferences, (pagePath) => openPage(config, pagePath))));
+  startRunner(config, runnerId, adapters);
+  Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate(app.getName(), opener, (pagePath) => openPage(config, pagePath))));
   createMainWindow(config);
   app.on('activate', () => {
     if (!mainWindow || mainWindow.isDestroyed()) createMainWindow(config);

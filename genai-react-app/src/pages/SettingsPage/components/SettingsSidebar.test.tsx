@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router';
 import { SettingsSidebar } from './SettingsSidebar';
 import { useAuth } from '../../../context/AuthContext';
 import { replacePaygoAccount, setPaygoCustomer } from '../../../stores/paygoStore';
+import { installMacBridge, removeMacBridge } from '../settingsTestUtils';
 
 jest.mock('../../../context/AuthContext');
 
@@ -30,19 +31,61 @@ describe('SettingsSidebar', () => {
         mockUseAuth.mockReturnValue({ logout });
     });
 
+    afterEach(() => removeMacBridge());
+
     describe('desktop', () => {
-        test('lists the five sections with search and only Logout in the footer', () => {
+        test('lists the six sections with search and only Logout in the footer', () => {
             renderAt('/settings/profile/account');
 
-            for (const label of ['Profile', 'BYOK Settings', 'Defaults', 'Cost and Usage', 'Developer']) {
+            for (const label of ['Profile', 'BYOK Settings', 'Defaults', 'Connectors', 'Cost and Usage', 'Developer']) {
                 expect(screen.getByText(label)).toBeInTheDocument();
             }
             expect(screen.getByTestId('settings-sidebar-search')).toBeInTheDocument();
             expect(screen.getByTestId('settings-sidebar-logout')).toBeInTheDocument();
             expect(screen.queryByText('Support')).not.toBeInTheDocument();
             expect(screen.queryByText('Privacy policy')).not.toBeInTheDocument();
-            expect(screen.queryByText('Tools')).not.toBeInTheDocument();
-            expect(screen.queryByText('Connectors')).not.toBeInTheDocument();
+            expect(screen.queryByText('Mac app')).not.toBeInTheDocument();
+        });
+
+        test('Connectors holds the Connectors and Tools pages', async () => {
+            renderAt('/settings/profile/account');
+
+            await userEvent.click(screen.getByTestId('settings-section-connectors'));
+
+            expect(mockNavigate).toHaveBeenCalledWith('/settings/connectors/connectors');
+            expect(screen.getByTestId('settings-page-connectors-connectors')).toBeInTheDocument();
+            await userEvent.click(screen.getByTestId('settings-page-connectors-tools'));
+            expect(mockNavigate).toHaveBeenLastCalledWith('/settings/connectors/tools');
+        });
+
+        describe('in the Mac app', () => {
+            test('lists the Mac app section with its two pages', async () => {
+                installMacBridge();
+                renderAt('/settings/profile/account');
+
+                await userEvent.click(screen.getByTestId('settings-section-mac-app'));
+
+                expect(mockNavigate).toHaveBeenCalledWith('/settings/mac-app/coding');
+                expect(screen.getByText('Coding permissions')).toBeInTheDocument();
+                expect(screen.getByText('Folders on this Mac')).toBeInTheDocument();
+            });
+
+            test('search finds its pages', async () => {
+                installMacBridge();
+                renderAt('/settings/profile/account');
+
+                await userEvent.type(screen.getByTestId('settings-sidebar-search'), 'folders');
+
+                expect(screen.getByTestId('settings-search-hit-mac-app-folders')).toBeInTheDocument();
+            });
+        });
+
+        test('outside the Mac app, search finds none of its pages', async () => {
+            renderAt('/settings/profile/account');
+
+            await userEvent.type(screen.getByTestId('settings-sidebar-search'), 'folders');
+
+            expect(screen.queryByTestId('settings-search-hit-mac-app-folders')).not.toBeInTheDocument();
         });
 
         test('a PAYGO customer has no BYOK section, nor its pages in search; a BYOK one has both', async () => {
@@ -122,6 +165,18 @@ describe('SettingsSidebar', () => {
             renderAt('/settings/profile/account', { menu: true, onNavigate });
             return onNavigate;
         };
+
+        test('lists Connectors for everyone, and Mac app only in the Mac app', () => {
+            const { unmount } = renderAt('/settings/profile/account', { menu: true });
+            expect(screen.getByTestId('settings-section-connectors')).toBeInTheDocument();
+            expect(screen.queryByTestId('settings-section-mac-app')).not.toBeInTheDocument();
+            unmount();
+
+            installMacBridge();
+            renderAt('/settings/profile/account', { menu: true });
+            expect(screen.getByTestId('settings-section-connectors')).toBeInTheDocument();
+            expect(screen.getByTestId('settings-section-mac-app')).toBeInTheDocument();
+        });
 
         test('a section opens in place without navigating or closing the menu', async () => {
             const onNavigate = setupMenu();

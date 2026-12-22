@@ -101,6 +101,9 @@ export const endpoints = {
     connectorMcpConnect: `${BASE}${API_PREFIX}/connectors/mcp/connect`,
     localMcpServers: `${BASE}${API_PREFIX}/local-mcp-servers`,
     localMcpServer: (id: string) => `${BASE}${API_PREFIX}/local-mcp-servers/${encodeURIComponent(id)}`,
+    codingPreferences: `${BASE}${API_PREFIX}/coding-preferences`,
+    codingPreference: (scope: string, id: string) =>
+        `${BASE}${API_PREFIX}/coding-preferences/${encodeURIComponent(scope)}/${encodeURIComponent(id)}`,
     developerApiKeys: `${BASE}${API_PREFIX}/developer/api-keys`,
     developerApiKey: (keyId: string) => `${BASE}${API_PREFIX}/developer/api-keys/${keyId}`,
     attachments: `${BASE}${API_PREFIX}/attachments`,

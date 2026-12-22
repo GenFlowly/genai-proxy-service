@@ -112,6 +112,7 @@ export class FakeServer {
   constructor() {
     this.route('GET /', () => ({ html: stubPage() }));
     this.route('GET /second', () => ({ html: '<!doctype html><title>Second</title><h1>Second page</h1>' }));
+    this.route('GET /settings', () => ({ html: '<!doctype html><title>Settings</title><h1>Settings page</h1>' }));
     this.route('GET /api/ping', () => ({ json: { ok: true } }));
     this.route('POST /api/v1/desktop/runners', (req) => {
       const body = JSON.parse(req.body || '{}');

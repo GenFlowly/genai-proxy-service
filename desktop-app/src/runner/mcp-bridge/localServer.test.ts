@@ -12,7 +12,7 @@ function setup() {
   return { secrets, report, options: { secrets, env: { PATH: process.env.PATH }, report } };
 }
 
-describe("Preferences' Test of a local MCP server", () => {
+describe("Settings' Test of a local MCP server", () => {
   it('starts it with its secret, lists its tools, reports them, and stops it', async () => {
     const t = setup();
     await t.secrets.set('lms_1', 'FAKE_TOKEN', 'tok_test_value');

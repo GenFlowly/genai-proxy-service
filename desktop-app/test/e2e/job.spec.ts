@@ -7,7 +7,7 @@ import path from 'path';
 import { fixturePath } from '../fake-cli/fakeCli';
 import { contractJob, FakeServer } from '../fake-server/fakeServer';
 import {
-  CLAIM_MS, closeApp, FAKE_CODEX_ENV, JOB_RUN_MS, JOB_TEST_MS, jobEnded, launchApp, LaunchedApp, LIVE, runDialog, runnerState,
+  CLAIM_MS, clickMenuItem, closeApp, FAKE_CODEX_ENV, JOB_RUN_MS, JOB_TEST_MS, jobEnded, launchApp, LaunchedApp, LIVE, runDialog, runnerState,
   runFoldersOf, screenshotOnFailure, sinceClaim, windowTitled,
 } from './app';
 
@@ -41,6 +41,12 @@ function runningJob(app: ElectronApplication): Promise<string | null> {
 /** Screenshots for the issue, when E2E_SHOT_DIR names a folder. */
 async function keepScreenshot(page: Page, name: string): Promise<void> {
   if (process.env.E2E_SHOT_DIR) await page.screenshot({ path: path.join(process.env.E2E_SHOT_DIR, `${name}.png`) });
+}
+
+/** A call of the Settings bridge, made by the page as our web app makes it. */
+function bridge(page: Page, call: string, ...args: unknown[]): Promise<unknown> {
+  return page.evaluate(([name, values]) => (window as unknown as { unbiaseCode: Record<string, (...a: unknown[]) => Promise<unknown>> })
+    .unbiaseCode[name as string](...(values as unknown[])), [call, args] as const);
 }
 
 const ASKING = { level: null, source: 'none', conversationId: 'C1', projectId: 'P1', agentId: null };
@@ -230,31 +236,33 @@ test.describe('Coding jobs, CI mode', () => {
 
   const FAKE_LOCAL = { id: 'lms_fake', name: 'Fake local', command: process.execPath, args: [path.join(__dirname, '../fake-mcp/server.js')], secretNames: ['FAKE_TOKEN'] };
 
-  test("Preferences: a local server's secret is kept on this Mac only, and Test lists and reports its tools", async () => {
+  test("Settings: a local server's secret is typed in the Mac app's window and kept on this Mac only; Test lists and reports its tools", async () => {
     test.setTimeout(60_000);
     // A plain phrase, not a key-shaped value: it only has to be found, or not, in what was sent.
-    const secret = 'typed-into-preferences';
+    const secret = 'typed-into-the-secret-window';
     server.localServers.push(FAKE_LOCAL);
     launched = await launchApp({ startUrl: `${server.url}/`, env: { FAKE_CLI_FIXTURE: fixturePath('claude-code', 'happy-path'), GENFLOWLY_TEST_FOLDER: repo, GENFLOWLY_TEST_SECRETS: '{}' } });
     await expect.poll(async () => (await runnerState(launched!.app)).kind, { timeout: CLAIM_MS }).toBe('connected');
-    const window = await openPreferences(launched.app);
-    const local = () => window.getByTestId('local-servers').locator('tr[data-server="lms_fake"]');
-    await expect(local().locator('[data-secret="FAKE_TOKEN"]')).toContainText('not set');
+    const page = launched.window;
+    expect(await bridge(page, 'localSecrets')).toEqual({ lms_fake: [{ name: 'FAKE_TOKEN', set: false }] });
 
-    // These links open a window or start a test; the page loads again only when they're done.
-    await local().getByRole('link', { name: 'Set…' }).click({ noWaitAfter: true });
+    const setting = bridge(page, 'setLocalSecret', 'lms_fake', 'FAKE_TOKEN');
     const dialog = await windowTitled(launched.app, 'FAKE_TOKEN for Fake local');
     await dialog.locator('#secret').fill(secret);
     await dialog.getByRole('button', { name: 'Save' }).click();
-    await expect(local().locator('[data-secret="FAKE_TOKEN"]')).toContainText('FAKE_TOKEN: set', { timeout: 10_000 });
+    expect(await setting).toBe(true);
+    expect(await bridge(page, 'localSecrets')).toEqual({ lms_fake: [{ name: 'FAKE_TOKEN', set: true }] });
     expect(await launched.app.evaluate(() => (globalThis as unknown as { __unbiaseRunner: { secret(s: string, n: string): Promise<string | null> } })
       .__unbiaseRunner.secret('lms_fake', 'FAKE_TOKEN'))).toBe(secret);
 
-    await local().getByRole('link', { name: 'Test' }).click({ noWaitAfter: true });
-    await expect(local().getByTestId('test-result')).toContainText('Test passed: 3 tools (secret_present, echo, fail), shown in Settings → Connectors.', { timeout: 15_000 });
+    expect(await bridge(page, 'testLocalServer', 'lms_fake')).toEqual({ tools: ['secret_present', 'echo', 'fail'], reported: true });
     expect(server.localToolReports.map((r) => [r.serverId, r.tools.length])).toEqual([['lms_fake', 3]]);
-    await keepScreenshot(window, 'preferences-local-servers');
+
+    await bridge(page, 'forgetLocalSecret', 'lms_fake', 'FAKE_TOKEN');
+    expect(await bridge(page, 'localSecrets')).toEqual({ lms_fake: [{ name: 'FAKE_TOKEN', set: false }] });
+    await expect(bridge(page, 'setLocalSecret', 'lms_fake', 'OTHER_TOKEN')).rejects.toThrow('Not a secret of a local server.');
     expect(server.requests.some((r) => r.body.includes(secret) || r.path.includes(secret))).toBe(false);
+    expect(await page.content()).not.toContain(secret);
   });
 
   test("the run dialog offers the account's MCP servers, none ticked; the ticked ones are this run's and are saved with the choice", async () => {
@@ -294,74 +302,37 @@ test.describe('Coding jobs, CI mode', () => {
     expect(server.preferences.get('chat#C1')?.mcpServers).toEqual([{ kind: 'local', id: 'lms_fake' }, { kind: 'connector', id: 'mcp-github' }]);
   });
 
-  const openPreferences = async (app: ElectronApplication) => {
-    await app.evaluate(() => (globalThis as unknown as { __unbiaseRunner: { openPreferences(): void } }).__unbiaseRunner.openPreferences());
-    return windowTitled(app, 'Preferences');
-  };
-
-  test('Preferences lists the coding preferences saved in our app, and changing one saves it', async () => {
-    test.setTimeout(60_000);
-    server.savePreference('chat', 'C1', 'edit', 'Fix the build', '2026-12-12T10:00:00Z');
-    server.savePreference('project', 'P1', 'read', 'Website', '2026-12-11T10:00:00Z');
-    launched = await launch('edit-files');
-    const window = await openPreferences(launched.app);
-    const prefs = window.getByTestId('coding-preferences');
-    await expect(prefs.locator('tr')).toHaveCount(2);
-    await expect(prefs.locator('h3')).toHaveText(['Projects', 'Chats']);
-    await expect(prefs.locator('tr[data-id="C1"]')).toContainText('Fix the build');
-    await expect(prefs.locator('tr[data-id="C1"] select')).toHaveValue('edit');
-    await expect(prefs.locator('tr[data-id="P1"] select')).toHaveValue('read');
-    await keepScreenshot(window, 'preferences');
-
-    await prefs.locator('tr[data-id="C1"] select').selectOption('edit_and_run');
-    await prefs.locator('tr[data-id="C1"]').getByRole('button', { name: 'Save' }).click();
-    await expect.poll(() => server.preferences.get('chat#C1')?.level).toBe('edit_and_run');
-    await expect(window.getByTestId('coding-preferences').locator('tr[data-id="C1"] select')).toHaveValue('edit_and_run');
-  });
-
-  test('a preference saved from the run dialog shows in the open Preferences window', async () => {
-    test.setTimeout(JOB_TEST_MS);
-    launched = await launch('edit-files');
-    const window = await openPreferences(launched.app);
-    await expect(window.getByTestId('coding-preferences')).toContainText('None saved yet.');
-    const job = server.queueJob(contractJob({ jobId: 'job_e2e_remember', preferences: ASKING }, SETTINGS));
-    const dialog = await runDialog(launched.app, job, 'Run Claude Code?');
-    await dialog.getByRole('button', { name: 'Run' }).click();
-    const answeredAt = Date.now();
-    await expect(window.getByTestId('coding-preferences').locator('tr[data-id="C1"] select')).toHaveValue('edit', { timeout: 10_000 });
-    await jobEnded(job, 'finished', answeredAt);
-  });
-
-  test('clearing a preference in Preferences makes the next run ask', async () => {
-    test.setTimeout(JOB_TEST_MS + JOB_RUN_MS);
-    server.savePreference('chat', 'C1', 'edit', 'Fix the build');
-    launched = await launch('edit-files');
-    const first = server.queueJob(contractJob({ jobId: 'job_e2e_saved', preferences: ASKING }, SETTINGS));
-    await jobEnded(first, 'finished');
-    expect(launched.app.windows().some((w) => w.url().startsWith('data:') && w.url().includes('Run%20Claude%20Code'))).toBe(false);
-
-    const window = await openPreferences(launched.app);
-    await window.getByTestId('coding-preferences').locator('tr[data-id="C1"]').getByRole('link', { name: 'Clear' }).click();
-    await expect.poll(() => server.preferences.has('chat#C1')).toBe(false);
-    await expect(window.getByTestId('coding-preferences')).toContainText('None saved yet.');
-
-    const next = server.queueJob(contractJob({ jobId: 'job_e2e_asks', preferences: ASKING }, SETTINGS));
-    const dialog = await runDialog(launched.app, next, 'Run Claude Code?');
-    await dialog.getByRole('link', { name: 'Cancel' }).click();
-    await jobEnded(next, 'failed', Date.now());
-  });
-
-  test('Preferences lists the workspaces on this Mac, and forgets one', async () => {
+  test('Settings: lists the folders on this Mac, changes one with the folder picker, and forgets one', async () => {
     test.setTimeout(JOB_TEST_MS);
     const job = server.queueJob(contractJob({ jobId: 'job_e2e_ws', preferences: SAVED_FOR_CHAT }, SETTINGS));
     launched = await launch('edit-files');
     await jobEnded(job, 'finished');
-    const window = await openPreferences(launched.app);
-    const spaces = window.getByTestId('workspaces');
-    await expect(spaces.getByText('demo', { exact: true })).toBeVisible();
-    await expect(spaces.getByText(repo)).toBeVisible();
-    await spaces.getByRole('link', { name: 'Forget' }).click();
-    await expect(window.getByTestId('workspaces').getByText(/No folders yet/)).toBeVisible();
+    const page = launched.window;
+    expect(await bridge(page, 'folders')).toEqual([{ name: 'demo', folder: repo, exists: true }]);
+    // The folder picker is answered with GENFLOWLY_TEST_FOLDER in tests.
+    expect(await bridge(page, 'changeFolder', 'demo')).toBe(true);
+    await expect(bridge(page, 'changeFolder', 'not-here')).rejects.toThrow('Not a folder on this Mac.');
+    await bridge(page, 'forgetFolder', 'demo');
+    expect(await bridge(page, 'folders')).toEqual([]);
     expect(await launched.app.evaluate(() => (globalThis as unknown as JobProbe).__unbiaseRunner!.workspaces())).toEqual([]);
+  });
+
+  test("Settings… opens the web app's Settings in place, and loads it over a page of the app's own", async () => {
+    launched = await launch('edit-files');
+    const page = launched.window;
+    await expect(page.locator('#status')).toContainText('pinged');
+    await page.evaluate(() => { (window as unknown as { loadedOnce: boolean }).loadedOnce = true; });
+    await clickMenuItem(launched.app, 'settings');
+    await expect(page).toHaveURL(`${server.url}/settings`);
+    expect(await page.evaluate(() => (window as unknown as { loadedOnce?: boolean }).loadedOnce)).toBe(true);
+    expect(server.requestsTo('/settings')).toHaveLength(0);
+
+    // A page of the app's own, such as "Can't reach", has no bridge: Settings… loads Settings over it.
+    await launched.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].loadURL('data:text/html,<title>Local</title><h1>Local page</h1>'));
+    await expect(page).toHaveTitle('Local');
+    expect(await page.evaluate(() => typeof (window as unknown as { unbiaseCode?: unknown }).unbiaseCode)).toBe('undefined');
+    await clickMenuItem(launched.app, 'settings');
+    await expect(page).toHaveURL(`${server.url}/settings`);
+    await expect(page.locator('h1')).toHaveText('Settings page');
   });
 });
