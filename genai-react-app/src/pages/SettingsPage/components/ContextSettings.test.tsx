@@ -139,12 +139,18 @@ describe('ContextSettings', () => {
         expect(switchEl()).not.toBeDisabled();
     });
 
-    test('picking a model saves it, and Automatic clears it', async () => {
+    test('picking a vendor saves nothing until a model is chosen; the model saves, and Automatic clears it', async () => {
         renderPage();
         await modelsLoaded();
         expect(mockGetModels).toHaveBeenCalledWith('tok', 'CU-test', { aiVendor: ['OPENAI', 'xai'] });
 
+        await userEvent.click(screen.getByTestId('vendor-select-OPENAI'));
+
+        expect(await screen.findByTestId('agent-model-select')).toHaveValue('');
+        expect(saves()).toHaveLength(0);
+
         await userEvent.click(screen.getByTestId('vendor-select-xai'));
+        await userEvent.selectOptions(screen.getByTestId('agent-model-select'), 'grok-4.3');
 
         await waitFor(() => expect(saves()).toHaveLength(1));
         expect(sent(0)).toEqual({ contextSnapshotModel: { aiVendor: 'xai', model: 'grok-4.3' } });
@@ -180,6 +186,7 @@ describe('ContextSettings', () => {
         await modelsLoaded();
 
         await userEvent.click(screen.getByTestId('vendor-select-xai'));
+        await userEvent.selectOptions(screen.getByTestId('agent-model-select'), 'grok-4.3');
 
         await waitFor(() => expect(showToast).toHaveBeenCalledWith(
             'The snapshot model needs a xai key. Add one, or pick a model from a vendor you have a key for.'

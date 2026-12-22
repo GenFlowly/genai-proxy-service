@@ -214,6 +214,7 @@ export function ContextSettings(): React.ReactElement {
                     onChange={changeModel}
                     vendors={vendors}
                     automaticLabel={t('settingsPage.contextDefaults.automatic')}
+                    pickFirstModel={false}
                 />
                 {keyedVendors.length === 0 && (
                     <span className={styles.fieldHint}>{t('settingsPage.contextDefaults.noKeys')}</span>

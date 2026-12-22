@@ -3,7 +3,8 @@ import SwiftUI
 /// VendorModelSelect.tsx: a pill per vendor (a vendor without a working key is disabled, its
 /// key status under it) and, once a vendor is picked, a select of its models. `automaticLabel`
 /// adds a first pill that stands for no vendor; without it, tapping the picked vendor again
-/// unpicks it.
+/// unpicks it. With `pickFirstModel` off, a picked vendor comes with no model ("") until one is
+/// chosen from the select.
 struct VendorModelSelect: View {
     @EnvironmentObject var auth: AuthStore
     @EnvironmentObject var ai: AIStore
@@ -12,6 +13,7 @@ struct VendorModelSelect: View {
     let model: String
     var vendors: [AIVendor] = [.openai, .claude, .gemini]
     var automaticLabel: String?
+    var pickFirstModel = true
     let onChange: (AIVendor?, String) -> Void
 
     private func status(_ vendor: AIVendor) -> AIVendorAPIKeyStatus? {
@@ -31,8 +33,13 @@ struct VendorModelSelect: View {
         if vendor == picked {
             if automaticLabel == nil { onChange(nil, "") }
         } else {
-            onChange(picked, models(picked).first ?? "")
+            onChange(picked, Self.modelOnPick(models(picked), pickFirstModel: pickFirstModel))
         }
+    }
+
+    /// The model a newly picked vendor comes with.
+    static func modelOnPick(_ models: [String], pickFirstModel: Bool) -> String {
+        pickFirstModel ? models.first ?? "" : ""
     }
 
     var body: some View {

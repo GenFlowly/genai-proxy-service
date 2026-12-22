@@ -190,7 +190,8 @@ struct ContextSettingsView: View {
                 vendor: draftVendor ?? chosenVendor,
                 model: draftVendor == nil ? settings.snapshotModel?.model ?? "" : "",
                 vendors: vendors,
-                automaticLabel: L("settingsPage.contextDefaults.automatic")
+                automaticLabel: L("settingsPage.contextDefaults.automatic"),
+                pickFirstModel: false
             ) { vendor, model in
                 changeModel(vendor: vendor, model: model, chosen: settings.snapshotModel)
             }

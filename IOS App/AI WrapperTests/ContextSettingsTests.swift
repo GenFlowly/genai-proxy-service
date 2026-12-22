@@ -114,6 +114,12 @@ struct ContextSettingsTests {
             == "The snapshot model needs a xai key. Add one, or pick a model from a vendor you have a key for.")
     }
 
+    @Test func pickingAVendorOnTheContextPageChoosesNoModelUntilOneIsPicked() {
+        let listed = ["1024-x-1024/gpt-image-1.5", "gpt-5.4-nano"]
+        #expect(VendorModelSelect.modelOnPick(listed, pickFirstModel: false) == "")
+        #expect(VendorModelSelect.modelOnPick(listed, pickFirstModel: true) == "1024-x-1024/gpt-image-1.5")
+    }
+
     @Test func theMenuListsContextUnderDefaultsAfterMemory() throws {
         let defaults = try #require(SettingsNav.sections.first { $0.key == "defaults" })
         #expect(defaults.pages.map(\.key) == ["agents", "memory", "context", "search-index", "embedding-models"])

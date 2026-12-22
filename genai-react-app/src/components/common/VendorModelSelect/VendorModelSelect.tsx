@@ -18,6 +18,11 @@ export interface VendorModelSelectProps<V extends string = AIVendor> {
     vendors?: V[]
     /** Adds a first choice with this label that stands for no vendor (null). */
     automaticLabel?: string
+    /**
+     * Picking a vendor also picks its first listed model (default). Off, the
+     * vendor comes with no model ('') until one is chosen from the list.
+     */
+    pickFirstModel?: boolean
 }
 
 export default function VendorModelSelect<V extends string = AIVendor>({
@@ -26,6 +31,7 @@ export default function VendorModelSelect<V extends string = AIVendor>({
     onChange,
     vendors = ALL_VENDORS as unknown as V[],
     automaticLabel,
+    pickFirstModel = true,
 }: VendorModelSelectProps<V>) {
     const { t } = useTranslation()
     const { aiVendorAPIKeyStatusList } = useAuth()
@@ -46,8 +52,7 @@ export default function VendorModelSelect<V extends string = AIVendor>({
         if (vendor === v) {
             if (!automaticLabel) onChange(null, '')
         } else {
-            const models = getModels(v)
-            onChange(v, models[0] ?? '')
+            onChange(v, pickFirstModel ? getModels(v)[0] ?? '' : '')
         }
     }
 
