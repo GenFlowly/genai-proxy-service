@@ -26,7 +26,7 @@ from graph import approvals, output_contract, parallel
 from graph.ask_user_tool import ASK_USER_INSTRUCTION, ASK_USER_TOOL
 from graph.llm_factory import THINKING_LEVELS, get_llm, thinking_level_for_asking
 from graph.messages import CodedMessage
-from graph.model_capabilities import supports_structured_output
+from graph.model_capabilities import max_output_tokens, supports_structured_output
 from graph.reply_footer import with_reply_footer
 from graph.reply_text import reply_text
 from graph.image_normalize import ImageLimits, ImageNormalizationError, limits_for_request, max_images_for_request
@@ -760,6 +760,27 @@ def is_round_line(text: str) -> bool:
     return bool(_ROUND_LINE_RE.match(text.removeprefix(_ROUND_NOTE)))
 
 
+# The fewest output tokens a step may ask for: OpenAI's Responses API (the
+# gpt-5 family) refuses fewer than 16, so every vendor gets at least this.
+MIN_STEP_MAX_TOKENS = 16
+
+
+def step_max_tokens(config: dict, state: dict, provider: str, model: str | None) -> int | None:
+    """The output limit of a step's calls: its own max_tokens (the editor's
+    "Max output tokens"), at least MIN_STEP_MAX_TOKENS and never more than its
+    model can write, else the request's."""
+    own = config.get("max_tokens")
+    if own is None or isinstance(own, bool):
+        return state.get("llm_max_tokens", 4096)
+    try:
+        own = int(own)
+    except (TypeError, ValueError):
+        logger.warning("Step max_tokens %r is not a number — the request's limit applies", own)
+        return state.get("llm_max_tokens", 4096)
+    cap = max_output_tokens(provider, model)
+    return max(MIN_STEP_MAX_TOKENS, min(own, cap) if cap else own)
+
+
 def _subagent_listing(state: dict) -> str:
     """The 'available agent types' block appended to the system prompt when
     spawn_agent is bound — the model dispatches by reading these descriptions
@@ -1078,6 +1099,10 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
       json_indices_source_key      (str)  — state list to reorder for response_format=json_indices
       include_conversation_history (bool) — prepend prior turns before the user message
       model_override               (str)  — override the request-level llm_model
+      max_tokens                   (int)  — the most each call of the step may
+                                            write, 16 at least and capped to its
+                                            model's own limit; unset keeps the
+                                            request's
       temperature                  (num)  — 0 to 2; left out for models that
                                             take only their default (reasoning
                                             models, Anthropic while thinking)
@@ -1268,6 +1293,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
             call_creds = credentials_for(step_state)
             effective_model = getattr(call_creds, "model", None) or effective_model
         ran_on: dict = {}
+        max_tokens = step_max_tokens(config, state, provider, effective_model)
         if thinking_level is None and ASK_USER_TOOL in step_tool_names and not tools_off:
             thinking_level = thinking_level_for_asking(provider, effective_model)
 
@@ -1353,7 +1379,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         if not use_durable:
             llm, structured_llm = _build_llm_and_structured(
                 provider, call_creds, effective_model,
-                state.get("llm_max_tokens", 4096), llm_betas, tools_bound, tool_specs,
+                max_tokens, llm_betas, tools_bound, tool_specs,
                 tool_choice, response_schema, allow_thinking=allow_thinking,
                 thinking_level=thinking_level, temperature=temperature,
             )
@@ -1460,8 +1486,11 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
             own_steps = (None, round_key) if is_response_node else (round_key,)
             loop_msgs = [m for m in state.get("loop_messages") or [] if m.get("step") in own_steps]
             if loop_msgs and is_response_node:
+                # A compaction_model is one of the step's vendor's models;
+                # without one the summary runs on the run's model.
+                compaction_state = step_state if config.get("compaction_model") else state
                 replay_msgs, compaction_scratch, compaction_usage = (
-                    await _compact_loop_messages(state, config, loop_msgs, use_durable)
+                    await _compact_loop_messages(compaction_state, config, loop_msgs, use_durable)
                 )
             else:
                 replay_msgs = loop_msgs
@@ -1505,7 +1534,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
             specs, choice = (tool_specs, tool_choice) if bind else ([], None)
             if use_durable:
                 args = (provider, state["customer_id"], effective_model,
-                        state.get("llm_max_tokens", 4096), llm_betas, bind, specs,
+                        max_tokens, llm_betas, bind, specs,
                         choice, schema, call_messages)
                 kwargs = {"allow_thinking": allow_thinking, "thinking_level": thinking_level,
                           "temperature": temperature, "platform_key_id": state.get("platform_key_id")}
@@ -1521,7 +1550,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
             else:
                 call_llm, call_structured = _build_llm_and_structured(
                     provider, call_creds, effective_model,
-                    state.get("llm_max_tokens", 4096), llm_betas, bind, specs, choice, schema,
+                    max_tokens, llm_betas, bind, specs, choice, schema,
                     allow_thinking=allow_thinking, thinking_level=thinking_level, temperature=temperature,
                 )
             try:

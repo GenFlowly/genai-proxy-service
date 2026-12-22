@@ -61,6 +61,7 @@ import com.genflowly.models.api.GetCustomerAgentsResponse
 import com.genflowly.models.api.UpdateAgentNodePatch
 import com.genflowly.models.api.UpdateAgentRequest
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -257,16 +258,17 @@ class GraphService(
     }
 
     /**
-     * Applies an agent update to the published System default graph (admin only).
+     * Applies an agent update to the published System default graph (admin only),
+     * recorded as [adminId]'s version.
      * isDefault is pinned to true — the System graph must stay the default.
      * @throws IllegalStateException when no System graph is published yet.
      */
-    suspend fun updateSystemDefaultGraph(req: UpdateAgentRequest): AgentResponse {
+    suspend fun updateSystemDefaultGraph(req: UpdateAgentRequest, adminId: String): AgentResponse {
         val item = graphRepository.getDefaultCustomerGraph(SYSTEM_GRAPH_OWNER)
             ?: notFound(AgentMessage.AGENT_SYSTEM_DEFAULT_NOT_PUBLISHED)
         val graphId = item[GRAPH_ID_KEY]?.s()
             ?: throw IllegalStateException("System default graph is missing its graphId.")
-        return applyAgentUpdate(item, SYSTEM_GRAPH_OWNER, graphId, req.copy(isDefault = null), isSystem = true, authorId = SYSTEM_GRAPH_OWNER)
+        return applyAgentUpdate(item, SYSTEM_GRAPH_OWNER, graphId, req.copy(isDefault = null), isSystem = true, authorId = adminId)
     }
 
     /**
@@ -465,10 +467,14 @@ class GraphService(
      * read-only fallback, the System-published default graph.
      * @throws IllegalStateException when not found / not owned (→ 404).
      */
-    /** Tool names a step of `ownerId`'s agents may list; null when they can't be checked. */
+    /**
+     * Tool names a step of `ownerId`'s agents may list: the built-ins and the
+     * owner's active tools, as the runtime binds them; null when they can't be
+     * checked.
+     */
     internal suspend fun knownToolNames(ownerId: String): Set<String>? =
         customerToolsRepository?.let { repo ->
-            BuiltinTools.names + repo.listCustomerTools(ownerId).flatMap { it.modelFacingNames() }
+            BuiltinTools.names + repo.listCustomerTools(ownerId).filter { it.status == "active" }.flatMap { it.modelFacingNames() }
         }
 
     /**
@@ -842,9 +848,10 @@ class GraphService(
                 requestVariables = readsRequestVariables(category),
                 toolNames        = knownToolNames(ownerId),
                 nodeNames        = nameById,
+                storedConfigs    = currentById.mapValues { it.value.config },
             )
             changed.forEach { id ->
-                validateInstructionRef(id, configById.getValue(id), typeById[id])
+                validateInstructionRef(id, configById.getValue(id), typeById[id], readsRequestVariables(category))
                 validateHelperRefs(ownerId, id, configById.getValue(id))
             }
         }
@@ -991,12 +998,13 @@ class GraphService(
 
     /**
      * Validates the instruction reference in a node config, when present.
-     * GENERATION nodes must have a fully valid [GenerationNodeConfig] with a
-     * resolvable instruction; for every other node type instruction_id /
-     * instruction_version are optional but must resolve when provided.
+     * A request agent's GENERATION node ([instructionRequired]) must have a
+     * fully valid [GenerationNodeConfig] with a resolvable instruction, which
+     * is what resolves the action; a conversation agent's step may have none,
+     * like every other node type, but one it names must resolve.
      */
-    private suspend fun validateInstructionRef(nodeId: String, configJson: String, nodeType: String?) {
-        if (nodeType == GENERATION_NODE_TYPE) {
+    private suspend fun validateInstructionRef(nodeId: String, configJson: String, nodeType: String?, instructionRequired: Boolean) {
+        if (nodeType == GENERATION_NODE_TYPE && (instructionRequired || namesInstruction(configJson))) {
             val config = try {
                 nodeConfigJson.decodeFromString(GenerationNodeConfig.serializer(), configJson)
             } catch (e: Exception) {
@@ -1013,6 +1021,12 @@ class GraphService(
         val instructionId = (obj["instruction_id"] as? JsonPrimitive)?.contentOrNull ?: return
         val pinnedVersion = (obj["instruction_version"] as? JsonPrimitive)?.intOrNull
         requireInstructionExists(nodeId, instructionId, pinnedVersion)
+    }
+
+    /** Whether a step's config names an instruction; one that isn't a JSON object counts, so the strict check reports it. */
+    private fun namesInstruction(configJson: String): Boolean {
+        val obj = runCatching { jsonParser.parseToJsonElement(configJson).jsonObject }.getOrNull() ?: return true
+        return obj["instruction_id"].let { it != null && it !is JsonNull }
     }
 
     private suspend fun requireInstructionExists(nodeId: String, instructionId: String, pinnedVersion: Int?) {

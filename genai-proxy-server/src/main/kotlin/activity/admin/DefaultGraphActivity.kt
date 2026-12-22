@@ -60,7 +60,7 @@ fun Route.registerDefaultGraphRoutes(
                 val req = call.receive<UpdateAgentRequest>()
                 logger.info("Admin {} updating the System default graph", call.adminCustomerId)
                 val updated = try {
-                    graphService.updateSystemDefaultGraph(req)
+                    graphService.updateSystemDefaultGraph(req, call.adminCustomerId)
                 } catch (e: IllegalArgumentException) {
                     return@put call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
                 } catch (e: IllegalStateException) {

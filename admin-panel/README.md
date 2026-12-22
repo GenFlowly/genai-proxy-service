@@ -243,3 +243,4 @@ What a run covers, page by page:
 | No platform key | A keyless turn with no pool key → 503 `NO_PLATFORM_KEY`, nothing saved |
 | Customer usage | Tiles, by day, by vendor and model; the CSV's totals match the JSON |
 | Agents, Instructions, Default actions, Overview, Reports, Maintenance | Create, rename and delete a test agent; an instruction v1 → v2 and delete; every page in light, dark and phone width |
+| Agent editor | On a test agent of the admin account (never a System agent): an edit saves to the draft, Commit with a message, History shows it, Restore and Discard, Try it runs the draft and the run is kept; helper picker, For each's list and Route values listed |

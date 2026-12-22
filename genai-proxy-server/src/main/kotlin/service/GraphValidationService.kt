@@ -77,13 +77,18 @@ private val logger = KotlinLogging.logger {}
  *     same step rules as 15, except its LLM steps may call tools other than
  *     helpers), takes either a fixed list of items or itemsFrom a key, and
  *     names the key it saves its results to. maxParallel is 1 to 10
- *     (default 5), maxItems 1 to 100 (default 20), and a fixed list fits it.
+ *     (default 5), maxItems 1 to 100 (default 20), and a fixed list fits it;
+ *     label, when set, is text.
  *     A step sits inside one Parallel or For each step at most.
  * 18–20. Every path to End writes the answer, Parallel branches write
  *     different keys, and a step reads only keys written before it on every
  *     path: see GraphDataFlow.
- * 21. The tools a step lists exist (built-in, or the owner's own), when the
- *     caller passes the names it knows.
+ * 21. The tools a step lists exist (built-in, or the owner's own active
+ *     tools: an HTTP tool's name, an MCP connector's `<connector>_<tool>`),
+ *     when the caller passes the names it knows. A name a changed step lists
+ *     anew is an issue when the caller passes the steps' stored configs; a
+ *     name the step already listed (a tool deleted or turned off since) is a
+ *     warning, so the agent stays editable.
  *
  * Every issue is collected and reported at once, each on its step and field.
  *
@@ -116,6 +121,14 @@ private val logger = KotlinLogging.logger {}
  *     own tool list) names tools the step can call, other than ask_user (which
  *     already asks the person). A step inside a flow step can't pause, so it
  *     can't flag any.
+ * 26. The run settings a changed step sets are in range: an LLM step's
+ *     max_tokens 16 (OpenAI's gpt-5 family refuses fewer) to 200000,
+ *     max_rounds 1 to 100, max_turn_tokens 0 to 2000000,
+ *     compaction_threshold_tokens 1000 to 1000000, maxToolResultChars 500 to
+ *     200000 and maxWebSearchesHard 1 to 20, its compaction_model and
+ *     helper text; a Tools step's max_tool_result_chars 500 to 200000 and
+ *     max_web_searches_hard 1 to 20; a Memory step's recall_recency_weight 0
+ *     to 5 and recall_half_life_days 0.1 to 3650.
  */
 object GraphValidationService {
 
@@ -134,6 +147,29 @@ object GraphValidationService {
     private val APPROVAL_ROUNDS = 1..5
 
     private val jsonParser = Json { ignoreUnknownKeys = true }
+
+    /** Rule 26, by step kind: the whole-number settings, the number settings and the text settings. */
+    private val STEP_WHOLE_NUMBERS = mapOf(
+        "llm" to mapOf(
+            "max_tokens" to 16..200_000,
+            "max_rounds" to 1..100,
+            "max_turn_tokens" to 0..2_000_000,
+            "compaction_threshold_tokens" to 1_000..1_000_000,
+            "maxToolResultChars" to 500..200_000,
+            "maxWebSearchesHard" to 1..20,
+        ),
+        "tools" to mapOf(
+            "max_tool_result_chars" to 500..200_000,
+            "max_web_searches_hard" to 1..20,
+        ),
+    )
+    private val STEP_NUMBERS = mapOf(
+        "memory" to mapOf(
+            "recall_recency_weight" to 0.0..5.0,
+            "recall_half_life_days" to 0.1..3650.0,
+        ),
+    )
+    private val STEP_TEXTS = mapOf("llm" to listOf("compaction_model", "helper"))
 
     // ── Public API ────────────────────────────────────────────────────────────
 
@@ -168,9 +204,11 @@ object GraphValidationService {
         toolNames: Set<String>? = null,
         /** Each node's name, for the issues that name a step by it (its id when it has none). */
         nodeNames: Map<String, String> = emptyMap(),
+        /** Each step's config before this change (none for a new agent); null keeps rule 21 to warnings. */
+        storedConfigs: Map<String, String>? = null,
     ) {
         val result = check(nodeIds, nodeTypeById, entryPoint, edgesJson, maxIterations, name, isDefault, isOnlyGraph,
-            nodePatchConfigs, nodeConfigs, requestVariables, toolNames, nodeNames)
+            nodePatchConfigs, nodeConfigs, requestVariables, toolNames, nodeNames, storedConfigs)
         if (result.issues.isNotEmpty()) throw GraphValidationException(result.issues)
     }
 
@@ -189,6 +227,7 @@ object GraphValidationService {
         requestVariables: Boolean = false,
         toolNames: Set<String>? = null,
         nodeNames: Map<String, String> = emptyMap(),
+        storedConfigs: Map<String, String>? = null,
     ): GraphDataFlow.Result {
         val issues = mutableListOf<ValidationIssue>()
         val warnings = mutableListOf<ValidationIssue>()
@@ -214,6 +253,7 @@ object GraphValidationService {
             "GENERATION"
         }
         nodePatchConfigs.forEach { (id, config) -> collect(id, "config") { validateNodeConfigs(mapOf(id to config)) } }
+        nodePatchConfigs.forEach { (id, config) -> validateStepSettings(id, GraphNodeTypes.kinds[types[id]], config, issues) }
 
         // Parse the edges blob once — all structural checks use it.
         val edgesObj = try {
@@ -239,7 +279,9 @@ object GraphValidationService {
         validateApprovalSteps(nodeIds, types, edgesObj, configs, nameOf, issues)
         validateAskBefore(nodeIds, types, configs, nameOf, issues)
         collect(field = "edges") { validateReachability(entryPoint, nodeIdSet, edgesObj, branchEdges) }
-        toolNames?.let { known -> validateTools(nodeIds, types, configs, known, warnings) }
+        toolNames?.let { known ->
+            validateTools(nodeIds, types, configs, known, nodePatchConfigs.keys, storedConfigs, issues, warnings)
+        }
 
         // What each step reads needs a sound structure and every step's config to follow.
         if (issues.any { it.field in setOf("edges", "entryPoint", "nodeType") } || !configs.keys.containsAll(nodeIds)) {
@@ -311,19 +353,23 @@ object GraphValidationService {
         nodeTypeById: Map<String, String>,
         configs: Map<String, String>,
         known: Set<String>,
+        changed: Set<String>,
+        storedConfigs: Map<String, String>?,
+        issues: MutableList<ValidationIssue>,
         warnings: MutableList<ValidationIssue>,
     ) {
+        fun toolsOf(config: String?): List<String> =
+            ((config?.let { runCatching { jsonParser.parseToJsonElement(it) as? JsonObject }.getOrNull() })?.get("tools") as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }.orEmpty()
         nodeIds.forEach { id ->
             val kind = GraphNodeTypes.kinds[nodeTypeById[id]]
             if (kind != "llm" && kind != "tools") return@forEach
-            val config = configs[id]?.let { runCatching { jsonParser.parseToJsonElement(it) as? JsonObject }.getOrNull() }
-            (config?.get("tools") as? JsonArray)?.forEach { el ->
-                val tool = (el as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return@forEach
-                // A warning, not an issue: the runtime skips a tool the owner has since deleted,
-                // and an agent listing one must stay editable.
-                if (tool !in known) {
-                    warnings += ValidationIssue.of(id, "tools", AgentMessage.AGENT_STEP_TOOL_UNKNOWN, params("stepId" to id, "tool" to tool))
-                }
+            val listedBefore = storedConfigs?.let { toolsOf(it[id]).toSet() }
+            toolsOf(configs[id]).filter { it !in known }.forEach { tool ->
+                val issue = ValidationIssue.of(id, "tools", AgentMessage.AGENT_STEP_TOOL_UNKNOWN, params("stepId" to id, "tool" to tool))
+                // The runtime skips a tool the owner has since deleted or turned off, and an
+                // agent listing one must stay editable: only a name listed anew is refused.
+                if (listedBefore != null && id in changed && tool !in listedBefore) issues += issue else warnings += issue
             }
         }
     }
@@ -395,6 +441,51 @@ object GraphValidationService {
             }
         }
     }
+
+    /** Rule 26: each setting out of range is its own issue, on that setting. */
+    private fun validateStepSettings(nodeId: String, kind: String?, config: String, issues: MutableList<ValidationIssue>) {
+        val settings = runCatching { jsonParser.parseToJsonElement(config) as? JsonObject }.getOrNull() ?: return
+        fun guard(setting: String, rule: () -> Unit) {
+            try {
+                rule()
+            } catch (e: IllegalArgumentException) {
+                issues += ValidationIssue.of(nodeId, setting, e)
+            }
+        }
+        fun set(setting: String) = settings[setting]?.takeIf { it !is JsonNull }
+        STEP_WHOLE_NUMBERS[kind].orEmpty().forEach { (setting, range) ->
+            val value = set(setting) ?: return@forEach
+            guard(setting) {
+                val n = (value as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+                requireInput(
+                    n != null && n in range, AgentMessage.AGENT_FLOW_SETTING_OUT_OF_RANGE,
+                    "nodeId" to nodeId, "setting" to setting, "min" to range.first, "max" to range.last,
+                )
+            }
+        }
+        STEP_NUMBERS[kind].orEmpty().forEach { (setting, range) ->
+            val value = set(setting) ?: return@forEach
+            guard(setting) {
+                val n = (value as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull
+                requireInput(
+                    n != null && n in range, AgentMessage.AGENT_STEP_SETTING_NUMBER_OUT_OF_RANGE,
+                    "nodeId" to nodeId, "setting" to setting, "min" to plain(range.start), "max" to plain(range.endInclusive),
+                )
+            }
+        }
+        STEP_TEXTS[kind].orEmpty().forEach { setting ->
+            val value = set(setting) ?: return@forEach
+            guard(setting) {
+                requireInput(
+                    (value as? JsonPrimitive)?.isString == true,
+                    AgentMessage.AGENT_STEP_SETTING_TEXT_INVALID, "nodeId" to nodeId, "setting" to setting,
+                )
+            }
+        }
+    }
+
+    /** 0.1 as "0.1", 5.0 as "5". */
+    private fun plain(n: Double): String = if (n % 1.0 == 0.0) n.toLong().toString() else n.toString()
 
     private fun validateTemperature(nodeId: String, value: JsonElement) {
         if (value is JsonNull) return
@@ -951,6 +1042,12 @@ object GraphValidationService {
                 val vendors = (items as? JsonArray)?.count { item -> (item as? JsonObject)?.get("vendor") != null } ?: 0
                 requireInput(vendors > 0, AgentMessage.AGENT_FOR_EACH_KEYED_VENDORS_NEED_ITEMS, "nodeId" to fid)
                 intIn(it, 1..10, 1, fid, "minKeyedVendors")
+            }
+            config["label"]?.takeIf { it !is JsonNull }?.let { label ->
+                requireInput(
+                    (label as? JsonPrimitive)?.isString == true, AgentMessage.AGENT_STEP_SETTING_TEXT_INVALID,
+                    "nodeId" to fid, "setting" to "label",
+                )
             }
             val ids = steps.map { it!! }
             ids.forEach { checkStep(it, fid, branch = null) }

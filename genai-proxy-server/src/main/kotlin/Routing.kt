@@ -67,6 +67,8 @@ import com.genflowly.activity.admin.registerCustomerUsageRoutes
 import com.genflowly.activity.admin.registerPaygoLimitsRoutes
 import com.genflowly.activity.admin.registerDefaultGraphRoutes
 import com.genflowly.activity.admin.registerRequestAgentMapRoutes
+import com.genflowly.activity.admin.registerSystemAgentVersionRoutes
+import com.genflowly.activity.admin.registerSystemHelperRoutes
 import com.genflowly.activity.admin.registerVendorAllowlistRoutes
 import com.genflowly.activity.admin.registerContentReportsAdminRoutes
 import com.genflowly.activity.moderation.registerModerationRoutes
@@ -262,6 +264,13 @@ object Routes {
     const val ADMIN_REQUEST_AGENT_MAP = "$API_V1/admin/request-agent-map"
     const val ADMIN_REQUEST_AGENT_MAP_ENTRY = "$API_V1/admin/request-agent-map/{requestType}"
     const val ADMIN_DEFAULT_GRAPH = "$API_V1/admin/default-graph"
+    const val ADMIN_AGENT_VERSIONS = "$API_V1/admin/agents/{graphId}/versions"
+    const val ADMIN_AGENT_VERSION = "$API_V1/admin/agents/{graphId}/versions/{version}"
+    const val ADMIN_AGENT_DRAFT = "$API_V1/admin/agents/{graphId}/draft"
+    const val ADMIN_AGENT_COMMIT = "$API_V1/admin/agents/{graphId}/commit"
+    const val ADMIN_AGENT_RESTORE = "$API_V1/admin/agents/{graphId}/restore"
+    const val ADMIN_HELPERS = "$API_V1/admin/helpers"
+    const val ADMIN_HELPER = "$API_V1/admin/helpers/{helperId}"
 
     const val HELPERS = "$API_V1/helpers"
     const val HELPER = "$API_V1/helpers/{helperId}"
@@ -455,6 +464,8 @@ fun Application.configureRouting(
         registerUsageRateCardRoutes(usageRateCardRepository, adminGuard, cacheVersionService)
         registerContentReportsAdminRoutes(contentReportService, adminGuard, cacheVersionService)
         registerDefaultGraphRoutes(graphService, adminGuard)
+        registerSystemAgentVersionRoutes(versioningService, adminGuard)
+        registerSystemHelperRoutes(helperService, adminGuard)
         registerHelperRoutes(helperService, customerProfileService)
         registerMemoryAdminRoutes(memoryService, adminGuard)
         adminGuard.audit?.let { registerAdminAuditRoutes(it, adminGuard) }

@@ -34,6 +34,7 @@ import com.genflowly.repository.InstructionRepository
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -226,13 +227,15 @@ class AgentSpecService(
         else -> AgentSpecFormat.toYaml(spec)
     }
 
-    /** A top-level step's tool loop, written as the step's `tools` list. */
+    /**
+     * A top-level step's tool loop, written as the step's `tools` list, with
+     * the Tools step's settings as the step's own (camelCase) forms.
+     */
     private class Fold(
         val toolsStep: String,
         val next: String,
         val tools: List<String>?,
-        val maxWebSearches: JsonElement?,
-        val similarityThreshold: JsonElement?,
+        val settings: Map<String, JsonElement> = emptyMap(),
     )
 
     /**
@@ -275,10 +278,10 @@ class AgentSpecService(
             val ownList = config.containsKey("tools")
             if (ownList) {
                 if (loopConfig.keys == setOf("tools") && arrayOf(loopConfig["tools"]).isEmpty()) {
-                    folds[step] = Fold(loop, next, null, null, null)
+                    folds[step] = Fold(loop, next, null)
                 }
             } else if (answering && toolsSteps == listOf(loop) && !anyOwnList && loopConfig.all { (k, v) ->
-                    k == "tools" || k == "max_web_searches" || k == "similarity_threshold" || (k == "subagents" && arrayOf(v).isEmpty())
+                    k == "tools" || k in STEP_FORMS || (k == "subagents" && arrayOf(v).isEmpty())
                 }) {
                 val listed = (loopConfig["tools"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 var tools = listed ?: UNLISTED_TOOLS_STEP_RUNS
@@ -286,7 +289,7 @@ class AgentSpecService(
                 if (listed != null && HelperService.callableHelperIdsOf(config.toString()).isNotEmpty() && "spawn_agent" !in tools) {
                     tools = tools + "spawn_agent"
                 }
-                folds[step] = Fold(loop, next, tools, loopConfig["max_web_searches"], loopConfig["similarity_threshold"])
+                folds[step] = Fold(loop, next, tools, STEP_FORMS.mapNotNull { (k, form) -> loopConfig[k]?.let { form to it } }.toMap())
             }
         }
         return folds
@@ -310,8 +313,7 @@ class AgentSpecService(
             }
         }
         if (fold?.tools != null && "tools" !in out) out["tools"] = JsonArray(fold.tools.map(::JsonPrimitive))
-        if (fold?.maxWebSearches != null && "maxWebSearches" !in out) out["maxWebSearches"] = fold.maxWebSearches
-        if (fold?.similarityThreshold != null && "similarityThreshold" !in out) out["similarityThreshold"] = fold.similarityThreshold
+        fold?.settings?.forEach { (form, value) -> if (form !in out) out[form] = value }
         return JsonObject(out)
     }
 
@@ -413,7 +415,7 @@ class AgentSpecService(
         format: String?,
         stepIds: Map<String, String>? = null,
     ): AgentSpecCheckResponse {
-        val checked = check(customerId, text, format)
+        val checked = check(customerId, text, format, newAgent = stepIds == null)
         if (checked.issues.isNotEmpty() || stepIds == null) {
             return AgentSpecCheckResponse(checked.issues.isEmpty(), checked.issues, checked.readableKeys, warnings = checked.warnings)
         }
@@ -515,7 +517,7 @@ class AgentSpecService(
 
     /** Checks the spec, creates the instructions and helpers the account lacks, and builds the create request. */
     private suspend fun prepare(customerId: String, text: String, format: String?, bearerToken: String?): Prepared {
-        val checked = check(customerId, text, format)
+        val checked = check(customerId, text, format, newAgent = true)
         if (checked.issues.isNotEmpty()) throw AgentSpecInvalidException(checked.issues)
         val plan = checked.plan!!
 
@@ -645,7 +647,13 @@ class AgentSpecService(
         val warnings: List<ValidationIssue> = emptyList(),
     )
 
-    private suspend fun check(customerId: String, text: String, format: String?): Checked {
+    /**
+     * [newAgent]: the spec is checked to become a new agent, so a tool a step
+     * lists that the account doesn't have is an issue, as its save would
+     * find; an editor's spec (its steps' saved lists unknown here) keeps it a
+     * warning, and its save decides.
+     */
+    private suspend fun check(customerId: String, text: String, format: String?, newAgent: Boolean): Checked {
         val bytes = text.toByteArray(Charsets.UTF_8).size
         if (bytes > MAX_SPEC_BYTES) {
             val tooLarge = ValidationIssue.of(null, null, AgentSpecMessage.AGENT_SPEC_TOO_LARGE, params("size" to bytes / 1024, "max" to MAX_SPEC_BYTES / 1024))
@@ -675,6 +683,7 @@ class AgentSpecService(
             requestVariables = graphService.readsRequestVariables(plan.category),
             toolNames = graphService.knownToolNames(customerId),
             nodeNames = plan.steps.associate { it.nodeId to it.name },
+            storedConfigs = if (newAgent) emptyMap() else null,
         )
         // The reader already reports a step's unknown type and a route's, each on its line.
         val issues = reader.issues + result.issues
@@ -798,7 +807,7 @@ class AgentSpecService(
             }
             resolveApprovalSteps()
             if (steps.size > MAX_STEPS) issue(listOf("steps"), AgentSpecMessage.AGENT_SPEC_TOO_MANY_STEPS, "count" to steps.size, "max" to MAX_STEPS)
-            checkReferences(helpers.map { it.specId }.toSet(), instructions.map { it.specId }.toSet())
+            checkReferences(helpers.map { it.specId }.toSet(), instructions.map { it.specId }.toSet(), graphService.readsRequestVariables(category))
 
             val (entry, edges) = readRoutes(root["routes"]) ?: return null
             wireToolLoops(edges)
@@ -978,7 +987,7 @@ class AgentSpecService(
         }
 
         /** Helper and instruction names a step uses are the spec's (or a built-in). */
-        private fun checkReferences(helperIds: Set<String>, instructionIds: Set<String>) {
+        private fun checkReferences(helperIds: Set<String>, instructionIds: Set<String>, instructionRequired: Boolean) {
             steps.forEach { step ->
                 val path = step.path + "config"
                 HelperService.helperIdsOf(step.config.toString()).forEach { ref ->
@@ -993,7 +1002,8 @@ class AgentSpecService(
                             stepId = step.specId, field = "config")
                     }
                 }
-                if (step.type == GENERATION_NODE_TYPE) {
+                // A conversation agent's step may have no instruction; a request agent's resolves its action from one.
+                if (step.type == GENERATION_NODE_TYPE && (instructionRequired || step.config["instruction_id"].let { it != null && it !is JsonNull })) {
                     runCatching { configJson.decodeFromString(GenerationNodeConfig.serializer(), step.config.toString()) }.onFailure {
                         issue(path, AgentSpecMessage.AGENT_SPEC_STEP_GENERATION_CONFIG_INVALID, "stepId" to step.specId,
                             stepId = step.specId, field = "config", detail = "${it.message?.lineSequence()?.firstOrNull()}")
@@ -1168,6 +1178,13 @@ class AgentSpecService(
             ALL_SERVER_MESSAGES.filter { m -> placeholder.replace(m.english, "").let { "nodeId" in it || "'$END_NODE'" in it } }
                 .map { it.name }.toSet()
         }
+        /** A folded Tools step's settings, by the form a step with its own `tools` takes them in. */
+        private val STEP_FORMS = mapOf(
+            "max_web_searches" to "maxWebSearches",
+            "similarity_threshold" to "similarityThreshold",
+            "max_tool_result_chars" to "maxToolResultChars",
+            "max_web_searches_hard" to "maxWebSearchesHard",
+        )
         /** What a Tools step without a `tools` list runs: the built-ins enabled by default. */
         private val UNLISTED_TOOLS_STEP_RUNS = listOf("generate_pdf", "web_search", "search_knowledge_base")
 

@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import com.genflowly.messages.ForbiddenException
+import com.genflowly.messages.NotFoundException
 import com.genflowly.models.VersionedType
 import com.genflowly.models.api.CommitRequest
 import com.genflowly.models.api.CreateGraphAgentRequest
@@ -153,6 +154,69 @@ class AgentVersionsTest {
             versioning.saveDraft("CU1", VersionedType.AGENT, system.graphId, SaveDraftRequest(1, null, snapshot(
                 EditorGraph(name = "x", entryPoint = "a", edges = "{}", nodes = emptyList())
             )))
+        }
+    }
+
+    @Test
+    fun `an admin drafts and commits a System agent, recorded as an ADMIN version by the admin`() = runTest {
+        val system = createAgent(owner = "System")
+        val (notes, writer) = system.nodes.map { it.nodeId }
+        val draft = EditorGraph(
+            name = "Two steps, tuned", maxIterations = 5, entryPoint = notes, edges = system.edges,
+            nodes = listOf(
+                EditorGraphNode(notes, "QUERY_ANALYZER", "Notes", """{"output_key":"notes"}"""),
+                EditorGraphNode(writer, "RESPONSE_GENERATOR", "Writer",
+                    """{"output_key":"generated_response","input_template":"Answer at length from {notes}"}"""),
+            ),
+        )
+
+        val saved = versioning.saveDraft("CU-ADMIN", VersionedType.AGENT, system.graphId, SaveDraftRequest(1, null, snapshot(draft)), admin = true)
+        assertEquals(saved.draft?.rev, versioning.history("CU-ADMIN", VersionedType.AGENT, system.graphId, null, 10, admin = true).draft?.rev)
+        assertEquals(null, versioning.history("CU1", VersionedType.AGENT, system.graphId, null, 10).draft, "the admin's draft is the admin's own")
+        val committed = versioning.commit(
+            "CU-ADMIN", VersionedType.AGENT, system.graphId, CommitRequest(saved.draft!!.rev, "Longer answers"), admin = true,
+        )
+
+        assertEquals(2, committed.version)
+        val published = fixture.graphService.getAgent("CU1", system.graphId)
+        assertEquals("Two steps, tuned" to true, published.name to published.isSystem)
+        assertTrue(published.nodes.last().config.contains("Answer at length"), published.nodes.last().config)
+        val v2 = fixture.versionStore.versionsOf(system.graphId).last()
+        assertEquals(listOf("ADMIN", "CU-ADMIN", "Longer answers", "System"), listOf(v2.reason, v2.authorId, v2.message, v2.ownerId))
+    }
+
+    @Test
+    fun `a version an admin restores into a System agent commits as ADMIN and says what it restored`() = runTest {
+        val system = createAgent(owner = "System")
+        val renamed = EditorGraph(
+            name = "Renamed", maxIterations = 5, entryPoint = system.entryPoint, edges = system.edges,
+            nodes = system.nodes.map { EditorGraphNode(it.nodeId, it.nodeType, it.name, it.config) },
+        )
+        val saved = versioning.saveDraft("CU-ADMIN", VersionedType.AGENT, system.graphId, SaveDraftRequest(1, null, snapshot(renamed)), admin = true)
+        versioning.commit("CU-ADMIN", VersionedType.AGENT, system.graphId, CommitRequest(saved.draft!!.rev), admin = true)
+
+        val restored = versioning.restore("CU-ADMIN", VersionedType.AGENT, system.graphId, RestoreRequest(version = 1), admin = true)
+        versioning.commit("CU-ADMIN", VersionedType.AGENT, system.graphId, CommitRequest(restored.draft!!.rev), admin = true)
+
+        assertEquals("Two steps", fixture.graphService.getAgent("CU1", system.graphId).name)
+        val v3 = fixture.versionStore.versionsOf(system.graphId).last()
+        assertEquals("ADMIN" to mapOf("restoredFrom" to "1"), v3.reason to v3.details)
+    }
+
+    @Test
+    fun `the admin API finds System agents only`() = runTest {
+        val own = createAgent(owner = "CU-ADMIN")
+
+        assertFailsWith<NotFoundException> {
+            versioning.history("CU-ADMIN", VersionedType.AGENT, own.graphId, null, 10, admin = true)
+        }
+        assertFailsWith<NotFoundException> {
+            versioning.saveDraft("CU-ADMIN", VersionedType.AGENT, own.graphId, SaveDraftRequest(1, null, snapshot(
+                EditorGraph(name = "x", entryPoint = "a", edges = "{}", nodes = emptyList())
+            )), admin = true)
+        }
+        assertFailsWith<NotFoundException> {
+            versioning.draft("CU-ADMIN", VersionedType.AGENT, "GRP-MISSING", admin = true)
         }
     }
 

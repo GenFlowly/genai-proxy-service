@@ -135,6 +135,14 @@ jest.mock('../../../services/helpersService', () => ({
     deleteHelper: jest.fn(),
 }));
 
+const mockOwnTools = [
+    { name: 'weather_lookup', label: 'weather_lookup', source: { kind: 'http', name: 'weather_lookup' } },
+    { name: 'linear_create_issue', label: 'create_issue', source: { kind: 'mcp', name: 'Linear' } },
+];
+jest.mock('../../../hooks/queries/useOwnTools', () => ({
+    useOwnTools: () => ({ data: mockOwnTools }),
+}));
+
 jest.mock('../../../hooks/queries/useProviderCatalog', () => ({
     useProviderCatalog: () => ({
         data: {
@@ -387,6 +395,11 @@ describe('GraphAgentEditorPage', () => {
             { id: 'xai', label: 'xAI', hasKey: true },
         ]);
         expect(await mockEditorProps.helperLibrary.getModelsForVendor('xai')).toEqual(['grok-4.3']);
+    });
+
+    test('passes the account’s own tools to the Tools tab', async () => {
+        await renderLoadedEditor();
+        expect(mockEditorProps.ownTools).toEqual(mockOwnTools);
     });
 
     test('saving a helper calls the helpers API and reloads the library; a helper in use comes back with its agents', async () => {

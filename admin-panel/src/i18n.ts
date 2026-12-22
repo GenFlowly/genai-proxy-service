@@ -1,12 +1,14 @@
 import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
+import conversation from './locales/conversation.en.json'
 
 /**
  * The component library labels its own controls through react-i18next (the phone header's
  * buttons, the breadcrumb, the button groups' options, the select's placeholder, the editors'
- * loading text). The panel is English only, so this instance holds every string the library asks
- * for in these namespaces, worded as the web app words them; i18n.test.ts checks the list
- * against the installed library.
+ * loading text, and the agent editor's Try it runs in the chat's thinking panel). The panel is
+ * English only, so this instance holds every string the library asks for in these namespaces,
+ * worded as the web app words them (conversation.en.json is the web app's `conversation` text
+ * for the keys the library uses); i18n.test.ts checks the list against the installed library.
  */
 void i18n.use(initReactI18next).init({
     lng: 'en',
@@ -43,6 +45,7 @@ void i18n.use(initReactI18next).init({
                     toast: { close: 'Close' },
                 },
                 editor: { textEditor: { loadingEditor: 'Loading editor...' } },
+                conversation,
             },
         },
     },

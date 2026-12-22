@@ -86,7 +86,9 @@ class HelperService(
 
     suspend fun listHelpers(customerId: String): List<Helper> {
         val usage = usageByHelper(customerId)
-        val own = helperRepository.listHelpers(customerId).sortedBy { it.name.lowercase() }
+        val builtInIds = builtIns.map { it.id }.toSet()
+        // System's rows hold the seeded copies of the built-ins, which are listed once, as built-ins
+        val own = helperRepository.listHelpers(customerId).filter { it.id !in builtInIds }.sortedBy { it.name.lowercase() }
         return (builtIns + own).map { it.copy(usedBy = usage[it.id].orEmpty()) }
     }
 

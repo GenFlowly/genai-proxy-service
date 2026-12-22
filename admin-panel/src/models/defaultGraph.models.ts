@@ -20,6 +20,8 @@ export interface DefaultGraphResponse {
     /** The agent's name for the person's message; null reads "Prompt". */
     inputName?: string | null
     isSystem: boolean
+    /** The committed version chats and actions run. */
+    version?: number
     /** Agent category; always resolved server-side. */
     category?: string
     nodes: DefaultGraphNodeResponse[]
@@ -45,27 +47,6 @@ export interface PublishDefaultGraphRequest {
     /** CONVERSATION | MEMORY | TITLE_CREATOR | INSTRUCTIONS; the server defaults to CONVERSATION. */
     category?: string
     nodes: PublishDefaultGraphNode[]
-}
-
-export interface UpdateDefaultGraphNodePatch {
-    nodeId: string
-    name?: string
-    config?: string
-}
-
-/** Partial update for PUT /admin/default-graph and PUT /agents/{graphId} — absent fields keep their values. */
-export interface UpdateDefaultGraphRequest {
-    name?: string
-    /** Blank clears it (the message reads "Prompt" again). */
-    inputName?: string
-    category?: string
-    maxIterations?: number
-    entryPoint?: string
-    edges?: string
-    layout?: string
-    nodes?: UpdateDefaultGraphNodePatch[]
-    addNodes?: PublishDefaultGraphNode[]
-    removeNodeIds?: string[]
 }
 
 /** Parsed shape of the edges JSON stored on a graph (snake_case on the wire). */

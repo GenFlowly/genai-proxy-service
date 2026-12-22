@@ -57,6 +57,12 @@ interface VersionedAdapter {
     suspend fun published(customerId: String, id: String): Published?
 
     /**
+     * A System item as an admin edits it for every customer, editable; null when it's gone, not
+     * a System item, or of a kind admins don't edit this way.
+     */
+    suspend fun publishedSystem(id: String): Published? = null
+
+    /**
      * [snapshot] in this item's shape, without what isn't part of it; throws
      * [com.genflowly.messages.InvalidInputException] when it isn't one.
      */
@@ -96,6 +102,10 @@ interface VersionedAdapter {
  * The one versioning system for every kind of item: drafts that save as a
  * person edits, Commit that turns a draft into the next frozen version and
  * the published copy in one transaction, history, Compare and Restore.
+ *
+ * With `admin` true the caller is an admin editing a System item through the
+ * admin API: only System items are found, the draft is the admin's own, and
+ * a commit is recorded as [VersionReason.ADMIN] with the admin as author.
  */
 class VersioningService(
     private val repo: EntityVersionRepository,
@@ -107,9 +117,11 @@ class VersioningService(
     fun adapter(type: VersionedType): VersionedAdapter =
         adapters[type] ?: invalidInput(VersionMessage.VERSION_TYPE_UNKNOWN, "type" to type.path)
 
-    suspend fun history(customerId: String, type: VersionedType, id: String, before: Int?, limit: Int): VersionHistoryResponse {
+    suspend fun history(
+        customerId: String, type: VersionedType, id: String, before: Int?, limit: Int, admin: Boolean = false,
+    ): VersionHistoryResponse {
         val adapter = adapter(type)
-        val published = visible(adapter, customerId, id)
+        val published = visible(adapter, customerId, id, admin)
         adopt(adapter, id, published)
         val page = limit.coerceIn(1, MAX_PAGE)
         val rows = repo.listVersions(type, id, before, page + 1)
@@ -126,17 +138,17 @@ class VersioningService(
         )
     }
 
-    suspend fun version(customerId: String, type: VersionedType, id: String, version: Int): VersionDetailResponse {
+    suspend fun version(customerId: String, type: VersionedType, id: String, version: Int, admin: Boolean = false): VersionDetailResponse {
         val adapter = adapter(type)
-        val published = visible(adapter, customerId, id)
+        val published = visible(adapter, customerId, id, admin)
         adopt(adapter, id, published)
         val row = repo.getVersion(type, id, version) ?: notFound(VersionMessage.VERSION_NOT_FOUND, "version" to version)
         val snapshot = parse(row.snapshot ?: "null")
         return VersionDetailResponse(summary(row, usernames(listOf(row.authorId))), snapshot, adapter.render(customerId, snapshot))
     }
 
-    suspend fun draft(customerId: String, type: VersionedType, id: String): DraftResponse {
-        val published = visible(adapter(type), customerId, id)
+    suspend fun draft(customerId: String, type: VersionedType, id: String, admin: Boolean = false): DraftResponse {
+        val published = visible(adapter(type), customerId, id, admin)
         val draft = if (published.editable) repo.getDraft(type, id, customerId) else null
         return draftResponse(published, draft)
     }
@@ -147,9 +159,11 @@ class VersioningService(
         return published to repo.getDraft(type, id, customerId)
     }
 
-    suspend fun saveDraft(customerId: String, type: VersionedType, id: String, req: SaveDraftRequest): DraftResponse {
+    suspend fun saveDraft(
+        customerId: String, type: VersionedType, id: String, req: SaveDraftRequest, admin: Boolean = false,
+    ): DraftResponse {
         val adapter = adapter(type)
-        val published = editable(adapter, customerId, id)
+        val published = editable(adapter, customerId, id, admin)
         val text = adapter.normalize(req.snapshot).toString()
         requireInput(text.length <= MAX_SNAPSHOT_CHARS, VersionMessage.VERSION_DRAFT_INVALID, "problem" to "it is too large")
         adopt(adapter, id, published)
@@ -159,15 +173,15 @@ class VersioningService(
         return draftResponse(published, saved)
     }
 
-    suspend fun discardDraft(customerId: String, type: VersionedType, id: String, rev: Long?): DraftResponse {
-        val published = editable(adapter(type), customerId, id)
+    suspend fun discardDraft(customerId: String, type: VersionedType, id: String, rev: Long?, admin: Boolean = false): DraftResponse {
+        val published = editable(adapter(type), customerId, id, admin)
         if (!repo.deleteDraft(type, id, customerId, rev)) conflict(VersionMessage.VERSION_DRAFT_CHANGED)
         return draftResponse(published, null)
     }
 
-    suspend fun restore(customerId: String, type: VersionedType, id: String, req: RestoreRequest): DraftResponse {
+    suspend fun restore(customerId: String, type: VersionedType, id: String, req: RestoreRequest, admin: Boolean = false): DraftResponse {
         val adapter = adapter(type)
-        val published = editable(adapter, customerId, id)
+        val published = editable(adapter, customerId, id, admin)
         adopt(adapter, id, published)
         val row = repo.getVersion(type, id, req.version) ?: notFound(VersionMessage.VERSION_NOT_FOUND, "version" to req.version)
         val saved = repo.saveDraft(type, id, customerId, published.version, row.snapshot ?: "null", req.rev, req.version)
@@ -175,11 +189,18 @@ class VersioningService(
         return draftResponse(published, saved)
     }
 
-    suspend fun commit(customerId: String, type: VersionedType, id: String, req: CommitRequest, bearerToken: String? = null): CommitResponse {
+    suspend fun commit(
+        customerId: String,
+        type: VersionedType,
+        id: String,
+        req: CommitRequest,
+        bearerToken: String? = null,
+        admin: Boolean = false,
+    ): CommitResponse {
         val adapter = adapter(type)
         val message = req.message?.trim()?.takeIf { it.isNotEmpty() }
         requireInput((message?.length ?: 0) <= MAX_MESSAGE_CHARS, VersionMessage.VERSION_MESSAGE_TOO_LONG, "max" to MAX_MESSAGE_CHARS)
-        val published = editable(adapter, customerId, id)
+        val published = editable(adapter, customerId, id, admin)
         val draft = repo.getDraft(type, id, customerId)
             ?: invalidInput(VersionMessage.VERSION_NOTHING_TO_COMMIT, "version" to published.version)
         if (draft.rev != req.rev) conflict(VersionMessage.VERSION_DRAFT_CHANGED)
@@ -194,7 +215,11 @@ class VersioningService(
         adopt(adapter, id, published)
         val next = published.version + 1
         val publication = adapter.publish(customerId, id, published, snapshot, next, bearerToken)
-        val reason = if (draft.restoredFrom != null) VersionReason.RESTORED else VersionReason.COMMITTED
+        val reason = when {
+            admin -> VersionReason.ADMIN
+            draft.restoredFrom != null -> VersionReason.RESTORED
+            else -> VersionReason.COMMITTED
+        }
         val row = VersionRow(
             version = next,
             ownerId = published.ownerId,
@@ -209,7 +234,7 @@ class VersioningService(
             type, id, row, publication.items, extra = listOf(repo.draftDelete(type, id, customerId, draft.rev)),
         )
         if (!committed) {
-            val now = adapter.published(customerId, id)
+            val now = lookup(adapter, customerId, id, admin)
             if (now != null && now.version != published.version) {
                 conflict(VersionMessage.VERSION_CHANGED_SINCE_DRAFT, "base" to draft.baseVersion, "current" to now.version)
             }
@@ -269,11 +294,14 @@ class VersioningService(
         adapter.legacyVersions(id, published).forEach { repo.putVersionIfAbsent(adapter.type, id, it) }
     }
 
-    private suspend fun visible(adapter: VersionedAdapter, customerId: String, id: String): Published =
-        adapter.published(customerId, id) ?: notFound(VersionMessage.VERSION_ITEM_NOT_FOUND)
+    private suspend fun lookup(adapter: VersionedAdapter, customerId: String, id: String, admin: Boolean): Published? =
+        if (admin) adapter.publishedSystem(id) else adapter.published(customerId, id)
 
-    private suspend fun editable(adapter: VersionedAdapter, customerId: String, id: String): Published =
-        visible(adapter, customerId, id).also { if (!it.editable) forbidden(VersionMessage.VERSION_NOT_EDITABLE) }
+    private suspend fun visible(adapter: VersionedAdapter, customerId: String, id: String, admin: Boolean = false): Published =
+        lookup(adapter, customerId, id, admin) ?: notFound(VersionMessage.VERSION_ITEM_NOT_FOUND)
+
+    private suspend fun editable(adapter: VersionedAdapter, customerId: String, id: String, admin: Boolean = false): Published =
+        visible(adapter, customerId, id, admin).also { if (!it.editable) forbidden(VersionMessage.VERSION_NOT_EDITABLE) }
 
     private fun draftResponse(published: Published, draft: DraftRow?) = DraftResponse(
         publishedVersion = published.version,

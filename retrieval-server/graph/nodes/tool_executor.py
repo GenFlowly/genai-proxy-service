@@ -51,10 +51,16 @@ logger = logging.getLogger(__name__)
 # Scratch-FS key layout — must stay in sync with graph/fs_tools.py's docs.
 _FS_PREFIX_TEMPLATE = "customers/{customer_id}/agent-fs/{namespace}/"
 
-# A tool result longer than this (node config "max_tool_result_chars") is
-# spilled: full content to the scratch FS, a structure-preserving excerpt into
-# loop_messages. Bounds per-round context growth AND checkpoint size.
+# A tool result longer than this (node config "max_tool_result_chars", or
+# "maxToolResultChars" on a step with its own tools) is spilled: full content
+# to the scratch FS, a structure-preserving excerpt into loop_messages. Bounds
+# per-round context growth AND checkpoint size.
 _DEFAULT_MAX_TOOL_RESULT_CHARS = 8_000
+
+# Reads of the scratch FS are never spilled, whatever the limit: spilling
+# fs_read's result would hide the very file it reads, and its own `length`
+# (at most 30,000 characters) already bounds what comes back.
+_NEVER_SPILLED = frozenset({"fs_read", "fs_list"})
 
 # Per-turn web-search budget (node config "max_web_searches"). Searches within
 # budget run as issued. Once the turn's running total (scratch
@@ -78,8 +84,9 @@ _WEB_SEARCH_CREDENTIAL_REF = "WEB_SEARCH"
 # vendor-style cap (Anthropic max_uses / OpenAI max_tool_calls). Customer-set
 # in Settings → Tools → Web Search (stored as the WEB_SEARCH item's settings
 # "max_searches_per_turn", written by the proxy's tool-credentials API), node
-# config "max_web_searches_hard" as fallback, then this default. Clamped so a
-# malformed stored value can never disable search outright.
+# config "max_web_searches_hard" (or "maxWebSearchesHard" on a step with its
+# own tools) as fallback, then this default. Clamped so a malformed stored
+# value can never disable search outright.
 _DEFAULT_MAX_WEB_SEARCHES_HARD = 5
 _HARD_CAP_BOUNDS = (1, 20)
 # Keep in sync with the proxy's CustomerCredentialsService validation and the
@@ -383,14 +390,16 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
 
     configs = state.get("node_configs", {})
     config = (configs.get(node_id) if node_id else None) or configs.get("TOOL_EXECUTOR") or {}
-    max_result_chars = int(config.get("max_tool_result_chars") or _DEFAULT_MAX_TOOL_RESULT_CHARS)
 
     # The LLM step whose calls these are. A step that lists its own tools has
-    # its own history and its own web-search budget; the answering step
-    # without a list keeps the turn-wide ones it always had.
+    # its own history, its own web-search budget and its own result size; the
+    # answering step without a list keeps the turn-wide ones it always had.
     tool_step = state.get("tool_step")
     step_config = (configs.get(tool_step) if tool_step else None) or {}
     own_tools_step = tool_step is not None and step_config.get("tools") is not None
+    max_result_chars = int(config.get("max_tool_result_chars") or _DEFAULT_MAX_TOOL_RESULT_CHARS)
+    if own_tools_step and step_config.get("maxToolResultChars") is not None:
+        max_result_chars = int(step_config["maxToolResultChars"])
     answering_step = tool_step is None or step_config.get("output_key") == "generated_response"
     # "Ask before using": the tools whose calls the person approves first, as
     # this Tools step or the calling step flags them (graph.approvals). A flag
@@ -447,9 +456,11 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
     # "skip" never reaches the search API and returns refine guidance, and
     # "exhausted" — past the HARD cap — returns a terminal message with no
     # grace at all, the vendor-style ceiling for pathological loops.
-    budget_config = config
+    budget_config = dict(config)
     if own_tools_step and step_config.get("maxWebSearches") is not None:
-        budget_config = {**config, "max_web_searches": step_config["maxWebSearches"]}
+        budget_config["max_web_searches"] = step_config["maxWebSearches"]
+    if own_tools_step and step_config.get("maxWebSearchesHard") is not None:
+        budget_config["max_web_searches_hard"] = step_config["maxWebSearchesHard"]
     search_budget = int(budget_config.get("max_web_searches") or _DEFAULT_MAX_WEB_SEARCHES)
     hard_search_cap = _hard_search_cap(budget_config, tool_settings.get(_WEB_SEARCH_CREDENTIAL_REF))
     prior_searches = int(scratch_state.get(search_counter_key) or 0)
@@ -715,7 +726,7 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
                 round_usage = _add_usage(round_usage, result.usage)
             # Oversized results spill to the scratch FS: the model gets a
             # structure-preserving excerpt plus the path to the full output.
-            if len(content) > max_result_chars:
+            if name not in _NEVER_SPILLED and len(content) > max_result_chars:
                 content, spilled = _spill_oversized(
                     content, name, seq, max_result_chars,
                     context.store, fs_prefix, fs_read_enabled,

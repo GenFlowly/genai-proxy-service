@@ -40,6 +40,28 @@ export const endpoints = {
     agentSpecExport: (graphId: string, format: string) =>
         `${BASE}${API_PREFIX}/agents/${encodeURIComponent(graphId)}/export?format=${encodeURIComponent(format)}`,
     agent: (graphId: string) => `${BASE}${API_PREFIX}/agents/${encodeURIComponent(graphId)}`,
+    agentValidation: (graphId: string) => `${BASE}${API_PREFIX}/agents/${encodeURIComponent(graphId)}/validation`,
+    agentCheck: `${BASE}${API_PREFIX}/agents/check`,
+    agentTestRuns: (graphId: string) => `${BASE}${API_PREFIX}/agents/${encodeURIComponent(graphId)}/test-runs`,
+    agentTestRun: (graphId: string, runId: string) =>
+        `${BASE}${API_PREFIX}/agents/${encodeURIComponent(graphId)}/test-runs/${encodeURIComponent(runId)}`,
+    /**
+     * An agent's versions and the admin's draft of it: through the admin API for a System agent,
+     * the account's own versioning API for one of the admin account's agents. Both answer alike.
+     */
+    agentVersioning: (graphId: string, system: boolean) =>
+        system
+            ? `${BASE}${API_PREFIX}/admin/agents/${encodeURIComponent(graphId)}`
+            : `${BASE}${API_PREFIX}/versioning/agents/${encodeURIComponent(graphId)}`,
+    /** The helper library an agent's steps call: System's for a System agent, the admin account's for its own. */
+    helpers: (system: boolean) => `${BASE}${API_PREFIX}${system ? '/admin' : ''}/helpers`,
+    helper: (helperId: string, system: boolean) => `${BASE}${API_PREFIX}${system ? '/admin' : ''}/helpers/${encodeURIComponent(helperId)}`,
+    customerTools: `${BASE}${API_PREFIX}/tools`,
+    connectors: `${BASE}${API_PREFIX}/connectors`,
+    generateTextStream: `${BASE}${API_PREFIX}/generate-text-stream`,
+    cancelGeneration: (generationId: string) =>
+        `${BASE}${API_PREFIX}/generations/cancel?responseMessageId=${encodeURIComponent(generationId)}`,
+    resumeRun: (runId: string) => `${BASE}${API_PREFIX}/runs/${encodeURIComponent(runId)}/resume`,
     requestAgentMap: `${BASE}${API_PREFIX}/admin/request-agent-map`,
     vendorAllowlist: `${BASE}${API_PREFIX}/admin/vendor-allowlist`,
     vendorAllowlistModels: (vendor: string) => `${BASE}${API_PREFIX}/admin/vendor-allowlist/models?vendor=${encodeURIComponent(vendor)}`,

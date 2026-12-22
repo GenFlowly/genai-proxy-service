@@ -1,0 +1,67 @@
+.page {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.intro,
+.muted {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: 0.875rem;
+    line-height: 1.5;
+}
+
+.title {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.pick {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 0.8125rem;
+    color: var(--color-text-primary);
+    cursor: pointer;
+}
+
+.message {
+    margin: 4px 0 0;
+    font-size: 0.8125rem;
+    color: var(--color-text-primary);
+}
+
+.diff {
+    margin: 0 0 12px;
+    max-height: 480px;
+    overflow: auto;
+    padding: 12px;
+    border-radius: 8px;
+    background: var(--color-surface-inset);
+    font-size: 0.75rem;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.ins {
+    display: block;
+    text-decoration: none;
+    background: var(--color-primary-subtle);
+}
+
+.del {
+    display: block;
+    color: var(--color-danger);
+    background: var(--color-danger-subtle);
+}

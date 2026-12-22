@@ -12,8 +12,10 @@ of crashing the turn.
 import unittest
 from unittest.mock import AsyncMock, patch
 
+from langchain_core.messages import AIMessage
+
 import graph.nodes.llm_node as llm_node_module
-from graph.nodes.llm_node import _SUMMARY_PREFIX, _compact_loop_messages
+from graph.nodes.llm_node import _SUMMARY_PREFIX, _compact_loop_messages, make_llm_node
 
 
 def _round(n: int, result_size: int = 2000) -> list[dict]:
@@ -109,6 +111,48 @@ class CompactionTests(unittest.IsolatedAsyncioTestCase):
         summarize.assert_not_awaited()
         self.assertEqual(replay, msgs)
         self.assertEqual(scratch, {})
+
+
+class _Answer:
+    async def ainvoke(self, messages):
+        msg = AIMessage(content="answer")
+        msg.usage_metadata = {"input_tokens": 2, "output_tokens": 1, "total_tokens": 3}
+        return msg
+
+
+class CompactionModelTests(unittest.IsolatedAsyncioTestCase):
+    """compaction_model is one of the answering step's vendor's models; without
+    one the summary runs on the run's model."""
+
+    async def _summarized_with(self, step_config):
+        state = {
+            **_state(),
+            "original_query": "q", "conversation_history": [], "query_images": [], "query_files": [],
+            "tools": [], "query_tool_results": [], "builtin_tools": [], "trace": [], "usage": {},
+            "loop_messages": _round(1) + _round(2),
+            "node_configs": {"Answer": {"output_key": "generated_response", "include_conversation_history": False,
+                                        "compaction_threshold_tokens": 1, **step_config}},
+        }
+        summarize = AsyncMock(return_value=("facts", {"input_tokens": 4, "output_tokens": 1, "total_tokens": 5}))
+        with patch.object(llm_node_module, "_summarize_for_compaction", summarize), \
+                patch.object(llm_node_module, "_build_llm_and_structured", return_value=(_Answer(), None)), \
+                patch.object(llm_node_module, "credentials_for", return_value={}):
+            await make_llm_node("RESPONSE_GENERATOR", "Answer")(state)
+        summarized_state, config = summarize.call_args.args[:2]
+        return summarized_state["llm_provider"], config.get("compaction_model") or summarized_state["llm_model"]
+
+    async def test_a_compaction_model_runs_on_the_steps_vendor(self):
+        ran_on = await self._summarized_with({"vendor": "xai", "model_override": "grok-4.3",
+                                              "compaction_model": "grok-4-fast"})
+        self.assertEqual(ran_on, ("xai", "grok-4-fast"))
+
+    async def test_without_one_the_summary_runs_on_the_runs_model(self):
+        ran_on = await self._summarized_with({"vendor": "xai", "model_override": "grok-4.3"})
+        self.assertEqual(ran_on, ("openai", "gpt-test"))
+
+    async def test_on_the_runs_vendor_a_compaction_model_keeps_that_vendor(self):
+        ran_on = await self._summarized_with({"compaction_model": "gpt-cheap"})
+        self.assertEqual(ran_on, ("openai", "gpt-cheap"))
 
 
 if __name__ == "__main__":

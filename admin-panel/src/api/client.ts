@@ -8,6 +8,8 @@ export class ApiError extends Error {
     readonly detail: string | null
     /** The proxy's X-Request-Id for this call, when the response carried one. */
     readonly requestId: string | null
+    /** The error body as the proxy sent it, for a refusal that carries more than a message (the agents a helper is used by). */
+    readonly body: unknown
 
     constructor(init: {
         message: string
@@ -16,6 +18,7 @@ export class ApiError extends Error {
         params?: Record<string, string> | null
         detail?: string | null
         requestId?: string | null
+        body?: unknown
     }) {
         super(init.message)
         this.name = 'ApiError'
@@ -24,6 +27,7 @@ export class ApiError extends Error {
         this.params = init.params ?? null
         this.detail = init.detail ?? null
         this.requestId = init.requestId ?? null
+        this.body = init.body
     }
 }
 
@@ -98,6 +102,7 @@ async function errorOf(response: Response): Promise<ApiError> {
         params: message?.params,
         detail: message?.detail,
         requestId,
+        body,
     })
 }
 
@@ -157,4 +162,21 @@ export async function apiDownload(url: string): Promise<Blob> {
     }
     if (!response.ok) throw await errorOf(response)
     return response.blob()
+}
+
+/**
+ * A POST whose answer streams (a Try it run): the same Bearer header and coded errors as
+ * [apiFetch], and the Response itself to read as it arrives. [signal] aborts the stream.
+ */
+export async function apiStream(url: string, body: unknown, signal?: AbortSignal): Promise<Response> {
+    const headers = { Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'application/json' }
+    let response: Response
+    try {
+        response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal })
+    } catch (e) {
+        if (signal?.aborted) throw e
+        throw new ApiError({ message: statusText(0), status: 0 })
+    }
+    if (!response.ok) throw await errorOf(response)
+    return response
 }
