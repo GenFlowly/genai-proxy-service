@@ -4,14 +4,15 @@ name: Desktop app release
 # stapled, as Unbiase Code-<version>.dmg (the download) and Unbiase Code-<version>.zip (what the
 # app's updater installs); development's app is Unbiase Code Dev, in Unbiase Code Dev-<version>.*. Both go to the stage's desktop releases bucket (the S3 stack's
 # DesktopReleasesBucketName output) under <version>/, and then the release is added to
-# releases.json at the bucket's root, which the proxy reads to offer the update. The version is
-# desktop-app/package.json's, and its notes and minimum version come from
-# desktop-app/release-notes.json unless the run gives its own.
+# releases.json at the bucket's root, which the proxy reads to offer the update.
 #
-# A push to development that changes either file releases to development, and a push to main (a
-# merged development → main PR) releases to production, each when the version isn't released
-# there yet; a push that leaves the version alone (a dependency bump) ends at the check. A run
-# from the Actions tab picks its stage, and can release again after a failure.
+# Every push to development that touches desktop-app releases to development, and every push to
+# main (a merged development → main PR) releases to production. The version counts itself: one
+# patch above the stage's newest release, or desktop-app/package.json's version when the stage has
+# none or is below it (so a minor or major bump there still takes effect); the build is stamped
+# with it. The notes are the subjects of the commits since the stage's previous release, unless
+# release-notes.json has an entry for the version or the run gives its own. A run from the Actions
+# tab picks its stage, and can release again after a failure.
 #
 # Secrets (organization secrets, named like the iOS release's):
 #   MAC_DEVELOPER_ID_CERT_P12        the "Developer ID Application" certificate and key, .p12, base64
@@ -24,8 +25,8 @@ on:
   push:
     branches: [development, main]
     paths:
-      - desktop-app/package.json
-      - desktop-app/release-notes.json
+      - desktop-app/**
+      - .github/workflows/desktop-app-release.yml
   workflow_dispatch:
     inputs:
       target:
@@ -34,7 +35,7 @@ on:
         options: [production, development]
         default: production
       notes:
-        description: What's new, in a sentence or two. The update toast shows it. Empty takes the version's notes from desktop-app/release-notes.json.
+        description: What's new, in a sentence or two. The update toast shows it. Empty takes the commits since the last release, or the version's entry in desktop-app/release-notes.json.
         type: string
         required: false
         default: ''
@@ -59,9 +60,8 @@ env:
   TARGET: ${{ inputs.target || (github.ref_name == 'main' && 'production' || 'development') }}
 
 jobs:
-  # On Linux, before any Mac is taken: a version already released, one below the current release,
-  # missing notes or a bad minimum stop the run here. A push whose version is already released
-  # isn't a release at all, and ends here without failing.
+  # On Linux, before any Mac is taken: the stage's manifest names the next version and the
+  # previous release's commit, the notes are made, and a bad minimum stops the run here.
   check:
     name: Check the version
     runs-on: ubuntu-latest
@@ -76,9 +76,13 @@ jobs:
       zip: ${{ steps.check.outputs.zip }}
       dmg: ${{ steps.check.outputs.dmg }}
       bucket: ${{ steps.check.outputs.bucket }}
+      notes: ${{ steps.check.outputs.notes }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # The notes are the commits since the previous release
+          fetch-depth: 0
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -98,12 +102,9 @@ jobs:
           NOTES: ${{ inputs.notes }}
           MINIMUM_VERSION: ${{ inputs.minimum_version }}
           BUILD_NUMBER: ${{ github.run_number }}
-          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          VERSION="$(node -p "require('./package.json').version")"
-          ZIP="$(node -p "require('./scripts/release.js').releaseFiles(undefined, process.env.TARGET).zip")"
-          DMG="$(node -p "require('./scripts/release.js').releaseFiles(undefined, process.env.TARGET).dmg")"
+          FLOOR="$(node -p "require('./package.json').version")"
           BUCKET="$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-S3Stack \
             --query "Stacks[0].Outputs[?OutputKey=='DesktopReleasesBucketName'].OutputValue" --output text)"
           if [ -z "$BUCKET" ] || [ "$BUCKET" = "None" ]; then
@@ -116,15 +117,24 @@ jobs:
           if [ "$FOUND" = "releases.json" ]; then
             aws s3 cp "s3://$BUCKET/releases.json" "$RUNNER_TEMP/releases.json" --only-show-errors
           else
-            echo "No releases.json in $BUCKET yet: $VERSION will be the first release."
+            echo "No releases.json in $BUCKET yet: this will be the first release."
           fi
-          if [ "$EVENT" = push ] && [ "$(node scripts/manifest.js released --in "$RUNNER_TEMP/releases.json" --version "$VERSION")" = true ]; then
-            echo "$VERSION is already released to $TARGET, so this push releases nothing."
-            echo "release=false" >> "$GITHUB_OUTPUT"
-            exit 0
+          VERSION="$(node scripts/manifest.js next --in "$RUNNER_TEMP/releases.json" --floor "$FLOOR")"
+          ZIP="$(VERSION="$VERSION" node -p "require('./scripts/release.js').releaseFiles(process.env.VERSION, process.env.TARGET).zip")"
+          DMG="$(VERSION="$VERSION" node -p "require('./scripts/release.js').releaseFiles(process.env.VERSION, process.env.TARGET).dmg")"
+
+          # Notes given to the run win; else the subjects of the desktop-app commits since the stage's
+          # previous release, on one line; else manifest.js takes release-notes.json's entry or the default.
+          if [ -z "$NOTES" ]; then
+            PREVIOUS="$(node scripts/manifest.js last-commit --in "$RUNNER_TEMP/releases.json")"
+            if [ -n "$PREVIOUS" ] && git cat-file -e "$PREVIOUS^{commit}" 2>/dev/null; then
+              NOTES="$(git log --no-merges --format=%s "$PREVIOUS..HEAD" -- . \
+                | sed -E 's/^[a-z]+(\([^)]*\))?!?: //; s/\.+$//; s/^(.)/\U\1/' | head -6 | paste -sd '|' - | sed 's/|/. /g')"
+              if [ -n "$NOTES" ]; then NOTES="$NOTES."; fi
+            fi
           fi
           node scripts/manifest.js add --in "$RUNNER_TEMP/releases.json" --dry-run \
-            --version "$VERSION" --build "$BUILD_NUMBER" --notes "$NOTES" --minimum "$MINIMUM_VERSION" \
+            --version "$VERSION" --build "$BUILD_NUMBER" --commit "$GITHUB_SHA" --notes "$NOTES" --minimum "$MINIMUM_VERSION" \
             --notes-file release-notes.json --zip "$VERSION/$ZIP" --dmg "$VERSION/$DMG"
           {
             echo "release=true"
@@ -132,6 +142,7 @@ jobs:
             echo "zip=$ZIP"
             echo "dmg=$DMG"
             echo "bucket=$BUCKET"
+            echo "notes=$NOTES"
           } >> "$GITHUB_OUTPUT"
 
   release:
@@ -148,6 +159,7 @@ jobs:
       ZIP: ${{ needs.check.outputs.zip }}
       DMG: ${{ needs.check.outputs.dmg }}
       BUCKET: ${{ needs.check.outputs.bucket }}
+      NOTES: ${{ needs.check.outputs.notes }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -198,7 +210,11 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           BUILD_NUMBER: ${{ github.run_number }}
-        run: npm run build && node scripts/release.js "$TARGET" --require-signed
+        # The computed version goes into package.json on the runner only, so the app's
+        # CFBundleShortVersionString and user agent say what the release says.
+        run: |
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          npm run build && node scripts/release.js "$TARGET" --require-signed
 
       - name: Keep the DMG and the ZIP
         uses: actions/upload-artifact@v4
@@ -214,7 +230,6 @@ jobs:
       # manifest is read again here, so a release published since the check isn't lost.
       - name: Publish
         env:
-          NOTES: ${{ inputs.notes }}
           MINIMUM_VERSION: ${{ inputs.minimum_version }}
           BUILD_NUMBER: ${{ github.run_number }}
         run: |
@@ -229,7 +244,7 @@ jobs:
             aws s3 cp "s3://$BUCKET/releases.json" "$RUNNER_TEMP/releases.json" --only-show-errors
           fi
           node scripts/manifest.js add --in "$RUNNER_TEMP/releases.json" --out "$RUNNER_TEMP/releases.new.json" \
-            --version "$VERSION" --build "$BUILD_NUMBER" --notes "$NOTES" --minimum "$MINIMUM_VERSION" \
+            --version "$VERSION" --build "$BUILD_NUMBER" --commit "$GITHUB_SHA" --notes "$NOTES" --minimum "$MINIMUM_VERSION" \
             --notes-file release-notes.json --zip "$VERSION/$ZIP" --dmg "$VERSION/$DMG"
           aws s3 cp "$RUNNER_TEMP/releases.new.json" "s3://$BUCKET/releases.json" \
             --content-type application/json --cache-control no-cache --only-show-errors

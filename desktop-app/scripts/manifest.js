@@ -3,25 +3,32 @@
  * reads it to tell the app about updates; the release workflow adds each release to it.
  *
  *   { "currentRelease": "0.2.1", "minimumVersion": "0.2.0",
- *     "releases": [ { "version": "0.2.1", "build": "57", "pubDate": "2026-12-22T10:00:00Z",
+ *     "releases": [ { "version": "0.2.1", "build": "57", "pubDate": "2026-12-22T10:00:00Z", "commit": "8cd7b7cb…",
  *                     "notes": "…", "zip": "0.2.1/Unbiase Code-0.2.1.zip", "dmg": "0.2.1/Unbiase Code-0.2.1.dmg" } ] }
  *
  * Newest release first. Versions are major.minor.patch, compared number by number. minimumVersion
- * is optional: apps below it must update.
+ * is optional: apps below it must update. `commit` is what the release was built from; the next
+ * release's notes are the commits since it.
  *
+ *   node scripts/manifest.js next [--in releases.json] --floor <package.json's version>
+ *   node scripts/manifest.js last-commit [--in releases.json]
  *   node scripts/manifest.js add [--in releases.json] [--out new.json | --dry-run]
- *     --version 0.2.1 --build 57 [--notes "…"] [--minimum 0.2.0] [--notes-file release-notes.json]
+ *     --version 0.2.1 --build 57 [--commit <sha>] [--notes "…"] [--minimum 0.2.0] [--notes-file release-notes.json]
  *     --zip <key> --dmg <key> [--pub-date <ISO>]
  *   node scripts/manifest.js released [--in releases.json] --version 0.2.1
  *
- * --in may name a file that doesn't exist: the first release. --dry-run checks and writes nothing.
- * Notes and a minimum left empty come from the version's entry in --notes-file. `released` prints
- * true when the manifest already lists the version, else false.
+ * --in may name a file that doesn't exist: the first release. `next` prints the version to release:
+ * one patch above the stage's newest release, or --floor when the stage has none or is below it, so
+ * a bump of package.json's minor or major still takes effect. `last-commit` prints the current
+ * release's commit, or nothing. --dry-run checks and writes nothing. Notes and a minimum left empty
+ * come from the version's entry in --notes-file; notes still empty are "Unbiase Code <version>.".
+ * `released` prints true when the manifest already lists the version, else false.
  */
 const fs = require('fs');
 
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const BUILD = /^\d+(\.\d+){0,2}$/;
+const COMMIT = /^[0-9a-f]{7,40}$/;
 
 function isVersion(value) {
   return typeof value === 'string' && VERSION.test(value);
@@ -68,24 +75,26 @@ function required(value, what) {
  */
 function addRelease(manifest, release, { minimumVersion } = {}) {
   if (manifest !== null && manifest !== undefined) checkManifest(manifest);
-  const { version, build, pubDate, notes, zip, dmg } = release || {};
+  const { version, build, pubDate, commit, notes, zip, dmg } = release || {};
   parseVersion(version);
   const releases = manifest ? manifest.releases : [];
   if (releases.some((listed) => compareVersions(listed.version, version) === 0)) {
-    throw new Error(`${version} is already released. Bump "version" in desktop-app/package.json.`);
+    throw new Error(`${version} is already released.`);
   }
-  const known = manifest ? [manifest.currentRelease, ...releases.map((listed) => listed.version)] : [];
-  const newest = known.length ? known.reduce((a, b) => (compareVersions(a, b) >= 0 ? a : b)) : null;
+  const newest = newestVersion(manifest);
   if (newest && compareVersions(version, newest) <= 0) {
-    throw new Error(`${version} is not above the current release ${newest}. Bump "version" in desktop-app/package.json.`);
+    throw new Error(`${version} is not above the current release ${newest}.`);
   }
   const buildNumber = required(build == null ? '' : String(build), 'a build number');
   if (!BUILD.test(buildNumber)) throw new Error(`The build number "${buildNumber}" isn't a number like 57.`);
   if (typeof pubDate !== 'string' || Number.isNaN(Date.parse(pubDate))) throw new Error(`The release date "${pubDate}" isn't a date.`);
+  const sha = typeof commit === 'string' ? commit.trim().toLowerCase() : '';
+  if (sha && !COMMIT.test(sha)) throw new Error(`The commit "${commit}" isn't a git SHA.`);
   const entry = {
     version,
     build: buildNumber,
     pubDate,
+    ...(sha ? { commit: sha } : {}),
     notes: required(notes, 'notes'),
     zip: required(zip, 'the ZIP\'s key'),
     dmg: required(dmg, 'the DMG\'s key'),
@@ -106,6 +115,35 @@ function addRelease(manifest, release, { minimumVersion } = {}) {
   else next.minimumVersion = nextMinimum;
   next.releases = [entry, ...releases].sort((a, b) => compareVersions(b.version, a.version));
   return next;
+}
+
+/** The newest version the manifest knows, current or listed; null for the first release. */
+function newestVersion(manifest) {
+  if (manifest === null || manifest === undefined) return null;
+  const known = [manifest.currentRelease, ...manifest.releases.map((listed) => listed.version)];
+  return known.reduce((a, b) => (compareVersions(a, b) >= 0 ? a : b));
+}
+
+/**
+ * The version the next release gets: one patch above the stage's newest release, or `floor`
+ * (desktop-app/package.json's version) when the stage has no release yet or is below it. So the
+ * workflow counts patches by itself, and a bump of package.json's minor or major still takes effect.
+ */
+function nextVersion(manifest, floor) {
+  parseVersion(floor, 'version in desktop-app/package.json');
+  if (manifest !== null && manifest !== undefined) checkManifest(manifest);
+  const newest = newestVersion(manifest);
+  if (!newest || compareVersions(floor, newest) > 0) return floor;
+  const [major, minor, patch] = parseVersion(newest);
+  return `${major}.${minor}.${patch + 1}`;
+}
+
+/** The commit the current release was built from, or '' when the manifest doesn't record one. */
+function lastCommit(manifest) {
+  if (manifest === null || manifest === undefined) return '';
+  checkManifest(manifest);
+  const current = manifest.releases.find((listed) => compareVersions(listed.version, manifest.currentRelease) === 0);
+  return current && typeof current.commit === 'string' ? current.commit : '';
 }
 
 /** Whether the manifest lists the version; null, the first release, lists none. */
@@ -165,13 +203,20 @@ function parseArgs(argv) {
 }
 
 const KNOWN = {
-  add: ['in', 'out', 'version', 'build', 'notes', 'minimum', 'notes-file', 'zip', 'dmg', 'pub-date', 'dryRun'],
+  add: ['in', 'out', 'version', 'build', 'commit', 'notes', 'minimum', 'notes-file', 'zip', 'dmg', 'pub-date', 'dryRun'],
   released: ['in', 'version'],
+  next: ['in', 'floor'],
+  'last-commit': ['in'],
 };
-const USAGE = 'Usage: node scripts/manifest.js add [--in old.json] (--out new.json | --dry-run) --version … --build … [--notes …] [--minimum …] [--notes-file …] --zip … --dmg …\n'
-  + '       node scripts/manifest.js released [--in releases.json] --version …';
+const USAGE = 'Usage: node scripts/manifest.js add [--in old.json] (--out new.json | --dry-run) --version … --build … [--commit …] [--notes …] [--minimum …] [--notes-file …] --zip … --dmg …\n'
+  + '       node scripts/manifest.js released [--in releases.json] --version …\n'
+  + '       node scripts/manifest.js next [--in releases.json] --floor …\n'
+  + '       node scripts/manifest.js last-commit [--in releases.json]';
 
-/** The CLI; `add` returns the new manifest, `released` whether the version is listed. */
+/**
+ * The CLI; `add` returns the new manifest, `released` whether the version is listed, `next` the
+ * version to release, `last-commit` the current release's commit.
+ */
 function cli(argv, { now = new Date(), log = console.log } = {}) {
   const { command, options } = parseArgs(argv);
   if (!Object.prototype.hasOwnProperty.call(KNOWN, command)) throw new Error(USAGE);
@@ -184,17 +229,25 @@ function cli(argv, { now = new Date(), log = console.log } = {}) {
     log(String(released));
     return released;
   }
+  if (command === 'next') {
+    const version = nextVersion(current, options.floor);
+    log(version);
+    return version;
+  }
+  if (command === 'last-commit') {
+    const commit = lastCommit(current);
+    log(commit);
+    return commit;
+  }
   if (!options.out && !options.dryRun) throw new Error('Give --out new.json, or --dry-run.');
 
   const fromFile = options['notes-file'] ? notesFor(readJson(options['notes-file']), options.version) : {};
-  const notes = given(options.notes) ? options.notes : fromFile.notes;
-  if (!given(notes) && options['notes-file']) {
-    throw new Error(`${options.version} has no notes in ${options['notes-file']}. Add them there, or give notes when running the release by hand.`);
-  }
+  const notes = given(options.notes) ? options.notes : given(fromFile.notes) ? fromFile.notes : `Unbiase Code ${options.version}.`;
   const next = addRelease(current, {
     version: options.version,
     build: options.build,
     pubDate: options['pub-date'] || releaseDate(now),
+    commit: options.commit,
     notes,
     zip: options.zip,
     dmg: options.dmg,
@@ -211,7 +264,7 @@ function cli(argv, { now = new Date(), log = console.log } = {}) {
   return next;
 }
 
-module.exports = { compareVersions, isVersion, addRelease, isReleased, notesFor, releaseDate, cli };
+module.exports = { compareVersions, isVersion, addRelease, isReleased, nextVersion, lastCommit, notesFor, releaseDate, cli };
 
 if (require.main === module) {
   try {
