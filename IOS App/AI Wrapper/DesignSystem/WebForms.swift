@@ -16,7 +16,12 @@ struct InputTextWithHint: View {
     var stacked = false
     var readOnly = false
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var focused = false
+
+    /// The stacked layout above the default text size: the value and the placeholder wrap onto
+    /// more lines, where the one-line field would cut them off, and the row grows to hold them.
+    private var wraps: Bool { stacked && dynamicTypeSize.isLargerThanDefault }
 
     #if DEBUG
     /// Headless capture: keeps the keyboard down, via `--no-autofocus`.
@@ -30,7 +35,10 @@ struct InputTextWithHint: View {
             if stacked {
                 VStack(spacing: 0) {
                     if let hint { StackedHint(text: hint) }
-                    field.padding(.horizontal, 12).frame(height: 44)
+                    field
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, wraps ? 4 : 0)
+                        .webFrame(height: stackedFieldHeight)
                 }
                 .stackedFieldContainer(focused: focused, readOnly: readOnly)
             } else {
@@ -52,15 +60,50 @@ struct InputTextWithHint: View {
             Text(text)
                 .modifier(WebFontModifier(uiFont: DSFont.uiArial(16)))
                 .foregroundStyle(AppTheme.textPrimary)
-                .lineLimit(1)
+                .lineLimit(wraps ? nil : 1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel(hint ?? placeholder)
                 .accessibilityValue(text)
+        } else if wraps && !isSecure {
+            WrappingInputField(text: $text, isFocused: $focused, font: DSFont.uiArial(16), keyboard: keyboard, disabled: disabled)
+                .accessibilityLabel(hint ?? placeholder)
+                .inputPlaceholder(placeholder, isEmpty: text.isEmpty, font: DSFont.uiArial(16), wraps: true)
         } else {
+            // A secure value stays on one line: it shows only dots.
             WebInputField(text: $text, isFocused: $focused, font: DSFont.uiArial(16), isSecure: isSecure, disabled: disabled, keyboard: keyboard)
                 .accessibilityLabel(hint ?? placeholder)
-                .inputPlaceholder(placeholder, isEmpty: text.isEmpty, font: DSFont.uiArial(16))
+                .inputPlaceholder(placeholder, isEmpty: text.isEmpty, font: DSFont.uiArial(16), wraps: wraps)
         }
+    }
+}
+
+/// A `WebInputField` whose value wraps: a value too wide for the field takes more lines, where
+/// the one-line field would cut it off. Return ends editing, as it does in the one-line field:
+/// the value never takes a line break.
+struct WrappingInputField: View {
+    @Binding var text: String
+    @Binding var isFocused: Bool
+    let font: UIFont
+    var keyboard: UIKeyboardType = .default
+    var disabled = false
+
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("", text: Binding(get: { text }, set: { value in
+            if value.contains("\n") { focused = false }
+            text = value.replacingOccurrences(of: "\n", with: "")
+        }), axis: .vertical)
+            .font(Font(font as CTFont))
+            .foregroundStyle(AppTheme.textPrimary)
+            .tint(AppTheme.primary)
+            .keyboardType(keyboard)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .disabled(disabled)
+            .focused($focused)
+            .onChange(of: focused) { _, value in isFocused = value }
+            .onChange(of: isFocused, initial: true) { _, value in focused = value }
     }
 }
 
@@ -228,18 +271,36 @@ struct TapOutsideEndsEditing: UIViewRepresentable {
 
 extension View {
     /// An `<input>`'s placeholder: too long for the field, it is clipped rather than truncated.
-    func inputPlaceholder(_ placeholder: String, isEmpty: Bool, font: UIFont) -> some View {
-        overlay(alignment: .leading) {
-            if isEmpty {
-                Text(placeholder)
-                    .modifier(WebFontModifier(uiFont: font))
-                    .foregroundStyle(AppTheme.textMuted)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                    .clipShape(HorizontalClip())
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+    /// One that `wraps` takes as many lines as it needs instead, from the field's first line, and
+    /// the field grows to hold them.
+    @ViewBuilder
+    func inputPlaceholder(_ placeholder: String, isEmpty: Bool, font: UIFont, wraps: Bool = false) -> some View {
+        if wraps {
+            ZStack(alignment: .topLeading) {
+                if isEmpty {
+                    Text(placeholder)
+                        .modifier(WebFontModifier(uiFont: font))
+                        .foregroundStyle(AppTheme.textMuted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                self
+            }
+        } else {
+            overlay(alignment: .leading) {
+                if isEmpty {
+                    Text(placeholder)
+                        .modifier(WebFontModifier(uiFont: font))
+                        .foregroundStyle(AppTheme.textMuted)
+                        .webTextAccessibilityFrame()
+                        .lineLimit(1)
+                        .fixedSize()
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                        .clipShape(HorizontalClip())
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
             }
         }
     }
@@ -252,6 +313,7 @@ private struct HintPrefix: View {
         Text(text)
             .webText(14, 500)
             .foregroundStyle(AppTheme.textPrimary)
+            .webTextAccessibilityFrame()
             .lineLimit(1)
             .fixedSize()
             .padding(.leading, 16)
@@ -269,7 +331,8 @@ private struct StackedHint: View {
         Text(text)
             .webText(12, 500)
             .foregroundStyle(AppTheme.textPrimary)
-            .lineLimit(1)
+            .webTextAccessibilityFrame()
+            .webLineLimit(1)
             .padding(.horizontal, 12)
             .padding(.vertical, 5)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -277,6 +340,12 @@ private struct StackedHint: View {
             .overlay(alignment: .bottom) { Rectangle().fill(AppTheme.border).frame(height: 1) }
             .padding(.bottom, 1)
     }
+}
+
+/// The stacked layout's value row: 44pt, or the 16pt line with 4pt above and below once larger
+/// text needs more.
+private var stackedFieldHeight: CGFloat {
+    max(44, DSFont.uiArial(16).lineHeight.rounded(.up) + 8)
 }
 
 private extension View {
@@ -313,6 +382,8 @@ struct InputSelectWithHint: View {
     var stacked = false
     let onChange: (String) -> Void
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     /// An unset value shows the placeholder option. A value none of the options carry falls
     /// to the first option, which is what a browser selects.
     private var shown: String {
@@ -325,7 +396,8 @@ struct InputSelectWithHint: View {
         if stacked {
             VStack(spacing: 0) {
                 StackedHint(text: hint)
-                menu(horizontalPadding: 12).frame(height: 44)
+                menu(horizontalPadding: 12, wraps: dynamicTypeSize.isLargerThanDefault)
+                    .webFrame(height: stackedFieldHeight)
             }
             .stackedFieldContainer(focused: false)
         } else {
@@ -337,7 +409,7 @@ struct InputSelectWithHint: View {
         }
     }
 
-    private func menu(horizontalPadding: CGFloat) -> some View {
+    private func menu(horizontalPadding: CGFloat, wraps: Bool = false) -> some View {
             Menu {
                 ForEach(options) { option in
                     Button {
@@ -351,7 +423,7 @@ struct InputSelectWithHint: View {
                     }
                 }
             } label: {
-                NativeSelectLabel(text: shown, font: DSFont.uiArial(16), horizontalPadding: horizontalPadding)
+                NativeSelectLabel(text: shown, font: DSFont.uiArial(16), horizontalPadding: horizontalPadding, wraps: wraps)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle())
             }
@@ -367,6 +439,9 @@ struct NativeSelectLabel: View {
     let font: UIFont
     let horizontalPadding: CGFloat
     var paddingClip: PaddingClip?
+    /// The stacked settings select above the default text size: an option too wide for the box
+    /// takes more lines rather than being cut off.
+    var wraps = false
 
     /// Where the line sits and where it gets cut, measured from the top of the box.
     struct PaddingClip {
@@ -392,6 +467,14 @@ struct NativeSelectLabel: View {
                     .offset(y: paddingClip.lineTop)
                     .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .mask(alignment: .top) { Rectangle().frame(height: paddingClip.clipBottom) }
+            } else if wraps {
+                Text(text)
+                    .modifier(WebFontModifier(uiFont: font))
+                    .foregroundStyle(AppTheme.textPrimary)
+                    // A menu's label centers its lines; a select's start at its leading edge.
+                    .multilineTextAlignment(.leading)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 line
                     .offset(y: font.leading.rounded() / 2)

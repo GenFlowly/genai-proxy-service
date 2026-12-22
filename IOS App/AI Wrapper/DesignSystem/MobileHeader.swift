@@ -36,7 +36,15 @@ struct MobileHeader<Subtitle: View>: View {
     let onMenuClick: () -> Void
     @ViewBuilder var subtitle: Subtitle
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var isMenuOpen = false
+    @State private var height = mobileHeaderHeight
+
+    /// How far down the page the header reaches: the web's band while the text is at its default
+    /// size or smaller, the header's own height once larger text grows the pill past it.
+    private var inset: CGFloat {
+        dynamicTypeSize > .large ? max(mobileHeaderHeight, height) : mobileHeaderHeight
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -59,6 +67,8 @@ struct MobileHeader<Subtitle: View>: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        .preference(key: MobileHeaderInsetKey.self, value: inset)
         .background(alignment: .top) {
             // Any tap outside closes the kebab menu.
             if isMenuOpen {
@@ -84,12 +94,17 @@ struct MobileHeader<Subtitle: View>: View {
     @ViewBuilder
     private var centerPill: some View {
         if let onPillClick {
-            Button(action: onPillClick) { pillLines }
+            Button(action: onPillClick) {
+                pillLines.contentShape(.accessibility, RoundedRectangle(cornerRadius: 20))
+            }
                 .buttonStyle(WebPressStyle())
                 .accessibilityLabel(pillActionLabel ?? title)
                 .accessibilityIdentifier("mobile-header-pill")
         } else {
             pillLines
+                .accessibilityElement(children: .contain)
+                .contentShape(.accessibility, RoundedRectangle(cornerRadius: 20))
+                .accessibilityIdentifier("mobile-header-pill")
         }
     }
 
@@ -106,12 +121,15 @@ struct MobileHeader<Subtitle: View>: View {
                 WebTruncatedLine(title)
                     .webText(15.2, 600)
                     .foregroundStyle(AppTheme.textPrimary)
+                    // Larger text wraps the title, and its lines stay centered in the pill.
+                    .multilineTextAlignment(dynamicTypeSize.isLargerThanDefault ? .center : .leading)
+                    .webTextAccessibilityFrame()
                     .accessibilityIdentifier("mobile-header-title")
                 if onPillClick != nil && !hasSubtitle { chevron }
             }
             if hasSubtitle {
                 HStack(spacing: 4.8) {
-                    subtitle
+                    subtitle.webTextAccessibilityFrame()
                     if onPillClick != nil { chevron }
                 }
                 .webText(12)
@@ -155,6 +173,38 @@ struct MobileHeader<Subtitle: View>: View {
         .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
         .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
         .shadow(color: .black.opacity(0.5), radius: 7.5, y: 10)
+    }
+}
+
+/// How far the page's overlay header reaches down the page, for the page's content to start
+/// below it. The app's root hands it back to the page as `mobileHeaderInset`.
+struct MobileHeaderInsetKey: PreferenceKey {
+    static var defaultValue: CGFloat { mobileHeaderHeight }
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+extension EnvironmentValues {
+    /// How far the page's overlay header reaches down the page: `mobileHeaderHeight`, or more
+    /// once larger text grows its pill (`MobileHeaderInsetKey`).
+    @Entry var mobileHeaderInset: CGFloat = mobileHeaderHeight
+}
+
+extension View {
+    /// A `MobileHeader` subtitle: one line, cut off as the web's is, while the text is at its
+    /// default size or smaller. Larger text wraps it instead, its lines centered in the pill as
+    /// the title's are.
+    func mobileHeaderSubtitle() -> some View {
+        modifier(MobileHeaderSubtitleLines())
+    }
+}
+
+private struct MobileHeaderSubtitleLines: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    func body(content: Content) -> some View {
+        content
+            .webLineLimit(1)
+            .multilineTextAlignment(dynamicTypeSize.isLargerThanDefault ? .center : .leading)
     }
 }
 
@@ -285,6 +335,11 @@ struct WebModal<Content: View>: View {
                     .background(BackdropBlur(fraction: 0.14))
                     .ignoresSafeArea()
                     .onTapGesture(perform: onClose)
+                    // A tap on the dimmed page closes the dialog, and the page under it takes none.
+                    .accessibilityElement()
+                    .accessibilityLabel(L("layout.mobileMenu.close"))
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { onClose() }
 
                 VStack(spacing: 0) {
                     header
@@ -323,9 +378,12 @@ struct WebModal<Content: View>: View {
             WebTruncatedLine(title)
                 .webText(20, 600)
                 .foregroundStyle(AppTheme.textPrimary)
+                .webTextAccessibilityFrame()
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button(action: onClose) {
                 Text("×").webText(arial: 24, lineHeight: 24).foregroundStyle(AppTheme.textPrimary)
+                    // A 44pt target around the glyph, which keeps its own place in the row.
+                    .contentShape([.interaction, .accessibility], Rectangle().inset(by: -15))
             }
             .buttonStyle(WebPressStyle())
             .accessibilityLabel(L("layout.mobileMenu.close"))

@@ -128,7 +128,9 @@ struct MathBlockView: View {
         let color = AppTheme.UI.textPrimary.resolvedColor(with: UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light))
         if let image = MathRenderer.image(latex: latex, fontSize: onBand ? 19.55 : 19.2, display: true, color: color) {
             ScrollView(.horizontal, showsIndicators: false) {
+                // The formula is the image, so the image carries its source as its description.
                 Image(uiImage: image)
+                    .accessibilityLabel(latex)
                     .padding(.vertical, 4)
                     .frame(minWidth: onBand ? bandWidth : 0)
             }
@@ -138,7 +140,6 @@ struct MathBlockView: View {
             .padding(.horizontal, onBand ? 16 : 0)
             .background(onBand ? AppTheme.overlayHover : Color.clear)
             .clipShape(RoundedRectangle(cornerRadius: onBand ? 8 : 0))
-            .accessibilityLabel(latex)
         } else {
             Text(latex)
                 .webText(mono: 14.4, lineHeight: 24.48)

@@ -163,7 +163,7 @@ final class ChatScreenUITests: XCTestCase {
         answering.name = "back-at-the-response"
         answering.lifetime = .keepAlways
         add(answering)
-        let model = element(app.staticTexts, labelled: "gpt-5.4-nano")
+        let model = element(app.staticTexts, labelled: "GPT 5.4 Nano")
         XCTAssertFalse(pendingAnswer.exists)
         XCTAssertGreaterThanOrEqual(model.frame.minY, header.frame.maxY)
         XCTAssertLessThan(model.frame.minY, header.frame.maxY + 120)
@@ -176,7 +176,7 @@ final class ChatScreenUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["More actions"].waitForExistence(timeout: 10))
         let header = app.buttons["mobile-header-pill"]
-        let outgoing = { app.staticTexts.matching(NSPredicate(format: "label == %@", "gpt-5.6-sol")).allElementsBoundByIndex.last }
+        let outgoing = { app.staticTexts.matching(NSPredicate(format: "label == %@", "GPT 5.6 Sol")).allElementsBoundByIndex.last }
         for _ in 0..<20 where (outgoing()?.frame.minY ?? 0) > header.frame.maxY {
             app.swipeUp(velocity: .slow)
         }
@@ -186,7 +186,7 @@ final class ChatScreenUITests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.45))
             .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.45)))
 
-        let incoming = { app.staticTexts.matching(NSPredicate(format: "label == %@", "claude-fable-5")).allElementsBoundByIndex.last }
+        let incoming = { app.staticTexts.matching(NSPredicate(format: "label == %@", "Claude Fable 5")).allElementsBoundByIndex.last }
         XCTAssertTrue(try XCTUnwrap(incoming()).waitForExistence(timeout: 5))
         Thread.sleep(forTimeInterval: 1.5)
         let swiped = XCTAttachment(screenshot: app.screenshot())
@@ -209,7 +209,7 @@ final class ChatScreenUITests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.45))
             .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.45)))
 
-        let incoming = { app.staticTexts.matching(NSPredicate(format: "label == %@", "claude-fable-5")).allElementsBoundByIndex.last }
+        let incoming = { app.staticTexts.matching(NSPredicate(format: "label == %@", "Claude Fable 5")).allElementsBoundByIndex.last }
         XCTAssertTrue(try XCTUnwrap(incoming()).waitForExistence(timeout: 5))
         Thread.sleep(forTimeInterval: 1.5)
         let swiped = XCTAttachment(screenshot: app.screenshot())

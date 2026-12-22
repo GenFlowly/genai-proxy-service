@@ -70,6 +70,7 @@ private struct TileBadge: View {
             .webText(11.2, style == .neutral ? 500 : 600, lineHeight: 11.2)
             .kerning(0.224)
             .foregroundStyle(foreground)
+            .webTextAccessibilityFrame()
             .fixedSize()
             .padding(.horizontal, 9.6)
             .padding(.vertical, 4)
@@ -111,7 +112,7 @@ struct ToolLoopMark: View {
 
     var body: some View {
         HStack(spacing: 3) {
-            WebIcon(name: "refresh-icon", size: size, color: AgentTileFormat.loopColor)
+            WebIcon(name: "refresh-icon", size: DSFont.scaledSize(size), color: AgentTileFormat.loopColor)
             Text(text).webText(size, 600, lineHeight: size)
         }
         .foregroundStyle(AgentTileFormat.loopColor)
@@ -123,6 +124,7 @@ struct ToolLoopMark: View {
 /// its type's accent down the left edge. A For each or Parallel chip is drawn stacked.
 struct AgentStepChipView: View {
     let chip: AgentPath.Chip
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var stacked: Bool { chip.kind == .forEach || chip.kind == .parallel }
 
@@ -135,7 +137,9 @@ struct AgentStepChipView: View {
         }
         .padding(.leading, 6)
         .padding(.trailing, 5)
-        .frame(width: 200, height: 40, alignment: .leading)
+        // Larger text wraps the name and grows the chip, which keeps its lines off the edges.
+        .padding(.vertical, dynamicTypeSize.isLargerThanDefault ? 6 : 0)
+        .webFrame(width: 200, height: 40, alignment: .leading)
         .background(chip.kind == .folded ? AppTheme.background : AppTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .overlay(alignment: .leading) {
@@ -154,7 +158,6 @@ struct AgentStepChipView: View {
                 RoundedRectangle(cornerRadius: 6)
                     .fill(AppTheme.surface)
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AppTheme.border, lineWidth: 1))
-                    .frame(width: 200, height: 40)
                     .offset(x: 3, y: 3)
             }
         }
@@ -176,7 +179,7 @@ struct AgentStepChipView: View {
                 Text(chip.line)
                     .webText(10.5)
                     .foregroundStyle(AppTheme.textMuted)
-                    .lineLimit(1)
+                    .webLineLimit(1)
                 if chip.callsTools { ToolLoopMark(text: "", size: 10.5) }
             }
         }
@@ -198,14 +201,16 @@ struct AgentToolChips: View {
             Text(L("agentsPage.agentTile.toolsLabel"))
                 .webText(11)
                 .foregroundStyle(AppTheme.textMuted)
-                .frame(height: 21.2)
+                .frame(minHeight: 21.2)
             ForEach(shown) { chip in
                 Text(chip.label)
                     .webText(11.2, 500, lineHeight: 11.2)
                     .kerning(0.224)
                     .foregroundStyle(AppTheme.textMuted)
+                    .webTextAccessibilityFrame()
                     .padding(.horizontal, 9.6)
-                    .frame(height: 21.2)
+                    .padding(.vertical, 5)
+                    .frame(minHeight: 21.2)
                     .background(AppTheme.surfaceInset)
                     .clipShape(Capsule())
                     .overlay(Capsule().strokeBorder(AppTheme.border, lineWidth: 1))
@@ -218,7 +223,8 @@ struct AgentToolChips: View {
                         .kerning(0.224)
                         .foregroundStyle(AppTheme.textMuted)
                         .padding(.horizontal, 9.6)
-                        .frame(height: 21.2)
+                        .padding(.vertical, 5)
+                        .frame(minHeight: 21.2)
                         .overlay(Capsule().strokeBorder(AppTheme.border, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
                         .fixedSize()
                 }
@@ -292,6 +298,7 @@ struct AgentTileView: View {
             title
             Button(action: onToggle) { summary }
                 .buttonStyle(WebPressStyle())
+                .padding(.vertical, -15)
                 .accessibilityLabel(L(isExpanded ? "agentsPage.agentTile.collapseAriaLabel" : "agentsPage.agentTile.expandAriaLabel", ["name": agent.name]))
                 .accessibilityValue(path.summaryLine)
                 .accessibilityIdentifier("agent-tile-toggle-\(agent.graphId)")
@@ -318,7 +325,7 @@ struct AgentTileView: View {
     }
 
     private var badges: some View {
-        HStack(spacing: 6) {
+        WrappingHStack(spacing: 6, lineSpacing: 6) {
             TileBadge(text: L(agent.resolvedCategory.labelKey).lowercased(), style: .neutral)
             if agent.isSystem == true { TileBadge(text: L("agentsPage.agentCard.systemBadge"), style: .system) }
             if isEffectiveDefault { TileBadge(text: L("agentsPage.agentCard.defaultBadge"), style: .selected) }
@@ -336,37 +343,40 @@ struct AgentTileView: View {
                 Text(L("agentsPage.agentTile.createdBy", ["name": createdBy]))
                     .webText(12)
                     .foregroundStyle(AppTheme.textMuted)
-                    .lineLimit(1)
+                    .webLineLimit(1)
             }
         }
     }
 
-    /// "Memory → Agent ↻8 → End" on one line, the arrows and End muted, the loop marks red.
+    /// "Memory → Agent ↻8 → End" on one line, the arrows and End muted, the loop marks red. The
+    /// pieces are `verbatim`: joined text has no clean label of its own, so it would carry the
+    /// invisible break characters `Text(String)` adds, and Apple's audit reports such text as clipped.
     private var summaryText: Text {
-        var text = Text("")
+        var text = Text(verbatim: "")
         for (index, chip) in path.chips.enumerated() {
-            if index > 0 { text = text + Text(" → ").foregroundColor(AppTheme.textMuted) }
-            text = text + Text(chip.title).foregroundColor(chip.kind == .folded ? AppTheme.textMuted : AppTheme.textPrimary)
+            if index > 0 { text = text + Text(verbatim: " → ").foregroundColor(AppTheme.textMuted) }
+            text = text + Text(verbatim: chip.title).foregroundColor(chip.kind == .folded ? AppTheme.textMuted : AppTheme.textPrimary)
             if chip.kind == .llm, chip.callsTools {
-                let mark = Text(" ") + Text(AgentTileFormat.inlineLoopIcon(size: 11)).baselineOffset(-1)
-                    + Text(chip.toolCount.map(String.init) ?? "").font(DSFont.roboto(11, 600))
+                let mark = Text(verbatim: " ") + Text(AgentTileFormat.inlineLoopIcon(size: DSFont.scaledSize(11))).baselineOffset(-1)
+                    + Text(verbatim: chip.toolCount.map(String.init) ?? "").font(DSFont.roboto(11, 600))
                 text = text + mark.foregroundColor(AgentTileFormat.loopColor)
             }
         }
-        let end = Text(L("agentsPage.agentTile.end")).foregroundColor(AppTheme.textMuted)
-        return path.chips.isEmpty ? end : text + Text(" → ").foregroundColor(AppTheme.textMuted) + end
+        let end = Text(verbatim: L("agentsPage.agentTile.end")).foregroundColor(AppTheme.textMuted)
+        return path.chips.isEmpty ? end : text + Text(verbatim: " → ").foregroundColor(AppTheme.textMuted) + end
     }
 
     private var summary: some View {
         HStack(spacing: 6) {
             summaryText
                 .webText(13, 500)
-                .lineLimit(1)
+                .webLineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
             WebIcon(name: "alt-arrow-right", size: 14, color: AppTheme.textMuted)
                 .rotationEffect(.degrees(isExpanded ? -90 : 90))
         }
+        .padding(.vertical, 15)
         .contentShape(Rectangle())
     }
 
@@ -381,14 +391,15 @@ struct AgentTileView: View {
                     .webText(9.5, 700, lineHeight: 9.5)
                     .kerning(0.38)
                     .foregroundStyle(AppTheme.textPrimary)
-                    .frame(width: 34, height: 30)
+                    .webTextAccessibilityFrame()
+                    .frame(width: DSFont.scaledSize(34), height: DSFont.scaledSize(30))
                     .background(AppTheme.surfaceInset)
                     .clipShape(Capsule())
                     .overlay(Capsule().strokeBorder(AppTheme.textPrimary, lineWidth: 2))
             }
             if path.callsTools {
                 HStack(spacing: 6) {
-                    WebIcon(name: "refresh-icon", size: 11, color: AgentTileFormat.loopColor)
+                    WebIcon(name: "refresh-icon", size: DSFont.scaledSize(11), color: AgentTileFormat.loopColor)
                     Text(L("agentsPage.agentTile.loopLine", ["rounds": path.maxRounds]))
                         .webText(11)
                         .foregroundStyle(AppTheme.textMuted)
@@ -412,17 +423,17 @@ struct AgentTileView: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 8) {
+        WebSplitRow(spacing: 8) {
             Text(AgentTileFormat.usageLine(steps: path.stepCount, uses: agent.usageCount ?? 0))
                 .accessibilityIdentifier("agent-tile-usage-\(agent.graphId)")
-            Spacer(minLength: 0)
+        } trailing: {
             if let lastUsed = ServerDate.parse(agent.lastUsedAt) {
                 Text(L("agentsPage.agentTile.lastUsed", ["date": AgentTileFormat.shortDate(lastUsed)]))
             }
         }
         .webText(12)
         .foregroundStyle(AppTheme.textMuted)
-        .lineLimit(1)
+        .webLineLimit(1)
     }
 }
 
@@ -430,6 +441,7 @@ struct AgentTileView: View {
 /// desktop. Copy puts the link on the pasteboard; Use in chat picks the agent for chats.
 struct AgentDetailsSheet: View {
     @Environment(\.windowHeight) private var windowHeight
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let agent: Agent
     let path: AgentPath
     let createdBy: String
@@ -479,9 +491,11 @@ struct AgentDetailsSheet: View {
                 WebTruncatedLine(agent.name)
                     .webText(17, 600)
                     .foregroundStyle(AppTheme.textPrimary)
+                    .webTextAccessibilityFrame()
                 Text(L("agentsPage.agentTile.createdBy", ["name": createdBy]))
                     .webText(12.5)
                     .foregroundStyle(AppTheme.textMuted)
+                    .webTextAccessibilityFrame()
             }
             Spacer(minLength: 0)
             Button(action: onClose) {
@@ -515,18 +529,22 @@ struct AgentDetailsSheet: View {
     }
 
     private func row(_ label: String, _ value: String, mono: Bool = false) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
+        WebSplitRow(alignment: .firstTextBaseline, spacing: 12, trailingLines: .trailing) {
             Text(label)
                 .webText(12)
                 .foregroundStyle(AppTheme.textMuted)
-            Spacer(minLength: 0)
+                .webTextAccessibilityFrame()
+        } trailing: {
             Text(verbatim: value)
                 .font(mono ? DSFont.mono(11) : DSFont.roboto(12, 500))
                 .foregroundStyle(AppTheme.textPrimary)
-                .multilineTextAlignment(.trailing)
                 .textSelection(.enabled)
         }
         .padding(.vertical, 6)
+        // VoiceOver reads a row as its label and value together. A selectable value on its own is
+        // a control the size of a short word; as part of the row it's the row's height.
+        .accessibilityElement(children: .combine)
+        .contentShape(.accessibility, Rectangle())
         .overlay(alignment: .bottom) { Rectangle().fill(AppTheme.border).frame(height: 1) }
     }
 
@@ -546,7 +564,10 @@ struct AgentDetailsSheet: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AppTheme.border, lineWidth: 1))
                 .accessibilityIdentifier("agent-details-url")
-            HStack(spacing: 8) {
+            // At the accessibility sizes the two buttons go one above the other: side by side, their
+            // labels wrap a word a line.
+            let buttons = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+            buttons {
                 PillButton(
                     label: L(copied ? "common.copyToClipboard.copied" : "common.copyToClipboard.copy"),
                     style: .secondary, size: .lg, fullWidth: true, minWidth: nil

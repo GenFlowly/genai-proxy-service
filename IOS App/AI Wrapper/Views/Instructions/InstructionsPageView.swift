@@ -5,6 +5,7 @@ import SwiftUI
 struct InstructionsPageView: View {
     @EnvironmentObject var auth: AuthStore
     @EnvironmentObject var router: AppRouter
+    @Environment(\.mobileHeaderInset) private var headerInset
 
     @State private var search = ""
 
@@ -60,10 +61,11 @@ struct InstructionsPageView: View {
                                 .buttonStyle(.plain)
                             }
                         }
+                        .lazyStackForAudit("instructions")
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, mobileHeaderHeight)
+                .padding(.top, headerInset)
                 .padding(.bottom, 16)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -95,6 +97,7 @@ struct InstructionTileView: View {
     let instruction: InstructionResponse
     /// The creator's avatar URL ("" = fallback icon); nil omits the avatar.
     var owner: String?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private static let previewLength = 140
 
@@ -106,8 +109,13 @@ struct InstructionTileView: View {
     }
 
     var body: some View {
+        // At the accessibility sizes the icon goes above the name: beside it, it leaves the name a
+        // column too narrow for its words.
+        let heading = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 9.6))
+            : AnyLayout(HStackLayout(spacing: 9.6))
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 9.6) {
+            heading {
                 if let icon = instruction.icon, !icon.isEmpty {
                     EmojiIcon(text: icon)
                 }
@@ -168,6 +176,7 @@ struct InstructionTileView: View {
 
 /// An instruction's emoji run. Chrome's advance for the color emoji font isn't proportional to
 /// the size (22pt at 20, 15pt at 12) and differs from CoreText's, so each glyph gets its own cell.
+/// The glyph and its cell grow with the text size, as the name beside them does.
 struct EmojiIcon: View {
     let text: String
     var size: CGFloat = 20
@@ -178,13 +187,15 @@ struct EmojiIcon: View {
         HStack(spacing: 0) {
             ForEach(Array(text.enumerated()), id: \.offset) { _, glyph in
                 Text(String(glyph))
-                    .font(.system(size: size))
+                    .font(DSFont.emoji(size))
                     .lineHeight(nil)
                     .textRenderer(PlainTextRenderer())
                     .fixedSize()
-                    .frame(width: advance, height: lineHeight, alignment: .leading)
+                    .frame(width: DSFont.scaledSize(advance), height: DSFont.scaledSize(lineHeight), alignment: .leading)
             }
         }
+        // Decoration beside the name it illustrates; VoiceOver reads the name.
+        .accessibilityDecoration()
     }
 }
 

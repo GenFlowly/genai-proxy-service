@@ -107,6 +107,8 @@ struct ConnectorsSettingsView: View {
                     .webText(mono: 12.8)
                     .foregroundStyle(AppTheme.textMuted)
                     .lineLimit(1)
+                    .accessibilityLabel(L(connector.kind == "mcp" ? "settingsPage.connectorsSettings.serverUrlHint" : "settingsPage.connectorsSettings.specUrlHint"))
+                    .accessibilityValue(Spoken.host(connector.ref))
             }
             HStack(spacing: 8) {
                 SettingsChip(text: L("settingsPage.connectorsSettings.kind_\(connector.kind)"))

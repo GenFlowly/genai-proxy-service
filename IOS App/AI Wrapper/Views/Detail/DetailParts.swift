@@ -173,6 +173,7 @@ struct DetailScaffold<Content: View>: View {
     /// doesn't cover the lines being typed.
     var keyboardScrollTarget: String?
     @ViewBuilder var content: Content
+    @Environment(\.mobileHeaderInset) private var headerInset
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -180,7 +181,7 @@ struct DetailScaffold<Content: View>: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) { content }
                         .padding(.horizontal, 16)
-                        .padding(.top, mobileHeaderHeight + 12)
+                        .padding(.top, headerInset + 12)
                         .padding(.bottom, 40)
                 }
                 .scrollDismissesKeyboard(.interactively)
@@ -191,6 +192,10 @@ struct DetailScaffold<Content: View>: View {
                             actions.padding(.horizontal, 16).padding(.vertical, 12)
                         }
                         .background(AppTheme.background)
+                        // Named for the accessibility audit walk, which reads the page's text
+                        // scrolled under the bar as covered (`AuditFilter`).
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("pinned-actions")
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in

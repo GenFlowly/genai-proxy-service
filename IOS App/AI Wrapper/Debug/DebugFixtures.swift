@@ -199,6 +199,50 @@ extension DebugFixtures {
         }
     }
 
+    /// `--mock-approval`: a run paused on its Approval step, so its request takes the
+    /// composer's place, round 1 of 3 with Ask for changes on offer.
+    static var approvalConversation: [ConversationBlock] {
+        let message = Message(
+            aiVendor: .openai,
+            text: "",
+            messageId: "approval-1",
+            isLoading: true,
+            activity: approvalActivity,
+            model: "gpt-5.4-nano"
+        )
+        return [ConversationBlock(
+            conversationBlockId: "approval-block",
+            prompt: "Draft a short email to Sam Patel at Cedar Fence Co. asking to move the fence-painting quote visit from Tuesday to Thursday this week. Keep it friendly.",
+            responseMessages: [message],
+            isLoading: true,
+            status: .draft,
+            sentAt: Date(timeIntervalSince1970: 1793500000)
+        )]
+    }
+
+    static let approvalRequest = AwaitingInput(frame: [
+        "type": "approval",
+        "request_id": "NODAPPROVE1:1",
+        "question": "Send this email?",
+        "shown_name": "Draft",
+        "content": "Subject: Fence-painting quote visit — Thursday?\n\nHi Sam,\n\nCould we move the fence-painting quote visit from Tuesday to Thursday this week? Any time that day works for me.\n\nThanks so much,\nAda",
+        "round": 1,
+        "max_rounds": 3,
+        "can_change": true,
+        "run_id": "run_mock_approval",
+    ])
+
+    /// The Draft step wrote the email and the Approval step is waiting on the person.
+    static let approvalActivity: [ActivityEvent] = [
+        #"{"v":2,"at":0,"type":"turn.start","steps":[{"node":"NODDRAFT001","name":"Draft","kind":"llm"},{"node":"NODAPPROVE1","name":"Approval","kind":"approval"}]}"#,
+        #"{"v":2,"at":0,"type":"step.start","id":"NODDRAFT001:1","kind":"llm","node":"NODDRAFT001","name":"Draft","node_type":"GENERATION","saves":"generated_response"}"#,
+        #"{"v":2,"at":900,"type":"step.progress","id":"NODDRAFT001:1","first_token_ms":900}"#,
+        #"{"v":2,"at":2600,"type":"step.writing","id":"NODDRAFT001:1"}"#,
+        #"{"v":2,"at":3000,"type":"step.end","id":"NODDRAFT001:1","kind":"llm","node":"NODDRAFT001","name":"Draft","duration_ms":3000,"outcome":"answer","first_token_ms":900}"#,
+        #"{"v":2,"at":3000,"type":"step.start","id":"NODAPPROVE1:1","kind":"approval","node":"NODAPPROVE1","name":"Approval","node_type":"APPROVAL"}"#,
+        #"{"v":2,"at":3000,"type":"step.end","id":"NODAPPROVE1:1","kind":"approval","node":"NODAPPROVE1","name":"Approval","duration_ms":0,"interrupted":true}"#,
+    ].compactMap { JSONValue.parse($0).flatMap(ActivityEvent.init(json:)) }
+
     /// A short activity log for the fixture conversation: memory, one search, the answer.
     static let sortingActivity: [ActivityEvent] = [
         #"{"v":2,"at":0,"type":"turn.start"}"#,

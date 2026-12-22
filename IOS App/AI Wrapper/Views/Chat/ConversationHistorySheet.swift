@@ -178,6 +178,7 @@ struct ConversationHistoryPanel: View {
                     .frame(maxWidth: .infinity)
             }
         }
+        .lazyStackForAudit("history-projects")
         .padding(.horizontal, 6)
         .padding(.bottom, 8)
     }
@@ -329,6 +330,7 @@ struct ConversationHistoryPanel: View {
                     }
             }
         }
+        .lazyStackForAudit("history-chats")
         .padding(.horizontal, 6)
         .padding(.bottom, 8)
     }
@@ -422,7 +424,7 @@ struct ConversationHistoryPanel: View {
                             // Web's .unreadDot: 0.45rem, the primary color
                             Circle()
                                 .fill(AppTheme.primary)
-                                .frame(width: 7.2, height: 7.2)
+                                .frame(width: DSFont.scaledSize(7.2), height: DSFont.scaledSize(7.2))
                                 .accessibilityLabel(L("conversation.conversationHistory.unreadReply"))
                                 .accessibilityIdentifier("conv-history-unread-dot")
                         }
@@ -435,6 +437,9 @@ struct ConversationHistoryPanel: View {
                 .frame(maxWidth: .infinity, minHeight: SidebarRowTokens.history.minHeight, alignment: .topLeading)
                 .sidebarRowFill(.history, active: isActive)
                 .contentShape(Rectangle())
+                // A button's accessibility frame is the union of the shapes its label declares, and
+                // the date declares only its line.
+                .contentShape(.accessibility, Rectangle())
             }
             .buttonStyle(SidebarRowPressStyle(.history))
             .accessibilityIdentifier("conv-history-item-\(item.conversationId)")
@@ -454,12 +459,14 @@ struct ConversationHistoryPanel: View {
                 }
             }
             if !(item.vendors ?? []).isEmpty, item.updatedAt != nil {
-                Text("·").opacity(0.7)
+                // Decoration between the vendors and the date, which VoiceOver reads on their own.
+                Text("·").opacity(0.7).accessibilityDecoration()
             }
             if let date = ServerDate.parse(item.updatedAt) {
                 // Same-day conversations don't need the date — time only.
                 Text(Calendar.current.isDateInToday(date) ? ServerDate.time(date) : ServerDate.dateTime(date))
-                    .lineLimit(1)
+                    .webLineLimit(1)
+                    .webTextAccessibilityFrame()
             }
         }
         .webText(arial: 11.52, lineHeight: 13.824)

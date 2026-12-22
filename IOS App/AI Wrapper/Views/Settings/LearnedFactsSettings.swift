@@ -183,6 +183,8 @@ struct SearchIndexSettingsView: View {
             SettingsRow(
                 label: L("settingsPage.searchIndex.modelRow"),
                 description: model ?? L("settingsPage.searchIndex.platformDefault", ["model": EmbeddingModelChoice.platformDefault]),
+                spokenDescription: model.map(Spoken.model)
+                    ?? L("settingsPage.searchIndex.platformDefault", ["model": Spoken.model(EmbeddingModelChoice.platformDefault)]),
                 stack: false,
                 separated: true
             ) {

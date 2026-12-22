@@ -1,0 +1,68 @@
+name: Nightly iOS accessibility audit
+
+# Apple's accessibility audit on every screen of the app, in light, dark and the largest text
+# size (AccessibilityAuditUITests), run every night on development and by hand from the Actions
+# tab (or `gh workflow run`). It takes about an hour, so it runs on no push: the pre-push hook
+# runs the unit tests, and a change that touches many screens can run the audit locally first
+# with `fastlane ios accessibility_audit`. A failure blocks nothing: GitHub emails whoever last
+# changed the schedule, the findings are annotations on the run, and the run keeps the result
+# bundle, whose attachments hold a screenshot of each screen that failed.
+# The app runs on its in-app mock backend, so the audit needs no server and no secrets.
+on:
+  schedule:
+    - cron: "0 10 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: nightly-ios-accessibility
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  accessibility-audit:
+    name: Accessibility audit
+    runs-on: xcode-27
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: IOS App
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      LANG: en_US.UTF-8
+      FASTLANE_SKIP_UPDATE_CHECK: 1
+      FASTLANE_HIDE_CHANGELOG: 1
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: development
+
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: IOS App/SourcePackages
+          key: spm-${{ hashFiles('IOS App/AI Wrapper.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
+      - name: Accessibility audit
+        run: fastlane ios accessibility_audit
+
+      - name: Findings
+        if: failure()
+        run: |
+          grep -ho 'AUDIT-FINDING.*' build/logs/*.log 2>/dev/null | sort -u | cut -f2-4,6-7,9 \
+            | sed 's/^/::error::/' | head -100 || true
+
+      # The bundle holds a screenshot of every screen in every configuration, over a gigabyte,
+      # so it's kept only when the audit fails.
+      - name: Keep logs and test results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-accessibility-audit
+          path: |
+            IOS App/build/logs
+            IOS App/build/audit
+          if-no-files-found: ignore
+          retention-days: 7

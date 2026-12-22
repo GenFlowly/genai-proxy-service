@@ -29,6 +29,8 @@ struct ContentView: View {
     /// The menu a finger is dragging in from the left edge, and how far.
     @State private var edgeDrag: (menu: MenuLayer, translation: CGFloat)?
     @State private var isDialogShown = false
+    /// How far the page's overlay header reaches down the page, as the header measures it.
+    @State private var mobileHeaderInset = mobileHeaderHeight
 
     var body: some View {
         // First-run FTUE gate (web AppContent): a brand-new account (onboarding flag
@@ -82,9 +84,14 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(AppTheme.background)
                 .environment(\.allowsEdgeSwipe, !isDialogShown)
+                // Larger text grows the header's pill; each page starts its content below it.
+                .onPreferenceChange(MobileHeaderInsetKey.self) { mobileHeaderInset = $0 }
+                .environment(\.mobileHeaderInset, mobileHeaderInset)
 
             if router.isRightSidebarOpen {
                 RightSidebarModal()
+                    .accessibilityElement(children: .contain)
+                    .accessibilityAddTraits(.isModal)
                     .transition(.opacity)
                     .zIndex(5)
             }

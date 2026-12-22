@@ -104,7 +104,8 @@ struct SettingsBulletList: View {
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
                     Text("•")
                         .webText(fontSize, lineHeight: lineHeight)
-                        .frame(width: 18, alignment: .center)
+                        // The list's indent grows with its text.
+                        .frame(width: DSFont.scaledSize(18), alignment: .center)
                         .accessibilityHidden(true)
                     Text(item)
                         .webText(fontSize, lineHeight: lineHeight)

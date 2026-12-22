@@ -98,6 +98,7 @@ struct MemoryTag: View {
         Text(text)
             .webText(arial: 12, bold: selected, lineHeight: 12)
             .foregroundStyle(selected ? AppTheme.primary : AppTheme.textMuted)
+            .webTextAccessibilityFrame()
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(selected ? AppTheme.primarySubtle : AppTheme.surfaceInset)
@@ -114,6 +115,7 @@ struct MemoryVersionBadge: View {
         Text(text)
             .webText(arial: 11.5, bold: true)
             .foregroundStyle(AppTheme.textPrimary)
+            .webTextAccessibilityFrame()
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(AppTheme.surfaceInset)
@@ -191,6 +193,7 @@ struct MemoryPageView: View {
     @EnvironmentObject var auth: AuthStore
     @EnvironmentObject var router: AppRouter
     @EnvironmentObject var memories: MemoriesStore
+    @Environment(\.mobileHeaderInset) private var headerInset
 
     @State private var dialog: MemoryDialog?
 
@@ -206,7 +209,7 @@ struct MemoryPageView: View {
                         content
                     }
                     .padding(.horizontal, 8)
-                    .padding(.top, mobileHeaderHeight + 8)
+                    .padding(.top, headerInset + 8)
                     .padding(.bottom, 24)
                 }
                 .refreshable { await memories.load() }
@@ -219,7 +222,7 @@ struct MemoryPageView: View {
                 menuItems: [MobileHeaderMenuItem(label: L("memoryPage.list.addMemory")) { router.navigate(.newMemory) }],
                 onMenuClick: router.openPageMenu
             ) {
-                Text(MemoryLabels.scopeSubtitle(scope))
+                Text(MemoryLabels.scopeSubtitle(scope)).mobileHeaderSubtitle()
             }
         }
         .statusBarBand()
@@ -266,6 +269,7 @@ struct MemoryPageView: View {
                     }
                 }
             }
+            .lazyStackForAudit("memories")
         }
     }
 }
@@ -313,6 +317,7 @@ struct MemoryCardView: View {
                 Text(MemoryLabels.dateOnly(memory.updatedAt.isEmpty ? memory.createdAt : memory.updatedAt))
                     .webText(12.5)
                     .foregroundStyle(AppTheme.textMuted)
+                    .webTextAccessibilityFrame()
             }
             .padding(.top, 10)
             .padding(.trailing, 12)

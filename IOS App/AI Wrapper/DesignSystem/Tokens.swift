@@ -153,6 +153,16 @@ nonisolated enum DSFont {
     static func mono(_ size: CGFloat) -> Font { Font(uiMono(size) as CTFont) }
 
     static func arial(_ size: CGFloat, bold: Bool = false) -> Font { Font(uiArial(size, bold: bold) as CTFont) }
+
+    /// The system face at a CSS size, for emoji, which Roboto doesn't draw. It follows the text
+    /// size as every other `DSFont` does.
+    static func emoji(_ size: CGFloat) -> Font { .system(size: scaledSize(size)) }
+}
+
+extension DynamicTypeSize {
+    /// Larger than the default size. Below it the app matches the web to the pixel; above it, text
+    /// the web keeps to one line wraps instead, and rows make room for it.
+    var isLargerThanDefault: Bool { self > .large }
 }
 
 extension View {
@@ -179,6 +189,87 @@ extension View {
 
     func webText(arial size: CGFloat, bold: Bool = false, lineHeight: CGFloat? = nil) -> some View {
         modifier(WebFontModifier(uiFont: DSFont.uiArial(size, bold: bold), lineHeight: lineHeight))
+    }
+
+    /// Gives `webText` text its line boxes as its accessibility frame. `WebTextRenderer`'s
+    /// `displayPadding` otherwise grows that frame by the font size above and below, so the outline
+    /// VoiceOver draws, and the area Apple's contrast audit samples, reach past a chip or pill onto
+    /// whatever is around it. Inside a button, give the button's label its shape as well: a button's
+    /// frame is the union of the shapes its contents declare.
+    func webTextAccessibilityFrame() -> some View {
+        contentShape(.accessibility, Rectangle())
+    }
+
+    /// Hides decoration, such as an emoji beside the name it illustrates, from VoiceOver.
+    /// `accessibilityHidden(true)` doesn't hold inside an `accessibilityElement(children: .contain)`
+    /// container or a lazy stack, where the view is exposed all the same; an empty representation does.
+    func accessibilityDecoration() -> some View {
+        accessibilityRepresentation { Color.clear.accessibilityHidden(true) }
+    }
+
+    /// `lineLimit` for text the web cuts off with an ellipsis, while the text is at its default
+    /// size or smaller. Larger text wraps instead: cut to the web's lines at an accessibility size,
+    /// a name or a date keeps a few letters.
+    func webLineLimit(_ lines: Int) -> some View {
+        modifier(WebLineLimit(lines: lines))
+    }
+
+    /// A CSS box's fixed height around text: exact while the text is at its default size or
+    /// smaller, a minimum above it, so larger text grows the box instead of spilling out of it.
+    func webFrame(width: CGFloat? = nil, height: CGFloat, alignment: Alignment = .center) -> some View {
+        modifier(WebTextBoxHeight(width: width, height: height, alignment: alignment))
+    }
+}
+
+private struct WebTextBoxHeight: ViewModifier {
+    let width: CGFloat?
+    let height: CGFloat
+    let alignment: Alignment
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    func body(content: Content) -> some View {
+        let grows = dynamicTypeSize.isLargerThanDefault
+        content
+            .frame(width: width, height: grows ? nil : height, alignment: alignment)
+            .frame(minHeight: grows ? height : nil, alignment: alignment)
+    }
+}
+
+private struct WebLineLimit: ViewModifier {
+    let lines: Int
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    func body(content: Content) -> some View {
+        content.lineLimit(dynamicTypeSize.isLargerThanDefault ? nil : lines)
+    }
+}
+
+/// Two texts at either end of a row, a label and its value or a count and a date: side by side,
+/// the trailing one against the trailing edge, until the accessibility sizes, where side by side
+/// would leave each a word a line. There the trailing one goes under the leading one, its lines
+/// aligned to the leading edge. Both keep their identity across the change, so a text-size change
+/// moves them rather than replacing them.
+struct WebSplitRow<Leading: View, Trailing: View>: View {
+    var alignment: VerticalAlignment = .center
+    var spacing: CGFloat
+    var stackedSpacing: CGFloat = 2
+    /// How the trailing text's lines align while it's beside the leading one.
+    var trailingLines: TextAlignment = .leading
+    @ViewBuilder var leading: Leading
+    @ViewBuilder var trailing: Trailing
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let stacked = dynamicTypeSize.isAccessibilitySize
+        let layout = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: stackedSpacing))
+            : AnyLayout(HStackLayout(alignment: alignment, spacing: spacing))
+        layout {
+            leading
+            if !stacked { Spacer(minLength: 0) }
+            trailing.multilineTextAlignment(stacked ? .leading : trailingLines)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -428,16 +519,18 @@ extension EnvironmentValues {
 /// One line of text someone wrote, cut off like `text-overflow: ellipsis`. CoreText takes its
 /// ellipsis from the font of what it cut, which for CJK is a centered one, and Chrome's always
 /// comes from the primary font. Text the primary font covers is left to `Text`, which matches.
+/// Above the default text size it wraps instead (`webLineLimit`).
 struct WebTruncatedLine: View {
     private let text: String
     @Environment(\.webUIFont) private var font
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(_ text: String) {
         self.text = text
     }
 
     var body: some View {
-        if let font, !font.coversAllCharacters(in: text) {
+        if let font, !font.coversAllCharacters(in: text), !dynamicTypeSize.isLargerThanDefault {
             Text(text)
                 .lineLimit(1)
                 .hidden()
@@ -451,7 +544,7 @@ struct WebTruncatedLine: View {
                     }
                 }
         } else {
-            Text(text).lineLimit(1)
+            Text(text).webLineLimit(1)
         }
     }
 }

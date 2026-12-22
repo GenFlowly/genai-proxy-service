@@ -619,6 +619,40 @@ struct OrderedJSONTests {
 
 // MARK: - Formatting and rules
 
+@MainActor
+struct SpokenTests {
+    @Test(arguments: [
+        ("gpt-5.6-sol", "GPT 5.6 Sol"),
+        ("gpt-5.4-nano", "GPT 5.4 Nano"),
+        ("gpt-4o-mini", "GPT 4o Mini"),
+        ("gpt-oss-120b", "GPT OSS 120b"),
+        ("claude-sonnet-4-5", "Claude Sonnet 4.5"),
+        ("claude-3-5-sonnet-20241022", "Claude 3.5 Sonnet 20241022"),
+        ("claude-fable-5", "Claude Fable 5"),
+        ("voyage-3.5", "Voyage 3.5"),
+        ("text-embedding-3-small", "Text Embedding 3 Small"),
+        ("gemini-2.5-pro", "Gemini 2.5 Pro"),
+        ("o3", "o3"),
+        ("openrouter/meta-llama/llama-3.1-8b", "Openrouter Meta Llama Llama 3.1 8b"),
+        ("grok-4.3", "Grok 4.3"),
+    ])
+    func modelIdsReadAsWords(id: String, spoken: String) {
+        #expect(Spoken.model(id) == spoken)
+    }
+
+    @Test func aModelIdOfOnlySeparatorsStaysAsItIs() {
+        #expect(Spoken.model("") == "")
+        #expect(Spoken.model("--") == "--")
+    }
+
+    @Test func webAddressesReadAsTheirHost() {
+        #expect(Spoken.host("https://mcp.linear.app/sse") == "mcp.linear.app")
+        #expect(Spoken.host("https://api.example.com/openapi.json?v=2") == "api.example.com")
+        #expect(Spoken.host(" http://localhost:8080/mcp ") == "localhost")
+        #expect(Spoken.host("npx -y @acme/mcp-server") == "npx -y @acme/mcp-server")
+    }
+}
+
 struct UsageFormatTests {
     @Test func usdKeepsUpToFourDecimalsUnderADollar() {
         #expect(SettingsFormat.usd(0.0421) == "$0.0421")

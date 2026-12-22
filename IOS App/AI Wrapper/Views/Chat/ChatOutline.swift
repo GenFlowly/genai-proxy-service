@@ -186,7 +186,7 @@ struct OutlineSheet: View {
                 Text("\(item.number)")
                     .webText(11, 500)
                     .foregroundStyle(isCurrent ? AppTheme.textOnPrimary : AppTheme.textMuted)
-                    .frame(width: 20, height: 20)
+                    .frame(width: DSFont.scaledSize(20), height: DSFont.scaledSize(20))
                     .background(isCurrent ? AppTheme.primaryFill : AppTheme.surfaceInset)
                     .clipShape(Circle())
                     .padding(.top, 1)

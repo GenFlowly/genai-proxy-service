@@ -39,6 +39,7 @@ final class ProfileLoader: ObservableObject {
 struct AccountSettingsView: View {
     @EnvironmentObject var auth: AuthStore
     @EnvironmentObject var toasts: ToastCenter
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @StateObject private var loader = ProfileLoader()
     @ObservedObject private var paygo = PaygoStore.shared
 
@@ -50,18 +51,26 @@ struct AccountSettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             if let profile = loader.profile {
                 SettingsCard(title: L("settingsPage.account.personalDetails")) {
-                    HStack(spacing: 12) {
+                    let name = profile.name?.isEmpty == false ? profile.name! : L("settingsPage.profileSettings.noName")
+                    let email = profile.email?.isEmpty == false ? profile.email! : L("settingsPage.profileSettings.noEmail")
+                    // At the accessibility sizes the name goes under the picture, which leaves it no room beside it.
+                    let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+                    layout {
                         avatar(profile)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(profile.name?.isEmpty == false ? profile.name! : L("settingsPage.profileSettings.noName"))
+                            Text(name)
                                 .webText(16, 500)
                                 .foregroundStyle(AppTheme.textPrimary)
-                            Text(profile.email?.isEmpty == false ? profile.email! : L("settingsPage.profileSettings.noEmail"))
+                            Text(email)
                                 .webText(13)
                                 .foregroundStyle(AppTheme.textMuted)
-                                .lineLimit(1)
+                                .webLineLimit(1)
                         }
                     }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(name)
+                    .accessibilityValue(email)
+                    .accessibilityIdentifier("account-personal-details")
                 }
                 SettingsCard(title: L("settingsPage.account.usernameCard")) {
                     InputTextWithHint(
@@ -106,11 +115,13 @@ struct AccountSettingsView: View {
         if let picture = profile.picture, !picture.isEmpty {
             AvatarImage(picture: picture, size: 48, placeholderColor: AppTheme.textMuted)
         } else {
+            // The circle scales with its initials.
             Text(Self.initials(profile.name))
                 .webText(16, 500)
                 .foregroundStyle(AppTheme.textPrimary)
-                .frame(width: 48, height: 48)
+                .frame(width: DSFont.scaledSize(48), height: DSFont.scaledSize(48))
                 .background(AppTheme.surfaceInset, in: Circle())
+                .contentShape(.accessibility, Circle())
                 .accessibilityHidden(true)
         }
     }
@@ -219,6 +230,7 @@ struct PrivacySettingsView: View {
 
 struct BlockedUsersSettingsView: View {
     @EnvironmentObject private var auth: AuthStore
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private enum Phase: Equatable { case loading, loaded, failed }
 
@@ -277,18 +289,23 @@ struct BlockedUsersSettingsView: View {
     }
 
     private func row(_ user: BlockedUser, isFirst: Bool) -> some View {
-        HStack(spacing: 12) {
+        // At the accessibility sizes the name and Unblock go under the initials: side by side,
+        // they leave the name a few letters of room.
+        let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            // The circle scales with its initials.
             Text(user.initials)
                 .webText(14, 500)
                 .foregroundStyle(AppTheme.primary)
-                .frame(width: 38, height: 38)
+                .frame(width: DSFont.scaledSize(38), height: DSFont.scaledSize(38))
                 .background(AppTheme.primarySubtle, in: Circle())
+                .contentShape(.accessibility, Circle())
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(user.label)
                     .webText(15, 500)
                     .foregroundStyle(AppTheme.textPrimary)
-                    .lineLimit(1)
+                    .webLineLimit(1)
                 Text(L("moderation.blockedUsers.blockedOn", ["date": Self.displayDate(user.blockedAt)]))
                     .webText(13)
                     .foregroundStyle(AppTheme.textMuted)
@@ -299,7 +316,7 @@ struct BlockedUsersSettingsView: View {
                     .webText(13, 500)
                     .foregroundStyle(AppTheme.textPrimary)
                     .padding(.horizontal, 17)
-                    .frame(height: 34)
+                    .frame(height: DSFont.scaledSize(34))
                     .background(AppTheme.surface, in: Capsule())
                     .overlay(Capsule().strokeBorder(AppTheme.border, lineWidth: 1))
                     .contentShape(Rectangle())

@@ -43,6 +43,7 @@ struct MenuSearchField: View {
             .textInputAutocapitalization(.never)
             .submitLabel(.search)
             .onSubmit { isFocused = false }
+            .padding(.vertical, 4)
             .accessibilityIdentifier("mobile-menu-search")
             if !text.isEmpty {
                 Button { text = "" } label: {
@@ -56,7 +57,7 @@ struct MenuSearchField: View {
         }
         .padding(.leading, 14)
         .padding(.trailing, text.isEmpty ? 14 : 0)
-        .frame(height: 44)
+        .frame(minHeight: 44)
         .background(AppTheme.overlayHover)
         .clipShape(Capsule())
         .overlay {
@@ -297,7 +298,6 @@ struct MenuSectionLabel: View {
                 .webText(11.52, 700)
                 .kerning(0.576)
                 .foregroundStyle(AppTheme.textMuted)
-                .lineLimit(1)
         }
         .padding(.top, 10)
         .padding(.leading, 10)

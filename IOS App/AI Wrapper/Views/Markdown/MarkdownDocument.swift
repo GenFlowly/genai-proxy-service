@@ -888,7 +888,10 @@ enum MarkdownParser {
             }
 
             if case .rule = leaf.kind {
-                content = NSAttributedString(string: "\u{200B}", attributes: [.font: UIFont.systemFont(ofSize: 1), .mdRule: true])
+                // The rule's 2pt line holds the run whatever its font, and the font follows the
+                // text size as the text's does: a run that keeps one size through every text size
+                // is reported by Apple's audit as Dynamic Type only partly supported.
+                content = NSAttributedString(string: "\u{200B}", attributes: [.font: UIFont.systemFont(ofSize: DSFont.scaledSize(1)), .mdRule: true])
             }
 
             let metrics = finalStyle.metrics(typography)

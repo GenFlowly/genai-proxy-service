@@ -88,7 +88,7 @@ struct ReportSheet: View {
                     .accessibilityLabel(L("moderation.report.detailsLabel"))
                     .accessibilityIdentifier("report-details")
             }
-            .frame(height: 76)
+            .frame(minHeight: 76)
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(detailsFocused ? AppTheme.primary : AppTheme.border, lineWidth: 1))
         }
 
@@ -131,7 +131,8 @@ struct ReportSheet: View {
                     .frame(width: 20, height: 20)
             }
             .padding(.horizontal, 14)
-            .frame(height: 46)
+            .padding(.vertical, 12)
+            .frame(minHeight: 46)
             .background(selected ? AppTheme.primarySubtle : Color.clear)
             .contentShape(Rectangle())
         }

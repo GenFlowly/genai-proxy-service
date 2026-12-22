@@ -10,19 +10,23 @@ struct L1Menu: View {
 
     var body: some View {
         GeometryReader { proxy in
-            VStack(alignment: .leading, spacing: 0) {
-                header
-                Spacer(minLength: 0)
-                if auth.isAuthenticated {
-                    navigation
-                } else {
-                    headline
+            // The screen's height, and scrolling once larger text makes the page taller than it.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    header
+                    Spacer(minLength: 0)
+                    if auth.isAuthenticated {
+                        navigation
+                    } else {
+                        headline
+                    }
+                    footer
+                        // CSS: max(0.75rem, env(safe-area-inset-bottom))
+                        .padding(.bottom, max(0, 12 - proxy.safeAreaInsets.bottom))
                 }
-                footer
-                    // CSS: max(0.75rem, env(safe-area-inset-bottom))
-                    .padding(.bottom, max(0, 12 - proxy.safeAreaInsets.bottom))
+                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .scrollBounceBehavior(.basedOnSize)
         }
         .background(AppTheme.background.ignoresSafeArea())
         // The page stays mounted underneath; VoiceOver mustn't reach it.
@@ -54,7 +58,10 @@ struct L1Menu: View {
                     .tracking(-1.15)
                     .foregroundStyle(AppTheme.textPrimary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.5)
+                    // Each phrase keeps its line and shrinks to fit it. Wrapped, the largest text
+                    // sizes make a word wider than the screen, which then breaks mid-word. At the
+                    // default size every line fits at full size.
+                    .minimumScaleFactor(0.25)
             }
         }
         .accessibilityElement(children: .combine)
@@ -90,7 +97,8 @@ struct L1Menu: View {
                             .tracking(-0.76)
                             .foregroundStyle(isActive ? AppTheme.textPrimary : AppTheme.textMuted)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.5)
+                            // A destination keeps its line and shrinks to fit it, as the headline's phrases do.
+                            .minimumScaleFactor(0.25)
                         if isActive {
                             Circle()
                                 .fill(AppTheme.primary)
@@ -147,7 +155,7 @@ struct L1Menu: View {
             }
             .foregroundStyle(AppTheme.textOnPrimary)
             .frame(maxWidth: .infinity)
-            .frame(height: 52)
+            .webFrame(height: 52)
             .background(AppTheme.primaryFill)
             .clipShape(Capsule())
             .contentShape(Capsule())
@@ -175,7 +183,7 @@ struct L1Menu: View {
             .padding(.leading, 6)
             .padding(.trailing, 16)
             .frame(maxWidth: .infinity)
-            .frame(height: 52)
+            .webFrame(height: 52)
             .background(AppTheme.overlayHover)
             .clipShape(Capsule())
             .contentShape(Capsule())

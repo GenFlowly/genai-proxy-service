@@ -136,7 +136,7 @@ struct RightSidebarModal: View {
                     Text(name)
                         .webText(13, isActive ? 500 : 400)
                         .foregroundStyle(isActive ? AppTheme.textPrimary : AppTheme.textPrimary)
-                        .lineLimit(1)
+                        .webLineLimit(1)
                 }
                 .padding(.horizontal, 2)
                 .frame(minHeight: 28)
@@ -161,6 +161,8 @@ struct RightSidebarModal: View {
                         WebSelect(value: selectedModel, options: models.map { .init(id: $0, label: $0) }, style: .card) {
                             ai.setSelectedModel(for: vendor, model: $0)
                         }
+                        .accessibilityLabel(L("sidebar.aiVendorWidget.model"))
+                        .accessibilityValue(Spoken.model(models.contains(selectedModel) ? selectedModel : models[0]))
                     }
                     // Reasoning effort rides the request's aiConfig and overrides the agent's
                     // node-level thinking_level on the response generator.
@@ -305,11 +307,12 @@ struct RightSidebarModal: View {
 
     private func stat(_ icon: String, _ value: Int, _ label: String) -> some View {
         HStack(spacing: 4) {
-            WebIcon(name: icon, size: 12, color: AppTheme.textMuted)
+            WebIcon(name: icon, size: DSFont.scaledSize(12), color: AppTheme.textMuted)
             Text(value.formatted(.number.grouping(.automatic).locale(Locale(identifier: "en_US"))))
                 .webText(11.5)
                 .foregroundStyle(AppTheme.textMuted)
                 .monospacedDigit()
+                .webTextAccessibilityFrame()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
@@ -372,7 +375,11 @@ struct WebSelect: View {
         self.onChange = onChange
     }
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     private var label: String { options.first { $0.id == value }?.label ?? options.first?.label ?? "" }
+    private var font: UIFont { DSFont.uiArial(style == .card ? 12 : 14.4) }
+    private var height: CGFloat { DSFont.scaledSize(style == .card ? 30 : 29.6) }
 
     var body: some View {
         Menu {
@@ -388,12 +395,30 @@ struct WebSelect: View {
                 }
             }
         } label: {
-            NativeSelectLabel(text: label, font: DSFont.uiArial(style == .card ? 12 : 14.4), horizontalPadding: 8)
-                .padding(.horizontal, 1)
-                .frame(height: style == .card ? 30 : 29.6)
-                .background(AppTheme.surface)
-                .clipShape(RoundedRectangle(cornerRadius: style == .card ? 6 : 8))
-                .overlay(RoundedRectangle(cornerRadius: style == .card ? 6 : 8).strokeBorder(AppTheme.border, lineWidth: 1))
+            Group {
+                if dynamicTypeSize.isLargerThanDefault {
+                    // A native select cuts its text off at the arrow. Larger text wraps instead,
+                    // and the box grows with it.
+                    Text(label)
+                        .modifier(WebFontModifier(uiFont: font))
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, 8 + 4)
+                        .padding(.trailing, 8 + 12)
+                        .padding(.vertical, 4)
+                        .overlay(alignment: .trailing) { SelectChevron().padding(.trailing, 2) }
+                        .padding(.horizontal, 1)
+                        .frame(minHeight: height)
+                } else {
+                    NativeSelectLabel(text: label, font: font, horizontalPadding: 8)
+                        .padding(.horizontal, 1)
+                        .frame(height: height)
+                }
+            }
+            .background(AppTheme.surface)
+            .clipShape(RoundedRectangle(cornerRadius: style == .card ? 6 : 8))
+            .overlay(RoundedRectangle(cornerRadius: style == .card ? 6 : 8).strokeBorder(AppTheme.border, lineWidth: 1))
         }
     }
 }

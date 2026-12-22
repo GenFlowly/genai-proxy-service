@@ -30,6 +30,7 @@ struct ShareModal: View {
     @State private var isSearchFocused = false
     @State private var blockingUser: SearchUserResponse?
     @State private var isBlocking = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private static let contentRulesURL = AppConfig.webAppURL.appendingPathComponent("content-rules")
     private static var searchFont: UIFont { DSFont.uiArial(15.2) }
@@ -44,11 +45,14 @@ struct ShareModal: View {
                     .padding(20)
             } else {
                 VStack(alignment: .leading, spacing: 24) {
-                    VStack(alignment: .leading, spacing: 12) {
+                    // The rows are 12pt apart, and each reaches halfway into the gaps around it, so a
+                    // tap between two rows still picks one.
+                    VStack(alignment: .leading, spacing: 0) {
                         radio(L("common.shareModal.notSharedPrivate"), .privateMode)
                         radio(L("common.shareModal.makePublicToEveryone"), .publicMode)
                         radio(L("common.shareModal.shareWithOnlySomeUsers"), .specific)
                     }
+                    .padding(.vertical, -Self.radioGap / 2)
                     if mode == .publicMode { publicSection }
                     if mode == .specific { specificSection }
                     Text(SupportForm.linked(L("common.shareModal.rulesNote"), tag: "rules", to: Self.contentRulesURL))
@@ -68,15 +72,18 @@ struct ShareModal: View {
         }
     }
 
+    private static let radioGap: CGFloat = 12
+
     private func radio(_ title: String, _ value: VisibilityMode) -> some View {
         Button { mode = value } label: {
             HStack(spacing: 8) {
-                NativeRadioMark(isOn: mode == value, size: 18)
+                NativeRadioMark(isOn: mode == value, size: DSFont.scaledSize(18))
                 Text(title)
                     .webText(16)
                     .foregroundStyle(AppTheme.textPrimary)
                     .multilineTextAlignment(.leading)
             }
+            .padding(.vertical, Self.radioGap / 2)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -119,7 +126,7 @@ struct ShareModal: View {
                 horizontalPadding: 4
             )
             .padding(1)
-            .frame(width: roleSelectWidth, height: 23)
+            .frame(width: roleSelectWidth, height: DSFont.scaledSize(23))
             .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(AppTheme.border, lineWidth: 1))
             .contentShape(Rectangle())
         }
@@ -131,7 +138,7 @@ struct ShareModal: View {
                 .accessibilityLabel(L("common.shareModal.searchUsernamePlaceholder"))
                 .inputPlaceholder(L("common.shareModal.searchUsernamePlaceholder"), isEmpty: searchTerm.isEmpty, font: Self.searchFont)
                 .padding(.horizontal, 13)
-                .frame(height: 35)
+                .frame(height: DSFont.scaledSize(35))
                 .background(AppTheme.surfaceInset)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(isSearchFocused ? AppTheme.primary : AppTheme.border, lineWidth: 1))
@@ -167,9 +174,14 @@ struct ShareModal: View {
             if !selectedUsers.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(L("common.shareModal.sharedWith")).webText(14.4, 500).foregroundStyle(AppTheme.textPrimary)
+                    // At the accessibility sizes a chip's name, role and menu flow onto lines of
+                    // their own as they need: squeezed onto one, the name breaks mid-word.
+                    let chip = dynamicTypeSize.isAccessibilitySize
+                        ? AnyLayout(FlowLayout(spacing: 6))
+                        : AnyLayout(HStackLayout(spacing: 6))
                     WebFlowLayout(spacing: 8) {
                         ForEach(selectedUsers) { user in
-                            HStack(spacing: 6) {
+                            chip {
                                 Text(user.username).webText(13.6).foregroundStyle(AppTheme.textPrimary)
                                 rolePicker(selection: user.role ?? "VIEW") { setRole(user, $0) }
                                 Menu {

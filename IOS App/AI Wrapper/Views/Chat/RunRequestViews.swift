@@ -16,6 +16,7 @@ struct RunRequestDockView: View {
     let onAnswer: ([String: String]) async -> Bool
     var onStop: (() -> Void)?
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var writing = false
     @State private var text = ""
     @State private var sending = false
@@ -82,11 +83,17 @@ struct RunRequestDockView: View {
     }
 
     private var decisionBox: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                WaitDot()
-                Text(question).webText(15, 600, lineHeight: 20).foregroundStyle(AppTheme.textPrimary)
-                Spacer(minLength: 8)
+        // At the accessibility sizes the line beside the question goes under it: beside it, the
+        // question wraps a few letters to a line.
+        let stacksMeta = dynamicTypeSize.isAccessibilitySize
+        let header = stacksMeta ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
+        return VStack(alignment: .leading, spacing: 12) {
+            header {
+                HStack(spacing: 8) {
+                    WaitDot()
+                    Text(question).webText(15, 600, lineHeight: 20).foregroundStyle(AppTheme.textPrimary)
+                }
+                if !stacksMeta { Spacer(minLength: 8) }
                 if !meta.isEmpty {
                     Text(meta).webText(13, lineHeight: 18).foregroundStyle(AppTheme.textMuted).fixedSize()
                 }
@@ -136,7 +143,7 @@ struct RunRequestDockView: View {
                 Spacer(minLength: 8)
                 let line = decides ? [question, meta].filter { !$0.isEmpty }.joined(separator: " · ") : meta
                 if !line.isEmpty {
-                    Text(line).webText(13, lineHeight: 18).foregroundStyle(AppTheme.textMuted).lineLimit(1)
+                    Text(line).webText(13, lineHeight: 18).foregroundStyle(AppTheme.textMuted).webLineLimit(1)
                 }
             }
             TextField("", text: $text, prompt: Text(L(decides ? "conversation.approval.notePlaceholder" : "conversation.approval.replyPlaceholder"))
@@ -320,7 +327,7 @@ struct ApprovalDecisionView: View {
             let rest = parts.joined(separator: " · ")
             HStack(spacing: 6) {
                 if approved {
-                    Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(AppTheme.success)
+                    Image(systemName: "checkmark").font(.system(size: DSFont.scaledSize(12), weight: .semibold)).foregroundStyle(AppTheme.success)
                 } else {
                     WebIcon(name: "close", size: 14, color: AppTheme.danger)
                 }

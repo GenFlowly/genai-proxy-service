@@ -6,6 +6,7 @@ struct ResponseGroupView: View {
     @EnvironmentObject var auth: AuthStore
     @EnvironmentObject var conversation: ConversationStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.conversationScroll) private var conversationScroll
     @Environment(\.trailingEditorHeight) private var trailingEditorHeight
     @Environment(\.conversationTopInset) private var topInset
@@ -259,17 +260,32 @@ struct ResponseGroupView: View {
     }
 
     private var vendorToggle: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            CheckboxButtonGroup(
-                options: availableVendors.map { .init(id: $0, label: AIVendor(rawValue: $0).displayName) },
-                selected: effectiveSelected,
-                maxSelection: maxVendors,
-                onChange: selectVendors
-            )
-            .padding(.horizontal, 16)
-            .frame(minWidth: width)
+        let options = availableVendors.map { CheckboxButtonGroup.Option(id: $0, label: AIVendor(rawValue: $0).displayName) }
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                // At the accessibility sizes the vendors go one under the other, each its own pill:
+                // side by side they run off the screen. Each pill picks against the whole selection.
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(options) { option in
+                        CheckboxButtonGroup(options: [option], selected: effectiveSelected, maxSelection: maxVendors, onChange: selectVendors)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    CheckboxButtonGroup(
+                        options: options,
+                        selected: effectiveSelected,
+                        maxSelection: maxVendors,
+                        onChange: selectVendors
+                    )
+                    .padding(.horizontal, 16)
+                    .frame(minWidth: width)
+                }
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            }
         }
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .padding(.top, 12)
     }
 
@@ -387,6 +403,7 @@ struct UsageTotals: Equatable {
 struct ResponseCardView: View {
     @EnvironmentObject var auth: AuthStore
     @EnvironmentObject var conversation: ConversationStore
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.conversationScroll) private var conversationScroll
     @Environment(\.trailingEditorHeight) private var trailingEditorHeight
     let block: ConversationBlock
@@ -537,29 +554,36 @@ struct ResponseCardView: View {
         }
     }
 
-    /// The vendor with a model tag on the left; the copy icon on the right.
+    /// The vendor with a model tag on the left; the copy icon on the right. At the accessibility
+    /// sizes the tag goes under the vendor: beside it, a model's name keeps a few letters.
     private var header: some View {
-        HStack(spacing: 8) {
-            VendorBrandName(vendor: message.aiVendor)
-                .webText(16, 500, lineHeight: 24.8)
-                .foregroundStyle(AppTheme.textPrimary)
-                .lineLimit(1)
-                .fixedSize()
-            if let model = message.model, !model.isEmpty {
-                Text(model)
-                    .webText(11, lineHeight: 20)
-                    .foregroundStyle(AppTheme.textMuted)
+        let stacked = dynamicTypeSize.isAccessibilitySize
+        let names = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
+        return HStack(alignment: stacked ? .top : .center, spacing: 8) {
+            names {
+                VendorBrandName(vendor: message.aiVendor)
+                    .webText(16, 500, lineHeight: 24.8)
+                    .foregroundStyle(AppTheme.textPrimary)
                     .lineLimit(1)
-                    .truncationMode(.tail)
-                    .padding(.horizontal, 8)
-                    .frame(height: 20)
-                    .background(AppTheme.surfaceInset)
-                    .clipShape(Capsule())
+                    .fixedSize()
+                if let model = message.model, !model.isEmpty {
+                    Text(model)
+                        .webText(11, lineHeight: 20)
+                        .foregroundStyle(AppTheme.textMuted)
+                        .webTextAccessibilityFrame()
+                        .webLineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 20)
+                        .background(AppTheme.surfaceInset)
+                        .clipShape(WrappingPillShape(wraps: dynamicTypeSize.isLargerThanDefault))
+                        .accessibilityLabel(Spoken.model(model))
+                }
             }
             Spacer(minLength: 0)
             CopyReplyButton(streaming: conversation.streamingText(for: message.messageId), text: message.text)
         }
-        .frame(height: 32)
+        .frame(minHeight: 32)
     }
 
     private func errorBanner(_ error: String) -> some View {
@@ -578,7 +602,9 @@ struct ResponseCardView: View {
 
     /// `.responseActionButtonsWrapper`: spans the screen edge to edge at the end of the response.
     private var actionBar: some View {
-        HStack(spacing: 8) {
+        // At the accessibility sizes the buttons stack: side by side, their labels don't fit.
+        let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
             if message.isLoading {
                 // While the run waits on the person, Stop is in the request that took the
                 // composer's place.
@@ -680,7 +706,8 @@ private struct ActionPill: View {
             }
             .foregroundStyle(foreground)
             .padding(.horizontal, 15)
-            .frame(height: 34)
+            .padding(.vertical, 6)
+            .frame(minHeight: 34)
             .background(background)
             .clipShape(Capsule())
             .overlay {
@@ -694,8 +721,9 @@ private struct ActionPill: View {
         .opacity(disabled ? 0.5 : 1)
     }
 
+    /// The icon follows the text size, as the label beside it does.
     @ViewBuilder private var iconView: some View {
-        if let icon { WebIcon(name: icon, size: 14, color: foreground) }
+        if let icon { WebIcon(name: icon, size: DSFont.scaledSize(14), color: foreground) }
     }
 
     private var foreground: Color { style == .primary ? AppTheme.textOnPrimary : AppTheme.textPrimary }
@@ -714,6 +742,7 @@ struct SourcesSection: View {
     private static var font: UIFont { DSFont.ui(12) }
     private static let indexGap = LayoutUnit.truncating(5.6)
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var width: CGFloat?
 
     var body: some View {
@@ -767,7 +796,10 @@ struct SourcesSection: View {
 
     private func linkRow(_ source: WebSource, index: String, destination: SourceDestination) -> some View {
         let indexWidth = LayoutUnit.ceiling(index.size(withAttributes: [.font: Self.font]).width)
-        let fitted = source.displayTitle.webTruncated(toFit: width.map { $0 - indexWidth - Self.indexGap } ?? .infinity, font: Self.font)
+        let title = source.displayTitle
+        // Larger text wraps the whole title (`webLineLimit`), so it isn't cut to the line.
+        let fitted = dynamicTypeSize.isLargerThanDefault ? (text: title, isTruncated: false)
+            : title.webTruncated(toFit: width.map { $0 - indexWidth - Self.indexGap } ?? .infinity, font: Self.font)
         return HStack(alignment: .firstTextBaseline, spacing: Self.indexGap) {
             indexText(index)
             SourceLink(destination: destination) {
@@ -775,7 +807,7 @@ struct SourcesSection: View {
                 Text(joining: Text(verbatim: fitted.text).underline(), Text(verbatim: fitted.isTruncated ? "\u{2026}" : ""))
                     .webText(12, lineHeight: 20.4)
                     .foregroundStyle(AppTheme.textPrimary)
-                    .lineLimit(1)
+                    .webLineLimit(1)
                     .truncationMode(.tail)
             }
         }
@@ -839,6 +871,7 @@ struct PulseDot: View {
     var size: CGFloat = 6
     var color: Color = AppTheme.textMuted
     @State private var low = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Circle()
@@ -847,8 +880,21 @@ struct PulseDot: View {
             .scaleEffect(low ? 0.75 : 1)
             .opacity(low ? 0.35 : 1)
             .onAppear {
+                guard Pulse.mayRun(reduceMotion: reduceMotion) else { return }
                 withAnimation(.easeInOut(duration: 0.6).repeatForever(autoreverses: true)) { low = true }
             }
+    }
+}
+
+/// Whether a pulse that loops for as long as its view shows may run. Under Reduce Motion it stays
+/// still. Nor does it run in UI tests: it would never let XCTest see the app go idle, and the
+/// accessibility audit reads pixels that change while it measures them.
+enum Pulse {
+    static func mayRun(reduceMotion: Bool) -> Bool {
+        #if DEBUG
+        if CommandLine.arguments.contains("--ui-testing") { return false }
+        #endif
+        return !reduceMotion
     }
 }
 
