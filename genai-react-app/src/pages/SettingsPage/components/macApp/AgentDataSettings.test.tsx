@@ -1,12 +1,20 @@
 import React from 'react'
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { AgentDataSettings } from './AgentDataSettings'
 import { useAuth } from '../../../../context/AuthContext'
 import { useToast } from '../../../../context/ToastContext'
 import { addLocalMcpServer, listConnectors } from '../../../../services/connectorsService'
-import { installAgentDataBridge, installMacBridge, removeMacBridge, renderSettingsPage } from '../../settingsTestUtils'
-import type { MacAgentDataSource, MacDataCounts, MacImportStatus, MacMcpProposal, MacRemovalPlan } from '../../../../utils/macBridge'
+import { TERMINAL_SWITCH_OFF, installAgentDataBridge, installMacBridge, removeMacBridge, renderSettingsPage } from '../../settingsTestUtils'
+import type {
+    MacAgentDataSource,
+    MacDataCounts,
+    MacImportStatus,
+    MacImportSummary,
+    MacMcpProposal,
+    MacRemovalPlan,
+    MacTerminalSwitchState,
+} from '../../../../utils/macBridge'
 
 jest.mock('../../../../context/AuthContext')
 jest.mock('../../../../context/ToastContext')
@@ -544,5 +552,234 @@ describe('AgentDataSettings', () => {
 
         expect(await screen.findByTestId('agent-data-source-claude-code')).toBeInTheDocument()
         expect(bridge.agentDataSources).toHaveBeenCalledTimes(2)
+    })
+
+    describe('the Terminal switch', () => {
+        const ON: MacTerminalSwitchState = { ...TERMINAL_SWITCH_OFF, on: true, copiedAt: '2026-12-21T10:00:00.000Z' }
+        const FIRST_IMPORT: MacImportSummary = {
+            vendor: 'claude-code',
+            startedAt: '2026-12-21T11:00:00Z',
+            finishedAt: '2026-12-21T11:02:00Z',
+            counts: counts({ conversations: 12 }),
+            skipped: 0,
+            errors: [],
+            cancelled: false,
+        }
+        const toggle = () => screen.getByTestId('agent-data-terminal-toggle')
+
+        test('the card shows the switch off, with nothing else, and the dialog asks before turning it on', async () => {
+            const bridge = install()
+            renderSettingsPage(<AgentDataSettings />)
+
+            const card = await screen.findByTestId('agent-data-terminal')
+            expect(card).toHaveTextContent('Claude Code and Codex in Terminal')
+            expect(toggle()).toHaveAttribute('aria-checked', 'false')
+            expect(within(card).queryByTestId('agent-data-terminal-lines')).not.toBeInTheDocument()
+            expect(within(card).queryByTestId('agent-data-terminal-shell-add')).not.toBeInTheDocument()
+            expect(screen.queryByTestId('agent-data-next-step')).not.toBeInTheDocument()
+
+            await userEvent.click(toggle())
+
+            const dialog = screen.getByTestId('agent-data-terminal-dialog')
+            expect(dialog).toHaveTextContent('This is for the claude and codex commands you run in Terminal.')
+            expect(dialog).toHaveTextContent('Runs started from Unbiase Code are unaffected either way.')
+            expect(dialog).toHaveTextContent("The Mac app copies each tool's folder into the agent data folder once. It can take a minute for a large one.")
+            expect(dialog).toHaveTextContent('Codex stays signed in.')
+            expect(dialog).toHaveTextContent('Claude Code keeps its sign-in per folder, so it will ask you to sign in once more.')
+            expect(dialog).toHaveTextContent('The original folders are left as they are. Remove the originals can clear them later.')
+            expect(bridge.setTerminalSwitch).not.toHaveBeenCalled()
+
+            await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+
+            expect(screen.queryByTestId('agent-data-terminal-dialog')).not.toBeInTheDocument()
+            expect(bridge.setTerminalSwitch).not.toHaveBeenCalled()
+        })
+
+        test('Turn on copies the folders, then shows the lines; the Mac app adds them to the shell file and takes them out again', async () => {
+            let finish: (state: MacTerminalSwitchState) => void = () => {}
+            const bridge = install({
+                setTerminalSwitch: jest.fn().mockReturnValue(new Promise<MacTerminalSwitchState>(resolve => { finish = resolve })),
+            })
+            renderSettingsPage(<AgentDataSettings />)
+
+            await userEvent.click(await screen.findByTestId('agent-data-terminal-toggle'))
+            await userEvent.click(screen.getByTestId('agent-data-terminal-confirm'))
+            expect(bridge.setTerminalSwitch).toHaveBeenCalledWith(true)
+            await act(async () => finish(ON))
+
+            await waitFor(() => expect(toggle()).toHaveAttribute('aria-checked', 'true'))
+            const card = screen.getByTestId('agent-data-terminal')
+            expect(screen.queryByTestId('agent-data-terminal-dialog')).not.toBeInTheDocument()
+            const lines = within(card).getByTestId('agent-data-terminal-lines')
+            expect(within(card).getByTestId('agent-data-terminal-copied')).toHaveTextContent(/^Copied Dec 21, 2026/)
+            expect(lines).toHaveTextContent('Add these to your shell, or let the Mac app add them:')
+            expect(lines).toHaveTextContent(TERMINAL_SWITCH_OFF.lines[0])
+            expect(lines).toHaveTextContent(TERMINAL_SWITCH_OFF.lines[1])
+            expect(within(card).getByTestId('agent-data-terminal-live')).toHaveTextContent("New Terminal sessions are indexed as they're saved.")
+            expect(within(card).getByTestId('agent-data-terminal-shell-add')).toHaveTextContent('Add to ~/.zshrc')
+            expect(within(card).queryByTestId('agent-data-terminal-in-shell')).not.toBeInTheDocument()
+
+            ;(bridge.addTerminalSwitchToShell as jest.Mock).mockResolvedValue({ ...ON, inShell: true })
+            await userEvent.click(within(card).getByTestId('agent-data-terminal-shell-add'))
+
+            await waitFor(() => expect(bridge.addTerminalSwitchToShell).toHaveBeenCalled())
+            expect(await within(card).findByTestId('agent-data-terminal-in-shell')).toHaveTextContent('In ~/.zshrc')
+            expect(within(card).queryByTestId('agent-data-terminal-shell-add')).not.toBeInTheDocument()
+
+            ;(bridge.removeTerminalSwitchFromShell as jest.Mock).mockResolvedValue(ON)
+            await userEvent.click(within(card).getByTestId('agent-data-terminal-shell-remove'))
+
+            await waitFor(() => expect(bridge.removeTerminalSwitchFromShell).toHaveBeenCalled())
+            expect(await within(card).findByTestId('agent-data-terminal-shell-add')).toBeInTheDocument()
+            expect(within(card).queryByTestId('agent-data-terminal-in-shell')).not.toBeInTheDocument()
+        })
+
+        test('while the folders are copied the card says so and the switch is held', async () => {
+            let finish: (state: MacTerminalSwitchState) => void = () => {}
+            const bridge = install({
+                setTerminalSwitch: jest.fn().mockReturnValue(new Promise<MacTerminalSwitchState>(resolve => { finish = resolve })),
+            })
+            renderSettingsPage(<AgentDataSettings />)
+
+            await userEvent.click(await screen.findByTestId('agent-data-terminal-toggle'))
+            await userEvent.click(screen.getByTestId('agent-data-terminal-confirm'))
+
+            expect(await screen.findByTestId('agent-data-terminal-copying')).toHaveTextContent('Copying…')
+            expect(toggle()).toBeDisabled()
+            expect(bridge.setTerminalSwitch).toHaveBeenCalledWith(true)
+
+            await act(async () => finish(ON))
+
+            await waitFor(() => expect(screen.queryByTestId('agent-data-terminal-copying')).not.toBeInTheDocument())
+            expect(toggle()).toHaveAttribute('aria-checked', 'true')
+            expect(toggle()).toBeEnabled()
+        })
+
+        test('turning it off asks nothing, says the copies stay, and still offers to take the lines out of the shell file', async () => {
+            const bridge = install({
+                terminalSwitch: jest.fn().mockResolvedValue({ ...ON, inShell: true }),
+                setTerminalSwitch: jest.fn().mockResolvedValue({ ...TERMINAL_SWITCH_OFF, copiedAt: ON.copiedAt, inShell: true }),
+            })
+            renderSettingsPage(<AgentDataSettings />)
+
+            const card = await screen.findByTestId('agent-data-terminal')
+            expect(toggle()).toHaveAttribute('aria-checked', 'true')
+
+            await userEvent.click(toggle())
+
+            expect(screen.queryByTestId('agent-data-terminal-dialog')).not.toBeInTheDocument()
+            await waitFor(() => expect(bridge.setTerminalSwitch).toHaveBeenCalledWith(false))
+            await waitFor(() => expect(showToast).toHaveBeenCalledWith('Terminal switch off. The copies stay in the agent data folder.'))
+            await waitFor(() => expect(toggle()).toHaveAttribute('aria-checked', 'false'))
+            expect(within(card).queryByTestId('agent-data-terminal-lines')).not.toBeInTheDocument()
+            expect(within(card).getByTestId('agent-data-terminal-in-shell')).toHaveTextContent('In ~/.zshrc')
+            expect(within(card).getByTestId('agent-data-terminal-shell-remove')).toHaveTextContent('Remove from ~/.zshrc')
+        })
+
+        test('Copy puts the two lines on the clipboard', async () => {
+            const writeText = jest.fn().mockResolvedValue(undefined)
+            Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+            install({ terminalSwitch: jest.fn().mockResolvedValue(ON) })
+            renderSettingsPage(<AgentDataSettings />)
+
+            await userEvent.click(await screen.findByTestId('agent-data-terminal-copy'))
+
+            await waitFor(() => expect(writeText).toHaveBeenCalledWith(ON.lines.join('\n')))
+            await waitFor(() => expect(showToast).toHaveBeenCalledWith('Lines copied.'))
+        })
+
+        test('when the Mac app could not turn it on the standard toast shows and the switch stays off', async () => {
+            install({ setTerminalSwitch: jest.fn().mockRejectedValue(new Error('ipc closed')) })
+            renderSettingsPage(<AgentDataSettings />)
+
+            await userEvent.click(await screen.findByTestId('agent-data-terminal-toggle'))
+            await userEvent.click(screen.getByTestId('agent-data-terminal-confirm'))
+
+            expect(await screen.findByTestId('agent-data-terminal-copying')).toBeInTheDocument()
+            await waitFor(() => expect(screen.queryByTestId('agent-data-terminal-copying')).not.toBeInTheDocument())
+            expect(showToast).toHaveBeenCalledWith("The Mac app couldn't do that. Please try again.")
+            expect(toggle()).toHaveAttribute('aria-checked', 'false')
+            expect(toggle()).toBeEnabled()
+        })
+
+        test('after the first import the page offers the switch as the next step, and the offer opens the dialog', async () => {
+            let finish: (state: MacTerminalSwitchState) => void = () => {}
+            const bridge = install({
+                importStatus: jest.fn().mockResolvedValueOnce(IDLE).mockResolvedValue({ ...IDLE, lastSummaries: [FIRST_IMPORT] }),
+                setTerminalSwitch: jest.fn().mockReturnValue(new Promise<MacTerminalSwitchState>(resolve => { finish = resolve })),
+            })
+            renderSettingsPage(<AgentDataSettings />)
+
+            await screen.findByTestId('agent-data-terminal')
+            expect(screen.queryByTestId('agent-data-next-step')).not.toBeInTheDocument()
+
+            await userEvent.click(screen.getByTestId('agent-data-import-claude-code'))
+
+            const callout = await screen.findByTestId('agent-data-next-step')
+            expect(callout).toHaveTextContent('Keep new Terminal sessions here too')
+            expect(bridge.importAgentData).toHaveBeenCalledWith(['claude-code'])
+
+            await userEvent.click(within(callout).getByTestId('agent-data-next-step-open'))
+
+            expect(screen.getByTestId('agent-data-terminal-dialog')).toBeInTheDocument()
+            await userEvent.click(screen.getByTestId('agent-data-terminal-confirm'))
+            expect(bridge.setTerminalSwitch).toHaveBeenCalledWith(true)
+            await act(async () => finish(ON))
+
+            await waitFor(() => expect(screen.queryByTestId('agent-data-next-step')).not.toBeInTheDocument())
+            expect(toggle()).toHaveAttribute('aria-checked', 'true')
+        })
+
+        test('the offer can be put away for the page session', async () => {
+            install({
+                importStatus: jest.fn().mockResolvedValueOnce(IDLE).mockResolvedValue({ ...IDLE, lastSummaries: [FIRST_IMPORT] }),
+            })
+            renderSettingsPage(<AgentDataSettings />)
+
+            await userEvent.click(await screen.findByTestId('agent-data-import-claude-code'))
+            const callout = await screen.findByTestId('agent-data-next-step')
+
+            await userEvent.click(within(callout).getByTestId('agent-data-next-step-dismiss'))
+
+            expect(screen.queryByTestId('agent-data-next-step')).not.toBeInTheDocument()
+
+            await userEvent.click(screen.getByTestId('agent-data-import-opencode'))
+
+            await waitFor(() => expect(screen.getByTestId('agent-data-import-opencode')).toBeEnabled())
+            expect(screen.queryByTestId('agent-data-next-step')).not.toBeInTheDocument()
+        })
+
+        test('no offer when an import had already been recorded when the page loaded', async () => {
+            const bridge = install({ importStatus: jest.fn().mockResolvedValue({ ...IDLE, lastSummaries: [FIRST_IMPORT] }) })
+            renderSettingsPage(<AgentDataSettings />)
+
+            await userEvent.click(await screen.findByTestId('agent-data-import-claude-code'))
+
+            await waitFor(() => expect(bridge.agentDataSources).toHaveBeenCalledTimes(2))
+            await waitFor(() => expect(screen.getByTestId('agent-data-import-claude-code')).toBeEnabled())
+            expect(screen.queryByTestId('agent-data-next-step')).not.toBeInTheDocument()
+        })
+
+        test('no offer when the switch is already on', async () => {
+            const bridge = install({
+                terminalSwitch: jest.fn().mockResolvedValue(ON),
+                importStatus: jest.fn().mockResolvedValueOnce(IDLE).mockResolvedValue({ ...IDLE, lastSummaries: [FIRST_IMPORT] }),
+            })
+            renderSettingsPage(<AgentDataSettings />)
+
+            await userEvent.click(await screen.findByTestId('agent-data-import-claude-code'))
+
+            await waitFor(() => expect(bridge.agentDataSources).toHaveBeenCalledTimes(2))
+            await waitFor(() => expect(screen.getByTestId('agent-data-import-claude-code')).toBeEnabled())
+            expect(screen.queryByTestId('agent-data-next-step')).not.toBeInTheDocument()
+        })
+
+        test('a Mac app without the switch shows no card', async () => {
+            install({ terminalSwitch: undefined })
+            renderSettingsPage(<AgentDataSettings />)
+
+            await screen.findByTestId('agent-data-sources')
+            expect(screen.queryByTestId('agent-data-terminal')).not.toBeInTheDocument()
+        })
     })
 })

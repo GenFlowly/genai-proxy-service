@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router'
 import {
@@ -7,9 +7,11 @@ import {
     SettingsCard,
     SettingsRow,
     StatusPill,
+    ToggleRow,
     formatServerDateOnly,
     formatServerDateTime,
 } from '@genflowly/component-library'
+import { ICONS } from '../../../../constants/icons'
 import { useAuth } from '../../../../context/AuthContext'
 import { useToast } from '../../../../context/ToastContext'
 import { Connector, addLocalMcpServer, listConnectors } from '../../../../services/connectorsService'
@@ -22,6 +24,7 @@ import {
     MacMcpProposal,
     MacRemovalPlan,
     MacRemovalResult,
+    MacTerminalSwitchState,
     MacVendor,
     agentDataBridge,
 } from '../../../../utils/macBridge'
@@ -47,6 +50,9 @@ const formatBytes = (bytes: number): string => {
 }
 
 const sameName = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase()
+
+/** The shell file as people write it: `~/.zshrc` for /Users/someone/.zshrc. */
+const shellFileLabel = (shellFile: string): string => `~/${shellFile.split('/').filter(Boolean).pop() ?? shellFile}`
 
 /** The plan's files by kind, in the order the kinds first appear. */
 const byKind = (plan: MacRemovalPlan): [string, MacRemovalPlan['goes']][] => {
@@ -95,12 +101,27 @@ export function AgentDataSettings(): React.ReactElement {
     const [failedOpen, setFailedOpen] = useState(false)
     // The MCP server proposal being added to the account
     const [addingId, setAddingId] = useState<string | null>(null)
+    // The Terminal switch: null in a Mac app without it
+    const [terminal, setTerminal] = useState<MacTerminalSwitchState | null>(null)
+    const [terminalDialog, setTerminalDialog] = useState(false)
+    // setTerminalSwitch(true) copies the tools' folders, which can take a while
+    const [copying, setCopying] = useState(false)
+    const [terminalBusy, setTerminalBusy] = useState(false)
+    // Offered once an import finished on a Mac that had none when the page loaded; put away, it stays away for the page session
+    const [nextStep, setNextStep] = useState<'none' | 'shown' | 'dismissed'>('none')
+    const hadImportsAtLoad = useRef<boolean | null>(null)
 
     const readData = useCallback(async (mac: MacAgentDataBridge) => {
         const [found, folder, servers] = await Promise.all([mac.agentDataSources(), mac.agentDataSummary(), mac.mcpProposals()])
         setSources([...found].sort(byVendorOrder))
         setSummary(folder)
         setProposals(servers)
+    }, [])
+
+    const importEnded = useCallback((ended: MacImportStatus) => {
+        if (hadImportsAtLoad.current === false && ended.lastSummaries.length > 0) {
+            setNextStep(state => (state === 'dismissed' ? state : 'shown'))
+        }
     }, [])
 
     // The account's connectors, for telling a proposal that is already there; the page works without them
@@ -118,8 +139,15 @@ export function AgentDataSettings(): React.ReactElement {
         if (!bridge) return
         try {
             setFailed(false)
-            const [, current] = await Promise.all([readData(bridge), bridge.importStatus(), loadConnectors()])
+            const [, current, switchState] = await Promise.all([
+                readData(bridge),
+                bridge.importStatus(),
+                bridge.terminalSwitch?.() ?? null,
+                loadConnectors(),
+            ])
             setStatus(current)
+            setTerminal(switchState)
+            if (hadImportsAtLoad.current == null) hadImportsAtLoad.current = current.lastSummaries.length > 0
         } catch (error) {
             console.error(error)
             setFailed(true)
@@ -140,13 +168,16 @@ export function AgentDataSettings(): React.ReactElement {
             try {
                 const next = await bridge.importStatus()
                 setStatus(next)
-                if (!next.running) await readData(bridge)
+                if (!next.running) {
+                    await readData(bridge)
+                    importEnded(next)
+                }
             } catch (error) {
                 console.error(error)
             }
         }, POLL_MS)
         return () => clearInterval(timer)
-    }, [bridge, running, readData])
+    }, [bridge, running, readData, importEnded])
 
     const call = async (action: (mac: MacAgentDataBridge) => Promise<void>) => {
         if (!bridge) return
@@ -165,7 +196,10 @@ export function AgentDataSettings(): React.ReactElement {
         await mac.importAgentData(vendors)
         const next = await mac.importStatus()
         setStatus(next)
-        if (!next.running) await readData(mac)
+        if (!next.running) {
+            await readData(mac)
+            importEnded(next)
+        }
     })
 
     const cancel = () => call(async mac => {
@@ -174,6 +208,54 @@ export function AgentDataSettings(): React.ReactElement {
     })
 
     const reveal = () => call(mac => mac.revealAgentData())
+
+    /** Runs one Terminal switch call and keeps what it reports; the standard toast on failure. */
+    const updateSwitch = async (
+        run: (mac: MacAgentDataBridge) => Promise<MacTerminalSwitchState> | undefined,
+        setBusyFlag: (busy: boolean) => void,
+        then?: () => void
+    ) => {
+        if (!bridge) return
+        setBusyFlag(true)
+        try {
+            const next = await run(bridge)
+            if (next) {
+                setTerminal(next)
+                then?.()
+            }
+        } catch (error) {
+            console.error(error)
+            showToast(t('settingsPage.agentData.errorToast'))
+        } finally {
+            setBusyFlag(false)
+        }
+    }
+
+    const turnTerminalOn = () => {
+        setTerminalDialog(false)
+        void updateSwitch(mac => mac.setTerminalSwitch?.(true), setCopying)
+    }
+
+    const turnTerminalOff = () => updateSwitch(
+        mac => mac.setTerminalSwitch?.(false),
+        setTerminalBusy,
+        () => showToast(t('settingsPage.agentData.terminalOffToast'))
+    )
+
+    const addToShell = () => updateSwitch(mac => mac.addTerminalSwitchToShell?.(), setTerminalBusy)
+
+    const removeFromShell = () => updateSwitch(mac => mac.removeTerminalSwitchFromShell?.(), setTerminalBusy)
+
+    const copyLines = async () => {
+        if (!terminal) return
+        try {
+            await navigator.clipboard.writeText(terminal.lines.join('\n'))
+            showToast(t('settingsPage.agentData.terminalCopiedToast'))
+        } catch (error) {
+            console.error(error)
+            showToast(t('settingsPage.agentData.terminalCopyFailedToast'))
+        }
+    }
 
     const remove = async () => {
         if (!bridge || !removing) return
@@ -300,8 +382,12 @@ export function AgentDataSettings(): React.ReactElement {
             ),
         },
         { title: t('settingsPage.agentData.originalsTitle'), text: t('settingsPage.agentData.originalsText') },
+        ...(terminal ? [{ title: t('settingsPage.agentData.terminalTitle'), text: t('settingsPage.agentData.terminalText') }] : []),
     ]
     const size = narrow ? 'lg' : 'md'
+
+    const shellFile = terminal ? shellFileLabel(terminal.shellFile) : ''
+    const offerNextStep = nextStep === 'shown' && terminal != null && !terminal.on
 
     const plan = originals?.plan ?? null
     const originalsVendor = originals ? vendorLabel(t, originals.vendor) : ''
@@ -362,6 +448,34 @@ export function AgentDataSettings(): React.ReactElement {
                 </SettingsCard>
             ) : (
                 <>
+                    {offerNextStep && (
+                        <div className={styles.callout} role="status" data-testid="agent-data-next-step">
+                            <div className={styles.calloutBody}>
+                                <p className={styles.calloutTitle}>{t('settingsPage.agentData.terminalNextStepTitle')}</p>
+                                <p className={styles.calloutText}>{t('settingsPage.agentData.terminalNextStepText')}</p>
+                            </div>
+                            <div className={styles.calloutActions}>
+                                <PillButton
+                                    label={t('settingsPage.agentData.terminalTurnOn')}
+                                    variant="secondary"
+                                    size="sm"
+                                    disabled={copying}
+                                    onClick={() => setTerminalDialog(true)}
+                                    data-testid="agent-data-next-step-open"
+                                />
+                                <button
+                                    type="button"
+                                    className={styles.calloutClose}
+                                    aria-label={t('settingsPage.agentData.terminalNextStepDismiss')}
+                                    onClick={() => setNextStep('dismissed')}
+                                    data-testid="agent-data-next-step-dismiss"
+                                >
+                                    <span aria-hidden="true">×</span>
+                                </button>
+                            </div>
+                        </div>
+                    )}
+
                     <SettingsCard
                         title={t('settingsPage.agentData.sourcesCard')}
                         hint={
@@ -493,6 +607,78 @@ export function AgentDataSettings(): React.ReactElement {
                         </SettingsCard>
                     )}
 
+                    {terminal && (
+                        <SettingsCard title={t('settingsPage.agentData.terminalCard')} data-testid="agent-data-terminal">
+                            <ToggleRow
+                                label={t('settingsPage.agentData.terminalToggle')}
+                                description={t('settingsPage.agentData.terminalToggleHint')}
+                                checked={terminal.on}
+                                disabled={copying || terminalBusy}
+                                onChange={checked => (checked ? setTerminalDialog(true) : void turnTerminalOff())}
+                                data-testid="agent-data-terminal-toggle"
+                            />
+                            {copying && (
+                                <div className={styles.pills}>
+                                    <StatusPill kind="warn" data-testid="agent-data-terminal-copying">
+                                        {t('settingsPage.agentData.terminalCopying')}
+                                    </StatusPill>
+                                </div>
+                            )}
+                            {terminal.on && (
+                                <div className={styles.terminalBlock} data-testid="agent-data-terminal-lines">
+                                    {terminal.copiedAt && (
+                                        <p className={styles.meta} data-testid="agent-data-terminal-copied">
+                                            {t('settingsPage.agentData.terminalCopiedOn', { date: formatServerDateTime(terminal.copiedAt) })}
+                                        </p>
+                                    )}
+                                    <p className={styles.note}>{t('settingsPage.agentData.terminalLinesHint')}</p>
+                                    <pre className={styles.codeBlock}>{terminal.lines.join('\n')}</pre>
+                                </div>
+                            )}
+                            {(terminal.on || terminal.inShell) && (
+                                <div className={styles.pills}>
+                                    {terminal.on && (
+                                        <PillButton
+                                            label={t('settingsPage.agentData.terminalCopy')}
+                                            icon={ICONS.COPY}
+                                            variant="secondary"
+                                            size="sm"
+                                            onClick={() => void copyLines()}
+                                            data-testid="agent-data-terminal-copy"
+                                        />
+                                    )}
+                                    {terminal.inShell ? (
+                                        <>
+                                            <StatusPill kind="ok" data-testid="agent-data-terminal-in-shell">
+                                                {t('settingsPage.agentData.terminalInShell', { file: shellFile })}
+                                            </StatusPill>
+                                            <PillButton
+                                                label={t('settingsPage.agentData.terminalShellRemove', { file: shellFile })}
+                                                variant="secondary"
+                                                size="sm"
+                                                disabled={terminalBusy}
+                                                onClick={() => void removeFromShell()}
+                                                data-testid="agent-data-terminal-shell-remove"
+                                            />
+                                        </>
+                                    ) : (
+                                        <PillButton
+                                            label={t('settingsPage.agentData.terminalShellAdd', { file: shellFile })}
+                                            variant="secondary"
+                                            size="sm"
+                                            disabled={terminalBusy}
+                                            onClick={() => void addToShell()}
+                                            data-testid="agent-data-terminal-shell-add"
+                                        />
+                                    )}
+                                </div>
+                            )}
+                            {terminal.on && (
+                                <p className={styles.note} data-testid="agent-data-terminal-live">{t('settingsPage.agentData.terminalLive')}</p>
+                            )}
+                        </SettingsCard>
+                    )}
+
                     <SettingsCard title={t('settingsPage.agentData.mcpCard')} data-testid="agent-data-mcp">
                         {proposals.length === 0 ? (
                             <p className={styles.empty}>{t('settingsPage.agentData.mcpEmpty')}</p>
@@ -609,6 +795,32 @@ export function AgentDataSettings(): React.ReactElement {
                         onClick={() => void remove()}
                         data-testid="agent-data-remove-confirm"
                     />
+                </div>
+            </Modal>
+
+            <Modal
+                isOpen={terminalDialog}
+                onClose={() => setTerminalDialog(false)}
+                title={t('settingsPage.agentData.terminalDialogTitle')}
+                maxWidth="30rem"
+            >
+                <div data-testid="agent-data-terminal-dialog">
+                    <p className={styles.dialogText}>{t('settingsPage.agentData.terminalDialogWhat')}</p>
+                    <p className={styles.dialogText}>{t('settingsPage.agentData.terminalDialogCopy')}</p>
+                    <p className={styles.dialogText}>{t('settingsPage.agentData.terminalDialogSignIn')}</p>
+                    <p className={styles.dialogText}>{t('settingsPage.agentData.terminalDialogOriginals')}</p>
+                    <div className={styles.dialogActions}>
+                        <PillButton
+                            label={t('settingsPage.agentData.cancel')}
+                            variant="secondary"
+                            onClick={() => setTerminalDialog(false)}
+                        />
+                        <PillButton
+                            label={t('settingsPage.agentData.terminalTurnOn')}
+                            onClick={turnTerminalOn}
+                            data-testid="agent-data-terminal-confirm"
+                        />
+                    </div>
                 </div>
             </Modal>
 
