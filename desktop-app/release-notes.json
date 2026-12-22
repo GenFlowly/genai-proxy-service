@@ -1,0 +1,6 @@
+{
+  "0.2.0": {
+    "notes": "Unbiase Code now updates itself. When a new version is out it asks first, then installs when you say.",
+    "minimumVersion": "0.2.0"
+  }
+}

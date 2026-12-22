@@ -87,7 +87,7 @@ function packagerOptions(target, { arch = process.arch, build, sign, notarize, n
       /^\/scripts($|\/)/,
       /^\/distribution($|\/)/,
       /^\/(out|coverage|test-results|playwright-report|\.dev-app)($|\/)/,
-      /^\/(tsconfig.*|jest\.config\.js|playwright\.config\.ts|eslint\.config\.mjs|README\.md|\.gitignore)$/,
+      /^\/(tsconfig.*|jest\.config\.js|playwright\.config\.ts|eslint\.config\.mjs|README\.md|release-notes\.json|\.gitignore)$/,
     ],
     ...(sign && {
       osxSign: {

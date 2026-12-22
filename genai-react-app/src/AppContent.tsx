@@ -5,6 +5,7 @@ import { useDefaultsPrefetch } from './hooks/useDefaultsPrefetch'
 import { useTapOutsideEndsEditing } from './hooks/useTapOutsideEndsEditing'
 import { useResponsiveBreakpoints } from './hooks/useResponsiveBreakpoints'
 import { useDocumentTitle } from './hooks/useDocumentTitle'
+import { useMacAppUpdates } from './hooks/useMacAppUpdates'
 import { OPEN_L2_MENU_STATE } from './hooks/useAppMenu'
 import { spacePath } from './hooks/useSpace'
 import { isDesktopApp } from './utils/desktopApp'
@@ -63,6 +64,12 @@ function HomeRoute(): React.ReactElement {
     return <LandingPage />
 }
 
+/** The Mac app's update toasts, for everyone in it, signed in or not. */
+function MacAppUpdates(): null {
+    useMacAppUpdates()
+    return null
+}
+
 /**
  * Signed out on a phone, an empty chat has nothing to offer: the root is the landing page. Not
  * in the Mac app, whose root comes straight back here however narrow its window is.
@@ -117,6 +124,7 @@ export default function AppContent(): React.ReactElement | null {
         <LayoutProvider>
             <ToastProvider>
                 <ServiceWorkerUpdateNotifier />
+                <MacAppUpdates />
                 <AIProvider>
                     <CodingAgentModelGuard />
                     <ConversationProvider>

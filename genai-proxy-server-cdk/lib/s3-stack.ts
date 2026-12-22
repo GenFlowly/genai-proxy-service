@@ -1,8 +1,9 @@
 import { Stack, CfnOutput, RemovalPolicy } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import * as s3 from 'aws-cdk-lib/aws-s3';
+import * as iam from 'aws-cdk-lib/aws-iam';
 import * as cdk from 'aws-cdk-lib';
-import { STAGES } from '@genflowly/cdk-commons';
+import { GITHUB_ACTIONS_IAM_USER, STAGES } from '@genflowly/cdk-commons';
 import { RESOURCE_NAMES } from './constants';
 
 export interface S3StackProps extends cdk.StackProps {
@@ -70,6 +71,23 @@ export class S3Stack extends Stack {
             // Every published build stays downloadable, and an overwritten manifest can be restored.
             versioned: true,
             removalPolicy: RemovalPolicy.RETAIN,
+        });
+
+        // The Mac app's release workflow (desktop-app-release.yml) runs as the user the CDK deploys
+        // use: it reads releases.json, uploads the release's files, then writes releases.json. It
+        // never deletes. ListBucket makes a missing manifest a 404, not a 403.
+        new iam.ManagedPolicy(this, 'GitHubActionsDesktopReleasesWrite', {
+            users: [iam.User.fromUserName(this, 'GitHubActionsUser', GITHUB_ACTIONS_IAM_USER)],
+            statements: [
+                new iam.PolicyStatement({
+                    actions: ['s3:GetObject', 's3:PutObject'],
+                    resources: [this.desktopReleasesBucket.arnForObjects('*')],
+                }),
+                new iam.PolicyStatement({
+                    actions: ['s3:ListBucket'],
+                    resources: [this.desktopReleasesBucket.bucketArn],
+                }),
+            ],
         });
 
         new CfnOutput(this, 'DesktopReleasesBucketName', {

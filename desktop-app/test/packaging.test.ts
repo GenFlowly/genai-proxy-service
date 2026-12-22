@@ -91,7 +91,7 @@ describe('what goes in the app', () => {
   const ignored = (file: string) => packaging.packagerOptions('production').ignore.some((pattern: RegExp) => pattern.test(file));
 
   it.each(['/src/main/main.ts', '/test/e2e/app.ts', '/scripts/release.js', '/distribution/entitlements.mac.plist',
-    '/.dev-app/Unbiase Code.app', '/out/release', '/README.md', '/tsconfig.json', '/jest.config.js'])('leaves out %s', (file) => {
+    '/.dev-app/Unbiase Code.app', '/out/release', '/README.md', '/release-notes.json', '/tsconfig.json', '/jest.config.js'])('leaves out %s', (file) => {
     expect(ignored(file)).toBe(true);
   });
 

@@ -1,8 +1,13 @@
 import React, { createContext, useContext, useState, useCallback, ReactNode } from 'react'
 import { Toast, ToastContainer, ToastMessage } from '@genflowly/component-library'
 
+/** How long a toast shows, or its buttons and whether it stays until one of them, or its close button, is pressed. */
+export type ToastOptions = Pick<ToastMessage, 'duration' | 'actions' | 'sticky'>
+
 interface ToastContextType {
-    showToast: (message: string, duration?: number) => void
+    /** Shows a toast and returns its id, for `dismissToast`. */
+    showToast: (message: string, durationOrOptions?: number | ToastOptions) => string
+    dismissToast: (id: string) => void
 }
 
 const ToastContext = createContext<ToastContextType | null>(null)
@@ -10,9 +15,11 @@ const ToastContext = createContext<ToastContextType | null>(null)
 export const ToastProvider = ({ children }: { children: ReactNode }) => {
     const [toasts, setToasts] = useState<ToastMessage[]>([])
 
-    const showToast = useCallback((message: string, duration?: number) => {
+    const showToast = useCallback((message: string, durationOrOptions?: number | ToastOptions) => {
         const id = Date.now().toString() + Math.random().toString(36).substring(2)
-        setToasts((prev) => [...prev, { id, message, duration }])
+        const options = typeof durationOrOptions === 'number' ? { duration: durationOrOptions } : durationOrOptions
+        setToasts((prev) => [...prev, { id, message, ...options }])
+        return id
     }, [])
 
     const removeToast = useCallback((id: string) => {
@@ -20,7 +27,7 @@ export const ToastProvider = ({ children }: { children: ReactNode }) => {
     }, [])
 
     return (
-        <ToastContext.Provider value={{ showToast }}>
+        <ToastContext.Provider value={{ showToast, dismissToast: removeToast }}>
             {children}
             <ToastContainer>
                 {toasts.map((toast) => (
