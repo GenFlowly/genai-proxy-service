@@ -413,7 +413,7 @@ class AgentSpecService(
         format: String?,
         stepIds: Map<String, String>? = null,
     ): AgentSpecCheckResponse {
-        val checked = check(customerId, text, format)
+        val checked = check(customerId, text, format, newAgent = stepIds == null)
         if (checked.issues.isNotEmpty() || stepIds == null) {
             return AgentSpecCheckResponse(checked.issues.isEmpty(), checked.issues, checked.readableKeys, warnings = checked.warnings)
         }
@@ -515,7 +515,7 @@ class AgentSpecService(
 
     /** Checks the spec, creates the instructions and helpers the account lacks, and builds the create request. */
     private suspend fun prepare(customerId: String, text: String, format: String?, bearerToken: String?): Prepared {
-        val checked = check(customerId, text, format)
+        val checked = check(customerId, text, format, newAgent = true)
         if (checked.issues.isNotEmpty()) throw AgentSpecInvalidException(checked.issues)
         val plan = checked.plan!!
 
@@ -645,7 +645,13 @@ class AgentSpecService(
         val warnings: List<ValidationIssue> = emptyList(),
     )
 
-    private suspend fun check(customerId: String, text: String, format: String?): Checked {
+    /**
+     * [newAgent]: the spec is checked to become a new agent, so a tool a step
+     * lists that the account doesn't have is an issue, as its save would
+     * find; an editor's spec (its steps' saved lists unknown here) keeps it a
+     * warning, and its save decides.
+     */
+    private suspend fun check(customerId: String, text: String, format: String?, newAgent: Boolean): Checked {
         val bytes = text.toByteArray(Charsets.UTF_8).size
         if (bytes > MAX_SPEC_BYTES) {
             val tooLarge = ValidationIssue.of(null, null, AgentSpecMessage.AGENT_SPEC_TOO_LARGE, params("size" to bytes / 1024, "max" to MAX_SPEC_BYTES / 1024))
@@ -675,6 +681,7 @@ class AgentSpecService(
             requestVariables = graphService.readsRequestVariables(plan.category),
             toolNames = graphService.knownToolNames(customerId),
             nodeNames = plan.steps.associate { it.nodeId to it.name },
+            storedConfigs = if (newAgent) emptyMap() else null,
         )
         // The reader already reports a step's unknown type and a route's, each on its line.
         val issues = reader.issues + result.issues

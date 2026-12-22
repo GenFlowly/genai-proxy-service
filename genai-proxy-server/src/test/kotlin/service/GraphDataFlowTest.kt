@@ -20,6 +20,8 @@ class GraphDataFlowTest {
         requestVariables: Boolean = false,
         toolNames: Set<String>? = null,
         names: Map<String, String> = emptyMap(),
+        storedConfigs: Map<String, String>? = null,
+        changed: Set<String> = steps.map { it.id }.toSet(),
     ) = GraphValidationService.check(
         nodeIds = steps.map { it.id },
         nodeTypeById = steps.associate { it.id to it.type },
@@ -29,10 +31,12 @@ class GraphDataFlowTest {
         name = null,
         isDefault = null,
         isOnlyGraph = false,
-        nodePatchConfigs = steps.associate { it.id to it.config },
+        nodePatchConfigs = steps.filter { it.id in changed }.associate { it.id to it.config },
+        nodeConfigs = steps.associate { it.id to it.config },
         requestVariables = requestVariables,
         toolNames = toolNames,
         nodeNames = names,
+        storedConfigs = storedConfigs,
     )
 
     private fun chain(vararg ids: String) =
@@ -225,6 +229,32 @@ class GraphDataFlowTest {
         assertEquals(emptyList(), result.issues)
         assertEquals(listOf(issue("A", "tools", "Step 'A' lists tool 'nope', which doesn't exist.",
             "AGENT_STEP_TOOL_UNKNOWN", "stepId" to "A", "tool" to "nope")), result.warnings)
+    }
+
+    @Test
+    fun `on a save, a tool a step lists anew must exist`() {
+        val steps = listOf(llm("A", "notes", extra = ""","tools":["web_search","my_crm","nope"]"""), answer("Z", "{notes}"))
+        val stored = mapOf("A" to """{"output_key":"notes","tools":["web_search"]}""")
+        val result = check(steps, chain("A", "Z"), toolNames = setOf("web_search", "my_crm"), storedConfigs = stored)
+
+        assertEquals(listOf(issue("A", "tools", "Step 'A' lists tool 'nope', which doesn't exist.",
+            "AGENT_STEP_TOOL_UNKNOWN", "stepId" to "A", "tool" to "nope")), result.issues)
+        assertEquals(emptyList(), result.warnings)
+        // A new agent: no step has listed anything yet.
+        assertEquals(listOf("nope"), check(steps, chain("A", "Z"), toolNames = setOf("web_search", "my_crm"),
+            storedConfigs = emptyMap()).issues.map { it.params?.get("tool") })
+    }
+
+    @Test
+    fun `on a save, a tool the step already listed and the owner has since lost is a warning`() {
+        val steps = listOf(llm("A", "notes", template = "{original_query}!", extra = ""","tools":["web_search","gone"]"""),
+            llm("B", "more", extra = ""","tools":["gone"]"""), answer("Z", "{notes}{more}"))
+        val stored = mapOf("A" to """{"output_key":"notes","tools":["gone"]}""", "B" to """{"output_key":"more","tools":["gone"]}""")
+        val edges = chain("A", "B", "Z")
+        val result = check(steps, edges, toolNames = setOf("web_search"), storedConfigs = stored, changed = setOf("A"))
+
+        assertEquals(emptyList(), result.issues)
+        assertEquals(listOf("A", "B"), result.warnings.map { it.stepId })
     }
 
     @Test

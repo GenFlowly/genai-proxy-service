@@ -82,8 +82,12 @@ private val logger = KotlinLogging.logger {}
  * 18–20. Every path to End writes the answer, Parallel branches write
  *     different keys, and a step reads only keys written before it on every
  *     path: see GraphDataFlow.
- * 21. The tools a step lists exist (built-in, or the owner's own), when the
- *     caller passes the names it knows.
+ * 21. The tools a step lists exist (built-in, or the owner's own active
+ *     tools: an HTTP tool's name, an MCP connector's `<connector>_<tool>`),
+ *     when the caller passes the names it knows. A name a changed step lists
+ *     anew is an issue when the caller passes the steps' stored configs; a
+ *     name the step already listed (a tool deleted or turned off since) is a
+ *     warning, so the agent stays editable.
  *
  * Every issue is collected and reported at once, each on its step and field.
  *
@@ -168,9 +172,11 @@ object GraphValidationService {
         toolNames: Set<String>? = null,
         /** Each node's name, for the issues that name a step by it (its id when it has none). */
         nodeNames: Map<String, String> = emptyMap(),
+        /** Each step's config before this change (none for a new agent); null keeps rule 21 to warnings. */
+        storedConfigs: Map<String, String>? = null,
     ) {
         val result = check(nodeIds, nodeTypeById, entryPoint, edgesJson, maxIterations, name, isDefault, isOnlyGraph,
-            nodePatchConfigs, nodeConfigs, requestVariables, toolNames, nodeNames)
+            nodePatchConfigs, nodeConfigs, requestVariables, toolNames, nodeNames, storedConfigs)
         if (result.issues.isNotEmpty()) throw GraphValidationException(result.issues)
     }
 
@@ -189,6 +195,7 @@ object GraphValidationService {
         requestVariables: Boolean = false,
         toolNames: Set<String>? = null,
         nodeNames: Map<String, String> = emptyMap(),
+        storedConfigs: Map<String, String>? = null,
     ): GraphDataFlow.Result {
         val issues = mutableListOf<ValidationIssue>()
         val warnings = mutableListOf<ValidationIssue>()
@@ -239,7 +246,9 @@ object GraphValidationService {
         validateApprovalSteps(nodeIds, types, edgesObj, configs, nameOf, issues)
         validateAskBefore(nodeIds, types, configs, nameOf, issues)
         collect(field = "edges") { validateReachability(entryPoint, nodeIdSet, edgesObj, branchEdges) }
-        toolNames?.let { known -> validateTools(nodeIds, types, configs, known, warnings) }
+        toolNames?.let { known ->
+            validateTools(nodeIds, types, configs, known, nodePatchConfigs.keys, storedConfigs, issues, warnings)
+        }
 
         // What each step reads needs a sound structure and every step's config to follow.
         if (issues.any { it.field in setOf("edges", "entryPoint", "nodeType") } || !configs.keys.containsAll(nodeIds)) {
@@ -311,19 +320,23 @@ object GraphValidationService {
         nodeTypeById: Map<String, String>,
         configs: Map<String, String>,
         known: Set<String>,
+        changed: Set<String>,
+        storedConfigs: Map<String, String>?,
+        issues: MutableList<ValidationIssue>,
         warnings: MutableList<ValidationIssue>,
     ) {
+        fun toolsOf(config: String?): List<String> =
+            ((config?.let { runCatching { jsonParser.parseToJsonElement(it) as? JsonObject }.getOrNull() })?.get("tools") as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }.orEmpty()
         nodeIds.forEach { id ->
             val kind = GraphNodeTypes.kinds[nodeTypeById[id]]
             if (kind != "llm" && kind != "tools") return@forEach
-            val config = configs[id]?.let { runCatching { jsonParser.parseToJsonElement(it) as? JsonObject }.getOrNull() }
-            (config?.get("tools") as? JsonArray)?.forEach { el ->
-                val tool = (el as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return@forEach
-                // A warning, not an issue: the runtime skips a tool the owner has since deleted,
-                // and an agent listing one must stay editable.
-                if (tool !in known) {
-                    warnings += ValidationIssue.of(id, "tools", AgentMessage.AGENT_STEP_TOOL_UNKNOWN, params("stepId" to id, "tool" to tool))
-                }
+            val listedBefore = storedConfigs?.let { toolsOf(it[id]).toSet() }
+            toolsOf(configs[id]).filter { it !in known }.forEach { tool ->
+                val issue = ValidationIssue.of(id, "tools", AgentMessage.AGENT_STEP_TOOL_UNKNOWN, params("stepId" to id, "tool" to tool))
+                // The runtime skips a tool the owner has since deleted or turned off, and an
+                // agent listing one must stay editable: only a name listed anew is refused.
+                if (listedBefore != null && id in changed && tool !in listedBefore) issues += issue else warnings += issue
             }
         }
     }

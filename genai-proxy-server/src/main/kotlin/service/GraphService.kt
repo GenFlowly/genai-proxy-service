@@ -466,10 +466,14 @@ class GraphService(
      * read-only fallback, the System-published default graph.
      * @throws IllegalStateException when not found / not owned (→ 404).
      */
-    /** Tool names a step of `ownerId`'s agents may list; null when they can't be checked. */
+    /**
+     * Tool names a step of `ownerId`'s agents may list: the built-ins and the
+     * owner's active tools, as the runtime binds them; null when they can't be
+     * checked.
+     */
     internal suspend fun knownToolNames(ownerId: String): Set<String>? =
         customerToolsRepository?.let { repo ->
-            BuiltinTools.names + repo.listCustomerTools(ownerId).flatMap { it.modelFacingNames() }
+            BuiltinTools.names + repo.listCustomerTools(ownerId).filter { it.status == "active" }.flatMap { it.modelFacingNames() }
         }
 
     /**
@@ -843,6 +847,7 @@ class GraphService(
                 requestVariables = readsRequestVariables(category),
                 toolNames        = knownToolNames(ownerId),
                 nodeNames        = nameById,
+                storedConfigs    = currentById.mapValues { it.value.config },
             )
             changed.forEach { id ->
                 validateInstructionRef(id, configById.getValue(id), typeById[id])

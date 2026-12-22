@@ -3,6 +3,7 @@ package com.genflowly.service
 import com.genflowly.models.Instruction
 import com.genflowly.models.api.Helper
 import com.genflowly.models.api.InstructionResponse
+import com.genflowly.repository.CustomerToolsRepository
 import com.genflowly.repository.GraphRepository
 import com.genflowly.repository.HelperRepository
 import com.genflowly.repository.InstructionRepository
@@ -16,7 +17,7 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
  * their steps, the helper library and instructions, per account. Every write
  * is counted, so a test can check that nothing was written.
  */
-class AgentSpecFixture {
+class AgentSpecFixture(customerTools: CustomerToolsRepository? = null) {
 
     val graphs = linkedMapOf<String, Map<String, AttributeValue>>()
     val nodes = mutableMapOf<String, MutableList<Map<String, AttributeValue>>>()
@@ -170,7 +171,8 @@ class AgentSpecFixture {
     val versionStore = FakeVersionStore(graphs, nodes, onCommit = { writes++ })
 
     val testRuns = mockk<com.genflowly.repository.AgentTestRunRepository>(relaxed = true)
-    val graphService = GraphService(graphRepo, instructionRepo, mapRepo, mockk(relaxed = true), helperService, versions = versionStore.repo, testRuns = testRuns)
+    val graphService = GraphService(graphRepo, instructionRepo, mapRepo, mockk(relaxed = true), helperService,
+        customerToolsRepository = customerTools, versions = versionStore.repo, testRuns = testRuns)
     val specService = AgentSpecService(graphService, helperService, instructionRepo, instructionService)
 
     /** Puts a helper straight into an account's library. */
