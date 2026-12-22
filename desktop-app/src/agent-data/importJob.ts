@@ -52,7 +52,22 @@ export class ImportJob {
 
   constructor(private readonly options: ImportJobOptions) {
     this.now = options.now ?? (() => new Date());
-    for (const summary of options.store.read().imports) this.summaries.set(summary.vendor, summary);
+    const store = options.store.read();
+    for (const summary of store.imports) this.summaries.set(summary.vendor, summary);
+    // An import still marked as running was cut off by a quit or a crash: it is recorded as cancelled.
+    for (const vendor of store.importing ?? []) {
+      const at = this.now().toISOString();
+      const summary: ImportSummary = { vendor, startedAt: at, finishedAt: at, counts: { conversations: 0, notes: 0, instructions: 0, skills: 0, mcpServers: 0 }, skipped: 0, errors: [], cancelled: true };
+      this.summaries.set(vendor, summary);
+      options.store.recordImport(summary);
+      options.log('import cut off by the last quit', { vendor });
+    }
+    if (store.importing?.length) options.store.update((s) => ({ ...s, importing: [] }));
+  }
+
+  private markRunning(): void {
+    const vendors = [...this.running.keys()];
+    this.options.store.update((s) => ({ ...s, importing: vendors }));
   }
 
   get active(): boolean {
@@ -104,6 +119,7 @@ export class ImportJob {
         this.summaries.set(vendor, summary);
         this.running.delete(vendor);
         this.options.store.recordImport(summary);
+        this.markRunning();
         this.options.log('import ended', { vendor, conversations: summary.counts.conversations, notes: summary.counts.notes, errors: summary.errors.length, cancelled: summary.cancelled });
         this.changed();
         resolve();
@@ -129,6 +145,7 @@ export class ImportJob {
       });
     });
     this.running.set(vendor, entry);
+    this.markRunning();
     this.options.log('import started', { vendor });
     worker.send({ type: 'start', vendor, storeRoot: this.options.store.paths.root, homes });
     return entry.done;

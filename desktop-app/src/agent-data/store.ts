@@ -12,6 +12,8 @@ export interface StoreFile {
   version: number;
   imports: ImportSummary[];
   sources: Partial<Record<Vendor, { lastImportAt: string }>>;
+  /** The vendors an import is running for; still set at launch, it was cut off by a quit. */
+  importing?: Vendor[];
   /** The Terminal switch (UA-397): on, and when the vendor copies were made. */
   terminalSwitch?: { on: boolean; copiedAt?: string };
 }
@@ -74,7 +76,7 @@ export class AgentDataStore {
   }
 
   private migrate(old: Partial<StoreFile>): StoreFile {
-    return { version: STORE_VERSION, imports: old.imports ?? [], sources: old.sources ?? {}, ...(old.terminalSwitch && { terminalSwitch: old.terminalSwitch }) };
+    return { version: STORE_VERSION, imports: old.imports ?? [], sources: old.sources ?? {}, ...(old.importing && { importing: old.importing }), ...(old.terminalSwitch && { terminalSwitch: old.terminalSwitch }) };
   }
 
   get index(): HistoryIndex {

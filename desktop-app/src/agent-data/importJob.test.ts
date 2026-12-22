@@ -121,6 +121,15 @@ describe('the import job', () => {
     expect(job.status().lastSummaries.find((s) => s.vendor === 'claude-code')?.cancelled).toBe(true);
   });
 
+  it('marks the vendors running in the store, and records an import a quit cut off as cancelled', () => {
+    job.start(['claude-code']);
+    expect(store.read().importing).toEqual(['claude-code']);
+    const later = new ImportJob({ store, homes: () => vendorHomes({}, '/x'), spawn: () => new FakeWorker(), log });
+    expect(later.status().lastSummaries).toEqual([expect.objectContaining({ vendor: 'claude-code', cancelled: true })]);
+    expect(store.read().importing).toEqual([]);
+    expect(log).toHaveBeenCalledWith('import cut off by the last quit', { vendor: 'claude-code' });
+  });
+
   it('starts with the summaries the store remembers', () => {
     store.recordImport(summary('opencode'));
     const later = new ImportJob({ store, homes: () => vendorHomes({}, '/x'), spawn: () => new FakeWorker(), log });
