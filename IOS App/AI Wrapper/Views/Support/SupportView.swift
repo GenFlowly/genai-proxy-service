@@ -172,8 +172,10 @@ struct SupportView: View {
             .accessibilityIdentifier("support-message")
             HStack(spacing: 16) {
                 Text(L("supportPage.messageHint", ["min": SupportForm.messageMin]))
+                    .webTextAccessibilityFrame()
                 Spacer(minLength: 0)
                 Text(L("supportPage.messageCount", ["length": form.message.unicodeScalars.count, "max": SupportForm.messageMax]))
+                    .webTextAccessibilityFrame()
                     .accessibilityIdentifier("support-message-count")
             }
             .webText(12.8)
@@ -199,6 +201,7 @@ struct SupportView: View {
             Text(label)
                 .webText(12.8, 600)
                 .foregroundStyle(AppTheme.textPrimary)
+                .webTextAccessibilityFrame()
                 .padding(.bottom, 6)
             content()
         }
@@ -273,23 +276,38 @@ struct SupportView: View {
     }
 }
 
-/// `.input` on a phone: 48pt tall, 16pt text, radius 10.
+/// `.input` on a phone: 48pt tall, 16pt text, radius 10. At the accessibility text sizes a value
+/// too wide for one line wraps onto more, where the field would cut it off.
 private struct SupportInput: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Binding var text: String
     @Binding var isFocused: Bool
     var keyboard: UIKeyboardType = .default
     var hasError = false
 
     var body: some View {
-        WebInputField(text: $text, isFocused: $isFocused, font: DSFont.ui(16), keyboard: keyboard)
+        field
             .padding(.horizontal, 13)
-            .frame(height: 48)
             .background(AppTheme.surface)
             .clipShape(RoundedRectangle(cornerRadius: DSRadius.lg))
             .overlay(
                 RoundedRectangle(cornerRadius: DSRadius.lg)
                     .strokeBorder(hasError ? AppTheme.danger : isFocused ? AppTheme.primary : AppTheme.border, lineWidth: 1)
             )
+    }
+
+    @ViewBuilder
+    private var field: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            WrappingInputField(text: $text, isFocused: $isFocused, font: DSFont.ui(16), keyboard: keyboard)
+                .padding(.vertical, 12)
+                .frame(minHeight: 48)
+                .contentShape(Rectangle())
+                .simultaneousGesture(TapGesture().onEnded { isFocused = true })
+        } else {
+            WebInputField(text: $text, isFocused: $isFocused, font: DSFont.ui(16), keyboard: keyboard)
+                .frame(height: 48)
+        }
     }
 }
 

@@ -89,19 +89,16 @@ struct OnboardingWizard: View {
     }
 }
 
-/// `justify-content: space-between` with wrap: side by side when both fit, else stacked.
+/// `justify-content: space-between` with wrap: side by side when both fit, else stacked. The
+/// views stay the same views either way (`ViewThatFits` would swap them for copies), so a text
+/// size change moves them rather than replacing them.
 private struct FlowHeader<Content: View>: View {
     var spacing: CGFloat
     @ViewBuilder var content: Content
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 16) {
-                content
-            }
-            VStack(alignment: .leading, spacing: spacing) {
-                content
-            }
+        WrapRow(spacing: 16, lineSpacing: spacing) {
+            content
         }
     }
 }
@@ -111,19 +108,28 @@ private struct OnboardingProgress: View {
     let total: Int
 
     var body: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 6) {
-                ForEach(0..<total, id: \.self) { index in
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(index <= current ? AppTheme.primary : AppTheme.border)
-                        .frame(width: 40, height: 4)
-                }
-            }
-            Text(L("onboarding.stepLabel", ["current": current + 1, "total": total]))
-                .webText(13)
-                .foregroundStyle(AppTheme.textMuted)
-                .fixedSize()
+        // The label goes under the bars when large text leaves no room beside them.
+        WrapRow(spacing: 12, lineSpacing: 8) {
+            bars
+            label
         }
+    }
+
+    private var bars: some View {
+        HStack(spacing: 6) {
+            ForEach(0..<total, id: \.self) { index in
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(index <= current ? AppTheme.primary : AppTheme.border)
+                    .frame(width: 40, height: 4)
+            }
+        }
+    }
+
+    private var label: some View {
+        Text(L("onboarding.stepLabel", ["current": current + 1, "total": total]))
+            .webText(13)
+            .foregroundStyle(AppTheme.textMuted)
+            .fixedSize()
     }
 }
 
@@ -157,7 +163,11 @@ private struct OnboardingStepShell<Content: View>: View {
                     Text(linkLabel)
                         .webText(14)
                         .foregroundStyle(AppTheme.primary)
+                        .padding(.vertical, 14)
+                        .frame(minWidth: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
+                .padding(.vertical, -14)
             }
             VStack(alignment: .leading, spacing: 16) { content }
             if let message, !message.isEmpty {
@@ -188,6 +198,7 @@ private func continueLabel(isLastStep: Bool) -> String {
 
 private struct StepLlmApiKey: View {
     @EnvironmentObject var auth: AuthStore
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ObservedObject private var catalog = ProviderCatalog.shared
 
     let onBack: (() -> Void)?
@@ -237,13 +248,14 @@ private struct StepLlmApiKey: View {
             message: alreadyConfigured ? L("onboarding.alreadyConfigured") : message,
             messageKind: alreadyConfigured ? .success : messageKind
         ) {
-            InputSelectWithHint(hint: L("onboarding.llm.vendorHint"), value: vendor, options: vendorOptions, onChange: { vendor = $0 })
+            InputSelectWithHint(hint: L("onboarding.llm.vendorHint"), value: vendor, options: vendorOptions, stacked: dynamicTypeSize.isAccessibilitySize, onChange: { vendor = $0 })
             InputTextWithHint(
                 hint: L("onboarding.llm.keyHint"),
                 placeholder: alreadyConfigured ? L("settingsPage.aiSettings.overwriteApiKey") : L("onboarding.llm.keyPlaceholder"),
                 text: $keyInput,
                 isSecure: true,
-                disabled: busy
+                disabled: busy,
+                stacked: dynamicTypeSize.isAccessibilitySize
             )
         }
     }
@@ -284,6 +296,7 @@ private struct StepLlmApiKey: View {
 
 private struct StepZillizConfig: View {
     @EnvironmentObject var auth: AuthStore
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let onBack: (() -> Void)?
     let onNext: () -> Void
@@ -318,14 +331,16 @@ private struct StepZillizConfig: View {
                 hint: L("dbSettings.databaseConnectionsSettingsWidget.endpointHint"),
                 placeholder: L("dbSettings.databaseConnectionsSettingsWidget.zillizEndpointPlaceholder"),
                 text: $endpoint,
-                disabled: busy
+                disabled: busy,
+                stacked: dynamicTypeSize.isAccessibilitySize
             )
             InputTextWithHint(
                 hint: L("dbSettings.databaseConnectionsSettingsWidget.tokenHint"),
                 placeholder: L("dbSettings.databaseConnectionsSettingsWidget.zillizTokenPlaceholder"),
                 text: $token,
                 isSecure: true,
-                disabled: busy
+                disabled: busy,
+                stacked: dynamicTypeSize.isAccessibilitySize
             )
         }
     }
@@ -372,6 +387,7 @@ private struct StepZillizConfig: View {
 
 private struct StepVoyageApiKey: View {
     @EnvironmentObject var auth: AuthStore
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let onBack: (() -> Void)?
     let onNext: () -> Void
@@ -404,7 +420,8 @@ private struct StepVoyageApiKey: View {
                 placeholder: alreadyConfigured ? L("settingsPage.aiSettings.overwriteApiKey") : L("onboarding.voyage.keyPlaceholder"),
                 text: $keyInput,
                 isSecure: true,
-                disabled: busy
+                disabled: busy,
+                stacked: dynamicTypeSize.isAccessibilitySize
             )
             Text(L("onboarding.voyage.hfTokenNote"))
                 .webText(15.2, lineHeight: 22.8)
@@ -414,7 +431,8 @@ private struct StepVoyageApiKey: View {
                 placeholder: L("onboarding.voyage.hfTokenPlaceholder"),
                 text: $hfTokenInput,
                 isSecure: true,
-                disabled: busy
+                disabled: busy,
+                stacked: dynamicTypeSize.isAccessibilitySize
             )
         }
         .task {
@@ -459,6 +477,7 @@ private struct StepVoyageApiKey: View {
 
 private struct StepTavilyApiKey: View {
     @EnvironmentObject var auth: AuthStore
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let onBack: (() -> Void)?
     let onNext: () -> Void
@@ -490,7 +509,8 @@ private struct StepTavilyApiKey: View {
                 placeholder: alreadyConfigured ? L("settingsPage.toolsSettings.builtInKeyReplacePlaceholder") : L("settingsPage.toolsSettings.builtInKeyPlaceholder"),
                 text: $keyInput,
                 isSecure: true,
-                disabled: busy
+                disabled: busy,
+                stacked: dynamicTypeSize.isAccessibilitySize
             )
         }
         .task {

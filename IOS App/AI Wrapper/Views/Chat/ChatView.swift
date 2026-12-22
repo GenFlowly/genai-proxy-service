@@ -41,9 +41,10 @@ struct ChatView: View {
     @State private var trailingEditorHeight: CGFloat = 0
     /// The "Shared by" pill under the header covers this much more of the page's top.
     @State private var sharedByInset: CGFloat = 0
+    @Environment(\.mobileHeaderInset) private var mobileHeaderInset
 
     /// The overlay header, and the pill under it, cover this much of the page's top.
-    private var headerInset: CGFloat { mobileHeaderHeight + sharedByInset }
+    private var headerInset: CGFloat { mobileHeaderInset + sharedByInset }
 
     private var outlineItems: [OutlineItem] {
         ChatOutline.items(blocks: conversation.blocks, vendorName: catalog.displayName(for:))
@@ -413,6 +414,8 @@ struct ChatHeader: View {
     var onOpenOutline: (() -> Void)?
     /// Told how far below the header the "Shared by" pill reaches, and 0 when it goes.
     var onSharedByInset: (CGFloat) -> Void = { _ in }
+    @Environment(\.mobileHeaderInset) private var mobileHeaderInset
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @StateObject private var moderation = SharedItemModeration()
 
     /// The open conversation, when someone else owns it.
@@ -455,20 +458,24 @@ struct ChatHeader: View {
     var body: some View {
         ZStack(alignment: .top) {
             if let sharedByLabel {
+                let pill = WrappingPillShape(wraps: dynamicTypeSize.isLargerThanDefault)
                 Text(sharedByLabel)
                     .webText(13)
                     .foregroundStyle(AppTheme.textPrimary)
-                    .lineLimit(1)
+                    .webLineLimit(1)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 5)
                     .background(AppTheme.primarySubtle)
-                    .clipShape(Capsule())
-                    .overlay(Capsule().strokeBorder(AppTheme.border, lineWidth: 1))
-                    .padding(.top, mobileHeaderHeight + 2)
+                    .clipShape(pill)
+                    .overlay(pill.strokeBorder(AppTheme.border, lineWidth: 1))
+                    .contentShape(.accessibility, pill)
+                    // Wrapped by larger text, it would otherwise run from edge to edge.
+                    .padding(.horizontal, dynamicTypeSize.isLargerThanDefault ? 12 : 0)
+                    .padding(.top, mobileHeaderInset + 2)
                     .allowsHitTesting(false)
                     .accessibilityIdentifier("shared-by")
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                        onSharedByInset(height - mobileHeaderHeight + Self.sharedByGap)
+                        onSharedByInset(height - mobileHeaderInset + Self.sharedByGap)
                     }
                     .onDisappear { onSharedByInset(0) }
             }
@@ -518,6 +525,7 @@ struct HeaderTurn: Equatable {
 /// its Q-badge and prompt, then where it is among the turns. The prompt gives way first.
 struct TurnCrumb: View {
     let turn: HeaderTurn
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         HStack(spacing: 5) {
@@ -525,16 +533,26 @@ struct TurnCrumb: View {
                 .webText(10.5, 700)
                 .foregroundStyle(AppTheme.textOnPrimary)
                 .padding(.horizontal, 5)
-                .frame(height: 16)
+                .frame(minHeight: 16)
                 .background(AppTheme.primaryFill)
                 .clipShape(Capsule())
+                .contentShape(.accessibility, Capsule())
                 .fixedSize()
-            WebTruncatedLine(turn.prompt)
-                .webText(12)
-                .layoutPriority(-1)
+            // Larger text leaves the prompt out: a prompt can run to pages, and wrapped whole in
+            // the floating header it would cover the conversation. The turn's prompt is on the
+            // page, and every prompt is in the Outline the pill opens. The pill is one button that
+            // VoiceOver reads by its own label, so the prompt here is only its picture.
+            if !dynamicTypeSize.isLargerThanDefault {
+                WebTruncatedLine(turn.prompt)
+                    .webText(12)
+                    .webTextAccessibilityFrame()
+                    .layoutPriority(-1)
+                    .accessibilityDecoration()
+            }
             Text("\(turn.position) / \(turn.count)")
                 .webText(12)
                 .foregroundStyle(AppTheme.textMuted)
+                .webTextAccessibilityFrame()
                 .fixedSize()
         }
         .accessibilityElement(children: .combine)
@@ -616,7 +634,9 @@ private struct StickyViewportBottom: ViewModifier {
         if isActive {
             content
                 .background(alignment: .bottom) {
-                    AppTheme.background.frame(height: 40).offset(y: 40)
+                    // Reaches 1pt up behind the editor: at a fractional offset, two edges that only
+                    // meet leave a row of the turns behind showing through.
+                    AppTheme.background.frame(height: 41).offset(y: 40)
                 }
                 .visualEffect { view, proxy in
                     let frame = proxy.frame(in: .scrollView(axis: .vertical))
@@ -656,7 +676,7 @@ struct ResolvedRequestView: View {
                     .padding(.trailing, 40)
                 CopyToClipboardButton(content: block.prompt, accessibilityLabel: L("common.textContainer.copyPrompt"), style: .turn)
             }
-            .frame(height: 32)
+            .webFrame(height: 32)
             .padding(.bottom, 8)
 
             ReaderFriendlyMarkdownView(text: block.prompt, options: .init(capitalizeFirstLetter: true, tightFirstHeading: false, turnTextSize: 17))
@@ -669,6 +689,7 @@ struct ResolvedRequestView: View {
                 Text(ServerDate.dateTime(sentAt))
                     .webText(12, lineHeight: 16.8)
                     .foregroundStyle(AppTheme.textMuted)
+                    .webTextAccessibilityFrame()
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.top, 6)
             }
@@ -696,9 +717,10 @@ struct NewChatProjectHint: View {
     let name: String
     /// The whole page's height, down to the keyboard while it is open.
     let pageHeight: CGFloat
+    @Environment(\.mobileHeaderInset) private var headerInset
 
     var body: some View {
-        NewChatHintLayout(pageHeight: pageHeight) {
+        NewChatHintLayout(pageHeight: pageHeight, headerInset: headerInset) {
             ViewThatFits(in: .vertical) {
                 Text(L("conversation.conversationHeader.newChatInProjectHint", ["name": name]))
                     .webText(15, lineHeight: 22.5)
@@ -719,6 +741,7 @@ struct NewChatProjectHint: View {
 /// would reach under the header or into the composer, it centres in the room below the header.
 struct NewChatHintLayout: Layout {
     var pageHeight: CGFloat
+    var headerInset: CGFloat = mobileHeaderHeight
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         proposal.replacingUnspecifiedDimensions()
@@ -726,11 +749,11 @@ struct NewChatHintLayout: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard let hint = subviews.first else { return }
-        let room = ProposedViewSize(width: bounds.width, height: max(0, bounds.height - mobileHeaderHeight))
+        let room = ProposedViewSize(width: bounds.width, height: max(0, bounds.height - headerInset))
         let height = hint.sizeThatFits(room).height
         let midY = Self.midY(
             pageMiddle: bounds.minY + pageHeight / 2,
-            top: bounds.minY + mobileHeaderHeight,
+            top: bounds.minY + headerInset,
             bottom: bounds.maxY,
             hintHeight: height
         )
@@ -744,4 +767,25 @@ struct NewChatHintLayout: Layout {
     }
 }
 
+/// A capsule around one line of text. Text larger than the default size can wrap onto more lines,
+/// and a capsule's round ends would then cut into them, so its corners stop at `cornerRadius`.
+struct WrappingPillShape: InsettableShape {
+    let wraps: Bool
+    var cornerRadius: CGFloat = 14
+    private var inset: CGFloat = 0
 
+    init(wraps: Bool) {
+        self.wraps = wraps
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let box = rect.insetBy(dx: inset, dy: inset)
+        return wraps ? RoundedRectangle(cornerRadius: max(0, cornerRadius - inset)).path(in: box) : Capsule().path(in: box)
+    }
+
+    func inset(by amount: CGFloat) -> WrappingPillShape {
+        var shape = self
+        shape.inset += amount
+        return shape
+    }
+}

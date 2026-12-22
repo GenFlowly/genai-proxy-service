@@ -150,7 +150,8 @@ final class AgentsListUITests: XCTestCase {
         let toggle = app.buttons["agent-tile-toggle-\(Self.hundredSteps)"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 10))
         XCTAssertEqual(toggle.value as? String, "Intake → +97 steps → Writer ↻8 → Final check → End")
-        XCTAssertLessThan(toggle.frame.height, 24, "the collapsed path wraps")
+        // One line, under 24pt, plus the 15pt above and below that make the toggle a 44pt target.
+        XCTAssertLessThan(toggle.frame.height, 24 + 30, "the collapsed path wraps")
         XCTAssertEqual(app.staticTexts["agent-tile-usage-\(Self.hundredSteps)"].label, "100 steps · Never used")
 
         toggle.tap()

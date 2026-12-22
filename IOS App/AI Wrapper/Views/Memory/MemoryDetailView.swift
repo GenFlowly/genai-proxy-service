@@ -512,6 +512,7 @@ struct NewMemoryView: View {
     @EnvironmentObject var router: AppRouter
     @EnvironmentObject var memories: MemoriesStore
     @EnvironmentObject var toasts: ToastCenter
+    @Environment(\.mobileHeaderInset) private var headerInset
 
     @State private var whereKey: String
     @State private var kind: MemoryKind
@@ -585,7 +586,7 @@ struct NewMemoryView: View {
                         .id(Self.actionsId)
                     }
                     .padding(.horizontal, 12)
-                    .padding(.top, mobileHeaderHeight + 16)
+                    .padding(.top, headerInset + 16)
                     .padding(.bottom, 28)
                 }
                 .scrollDismissesKeyboard(.interactively)

@@ -78,22 +78,28 @@ extension UsageDateRange {
 /// presets, then the From and To fields, each with its label in a bar above the date.
 struct UsageRangePanel: View {
     @Binding var range: UsageDateRange
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
+        // At the accessibility sizes the presets go one above the other: side by side, a third of
+        // the width leaves each label a word a line.
+        let presets = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
         SettingsCard {
             VStack(spacing: 10) {
-                HStack(spacing: 2) {
+                presets {
                     ForEach(UsageDateRange.presets, id: \.id) { preset in
                         let isOn = UsageDateRange.trailing(days: preset.days) == range
                         Button { range = .trailing(days: preset.days) } label: {
                             Text(L(preset.labelKey))
                                 .webText(12.5, 500)
                                 .foregroundStyle(isOn ? AppTheme.textPrimary : AppTheme.textMuted)
-                                .lineLimit(1)
+                                .webLineLimit(1)
                                 .padding(.horizontal, 6)
+                                .padding(.vertical, dynamicTypeSize.isLargerThanDefault ? 4 : 0)
                                 .frame(maxWidth: .infinity)
-                                .frame(height: 28)
+                                .webFrame(height: 28)
                                 .background(isOn ? AppTheme.surface : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                                .compositingGroup()
                                 .shadow(color: isOn ? .black.opacity(0.08) : .clear, radius: 1, y: 1)
                                 .contentShape(Rectangle())
                         }
@@ -154,6 +160,7 @@ private struct UsageDateField: View {
                 Text(label)
                     .webText(12, 500)
                     .foregroundStyle(AppTheme.textPrimary)
+                    .webTextAccessibilityFrame()
                     .padding(.horizontal, 12)
                     .frame(maxWidth: .infinity, minHeight: 27, alignment: .leading)
                     .background(AppTheme.surfaceInset)
@@ -163,20 +170,22 @@ private struct UsageDateField: View {
                     Text(UsageDateRange.date(value).map { Self.display.string(from: $0) } ?? value)
                         .webText(15)
                         .foregroundStyle(AppTheme.textPrimary)
-                        .lineLimit(1)
+                        .webTextAccessibilityFrame()
+                        .webLineLimit(1)
                     Spacer(minLength: 0)
                     CalendarPickerIndicator()
                         .fill(AppTheme.textPrimary, style: FillStyle(eoFill: true))
                         .frame(width: 15, height: 15)
                 }
                 .padding(.horizontal, 12)
-                .frame(height: 44)
+                .webFrame(height: 44)
             }
             .padding(1)
             .background(AppTheme.surface)
             .clipShape(RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(AppTheme.border, lineWidth: 1))
             .contentShape(Rectangle())
+            .contentShape(.accessibility, RoundedRectangle(cornerRadius: 10))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)

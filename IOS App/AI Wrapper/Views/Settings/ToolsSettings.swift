@@ -51,6 +51,7 @@ struct SettingsChip: View {
         WebTruncatedLine(text)
             .webText(12, 500)
             .foregroundStyle(foreground)
+            .webTextAccessibilityFrame()
             .padding(.horizontal, 9.6)
             .padding(.vertical, 2.4)
             .background(background)

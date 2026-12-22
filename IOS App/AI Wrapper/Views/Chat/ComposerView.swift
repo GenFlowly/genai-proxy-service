@@ -25,6 +25,7 @@ struct ComposerView: View {
     @EnvironmentObject var conversation: ConversationStore
     @EnvironmentObject var toasts: ToastCenter
     @Environment(\.chatScreenHeight) private var chatScreenHeight
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let blockId: String
     /// Selection-asks always land in the trailing draft block.
@@ -43,6 +44,8 @@ struct ComposerView: View {
     @State private var saveTask: Task<Void, Never>?
     /// The text's own height, which grows the editor.
     @State private var textHeight: CGFloat = 0
+    /// The placeholder's height: larger text wraps it onto more lines, and the empty editor grows to hold them.
+    @State private var placeholderHeight: CGFloat = 0
 
     private var hasAnyValidApiKey: Bool { auth.aiVendorAPIKeyStatusList.contains { $0.isAPIKeyValid == true } }
     /// The editor shows while the turn above it generates, but its prompt can only go once that
@@ -75,8 +78,9 @@ struct ComposerView: View {
     }
 
     private var textViewHeight: CGFloat {
-        if isIdle { return ComposerStyle.lineHeight }
-        return Self.textViewHeight(textHeight: textHeight, lineHeight: ComposerStyle.lineHeight, screenHeight: chatScreenHeight)
+        let placeholder = draft.isEmpty ? placeholderHeight : 0
+        if isIdle { return Self.textViewHeight(textHeight: placeholder, lineHeight: ComposerStyle.lineHeight, screenHeight: chatScreenHeight) }
+        return Self.textViewHeight(textHeight: max(textHeight, placeholder), lineHeight: ComposerStyle.lineHeight, screenHeight: chatScreenHeight)
     }
 
     /// `.composerFocused`'s 3px glow around the box.
@@ -106,6 +110,10 @@ struct ComposerView: View {
         }
         .padding(8)
         .background(AppTheme.background)
+        // Named for the accessibility audit walk, which sets aside the contrast of text scrolled
+        // under the editor stuck to the bottom of the page (`AuditFilter.trailingEditors`).
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("composer")
         .onAppear(perform: restoreDraft)
         .onChange(of: conversation.focusDraftRequest) { _, _ in takeDraftFocus() }
         .onChange(of: conversation.putAwayDraftRequest) { _, _ in
@@ -150,20 +158,34 @@ struct ComposerView: View {
                     .webText(mono: ComposerStyle.size, lineHeight: 33.6)
                     .foregroundStyle(AppTheme.textMuted)
                     .padding(.leading, Self.textInsets.left)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { placeholderHeight = $0 }
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
         }
     }
 
-    private var controls: some View {
-        HStack(spacing: 8) {
-            instructionChip
-            Spacer(minLength: 0)
-            attachButton
-            sendButton
+    /// At the accessibility sizes the instruction chip takes a row of its own, above the buttons:
+    /// beside them, its longest word runs past the screen's edge and widens the whole page.
+    @ViewBuilder private var controls: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 6) {
+                instructionChip
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    attachButton
+                    sendButton
+                }
+            }
+        } else {
+            HStack(spacing: 8) {
+                instructionChip
+                Spacer(minLength: 0)
+                attachButton
+                sendButton
+            }
+            .frame(minHeight: Self.controlsHeight)
         }
-        .frame(height: Self.controlsHeight)
     }
 
     /// Latest version of the instruction loaded into this conversation.
@@ -189,7 +211,7 @@ struct ComposerView: View {
             }
             .foregroundStyle(color)
             .padding(.horizontal, 12)
-            .frame(height: 36)
+            .frame(minHeight: 36)
             .background(instruction == nil ? Color.clear : AppTheme.surfaceInset)
             .clipShape(Capsule())
             .overlay {
@@ -290,9 +312,9 @@ struct ComposerView: View {
     private func removeButton(_ attachment: PendingAttachment) -> some View {
         Button { pending.removeAll { $0.id == attachment.id } } label: {
             Text("×")
-                .font(.system(size: 12))
+                .font(DSFont.emoji(12))
                 .foregroundStyle(.white)
-                .frame(width: 18, height: 18)
+                .frame(width: DSFont.scaledSize(18), height: DSFont.scaledSize(18))
                 .background(.black.opacity(0.6))
                 .clipShape(Circle())
         }

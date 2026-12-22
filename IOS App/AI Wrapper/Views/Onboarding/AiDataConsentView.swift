@@ -60,6 +60,7 @@ struct AiDataConsentRows: View {
 /// the sharing there is no app to fall back to.
 struct AiDataConsentView: View {
     @EnvironmentObject var auth: AuthStore
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var saving = false
     @State private var error: String?
@@ -136,6 +137,8 @@ struct AiDataConsentView: View {
                 Text(L("aiDataConsent.agree"))
                     .webText(16, 500)
                     .foregroundStyle(saving ? AppTheme.textDisabled : AppTheme.textOnPrimary)
+                    // Larger text wraps the label, its lines centered in the button.
+                    .multilineTextAlignment(dynamicTypeSize.isLargerThanDefault ? .center : .leading)
                     .frame(maxWidth: .infinity, minHeight: 50)
                     .background(saving ? AppTheme.surfaceInset : AppTheme.primaryFill)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -148,6 +151,7 @@ struct AiDataConsentView: View {
                 Text(L("aiDataConsent.decline"))
                     .webText(15, 500)
                     .foregroundStyle(saving ? AppTheme.textDisabled : AppTheme.primary)
+                    .multilineTextAlignment(dynamicTypeSize.isLargerThanDefault ? .center : .leading)
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .contentShape(Rectangle())
             }

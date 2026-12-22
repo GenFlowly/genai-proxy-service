@@ -131,14 +131,16 @@ struct StatusPill: View {
         Text(text)
             .webText(11, 500, lineHeight: 11)
             .foregroundStyle(foreground)
-            .lineLimit(1)
-            .fixedSize()
+            .webTextAccessibilityFrame()
+            .webLineLimit(1)
             .padding(.horizontal, 9)
-            .frame(height: 20)
-            .background(background, in: Capsule())
+            .padding(.vertical, 4.5)
+            .frame(minHeight: 20)
+            // The 20pt pill's capsule, which keeps its corners once larger text wraps it onto more lines.
+            .background(background, in: RoundedRectangle(cornerRadius: 10))
             .overlay {
                 if kind == .neutral || kind == .unset {
-                    Capsule().strokeBorder(AppTheme.border, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 10).strokeBorder(AppTheme.border, lineWidth: 1)
                 }
             }
     }
@@ -154,8 +156,8 @@ struct StatusPill: View {
 
     private var background: Color {
         switch kind {
-        case .ok: return AppTheme.success.opacity(0.14)
-        case .warn: return AppTheme.danger.opacity(0.12)
+        case .ok: return AppTheme.successSubtle
+        case .warn: return AppTheme.dangerSubtle
         case .locked: return AppTheme.surfaceInset
         case .neutral, .unset: return .clear
         }
@@ -200,7 +202,8 @@ struct SettingsCard<Pills: View, Content: View>: View {
         VStack(alignment: .leading, spacing: 4) {
             WrapRow(spacing: 8, lineSpacing: 4) {
                 if let icon {
-                    WebIcon(name: icon, size: 14, color: danger ? AppTheme.danger : AppTheme.textMuted)
+                    // Sized as the title beside it.
+                    WebIcon(name: icon, size: DSFont.scaledSize(14), color: danger ? AppTheme.danger : AppTheme.textMuted)
                 }
                 Text(title)
                     .webText(13, 500, lineHeight: 16.9)
@@ -233,18 +236,30 @@ extension SettingsCard where Pills == EmptyView {
 // MARK: - SettingsRow / ToggleRow (SettingsRow.tsx, ToggleRow.tsx)
 
 /// A label with an optional description and an action. At phone width an action that should
-/// stack (buttons) sits under the text at full width; switches and links stay on the right.
-/// `separated` draws the hairline a row gets after another row.
+/// stack (buttons) sits under the text at full width; switches and links stay on the right, and
+/// at the accessibility sizes a link goes under the text too. `separated` draws the hairline a
+/// row gets after another row.
 struct SettingsRow<Action: View, Extra: View>: View {
     let label: String
     var description: String?
+    /// What VoiceOver reads for a description shown raw, such as a model id.
+    var spokenDescription: String?
     var mutedLabel = false
     var stack = true
     var separated = false
+    /// A switch, which stays beside its label at every text size.
+    var compactAction = false
     @ViewBuilder var action: Action
     @ViewBuilder var extra: Extra
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
+        // At the accessibility sizes a link goes under its label: beside it, the link's words
+        // leave the label a few letters a line.
+        let besideLayout = dynamicTypeSize.isAccessibilitySize && !compactAction
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 14))
         Group {
             if stack && Action.self != EmptyView.self {
                 VStack(alignment: .leading, spacing: 10) {
@@ -252,7 +267,7 @@ struct SettingsRow<Action: View, Extra: View>: View {
                     action.frame(maxWidth: .infinity)
                 }
             } else {
-                HStack(alignment: .center, spacing: 14) {
+                besideLayout {
                     text.frame(maxWidth: .infinity, alignment: .leading)
                     if Action.self != EmptyView.self {
                         HStack(spacing: 8) { action }.fixedSize()
@@ -281,6 +296,7 @@ struct SettingsRow<Action: View, Extra: View>: View {
                 Text(description)
                     .webText(13, lineHeight: 18.85)
                     .foregroundStyle(AppTheme.textMuted)
+                    .accessibilityLabel(spokenDescription ?? description)
             }
             if Extra.self != EmptyView.self { extra }
         }
@@ -288,8 +304,8 @@ struct SettingsRow<Action: View, Extra: View>: View {
 }
 
 extension SettingsRow where Extra == EmptyView {
-    init(label: String, description: String? = nil, mutedLabel: Bool = false, stack: Bool = true, separated: Bool = false, @ViewBuilder action: () -> Action) {
-        self.init(label: label, description: description, mutedLabel: mutedLabel, stack: stack, separated: separated, action: action, extra: { EmptyView() })
+    init(label: String, description: String? = nil, spokenDescription: String? = nil, mutedLabel: Bool = false, stack: Bool = true, separated: Bool = false, compactAction: Bool = false, @ViewBuilder action: () -> Action) {
+        self.init(label: label, description: description, spokenDescription: spokenDescription, mutedLabel: mutedLabel, stack: stack, separated: separated, compactAction: compactAction, action: action, extra: { EmptyView() })
     }
 }
 
@@ -299,7 +315,8 @@ extension SettingsRow where Action == EmptyView, Extra == EmptyView {
     }
 }
 
-/// The library Switch as a control: WebSwitch's track and thumb in a button.
+/// The library Switch as a control: WebSwitch's track and thumb in a button. The 32 by 18 track
+/// takes touches across 44 by 44 without moving anything around it.
 struct SettingsSwitch: View {
     let isOn: Bool
     var disabled = false
@@ -309,8 +326,13 @@ struct SettingsSwitch: View {
     var body: some View {
         Button { onChange(!isOn) } label: {
             WebSwitch(isOn: isOn)
+                .padding(.vertical, 13)
+                .padding(.horizontal, 6)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .padding(.vertical, -13)
+        .padding(.horizontal, -6)
         .disabled(disabled)
         .opacity(disabled ? 0.5 : 1)
         .accessibilityLabel(label)
@@ -328,7 +350,7 @@ struct ToggleRow: View {
     let onChange: (Bool) -> Void
 
     var body: some View {
-        SettingsRow(label: label, description: description, stack: false, separated: separated) {
+        SettingsRow(label: label, description: description, stack: false, separated: separated, compactAction: true) {
             SettingsSwitch(isOn: isOn, disabled: disabled, label: label, onChange: onChange)
                 .accessibilityIdentifier(identifier ?? "")
         }
@@ -398,6 +420,7 @@ struct InfoDrawer: View {
     let onClose: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// How far a swipe has pulled the panel back toward the right edge.
     @State private var dragOffset: CGFloat = 0
 
@@ -445,6 +468,22 @@ struct InfoDrawer: View {
     }
 
     private func panel(width: CGFloat) -> some View {
+        // Scrolls once larger text makes the cards taller than the screen.
+        ScrollView {
+            panelContent
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(width: width)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(AppTheme.background.ignoresSafeArea())
+        .compositingGroup()
+        .shadow(color: .black.opacity(0.25), radius: 12, x: -8)
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityIdentifier("settings-info-drawer")
+    }
+
+    private var panelContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Button(action: onClose) {
@@ -452,6 +491,7 @@ struct InfoDrawer: View {
                         .frame(width: 40, height: 40)
                         .background(AppTheme.surface, in: Circle())
                         .overlay(Circle().strokeBorder(AppTheme.border, lineWidth: 1))
+                        .compositingGroup()
                         .shadow(color: .black.opacity(0.4), radius: 3, y: 4)
                 }
                 .buttonStyle(WebPressStyle())
@@ -466,11 +506,16 @@ struct InfoDrawer: View {
                         .webText(11, lineHeight: 12.65)
                         .foregroundStyle(AppTheme.textMuted)
                 }
-                .lineLimit(1)
+                .webLineLimit(1)
+                // Larger text wraps the lines, centered in the pill.
+                .multilineTextAlignment(dynamicTypeSize.isLargerThanDefault ? .center : .leading)
                 .padding(.horizontal, 18)
-                .frame(height: 40)
-                .background(AppTheme.surface, in: Capsule())
-                .overlay(Capsule().strokeBorder(AppTheme.border, lineWidth: 1))
+                .padding(.vertical, dynamicTypeSize.isLargerThanDefault ? 6 : 0)
+                .webFrame(height: 40)
+                // The 40pt pill's capsule, which keeps its corners once larger text makes it taller.
+                .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 20))
+                .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(AppTheme.border, lineWidth: 1))
+                .compositingGroup()
                 .shadow(color: .black.opacity(0.4), radius: 3, y: 4)
                 Spacer(minLength: 0)
                 Color.clear.frame(width: 40, height: 40)
@@ -483,18 +528,10 @@ struct InfoDrawer: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .frame(maxWidth: .infinity)
-            Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)
         .padding(.top, 8)
         .padding(.bottom, 20)
-        .frame(width: width)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(AppTheme.background.ignoresSafeArea())
-        .shadow(color: .black.opacity(0.25), radius: 12, x: -8)
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isModal)
-        .accessibilityIdentifier("settings-info-drawer")
     }
 }
 
@@ -510,19 +547,24 @@ struct StatTile: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label.uppercased())
                 .webText(11, 600)
-                .kerning(0.66)
+                // Tracking, which spaces the letters as kerning does: Apple's audit reports kerned
+                // text under a line limit as clipped at larger sizes, whatever room it has.
+                .tracking(0.66)
                 .foregroundStyle(AppTheme.textMuted)
-                .lineLimit(1)
+                .webTextAccessibilityFrame()
+                .webLineLimit(1)
             Text(value)
                 .webText(20, 500, lineHeight: 25)
                 .monospacedDigit()
                 .foregroundStyle(AppTheme.textPrimary)
-                .lineLimit(1)
+                .webTextAccessibilityFrame()
+                .webLineLimit(1)
                 .truncationMode(.tail)
             if let sub {
                 Text(sub)
                     .webText(12)
                     .foregroundStyle(AppTheme.textMuted)
+                    .webTextAccessibilityFrame()
             }
         }
         .padding(.horizontal, 14)
@@ -531,27 +573,65 @@ struct StatTile: View {
         .background(AppTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.border, lineWidth: 1))
+        .contentShape(.accessibility, RoundedRectangle(cornerRadius: 8))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(identifier ?? "")
     }
 }
 
-/// Two tiles per row, as the phone grid lays them out (GridCol span 6, 8pt gaps).
+/// Two tiles per row, as the phone grid lays them out (GridCol span 6, 8pt gaps). At the
+/// accessibility sizes each tile has a row of its own: half the width would leave a value a few
+/// digits a line.
 struct StatTileGrid: View {
     let tiles: [(label: String, value: String, id: String)]
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        let rows = stride(from: 0, to: tiles.count, by: 2).map { Array(tiles[$0..<min($0 + 2, tiles.count)]) }
-        VStack(spacing: 8) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                HStack(spacing: 8) {
-                    ForEach(row, id: \.id) { tile in
-                        StatTile(label: tile.label, value: tile.value, identifier: tile.id)
-                    }
-                    if row.count == 1 { Color.clear.frame(maxWidth: .infinity) }
-                }
-                .fixedSize(horizontal: false, vertical: true)
+        TileRows(columns: dynamicTypeSize.isAccessibilitySize ? 1 : 2, spacing: 8) {
+            ForEach(tiles, id: \.id) { tile in
+                StatTile(label: tile.label, value: tile.value, identifier: tile.id)
             }
+        }
+    }
+}
+
+/// Views in rows of `columns` equal columns, each as tall as the tallest in its row. A change of
+/// `columns` moves the views rather than replacing them.
+private struct TileRows: Layout {
+    var columns: Int
+    var spacing: CGFloat
+
+    private func rows(_ count: Int) -> [Range<Int>] {
+        stride(from: 0, to: count, by: columns).map { $0..<min($0 + columns, count) }
+    }
+
+    private func columnWidth(_ width: CGFloat) -> CGFloat {
+        (width - spacing * CGFloat(columns - 1)) / CGFloat(columns)
+    }
+
+    private func rowHeights(_ subviews: Subviews, column: CGFloat) -> [CGFloat] {
+        rows(subviews.count).map { row in
+            row.map { subviews[$0].sizeThatFits(ProposedViewSize(width: column, height: nil)).height }.max() ?? 0
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.replacingUnspecifiedDimensions().width
+        let heights = rowHeights(subviews, column: columnWidth(width))
+        return CGSize(width: width, height: heights.reduce(0, +) + spacing * CGFloat(max(heights.count - 1, 0)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let column = columnWidth(bounds.width)
+        var y = bounds.minY
+        for (row, height) in zip(rows(subviews.count), rowHeights(subviews, column: column)) {
+            for (offset, index) in row.enumerated() {
+                subviews[index].place(
+                    at: CGPoint(x: bounds.minX + CGFloat(offset) * (column + spacing), y: y),
+                    proposal: ProposedViewSize(width: column, height: height)
+                )
+            }
+            y += height + spacing
         }
     }
 }
@@ -627,8 +707,11 @@ struct SettingsTable: View {
                         cellText(cell, column: index, width: widths[index], font: Self.footerFont, color: AppTheme.textPrimary)
                     }
                 }
-                .frame(height: lineHeight(Self.footerFont) + 18 + 1, alignment: .bottom)
+                // `td` padding: 9 above and below the line, under the 1pt top border.
+                .padding(.top, 1)
+                .frame(height: lineHeight(Self.footerFont) + 18 + 1)
                 .overlay(alignment: .top) { Rectangle().fill(AppTheme.border).frame(height: 1) }
+                .accessibilityElement(children: .combine)
             }
         }
         .frame(minWidth: available, alignment: .leading)
@@ -641,6 +724,7 @@ struct SettingsTable: View {
                     .modifier(WebFontModifier(uiFont: Self.headerFont))
                     .kerning(0.44)
                     .foregroundStyle(AppTheme.textMuted)
+                    .webTextAccessibilityFrame()
                     .multilineTextAlignment(column.numeric ? .trailing : .leading)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
@@ -675,6 +759,7 @@ struct SettingsTable: View {
             .modifier(WebFontModifier(uiFont: font))
             .monospacedDigit()
             .foregroundStyle(color)
+            .webTextAccessibilityFrame()
             .lineLimit(1)
             .fixedSize()
             .padding(.horizontal, 12)
@@ -761,6 +846,8 @@ struct BarChartPoint: Identifiable, Equatable {
 
 /// Cost per day (or week): the web chart's geometry exactly — 50pt for the axis on the left,
 /// three gridlines, the tallest bar labelled, up to six axis labels. Touch a bar for its tooltip.
+/// Above the default text size the margins make room for the larger labels, the chart grows by as
+/// much so the plot keeps its height, and the day labels thin out to what fits side by side.
 struct UsageBarChart: View {
     let points: [BarChartPoint]
     let formatValue: (Double) -> String
@@ -769,12 +856,20 @@ struct UsageBarChart: View {
 
     @State private var active: Int?
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private static let margin = (top: CGFloat(18), right: CGFloat(6), bottom: CGFloat(24), left: CGFloat(50))
     private static var axisFont: UIFont { DSFont.ui(10) }
     private static var labelFont: UIFont { DSFont.ui(10, weight: 500) }
     private static var tooltipTitleFont: UIFont { DSFont.ui(11, weight: 500) }
     private static var tooltipDetailFont: UIFont { DSFont.ui(11) }
+
+    private struct Margins {
+        var top: CGFloat
+        var right: CGFloat
+        var bottom: CGFloat
+        var left: CGFloat
+    }
 
     static func niceMax(_ max: Double) -> Double {
         guard max > 0 else { return 1 }
@@ -784,20 +879,43 @@ struct UsageBarChart: View {
         return step * 2
     }
 
-    var body: some View {
-        GeometryReader { proxy in
-            chart(width: proxy.size.width)
+    private static func textWidth(_ text: String, _ font: UIFont) -> CGFloat {
+        (text as NSString).size(withAttributes: [.font: font]).width
+    }
+
+    /// The web's margins, or with `grows` as much more as the larger labels need.
+    private func margins(grows: Bool) -> Margins {
+        let web = Self.margin
+        guard grows, let maxValue = points.map(\.value).max() else {
+            return Margins(top: web.top, right: web.right, bottom: web.bottom, left: web.left)
         }
-        .frame(height: height)
+        let top = Self.niceMax(maxValue)
+        let axisWidth = [0.0, 0.5, 1.0].map { Self.textWidth(formatValue(top * $0), Self.axisFont) }.max() ?? 0
+        return Margins(
+            top: max(web.top, Self.labelFont.lineHeight + 6),
+            right: web.right,
+            bottom: max(web.bottom, Self.axisFont.lineHeight + 8),
+            left: max(web.left, axisWidth.rounded(.up) + 8)
+        )
+    }
+
+    var body: some View {
+        let grows = dynamicTypeSize.isLargerThanDefault
+        let m = margins(grows: grows)
+        let chartHeight = height + (m.top - Self.margin.top) + (m.bottom - Self.margin.bottom)
+        GeometryReader { proxy in
+            chart(width: proxy.size.width, height: chartHeight, m: m, grows: grows)
+        }
+        .frame(height: chartHeight)
+        .contentShape(.accessibility, Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityTitle)
         .accessibilityValue(points.map { "\($0.tooltipTitle): \(formatValue($0.value))" }.joined(separator: ", "))
     }
 
     @ViewBuilder
-    private func chart(width: CGFloat) -> some View {
+    private func chart(width: CGFloat, height: CGFloat, m: Margins, grows: Bool) -> some View {
         if !points.isEmpty {
-            let m = Self.margin
             let plotWidth = max(width - m.left - m.right, 40)
             let plotHeight = height - m.top - m.bottom
             let baseline = m.top + plotHeight
@@ -805,9 +923,15 @@ struct UsageBarChart: View {
             let top = Self.niceMax(maxValue)
             let slot = plotWidth / CGFloat(points.count)
             let barWidth = max(min(16, slot * 0.6), 2)
-            let labelEvery = Int((Double(points.count) / 6).rounded(.up))
+            let labelEvery = Self.labelEvery(points, plotWidth: plotWidth, grows: grows)
             let maxIndex = points.firstIndex { $0.value == maxValue } ?? 0
             let yFor = { (value: Double) -> CGFloat in baseline - CGFloat(value / top) * plotHeight }
+            // Larger labels stay inside the chart rather than run past its edges.
+            let inside = { (centre: CGFloat, text: String, font: UIFont) -> CGFloat in
+                guard grows else { return centre }
+                let half = Self.textWidth(text, font) / 2
+                return min(max(centre, half), width - half)
+            }
 
             ZStack(alignment: .topLeading) {
                 Canvas { context, _ in
@@ -842,10 +966,14 @@ struct UsageBarChart: View {
                 ForEach([0.0, 0.5, 1.0], id: \.self) { fraction in
                     let text = formatValue(top * fraction)
                     // `text-anchor: end` at 6pt left of the plot: a long label runs off to the left.
-                    let textWidth = (text as NSString).size(withAttributes: [.font: Self.axisFont]).width
+                    let textWidth = Self.textWidth(text, Self.axisFont)
                     chartText(text, font: Self.axisFont, color: AppTheme.textMuted)
                         .fixedSize()
-                        .position(x: m.left - 6 - textWidth / 2, y: yFor(top * fraction))
+                        // Larger text puts the bottom label above its line, clear of the day labels under it.
+                        .position(
+                            x: m.left - 6 - textWidth / 2,
+                            y: grows && fraction == 0 ? yFor(0) - Self.axisFont.lineHeight / 2 : yFor(top * fraction)
+                        )
                 }
 
                 ForEach(Array(points.enumerated()), id: \.offset) { index, point in
@@ -853,17 +981,24 @@ struct UsageBarChart: View {
                     if index % labelEvery == 0 {
                         chartText(point.axisLabel, font: Self.axisFont, color: AppTheme.textMuted)
                             .fixedSize()
-                            .position(x: centre, y: baseline + 16 - Self.axisFont.capHeight / 2)
+                            .position(
+                                x: inside(centre, point.axisLabel, Self.axisFont),
+                                y: grows ? baseline + m.bottom / 2 : baseline + 16 - Self.axisFont.capHeight / 2
+                            )
                     }
                     if index == maxIndex, maxValue > 0, active == nil {
-                        chartText(formatValue(point.value), font: Self.labelFont, color: AppTheme.textPrimary)
+                        let label = formatValue(point.value)
+                        chartText(label, font: Self.labelFont, color: AppTheme.textPrimary)
                             .fixedSize()
-                            .position(x: centre, y: yFor(point.value) - 6 - Self.labelFont.capHeight / 2)
+                            .position(
+                                x: inside(centre, label, Self.labelFont),
+                                y: grows ? yFor(point.value) - 4 - Self.labelFont.lineHeight / 2 : yFor(point.value) - 6 - Self.labelFont.capHeight / 2
+                            )
                     }
                 }
 
                 if let active, active < points.count {
-                    tooltip(points[active], index: active, width: width, slot: slot, yFor: yFor)
+                    tooltip(points[active], index: active, width: width, slot: slot, m: m, grows: grows, yFor: yFor)
                 }
             }
             .contentShape(Rectangle())
@@ -878,26 +1013,39 @@ struct UsageBarChart: View {
         }
     }
 
+    /// Every how many bars a day is labelled: up to six labels, and with `grows` no more than
+    /// fit side by side.
+    private static func labelEvery(_ points: [BarChartPoint], plotWidth: CGFloat, grows: Bool) -> Int {
+        let every = Int((Double(points.count) / 6).rounded(.up))
+        guard grows else { return every }
+        let widest = points.map { textWidth($0.axisLabel, axisFont) }.max() ?? 0
+        let fitting = max(1, Int(plotWidth / (widest + 8)))
+        return max(every, Int((Double(points.count) / Double(fitting)).rounded(.up)))
+    }
+
     private func chartText(_ text: String, font: UIFont, color: Color) -> some View {
         Text(text)
             .modifier(WebFontModifier(uiFont: font))
             .foregroundStyle(color)
+            .webTextAccessibilityFrame()
             .lineLimit(1)
     }
 
-    private func tooltip(_ point: BarChartPoint, index: Int, width: CGFloat, slot: CGFloat, yFor: (Double) -> CGFloat) -> some View {
-        let m = Self.margin
+    private func tooltip(_ point: BarChartPoint, index: Int, width: CGFloat, slot: CGFloat, m: Margins, grows: Bool, yFor: (Double) -> CGFloat) -> some View {
         let detail = formatValue(point.value) + (point.tooltipDetail.map { " · \($0)" } ?? "")
-        let tooltipWidth = CGFloat(max(point.tooltipTitle.count, detail.count)) * 6.4 + 20
+        // Larger text measures its lines, as wide as the chart at most.
+        let measured = max(Self.textWidth(point.tooltipTitle, Self.tooltipTitleFont), Self.textWidth(detail, Self.tooltipDetailFont)).rounded(.up) + 20
+        let tooltipWidth = grows ? min(measured, width) : CGFloat(max(point.tooltipTitle.count, detail.count)) * 6.4 + 20
+        let tooltipHeight = grows ? (Self.tooltipTitleFont.lineHeight + Self.tooltipDetailFont.lineHeight + 2 + 8).rounded(.up) : 40
         let centre = m.left + slot * CGFloat(index) + slot / 2
-        let x = min(max(centre - tooltipWidth / 2, m.left), width - m.right - tooltipWidth)
-        let y = max(yFor(point.value) - 40 - 8, 0)
+        let x = max(min(max(centre - tooltipWidth / 2, m.left), width - m.right - tooltipWidth), 0)
+        let y = max(yFor(point.value) - tooltipHeight - 8, 0)
         return VStack(alignment: .leading, spacing: 2) {
             chartText(point.tooltipTitle, font: Self.tooltipTitleFont, color: AppTheme.textPrimary)
             chartText(detail, font: Self.tooltipDetailFont, color: AppTheme.textMuted)
         }
         .padding(.horizontal, 10)
-        .frame(width: tooltipWidth, height: 40, alignment: .leading)
+        .frame(width: tooltipWidth, height: tooltipHeight, alignment: .leading)
         .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AppTheme.border, lineWidth: 1))
         .offset(x: x, y: y)

@@ -307,7 +307,7 @@ struct CollapsedVendorBrandName: View {
         Text(String(name.prefix(1)).uppercased())
             .webText(arial: fontSize, bold: true, lineHeight: fontSize)
             .foregroundStyle(AppTheme.textPrimary)
-            .frame(width: size, height: size)
+            .frame(width: DSFont.scaledSize(size), height: DSFont.scaledSize(size))
             .accessibilityLabel(name)
     }
 }
@@ -435,6 +435,14 @@ enum TokenEstimator {
 let mobileHeaderHeight: CGFloat = 56
 
 extension View {
+    /// Names a lazy stack for the accessibility audit walk, as a container VoiceOver can move
+    /// through. Larger text pushes the stack's lower rows off screen, where it takes them down, and
+    /// the walk sets aside what the audit then reports about their text sizes (`AuditFilter`).
+    func lazyStackForAudit(_ name: String) -> some View {
+        accessibilityElement(children: .contain)
+            .accessibilityIdentifier("lazy-stack-\(name)")
+    }
+
     /// The status bar as a browser shows it: an opaque band scrolling content never
     /// shows through.
     func statusBarBand() -> some View {

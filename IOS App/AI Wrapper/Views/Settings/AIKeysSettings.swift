@@ -355,6 +355,7 @@ struct AISettingsView: View {
                     Text(L("settingsPage.aiSettings.addVendorLabel"))
                         .webText(13, 500)
                         .foregroundStyle(AppTheme.textPrimary)
+                        .webTextAccessibilityFrame()
                     InputSelectWithHint(
                         hint: L("settingsPage.aiSettings.addVendorHint"),
                         placeholder: L("settingsPage.aiSettings.addVendorPlaceholder"),

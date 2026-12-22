@@ -69,7 +69,7 @@ struct ThinkingStory: View {
                         .webText(15, 500, lineHeight: 22)
                         .foregroundStyle(AppTheme.textMuted)
                         .opacity(0.7)
-                        .lineLimit(1)
+                        .webLineLimit(1)
                         .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
                         .padding(.bottom, 14)
                 }
@@ -139,6 +139,8 @@ private struct StepRowView: View {
     let onReader: (ReaderPart) -> Void
     let onShowEvidence: (String) -> Void
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     private var looped: Bool {
         row.rounds.count > 1 || row.rounds.contains { !$0.calls.isEmpty || $0.outcome == "tool_calls" }
     }
@@ -191,22 +193,30 @@ private struct StepRowView: View {
         return HStack(alignment: .center, spacing: 8) {
             (title + summary)
                 .webText(showing ? 16 : 15, lineHeight: 22)
-                .lineLimit(showing ? nil : 1)
+                // Folded, one line as the web cuts it; larger text wraps it instead (`webLineLimit`).
+                .lineLimit(showing || dynamicTypeSize.isLargerThanDefault ? nil : 1)
                 .truncationMode(.tail)
                 .multilineTextAlignment(.leading)
+                .webTextAccessibilityFrame()
+                .accessibilityIdentifier("thinking-step-head")
                 .frame(maxWidth: .infinity, alignment: .leading)
             if row.status == .failed {
                 Text(L("conversation.activity.status.failed")).webText(13).foregroundStyle(AppTheme.danger)
+                    .webTextAccessibilityFrame()
             }
             if !time.isEmpty {
                 Text(time).webText(13).monospacedDigit()
                     .foregroundStyle(row.status == .running ? AppTheme.textPrimary : AppTheme.textMuted)
+                    .webTextAccessibilityFrame()
                     .fixedSize()
             }
             if canOpen { Chevron(expanded: open) }
         }
         .frame(minHeight: 22)
         .contentShape(Rectangle())
+        // The texts declare their line boxes, so the row declares its whole box: the button's
+        // frame is the union of the shapes its contents declare.
+        .contentShape(.accessibility, Rectangle())
     }
 
     @ViewBuilder private var detail: some View {
@@ -523,11 +533,11 @@ private struct RoundBlock: View {
                 Text(ActivityFormat.roundWhat(round))
                     .webText(13)
                     .foregroundStyle(AppTheme.textSecondary)
-                    .lineLimit(1)
+                    .webLineLimit(1)
                     .layoutPriority(1)
                 ForEach(ActivityRoundTag.allCases.filter { mark?.tags.contains($0) == true }, id: \.self) { tag in
                     PanelChip(text: L("conversation.activity.round.\(tag.rawValue)"))
-                        .lineLimit(1)
+                        .webLineLimit(1)
                         .accessibilityIdentifier("activity-round-tag-\(tag.rawValue)")
                 }
                 Rectangle().fill(AppTheme.border).frame(minWidth: 12, maxWidth: .infinity).frame(height: 1)
@@ -832,7 +842,7 @@ private struct CodingChip: View {
         Text(text)
             .webText(12, lineHeight: 18)
             .foregroundStyle(failed ? AppTheme.danger : AppTheme.textSecondary)
-            .lineLimit(1)
+            .webLineLimit(1)
             .padding(.horizontal, 6)
             .background(failed ? AppTheme.danger.opacity(0.12) : AppTheme.overlayHover)
             .clipShape(Capsule())
@@ -875,6 +885,7 @@ private struct AnsweredRow: View {
     let attachments: Int
     let open: Bool
     let onToggle: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let cited = view.beats.compactMap { beat -> [ActivitySourceView]? in
@@ -897,12 +908,16 @@ private struct AnsweredRow: View {
                             .foregroundColor(AppTheme.textPrimary)
                          + Text("· " + summary).font(DSFont.roboto(14)).foregroundColor(AppTheme.textMuted))
                             .webText(open ? 16 : 15, lineHeight: 22)
-                            .lineLimit(open ? nil : 1)
+                            .lineLimit(open || dynamicTypeSize.isLargerThanDefault ? nil : 1)
+                            .webTextAccessibilityFrame()
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Chevron(expanded: open)
                     }
                     .frame(minHeight: 22)
                     .contentShape(Rectangle())
+                    // The text declares its line boxes, so the row declares its whole box: the
+                    // button's frame is the union of the shapes its contents declare.
+                    .contentShape(.accessibility, Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("thinking-answered-toggle")
@@ -964,7 +979,7 @@ struct ToolCardView: View {
             HStack(spacing: 8) {
                 Text(call.view.name).webText(15, 600, lineHeight: 20).foregroundStyle(AppTheme.textPrimary).fixedSize()
                 if !line.isEmpty {
-                    Text(line).webText(13, lineHeight: 20).foregroundStyle(AppTheme.textMuted).lineLimit(1)
+                    Text(line).webText(13, lineHeight: 20).foregroundStyle(AppTheme.textMuted).webLineLimit(1)
                 }
                 Spacer(minLength: 0)
                 if !time.isEmpty {
@@ -1149,11 +1164,11 @@ private struct CardSources: View {
                             Text(source.source.displayTitle)
                                 .webText(14, lineHeight: 20)
                                 .foregroundStyle(source.cited == false ? AppTheme.textSecondary : AppTheme.textPrimary)
-                                .lineLimit(1)
+                                .webLineLimit(1)
                                 .truncationMode(.tail)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        Text(source.source.kindLabel ?? source.domain).webText(12).foregroundStyle(AppTheme.textMuted).lineLimit(1)
+                        Text(source.source.kindLabel ?? source.domain).webText(12).foregroundStyle(AppTheme.textMuted).webLineLimit(1)
                             .layoutPriority(-1)
                         if source.cited == true {
                             Text(L("conversation.activity.evidence.citedBadge", ["index": source.source.index]))
@@ -1460,33 +1475,45 @@ struct ActivityTimelineView: View {
                             .offset(x: left)
                             .contentShape(Rectangle())
                             .onTapGesture { picked = picked == index ? nil : index }
-                            .accessibilityElement()
-                            .accessibilityLabel("\(ActivityFormat.laneLabel(segment.lane)) · \(segment.name) · \(ActivityFormat.duration(Int(segment.endMs - segment.startMs)))")
-                            .accessibilityAddTraits(.isButton)
-                            .accessibilityIdentifier("activity-timeline-segment-\(segment.lane.rawValue)")
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 3))
             }
             .frame(height: 10)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(L("conversation.activity.lane.barLabel", ["parts": timeline.legend.map {
-                "\(ActivityFormat.laneLabel($0.lane)) \(ActivityFormat.duration(Int($0.ms)))"
-            }.joined(separator: ", ")]))
+            // The legend below reads the same sequence, and offers each segment's tap as an action.
+            .accessibilityHidden(true)
             FlowLayout(spacing: 8, lineSpacing: 4) {
                 ForEach(Array(timeline.legend.enumerated()), id: \.offset) { index, entry in
-                    if index > 0 { Text("→").webText(12, lineHeight: 16).foregroundStyle(AppTheme.border) }
+                    if index > 0 {
+                        Text("→").webText(12, lineHeight: 16).foregroundStyle(AppTheme.border)
+                            .webTextAccessibilityFrame()
+                            // Named for the accessibility audit walk (`AuditFilter`): decoration
+                            // between the entries, drawn in the web's border colour.
+                            .accessibilityIdentifier("activity-timeline-arrow")
+                    }
                     HStack(spacing: 5) {
                         RoundedRectangle(cornerRadius: 2).fill(AppTheme.lane(entry.lane)).frame(width: 8, height: 8)
                         Text(ActivityFormat.laneLabel(entry.lane)).foregroundStyle(AppTheme.textSecondary)
+                            .webTextAccessibilityFrame()
                         Text(ActivityFormat.duration(Int(entry.ms)) + (entry.running ? "…" : ""))
                             .monospacedDigit()
                             .foregroundStyle(AppTheme.textPrimary)
+                            .webTextAccessibilityFrame()
                     }
                     .webText(12, lineHeight: 16)
                 }
             }
-            .accessibilityHidden(true)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(L("conversation.activity.lane.barLabel", ["parts": timeline.legend.map {
+                "\(ActivityFormat.laneLabel($0.lane)) \(ActivityFormat.duration(Int($0.ms)))"
+            }.joined(separator: ", ")]))
+            .accessibilityActions {
+                ForEach(Array(timeline.segments.enumerated()), id: \.offset) { index, segment in
+                    Button("\(ActivityFormat.laneLabel(segment.lane)) · \(segment.name) · \(ActivityFormat.duration(Int(segment.endMs - segment.startMs)))") {
+                        picked = picked == index ? nil : index
+                    }
+                }
+            }
             .accessibilityIdentifier("activity-timeline-legend")
             if let picked, picked < timeline.segments.count {
                 let segment = timeline.segments[picked]
@@ -1590,7 +1617,7 @@ struct StepReaderSheet: View {
                 }
                 .frame(width: 18, height: 18)
                 .accessibilityHidden(true)
-                Text(title).webText(17, 600, lineHeight: 24).foregroundStyle(AppTheme.textPrimary).lineLimit(1)
+                Text(title).webText(17, 600, lineHeight: 24).foregroundStyle(AppTheme.textPrimary).webLineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityAddTraits(.isHeader)
                 Button(action: onClose) {
@@ -1691,7 +1718,7 @@ struct StepReaderSheet: View {
             HStack(spacing: 12) {
                 Button { if let prev { go(prev.rowIndex, prev.part) } } label: {
                     Text("‹ " + (prev.map { ActivityFormat.rowTitle(rows[$0.rowIndex]) } ?? L("conversation.activity.reader.previous")))
-                        .webText(14).lineLimit(1)
+                        .webText(14).webLineLimit(1)
                         .foregroundStyle(prev == nil ? AppTheme.textDisabled : AppTheme.primary)
                         .frame(minHeight: 44)
                 }
@@ -1700,7 +1727,7 @@ struct StepReaderSheet: View {
                 Spacer(minLength: 0)
                 Button { if let next { go(next.rowIndex, next.part) } } label: {
                     Text((next.map { ActivityFormat.rowTitle(rows[$0.rowIndex]) } ?? L("conversation.activity.reader.next")) + " ›")
-                        .webText(14).lineLimit(1)
+                        .webText(14).webLineLimit(1)
                         .foregroundStyle(next == nil ? AppTheme.textDisabled : AppTheme.primary)
                         .frame(minHeight: 44)
                 }

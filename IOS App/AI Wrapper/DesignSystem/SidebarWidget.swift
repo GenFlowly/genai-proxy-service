@@ -95,6 +95,7 @@ struct SidebarWidget<Actions: View, Content: View>: View {
                     .padding(.leading, 8)
                     .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
                     .contentShape(Rectangle())
+                    .contentShape(.accessibility, Rectangle())
                 }
                 .buttonStyle(WebPressStyle())
                 .accessibilityLabel(title)
@@ -111,7 +112,7 @@ struct SidebarWidget<Actions: View, Content: View>: View {
         }
         .padding(.leading, collapsible ? 0 : 10)
         .padding(.trailing, 6)
-        .frame(height: 34)
+        .webFrame(height: 34)
         .overlay(alignment: .bottom) {
             if isExpanded {
                 Rectangle().fill(AppTheme.borderSubtle).frame(height: 1)
@@ -127,7 +128,8 @@ struct SidebarWidget<Actions: View, Content: View>: View {
             Text(title)
                 .webText(12, 500)
                 .foregroundStyle(AppTheme.textPrimary)
-                .lineLimit(1)
+                .webTextAccessibilityFrame()
+                .webLineLimit(1)
         }
     }
 }

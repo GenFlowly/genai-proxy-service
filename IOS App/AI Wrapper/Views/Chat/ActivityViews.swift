@@ -34,6 +34,7 @@ struct ActivityPanel: View {
     @State private var anchor = TurnClock.Anchor(at: 0, date: Date())
     /// Ticks while live, then holds where it stood when the reply stopped.
     @State private var turnClock = TurnClock()
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     enum Mode { case story, evidence }
 
@@ -199,8 +200,11 @@ struct ActivityPanel: View {
         }
     }
 
+    /// At the accessibility sizes the two tabs go one above the other: side by side, a tab's name
+    /// and count don't fit.
     private func tabs(_ view: ActivityView, steps: Int) -> some View {
-        HStack(spacing: 3) {
+        let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 3)) : AnyLayout(HStackLayout(spacing: 3))
+        return layout {
             tab(L("conversation.activity.view.story"), count: steps, selected: mode == .story) { mode = .story }
                 .accessibilityIdentifier("activity-tab-story")
             tab(L("conversation.activity.view.evidence"), count: view.sourcesFound, selected: mode == .evidence) { mode = .evidence }
@@ -222,6 +226,7 @@ struct ActivityPanel: View {
             .background(selected ? AppTheme.primarySubtle : Color.clear)
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? AppTheme.primary : Color.clear, lineWidth: 1))
+            .contentShape(.accessibility, RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
@@ -294,6 +299,8 @@ private struct CountBadge: View {
             .padding(.horizontal, 6)
             .background(AppTheme.surfaceInset)
             .clipShape(RoundedRectangle(cornerRadius: 8))
+            .contentShape(.accessibility, RoundedRectangle(cornerRadius: 8))
+            .accessibilityIdentifier("activity-tab-count")
     }
 }
 
@@ -310,11 +317,12 @@ private struct ActivityHeader: View {
         let parts = (title: header.title, summary: ActivityFormat.stepsSummary(view, run: run, parts: header.summary))
         Button(action: toggle) {
             HStack(alignment: .top, spacing: 8) {
+                // The mark follows the text size, as the line beside it does.
                 switch view.status {
                 case .live:
-                    PulseDot(size: 8, color: AppTheme.primary).padding(.top, 6)
+                    PulseDot(size: DSFont.scaledSize(8), color: AppTheme.primary).padding(.top, DSFont.scaledSize(6))
                 case .done:
-                    CheckMark(size: 14, lineWidth: 3).foregroundStyle(AppTheme.success).padding(.top, 3)
+                    CheckMark(size: DSFont.scaledSize(14), lineWidth: 3).foregroundStyle(AppTheme.success).padding(.top, DSFont.scaledSize(3))
                 default:
                     EmptyView()
                 }
@@ -362,13 +370,18 @@ struct CheckMark: View {
 private struct ActivityReceipt: View {
     let view: ActivityView
     let run: ThinkingRun
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             let tiles = ActivityFormat.receiptTiles(view)
+            // At the accessibility sizes one tile a row: two to a row, a label such as SEARCHES
+            // breaks inside the word.
+            let row = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: ActivityTile.gridGap)) : AnyLayout(HStackLayout(spacing: ActivityTile.gridGap))
             VStack(spacing: ActivityTile.gridGap) {
                 ForEach([0, 2], id: \.self) { first in
-                    HStack(spacing: ActivityTile.gridGap) {
+                    row {
                         ForEach(tiles[first..<first + 2], id: \.id) { tile in
                             ActivityTile(label: tile.label, value: tile.value, sub: tile.sub, identifier: tile.id)
                         }
@@ -381,11 +394,11 @@ private struct ActivityReceipt: View {
                 ActivityTimelineView(timeline: timeline)
             } else if total > 0 {
                 PhaseBar(phases: view.phases, total: total)
-                    .accessibilityElement()
+                    .accessibilityHidden(true)
+                PhaseLegend(view: view)
                     .accessibilityLabel(L("conversation.activity.phase.barLabel", ["parts": view.phases.map {
                         "\(ActivityFormat.phaseLabel($0.id, view: view)) \(ActivityFormat.duration($0.ms))"
                     }.joined(separator: ", ")]))
-                PhaseLegend(view: view)
             }
         }
         .accessibilityIdentifier("activity-receipt")
@@ -411,18 +424,23 @@ struct ActivityTile: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
+            // Letter spacing as tracking: the same spacing drawn the same, and Apple's audit
+            // reports the label with kerning as clipped text.
             Text(label.uppercased())
                 .webText(11, 600, lineHeight: Self.labelLineHeight)
-                .kerning(0.66)
+                .tracking(0.66)
                 .foregroundStyle(AppTheme.textMuted)
-                .lineLimit(1)
+                .webTextAccessibilityFrame()
+                .webLineLimit(1)
             Text(value)
                 .webText(20, 500, lineHeight: 25)
                 .monospacedDigit()
                 .foregroundStyle(AppTheme.textPrimary)
-                .lineLimit(1)
+                .webTextAccessibilityFrame()
+                .webLineLimit(1)
             if let sub {
                 Text(sub).webText(12, lineHeight: Self.subLineHeight).foregroundStyle(AppTheme.textMuted)
+                    .webTextAccessibilityFrame()
             }
         }
         .padding(Self.padding)
@@ -432,6 +450,7 @@ struct ActivityTile: View {
         .background(Self.fill)
         .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius))
         .overlay(RoundedRectangle(cornerRadius: Self.cornerRadius).strokeBorder(AppTheme.border, lineWidth: Self.borderWidth))
+        .contentShape(.accessibility, RoundedRectangle(cornerRadius: Self.cornerRadius))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(identifier)
     }
@@ -487,7 +506,7 @@ private struct PhaseLegend: View {
                 .webText(11, lineHeight: 15.95)
             }
         }
-        .accessibilityHidden(true)
+        .accessibilityElement(children: .ignore)
     }
 }
 
@@ -542,10 +561,13 @@ struct SiteIcon: View {
     /// A source without a site (a note, a past conversation) shows the icon of what it is.
     var kindIcon: String?
 
+    /// The icon follows the text size, as the source's name beside it does, and its monogram fits it.
+    private var box: CGFloat { DSFont.scaledSize(size) }
+
     var body: some View {
         if training {
-            WebIcon(name: "lucide-brain", size: size, color: AppTheme.textMuted)
-                .frame(width: size, height: size)
+            WebIcon(name: "lucide-brain", size: box, color: AppTheme.textMuted)
+                .frame(width: box, height: box)
                 .accessibilityIdentifier("activity-training-icon")
         } else if let kindIcon {
             WebIcon(name: kindIcon, size: size, color: AppTheme.textMuted)
@@ -560,20 +582,20 @@ struct SiteIcon: View {
         let monogram = Text(ActivityFormat.monogram(activityDomain(url)))
             .font(DSFont.roboto(size * 0.625, 700))
             .foregroundStyle(AppTheme.textPrimary)
-            .frame(width: size, height: size)
+            .frame(width: box, height: box)
             .background(AppTheme.overlayHover)
-            .clipShape(RoundedRectangle(cornerRadius: size / 4))
+            .clipShape(RoundedRectangle(cornerRadius: box / 4))
         if let iconURL = ActivityFormat.usableFavicon(favicon) {
             AsyncImage(url: iconURL) { phase in
                 if let image = phase.image {
                     image.resizable().scaledToFit()
-                        .frame(width: size, height: size)
-                        .clipShape(RoundedRectangle(cornerRadius: size / 4))
+                        .frame(width: box, height: box)
+                        .clipShape(RoundedRectangle(cornerRadius: box / 4))
                 } else {
                     monogram
                 }
             }
-            .frame(width: size, height: size)
+            .frame(width: box, height: box)
         } else {
             monogram
         }
@@ -599,7 +621,7 @@ struct SourceRow: View {
                 SiteIcon(url: source.source.url, favicon: source.source.favicon, training: training, kindIcon: source.source.kindIcon)
                 Text(domain).webText(12).foregroundStyle(AppTheme.textMuted).lineLimit(1).fixedSize()
                 linked {
-                    Text(title).webText(13).foregroundStyle(AppTheme.textPrimary).lineLimit(1).truncationMode(.tail)
+                    Text(title).webText(13).foregroundStyle(AppTheme.textPrimary).webLineLimit(1).truncationMode(.tail)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if source.cited == true { citedBadge }
@@ -608,28 +630,36 @@ struct SourceRow: View {
             .accessibilityIdentifier("activity-source")
         case .ledger:
             let line = [domain, ActivityFormat.sourceDate(source.source.publishedDate), meta].compactMap { $0 }.joined(separator: " · ")
-            HStack(spacing: 10) {
-                if source.cited == true {
-                    linked {
+            let cited = source.cited == true ? L("conversation.activity.evidence.citedBadge", ["index": source.source.index]) : nil
+            // The whole row is the page's link, so it is one target as tall as the row.
+            linked {
+                HStack(spacing: 10) {
+                    if cited != nil {
                         Text("[\(source.source.index)]").webText(11).monospacedDigit()
                             .foregroundStyle(AppTheme.textPrimary)
+                            .webTextAccessibilityFrame()
                             .padding(.horizontal, 6).padding(.vertical, 1)
                             .background(AppTheme.primarySubtle)
                             .clipShape(Capsule())
                             .overlay(Capsule().strokeBorder(AppTheme.primary, lineWidth: 1))
                     }
-                }
-                SiteIcon(url: source.source.url, favicon: source.source.favicon, size: 20, training: training, kindIcon: source.source.kindIcon)
-                VStack(alignment: .leading, spacing: 0) {
-                    linked {
+                    SiteIcon(url: source.source.url, favicon: source.source.favicon, size: 20, training: training, kindIcon: source.source.kindIcon)
+                    VStack(alignment: .leading, spacing: 0) {
                         Text(title).webText(13, lineHeight: 18.85).foregroundStyle(AppTheme.textPrimary)
-                            .lineLimit(1).truncationMode(.tail)
+                            .webLineLimit(1).truncationMode(.tail)
+                        Text(line).webText(11, lineHeight: 15.95).foregroundStyle(AppTheme.textMuted).webLineLimit(1)
                     }
-                    Text(line).webText(11, lineHeight: 15.95).foregroundStyle(AppTheme.textMuted).lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, plain ? 0 : 8)
+                .contentShape(Rectangle())
+                // The badge's text declares its own line box, so the row declares its whole box:
+                // the link's frame is the union of the shapes its contents declare.
+                .contentShape(.accessibility, Rectangle())
+                .accessibilityElement(children: .combine)
             }
-            .padding(.vertical, plain ? 0 : 8)
+            .accessibilityLabel([title, cited].compactMap { $0 }.joined(separator: ", "))
+            .accessibilityValue(line)
             .overlay(alignment: .top) {
                 if !plain { Rectangle().fill(AppTheme.border).frame(height: 1) }
             }
@@ -698,7 +728,7 @@ private struct ActivityEvidence: View {
             if !knowledge.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(L("conversation.activity.evidence.knowledge", ["count": knowledge.count]))
-                        .webText(13, 500).foregroundStyle(AppTheme.textPrimary).lineLimit(1)
+                        .webText(13, 500).foregroundStyle(AppTheme.textPrimary).webLineLimit(1)
                         .padding(.vertical, 6)
                     ForEach(knowledge) { source in
                         SourceRow(source: source, variant: .ledger)
@@ -742,6 +772,7 @@ private struct EvidenceGroupView: View {
     let focused: Bool
     let onShowInStory: (String) -> Void
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showNotCited = false
 
     private enum Row: Identifiable {
@@ -774,14 +805,19 @@ private struct EvidenceGroupView: View {
         if !(shown.isEmpty && notCited.isEmpty && filter != .all) {
             VStack(alignment: .leading, spacing: 0) {
                 Button { onShowInStory(group.beatId) } label: {
-                    HStack(spacing: 8) {
+                    // At the accessibility sizes the step's counts go under its name: beside it,
+                    // the name keeps a few letters a line.
+                    let stacked = dynamicTypeSize.isAccessibilitySize
+                    let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 8))
+                    layout {
                         if stepNumber > 0 {
                             Text(L("conversation.activity.evidence.step", ["n": stepNumber])).webText(11).foregroundStyle(AppTheme.textMuted)
                         }
                         Text(stepTitle ?? beat.map(ActivityFormat.beatTitle) ?? group.stepId)
-                            .webText(13, 500).foregroundStyle(AppTheme.textPrimary).lineLimit(1)
+                            .webText(13, 500).foregroundStyle(AppTheme.textPrimary).webLineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        Text(metaLine).webText(11).foregroundStyle(AppTheme.textMuted).lineLimit(1).fixedSize()
+                        Text(metaLine).webText(11).foregroundStyle(AppTheme.textMuted).webLineLimit(1)
+                            .fixedSize(horizontal: !stacked, vertical: !stacked)
                     }
                     .padding(.vertical, 6)
                     .contentShape(Rectangle())
@@ -838,6 +874,7 @@ private struct EvidenceGroupView: View {
 
 private struct MemorySection: View {
     let view: ActivityView
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var open = false
 
     var body: some View {
@@ -846,10 +883,12 @@ private struct MemorySection: View {
             Button { if total > 0 { open.toggle() } } label: {
                 HStack(spacing: 8) {
                     if total > 0 { Chevron(expanded: open) }
-                    Text(L("conversation.activity.evidence.memory", ["count": total])).webText(13).foregroundStyle(AppTheme.textPrimary)
-                    if total > 0 {
-                        Text(L("conversation.activity.evidence.memorySplit", ["core": view.memoriesCore, "recalled": view.memoriesRecalled]))
-                            .webText(12).foregroundStyle(AppTheme.textMuted)
+                    SectionTitleLine(stacked: dynamicTypeSize.isAccessibilitySize) {
+                        Text(L("conversation.activity.evidence.memory", ["count": total])).webText(13).foregroundStyle(AppTheme.textPrimary)
+                        if total > 0 {
+                            Text(L("conversation.activity.evidence.memorySplit", ["core": view.memoriesCore, "recalled": view.memoriesRecalled]))
+                                .webText(12).foregroundStyle(AppTheme.textMuted)
+                        }
                     }
                 }
             }
@@ -869,6 +908,7 @@ private struct MemorySection: View {
 
 private struct DeveloperSection: View {
     let entries: [ActivityDeveloperEntry]
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var open = false
 
     var body: some View {
@@ -876,8 +916,10 @@ private struct DeveloperSection: View {
             Button { open.toggle() } label: {
                 HStack(spacing: 8) {
                     Chevron(expanded: open)
-                    Text(L("conversation.activity.evidence.developer")).webText(13).foregroundStyle(AppTheme.textPrimary)
-                    Text(L("conversation.activity.evidence.developerSub")).webText(12).foregroundStyle(AppTheme.textMuted)
+                    SectionTitleLine(stacked: dynamicTypeSize.isAccessibilitySize) {
+                        Text(L("conversation.activity.evidence.developer")).webText(13).foregroundStyle(AppTheme.textPrimary)
+                        Text(L("conversation.activity.evidence.developerSub")).webText(12).foregroundStyle(AppTheme.textMuted)
+                    }
                 }
             }
             .buttonStyle(.plain)
@@ -907,5 +949,17 @@ private struct DeveloperSection: View {
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(AppTheme.border, lineWidth: 1))
         }
+    }
+}
+
+/// A section's name and the note beside it, 8 apart. At the accessibility sizes the note goes
+/// under the name: side by side, each keeps a word a line.
+private struct SectionTitleLine<Content: View>: View {
+    let stacked: Bool
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 8))
+        layout { content }
     }
 }

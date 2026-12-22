@@ -51,6 +51,7 @@ struct SettingsSectionPageView: View {
     @EnvironmentObject var auth: AuthStore
     @EnvironmentObject var router: AppRouter
     @ObservedObject private var paygo = PaygoStore.shared
+    @Environment(\.mobileHeaderInset) private var headerInset
     let section: AppRouter.SettingsSection
 
     @StateObject private var dialogs = SettingsDialogCenter()
@@ -70,7 +71,7 @@ struct SettingsSectionPageView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) { content }
                             .padding(.horizontal, 8)
-                            .padding(.top, mobileHeaderHeight + 8)
+                            .padding(.top, headerInset + 8)
                             .padding(.bottom, 20)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -88,7 +89,7 @@ struct SettingsSectionPageView: View {
                     : nil,
                 onMenuClick: router.openPageMenu
             ) {
-                Text(subtitle)
+                Text(subtitle).mobileHeaderSubtitle()
             }
 
             InfoDrawer(isOpen: infoOpen, subtitle: SettingsNav.title(section), items: header.knowledge) { infoOpen = false }
@@ -281,7 +282,8 @@ struct SettingsSidebar: View {
                 WebIcon(name: icon, size: 18, color: state == .plain ? AppTheme.textMuted : AppTheme.primary)
                 Text(label)
                     .sidebarRowText(.menu, active: state != .plain)
-                    .lineLimit(1)
+                    .webTextAccessibilityFrame()
+                    .webLineLimit(1)
                 Spacer(minLength: 0)
                 if let chevron {
                     WebIcon(name: "alt-arrow-right", size: 14, color: AppTheme.textMuted)
@@ -293,6 +295,7 @@ struct SettingsSidebar: View {
             .frame(minHeight: SidebarRowTokens.menu.minHeight)
             .sidebarRowFill(.menu, active: state == .active)
             .contentShape(Rectangle())
+            .contentShape(.accessibility, Rectangle())
         }
         .buttonStyle(SidebarRowPressStyle(.menu))
         .accessibilityIdentifier(identifier)
@@ -303,13 +306,15 @@ struct SettingsSidebar: View {
         return Button { go(page.page) } label: {
             Text(L(page.labelKey))
                 .sidebarRowText(.menu, active: active)
-                .lineLimit(1)
+                .webTextAccessibilityFrame()
+                .webLineLimit(1)
                 .padding(.leading, 12)
                 .padding(.trailing, 10)
                 .frame(minHeight: SidebarRowTokens.menu.childMinHeight)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .sidebarRowFill(.menu, active: active)
                 .contentShape(Rectangle())
+                .contentShape(.accessibility, Rectangle())
         }
         .buttonStyle(SidebarRowPressStyle(.menu))
         .accessibilityIdentifier("settings-page-\(sectionKey)-\(page.key)")

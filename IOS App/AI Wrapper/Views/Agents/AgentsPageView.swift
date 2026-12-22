@@ -55,6 +55,7 @@ struct AgentsPageView: View {
     @EnvironmentObject var router: AppRouter
     @EnvironmentObject var ai: AIStore
     @EnvironmentObject var toasts: ToastCenter
+    @Environment(\.mobileHeaderInset) private var headerInset
 
     @State private var isLoading = true
     @State private var expandedIds: Set<String> = []
@@ -148,7 +149,7 @@ struct AgentsPageView: View {
             }
             // Scrolling to an id stops at the content margin: a revealed tile lands below the
             // overlay header.
-            .contentMargins(.top, mobileHeaderHeight + 8, for: .scrollContent)
+            .contentMargins(.top, headerInset + 8, for: .scrollContent)
             .onChange(of: router.revealAgentId, initial: true) { _, id in
                 guard let id else { return }
                 expandedIds.insert(id)
@@ -189,7 +190,7 @@ struct AgentsPageView: View {
             }
         case .failed:
             stateContainer {
-                Text("⚠️").font(.system(size: 48))
+                Text("⚠️").font(DSFont.emoji(48))
                 stateText(L("agentsPage.agentsPage.loadFailed"))
                 Button { Task { await load() } } label: {
                     Text(L("agentsPage.agentsPage.retry"))
@@ -207,7 +208,7 @@ struct AgentsPageView: View {
             emptyState(L("agentsPage.agentsPage.emptyTitle"), L("agentsPage.agentsPage.emptySubtitle"))
         case .agents:
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 8) {
+                WrappingHStack(spacing: 8, lineSpacing: 8) {
                     AgentFilterChip(label: L("agentsPage.filters.allAgents"), value: .all)
                     AgentFilterChip(label: L("agentsPage.filters.createdByMe"), value: .mine)
                     AgentFilterChip(label: L("agentsPage.filters.templates"), value: .templates)
@@ -231,6 +232,7 @@ struct AgentsPageView: View {
                             )
                         }
                     }
+                    .lazyStackForAudit("agents")
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
                 }
@@ -273,7 +275,7 @@ struct AgentsPageView: View {
 
     private func emptyState(_ title: String, _ subtitle: String) -> some View {
         stateContainer {
-            Text("🤖").font(.system(size: 48))
+            Text("🤖").font(DSFont.emoji(48))
             stateText(title)
             Text(subtitle)
                 .webText(14.4, lineHeight: 23.04)
@@ -320,10 +322,12 @@ struct AgentFilterChip: View {
                 .kerning(forMenu ? 0 : 0.224)
                 .foregroundStyle(active ? AppTheme.primary : AppTheme.textMuted)
                 .padding(.horizontal, forMenu ? 12 : 10.6)
-                .frame(height: forMenu ? 36 : 21.2)
+                .padding(.vertical, 4)
+                .frame(minHeight: forMenu ? 36 : 21.2)
                 .background(active ? AppTheme.primarySubtle : AppTheme.surfaceInset)
                 .clipShape(Capsule())
                 .overlay(Capsule().strokeBorder(active ? AppTheme.primary : AppTheme.border, lineWidth: 1))
+                .contentShape(.accessibility, Capsule())
         }
         .buttonStyle(WebPressStyle())
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -456,6 +460,7 @@ struct AgentsMenuContent: View {
 /// `/agents/:graphId` and `/agents/new` on a phone: the link to open on a desktop.
 struct AgentDesktopNoticeView: View {
     @EnvironmentObject var router: AppRouter
+    @Environment(\.mobileHeaderInset) private var headerInset
     /// Nil for `/agents/new`.
     let graphId: String?
 
@@ -472,63 +477,74 @@ struct AgentDesktopNoticeView: View {
 
     var body: some View {
         PageScaffold(title: L("agentsPage.graphEditorPage.desktopNeededTitle")) {
-            VStack(spacing: 12) {
-                Text("🖥️").font(.system(size: 40))
-                Text(L("agentsPage.graphEditorPage.desktopNeededTitle"))
-                    .webText(20, 700)
+            // Centered in the page, and scrolling once larger text makes it taller than the page.
+            GeometryReader { page in
+                ScrollView {
+                    notice.frame(minHeight: page.size.height)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
+        }
+        .edgeSwipeBack { router.navigate(.agents) }
+    }
+
+    private var notice: some View {
+        VStack(spacing: 12) {
+            Text("🖥️").font(DSFont.emoji(40))
+                .accessibilityDecoration()
+            Text(L("agentsPage.graphEditorPage.desktopNeededTitle"))
+                .webText(20, 700)
+                .foregroundStyle(AppTheme.textPrimary)
+            Text(L(graphId == nil ? "agentsPage.graphEditorPage.desktopNeededCreateBody" : "agentsPage.graphEditorPage.desktopNeededEditBody"))
+                .webText(15, lineHeight: 22.5)
+                .foregroundStyle(AppTheme.textMuted)
+            Text(verbatim: url)
+                .font(DSFont.mono(14))
+                .foregroundStyle(AppTheme.textPrimary)
+                .textSelection(.enabled)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 9)
+                .frame(maxWidth: 416)
+                .background(AppTheme.surface)
+                .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
+                .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
+                .accessibilityIdentifier("agent-desktop-url")
+            Button {
+                UIPasteboard.general.string = url
+                copied = true
+            } label: {
+                Text(L(copied ? "common.copyToClipboard.copied" : "common.copyToClipboard.copy"))
+                    .webText(arial: 15, bold: true)
                     .foregroundStyle(AppTheme.textPrimary)
-                Text(L(graphId == nil ? "agentsPage.graphEditorPage.desktopNeededCreateBody" : "agentsPage.graphEditorPage.desktopNeededEditBody"))
-                    .webText(15, lineHeight: 22.5)
-                    .foregroundStyle(AppTheme.textMuted)
-                Text(verbatim: url)
-                    .font(DSFont.mono(14))
-                    .foregroundStyle(AppTheme.textPrimary)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 13)
+                    .padding(.horizontal, 21)
                     .padding(.vertical, 9)
-                    .frame(maxWidth: 416)
                     .background(AppTheme.surface)
                     .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
                     .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
-                    .accessibilityIdentifier("agent-desktop-url")
-                Button {
-                    UIPasteboard.general.string = url
-                    copied = true
-                } label: {
-                    Text(L(copied ? "common.copyToClipboard.copied" : "common.copyToClipboard.copy"))
-                        .webText(arial: 15, bold: true)
-                        .foregroundStyle(AppTheme.textPrimary)
-                        .padding(.horizontal, 21)
-                        .padding(.vertical, 9)
-                        .background(AppTheme.surface)
-                        .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
-                        .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(AppTheme.border, lineWidth: 1))
-                }
-                .buttonStyle(WebPressStyle())
-                .task(id: copied) {
-                    guard copied else { return }
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
-                    if !Task.isCancelled { copied = false }
-                }
-                Button { router.navigate(.agents) } label: {
-                    Text(L("agentsPage.graphEditorPage.backToAgents"))
-                        .webText(15, 600)
-                        .foregroundStyle(AppTheme.textOnPrimary)
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 8)
-                        .background(AppTheme.primaryFill)
-                        .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
-                }
-                .buttonStyle(WebPressStyle())
-                .padding(.top, 8)
             }
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 24)
-            .padding(.top, 56)
-            .padding(.bottom, 32)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .buttonStyle(WebPressStyle())
+            .task(id: copied) {
+                guard copied else { return }
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if !Task.isCancelled { copied = false }
+            }
+            Button { router.navigate(.agents) } label: {
+                Text(L("agentsPage.graphEditorPage.backToAgents"))
+                    .webText(15, 600)
+                    .foregroundStyle(AppTheme.textOnPrimary)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 8)
+                    .background(AppTheme.primaryFill)
+                    .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
+            }
+            .buttonStyle(WebPressStyle())
+            .padding(.top, 8)
         }
-        .edgeSwipeBack { router.navigate(.agents) }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 24)
+        .padding(.top, headerInset)
+        .padding(.bottom, 32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
