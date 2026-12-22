@@ -14,6 +14,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -99,8 +100,58 @@ fun Message.toConversationMessage(): ConversationMessage =
         // generate_pdf tool produced) and must not be fed back as model input.
         files = if (role == "user") attachments.toFileRefs() else emptyList(),
         toolCalls = toolCallsJson?.let { runCatching { jsonParser.parseToJsonElement(it) }.getOrNull() },
-        toolResults = toolResultsJson?.let { runCatching { jsonParser.parseToJsonElement(it) }.getOrNull() }
+        toolResults = toolResultsJson?.let { runCatching { jsonParser.parseToJsonElement(it) }.getOrNull() },
+        sources = if (role == "assistant") historySources(webSourcesJson) else emptyList(),
+        // An assistant turn's attachments are the files its tools produced.
+        fileNames = if (role == "assistant") attachments.mapNotNull { it.filename?.takeIf(String::isNotBlank) } else emptyList(),
+        toolsRun = if (role == "assistant") historyToolCalls(activityJson) else emptyList(),
     )
+
+/**
+ * A stored source list ([Message.webSourcesJson]) cut to what the replay names: number, title,
+ * url and kind. Snippets, icons and refs stay behind. Malformed input gives an empty list.
+ */
+fun historySources(json: String?): List<HistorySource> {
+    if (json.isNullOrBlank()) return emptyList()
+    return runCatching {
+        jsonParser.parseToJsonElement(json).jsonArray.mapNotNull { entry ->
+            val source = entry as? JsonObject ?: return@mapNotNull null
+            val index = (source["index"] as? JsonPrimitive)?.intOrNull ?: return@mapNotNull null
+            HistorySource(
+                index = index,
+                title = source.text("title").orEmpty(),
+                url = source.text("url").orEmpty(),
+                origin = source.text("origin"),
+            )
+        }
+    }.getOrElse { emptyList() }
+}
+
+/**
+ * The tool calls a turn's activity log ([Message.activityJson]) records, in order: each tools
+ * step's calls with their query. A call the search budget skipped or refused never ran and is
+ * left out. Malformed input gives an empty list.
+ */
+fun historyToolCalls(json: String?): List<HistoryToolCall> {
+    if (json.isNullOrBlank()) return emptyList()
+    return runCatching {
+        jsonParser.parseToJsonElement(json).jsonArray
+            .mapNotNull { it as? JsonObject }
+            .filter { it.text("type") == "step.end" && it.text("kind") == "tools" }
+            .flatMap { step -> (step["calls"] as? JsonArray).orEmpty() }
+            .mapNotNull { entry ->
+                val call = entry as? JsonObject ?: return@mapNotNull null
+                val name = call.text("name")?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                if (call.text("mode") in NOT_RUN_CALL_MODES) return@mapNotNull null
+                HistoryToolCall(name, (call["args"] as? JsonObject)?.text("query")?.takeIf(String::isNotBlank))
+            }
+    }.getOrElse { emptyList() }
+}
+
+/** Activity call modes of a call that never ran (activity/schema.py CALL_MODES). */
+private val NOT_RUN_CALL_MODES = setOf("skip", "exhausted")
+
+private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
 fun List<ToolDefinition>.toPayloadTools(): List<PayloadToolDefinition> =
     map {

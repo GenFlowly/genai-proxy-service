@@ -27,6 +27,7 @@ from graph.ask_user_tool import ASK_USER_INSTRUCTION, ASK_USER_TOOL
 from graph.llm_factory import THINKING_LEVELS, get_llm, thinking_level_for_asking
 from graph.messages import CodedMessage
 from graph.model_capabilities import supports_structured_output
+from graph.reply_footer import with_reply_footer
 from graph.reply_text import reply_text
 from graph.image_normalize import ImageLimits, ImageNormalizationError, limits_for_request, max_images_for_request
 from graph.s3_images import image_data_url
@@ -1425,6 +1426,9 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
                         if content or turn_blocks:
                             messages.append(_make_human(_user_content(content, turn_blocks), cache_this))
                     else:
+                        # What the reply cited, made and ran, so its [n]
+                        # markers keep their meaning (static per message).
+                        content = with_reply_footer(content, turn)
                         turn_tool_calls = turn.get("tool_calls") or []
                         if turn_tool_calls:
                             messages.append(_history_ai_message(content, turn_tool_calls, cache_this))
