@@ -70,6 +70,7 @@ enum ActivityFormat {
         "fs_list": "conversation.activity.tool.fileList",
         "generate_pdf": "conversation.activity.tool.pdf",
         "ask_user": "conversation.activity.tool.askUser",
+        "read_conversation_turn": "conversation.activity.tool.readTurn",
     ]
 
     static func toolLabel(_ name: String) -> String {

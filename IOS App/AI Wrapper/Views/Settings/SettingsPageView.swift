@@ -126,6 +126,7 @@ struct SettingsSectionPageView: View {
         case .webSearchKey: WebSearchKeySettingsView()
         case .agents: DefaultsSettingsView()
         case .memory: MemorySettingsView()
+        case .context: ContextSettingsView()
         case .searchIndex: SearchIndexSettingsView()
         case .embeddingModels: EmbeddingModelsSettingsView()
         case .usageLlm: LlmUsageSettingsView()

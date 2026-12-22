@@ -490,32 +490,36 @@ enum SaveAIConfigService {
         embeddingModelNotes: String? = nil,
         memoryLearnFromChats: Bool? = nil,
         memoryUseInReplies: Bool? = nil,
-        indexChats: Bool? = nil
+        indexChats: Bool? = nil,
+        context: ContextUpdate? = nil
     ) async throws {
-        let body = SaveAIConfigPreferencesRequest(
-            aiConfigPreferences: .init(
-                preferredModels: preferredModels,
-                preferredAgentId: preferredAgentId,
-                embeddingModelConversations: embeddingModelConversations,
-                embeddingModelNotes: embeddingModelNotes,
-                memoryLearnFromChats: memoryLearnFromChats,
-                memoryUseInReplies: memoryUseInReplies,
-                indexChats: indexChats
-            )
+        let preferences = SaveAIConfigPreferencesRequest.SavePreferences(
+            preferredModels: preferredModels,
+            preferredAgentId: preferredAgentId,
+            embeddingModelConversations: embeddingModelConversations,
+            embeddingModelNotes: embeddingModelNotes,
+            memoryLearnFromChats: memoryLearnFromChats,
+            memoryUseInReplies: memoryUseInReplies,
+            indexChats: indexChats
         )
+        let body = SaveAIConfigPreferencesRequest(aiConfigPreferences: context.map(preferences.with) ?? preferences)
         do {
             _ = try await APIClient.request(Endpoints.saveAIConfig, method: .post, token: token, body: body)
         } catch let error as APIError {
-            // The server's validation message (e.g. an unsupported embedding model), else the
-            // status line, as the web shows it.
-            let json = error.body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            let shown = serverMessageText(error.body.flatMap(ServerMessage.init(body:)))
-            let serverError: String? = shown.isEmpty ? nil : shown
-            if error.status == 409, let locked = json?["embeddingModel"] as? String, !locked.isEmpty {
-                throw EmbeddingModelLockedError(message: serverError ?? "The embedding model is locked.", lockedModel: locked)
-            }
-            throw UserFacingError(message: serverError?.isEmpty == false ? serverError! : "Failed to save AI config preferences: \(error.statusText)")
+            throw saveError(error)
         }
+    }
+
+    /// What a refused save shows: the server's message in the app's words (an unsupported
+    /// embedding model, a context setting out of range), else the status line, as the web shows it.
+    static func saveError(_ error: APIError) -> Error {
+        let json = error.body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let shown = serverMessageText(error.body.flatMap(ServerMessage.init(body:)))
+        let serverError: String? = shown.isEmpty ? nil : shown
+        if error.status == 409, let locked = json?["embeddingModel"] as? String, !locked.isEmpty {
+            return EmbeddingModelLockedError(message: serverError ?? "The embedding model is locked.", lockedModel: locked)
+        }
+        return UserFacingError(message: serverError ?? "Failed to save AI config preferences: \(error.statusText)")
     }
 }
 

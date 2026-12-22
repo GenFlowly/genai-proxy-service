@@ -252,7 +252,8 @@ final class AuthStore: ObservableObject {
         memoryLearnFromChats: Bool? = nil,
         memoryUseInReplies: Bool? = nil,
         indexChats: Bool? = nil,
-        embeddingModel: String? = nil
+        embeddingModel: String? = nil,
+        context: ContextUpdate? = nil
     ) {
         var prefs = aiConfigPreferences ?? AIConfigPreferences()
         if let preferredModels { prefs.preferredModels = preferredModels }
@@ -263,6 +264,7 @@ final class AuthStore: ObservableObject {
         if let memoryUseInReplies { prefs.memoryUseInReplies = memoryUseInReplies }
         if let indexChats { prefs.indexChats = indexChats }
         if let embeddingModel { prefs.embeddingModel = embeddingModel }
+        if let context { prefs = context.applied(to: prefs) }
         aiConfigPreferences = prefs
         writeCache(prefs, key: preferencesCacheKey)
     }
