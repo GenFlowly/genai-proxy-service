@@ -51,10 +51,13 @@ export interface Approval {
   servers: { kind: 'connector' | 'local'; id: string }[];
 }
 
-/** The native dialogs a job may need. Each resolves null when the person cancels. */
+/**
+ * The native dialogs a job may need. Each resolves null when the person cancels, and when `signal`
+ * aborts: the job ended (a Stop from the server, or the app quitting) while it waited.
+ */
 export interface JobDialogs {
-  chooseFolder(request: { workspace: string; agentName: string | null; stepName: string | null }): Promise<string | null>;
-  approve(request: ApprovalRequest): Promise<Approval | null>;
+  chooseFolder(request: { workspace: string; agentName: string | null; stepName: string | null }, signal?: AbortSignal): Promise<string | null>;
+  approve(request: ApprovalRequest, signal?: AbortSignal): Promise<Approval | null>;
 }
 
 /** The context pack a run gets from the agent data folder (UA-391), with the line its record starts with. */
@@ -97,8 +100,8 @@ export interface JobLoopOptions {
   currentJobPath: string;
   log: (event: string, fields?: LogFields) => void;
   onJob?: (job: { job: Job; cli: string } | null) => void;
-  /** Sets up the job's MCP servers before its CLI starts; closed when the run ends. */
-  mcp?: (job: Job) => Promise<McpRun>;
+  /** Sets up the job's MCP servers before its CLI starts; closed when the run ends. `signal` aborts when the job ends while it asks for a secret. */
+  mcp?: (job: Job, signal: AbortSignal) => Promise<McpRun>;
   /** The account's MCP servers the run dialog offers, when nothing is saved. */
   serverOptions?: () => Promise<McpServerOption[]>;
   /** The folder's memory and instructions for the run, within the CLI's budget; null when there are none. */
@@ -120,12 +123,24 @@ interface Current {
   job: Job;
   run: AgentRun | null;
   ending: Ending;
+  /** Aborts when the job ends, so a dialog it is waiting on closes and the loop moves on. */
+  ended: AbortController;
 }
 
 /** The levels up to the step's most, and of those the ones the coding agent can run, lowest first. */
 export function allowedLevels(max: PermissionLevel | null | undefined, offered?: readonly PermissionLevel[]): PermissionLevel[] {
   const top = max && PERMISSION_LEVELS.includes(max) ? PERMISSION_LEVELS.indexOf(max) : PERMISSION_LEVELS.length - 1;
   return PERMISSION_LEVELS.slice(0, top + 1).filter((level) => !offered || offered.includes(level));
+}
+
+/** The promise's value, or null as soon as `signal` aborts: a native dialog that can't be closed is left behind, not waited for. */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | null> {
+  if (signal.aborted) return Promise.resolve(null);
+  return new Promise<T | null>((resolve, reject) => {
+    const onAbort = () => resolve(null);
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
 }
 
 function stringParams(params: Record<string, unknown>): Record<string, string> {
@@ -169,12 +184,20 @@ export class JobLoop {
     this.generation++;
   }
 
-  /** The server stopped these jobs (from the heartbeat): the CLI ends within 2 s. */
+  /**
+   * The server stopped these jobs (from the heartbeat): the CLI ends within 2 s, and a dialog the
+   * job still waits on (folder, run approval, a server's secret) closes, so the loop takes the next job.
+   */
   stopJobs(jobIds: string[]): void {
     const current = this.current;
     if (!current || !jobIds.includes(current.job.jobId) || current.ending) return;
     this.options.log('job stopped by the server', { jobId: current.job.jobId });
-    current.ending = 'server';
+    this.end(current, 'server');
+  }
+
+  private end(current: Current, ending: Exclude<Ending, null>): void {
+    current.ending = ending;
+    current.ended.abort();
     void current.run?.stop();
   }
 
@@ -183,7 +206,7 @@ export class JobLoop {
     this.pause();
     const current = this.current;
     if (!current) return;
-    if (!current.ending) current.ending = 'quit';
+    if (!current.ending) this.end(current, 'quit');
     const report = (async () => {
       await current.run?.stop();
       if (current.ending === 'quit') await this.fail(current.job, 'CODING_AGENT_STOPPED', {});
@@ -231,7 +254,7 @@ export class JobLoop {
   }
 
   private async runJob(job: Job): Promise<void> {
-    const current: Current = { job, run: null, ending: null };
+    const current: Current = { job, run: null, ending: null, ended: new AbortController() };
     this.current = current;
     this.marker.write({ jobId: job.jobId });
     this.options.log('job started', { jobId: job.jobId, agent: job.settings.agent });
@@ -258,11 +281,11 @@ export class JobLoop {
     if (!check.installed) return this.fail(job, 'CODING_AGENT_CLI_MISSING', { agent: adapter.name });
     if (check.signedIn === false) return this.fail(job, 'CODING_AGENT_CLI_SIGNED_OUT', { agent: adapter.name });
 
-    const folder = await this.folderFor(job);
-    if (!folder) return this.fail(job, 'CODING_AGENT_WORKSPACE_MISSING', { workspace: settings.workspace });
+    const folder = await this.folderFor(job, current.ended.signal);
     if (current.ending) return;
+    if (!folder) return this.fail(job, 'CODING_AGENT_WORKSPACE_MISSING', { workspace: settings.workspace });
 
-    const approved = await this.levelFor(job, adapter, folder);
+    const approved = await this.levelFor(job, adapter, folder, current.ended.signal);
     if (current.ending) return;
     if (!approved) return this.fail(job, 'CODING_AGENT_NOT_APPROVED', {});
     const { level, approval } = approved;
@@ -291,10 +314,13 @@ export class JobLoop {
     const sender = new EventSender({ send: (events) => this.options.api.sendEvents(this.options.runnerId, job.jobId, events) });
     const ended = (error: unknown) => {
       if (!(error instanceof JobEnded) || current.ending) return;
-      current.ending = 'server';
-      void current.run?.stop();
+      this.end(current, 'server');
     };
-    const mcp = await this.mcpFor(job);
+    const mcp = await this.mcpFor(job, current.ended.signal);
+    if (current.ending) {
+      await mcp?.close().catch(() => this.options.log('mcp close failed', { jobId: job.jobId }));
+      return;
+    }
     const learnedDir = level !== 'read' && this.options.learned ? this.options.learned.dir(folder) : null;
     const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-run-'));
     const context = this.contextFor(job, folder, adapter, learnedDir, runDir);
@@ -393,11 +419,11 @@ export class JobLoop {
   }
 
   /** The workspace's folder on this Mac: asked for the first time, then remembered. */
-  private async folderFor(job: Job): Promise<string | null> {
+  private async folderFor(job: Job, signal: AbortSignal): Promise<string | null> {
     const { workspace } = job.settings;
     const known = this.options.workspaces.folder(workspace);
     if (known) return folderExists(known) ? known : null;
-    const chosen = await this.options.dialogs.chooseFolder({ workspace, agentName: job.settings.agentName ?? null, stepName: job.settings.stepName ?? null });
+    const chosen = await untilAborted(this.options.dialogs.chooseFolder({ workspace, agentName: job.settings.agentName ?? null, stepName: job.settings.stepName ?? null }, signal), signal);
     if (!chosen || !folderExists(chosen)) return null;
     this.options.workspaces.set(workspace, chosen);
     this.options.log('workspace folder chosen', { workspace });
@@ -408,7 +434,7 @@ export class JobLoop {
    * The level our app resolved, kept within the step's most; with none, the person picks one, and
    * a remembered answer is saved in our app.
    */
-  private async levelFor(job: Job, adapter: Adapter, folder: string):
+  private async levelFor(job: Job, adapter: Adapter, folder: string, signal: AbortSignal):
     Promise<{ level: PermissionLevel; approval: object; servers?: Approval['servers'] } | null> {
     const stepLevels = allowedLevels(job.settings.maxLevel);
     const levels = allowedLevels(job.settings.maxLevel, adapter.levels);
@@ -423,8 +449,9 @@ export class JobLoop {
       ...(job.preferences?.projectId ? (['project'] as const) : []),
       'run',
     ];
-    const servers = await (this.options.serverOptions?.() ?? Promise.resolve([])).catch((): McpServerOption[] => []);
-    const answer = await this.options.dialogs.approve({
+    const servers = await untilAborted((this.options.serverOptions?.() ?? Promise.resolve([])).catch((): McpServerOption[] => []), signal) ?? [];
+    if (signal.aborted) return null;
+    const answer = await untilAborted(this.options.dialogs.approve({
       agentName: job.settings.agentName ?? null,
       stepName: job.settings.stepName ?? null,
       cli: adapter.name,
@@ -437,7 +464,7 @@ export class JobLoop {
       suggested: levels.includes('edit') ? 'edit' : levels[levels.length - 1],
       remember,
       servers,
-    });
+    }, signal), signal);
     if (!answer || !levels.includes(answer.level)) return null;
     const id = answer.remember === 'chat' ? job.preferences?.conversationId : answer.remember === 'project' ? job.preferences?.projectId : null;
     if (id && answer.remember !== 'run') {
@@ -502,10 +529,10 @@ export class JobLoop {
   }
 
   /** The job's MCP servers for its run, or null: none allowed, or they couldn't be set up. */
-  private async mcpFor(job: Job): Promise<McpRun | null> {
+  private async mcpFor(job: Job, signal: AbortSignal): Promise<McpRun | null> {
     if (!job.preferences?.mcpServers?.length || !this.options.mcp) return null;
     try {
-      return await this.options.mcp(job);
+      return await this.options.mcp(job, signal);
     } catch (error) {
       this.options.log('mcp setup failed', { jobId: job.jobId, message: String((error as Error).message) });
       return null;

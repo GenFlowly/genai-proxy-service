@@ -284,7 +284,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       ...(review && { reviewOf: job.jobId, title: `Review: ${titleFrom(job.prompt, 'Coding run')}` }),
     }),
     reviewRuns: () => agentDataStore.reviewRuns(),
-    mcp: async (job) => McpHost.start({
+    mcp: async (job, ended) => McpHost.start({
       runnerId,
       jobId: job.jobId,
       servers: job.preferences?.mcpServers ?? [],
@@ -294,7 +294,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
         reportLocalTools: (serverId, tools) => api.reportLocalTools(serverId, tools),
       },
       secrets,
-      askSecret: (request) => dialogs.askSecret(request),
+      askSecret: (request) => dialogs.askSecret(request, undefined, ended),
       reported: { has: (key) => reported.read().includes(key), add: (key) => reported.write([...reported.read(), key]) },
       env: cliEnv(await loginShellPath(), []),
       log: (event, fields) => log.write(event, fields),

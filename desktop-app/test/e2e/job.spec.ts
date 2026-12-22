@@ -189,6 +189,38 @@ test.describe('Coding jobs, CI mode', () => {
     test.info().annotations.push({ type: 'stop', description: `${took} ms from Stop to the CLI ending` });
   });
 
+  test('Stop while the run dialog is open closes it, frees the runner, and the next job gets its own dialog (UA-478)', async () => {
+    test.setTimeout(JOB_TEST_MS);
+    const first = server.queueJob(contractJob({ jobId: 'job_e2e_dialog_stop', preferences: ASKING }, SETTINGS));
+    launched = await launch('edit-files');
+    const dialog = await runDialog(launched.app, first, 'Run Claude Code?');
+    await keepScreenshot(dialog, 'ua478-1-dialog-open');
+    // While the dialog waits, the app holds the job: its heartbeats carry the job id.
+    const held = () => server.runnerCalls().heartbeats.map((r) => (JSON.parse(r.body || '{}') as { jobId?: string | null }).jobId);
+    await expect.poll(() => held().includes('job_e2e_dialog_stop'), { timeout: 5_000 }).toBe(true);
+    const asked = Date.now();
+    server.stopJob('job_e2e_dialog_stop');
+    await expect.poll(() => runningJob(launched!.app), { timeout: 5_000, intervals: [100] }).toBeNull();
+    const took = Date.now() - asked;
+    expect(took).toBeLessThan(3_000);
+    await expect.poll(() => dialog.isClosed(), { timeout: 5_000 }).toBe(true);
+    expect(first.status).toBe('stopped');
+    expect(first.failure).toBeUndefined();
+    expect(first.events).toEqual([]);
+    expect(fs.readFileSync(path.join(repo, 'README.md'), 'utf8')).toBe('# Demo\n');
+    await expect.poll(async () => (await runnerState(launched!.app)).kind).toBe('connected');
+    await expect.poll(() => held().at(-1), { timeout: 20_000, intervals: [500] }).toBeNull();
+    await keepScreenshot(launched.window, 'ua478-2-after-stop');
+    // The runner is free again: the next job is taken and asks.
+    const second = server.queueJob(contractJob({ jobId: 'job_e2e_after_stop', preferences: ASKING }, SETTINGS));
+    const next = await runDialog(launched.app, second, 'Run Claude Code?');
+    await keepScreenshot(next, 'ua478-3-next-dialog');
+    await next.getByRole('link', { name: 'Cancel' }).click();
+    await jobEnded(second, 'failed', Date.now());
+    expect(second.failure).toEqual({ code: 'CODING_AGENT_NOT_APPROVED', params: {} });
+    test.info().annotations.push({ type: 'stop', description: `${took} ms from Stop to the dialog closing` });
+  });
+
   test('quitting the app mid-job ends the CLI and reports the job as stopped', async () => {
     test.setTimeout(JOB_TEST_MS);
     const marker = `quit-marker-${Date.now()}`;

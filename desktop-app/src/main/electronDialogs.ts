@@ -18,11 +18,22 @@ function localWindow(options: { title: string; width: number; height: number }):
     webPreferences: { ...WEB_PREFERENCES },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // A question for the person goes above the main window, so it isn't missed behind it (UA-478).
+  window.setAlwaysOnTop(true, 'floating');
   window.once('ready-to-show', () => {
     window.show();
+    window.moveTop();
     app.focus({ steal: true });
   });
   return window;
+}
+
+/** Closes the window when the job it asks for ends (a Stop, or the app quitting), answering null. */
+function closeOnAbort(window: BrowserWindow, signal: AbortSignal | undefined, answer: (value: null) => void): void {
+  if (!signal) return;
+  const onAbort = () => answer(null);
+  signal.addEventListener('abort', onAbort, { once: true });
+  window.once('closed', () => signal.removeEventListener('abort', onAbort));
 }
 
 /**
@@ -32,8 +43,9 @@ function localWindow(options: { title: string; width: number; height: number }):
 export class ElectronJobDialogs implements JobDialogs {
   constructor(private readonly testFolder?: string) {}
 
-  async chooseFolder(request: { workspace: string; stepName: string | null }): Promise<string | null> {
+  async chooseFolder(request: { workspace: string; stepName: string | null }, signal?: AbortSignal): Promise<string | null> {
     if (this.testFolder) return this.testFolder;
+    if (signal?.aborted) return null;
     app.focus({ steal: true });
     const step = request.stepName ? ` for the step "${request.stepName}"` : '';
     const chosen = await dialog.showOpenDialog({
@@ -46,7 +58,8 @@ export class ElectronJobDialogs implements JobDialogs {
   }
 
   /** A local MCP server's missing secret, typed once; null when the person leaves the server out. */
-  askSecret(request: { server: string; name: string }, cancelLabel?: string): Promise<string | null> {
+  askSecret(request: { server: string; name: string }, cancelLabel?: string, signal?: AbortSignal): Promise<string | null> {
+    if (signal?.aborted) return Promise.resolve(null);
     const window = localWindow({ title: `${request.name} for ${request.server}`, width: 480, height: 300 });
     return new Promise((resolve) => {
       let answered = false;
@@ -56,6 +69,7 @@ export class ElectronJobDialogs implements JobDialogs {
         resolve(value);
         if (!window.isDestroyed()) window.close();
       };
+      closeOnAbort(window, signal, answer);
       window.webContents.on('will-navigate', (event, url) => {
         event.preventDefault();
         if (!url.startsWith(`${SECRET_URL}save`)) return answer(null);
@@ -68,7 +82,8 @@ export class ElectronJobDialogs implements JobDialogs {
     });
   }
 
-  approve(request: Parameters<JobDialogs['approve']>[0]): ReturnType<JobDialogs['approve']> {
+  approve(request: Parameters<JobDialogs['approve']>[0], signal?: AbortSignal): ReturnType<JobDialogs['approve']> {
+    if (signal?.aborted) return Promise.resolve(null);
     const window = localWindow({ title: `Run ${request.cli}?`, width: 520, height: 600 });
     return new Promise((resolve) => {
       let answered = false;
@@ -78,6 +93,7 @@ export class ElectronJobDialogs implements JobDialogs {
         resolve(value);
         if (!window.isDestroyed()) window.close();
       };
+      closeOnAbort(window, signal, answer);
       window.webContents.on('will-navigate', (event, url) => {
         event.preventDefault();
         answer(url.startsWith(APPROVE_URL) ? parseApproval(url, request) : null);
