@@ -73,7 +73,7 @@ struct ServerMessageTests {
         let refusal = try #require(GenerateTextStreamService.authRefusal(status: 403, body: body) as? APIError)
 
         #expect(refusal.status == 403)
-        #expect(refusal.message == "Customer c-1 cannot write to conversation conv-1")
+        #expect(refusal.message == "You can read this chat but not add to it.")
         #expect(refusal.localizedDescription == refusal.message)
         #expect(!refusal.isAuthError)
     }

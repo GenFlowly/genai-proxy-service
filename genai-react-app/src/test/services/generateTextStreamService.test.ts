@@ -433,7 +433,7 @@ describe('generateTextStreamService', () => {
 
     test("generateTextStream shows a 403 that names a code as the server's refusal, in the app's wording, without ending the session", async () => {
         mockFetchWithRetry.mockResolvedValue(refused(403, 'Forbidden', JSON.stringify({
-            error: 'Customer c-1 cannot write to conversation conv-1',
+            error: 'You can read this chat but not add to it.',
             code: 'CONVERSATION_WRITE_FORBIDDEN',
             params: { customerId: 'c-1', conversationId: 'conv-1' },
         })));
@@ -441,7 +441,7 @@ describe('generateTextStreamService', () => {
         const error = await generateTextStream(mockToken, mockGenerateTextStreamRequest as GenerateTextStreamRequest, jest.fn())
             .catch((e: any) => e);
 
-        expect(error.message).toBe('Customer c-1 cannot write to conversation conv-1 (HTTP 403)');
+        expect(error.message).toBe('You can read this chat but not add to it. (HTTP 403)');
         expect(error.error).toBeUndefined();
     });
 

@@ -10,7 +10,7 @@ enum class ConversationMessage(override val english: String) : ServerMessage {
     CONVERSATION_SHARE_FORBIDDEN("Customer {customerId} cannot share conversation {conversationId}"),
     CONVERSATION_UNSHARE_FORBIDDEN("Customer {customerId} cannot unshare conversation {conversationId}"),
     CONVERSATION_LIST_SHARES_FORBIDDEN("Customer {customerId} cannot list-shares conversation {conversationId}"),
-    CONVERSATION_WRITE_FORBIDDEN("Customer {customerId} cannot write to conversation {conversationId}"),
+    CONVERSATION_WRITE_FORBIDDEN("You can read this chat but not add to it."),
     CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED("Conversation not found or access denied"),
     CONVERSATION_NOT_FOUND("Conversation not found"),
     CONVERSATION_MESSAGE_NOT_FOUND("Message {messageId} not found in conversation {conversationId}"),
