@@ -29,11 +29,17 @@ describe('the menu bar item', () => {
     expect(act.openPage).not.toHaveBeenCalled();
   });
 
+  it('ends with Quit, which quits the app as the app menu does', () => {
+    const menu = trayMenuTemplate({ kind: 'running', step: 'Fix it', agent: 'Coder' }, actions());
+    expect(menu[menu.length - 1]).toEqual({ label: 'Quit Unbiase Code', role: 'quit' });
+  });
+
   it('opens Build right after Show Unbiase Code', () => {
     const act = actions();
     const menu = trayMenuTemplate({ kind: 'signed-out' }, act);
     expect(menu.map((entry) => entry.label ?? entry.type)).toEqual([
       'Signed out: sign in to run coding steps', 'separator', 'Show Unbiase Code', 'Open Build', 'Preferences…', 'Open Logs Folder',
+      'separator', 'Quit Unbiase Code',
     ]);
     (menu.find((entry) => entry.label === 'Open Build')!.click as () => void)();
     expect(act.openPage).toHaveBeenCalledWith('/build');

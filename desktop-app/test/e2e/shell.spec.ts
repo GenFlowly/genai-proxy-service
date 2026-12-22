@@ -1,7 +1,7 @@
 import { expect, Page, test } from '@playwright/test';
 import { parseMarker } from '../../src/main/userAgent';
 import { FakeServer, STUB_TOKEN } from '../fake-server/fakeServer';
-import { clickMenuItem, closeApp, externalOpens, launchApp, LaunchedApp, LIVE, recordExternalOpens, screenshotOnFailure, windowTitled } from './app';
+import { clickMenuItem, closeApp, externalOpens, launchApp, LaunchedApp, LIVE, recordExternalOpens, runnerState, screenshotOnFailure, windowTitled } from './app';
 
 /** The page's Node, process, bridge and module globals: all four are always undefined. */
 function pageGlobals(window: Page): Promise<string[]> {
@@ -107,6 +107,43 @@ test.describe('Mac app shell, CI mode', () => {
     expect(reopened.url()).toBe(`${server.url}/chat`);
     expect(server.requestsTo('/')).toHaveLength(1);
     expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Chat')!.isVisible())).toBe(true);
+  });
+
+  test('closing its only window leaves the app in the menu bar, and Go → Build opens a new one', async () => {
+    server.route('GET /build', () => ({ html: appPage('Build') }));
+    launched = await launchApp({ startUrl: `${server.url}/`, env: { GENFLOWLY_TEST_HEARTBEAT_MS: '500' } });
+    const { app } = launched;
+    await expect.poll(async () => (await runnerState(app)).kind, { timeout: 30_000 }).toBe('connected');
+    // Electron's own handling of the last window closing quits the app, which starts with before-quit.
+    await app.evaluate(({ app: electronApp }) => {
+      electronApp.once('before-quit', () => Object.assign(globalThis, { __quitStarted: true }));
+    });
+    // As its red button does.
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+    await expect.poll(() => app.windows().length).toBe(0);
+
+    // The runner is still connected and keeps its heartbeat.
+    const heartbeats = server.runnerCalls().heartbeats.length;
+    await expect.poll(() => server.runnerCalls().heartbeats.length, { timeout: 15_000 }).toBeGreaterThan(heartbeats + 1);
+    expect((await runnerState(app)).kind).toBe('connected');
+    await clickMenuItem(app, 'go-build');
+    const reopened = await windowTitled(app, 'Build');
+    expect(reopened.url()).toBe(`${server.url}/build`);
+    expect(await app.evaluate(() => (globalThis as { __quitStarted?: boolean }).__quitStarted ?? false)).toBe(false);
+    expect(app.process().exitCode).toBeNull();
+  });
+
+  test('quits with its window closed', async () => {
+    launched = await launchApp({ startUrl: `${server.url}/` });
+    const { app, window } = launched;
+    await expect(window).toHaveTitle('Stub');
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+    await expect.poll(() => app.windows().length).toBe(0);
+    const child = app.process();
+
+    // What Quit in the app menu and the menu bar does: app.quit().
+    await app.close();
+    expect(child.exitCode).toBe(0);
   });
 
   test('opens an outside link in the default browser and stays on the page', async () => {

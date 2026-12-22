@@ -348,6 +348,8 @@ async function start(): Promise<void> {
   app.on('activate', () => {
     if (!mainWindow || mainWindow.isDestroyed()) createMainWindow(config);
   });
+  // A menu bar app: with its windows closed the runner keeps taking jobs. Quit ends it.
+  app.on('window-all-closed', () => undefined);
 }
 
 if (!app.requestSingleInstanceLock()) {
