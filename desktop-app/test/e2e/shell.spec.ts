@@ -149,7 +149,8 @@ test.describe('Mac app shell, CI mode', () => {
     const reopened = await windowTitled(app, 'Chat');
     expect(reopened.url()).toBe(`${server.url}/chat`);
     expect(server.requestsTo('/')).toHaveLength(1);
-    expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Chat')!.isVisible())).toBe(true);
+    // Shown on ready-to-show, which can come after the page has its title.
+    await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Chat')!.isVisible())).toBe(true);
   });
 
   test('closing its only window leaves the app in the menu bar, and Go → Build opens a new one', async () => {
