@@ -6,7 +6,7 @@ import { ActivityEvent, isActivityEvent } from "@genflowly/component-library";
 import { AttachmentRef } from "../models/attachment.models";
 import { fetchWithRetry } from "../utils/apiUtils";
 import { timeReply } from "../observability/sentry";
-import { ServerMessage, serverMessageText, translatedActivity } from '../utils/serverMessage';
+import { ServerMessage, serverMessageOf, serverMessageText, translatedActivity } from '../utils/serverMessage';
 import { clearPaygoRefusal, recordPaygoRefusal } from '../stores/paygoStore';
 
 /** Vendor failure relayed mid-stream by the proxy ({"t":"err"} chunk, or a {"t":"done","status":"error"} terminal frame). */
@@ -84,6 +84,16 @@ export interface StreamCallbacks {
 function streamError(message: ServerMessage): StreamGenerationError {
     recordPaygoRefusal(message);
     return new StreamGenerationError(serverMessageText(message, "Generation failed"));
+}
+
+/**
+ * The session is over: a 401, or a 403 that names no server message code. A
+ * 403 that does is the server refusing this turn (a conversation the person
+ * can't write to), shown like any other failure.
+ */
+async function isSessionFailure(response: Response): Promise<boolean> {
+    if (response.status === 401) return true;
+    return response.status === 403 && !(await serverMessageOf(response))?.code;
 }
 
 /**
@@ -229,7 +239,7 @@ export async function generateTextStream(
             signal,
         });
 
-        if (response.status === 401 || response.status === 403) {
+        if (await isSessionFailure(response)) {
             const err: any = new Error('Session expired')
             err.error = 'login_required'
             throw err

@@ -15,7 +15,11 @@ struct APIError: Error, LocalizedError {
     var body: Data? = nil
 
     var errorDescription: String? { message }
-    var isAuthError: Bool { status == 401 || status == 403 }
+    /// The session is over: a 401, or a 403 whose body names no server message code. A 403 that
+    /// does is the server refusing this one request (a conversation the person can't write to).
+    var isAuthError: Bool {
+        status == 401 || (status == 403 && (body.flatMap(ServerMessage.init(body:))?.code ?? "").isEmpty)
+    }
 
     /// `response.statusText`. Credential saves show this, never the response body.
     var statusText: String {
