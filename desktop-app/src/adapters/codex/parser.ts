@@ -1,3 +1,4 @@
+import { answersGiven, isAskCall, questionsAsked } from '../askEvents';
 import { AdapterErrorCode, AgentEvent, McpStdioServer, Usage } from '../types';
 
 /** Output this adapter doesn't know: a newer Codex. The job fails rather than guess. */
@@ -109,6 +110,9 @@ export class CodexParser {
     if (!item || typeof item !== 'object') throw new UnsupportedOutput('an item.started without an item');
     this.started.set(str(item.id), this.now());
     if (item.type === 'command_execution') return [{ type: 'command', status: 'started', id: str(item.id), command: unwrapCommand(str(item.command)) }];
+    if (item.type === 'mcp_tool_call' && isAskCall(str(item.server), str(item.tool))) {
+      return [{ type: 'question', status: 'asked', text: questionsAsked(item.arguments as Json | undefined) }];
+    }
     return [];
   }
 
@@ -151,6 +155,9 @@ export class CodexParser {
   private mcpCall(item: Json): AgentEvent[] {
     const server = str(item.server);
     const tool = str(item.tool);
+    if (isAskCall(server, tool)) {
+      return [{ type: 'question', status: 'answered', text: questionsAsked(item.arguments as Json | undefined), answer: excerpt(answersGiven(resultText(item))) }];
+    }
     if (this.connectors.has(server)) return [];
     const failed = item.status !== 'completed';
     const text = resultText(item);

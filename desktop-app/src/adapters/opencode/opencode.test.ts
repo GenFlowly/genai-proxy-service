@@ -420,6 +420,33 @@ if (process.argv[2] === 'serve') {
   }, 30_000);
 });
 
+describe('OpenCode: asking the person (UA-490)', () => {
+  /** A recorded tool line, re-addressed to our ask_user tool with the given input and output. */
+  const askLine = (input: object, output: string, error?: string) => {
+    const recorded = lines('mcp-recorded').find((line) => line.includes('fake-local_secret_present'))!;
+    const event = JSON.parse(recorded);
+    event.part.tool = 'unbiase_ask_user';
+    event.part.state = { ...event.part.state, input, output, ...(error && { status: 'error', error }) };
+    return JSON.stringify(event);
+  };
+  const servers = [{ name: 'unbiase', kind: 'app' as const, command: 'relay', args: ['s0.sock'] }];
+  const questions = [{ question: 'Which file?', options: [{ label: 'README.md' }, { label: 'greet.js' }] }, { question: 'Which style?' }];
+
+  it('an ask_user call shows as the questions asked and answered, with the answers alone', () => {
+    const parser = new OpenCodeParser(FOLDER, servers);
+    expect(parser.line(askLine({ questions }, 'The person answered: "Which file?" = "greet.js"; "Which style?" = "short".'))).toEqual([
+      { type: 'question', status: 'asked', text: 'Which file? · Which style?' },
+      { type: 'question', status: 'answered', text: 'Which file? · Which style?', answer: 'greet.js, short' },
+    ]);
+  });
+
+  it("a question the person didn't answer keeps the reason", () => {
+    const parser = new OpenCodeParser(FOLDER, servers);
+    const events = parser.line(askLine({ questions }, "The person didn't answer: the run ended."));
+    expect(events[1]).toMatchObject({ type: 'question', status: 'answered', answer: "The person didn't answer: the run ended." });
+  });
+});
+
 describe('OpenCode: every recorded line', () => {
   it.each(['happy-path', 'edit-files', 'exit-nonzero', 'long-run', 'stopped', 'unknown-model', 'provider-not-connected', 'free-limit', 'mcp-recorded'])('%s parses', (scenario) => {
     expect(() => parse(scenario)).not.toThrow();

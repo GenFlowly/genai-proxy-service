@@ -85,6 +85,14 @@ export interface StartOptions {
   skills?: { dir: string; names: string[] };
 }
 
+/**
+ * How a model is told to ask the person, for the CLIs without a question tool of their own (UA-490):
+ * our server's ask_user tool (mcp-bridge/host.ts), named the way that CLI names MCP tools.
+ */
+export function askUserNote(toolName: string): string {
+  return `To ask the person running this task something — which option they want, or a detail only they know — call the ${toolName} tool and wait for its answer. Never guess, and never end with a question instead of asking.`;
+}
+
 export interface Usage {
   inputTokens: number;
   outputTokens: number;
