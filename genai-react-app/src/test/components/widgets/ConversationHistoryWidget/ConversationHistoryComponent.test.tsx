@@ -18,7 +18,7 @@ import {
     assignConversationToProject,
     unassignConversationFromProject,
 } from '../../../../services/conversationHistoryService'
-import { clearHistoryCache, loadHistoryCache, saveHistoryCache } from '../../../../components/widgets/ConversationHistoryWidget/historyCache'
+import { clearHistoryCache, loadHistoryCache, saveHistoryCache, setExpandedProject } from '../../../../components/widgets/ConversationHistoryWidget/historyCache'
 import { CONVERSATION_LIST_CHANGED_EVENT } from '../../../../constants/events'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
@@ -807,6 +807,217 @@ describe('ConversationHistoryComponent', () => {
                 expect(screen.getByTestId('conv-history-item-conv-1')).toBeInTheDocument()
             })
             expect(screen.queryByText('Pinned')).not.toBeInTheDocument()
+        })
+    })
+
+    describe('a pin or unpin made while a list is on its way', () => {
+        type Page = { conversations: object[]; lastEvaluatedKey?: string | null }
+        const deferred = <T,>() => {
+            let resolve!: (value: T) => void
+            let reject!: (reason?: unknown) => void
+            const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
+            return { promise, resolve, reject }
+        }
+        const pinnedConv9 = { conversationId: 'conv-9', title: 'Pinned Chat', createdAt: null, updatedAt: null, pinnedAt: '2026-08-30T00:00:00Z' }
+
+        const isPinned = (conversationId: string) => {
+            openRowMenu(conversationId)
+            const pinned = !!screen.queryByTestId(`conv-unpin-btn-${conversationId}`)
+            fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+            return pinned
+        }
+        const togglePin = (conversationId: string) => {
+            openRowMenu(conversationId)
+            fireEvent.click(
+                screen.queryByTestId(`conv-unpin-btn-${conversationId}`) ?? screen.getByTestId(`conv-pin-btn-${conversationId}`)
+            )
+        }
+
+        test.each([
+            { space: 'chat', answers: 'before', order: ['list', 'pin'] },
+            { space: 'chat', answers: 'after', order: ['pin', 'list'] },
+            { space: 'build', answers: 'before', order: ['list', 'pin'] },
+            { space: 'build', answers: 'after', order: ['pin', 'list'] },
+        ] as const)('$space: a pinned list requested before a pin and answering $answers the server confirms it keeps the pin', async ({ space, order }) => {
+            mockPathname = `/${space}`
+            const list = deferred<Page>()
+            const pinCall = deferred<void>()
+            mockGetPinnedConversations.mockReturnValue(list.promise)
+            ;(pinConversation as jest.Mock).mockReturnValue(pinCall.promise)
+
+            render(<ConversationHistoryComponent />)
+            await screen.findByTestId('conv-history-item-conv-1')
+            expect(mockGetPinnedConversations).toHaveBeenCalledWith('mock-token', space)
+
+            togglePin('conv-1')
+            await waitFor(() => expect(pinConversation).toHaveBeenCalledWith('mock-token', 'conv-1'))
+            expect(screen.getByText('Pinned')).toBeInTheDocument()
+
+            // The list was read before the pin reached the server
+            const answer = { list: () => list.resolve({ conversations: [] }), pin: () => pinCall.resolve() }
+            for (const step of order) {
+                await act(async () => { answer[step]() })
+            }
+
+            expect(mockShowToast).toHaveBeenCalledWith('Conversation pinned')
+            expect(screen.getByText('Pinned')).toBeInTheDocument()
+            expect(isPinned('conv-1')).toBe(true)
+            expect(screen.getAllByTestId('conv-history-item-conv-1')).toHaveLength(1)
+            // The space's own cache keeps the pin; the other space's has nothing
+            await waitFor(() => expect(loadHistoryCache('cust-1', space)?.pinned.map(c => c.conversationId)).toEqual(['conv-1']))
+            expect(loadHistoryCache('cust-1', space === 'chat' ? 'build' : 'chat')).toBeNull()
+        })
+
+        test('a pinned list requested before an unpin keeps it unpinned', async () => {
+            saveHistoryCache('cust-1', 'chat', {
+                items: defaultConversations, pinned: [pinnedConv9], lastKey: null, hasMore: false, projects: [], projectItems: {},
+            })
+            const list = deferred<Page>()
+            mockGetPinnedConversations.mockReturnValue(list.promise)
+            ;(unpinConversation as jest.Mock).mockResolvedValue(undefined)
+
+            // The cached list paints at once while its refresh is on its way
+            render(<ConversationHistoryComponent />)
+            await screen.findByTestId('conv-history-item-conv-9')
+            togglePin('conv-9')
+            await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Conversation unpinned'))
+
+            // The list was read before the unpin reached the server
+            await act(async () => { list.resolve({ conversations: [pinnedConv9] }) })
+
+            expect(screen.queryByText('Pinned')).not.toBeInTheDocument()
+            expect(isPinned('conv-9')).toBe(false)
+            await waitFor(() => expect(loadHistoryCache('cust-1', 'chat')?.pinned).toEqual([]))
+        })
+
+        test('a refused pin still comes undone after a list that answered while it was on its way', async () => {
+            const list = deferred<Page>()
+            const pinCall = deferred<void>()
+            mockGetPinnedConversations.mockReturnValue(list.promise)
+            ;(pinConversation as jest.Mock).mockReturnValue(pinCall.promise)
+
+            render(<ConversationHistoryComponent />)
+            await screen.findByTestId('conv-history-item-conv-1')
+            togglePin('conv-1')
+            await waitFor(() => expect(pinConversation).toHaveBeenCalled())
+
+            await act(async () => { list.resolve({ conversations: [] }) })
+            expect(screen.getByText('Pinned')).toBeInTheDocument()
+
+            await act(async () => { pinCall.reject(new Error('nope')) })
+            expect(mockShowToast).toHaveBeenCalledWith('Failed to pin conversation')
+            expect(screen.queryByText('Pinned')).not.toBeInTheDocument()
+            expect(isPinned('conv-1')).toBe(false)
+
+            // Nothing of the refused pin is laid over the next list
+            mockGetPinnedConversations.mockResolvedValue({ conversations: [] })
+            act(() => { window.dispatchEvent(new CustomEvent(CONVERSATION_LIST_CHANGED_EVENT)) })
+            await waitFor(() => expect(mockGetPinnedConversations).toHaveBeenCalledTimes(2))
+            await act(async () => {})
+            expect(screen.queryByText('Pinned')).not.toBeInTheDocument()
+        })
+
+        test('pinned then unpinned at once: the unpin stands over a list read between them', async () => {
+            const list = deferred<Page>()
+            const pinCall = deferred<void>()
+            const unpinCall = deferred<void>()
+            mockGetPinnedConversations.mockReturnValue(list.promise)
+            ;(pinConversation as jest.Mock).mockReturnValue(pinCall.promise)
+            ;(unpinConversation as jest.Mock).mockReturnValue(unpinCall.promise)
+
+            render(<ConversationHistoryComponent />)
+            await screen.findByTestId('conv-history-item-conv-1')
+            togglePin('conv-1')
+            togglePin('conv-1')
+            await waitFor(() => expect(unpinConversation).toHaveBeenCalledWith('mock-token', 'conv-1'))
+
+            // Read after the pin landed, before the unpin did
+            await act(async () => {
+                list.resolve({ conversations: [{ ...defaultConversations[0], pinnedAt: '2026-12-21T00:00:00Z' }] })
+            })
+            expect(isPinned('conv-1')).toBe(false)
+
+            await act(async () => { pinCall.resolve() })
+            await act(async () => { unpinCall.resolve() })
+            expect(screen.queryByText('Pinned')).not.toBeInTheDocument()
+            expect(isPinned('conv-1')).toBe(false)
+        })
+
+        // Refusing the pin first leaves the later unpin standing; refusing the
+        // unpin first goes back to the pin, still on its way
+        test.each([
+            { first: 'pin', then: 'unpin', pinnedBetween: false },
+            { first: 'unpin', then: 'pin', pinnedBetween: true },
+        ] as const)('pinned then unpinned at once, both refused, the $first first: it ends unpinned as it began', async ({ first, then, pinnedBetween }) => {
+            const calls = { pin: deferred<void>(), unpin: deferred<void>() }
+            ;(pinConversation as jest.Mock).mockReturnValue(calls.pin.promise)
+            ;(unpinConversation as jest.Mock).mockReturnValue(calls.unpin.promise)
+
+            render(<ConversationHistoryComponent />)
+            await screen.findByTestId('conv-history-item-conv-1')
+            togglePin('conv-1')
+            togglePin('conv-1')
+            await waitFor(() => expect(unpinConversation).toHaveBeenCalled())
+
+            await act(async () => { calls[first].reject(new Error('nope')) })
+            expect(isPinned('conv-1')).toBe(pinnedBetween)
+            await act(async () => { calls[then].reject(new Error('nope')) })
+
+            expect(screen.queryByText('Pinned')).not.toBeInTheDocument()
+            expect(isPinned('conv-1')).toBe(false)
+        })
+
+        test("a project's members requested before a pin keep it in the project's Pinned", async () => {
+            const project = { projectId: 'proj-1', name: 'Project One', createdAt: '', updatedAt: '' }
+            const member = { conversationId: 'conv-p1', title: 'Project chat 1', createdAt: null, updatedAt: null, projectId: 'proj-1', projectName: 'Project One' }
+            saveHistoryCache('cust-1', 'chat', {
+                items: [member, ...defaultConversations], pinned: [], lastKey: null, hasMore: false,
+                projects: [project], projectItems: { 'proj-1': [member] },
+            })
+            setExpandedProject('proj-1', true)
+            mockGetProjects.mockResolvedValue({ projects: [project] })
+            const members = deferred<Page>()
+            mockGetProjectConversations.mockReturnValue(members.promise)
+            ;(pinConversation as jest.Mock).mockResolvedValue(undefined)
+
+            render(<ConversationHistoryComponent />)
+            await screen.findByTestId('conv-history-item-conv-p1')
+            await waitFor(() => expect(mockGetProjectConversations).toHaveBeenCalledWith('mock-token', 'proj-1', 50, null, 'chat'))
+            togglePin('conv-p1')
+            await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Conversation pinned'))
+
+            // The members were read before the pin reached the server
+            await act(async () => { members.resolve({ conversations: [member], lastEvaluatedKey: null }) })
+
+            expect(isPinned('conv-p1')).toBe(true)
+            expect(screen.getByText('Pinned')).toBeInTheDocument()
+            expect(screen.queryByText('Recent')).not.toBeInTheDocument()
+        })
+
+        test('a pinned list requested once the pin has settled is trusted again', async () => {
+            ;(pinConversation as jest.Mock).mockResolvedValue(undefined)
+
+            render(<ConversationHistoryComponent />)
+            await screen.findByTestId('conv-history-item-conv-1')
+            togglePin('conv-1')
+            await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Conversation pinned'))
+
+            // Right after the pin the server's pinned index may still lack it
+            act(() => { window.dispatchEvent(new CustomEvent(CONVERSATION_LIST_CHANGED_EVENT)) })
+            await waitFor(() => expect(mockGetPinnedConversations).toHaveBeenCalledTimes(2))
+            await act(async () => {})
+            expect(isPinned('conv-1')).toBe(true)
+
+            // Later, a list without it means it was unpinned elsewhere
+            const realNow = Date.now
+            const clock = jest.spyOn(Date, 'now').mockImplementation(() => realNow() + 60_000)
+            try {
+                act(() => { window.dispatchEvent(new CustomEvent(CONVERSATION_LIST_CHANGED_EVENT)) })
+                await waitFor(() => expect(screen.queryByText('Pinned')).not.toBeInTheDocument())
+                expect(isPinned('conv-1')).toBe(false)
+            } finally {
+                clock.mockRestore()
+            }
         })
     })
 

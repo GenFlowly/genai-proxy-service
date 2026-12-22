@@ -29,6 +29,15 @@ import {
     setExpandedProject,
     getExpandedSection,
     setExpandedSection,
+    PinChange,
+    recordPinChange,
+    confirmPinChange,
+    dropPinChange,
+    forgetPinChanges,
+    pinChangesUnseenBy,
+    withPinState,
+    withUnseenPins,
+    withUnseenPinnedAt,
 } from './historyCache'
 
 const PAGE_SIZE = 15
@@ -143,13 +152,17 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
     }, [isAuthenticated, getAccessTokenSilently, space])
 
     // The pinned list has no pagination; the server is the source of truth for
-    // which conversations belong in the Pinned section
+    // which conversations belong in the Pinned section, except for a pin or
+    // unpin made here that it can't show yet
     const fetchPinned = useCallback(async () => {
         if (!isAuthenticated) return
+        const requestedAt = Date.now()
         try {
             const token = await getAccessTokenSilently()
             const resp = await getPinnedConversations(token, space)
-            setPinned(resp.conversations)
+            const fetched = resp.conversations
+            const unseen = pinChangesUnseenBy(space, requestedAt)
+            setPinned(prev => withUnseenPins(fetched, unseen, prev))
         } catch {
             // Keep whatever pinned state we already have (cache or optimistic);
             // a failed pinned refresh must not take down the history list
@@ -180,6 +193,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
     // expanded project always shows all of them (there is no Load more row)
     const fetchProjectConversations = useCallback(async (projectId: string, startKey?: string | null) => {
         if (!isAuthenticated) return
+        const requestedAt = Date.now()
         try {
             const token = await getAccessTokenSilently()
             let cursor = startKey
@@ -187,7 +201,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
                 const resp = await getProjectConversations(token, projectId, PROJECT_PAGE_SIZE, cursor, space)
                 // Read the payload BEFORE setState: a malformed response must blow
                 // up here inside the catch, not later inside React's updater
-                const fetched = resp.conversations
+                const fetched = withUnseenPinnedAt(resp.conversations, pinChangesUnseenBy(space, requestedAt))
                 const nextCursor = resp.lastEvaluatedKey
                 const appending = !!cursor
                 hasLoadedRef.current = true
@@ -480,6 +494,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
             const token = await getAccessTokenSilently()
             await deleteConversation(token, convId)
             forgetConversation(convId)
+            forgetPinChanges(space, convId)
             setItems(prev => prev.filter(c => c.conversationId !== convId))
             setPinned(prev => prev.filter(c => c.conversationId !== convId))
             removeFromProjectItems(convId)
@@ -495,32 +510,43 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
         }
     }
 
+    // Shows the conversation pinned as `pinnedAs`, or unpinned: in the Pinned
+    // section, and in its project's Pinned or Recent subsection
+    const showPinState = (convId: string, pinnedAs: ConversationSummary | null) => {
+        setPinned(prev => withPinState(prev, convId, pinnedAs))
+        patchProjectItemsEntry(convId, c => ({ ...c, pinnedAt: pinnedAs?.pinnedAt ?? undefined }))
+    }
+
+    // A refused pin or unpin puts back what the conversation was, unless a
+    // later pin or unpin of it still stands
+    const revertPinChange = (convId: string, change: PinChange) => {
+        const restored = dropPinChange(space, convId, change)
+        if (restored !== undefined) showPinState(convId, restored)
+    }
+
     const pin = async (e: React.MouseEvent, conv: ConversationSummary) => {
         e.stopPropagation()
         // Optimistic: surface it in the Pinned section right away; the item
         // stays in `items` and is excluded from Recents while pinned
-        setPinned(prev => [
-            { ...conv, pinnedAt: new Date().toISOString() },
-            ...prev.filter(c => c.conversationId !== conv.conversationId),
-        ])
-        // A project member moves to its project's Pinned subsection
-        patchProjectItemsEntry(conv.conversationId, c => ({ ...c, pinnedAt: new Date().toISOString() }))
+        const pinnedAs = { ...conv, pinnedAt: new Date().toISOString() }
+        const change = recordPinChange(space, conv.conversationId, null, pinnedAs)
+        showPinState(conv.conversationId, pinnedAs)
         try {
             const token = await getAccessTokenSilently()
             await pinConversation(token, conv.conversationId)
+            confirmPinChange(space, conv.conversationId, change)
             showToast(t('conversation.conversationHistory.pinnedToast'))
         } catch (err) {
             console.error('Failed to pin conversation:', err)
-            setPinned(prev => prev.filter(c => c.conversationId !== conv.conversationId))
-            patchProjectItemsEntry(conv.conversationId, c => ({ ...c, pinnedAt: undefined }))
+            revertPinChange(conv.conversationId, change)
             showToast(t('conversation.conversationHistory.pinFailed'))
         }
     }
 
     const unpin = async (e: React.MouseEvent, conv: ConversationSummary) => {
         e.stopPropagation()
-        const previousPinned = pinned
-        setPinned(prev => prev.filter(c => c.conversationId !== conv.conversationId))
+        const change = recordPinChange(space, conv.conversationId, conv, null)
+        showPinState(conv.conversationId, null)
         // A pinned conversation older than the loaded pages may not be in
         // `items` yet — put it back so it lands in Recents in date order
         setItems(prev => {
@@ -529,15 +555,14 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
                 (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')
             )
         })
-        patchProjectItemsEntry(conv.conversationId, c => ({ ...c, pinnedAt: undefined }))
         try {
             const token = await getAccessTokenSilently()
             await unpinConversation(token, conv.conversationId)
+            confirmPinChange(space, conv.conversationId, change)
             showToast(t('conversation.conversationHistory.unpinnedToast'))
         } catch (err) {
             console.error('Failed to unpin conversation:', err)
-            setPinned(previousPinned)
-            patchProjectItemsEntry(conv.conversationId, c => ({ ...c, pinnedAt: conv.pinnedAt }))
+            revertPinChange(conv.conversationId, change)
             showToast(t('conversation.conversationHistory.unpinFailed'))
         }
     }
