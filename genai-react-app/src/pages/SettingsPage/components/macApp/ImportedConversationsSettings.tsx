@@ -54,7 +54,8 @@ interface FolderChoice {
 const folderChoices = (t: TFunction, summary: MacAgentDataSummary | null): FolderChoice[] => {
     const workspaces = summary?.workspaces ?? []
     const known = workspaces.filter((workspace): workspace is MacWorkspaceSummary & { path: string } => workspace.path != null)
-    const unknown = workspaces.filter(workspace => workspace.path == null)
+    // The global record holds notes and skills, never a conversation; a folder with none to show is left out too.
+    const unknown = workspaces.filter(workspace => workspace.path == null && workspace.id !== 'global' && workspace.counts.conversations > 0)
     const choice = (workspace: MacWorkspaceSummary, label: string): FolderChoice => ({
         id: workspace.id,
         label,

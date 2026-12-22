@@ -15,7 +15,8 @@ async function keepScreenshot(page: Page, name: string): Promise<void> {
 
 /** The resident memory of the app's import workers, in MB, from ps. */
 function workerRssMb(): number {
-  const lines = execFileSync('ps', ['-A', '-o', 'rss=,command=']).toString().split('\n').filter((l) => l.includes('Unbiase Code import'));
+  const lines = execFileSync('ps', ['-A', '-o', 'rss=,command=']).toString().split('\n')
+    .filter((l) => /Unbiase Code import|--type=utility.*node-service|utility-sub-type=node/.test(l) && /gps-agent-data|Unbiase/.test(l));
   return Math.round(lines.reduce((sum, l) => sum + Number(l.trim().split(/\s+/)[0]), 0) / 1024);
 }
 
@@ -74,7 +75,9 @@ test.describe('Agent data pages, live mode', () => {
     await keepScreenshot(window, '04-conversations');
     const folders = await window.getByTestId('imported-folders').innerText();
     console.log('FOLDERS:\n' + folders.split('\n').slice(0, 40).join('\n'));
-    await window.getByTestId('imported-search').locator('input').fill(process.env.E2E_SEARCH ?? 'memory');
+    const search = window.getByTestId('imported-search');
+    const field = (await search.evaluate((e) => e.tagName)) === 'INPUT' ? search : search.locator('input').first();
+    await field.fill(process.env.E2E_SEARCH ?? 'memory');
     await expect(window.getByTestId('imported-list').locator('[data-testid^="imported-conversation-"]').first()).toBeVisible({ timeout: 60_000 });
     await keepScreenshot(window, '05-conversations-search');
     await window.getByTestId('imported-list').locator('[data-testid^="imported-open-"]').first().click();
