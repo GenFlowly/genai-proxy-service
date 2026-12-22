@@ -101,6 +101,15 @@ class SearchKnowledgeBaseTool(GraphTool):
                     "net when a first search returns nothing."
                 ),
             },
+            "scope": {
+                "type": "string",
+                "enum": ["all", "this_conversation"],
+                "description": (
+                    "'all' (default) searches everything; 'this_conversation' "
+                    "searches only the earlier exchanges of this conversation, "
+                    "e.g. details the conversation snapshot summarized away."
+                ),
+            },
         },
         "required": ["query"],
     }
@@ -132,13 +141,29 @@ class SearchKnowledgeBaseTool(GraphTool):
         from encoding_library.utils.vector_db import VectorDBNotConfigured
         from graph.nodes.retrieval import search_knowledge
 
+        # The exchanges already in the prompt (and the ones they were forked
+        # from) never come back as hits; the ones a snapshot folded do.
+        window = context.runtime.get("context_window") or {}
+        this_conversation = args.get("scope") == "this_conversation"
+        if this_conversation and not window.get("conversation_id"):
+            return ToolResult(content=(
+                "This conversation has no earlier exchanges to search. Answer from the "
+                "conversation, or search with scope 'all'."
+            ))
         try:
+            conversation_keys = None
+            if this_conversation:
+                from graph.visibility import conversation_lineage
+
+                conversation_keys = conversation_lineage(context.customer_id, window["conversation_id"])
             results = await search_knowledge(
                 customer_id=context.customer_id,
                 query=query,
                 top_n=top_k,
                 similarity_threshold=min_score,
                 search_params=_DEFAULT_SEARCH_PARAMS,
+                exclude_message_ids=set(window.get("exclude_message_ids") or []),
+                conversation_keys=conversation_keys,
             )
         except EmbeddingKeyMissing:
             # Chat stays ungrounded rather than failing the turn: no stored

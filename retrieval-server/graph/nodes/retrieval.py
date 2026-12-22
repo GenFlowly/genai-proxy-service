@@ -10,7 +10,12 @@ from encoding_library.utils.embedding_utils import (
     get_embedding_model_for_customer,
 )
 from encoding_library.utils.model_registry import parse_collection_description, resolve_model
-from encoding_library.utils.vector_db import collection_data_type, customer_filter, get_milvus_client
+from encoding_library.utils.vector_db import (
+    collection_data_type,
+    customer_filter,
+    escape_filter_value,
+    get_milvus_client,
+)
 
 from graph.visibility import visible_results
 
@@ -33,6 +38,11 @@ def customer_embedding_model(customer_id: str, model_type: str | None, model_nam
             _embedding_model_cache[key] = get_embedding_model(*key)
         return _embedding_model_cache[key]
     return get_embedding_model_for_customer(customer_id, *key)
+
+
+# Extra hits a conversation collection is asked for, at most, to make up for
+# the exchanges already in the prompt that are dropped from its hits.
+_EXCLUDED_OVERFETCH_CAP = 40
 
 
 # Shared collections injected into generation context as knowledge.
@@ -86,6 +96,8 @@ async def search_knowledge(
     search_params: dict,
     model_type: str | None = None,
     model_name: str | None = None,
+    exclude_message_ids: set[str] | None = None,
+    conversation_keys: list[str] | None = None,
 ) -> list[dict]:
     """Semantic search over a customer's knowledge collections.
 
@@ -95,7 +107,19 @@ async def search_knowledge(
     Returns result dicts ({id, distance, entity, source_collection}), sorted
     by score, at most top_n. Raises on infrastructure failure; callers own
     their degradation story.
+
+    exclude_message_ids drops the conversation exchanges with those
+    message_keys (the turns already in the prompt), fetching that many more
+    so the drop doesn't shrink the answer. conversation_keys, when given,
+    searches only those conversations' exchanges (scope "this_conversation").
     """
+    exclude_message_ids = exclude_message_ids or set()
+    if conversation_keys is not None and not conversation_keys:
+        return []
+    conversation_filter = (
+        "conversation_key in [" + ", ".join(f'"{escape_filter_value(key)}"' for key in conversation_keys) + "]"
+        if conversation_keys else None
+    )
     logger.info("Node retrieval: connecting to Zilliz for customer=%s", customer_id)
     # get_milvus_client returns a retry-wrapped client (backoff on every call)
     client = get_milvus_client(customer_id)
@@ -111,6 +135,14 @@ async def search_knowledge(
     # Embed the query once per distinct model, then search that model's collections.
     # Distances from different models are merged as-is; scores are only strictly
     # comparable within one model, but COSINE keeps them on the same [0,1]-ish scale.
+    if conversation_keys:
+        # Only the conversation collections hold a conversation's exchanges.
+        grouped = {
+            model: conversations
+            for model, names in grouped.items()
+            if (conversations := [name for name in names if collection_data_type(name) == "conversation"])
+        }
+
     for (group_model_type, group_model_name), collection_names in grouped.items():
         logger.info("Node retrieval: embedding query with model_type=%s model_name=%s for %d collection(s)", group_model_type, group_model_name, len(collection_names))
         encoder = customer_embedding_model(customer_id, group_model_type, group_model_name)
@@ -125,18 +157,20 @@ async def search_knowledge(
 
         for collection_name in collection_names:
             logger.info("Node retrieval: searching collection '%s' (top_n=%d threshold=%.2f)", collection_name, top_n, similarity_threshold)
+            is_conversation = collection_data_type(collection_name) == "conversation"
             search_res = client.search(
                 collection_name=collection_name,
                 data=[query_vector],
                 # Shared collection: the partition-key equality scopes the
                 # search to this customer's rows.
-                filter=customer_filter(customer_id),
-                limit=top_n,
+                filter=customer_filter(customer_id, conversation_filter if is_conversation else None),
+                # An exchange can be chunked, so excluded ones may take more than one slot each.
+                limit=top_n + (min(len(exclude_message_ids) * 2, _EXCLUDED_OVERFETCH_CAP) if is_conversation else 0),
                 search_params=search_params,
                 # The source keys let visible_results check each hit's row.
                 output_fields=[
                     "note_value", "title", "subject", "client", "custom_topic", "custom_resolution",
-                    "conversation_key", "note_key",
+                    "conversation_key", "note_key", "message_key",
                 ],
             )
 
@@ -145,6 +179,9 @@ async def search_knowledge(
             for hits in search_res:
                 for hit in hits:
                     distance = hit.get("distance", 0.0)
+                    if is_conversation and (hit.get("entity") or {}).get("message_key") in exclude_message_ids:
+                        hits_discarded += 1
+                        continue
                     if distance >= similarity_threshold:
                         hits_found += 1
                         all_results.append({
