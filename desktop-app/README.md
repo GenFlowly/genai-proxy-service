@@ -31,6 +31,8 @@ The window shows the live web app, unchanged. The page gets no access to the Mac
 
 Each build target runs under its own name: **Unbiase Code** for production, **Unbiase Code Dev** for development and **Unbiase Code Local** for a local build or `npm start` (`targetAppName` in `src/main/buildTarget.ts`, `appName` in `scripts/package.js`). The bundle is named after it, so a development build installs next to the production one, and so are its profile (`~/Library/Application Support/<name>`), its logs (`~/Library/Logs/<name>`) and the Keychain item that locks its secrets (`<name> Safe Storage`). Builds share none of them, and switching between them asks for no Keychain access. A profile given with `--user-data-dir` keeps its logs in its own `logs` folder.
 
+Don't rename a target that has been released. An update to a bundle of another name installs under the new name, but Squirrel then reopens the app through the old path, which is gone, so the app stays closed until it's opened by hand. This happened once, when development's 0.2.0 ("Unbiase Code") updated to 0.2.1 ("Unbiase Code Dev").
+
 ## The runner
 
 The runner takes coding jobs for this Mac. It lives in the main process (`src/runner/`).
