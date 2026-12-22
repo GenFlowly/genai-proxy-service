@@ -54,6 +54,10 @@ final class AuthStore: ObservableObject {
     }
 
     init(auth0: Auth0Service = Auth0Service()) {
+        #if DEBUG
+        // `--mock-backend`: signed in as its fixture account.
+        let auth0 = DebugBackend.signsIn ? DebugBackend.signedInAuth0() : auth0
+        #endif
         self.auth0 = auth0
         var debugAuthed = false
         #if DEBUG

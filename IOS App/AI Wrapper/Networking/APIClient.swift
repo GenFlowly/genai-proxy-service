@@ -42,6 +42,10 @@ enum APIClient {
         let configuration = URLSessionConfiguration.default
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        #if DEBUG
+        // `--mock-backend`: every request is answered inside the app, from Debug fixtures.
+        if DebugBackend.isEnabled { configuration.protocolClasses = [DebugBackend.self] }
+        #endif
         return URLSession(configuration: configuration)
     }()
 

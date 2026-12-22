@@ -19,6 +19,9 @@ struct AI_WrapperApp: App {
 
     init() {
         LegacyDefaults.removeStaleValues()
+        #if DEBUG
+        DebugBackend.startIfEnabled()
+        #endif
     }
 
     var body: some Scene {
@@ -223,6 +226,13 @@ struct AI_WrapperApp: App {
                         conversation.conversationTitle = "Sorting algorithms compared"
                         conversation.conversationId = "mock"
                         conversation.blocks = DebugFixtures.twoTurnConversation
+                    }
+                    if CommandLine.arguments.contains("--mock-approval") {
+                        router.navigate(.chat)
+                        conversation.conversationTitle = "Fence-painting quote email"
+                        conversation.conversationId = "mock"
+                        conversation.blocks = DebugFixtures.approvalConversation
+                        conversation.awaitingInputs["approval-1"] = DebugFixtures.approvalRequest
                     }
                     if CommandLine.arguments.contains("--mock-generating") {
                         conversation.blocks = conversation.blocks.map { block in
