@@ -1,0 +1,14 @@
+{
+  "vendor": "opencode",
+  "version": "2.5.1",
+  "recordedAt": "2026-12-21",
+  "expected": { "conversations": 1, "notes": 0, "instructions": 0, "skills": 0, "mcpServers": 2 },
+  "leftOut": [
+    "every row of credential, env_secret, account, account_state, control_account, blob, blob_ref, blob_v2, codemode_repl_* (the tables the importer never reads)",
+    "kv (the models catalog), event, event_sequence, space, machine, permission, project_directory, job, session_inbox, instruction_state, instruction_blob, artifact, automation, workspace",
+    "the encrypted `native` field of reasoning parts",
+    "the project ids, which OpenCode makes by hashing the folder path: they are fixture-home and fixture-repo here",
+    "the log, shell, snapshot and repos folders"
+  ],
+  "note": "A reduced copy of a real opencode.db from OpenCode 2.5.1 on a Mac: one session (Greeting, three prompts, three answers, reasoning parts, no tools) in two projects, with this Mac's paths replaced by /Users/fixture/… . The database only ever had that one session. The .config/opencode/opencode.json beside it is synthetic: the Mac had no config file, so one was written with the keys the importer reads (instructions, mcp.servers), without secrets. Laid out as a home so vendorHomes({}, root, root) finds both."
+}

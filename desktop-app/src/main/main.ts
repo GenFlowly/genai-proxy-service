@@ -1,6 +1,13 @@
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, safeStorage, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, safeStorage, session, shell, Tray, utilityProcess } from 'electron';
 import os from 'os';
 import path from 'path';
+import { ImportJob, WorkerHandle } from '../agent-data/importJob';
+import { importers } from '../agent-data/importers/registry';
+import type { Vendor } from '../agent-data/model';
+import { AgentDataPaths, vendorHomes } from '../agent-data/paths';
+import { AgentDataService, ExistingServer } from '../agent-data/service';
+import { AgentDataStore } from '../agent-data/store';
+import type { FromWorker, ToWorker } from '../agent-data/workerProtocol';
 import { createClaudeCodeAdapter } from '../adapters/claude-code';
 import { createCodexAdapter } from '../adapters/codex';
 import { createOpenCodeAdapter } from '../adapters/opencode';
@@ -107,6 +114,54 @@ function localSecrets(log: RunnerLog): SecretStore {
   return after(moving, store);
 }
 
+/** An import worker: a utility process running importWorker.js for one vendor. */
+function spawnImportWorker(vendor: Vendor): WorkerHandle {
+  const child = utilityProcess.fork(path.join(__dirname, '..', 'agent-data', 'importWorker.js'), [], { serviceName: `Unbiase Code import: ${vendor}` });
+  return {
+    send: (message: ToWorker) => child.postMessage(message),
+    onMessage: (listener) => child.on('message', (message: unknown) => listener(message as FromWorker)),
+    onExit: (listener) => child.on('exit', (code) => listener(code)),
+    kill: () => void child.kill(),
+  };
+}
+
+/**
+ * The agent data folder's service: the store under the app's user data, the import job with its
+ * utility processes, and the sources on this Mac (an unpackaged app can point them at a fixture
+ * home with GENFLOWLY_AGENT_SOURCES_HOME). An import a quit cut off is recorded as cancelled.
+ */
+function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingServer[]>): AgentDataService {
+  const store = new AgentDataStore(AgentDataPaths.under(app.getPath('userData')).root);
+  const sourcesHome = !app.isPackaged ? process.env.GENFLOWLY_AGENT_SOURCES_HOME : undefined;
+  const job = new ImportJob({
+    store,
+    homes: () => vendorHomes(process.env, os.homedir(), sourcesHome),
+    spawn: spawnImportWorker,
+    log: (event, fields) => log.write(event, fields),
+  });
+  return new AgentDataService({
+    store,
+    job,
+    importers: importers(),
+    homes: () => vendorHomes(process.env, os.homedir(), sourcesHome),
+    reveal: (folder) => shell.showItemInFolder(folder),
+    trash: (target) => shell.trashItem(target),
+    existingServers,
+    log: (event, fields) => log.write(event, fields),
+  });
+}
+
+/** The account's connectors and local servers, as the proposals are matched against them. */
+async function existingServersFrom(api: RunnerApi): Promise<ExistingServer[]> {
+  const [connectors, locals] = await Promise.all([api.listConnectors(), api.listLocalServers()]);
+  const fromConnectors = connectors.status === 200
+    ? ((connectors.body as { connectors?: { id?: unknown; kind?: unknown; label?: unknown; url?: unknown }[] } | null)?.connectors ?? [])
+      .filter((c) => c.kind === 'mcp' && typeof c.id === 'string')
+      .map((c): ExistingServer => ({ kind: 'connector', id: c.id as string, name: typeof c.label === 'string' ? c.label : (c.id as string), ...(typeof c.url === 'string' && { url: c.url }) }))
+    : [];
+  return [...fromConnectors, ...localServers(locals).map((s): ExistingServer => ({ kind: 'local', id: s.id, name: s.name, command: s.command, args: s.args }))];
+}
+
 /**
  * The runner, signed in with the window's session: the token capture watches the page's calls to
  * our API, and the runner connects while it holds one. Its state shows in the menu bar. Our site's
@@ -164,6 +219,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     onStopJobs: (jobIds) => jobs.stopJobs(jobIds),
     holding: () => jobs.running?.jobId ?? null,
   });
+  const agentData = startAgentData(log, () => existingServersFrom(api));
   registerSettingsBridge(ipcMain, settingsBridge({
     localServers: async () => localServers(await api.listLocalServers()),
     secrets,
@@ -172,6 +228,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     workspaces,
     chooseFolder: (workspace) => dialogs.chooseFolder({ workspace, stepName: null }),
     folderExists,
+    agentData,
     log: (event, fields) => log.write(event, fields),
   }), (event) => fromSettingsPage(event, mainWindow?.webContents ?? null, config.appOrigins));
   const trayActions: TrayActions = {
@@ -226,6 +283,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       openPage: trayActions.openPage,
       // Tests run with GENFLOWLY_TEST_SECRETS: in-memory secrets, never on the Mac.
       secret: (serverId: string, name: string) => secrets.get(serverId, name),
+      agentData: () => agentData.summary(),
     };
   }
   return runner;

@@ -15,5 +15,6 @@ module.exports = {
     global: { lines: 60 },
     './src/runner/': { lines: 80 },
     './src/adapters/': { lines: 80 },
+    './src/agent-data/': { lines: 80 },
   },
 };

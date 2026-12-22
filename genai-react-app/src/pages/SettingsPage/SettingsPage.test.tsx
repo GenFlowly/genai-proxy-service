@@ -45,6 +45,8 @@ jest.mock('./components/ToolsSettings', () => ({ ToolsSettings: () => <div data-
 jest.mock('./components/ConnectorsSettings', () => ({ ConnectorsSettings: () => <div data-testid="page-connectors" /> }));
 jest.mock('./components/macApp/CodingPermissionsSettings', () => ({ CodingPermissionsSettings: () => <div data-testid="page-coding" /> }));
 jest.mock('./components/macApp/MacFoldersSettings', () => ({ MacFoldersSettings: () => <div data-testid="page-folders" /> }));
+jest.mock('./components/macApp/AgentDataSettings', () => ({ AgentDataSettings: () => <div data-testid="page-agent-data" /> }));
+jest.mock('./components/macApp/ImportedConversationsSettings', () => ({ ImportedConversationsSettings: () => <div data-testid="page-conversations" /> }));
 
 function MockReportingPage({ testId, statusText }: { testId: string; statusText: string }) {
     const { setHeader, infoOpen } = useSettingsShell();
@@ -163,6 +165,8 @@ describe('SettingsPage', () => {
         test.each([
             ['/settings/mac-app/coding', 'page-coding'],
             ['/settings/mac-app/folders', 'page-folders'],
+            ['/settings/mac-app/agent-data', 'page-agent-data'],
+            ['/settings/mac-app/conversations', 'page-conversations'],
         ])('in the Mac app %s opens, under Mac app in the menu', (path, page) => {
             installMacBridge();
             renderAt(path);
@@ -184,6 +188,8 @@ describe('SettingsPage', () => {
             '/settings/mac-app',
             '/settings/mac-app/coding',
             '/settings/mac-app/folders',
+            '/settings/mac-app/agent-data',
+            '/settings/mac-app/conversations',
         ])('outside the Mac app %s lands on Settings home', (path) => {
             renderAt(path);
 
