@@ -1,5 +1,5 @@
 import type { WebPreferences } from 'electron';
-import { isVendor, Vendor } from '../agent-data/model';
+import { ConversationVendor, isConversationVendor, isVendor, Vendor } from '../agent-data/model';
 import type { AgentDataService } from '../agent-data/service';
 import type { LogFields } from '../runner/log';
 import type { LocalServer } from '../runner/mcpServers';
@@ -42,6 +42,8 @@ export const BRIDGE_CHANNELS = {
   addTerminalSwitchToShell: 'unbiase:add-terminal-switch-to-shell',
   removeTerminalSwitchFromShell: 'unbiase:remove-terminal-switch-from-shell',
   agentDataVersion: 'unbiase:agent-data-version',
+  reviewRuns: 'unbiase:review-runs',
+  setReviewRuns: 'unbiase:set-review-runs',
   continueInBuild: 'unbiase:continue-in-build',
   takeHandoff: 'unbiase:take-handoff',
   updateState: 'unbiase:update-state',
@@ -89,6 +91,12 @@ const MAX_PATH = 1_000;
 
 function vendorList(value: unknown): Vendor[] {
   if (!Array.isArray(value) || !value.length || value.length > 8 || !value.every(isVendor)) throw new Error('Not a list of coding tools.');
+  return value;
+}
+
+/** A conversation's vendor: a coding tool, or the app's own runs (UA-404). */
+function conversationVendorArg(value: unknown): ConversationVendor {
+  if (!isConversationVendor(value)) throw new Error('Not a coding tool.');
   return value;
 }
 
@@ -193,7 +201,7 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       const q = (query && typeof query === 'object' ? query : {}) as Record<string, unknown>;
       return deps.agentData.conversations({
         ...(q.folderId !== undefined && { folderId: idArg(q.folderId, 'a folder') }),
-        ...(q.vendor !== undefined && { vendor: vendorArg(q.vendor) }),
+        ...(q.vendor !== undefined && { vendor: conversationVendorArg(q.vendor) }),
         ...(typeof q.query === 'string' && q.query.trim() && { query: q.query.slice(0, MAX_QUERY) }),
         offset: countArg(q.offset, 0, 1_000_000),
         limit: countArg(q.limit, 50, 200),
@@ -226,6 +234,11 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     addTerminalSwitchToShell: async () => deps.agentData.addTerminalSwitchToShell(),
     removeTerminalSwitchFromShell: async () => deps.agentData.removeTerminalSwitchFromShell(),
     agentDataVersion: async () => deps.agentData.version(),
+    reviewRuns: async () => deps.agentData.reviewRuns(),
+    setReviewRuns: async (on) => {
+      if (typeof on !== 'boolean') throw new Error('Not a switch position.');
+      return deps.agentData.setReviewRuns(on);
+    },
     continueInBuild: async (conversationId) => deps.agentData.continueInBuild(idArg(conversationId, 'a conversation')),
     takeHandoff: async (token) => deps.agentData.takeHandoff(idArg(token, 'a handoff')),
     updateState: async () => deps.updates.state,

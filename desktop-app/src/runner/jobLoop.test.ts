@@ -231,6 +231,56 @@ describe('the context pack (UA-391)', () => {
     }
   });
 
+  it('follows a finished run with a review pass when the switch is on and the CLI can keep notes, recording it on its own (UA-404)', async () => {
+    const learnedDir = path.join(os.tmpdir(), `learned-${Date.now()}`);
+    const records: { review?: { prompt: string }; events: string[]; result?: unknown }[] = [];
+    const t = setup([job()], {}, {}, {
+      learned: { dir: () => learnedDir, instruction: (dir) => `Write in ${dir}.`, snapshot: () => null, check: (_dir, _before, jobId) => `Notes for next time: 1 learned note kept (${jobId}).` },
+      recordRun: (_job, _folder, _agent, review) => {
+        const entry = { review, events: [] as string[] } as (typeof records)[number];
+        records.push(entry);
+        return { push: (event) => void entry.events.push(event.type), finish: (result) => { entry.result = result; } };
+      },
+      reviewRuns: () => true,
+    });
+    t.adapter.reviews = true;
+    try {
+      t.loop.start();
+      await until(() => records.length === 2 && records[1].result !== undefined);
+      expect(t.starts).toHaveLength(2);
+      const review = t.starts[1];
+      expect(review).toMatchObject({ level: 'read', review: true, learnedDir, maxTurns: 12 });
+      expect(review.prompt).toContain('You just finished a coding run in this folder.');
+      expect(review.prompt).toContain('The task was:');
+      expect(review.context?.text).toContain(`Write in ${learnedDir}.`);
+      expect(records[1].review?.prompt).toBe(review.prompt);
+      expect(records[1].events.at(-1)).toBe('message');
+      expect(records[1].result).toMatchObject({ status: 'finished' });
+      // The server heard of the run only: one finish, and the review's events never went to it.
+      expect(t.finished).toHaveLength(1);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('skips the review when the switch is off, and when the CLI has no learned folder', async () => {
+    const seen: string[] = [];
+    const t = setup([job(), job({ jobId: 'job_2' })], {}, {}, {
+      learned: { dir: () => '/never', instruction: () => 'never', snapshot: () => null, check: () => null },
+      recordRun: (_job, _folder, _agent, review) => ({ push: () => undefined, finish: () => void seen.push(review ? 'review' : 'run') }),
+      reviewRuns: () => seen.length > 0,
+    });
+    t.adapter.reviews = false;
+    try {
+      t.loop.start();
+      await until(() => t.finished.length === 2);
+      expect(t.starts).toHaveLength(2);
+      expect(seen).toEqual(['run', 'run']);
+    } finally {
+      t.cleanup();
+    }
+  });
+
   it('copies the folder\'s skills into the run folder in a plugin layout, names them, and leaves the store\'s copy alone', async () => {
     const source = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-src-'));
     fs.mkdirSync(path.join(source, 'probe'));

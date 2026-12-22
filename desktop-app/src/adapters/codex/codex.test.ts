@@ -383,4 +383,17 @@ describe('Codex fixtures', () => {
     const quiet = steps.slice(started + 1, next + 1).reduce((sum: number, step: { delayMs?: number }) => sum + (step.delayMs ?? 0), 0);
     expect(quiet).toBeGreaterThan(50_000);
   });
+
+  it('runs a review pass read-only everywhere but the learned notes folder, with the edit flags and the review note (UA-404)', () => {
+    const learned = '/Users/p/Library/Application Support/Unbiase Code/agent-data/workspaces/x/memory/learned';
+    const profile = permissionProfile('read', os.homedir(), '/tmp', learned, true) as { extends: string; filesystem: Record<string, string> };
+    expect(profile.extends).toBe(':read-only');
+    expect(profile.filesystem['/tmp']).toBe('read');
+    expect(profile.filesystem[learned]).toBe('write');
+    const args = codexArgs({ prompt: 'p', folder: '/tmp', level: 'read', review: true, learnedDir: learned }, os.homedir());
+    expect(args).toContain('shell_tool');
+    expect(args).not.toContain('features.network_proxy=true');
+    expect(args.find((a) => a.startsWith('developer_instructions='))).toContain('write only in your notes folder');
+    expect(createCodexAdapter({ isPackaged: false }).reviews).toBe(true);
+  });
 });

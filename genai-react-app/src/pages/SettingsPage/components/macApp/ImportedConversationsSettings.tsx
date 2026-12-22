@@ -6,6 +6,7 @@ import {
     Grid,
     GridCol,
     InputSelectWithHint,
+    ToggleRow,
     MenuSearchField,
     PillButton,
     SettingsCard,
@@ -37,8 +38,9 @@ const VERSION_POLL_MS = 3000
 
 const lastSegment = (path: string): string => path.split('/').filter(Boolean).pop() ?? path
 
-const queryFor = (folderId: string, search: string, offset: number): MacConversationQuery => ({
+const queryFor = (folderId: string, search: string, offset: number, runsOnly: boolean): MacConversationQuery => ({
     folderId: folderId === ALL_FOLDERS ? undefined : folderId,
+    vendor: runsOnly ? 'unbiase' : undefined,
     query: search || undefined,
     offset,
     limit: PAGE_SIZE,
@@ -85,6 +87,8 @@ export function ImportedConversationsSettings(): React.ReactElement {
     const [summary, setSummary] = useState<MacAgentDataSummary | null>(null)
     const [folderId, setFolderId] = useState(ALL_FOLDERS)
     const [query, setQuery] = useState('')
+    // Only the runs made by Unbiase Code (UA-404): the app's own audit trail
+    const [runsOnly, setRunsOnly] = useState(false)
     // The query as last sent to the Mac app, a moment after typing stops
     const [search, setSearch] = useState('')
     const [page, setPage] = useState<{ items: MacConversation[]; total: number }>({ items: [], total: 0 })
@@ -108,7 +112,7 @@ export function ImportedConversationsSettings(): React.ReactElement {
                 setFailed(false)
                 const [folder, first] = await Promise.all([
                     bridge.agentDataSummary(),
-                    bridge.importedConversations(queryFor(folderId, search, 0)),
+                    bridge.importedConversations(queryFor(folderId, search, 0, runsOnly)),
                 ])
                 if (stale) return
                 setSummary(folder)
@@ -128,7 +132,7 @@ export function ImportedConversationsSettings(): React.ReactElement {
         return () => {
             stale = true
         }
-    }, [bridge, folderId, search, attempt])
+    }, [bridge, folderId, search, runsOnly, attempt])
 
     // When the agent data folder changes under the page, the folders and the list are read again; an open conversation stays
     useEffect(() => {
@@ -158,7 +162,7 @@ export function ImportedConversationsSettings(): React.ReactElement {
         if (!bridge) return
         setListBusy(true)
         try {
-            const next = await bridge.importedConversations(queryFor(folderId, search, page.items.length))
+            const next = await bridge.importedConversations(queryFor(folderId, search, page.items.length, runsOnly))
             setPage(previous => ({ items: [...previous.items, ...next.items], total: next.total }))
         } catch (error) {
             console.error(error)
@@ -237,6 +241,15 @@ export function ImportedConversationsSettings(): React.ReactElement {
                         data-testid="imported-search"
                     />
                 </div>
+            )}
+            {(total > 0 || search || runsOnly) && (
+                <ToggleRow
+                    label={t(`${key}.runsOnly`)}
+                    description={t(`${key}.runsOnlyHint`)}
+                    checked={runsOnly}
+                    onChange={setRunsOnly}
+                    data-testid="imported-runs-only"
+                />
             )}
             {page.items.length === 0 ? (
                 search ? (

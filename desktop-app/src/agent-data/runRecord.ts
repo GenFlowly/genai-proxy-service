@@ -11,6 +11,9 @@ export interface RunToRecord {
   agent: string;
   prompt: string;
   startedAt: Date;
+  /** For a review pass (UA-404): the job it reviewed, and the title the record gets. */
+  reviewOf?: string;
+  title?: string;
 }
 
 /**
@@ -26,7 +29,7 @@ export class RunRecorder {
   constructor(private readonly store: AgentDataStore, private readonly record: WorkspaceRecord, private readonly run: RunToRecord, private readonly now: () => Date = () => new Date()) {
     this.file = store.rawPath(record, 'unbiase' as never, `${run.jobId}.jsonl`);
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    fs.writeFileSync(this.file, JSON.stringify({ type: 'run', jobId: run.jobId, agent: run.agent, prompt: run.prompt, at: run.startedAt.toISOString() }) + '\n', { mode: 0o600 });
+    fs.writeFileSync(this.file, JSON.stringify({ type: 'run', jobId: run.jobId, agent: run.agent, prompt: run.prompt, at: run.startedAt.toISOString(), ...(run.reviewOf && { reviewOf: run.reviewOf }) }) + '\n', { mode: 0o600 });
     this.turns.push({ role: 'user', text: run.prompt, at: run.startedAt.toISOString() });
   }
 
@@ -48,7 +51,7 @@ export class RunRecorder {
         vendor: 'unbiase',
         vendorId: this.run.jobId,
         folderId: this.record.id,
-        title: titleFrom(this.run.prompt, 'Coding run'),
+        title: this.run.title ?? titleFrom(this.run.prompt, 'Coding run'),
         startedAt: this.run.startedAt.toISOString(),
         endedAt: at,
         model: this.run.agent,

@@ -18,29 +18,46 @@ jobs:
         run: |
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          
-          # Checkout the development branch
-          git checkout development
-          
-          # Check if main is ahead of development
-          AHEAD_COUNT=$(git rev-list --count development..origin/main)
-          
-          if [ "$AHEAD_COUNT" -gt 0 ]; then
+
+          # A push to development can land between our fetch and our push, and
+          # the push is then rejected. Start again from development's new tip.
+          for attempt in 1 2 3 4 5; do
+            git fetch origin main development
+
+            # Checkout the development branch at its latest commit
+            git checkout -B development origin/development
+
+            # Check if main is ahead of development
+            AHEAD_COUNT=$(git rev-list --count development..origin/main)
+
+            if [ "$AHEAD_COUNT" -eq 0 ]; then
+              echo "Main is not ahead of development. Nothing to do."
+              exit 0
+            fi
+
             echo "Main is ahead by $AHEAD_COUNT commits. Syncing..."
-            
+
             # Merge main into development
-            if git merge origin/main --no-edit; then
-              echo "Successfully merged main into development."
-              git push origin development
-            else
+            if ! git merge origin/main --no-edit; then
               echo "🚨 MERGE CONFLICT DETECTED! 🚨"
               echo "The changes in main conflict with new features in development."
               echo "Please pull main into development locally, resolve the conflicts, and push."
-              
+
               # Abort the merge to clean up the workspace
               git merge --abort
               exit 1 # Fail the action
             fi
-          else
-            echo "Main is not ahead of development. Nothing to do."
-          fi
+
+            if git push origin development; then
+              echo "Successfully merged main into development."
+              exit 0
+            fi
+
+            if [ "$attempt" -lt 5 ]; then
+              echo "Push rejected on attempt $attempt of 5, development probably moved. Retrying..."
+              sleep $((attempt * 5))
+            fi
+          done
+
+          echo "Could not push development after 5 attempts. Merge main into development by hand."
+          exit 1

@@ -12,8 +12,10 @@ permissions:
 
 jobs:
   test:
-    runs-on: macos-latest
-    timeout-minutes: 30
+    # Intel: GitHub's arm64 macOS pool (macos-latest) often had no runner for this job ("not
+    # acquired by Runner"). Releases stay on arm64. Intel runners are slower, hence the timeout.
+    runs-on: macos-15-intel
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: desktop-app

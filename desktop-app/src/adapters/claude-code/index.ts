@@ -29,6 +29,23 @@ export const LEVEL_FLAGS: Record<PermissionLevel, string[]> = {
 const LEVEL_ALLOWED: Record<PermissionLevel, string[]> = { read: [], edit: [], edit_and_run: ['Bash'] };
 
 /**
+ * A review pass (UA-404): the edit tools exist, but dontAsk refuses every edit except the ones
+ * the rules below allow, inside the learned notes folder; no commands.
+ */
+export const REVIEW_FLAGS = ['--tools', 'Read,Edit,Write,Glob,Grep', '--permission-mode', 'dontAsk'];
+export const REVIEW_NOTE = "In this run you can read and search files, and write only in your notes folder named below. You can't change the folder's files or run commands.";
+/** Permission rules: `//` is an absolute path in Claude Code's rule syntax. */
+export function reviewAllowed(start: StartOptions): string[] {
+  if (!start.review || !start.learnedDir) return [];
+  const dir = `//${start.learnedDir.replace(/^\/+/, '')}`;
+  return [`Edit(${dir}/**)`, `Write(${dir}/**)`];
+}
+const flagsFor = (start: StartOptions): string[] => (start.review ? REVIEW_FLAGS : LEVEL_FLAGS[start.level]);
+const noteFor = (start: StartOptions): string => (start.review ? REVIEW_NOTE : LEVEL_NOTES[start.level]);
+/** Whether the run may write in its learned notes folder: at Edit files and above, and in a review pass. */
+const writesLearned = (start: StartOptions): boolean => Boolean(start.learnedDir) && (start.level !== 'read' || start.review === true);
+
+/**
  * At "Edit files and run commands" every command runs in Claude Code's macOS sandbox (UA-163): it
  * writes only in the folder, its own temporary folder and commandCacheFolder, connects only to
  * COMMAND_DOMAINS and reads no saved credentials, no personal folders and none of our app's profiles
@@ -111,7 +128,7 @@ const ISOLATED = ['--setting-sources', '', '--strict-mcp-config', '--no-session-
  */
 export function runSettings(start: StartOptions, home = os.homedir(), env: NodeJS.ProcessEnv = process.env): Record<string, unknown> {
   const sandbox = start.level === 'edit_and_run' ? commandSandbox(home, start.folder, env, start.learnedDir) : {};
-  const memory = start.learnedDir && start.level !== 'read' ? { autoMemoryDirectory: start.learnedDir } : { autoMemoryEnabled: false };
+  const memory = writesLearned(start) ? { autoMemoryDirectory: start.learnedDir } : { autoMemoryEnabled: false };
   return { ...sandbox, ...memory };
 }
 
@@ -130,7 +147,7 @@ export const SKILLS_PLUGIN = 'unbiase';
  * something to use it on.
  */
 export function skillArgs(start: StartOptions): { tools: string; args: string[] } {
-  const base = LEVEL_FLAGS[start.level][1];
+  const base = flagsFor(start)[1];
   if (!start.skills?.names.length) return { tools: base, args: [] };
   const plugin = path.dirname(start.skills.dir);
   fs.mkdirSync(path.join(plugin, '.claude-plugin'), { recursive: true });
@@ -186,9 +203,9 @@ export const SYSTEM_PROMPT_FILE = 'claude-code.system.md';
  * and the pack in one file (the two flags are one setting).
  */
 export function systemPromptArgs(start: StartOptions): string[] {
-  if (!start.context) return ['--append-system-prompt', LEVEL_NOTES[start.level]];
+  if (!start.context) return ['--append-system-prompt', noteFor(start)];
   const file = path.join(start.context.dir, SYSTEM_PROMPT_FILE);
-  fs.writeFileSync(file, `${LEVEL_NOTES[start.level]}\n\n${start.context.text}`, { mode: 0o600 });
+  fs.writeFileSync(file, `${noteFor(start)}\n\n${start.context.text}`, { mode: 0o600 });
   return ['--append-system-prompt-file', file];
 }
 
@@ -198,18 +215,18 @@ export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?
   const args = (start: StartOptions): string[] => {
     const servers = start.mcp?.servers ?? [];
     // The job's servers were chosen in our app, so their tools run without asking, at any level.
-    const allowed = [...LEVEL_ALLOWED[start.level], ...servers.map((s) => `mcp__${s.name}`)];
+    const allowed = [...LEVEL_ALLOWED[start.level], ...reviewAllowed(start), ...servers.map((s) => `mcp__${s.name}`)];
     const skills = skillArgs(start);
     return [
     '-p', start.prompt,
     '--output-format', 'stream-json', '--verbose',
     ...ISOLATED,
-    '--tools', skills.tools, ...LEVEL_FLAGS[start.level].slice(2),
+    '--tools', skills.tools, ...flagsFor(start).slice(2),
     ...skills.args,
     ...(allowed.length ? ['--allowedTools', allowed.join(',')] : []),
     ...(start.mcp && servers.length ? ['--mcp-config', path.join(start.mcp.dir, MCP_CONFIG_FILE)] : []),
     '--settings', JSON.stringify(runSettings(start)),
-    '--add-dir', start.folder, ...(start.learnedDir && start.level !== 'read' ? [start.learnedDir] : []),
+    '--add-dir', start.folder, ...(writesLearned(start) ? [start.learnedDir!] : []),
     ...systemPromptArgs(start),
     ...(start.model ? ['--model', start.model] : []),
     ...(start.maxTurns ? ['--max-turns', String(start.maxTurns)] : []),
@@ -221,6 +238,7 @@ export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?
     id: ID,
     name: NAME,
     levelDetails: LEVEL_DETAILS,
+    reviews: true,
     serverSecretsReadableAt: SERVER_SECRETS_READABLE_AT,
     contextBudget: 24_000,
     args,

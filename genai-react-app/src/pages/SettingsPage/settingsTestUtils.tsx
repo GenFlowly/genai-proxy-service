@@ -87,6 +87,8 @@ export function installAgentDataBridge(overrides: Partial<MacAgentDataBridge> = 
         addTerminalSwitchToShell: jest.fn().mockResolvedValue({ ...TERMINAL_SWITCH_OFF, inShell: true }),
         removeTerminalSwitchFromShell: jest.fn().mockResolvedValue({ ...TERMINAL_SWITCH_OFF, inShell: false }),
         agentDataVersion: jest.fn().mockResolvedValue(0),
+        reviewRuns: jest.fn().mockResolvedValue(false),
+        setReviewRuns: jest.fn().mockImplementation((on: boolean) => Promise.resolve(on)),
         ...overrides,
     }
     ;(window as { unbiaseCode?: MacBridge }).unbiaseCode = bridge

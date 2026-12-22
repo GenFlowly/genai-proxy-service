@@ -145,6 +145,16 @@ describe('ImportedConversationsSettings', () => {
         await waitFor(() => expect(bridge.importedConversations).toHaveBeenLastCalledWith(expect.objectContaining({ folderId: 'w0' })))
     })
 
+    test('Only runs by Unbiase Code asks for the app\'s own runs (UA-404)', async () => {
+        const bridge = install()
+        renderSettingsPage(<ImportedConversationsSettings />)
+        await screen.findByTestId('imported-list')
+        await userEvent.click(screen.getByTestId('imported-runs-only'))
+        await waitFor(() => expect(bridge.importedConversations).toHaveBeenLastCalledWith(expect.objectContaining({ vendor: 'unbiase', offset: 0 })))
+        await userEvent.click(screen.getByTestId('imported-runs-only'))
+        await waitFor(() => expect(bridge.importedConversations).toHaveBeenLastCalledWith(expect.objectContaining({ vendor: undefined })))
+    })
+
     test('search waits for typing to stop, then asks once with the words', async () => {
         const bridge = install()
         renderSettingsPage(<ImportedConversationsSettings />)

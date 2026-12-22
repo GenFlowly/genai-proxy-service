@@ -10,7 +10,7 @@ import {
     saveCodingPreference,
 } from '../../../../services/codingPreferencesService'
 import { listConnectors } from '../../../../services/connectorsService'
-import { renderSettingsPage } from '../../settingsTestUtils'
+import { installAgentDataBridge, removeMacBridge, renderSettingsPage } from '../../settingsTestUtils'
 
 jest.mock('../../../../context/AuthContext')
 jest.mock('../../../../context/ToastContext')
@@ -272,5 +272,34 @@ describe('CodingPermissionsSettings', () => {
 
         expect(screen.getByText('Which one counts')).toBeInTheDocument()
         expect(screen.getByText(/A chat's choice comes before its project's/)).toBeInTheDocument()
+    })
+
+    describe('the review switch (UA-404)', () => {
+        afterEach(() => removeMacBridge())
+
+        test('is not shown outside the Mac app', async () => {
+            renderSettingsPage(<CodingPermissionsSettings />)
+            await screen.findByTestId('coding-group-chat')
+            expect(screen.queryByTestId('coding-review')).not.toBeInTheDocument()
+        })
+
+        test('shows the Mac app\'s setting with where the usage happens, and turns it on and off', async () => {
+            const bridge = installAgentDataBridge({ reviewRuns: jest.fn().mockResolvedValue(false) })
+            renderSettingsPage(<CodingPermissionsSettings />)
+            const card = await screen.findByTestId('coding-review')
+            expect(card).toHaveTextContent('Review each run for learnings')
+            expect(screen.getByTestId('coding-review-usage')).toHaveTextContent("on its subscription or API key. Nothing is billed through Unbiase AI.")
+            const toggle = within(card).getByRole('switch')
+            expect(toggle).not.toBeChecked()
+
+            await userEvent.click(toggle)
+            await waitFor(() => expect(bridge.setReviewRuns).toHaveBeenCalledWith(true))
+            await waitFor(() => expect(within(card).getByRole('switch')).toBeChecked())
+            expect(showToast).toHaveBeenCalledWith('Each run is now reviewed for learnings')
+
+            await userEvent.click(within(card).getByRole('switch'))
+            await waitFor(() => expect(bridge.setReviewRuns).toHaveBeenLastCalledWith(false))
+            expect(showToast).toHaveBeenLastCalledWith('Runs are no longer reviewed')
+        })
     })
 })

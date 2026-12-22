@@ -112,7 +112,7 @@ export interface MacConversationPage {
 
 export interface MacConversationQuery {
     folderId?: string
-    vendor?: MacVendor
+    vendor?: MacConversationVendor
     query?: string
     offset?: number
     limit?: number
@@ -283,6 +283,9 @@ export interface MacAgentDataBridge extends MacBridge {
     removeTerminalSwitchFromShell?(): Promise<MacTerminalSwitchState>
     /** Goes up whenever a live import (a Terminal session saved) finished. Absent in an older Mac app. */
     agentDataVersion?(): Promise<number>
+    /** Review each run for learnings (UA-404): a Mac-side switch; absent in older Mac apps. */
+    reviewRuns?(): Promise<boolean>
+    setReviewRuns?(on: boolean): Promise<boolean>
 }
 
 /** The address parameter a handoff token travels in, from the Mac app to the Build page. */

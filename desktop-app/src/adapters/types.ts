@@ -68,6 +68,11 @@ export interface StartOptions {
    */
   learnedDir?: string;
   /**
+   * A review pass after a run (UA-404): the agent reads the folder and what happened, and writes
+   * only in `learnedDir`, at the Read only level for everything else. `learnedDir` is given with it.
+   */
+  review?: boolean;
+  /**
    * Skills from the agent data folder for this run (UA-393): `dir` holds one `<name>/SKILL.md`
    * folder per skill, copied for the run, inside a plugin layout (`dir`'s parent is the plugin root).
    */
@@ -123,6 +128,8 @@ export interface Adapter {
   name: string;
   /** How much of the context pack this CLI takes, in characters; the default when absent. */
   contextBudget?: number;
+  /** Whether it can run a review pass that writes only in the learned notes folder (UA-404). */
+  reviews?: boolean;
   /**
    * The levels it can run, lowest first; all of them when absent. A step or a saved preference
    * above them is capped to its top level, and the run dialog says why (levelsNote).
