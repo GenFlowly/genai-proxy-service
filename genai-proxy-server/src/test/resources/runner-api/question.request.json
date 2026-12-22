@@ -1,0 +1,20 @@
+{
+  "request": {
+    "type": "coding_question",
+    "request_id": "toolu_01AMJMQphCxQpG9iTHYoiCTV:0",
+    "prompt": "Which colour do you want?",
+    "header": "Colour",
+    "options": [
+      {
+        "label": "Red",
+        "description": "Choose red"
+      },
+      {
+        "label": "Blue",
+        "description": "Choose blue"
+      }
+    ],
+    "multiSelect": false,
+    "tool": "AskUserQuestion"
+  }
+}

@@ -88,6 +88,32 @@ class CodingJobsClient(
             if (params != null) put("params", params)
         })
 
+    /** The Mac approved the run and its CLI is starting: the job's step says so in the chat. */
+    suspend fun start(customerId: String, runnerId: String, jobId: String): CodingReply =
+        post("/coding/jobs/$jobId/start", buildJsonObject {
+            put("customer_id", customerId)
+            put("runner_id", runnerId)
+        })
+
+    /** A question the coding agent asks the person, put to them in the chat: 200 with its questionId. */
+    suspend fun askQuestion(customerId: String, runnerId: String, jobId: String, request: JsonElement): CodingReply =
+        post("/coding/jobs/$jobId/questions", buildJsonObject {
+            put("customer_id", customerId)
+            put("runner_id", runnerId)
+            put("request", request)
+        })
+
+    /** Waits up to [waitSeconds] for the person's answer: 200 with it, 204 while they haven't, 410 once the job no longer waits. */
+    suspend fun questionAnswer(customerId: String, runnerId: String, jobId: String, questionId: String, waitSeconds: Int): CodingReply = call {
+        val response = httpClient.get("$retrievalServerUrl/coding/jobs/$jobId/questions/$questionId") {
+            parameter("customer_id", customerId)
+            parameter("runner_id", runnerId)
+            parameter("wait", waitSeconds)
+            timeout { requestTimeoutMillis = (waitSeconds + 15) * 1000L }
+        }
+        CodingReply(response.status.value, response.bodyAsText())
+    }
+
     /** The MCP servers the run dialog chose, kept on the running job for this run (the bridge allows them). */
     suspend fun allowServers(customerId: String, runnerId: String, jobId: String, servers: List<JsonObject>): CodingReply =
         post("/coding/jobs/$jobId/servers", buildJsonObject {

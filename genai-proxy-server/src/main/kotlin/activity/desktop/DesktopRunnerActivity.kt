@@ -49,6 +49,13 @@ const val MAX_EVENTS_PER_BATCH = 500
 /** The longest event the audit record keeps, in characters: a bigger one wouldn't fit its item. */
 const val MAX_EVENT_CHARS = 300_000
 
+/** The longest a runner waits on one call for the person's answer to a question, in seconds. */
+const val MAX_ANSWER_WAIT_SECONDS = 25
+
+/** A question's limits: its prompt and how many choices it offers. */
+const val MAX_QUESTION_PROMPT_CHARS = 4_000
+const val MAX_QUESTION_OPTIONS = 20
+
 /** How a coding job ended, in its audit record. */
 private const val FINISHED = "finished"
 private const val FAILED = "failed"
@@ -72,6 +79,12 @@ fun Route.registerDesktopRunnerRoutes(
     suspend fun audited(what: String, jobId: String, write: suspend (CodingAuditRepository) -> Unit) {
         val repository = audit ?: return
         runCatching { write(repository) }.onFailure { logger.error("Coding audit: {} for job {} failed", what, jobId, it) }
+    }
+
+    /** The run's step hears the CLI is starting; a server that can't be told doesn't hold up the start. */
+    suspend fun startedOnServer(customerId: String, runnerId: String, jobId: String) {
+        val told = codingJobs.start(customerId, runnerId, jobId)
+        if (!told.ok) logger.warn("Coding job {}: the server wasn't told of the start ({})", jobId, told.status)
     }
 
     desktopRunnerRoutes(releases) {
@@ -243,10 +256,46 @@ fun Route.registerDesktopRunnerRoutes(
                     return@post call.relay(kept, jobId)
                 }
                 audited("start", jobId) { it.recordStart(customerId, runnerId, jobId, body) }
+                startedOnServer(customerId, runnerId, jobId)
                 return@post call.respondText(buildJsonObject { put("mcpServers", JsonArray(servers)) }.toString(), ContentType.Application.Json)
             }
             audited("start", jobId) { it.recordStart(customerId, runnerId, jobId, body) }
+            startedOnServer(customerId, runnerId, jobId)
             call.respond(HttpStatusCode.NoContent)
+        }
+
+        post(Routes.DESKTOP_JOB_QUESTIONS, {
+            tags("Desktop")
+            summary = "The coding agent asks the person a question"
+            description = "The question goes to the chat, in the place a reply is typed. Answers its questionId; " +
+                "the runner then waits for the answer on GET .../questions/{questionId}. 409 when the job isn't running."
+        }) {
+            val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
+            val runnerId = call.runnerIdOrReject() ?: return@post
+            val jobId = call.parameters["jobId"].orEmpty()
+            val request = call.jsonBody()?.get("request") as? JsonObject
+            if (request == null || !request.isQuestion()) {
+                return@post call.respondMessage(
+                    HttpStatusCode.BadRequest, DesktopMessage.DESKTOP_QUESTION_INVALID,
+                    "max" to MAX_QUESTION_PROMPT_CHARS.toString(), "maxOptions" to MAX_QUESTION_OPTIONS.toString(),
+                )
+            }
+            call.relay(codingJobs.askQuestion(customerId, runnerId, jobId, request), jobId)
+        }
+
+        get(Routes.DESKTOP_JOB_QUESTION, {
+            tags("Desktop")
+            summary = "Wait for the person's answer to a coding agent's question"
+            description = "A long poll: 200 with the answer (reply, selections) once given, or 204 after ?wait seconds " +
+                "(at most $MAX_ANSWER_WAIT_SECONDS). 410 once the job no longer waits for it (it ended, or the run was stopped)."
+            request { queryParameter<Int>("wait") { description = "Seconds to wait"; required = false } }
+        }) {
+            val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
+            val runnerId = call.runnerIdOrReject() ?: return@get
+            val jobId = call.parameters["jobId"].orEmpty()
+            val questionId = call.parameters["questionId"].orEmpty()
+            val wait = (call.request.queryParameters["wait"]?.toIntOrNull() ?: 0).coerceIn(0, MAX_ANSWER_WAIT_SECONDS)
+            call.relay(codingJobs.questionAnswer(customerId, runnerId, jobId, questionId, wait), jobId)
         }
     }
     audit?.let { registerMcpBridgeRoutes(codingJobs, customerProfileService, it, releases) }
@@ -254,6 +303,16 @@ fun Route.registerDesktopRunnerRoutes(
 
 private fun JsonElement.hasPositiveSeq(): Boolean =
     ((this as? JsonObject)?.get("seq") as? JsonPrimitive)?.intOrNull?.let { it >= 1 } == true
+
+/** A coding agent's question as the runner sends it: typed, with an id to answer by, a prompt that fits, and few enough options. */
+private fun JsonObject.isQuestion(): Boolean {
+    val prompt = (this["prompt"] as? JsonPrimitive)?.contentOrNull
+    val options = this["options"] ?: JsonArray(emptyList())
+    return (this["type"] as? JsonPrimitive)?.contentOrNull == "coding_question" &&
+        !(this["request_id"] as? JsonPrimitive)?.contentOrNull.isNullOrBlank() &&
+        !prompt.isNullOrBlank() && prompt.length <= MAX_QUESTION_PROMPT_CHARS &&
+        options is JsonArray && options.size <= MAX_QUESTION_OPTIONS && options.all { it is JsonObject }
+}
 
 internal suspend fun ApplicationCall.jsonBody(): JsonObject? = try {
     lenientJson.parseToJsonElement(receiveText()) as? JsonObject
@@ -285,6 +344,7 @@ internal suspend fun ApplicationCall.relay(reply: CodingReply, jobId: String = "
             "job not running" -> Triple(HttpStatusCode.Conflict, DesktopMessage.DESKTOP_JOB_NOT_RUNNING, arrayOf("jobId" to jobId, "status" to status))
             else -> Triple(HttpStatusCode.Conflict, DesktopMessage.DESKTOP_JOB_ENDED, arrayOf("jobId" to jobId, "status" to status))
         }
+        410 -> Triple(HttpStatusCode.Gone, DesktopMessage.DESKTOP_QUESTION_WITHDRAWN, arrayOf("jobId" to jobId))
         413 -> Triple(HttpStatusCode.PayloadTooLarge, DesktopMessage.DESKTOP_EVENTS_TOO_MANY, arrayOf("max" to detail?.get("max")?.jsonPrimitive?.contentOrNull))
         422 -> Triple(HttpStatusCode.BadRequest, DesktopMessage.DESKTOP_EVENTS_INVALID, emptyArray())
         else -> Triple(HttpStatusCode.ServiceUnavailable, DesktopMessage.DESKTOP_UNAVAILABLE as ServerMessage, emptyArray())

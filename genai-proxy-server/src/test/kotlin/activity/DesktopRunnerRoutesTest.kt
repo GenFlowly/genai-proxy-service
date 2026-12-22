@@ -68,6 +68,8 @@ class DesktopRunnerRoutesTest {
         assertEquals(HttpStatusCode.Unauthorized, client.post("$base/jobs/$job/events").status)
         assertEquals(HttpStatusCode.Unauthorized, client.post("$base/jobs/$job/finish").status)
         assertEquals(HttpStatusCode.Unauthorized, client.post("$base/jobs/$job/fail").status)
+        assertEquals(HttpStatusCode.Unauthorized, client.post("$base/jobs/$job/questions").status)
+        assertEquals(HttpStatusCode.Unauthorized, client.get("$base/jobs/$job/questions/cq_1").status)
     }
 
     @Test
@@ -221,6 +223,92 @@ class DesktopRunnerRoutesTest {
             setBody(fixture("fail.request.json"))
         }
         assertEquals(HttpStatusCode.OK, failed.status)
+    }
+
+    @Test
+    fun `a question is relayed to the chat with its request as sent, and a job that isn't running refuses it`() = testApplication {
+        setUp()
+        coEvery { codingJobs.askQuestion("CU-A", runner, job, any()) } returnsMany listOf(
+            CodingReply(200, fixture("question.response.json")),
+            CodingReply(409, """{"detail":{"error":"job not running","status":"stopped"}}"""),
+        )
+        val asked = client.post("/api/v1/desktop/runners/$runner/jobs/$job/questions") {
+            bearerAuth("CU-A")
+            contentType(ContentType.Application.Json)
+            setBody(fixture("question.request.json"))
+        }
+        assertEquals(HttpStatusCode.OK, asked.status)
+        assertEquals(Json.parseToJsonElement(fixture("question.response.json")), asked.json())
+        val request = Json.parseToJsonElement(fixture("question.request.json")).jsonObject["request"]
+        coVerify { codingJobs.askQuestion("CU-A", runner, job, request!!) }
+        val stopped = client.post("/api/v1/desktop/runners/$runner/jobs/$job/questions") {
+            bearerAuth("CU-A")
+            contentType(ContentType.Application.Json)
+            setBody(fixture("question.request.json"))
+        }
+        assertEquals(HttpStatusCode.Conflict, stopped.status)
+        assertEquals("DESKTOP_JOB_NOT_RUNNING", stopped.code())
+    }
+
+    @Test
+    fun `a question without its type, id or prompt, or with too many options, is refused here`() = testApplication {
+        setUp()
+        val options = (1..21).joinToString(",") { """{"label":"$it"}""" }
+        val bodies = listOf(
+            """{"request":{"type":"ask_user","request_id":"t:0","prompt":"Which?"}}""",
+            """{"request":{"type":"coding_question","prompt":"Which?"}}""",
+            """{"request":{"type":"coding_question","request_id":"t:0","prompt":" "}}""",
+            """{"request":{"type":"coding_question","request_id":"t:0","prompt":"${"x".repeat(4001)}"}}""",
+            """{"request":{"type":"coding_question","request_id":"t:0","prompt":"Which?","options":[$options]}}""",
+            """{"request":{"type":"coding_question","request_id":"t:0","prompt":"Which?","options":["Red"]}}""",
+            """{"question":"Which?"}""",
+            "not json",
+        )
+        for (body in bodies) {
+            val response = client.post("/api/v1/desktop/runners/$runner/jobs/$job/questions") {
+                bearerAuth("CU-A")
+                contentType(ContentType.Application.Json)
+                setBody(body)
+            }
+            assertEquals(HttpStatusCode.BadRequest, response.status, body.take(80))
+            assertEquals("DESKTOP_QUESTION_INVALID", response.code(), body.take(80))
+            assertEquals("4000", response.json()["params"]!!.jsonObject["max"]!!.jsonPrimitive.content)
+        }
+        coVerify(exactly = 0) { codingJobs.askQuestion(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `waiting for an answer relays it, waits at most 25 s, is 204 without one and 410 once the job no longer waits`() = testApplication {
+        setUp()
+        val questionId = "cq_3f8a1c9d2e7b4a6f8c1d2e3f4a5b6c7d"
+        coEvery { codingJobs.questionAnswer("CU-A", runner, job, questionId, 25) } returns CodingReply(200, fixture("answer.response.json"))
+        coEvery { codingJobs.questionAnswer("CU-A", runner, job, questionId, 0) } returns CodingReply(204, "")
+        coEvery { codingJobs.questionAnswer("CU-A", runner, job, questionId, 3) } returns CodingReply(410, """{"detail":{"error":"question withdrawn"}}""")
+        val answered = client.get("/api/v1/desktop/runners/$runner/jobs/$job/questions/$questionId?wait=99") { bearerAuth("CU-A") }
+        assertEquals(HttpStatusCode.OK, answered.status)
+        assertEquals(Json.parseToJsonElement(fixture("answer.response.json")), answered.json())
+        val open = client.get("/api/v1/desktop/runners/$runner/jobs/$job/questions/$questionId") { bearerAuth("CU-A") }
+        assertEquals(HttpStatusCode.NoContent, open.status)
+        val withdrawn = client.get("/api/v1/desktop/runners/$runner/jobs/$job/questions/$questionId?wait=3") { bearerAuth("CU-A") }
+        assertEquals(HttpStatusCode.Gone, withdrawn.status)
+        assertEquals("DESKTOP_QUESTION_WITHDRAWN", withdrawn.code())
+        assertEquals(job, withdrawn.json()["params"]!!.jsonObject["jobId"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `a start tells the server the CLI is starting, and still answers 204 when the server can't be told`() = testApplication {
+        setUp()
+        coEvery { codingJobs.job("CU-A", runner, job) } returns CodingReply(200, fixture("job.response.json"))
+        coEvery { codingJobs.start("CU-A", runner, job) } returnsMany listOf(CodingReply(204, ""), CodingReply(503, ""))
+        repeat(2) {
+            val started = client.post("/api/v1/desktop/runners/$runner/jobs/$job/start") {
+                bearerAuth("CU-A")
+                contentType(ContentType.Application.Json)
+                setBody(fixture("start.request.json"))
+            }
+            assertEquals(HttpStatusCode.NoContent, started.status)
+        }
+        coVerify(exactly = 2) { codingJobs.start("CU-A", runner, job) }
     }
 
     @Test
