@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, safeStorage, session, shell, Tray, utilityProcess } from 'electron';
+import { app, autoUpdater, BrowserWindow, ipcMain, Menu, nativeImage, safeStorage, session, shell, Tray, utilityProcess } from 'electron';
 import os from 'os';
 import path from 'path';
 import { buildContextPack, describeContextPack } from '../agent-data/contextPack';
@@ -35,12 +35,14 @@ import { readBuildTarget } from './buildTarget';
 import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage } from './browserSignIn';
 import { AppConfig, resolveConfig } from './config';
 import { ElectronJobDialogs } from './electronDialogs';
+import { FakeAutoUpdater } from './fakeAutoUpdater';
 import { loadErrorPage } from './loadError';
-import { TrayActions, trayIconName, trayMenuTemplate } from './tray';
+import { TrayActions, trayIconName, trayMenuTemplate, trayToolTip } from './tray';
 import { buildMenuTemplate } from './menu';
 import { navigateTo, pageUrl } from './navigation';
 import { fileRunnerIdStore, getOrCreateRunnerId } from './runnerId';
 import { ExternalOpener, guardNavigation, permissionHandler } from './security';
+import { AutoUpdaterLike, Updater, UpdateState } from './updater';
 import { buildUserAgent, desktopMarker } from './userAgent';
 
 // Looked up on every call, so end-to-end tests can replace shell.openExternal in this process.
@@ -58,6 +60,8 @@ if (!app.isPackaged && process.env.GENFLOWLY_USER_DATA_DIR) {
 let tray: Tray | null = null;
 // The web app's window; the run dialog and the secret window are others.
 let mainWindow: BrowserWindow | null = null;
+// Read by the main window, whose page mustn't keep it open while a restart installs an update.
+let updater: Updater | null = null;
 
 function showWindow(): void {
   const window = mainWindow;
@@ -81,13 +85,29 @@ function openPage(config: AppConfig, pagePath: string): void {
   void navigateTo(window.webContents, pagePath, config);
 }
 
-function showRunnerState(state: RunnerState, actions: TrayActions): void {
+function showRunnerState(state: RunnerState, update: UpdateState, actions: TrayActions): void {
   if (!tray) {
     tray = new Tray(nativeImage.createFromPath(path.join(ASSETS, `${trayIconName(state)}.png`)));
   }
   tray.setImage(nativeImage.createFromPath(path.join(ASSETS, `${trayIconName(state)}.png`)));
-  tray.setToolTip(`${app.getName()}: ${stateLabel(state)}`);
-  tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(state, actions)));
+  tray.setToolTip(trayToolTip(app.getName(), state, update));
+  tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(state, actions, update)));
+}
+
+function showAppMenu(config: AppConfig, updates: Updater): void {
+  Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate(app.getName(), opener, (pagePath) => openPage(config, pagePath), {
+    state: updates.state,
+    act: (action) => void updates.action(action),
+  })));
+}
+
+/**
+ * Squirrel.Mac, Electron's updater. An unpackaged app under test gets the fake instead with
+ * GENFLOWLY_TEST_UPDATER=fake, or fake-fail for a download that fails.
+ */
+function updateBackend(): AutoUpdaterLike {
+  const test = app.isPackaged ? undefined : process.env.GENFLOWLY_TEST_UPDATER;
+  return test === 'fake' || test === 'fake-fail' ? new FakeAutoUpdater(test === 'fake-fail') : autoUpdater;
 }
 
 /**
@@ -179,10 +199,10 @@ async function existingServersFrom(api: RunnerApi): Promise<ExistingServer[]> {
 
 /**
  * The runner, signed in with the window's session: the token capture watches the page's calls to
- * our API, and the runner connects while it holds one. Its state shows in the menu bar. Our site's
- * Settings page reaches what lives on this Mac through the bridge.
+ * our API, and the runner connects while it holds one. Its state and the updater's show in the
+ * menu bar. Our site's Settings page reaches what lives on this Mac through the bridge.
  */
-function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegistry): Runner {
+function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegistry): Updater {
   const capture = new TokenCapture([config.apiOrigin], {
     signedIn: () => runner.signIn(),
     signedOut: () => runner.signOut(),
@@ -206,7 +226,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     dialogs,
     currentJobPath: path.join(app.getPath('userData'), 'current-job.json'),
     log: (event, fields) => log.write(event, fields),
-    onJob: (running) => runner.setJob(running && { step: running.job.settings.stepName ?? 'Coding agent', agent: running.cli }),
+    onJob: (running) => {
+      runner.setJob(running && { step: running.job.settings.stepName ?? 'Coding agent', agent: running.cli });
+      if (!running) updates.jobEnded();
+    },
     serverOptions: async () => serverOptions(...(await Promise.all([api.listConnectors(), api.listLocalServers()]))),
     contextPack: (folder, budget) => {
       const pack = buildContextPack(agentDataStore, agentDataStore.workspace(folder), budget);
@@ -253,6 +276,21 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     onStopJobs: (jobIds) => jobs.stopJobs(jobIds),
     holding: () => jobs.running?.jobId ?? null,
   });
+  const backend = updateBackend();
+  const firstCheckMs = !app.isPackaged && process.env.GENFLOWLY_TEST_UPDATE_DELAY_MS ? Number(process.env.GENFLOWLY_TEST_UPDATE_DELAY_MS) : undefined;
+  const updates = new Updater({
+    feedUrl: `${config.apiOrigin}/api/v1/desktop/releases`,
+    currentVersion: app.getVersion(),
+    autoUpdater: backend,
+    host: { jobRunning: () => jobs.running !== null, holdJobs: () => jobs.pause(), resumeJobs: () => takeJobs() },
+    log: (event, fields) => log.write(event, fields),
+    firstCheckMs,
+  });
+  updater = updates;
+  // Jobs come while the runner is connected, unless a restart for an update is waiting for the running one.
+  const takeJobs = () => {
+    if ((runner.state.kind === 'connected' || runner.state.kind === 'running') && !updates.holdsJobs) jobs.start();
+  };
   registerSettingsBridge(ipcMain, settingsBridge({
     localServers: async () => localServers(await api.listLocalServers()),
     secrets,
@@ -268,6 +306,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     showWindow,
     openPage: (pagePath) => openPage(config, pagePath),
     openLogs: () => void shell.openPath(log.folder),
+    update: (action) => void updates.action(action),
   };
   const apiUrls = [`${config.apiOrigin}/api/*`];
   session.defaultSession.webRequest.onBeforeSendHeaders({ urls: apiUrls }, (details, callback) => {
@@ -281,12 +320,13 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     callback({});
   });
   runner.onState((state) => {
-    showRunnerState(state, trayActions);
+    showRunnerState(state, updates.state, trayActions);
     log.write('state', { state: state.kind });
-    if (state.kind === 'connected' || state.kind === 'running') jobs.start();
+    takeJobs();
     if (state.kind === 'signed-out') jobs.pause();
   });
-  showRunnerState(runner.state, trayActions);
+  updates.onState(() => showRunnerState(runner.state, updates.state, trayActions));
+  showRunnerState(runner.state, updates.state, trayActions);
   log.write('started', { runnerId, version: app.getVersion() });
   let quitting = false;
   app.on('before-quit', (event) => {
@@ -317,9 +357,16 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       // Tests run with GENFLOWLY_TEST_SECRETS: in-memory secrets, never on the Mac.
       secret: (serverId: string, name: string) => secrets.get(serverId, name),
       agentData: () => agentData.summary(),
+      // The fake updater's record (GENFLOWLY_TEST_UPDATER), and the menu bar's menu as it reads now.
+      updates: () => ({ state: updates.state, calls: backend instanceof FakeAutoUpdater ? backend.calls : null }),
+      tray: () => ({
+        toolTip: trayToolTip(app.getName(), runner.state, updates.state),
+        items: trayMenuTemplate(runner.state, trayActions, updates.state).map((item) => ({ id: item.id ?? null, label: item.label ?? item.type ?? null, enabled: item.enabled ?? true })),
+      }),
+      clickTray: (id: string) => (trayMenuTemplate(runner.state, trayActions, updates.state).find((item) => item.id === id)?.click as (() => void) | undefined)?.(),
     };
   }
-  return runner;
+  return updates;
 }
 
 function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWindow {
@@ -358,6 +405,10 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
     // -3 is an aborted load, such as a redirect during sign-in.
     if (isMainFrame && errorCode !== -3) void window.loadURL(loadErrorPage(config.startUrl, description));
   });
+  // Restarting to install an update closes every window: a page's beforeunload mustn't stop it halfway.
+  window.webContents.on('will-prevent-unload', (event) => {
+    if (updater?.installing) event.preventDefault();
+  });
   window.once('ready-to-show', () => window.show());
   window.on('closed', () => {
     if (mainWindow === window) mainWindow = null;
@@ -391,12 +442,15 @@ async function start(): Promise<void> {
     createCodexAdapter({ isPackaged: app.isPackaged, passEnv }),
     createOpenCodeAdapter({ isPackaged: app.isPackaged, passEnv }),
   ]);
-  startRunner(config, runnerId, adapters);
-  Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate(app.getName(), opener, (pagePath) => openPage(config, pagePath))));
+  const updates = startRunner(config, runnerId, adapters);
+  showAppMenu(config, updates);
+  updates.onState(() => showAppMenu(config, updates));
   createMainWindow(config);
   app.on('activate', () => {
+    if (updates.installing) return;
     if (!mainWindow || mainWindow.isDestroyed()) createMainWindow(config);
   });
+  updates.start();
   // A menu bar app: with its windows closed the runner keeps taking jobs. Quit ends it.
   app.on('window-all-closed', () => undefined);
 }

@@ -8,6 +8,7 @@ The window shows the live web app, unchanged. The page gets no access to the Mac
 
 - **Go:** Chat ⌘1, Build ⌘2, Memory ⌘3, Agents ⌘4 and Instructions ⌘5 open the web app's pages (`src/main/menu.ts`), and the menu bar's Open Build does the same for Build. When the window shows the web app, the main process runs `history.pushState` and a `popstate` event in the page, so its router changes page without a reload and what's open there stays open. Chat and Build go back to the conversation last open there, which the web app keeps per tab in `sessionStorage` (`unbiase:lastConversationPath:chat` and `:build`); the script reads and checks it inside the page, and a bare /chat or /build, a new chat, is the fallback. On any other page, such as sign-in or the "Can't reach" page, the window loads the page instead (`src/main/navigation.ts`). Nothing comes back from the page.
 - **Settings…** (⌘,) in the app menu opens Preferences.
+- **Check for Updates…**, after About, reads the update feed now (see Updates).
 - **Help** opens support in the default browser.
 
 ## Scripts
@@ -34,6 +35,16 @@ The runner takes coding jobs for this Mac. It lives in the main process (`src/ru
 - **Connection:** it registers once signed in, then sends a heartbeat every 15 s. When the server can't be reached it retries after 1, 2, 4… up to 60 s, with no restart (`Runner`).
 - **Menu bar:** the logo shows whether it's signed out, connected, offline or running a job. Its menu has Show Unbiase Code, Open Build, Preferences…, Open Logs Folder and Quit Unbiase Code. Closing the window leaves the app running here, runner and all; Quit, from this menu or the app menu, ends it.
 - **Log:** `~/Library/Logs/Unbiase Code/runner.log` records what it did. It never contains a token, a prompt or a file's contents; every line is scrubbed of tokens anyway.
+
+## Updates
+
+Unbiase Code finds new versions on its own and installs one only after the person says yes (`src/main/updater.ts`).
+
+- **Finding one:** it reads our feed, `GET <API origin>/api/v1/desktop/releases` (Squirrel.Mac's JSON format, no sign-in), 30 s after launch, every 6 hours, and on Check for Updates…. A `currentRelease` later than the app's version (compared as numbers, part by part) is available: the app menu and the menu bar's menu offer **Update to 0.2.0…**, and the menu bar's menu and tooltip say an update is there. A feed that can't be read, or has no release yet (404), changes nothing.
+- **Consent first:** once Squirrel.Mac, Electron's updater, has downloaded an update, it installs it at the next quit and can't be told not to. So the app reads the feed itself, and hands it to Squirrel only when the person chooses Update. Until then nothing is downloaded.
+- **Ready:** **Restart to Update** installs it now. With a coding job running it waits for the job to end and takes no new one meanwhile. Left alone, the update installs at the next quit.
+- **Failed:** the menus offer **Retry the update to 0.2.0…**; why it failed is in `runner.log`. An unpackaged app (`npm start`) isn't signed, so its downloads always fail.
+- **Log:** every change is a line in `runner.log`, never with a URL.
 
 ## Coding jobs
 
@@ -123,7 +134,7 @@ To make the live-mode profile, run `npm run e2e:profile`, sign in with the dev t
 
 ### Test doubles
 
-- **Fake server** (`test/fake-server/fakeServer.ts`): every request is recorded for assertions. It serves the stub page, and can fail the nth call with a status, drop a connection, or delay.
+- **Fake server** (`test/fake-server/fakeServer.ts`): every request is recorded for assertions. It serves the stub page and the update feed (`publishRelease`), and can fail the nth call with a status, drop a connection, or delay.
 - **Fake CLI** (`test/fake-cli/fake-cli.js`): replays a fixture of JSON Lines steps (print, write a file, start a child, sleep, exit). Fixtures live in `test/fake-cli/fixtures/<agent>/<scenario>.jsonl`, recorded from the real CLIs.
 - **Outside links**: `recordExternalOpens` in `test/e2e/app.ts` replaces `shell.openExternal` in the app's main process, so tests see links instead of opening a browser.
 
@@ -133,6 +144,8 @@ Switches that work only in an unpackaged app:
 
 - `GENFLOWLY_TEST_START_URL` points the window at a test page, and allows only its origin.
 - `GENFLOWLY_USER_DATA_DIR` gives the run its own profile.
+- `GENFLOWLY_TEST_UPDATER=fake` replaces Squirrel with a fake (`src/main/fakeAutoUpdater.ts`) that "downloads" after short waits and records `quitAndInstall` instead of quitting; `fake-fail` makes its download fail.
+- `GENFLOWLY_TEST_UPDATE_DELAY_MS` reads the update feed this long after launch instead of 30 s.
 
 ## Layout
 

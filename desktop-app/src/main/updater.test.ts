@@ -1,0 +1,387 @@
+import { EventEmitter } from 'events';
+import {
+  AutoUpdaterLike, CHECK_EVERY_MS, FIRST_CHECK_MS, isNewer, isUpdateAction, logMessage, MAX_NOTES, parseFeed, parseVersion,
+  UPDATE_ACTIONS, Updater, UpdateState,
+} from './updater';
+
+const FEED_URL = 'https://api.example.com/api/v1/desktop/releases';
+const ZIP_URL = 'https://bucket.s3.amazonaws.com/0.2.0/Unbiase%20Code.zip?X-Amz-Signature=abc123';
+
+function feed(currentRelease: string, extra: { minimumVersion?: string; notes?: string } = {}) {
+  return {
+    currentRelease,
+    ...(extra.minimumVersion && { minimumVersion: extra.minimumVersion }),
+    releases: [{
+      version: currentRelease,
+      updateTo: { version: currentRelease, name: `Unbiase Code ${currentRelease}`, notes: extra.notes ?? 'Faster runs.', pub_date: '2026-12-22T10:00:00Z', url: ZIP_URL },
+    }],
+  };
+}
+
+/** Squirrel's stand-in: every call recorded, events sent by the test. */
+class FakeSquirrel extends EventEmitter implements AutoUpdaterLike {
+  setFeedURL = jest.fn();
+  checkForUpdates = jest.fn();
+  quitAndInstall = jest.fn();
+  get touched(): number {
+    return this.setFeedURL.mock.calls.length + this.checkForUpdates.mock.calls.length + this.quitAndInstall.mock.calls.length;
+  }
+}
+
+function setup(options: { reply?: { status: number; body?: unknown } | Error; version?: string; jobRunning?: boolean } = {}) {
+  let reply = options.reply ?? { status: 200, body: feed('0.2.0') };
+  const fetchImpl = jest.fn(async (_url: string, _init: object) => {
+    if (reply instanceof Error) throw reply;
+    const { status, body } = reply;
+    return { status, text: async () => (typeof body === 'string' ? body : JSON.stringify(body ?? null)) };
+  });
+  const squirrel = new FakeSquirrel();
+  const log = jest.fn();
+  let jobRunning = options.jobRunning ?? false;
+  const host = { jobRunning: () => jobRunning, holdJobs: jest.fn(), resumeJobs: jest.fn() };
+  const updater = new Updater({ feedUrl: FEED_URL, currentVersion: options.version ?? '0.1.0', autoUpdater: squirrel, host, log, fetch: fetchImpl });
+  const states: UpdateState[] = [];
+  updater.onState((state) => states.push(state));
+  return {
+    updater, squirrel, log, host, fetchImpl, states,
+    kinds: () => states.map((s) => s.kind),
+    answer: (next: typeof reply) => { reply = next; },
+    setJob: (running: boolean) => { jobRunning = running; },
+    logged: () => JSON.stringify(log.mock.calls),
+  };
+}
+
+describe('versions', () => {
+  it('reads major.minor.patch and nothing else', () => {
+    expect(parseVersion('0.10.2')).toEqual([0, 10, 2]);
+    for (const bad of ['0.2', 'v0.2.0', '0.2.0-beta', '0.2.0.1', '', ' 0.2.0', 42, null]) expect(parseVersion(bad)).toBeNull();
+  });
+
+  it('compares numerically, part by part', () => {
+    expect(isNewer('0.10.0', '0.9.0')).toBe(true);
+    expect(isNewer('0.9.0', '0.10.0')).toBe(false);
+    expect(isNewer('1.0.0', '0.99.99')).toBe(true);
+    expect(isNewer('0.2.1', '0.2.0')).toBe(true);
+    expect(isNewer('0.2.0', '0.2.0')).toBe(false);
+    expect(isNewer('0.2.0', 'not one')).toBe(false);
+    expect(isNewer('garbage', '0.1.0')).toBe(false);
+  });
+});
+
+describe('the feed', () => {
+  it("reads the current release, its notes and the minimum version from Squirrel's JSON format", () => {
+    expect(parseFeed(feed('0.2.1', { minimumVersion: '0.2.0', notes: 'Fixes.' }))).toEqual({
+      currentRelease: { version: '0.2.1', notes: 'Fixes.' }, minimumVersion: '0.2.0',
+    });
+    expect(parseFeed(feed('0.2.1'))).toEqual({ currentRelease: { version: '0.2.1', notes: 'Faster runs.' }, minimumVersion: null });
+  });
+
+  it('keeps at most MAX_NOTES of the notes, and reads missing notes as none', () => {
+    expect(parseFeed(feed('0.2.1', { notes: 'x'.repeat(MAX_NOTES + 50) }))!.currentRelease.notes).toHaveLength(MAX_NOTES);
+    expect(parseFeed({ currentRelease: '0.2.1', releases: [{ version: '0.2.1', updateTo: {} }] })!.currentRelease.notes).toBe('');
+  });
+
+  it.each([
+    ['no body', null],
+    ['text', 'hello'],
+    ['no current release', { releases: [] }],
+    ['a current release that is not a version', { ...feed('0.2.1'), currentRelease: 'latest' }],
+    ['a minimum that is not a version', { ...feed('0.2.1'), minimumVersion: 'soon' }],
+    ['the current release not listed', { currentRelease: '0.2.1', releases: [{ version: '0.2.0', updateTo: {} }] }],
+    ['no list', { currentRelease: '0.2.1' }],
+  ])('is malformed with %s', (_label, body) => {
+    expect(parseFeed(body)).toBeNull();
+  });
+});
+
+describe('the log', () => {
+  it("takes URLs out of an error's message", () => {
+    expect(logMessage(new Error(`Download failed: ${ZIP_URL} (403)`))).toBe('Download failed: [url] (403)');
+    expect(logMessage('x'.repeat(500))).toHaveLength(300);
+  });
+});
+
+describe('Updater', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it('reads the feed 30 s after launch, then every 6 hours', async () => {
+    const t = setup();
+    t.updater.start();
+    await jest.advanceTimersByTimeAsync(FIRST_CHECK_MS - 1);
+    expect(t.fetchImpl).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(t.fetchImpl).toHaveBeenCalledTimes(1);
+    expect(t.fetchImpl.mock.calls[0][0]).toBe(FEED_URL);
+    await jest.advanceTimersByTimeAsync(CHECK_EVERY_MS);
+    expect(t.fetchImpl).toHaveBeenCalledTimes(2);
+    await jest.advanceTimersByTimeAsync(CHECK_EVERY_MS);
+    expect(t.fetchImpl).toHaveBeenCalledTimes(3);
+    t.updater.stop();
+    await jest.advanceTimersByTimeAsync(CHECK_EVERY_MS * 2);
+    expect(t.fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it('a later release is available, with its notes; nothing is asked of Squirrel', async () => {
+    const t = setup();
+    expect(t.updater.state).toEqual({ kind: 'idle', currentVersion: '0.1.0' });
+    t.updater.start();
+    await jest.advanceTimersByTimeAsync(FIRST_CHECK_MS);
+    expect(t.updater.state).toEqual({ kind: 'available', currentVersion: '0.1.0', version: '0.2.0', notes: 'Faster runs.', dismissed: false });
+    expect(t.squirrel.touched).toBe(0);
+    expect(t.squirrel.listenerCount('update-downloaded')).toBe(0);
+    expect(t.log).toHaveBeenCalledWith('update', { state: 'available', version: '0.2.0', dismissed: false });
+  });
+
+  it.each([['the same', '0.2.0'], ['an earlier', '0.3.0']])('%s release is nothing new', async (_label, version) => {
+    const t = setup({ version });
+    t.updater.start();
+    await jest.advanceTimersByTimeAsync(FIRST_CHECK_MS);
+    expect(t.updater.state.kind).toBe('idle');
+    expect(t.states).toEqual([]);
+  });
+
+  it.each<[string, { status: number; body?: unknown } | Error, string]>([
+    ['unreachable', new TypeError('fetch failed'), 'update feed unreachable'],
+    ['no release published (404)', { status: 404, body: { code: 'DESKTOP_RELEASE_NOT_FOUND' } }, 'update feed: no release'],
+    ['a server error', { status: 502, body: '<html>' }, 'update feed: 502'],
+    ['malformed', { status: 200, body: '{"currentRelease":' }, 'update feed malformed'],
+  ])('a feed that is %s leaves it idle, with one log line', async (_label, reply, line) => {
+    const t = setup({ reply });
+    t.updater.start();
+    await jest.advanceTimersByTimeAsync(FIRST_CHECK_MS);
+    expect(t.updater.state.kind).toBe('idle');
+    expect(t.states).toEqual([]);
+    expect(t.log.mock.calls).toEqual([[line, ...(line === 'update feed unreachable' ? [{ message: 'fetch failed' }] : [])]]);
+  });
+
+  it('an unreachable feed later keeps what was found', async () => {
+    const t = setup();
+    t.updater.start();
+    await jest.advanceTimersByTimeAsync(FIRST_CHECK_MS);
+    t.answer(new TypeError('fetch failed'));
+    await jest.advanceTimersByTimeAsync(CHECK_EVERY_MS);
+    expect(t.updater.state.kind).toBe('available');
+  });
+
+  it('Not now hides it for this launch: later checks keep it hidden, the item stays, and nothing downloads', async () => {
+    const t = setup();
+    await t.updater.action('check');
+    await t.updater.action('later');
+    expect(t.updater.state).toMatchObject({ kind: 'available', version: '0.2.0', dismissed: true });
+    t.updater.start();
+    await jest.advanceTimersByTimeAsync(FIRST_CHECK_MS + CHECK_EVERY_MS);
+    expect(t.updater.state).toMatchObject({ kind: 'available', dismissed: true });
+    expect(t.squirrel.touched).toBe(0);
+    // A later release than the one put off is news again.
+    t.answer({ status: 200, body: feed('0.2.1') });
+    await jest.advanceTimersByTimeAsync(CHECK_EVERY_MS);
+    expect(t.updater.state).toMatchObject({ kind: 'available', version: '0.2.1', dismissed: false });
+  });
+
+  it('Check for Updates… shows a put-off release again', async () => {
+    const t = setup();
+    await t.updater.action('check');
+    await t.updater.action('later');
+    await t.updater.action('check');
+    expect(t.updater.state).toMatchObject({ kind: 'available', dismissed: false });
+    expect(t.kinds()).toEqual(['available', 'available', 'available']);
+  });
+
+  it('Check for Updates… with nothing new says so once, then reads idle', async () => {
+    const t = setup({ reply: { status: 404 } });
+    await t.updater.action('check');
+    expect(t.states).toEqual([{ kind: 'up-to-date', currentVersion: '0.1.0' }]);
+    expect(t.updater.state).toEqual({ kind: 'idle', currentVersion: '0.1.0' });
+    t.answer({ status: 200, body: feed('0.1.0') });
+    await t.updater.action('check');
+    expect(t.kinds()).toEqual(['up-to-date', 'up-to-date']);
+    t.answer(new TypeError('fetch failed'));
+    await t.updater.action('check');
+    expect(t.kinds()).toEqual(['up-to-date', 'up-to-date']);
+  });
+
+  it('asks nothing of Squirrel before Update, whatever else is chosen', async () => {
+    const t = setup();
+    for (const action of ['check', 'later', 'restart', 'install-on-quit', 'retry', 'check'] as const) await t.updater.action(action);
+    t.updater.jobEnded();
+    expect(t.squirrel.touched).toBe(0);
+    expect(t.squirrel.eventNames()).toEqual([]);
+  });
+
+  it('Update hands the feed to Squirrel, which downloads it: downloading, then ready', async () => {
+    const t = setup();
+    await t.updater.action('check');
+    await t.updater.action('later');
+    await t.updater.action('update');
+    expect(t.squirrel.setFeedURL.mock.calls).toEqual([[{ url: FEED_URL, serverType: 'json' }]]);
+    expect(t.squirrel.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(t.updater.state).toEqual({ kind: 'downloading', currentVersion: '0.1.0', version: '0.2.0' });
+    t.squirrel.emit('update-available');
+    t.squirrel.emit('update-downloaded', {}, 'notes', 'Unbiase Code 0.2.0', new Date(), ZIP_URL);
+    expect(t.updater.state).toEqual({ kind: 'ready', currentVersion: '0.1.0', version: '0.2.0', afterJob: false, onQuit: false });
+    expect(t.kinds()).toEqual(['available', 'available', 'downloading', 'ready']);
+    expect(t.squirrel.quitAndInstall).not.toHaveBeenCalled();
+  });
+
+  it('downloads one at a time', async () => {
+    const t = setup();
+    await t.updater.action('check');
+    await t.updater.action('update');
+    await t.updater.action('update');
+    await t.updater.action('update-and-restart');
+    await t.updater.action('retry');
+    expect(t.squirrel.checkForUpdates).toHaveBeenCalledTimes(1);
+    t.squirrel.emit('update-downloaded');
+    await t.updater.action('update');
+    expect(t.squirrel.checkForUpdates).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failed download can be put off and tried again; the feed is handed over once', async () => {
+    const t = setup();
+    await t.updater.action('check');
+    await t.updater.action('update');
+    t.squirrel.emit('error', new Error(`Could not download ${ZIP_URL}`));
+    expect(t.updater.state).toEqual({ kind: 'failed', currentVersion: '0.1.0', version: '0.2.0', dismissed: false });
+    expect(t.log).toHaveBeenCalledWith('update failed', { version: '0.2.0', message: 'Could not download [url]' });
+    await t.updater.action('later');
+    expect(t.updater.state).toMatchObject({ kind: 'failed', dismissed: true });
+    await t.updater.action('retry');
+    expect(t.updater.state.kind).toBe('downloading');
+    expect(t.squirrel.setFeedURL).toHaveBeenCalledTimes(1);
+    expect(t.squirrel.checkForUpdates).toHaveBeenCalledTimes(2);
+    t.squirrel.emit('update-not-available');
+    expect(t.updater.state).toMatchObject({ kind: 'failed', dismissed: false });
+    await t.updater.action('update');
+    expect(t.squirrel.checkForUpdates).toHaveBeenCalledTimes(3);
+  });
+
+  it("an unsigned app's Squirrel refusing the feed is a failure, logged, never a crash", async () => {
+    const t = setup();
+    t.squirrel.setFeedURL.mockImplementation(() => { throw new Error('Could not get code signature for running application'); });
+    await t.updater.action('check');
+    await t.updater.action('update');
+    expect(t.updater.state.kind).toBe('failed');
+    expect(t.log).toHaveBeenCalledWith('update failed', { version: '0.2.0', message: 'Could not get code signature for running application' });
+    expect(t.squirrel.checkForUpdates).not.toHaveBeenCalled();
+  });
+
+  it('Restart now installs at once when no coding job runs', async () => {
+    const t = setup();
+    await t.updater.action('check');
+    await t.updater.action('update');
+    t.squirrel.emit('update-downloaded');
+    expect(t.updater.installing).toBe(false);
+    await t.updater.action('restart');
+    expect(t.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
+    expect(t.updater.installing).toBe(true);
+    expect(t.updater.holdsJobs).toBe(true);
+    expect(t.host.holdJobs).toHaveBeenCalledTimes(1);
+    await t.updater.action('restart');
+    expect(t.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
+  });
+
+  it('Restart now during a coding job waits for it, taking no new jobs, then installs', async () => {
+    const t = setup({ jobRunning: true });
+    await t.updater.action('check');
+    await t.updater.action('update');
+    t.squirrel.emit('update-downloaded');
+    await t.updater.action('restart');
+    expect(t.updater.state).toMatchObject({ kind: 'ready', afterJob: true, onQuit: false });
+    expect(t.host.holdJobs).toHaveBeenCalledTimes(1);
+    expect(t.updater.holdsJobs).toBe(true);
+    expect(t.squirrel.quitAndInstall).not.toHaveBeenCalled();
+    await t.updater.action('restart');
+    expect(t.host.holdJobs).toHaveBeenCalledTimes(1);
+    t.setJob(false);
+    t.updater.jobEnded();
+    expect(t.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
+    expect(t.updater.installing).toBe(true);
+    expect(t.host.resumeJobs).not.toHaveBeenCalled();
+  });
+
+  it('When I quit leaves it to the next quit, and calls off a restart that waited for the job', async () => {
+    const t = setup({ jobRunning: true });
+    await t.updater.action('check');
+    await t.updater.action('update');
+    t.squirrel.emit('update-downloaded');
+    await t.updater.action('restart');
+    await t.updater.action('install-on-quit');
+    expect(t.updater.state).toMatchObject({ kind: 'ready', afterJob: false, onQuit: true });
+    expect(t.host.resumeJobs).toHaveBeenCalledTimes(1);
+    expect(t.updater.holdsJobs).toBe(false);
+    t.setJob(false);
+    t.updater.jobEnded();
+    expect(t.squirrel.quitAndInstall).not.toHaveBeenCalled();
+    // Restart now still works afterwards.
+    await t.updater.action('restart');
+    expect(t.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
+  });
+
+  it('Update and Restart restarts as soon as the download is in, waiting for a running job', async () => {
+    const t = setup();
+    await t.updater.action('check');
+    await t.updater.action('update-and-restart');
+    expect(t.squirrel.checkForUpdates).toHaveBeenCalledTimes(1);
+    t.squirrel.emit('update-downloaded');
+    expect(t.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
+
+    const busy = setup({ jobRunning: true });
+    await busy.updater.action('check');
+    await busy.updater.action('update-and-restart');
+    busy.squirrel.emit('update-downloaded');
+    expect(busy.updater.state).toMatchObject({ kind: 'ready', afterJob: true });
+    expect(busy.squirrel.quitAndInstall).not.toHaveBeenCalled();
+  });
+
+  it("a restart Squirrel can't do is called off: jobs come again and it installs at the next quit", async () => {
+    const t = setup();
+    await t.updater.action('check');
+    await t.updater.action('update');
+    t.squirrel.emit('update-downloaded');
+    t.squirrel.quitAndInstall.mockImplementationOnce(() => { throw new Error('No update available, can\'t quit and install'); });
+    await t.updater.action('restart');
+    expect(t.updater.installing).toBe(false);
+    expect(t.host.resumeJobs).toHaveBeenCalledTimes(1);
+    expect(t.updater.state.kind).toBe('ready');
+    await t.updater.action('restart');
+    t.squirrel.emit('error', new Error('relaunch failed'));
+    expect(t.updater.installing).toBe(false);
+    expect(t.host.resumeJobs).toHaveBeenCalledTimes(2);
+  });
+
+  it('logs every change, with no URL and no notes', async () => {
+    const t = setup({ reply: { status: 200, body: feed('0.2.0', { notes: 'Secret-ish notes' }) } });
+    await t.updater.action('check');
+    await t.updater.action('update');
+    t.squirrel.emit('update-downloaded');
+    await t.updater.action('restart');
+    const events = t.log.mock.calls.map(([event, fields]) => (event === 'update' ? `update:${fields.state}` : event));
+    expect(events).toEqual(['update feed', 'update:available', 'update:downloading', 'update:ready', 'update installing']);
+    expect(t.logged()).not.toMatch(/https?:/);
+    expect(t.logged()).not.toContain('Secret-ish notes');
+  });
+
+  it('never puts an error, a URL or a path in its state', async () => {
+    const t = setup();
+    await t.updater.action('check');
+    await t.updater.action('update');
+    t.squirrel.emit('error', new Error(`ENOENT /Users/someone/Library/Caches/com.unbiase.code.ShipIt ${ZIP_URL}`));
+    expect(JSON.stringify(t.states)).not.toMatch(/https?:|\/Users\/|ENOENT/);
+  });
+
+  it('knows its actions', () => {
+    expect(UPDATE_ACTIONS).toEqual(['update', 'update-and-restart', 'later', 'restart', 'install-on-quit', 'retry', 'check']);
+    expect(UPDATE_ACTIONS.every(isUpdateAction)).toBe(true);
+    for (const bad of ['quit', 'UPDATE', '', 1, null, { action: 'update' }]) expect(isUpdateAction(bad)).toBe(false);
+  });
+
+  it('a release the feed stops offering is no longer available', async () => {
+    const t = setup();
+    await t.updater.action('check');
+    t.answer({ status: 404 });
+    t.updater.start();
+    await jest.advanceTimersByTimeAsync(FIRST_CHECK_MS);
+    expect(t.updater.state.kind).toBe('idle');
+  });
+});

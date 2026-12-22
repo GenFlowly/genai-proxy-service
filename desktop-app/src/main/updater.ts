@@ -1,0 +1,406 @@
+import type { LogFields } from '../runner/log';
+import type { Timers } from '../runner/runner';
+
+/**
+ * What the menus, the menu bar and the page show of the updater. It never holds an error, a URL or
+ * a path: the log has what went wrong.
+ */
+export type UpdateState =
+  | { kind: 'idle'; currentVersion: string }
+  /** Sent once after Check for Updates… found nothing; the state then reads idle. */
+  | { kind: 'up-to-date'; currentVersion: string }
+  | { kind: 'available'; currentVersion: string; version: string; notes: string; dismissed: boolean }
+  | { kind: 'downloading'; currentVersion: string; version: string }
+  | { kind: 'ready'; currentVersion: string; version: string; afterJob: boolean; onQuit: boolean }
+  | { kind: 'failed'; currentVersion: string; version: string; dismissed: boolean };
+
+/**
+ * What the person can choose. `update` is the consent to download; `later` hides the toast until
+ * the next launch; `restart` installs now, or once the running coding job ends; `install-on-quit`
+ * leaves it to the next quit; `retry` downloads again; `check` is Check for Updates….
+ * `update-and-restart` is the consent and the restart in one.
+ */
+export const UPDATE_ACTIONS = ['update', 'update-and-restart', 'later', 'restart', 'install-on-quit', 'retry', 'check'] as const;
+export type UpdateAction = (typeof UPDATE_ACTIONS)[number];
+
+export function isUpdateAction(value: unknown): value is UpdateAction {
+  return typeof value === 'string' && (UPDATE_ACTIONS as readonly string[]).includes(value);
+}
+
+/** The first check comes 30 s after launch, then one every 6 hours. */
+export const FIRST_CHECK_MS = 30_000;
+export const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
+const FEED_TIMEOUT_MS = 20_000;
+/** The most of a release's notes the page gets. */
+export const MAX_NOTES = 2_000;
+
+/** A version as major.minor.patch numbers, or null when it isn't one. */
+export function parseVersion(version: unknown): [number, number, number] | null {
+  const match = typeof version === 'string' ? /^(\d{1,9})\.(\d{1,9})\.(\d{1,9})$/.exec(version) : null;
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+}
+
+/** Whether `a` is a later version than `b`, part by part as numbers (0.10.0 is later than 0.9.0). */
+export function isNewer(a: string, b: string): boolean {
+  const x = parseVersion(a);
+  const y = parseVersion(b);
+  if (!x || !y) return false;
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
+  return false;
+}
+
+export interface Release {
+  version: string;
+  notes: string;
+}
+
+/** Our feed, `GET /api/v1/desktop/releases`: the release to offer and the oldest version that may still run jobs. */
+export interface Feed {
+  currentRelease: Release;
+  minimumVersion: string | null;
+}
+
+/**
+ * The feed's body, in Squirrel.Mac's JSON format: `currentRelease`, an optional `minimumVersion`,
+ * and `releases`, which must list the current release (Squirrel downloads its `updateTo.url`).
+ * Null when it isn't one.
+ */
+export function parseFeed(body: unknown): Feed | null {
+  if (!body || typeof body !== 'object') return null;
+  const { currentRelease, minimumVersion, releases } = body as Record<string, unknown>;
+  if (typeof currentRelease !== 'string' || !parseVersion(currentRelease)) return null;
+  if (minimumVersion !== undefined && minimumVersion !== null && !parseVersion(minimumVersion)) return null;
+  const listed = Array.isArray(releases)
+    ? (releases as unknown[]).find((release) => (release as { version?: unknown } | null)?.version === currentRelease) as { updateTo?: { notes?: unknown } } | undefined
+    : undefined;
+  if (!listed) return null;
+  const notes = typeof listed.updateTo?.notes === 'string' ? listed.updateTo.notes.slice(0, MAX_NOTES) : '';
+  return { currentRelease: { version: currentRelease, notes }, minimumVersion: (minimumVersion as string | undefined) ?? null };
+}
+
+/** An error's message for the log, with any URL taken out: a download's address is signed. */
+export function logMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[url]').slice(0, 300);
+}
+
+/**
+ * The parts of Electron's autoUpdater (Squirrel.Mac) the updater uses. Once Squirrel has downloaded
+ * an update it installs it at the next quit, whatever happens after, so the updater calls none of
+ * this before the person has said yes.
+ */
+export interface AutoUpdaterLike {
+  setFeedURL(options: { url: string; serverType: 'json' }): void;
+  checkForUpdates(): void;
+  quitAndInstall(): void;
+  on(event: 'update-available' | 'update-not-available' | 'update-downloaded', listener: () => void): unknown;
+  on(event: 'error', listener: (error: Error) => void): unknown;
+}
+
+export type FeedFetch = (url: string, init: { signal?: AbortSignal }) => Promise<{ status: number; text(): Promise<string> }>;
+
+/** What the updater needs of the app's coding jobs. */
+export interface UpdaterHost {
+  jobRunning(): boolean;
+  /** A restart is waiting for the running job: take no new ones. */
+  holdJobs(): void;
+  /** The restart was called off: take jobs again. */
+  resumeJobs(): void;
+}
+
+export interface UpdaterOptions {
+  /** `<apiOrigin>/api/v1/desktop/releases`. */
+  feedUrl: string;
+  /** app.getVersion(). */
+  currentVersion: string;
+  autoUpdater: AutoUpdaterLike;
+  host: UpdaterHost;
+  log: (event: string, fields?: LogFields) => void;
+  fetch?: FeedFetch;
+  timers?: Timers;
+  firstCheckMs?: number;
+  checkEveryMs?: number;
+}
+
+/** Where the download stands once the person has said yes. */
+type Phase = 'none' | 'downloading' | 'ready' | 'failed';
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Finds a new version of the app on its own and installs it only with the person's consent. It
+ * reads our feed itself, 30 s after launch, every 6 hours and on Check for Updates…; a newer
+ * release is `available`. Only Update hands the feed to Squirrel, which downloads it (`downloading`,
+ * then `ready`, or `failed`). Restart installs it now, or once the running coding job ends; a quit
+ * installs it anyway. Every change is a line in the runner's log.
+ */
+export class Updater {
+  /** The feed's release, when it is later than this version. */
+  private release: Release | null = null;
+  private phase: Phase = 'none';
+  /** The version being downloaded, downloaded, or that failed to. */
+  private target: string | null = null;
+  /** The version the person said Not now to, for this launch. */
+  private dismissed: string | null = null;
+  private afterJob = false;
+  private onQuit = false;
+  private restartWhenReady = false;
+  private restarting = false;
+  private listening = false;
+  private feedSet = false;
+  private timer: unknown = null;
+  private current: UpdateState;
+  private readonly listeners: ((state: UpdateState) => void)[] = [];
+  private readonly timers: Timers;
+  private readonly fetchImpl: FeedFetch;
+
+  constructor(private readonly options: UpdaterOptions) {
+    this.timers = options.timers ?? { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout) };
+    this.fetchImpl = options.fetch ?? fetch;
+    this.current = this.derive();
+  }
+
+  get state(): UpdateState {
+    return this.current;
+  }
+
+  /** Set just before Squirrel is asked to quit and install: the app lets its windows close and quits. */
+  get installing(): boolean {
+    return this.restarting;
+  }
+
+  /** Whether new coding jobs wait: a restart is waiting for the running one, or is under way. */
+  get holdsJobs(): boolean {
+    return this.afterJob || this.restarting;
+  }
+
+  onState(listener: (state: UpdateState) => void): void {
+    this.listeners.push(listener);
+  }
+
+  /** Checks the feed after the first wait, then on every interval. */
+  start(): void {
+    this.schedule(this.options.firstCheckMs ?? FIRST_CHECK_MS);
+  }
+
+  stop(): void {
+    if (this.timer !== null) this.timers.clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  async action(action: UpdateAction): Promise<void> {
+    switch (action) {
+      case 'check':
+        return this.check(true);
+      case 'update':
+        if (this.release || this.phase === 'failed') this.download();
+        return;
+      case 'update-and-restart':
+        this.restartWhenReady = true;
+        if (this.phase === 'ready') this.restart();
+        else if (this.release || this.phase === 'failed') this.download();
+        return;
+      case 'retry':
+        if (this.phase === 'failed') this.download();
+        return;
+      case 'later': {
+        const state = this.current;
+        if (state.kind === 'available' || state.kind === 'failed') {
+          this.dismissed = state.version;
+          this.emit();
+        }
+        return;
+      }
+      case 'restart':
+        this.restart();
+        return;
+      case 'install-on-quit':
+        if (this.phase !== 'ready') return;
+        this.onQuit = true;
+        if (this.afterJob) {
+          this.afterJob = false;
+          this.options.host.resumeJobs();
+        }
+        this.emit();
+        return;
+    }
+  }
+
+  /** The running coding job ended: a restart that waited for it happens now. */
+  jobEnded(): void {
+    if (this.afterJob && this.phase === 'ready' && !this.options.host.jobRunning()) this.install();
+  }
+
+  private schedule(ms: number): void {
+    this.stop();
+    this.timer = this.timers.setTimeout(() => {
+      this.timer = null;
+      void this.check(false).finally(() => this.schedule(this.options.checkEveryMs ?? CHECK_EVERY_MS));
+    }, ms);
+  }
+
+  private async check(manual: boolean): Promise<void> {
+    const feed = await this.readFeed();
+    if (feed === undefined) return;
+    const { currentVersion } = this.options;
+    this.release = feed && isNewer(feed.currentRelease.version, currentVersion) ? feed.currentRelease : null;
+    if (manual && this.release) this.dismissed = null;
+    this.emit();
+    if (manual && !this.release && this.phase === 'none') this.upToDate();
+  }
+
+  /** The feed; null when no release is published (404); undefined when it couldn't be read, which is logged. */
+  private async readFeed(): Promise<Feed | null | undefined> {
+    let response;
+    try {
+      response = await this.fetchImpl(this.options.feedUrl, { signal: AbortSignal.timeout(FEED_TIMEOUT_MS) });
+    } catch (error) {
+      this.options.log('update feed unreachable', { message: logMessage(error) });
+      return undefined;
+    }
+    if (response.status === 404) {
+      this.options.log('update feed: no release');
+      return null;
+    }
+    if (response.status !== 200) {
+      this.options.log(`update feed: ${response.status}`);
+      return undefined;
+    }
+    const feed = parseFeed(parseJson(await response.text().catch(() => '')));
+    if (!feed) {
+      this.options.log('update feed malformed');
+      return undefined;
+    }
+    this.options.log('update feed', { currentRelease: feed.currentRelease.version, minimumVersion: feed.minimumVersion });
+    return feed;
+  }
+
+  /** The person said yes: Squirrel gets the feed and downloads, one download at a time. */
+  private download(): void {
+    if (this.phase === 'downloading' || this.phase === 'ready') return;
+    const version = this.release?.version ?? this.target;
+    if (!version) return;
+    this.target = version;
+    this.phase = 'downloading';
+    this.dismissed = null;
+    this.emit();
+    const updater = this.options.autoUpdater;
+    try {
+      this.listen();
+      if (!this.feedSet) {
+        updater.setFeedURL({ url: this.options.feedUrl, serverType: 'json' });
+        this.feedSet = true;
+      }
+      updater.checkForUpdates();
+    } catch (error) {
+      this.failed(error);
+    }
+  }
+
+  private listen(): void {
+    if (this.listening) return;
+    this.listening = true;
+    const updater = this.options.autoUpdater;
+    updater.on('update-available', () => this.options.log('update download started', { version: this.target }));
+    updater.on('update-not-available', () => {
+      if (this.phase === 'downloading') this.failed(new Error('Squirrel found no update in the feed'));
+    });
+    updater.on('update-downloaded', () => {
+      if (this.phase !== 'downloading') return;
+      this.phase = 'ready';
+      this.afterJob = false;
+      this.onQuit = false;
+      this.emit();
+      if (this.restartWhenReady) this.restart();
+    });
+    updater.on('error', (error) => {
+      if (this.phase === 'downloading') return this.failed(error);
+      this.options.log('update error', { message: logMessage(error) });
+      if (this.restarting) this.callOffRestart();
+    });
+  }
+
+  private failed(error: unknown): void {
+    this.phase = 'failed';
+    this.options.log('update failed', { version: this.target, message: logMessage(error) });
+    this.emit();
+  }
+
+  /** Installs now, or once the running coding job ends. */
+  private restart(): void {
+    if (this.phase !== 'ready' || this.restarting) return;
+    if (this.options.host.jobRunning()) {
+      if (this.afterJob) return;
+      this.afterJob = true;
+      this.onQuit = false;
+      this.options.host.holdJobs();
+      this.emit();
+      return;
+    }
+    this.install();
+  }
+
+  /** Squirrel closes the windows, quits, installs and opens the new version. No job is taken meanwhile. */
+  private install(): void {
+    this.restarting = true;
+    this.options.host.holdJobs();
+    this.options.log('update installing', { version: this.target });
+    try {
+      this.options.autoUpdater.quitAndInstall();
+    } catch (error) {
+      this.options.log('update error', { message: logMessage(error) });
+      this.callOffRestart();
+    }
+  }
+
+  /** Squirrel couldn't restart: the update still installs at the next quit. */
+  private callOffRestart(): void {
+    this.restarting = false;
+    this.afterJob = false;
+    this.restartWhenReady = false;
+    this.options.host.resumeJobs();
+    this.emit();
+  }
+
+  private derive(): UpdateState {
+    const currentVersion = this.options.currentVersion;
+    const target = this.target ?? '';
+    switch (this.phase) {
+      case 'ready':
+        return { kind: 'ready', currentVersion, version: target, afterJob: this.afterJob, onQuit: this.onQuit };
+      case 'downloading':
+        return { kind: 'downloading', currentVersion, version: target };
+      case 'failed':
+        return { kind: 'failed', currentVersion, version: target, dismissed: this.dismissed === target };
+      case 'none':
+        return this.release
+          ? { kind: 'available', currentVersion, version: this.release.version, notes: this.release.notes, dismissed: this.dismissed === this.release.version }
+          : { kind: 'idle', currentVersion };
+    }
+  }
+
+  private emit(): void {
+    const next = this.derive();
+    if (JSON.stringify(next) === JSON.stringify(this.current)) return;
+    this.current = next;
+    this.notify(next);
+  }
+
+  private upToDate(): void {
+    this.notify({ kind: 'up-to-date', currentVersion: this.options.currentVersion });
+  }
+
+  private notify(state: UpdateState): void {
+    const { kind, ...rest } = state;
+    const fields: LogFields = { state: kind };
+    for (const [key, value] of Object.entries(rest)) if (key !== 'notes' && key !== 'currentVersion') fields[key] = value as LogFields[string];
+    this.options.log('update', fields);
+    for (const listener of this.listeners) listener(state);
+  }
+}
