@@ -193,7 +193,7 @@ struct EditorNumberField: View {
             .padding(.horizontal, 12)
             .frame(width: width, height: 40)
             .frame(maxWidth: width == nil ? .infinity : nil)
-            .background(AppTheme.surface)
+            .background(disabled ? AppTheme.surfaceInset : AppTheme.surface)
             .clipShape(RoundedRectangle(cornerRadius: DSRadius.md))
             .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(focused ? AppTheme.primary : AppTheme.border, lineWidth: 1))
             .accessibilityLabel(accessibility)

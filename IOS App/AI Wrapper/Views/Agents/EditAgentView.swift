@@ -180,12 +180,12 @@ struct EditAgentView: View {
             EditorField(label: L("agentEditor.maxRounds"), info: L("agentEditor.maxRoundsHelp")) {
                 EditorNumberField(
                     value: Double(model.graph.maxIterations),
+                    disabled: model.readOnly,
                     id: "agent-editor-max-rounds",
                     accessibility: L("agentEditor.maxRounds")
                 ) { value in
                     model.editAgent { $0.maxIterations = value.map { Int($0) } ?? 0 }
                 }
-                .disabled(model.readOnly)
             }
         }
     }

@@ -639,6 +639,131 @@ final class AgentEditorLiveUITests: XCTestCase {
         commit(app, "UA-433 a new helper")
     }
 
+    /// A draft the server refuses (put there with the API): Commit shows the server's reason in
+    /// the app's words, and the stored agent stays as it was.
+    @MainActor
+    func test25ServerRefusesTheDraft() throws {
+        let expected = env["EDITOR_EXPECT"] ?? ""
+        try XCTSkipIf(expected.isEmpty, "Needs TEST_RUNNER_EDITOR_EXPECT")
+        let app = launch(try agent())
+        sleep(2)
+        type(app, "agent-draft-message", "UA-433 server refusal")
+        dismissKeyboard(app)
+        let button = app.buttons["agent-draft-commit"]
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        button.tap()
+        let error = app.descendants(matching: .any)["agent-editor-error"].firstMatch
+        XCTAssertTrue(error.waitForExistence(timeout: 30))
+        reveal(app, error)
+        snap(app, "25-refused-\(env["EDITOR_SHOT"] ?? "error")")
+        XCTAssertEqual(error.label, expected)
+    }
+
+    /// Editing a helper from its card saves it to the library; Delete is refused while a committed
+    /// agent uses it, and works once none does.
+    @MainActor
+    func test26EditAndDeleteAHelper() throws {
+        let helper = env["EDITOR_HELPER"] ?? ""
+        try XCTSkipIf(helper.isEmpty, "Needs TEST_RUNNER_EDITOR_HELPER")
+        let app = launch(try agent())
+        let id = stepId(app, "Agent")
+        openStep(app, "Agent")
+        tab(app, id, "tools")
+        let form = "agent-steps-llm-\(id)-helpers-form"
+        tap(app, "agent-steps-llm-\(id)-helpers-edit-\(helper)")
+        type(app, "\(form)-description", "Checks one fact for the UA-433 test, edited.")
+        dismissKeyboard(app)
+        type(app, "\(form)-rounds", "4")
+        dismissKeyboard(app)
+        tap(app, "\(form)-save")
+        sleep(3)
+        // The committed agent uses it, so Delete is refused with the agents that do.
+        tap(app, "agent-steps-llm-\(id)-helpers-edit-\(helper)")
+        tap(app, "\(form)-delete")
+        let error = element(app, "\(form)-error")
+        XCTAssertTrue(error.waitForExistence(timeout: 15))
+        reveal(app, error)
+        snap(app, "26-helper-in-use")
+        tap(app, "\(form)-cancel")
+        tap(app, "agent-steps-llm-\(id)-helpers-remove-\(helper)")
+        commit(app, "UA-433 helper off the agent")
+        // Not used by any committed agent now: picked again, then deleted from its card.
+        tap(app, "agent-steps-llm-\(id)-helpers-add")
+        tap(app, "agent-steps-llm-\(id)-helpers-picker-check-\(helper)")
+        tap(app, "agent-steps-llm-\(id)-helpers-picker-done")
+        tap(app, "agent-steps-llm-\(id)-helpers-edit-\(helper)")
+        tap(app, "\(form)-delete")
+        sleep(3)
+        XCTAssertFalse(element(app, "agent-steps-llm-\(id)-helpers-card-\(helper)").exists)
+        snap(app, "26-helper-deleted")
+    }
+
+    /// Tapping below the text in the prompt template puts the cursor at its end, as in any text view.
+    @MainActor
+    func test27TemplateCursorFollowsTheTap() throws {
+        let app = launch(try agent())
+        let loop = stepId(app, "LLM Loop")
+        openStep(app, "LLM Loop")
+        tab(app, loop, "prompt")
+        let editor = field(app, "agent-steps-llm-\(loop)-reads-editor")
+        reveal(app, editor)
+        let before = editor.value as? String ?? ""
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.92)).tap()
+        sleep(1)
+        editor.typeText("Z")
+        sleep(1)
+        let after = editor.value as? String ?? ""
+        snap(app, "27-template-cursor")
+        XCTAssertEqual(after, before + "Z", "typed at the wrong place: \(after)")
+    }
+
+    /// The rest of the controls in one commit: built-in tool switches, fields as JSON, the
+    /// working rules' text and reset, a route path moved up, a Loop that ends on an empty list,
+    /// and a For each item edited in place.
+    @MainActor
+    func test28RemainingControls() throws {
+        let app = launch(try agent())
+        let agentId = stepId(app, "Agent")
+        openStep(app, "Agent")
+        tab(app, agentId, "tools")
+        for tool in ["pdf", "todos", "turns", "askUser"] { tap(app, "agent-steps-llm-\(agentId)-tool-\(tool)") }
+        tab(app, agentId, "response")
+        tap(app, "agent-steps-llm-\(agentId)-output-json-toggle")
+        type(app, "agent-steps-llm-\(agentId)-output-json", #"{"type":"object","properties":{"verdict":{"type":"string","title":"Verdict","description":"approved or done"}},"required":["verdict"],"additionalProperties":false}"#)
+        dismissKeyboard(app)
+        snap(app, "28-json")
+        let jsonError = element(app, "agent-steps-llm-\(agentId)-output-json-error")
+        XCTAssertFalse(jsonError.exists, "the typed JSON was refused: \(jsonError.exists ? jsonError.label : "")")
+        tap(app, "agent-steps-toggle-\(agentId)")
+
+        let loop = stepId(app, "LLM Loop")
+        openStep(app, "LLM Loop")
+        tab(app, loop, "rules")
+        tap(app, "agent-steps-llm-\(loop)-view-text")
+        snap(app, "28-rules-text")
+        tap(app, "agent-steps-llm-\(loop)-reset-rules")
+        tap(app, "agent-steps-toggle-\(loop)")
+
+        let route = stepId(app, "Route")
+        openStep(app, "Route")
+        tap(app, "agent-steps-route-settings-\(route)-path-path_1-up")
+        tap(app, "agent-steps-toggle-\(route)")
+
+        let repeatId = stepId(app, "Loop")
+        openStep(app, "Loop")
+        pickMenu(app, "agent-steps-loop-type-\(repeatId)", "is empty")
+        tap(app, "agent-steps-toggle-\(repeatId)")
+
+        let each = stepId(app, "For each")
+        openStep(app, "For each")
+        tap(app, "agent-steps-item-edit-\(each)-0")
+        pickMenu(app, "agent-steps-item-vendor-\(each)", "xAI")
+        chooseModel(app, "agent-steps-item-model-\(each)", "grok-4.3")
+        tap(app, "agent-steps-item-add-\(each)")
+        snap(app, "28-for-each-item")
+        commit(app, "UA-433 the remaining controls")
+    }
+
     // MARK: History and discard
 
     @MainActor
