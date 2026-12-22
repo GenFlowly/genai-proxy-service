@@ -1,7 +1,7 @@
 import { trayIconName, trayMenuTemplate } from './tray';
 import { RunnerState } from '../runner/runner';
 
-const actions = () => ({ showWindow: jest.fn(), openPage: jest.fn(), openPreferences: jest.fn(), openLogs: jest.fn() });
+const actions = () => ({ showWindow: jest.fn(), openPage: jest.fn(), openLogs: jest.fn() });
 
 describe('the menu bar item', () => {
   it.each<[RunnerState, string, string]>([
@@ -16,17 +16,16 @@ describe('the menu bar item', () => {
     expect(trayIconName(state)).toBe(icon);
   });
 
-  it('opens the window, Preferences and the log folder', () => {
+  it('opens the window, Settings and the log folder', () => {
     const act = actions();
     const menu = trayMenuTemplate({ kind: 'connected' }, act);
     const item = (label: string) => menu.find((entry) => entry.label === label)!;
     (item('Show Unbiase Code').click as () => void)();
-    (item('Preferences…').click as () => void)();
+    (item('Settings…').click as () => void)();
     (item('Open Logs Folder').click as () => void)();
     expect(act.showWindow).toHaveBeenCalledTimes(1);
-    expect(act.openPreferences).toHaveBeenCalledTimes(1);
+    expect(act.openPage.mock.calls).toEqual([['/settings']]);
     expect(act.openLogs).toHaveBeenCalledTimes(1);
-    expect(act.openPage).not.toHaveBeenCalled();
   });
 
   it('ends with Quit, which quits the app as the app menu does', () => {
@@ -38,7 +37,7 @@ describe('the menu bar item', () => {
     const act = actions();
     const menu = trayMenuTemplate({ kind: 'signed-out' }, act);
     expect(menu.map((entry) => entry.label ?? entry.type)).toEqual([
-      'Signed out: sign in to run coding steps', 'separator', 'Show Unbiase Code', 'Open Build', 'Preferences…', 'Open Logs Folder',
+      'Signed out: sign in to run coding steps', 'separator', 'Show Unbiase Code', 'Open Build', 'Settings…', 'Open Logs Folder',
       'separator', 'Quit Unbiase Code',
     ]);
     (menu.find((entry) => entry.label === 'Open Build')!.click as () => void)();

@@ -1,6 +1,9 @@
 import type { WebPreferences } from 'electron';
 
-/** The page is our web app and nothing more: no Node, no preload, isolated and sandboxed. */
+/**
+ * Every window's page: no Node, isolated and sandboxed. The main window adds only the preload that
+ * gives our site the Settings bridge (bridge.ts); the small windows of our own get none.
+ */
 export const WEB_PREFERENCES: Readonly<WebPreferences> = Object.freeze({
   nodeIntegration: false,
   nodeIntegrationInSubFrames: false,

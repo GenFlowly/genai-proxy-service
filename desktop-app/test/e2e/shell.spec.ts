@@ -47,9 +47,19 @@ test.describe('Mac app shell, CI mode', () => {
     expect(launched.app.windows()).toHaveLength(1);
   });
 
-  test('gives the page no Node, no process and no bridge', async () => {
+  test('gives the page no Node and no process; our site gets the Settings bridge and nothing else', async () => {
     launched = await launchApp({ startUrl: `${server.url}/` });
     expect(await pageGlobals(launched.window)).toEqual(['undefined', 'undefined', 'undefined', 'undefined']);
+    expect(await launched.window.evaluate(() => typeof (window as unknown as Record<string, unknown>).ipcRenderer)).toBe('undefined');
+    const bridge = await launched.window.evaluate(() => {
+      const api = (window as unknown as { unbiaseCode: Record<string, unknown> }).unbiaseCode;
+      return { version: api.version, calls: Object.keys(api).filter((key) => typeof api[key] === 'function').sort(), frozen: Object.isFrozen(api) };
+    });
+    expect(bridge).toEqual({
+      version: 1,
+      calls: ['changeFolder', 'folders', 'forgetFolder', 'forgetLocalSecret', 'localSecrets', 'setLocalSecret', 'testLocalServer'],
+      frozen: true,
+    });
   });
 
   test("Go changes the web app's page in place, without a reload", async () => {
@@ -123,11 +133,8 @@ test.describe('Mac app shell, CI mode', () => {
     launched = await launchApp({ startUrl: `${server.url}/` });
     const { app, window } = launched;
     await expect(window).toHaveTitle('Stub');
-    // An open Preferences window keeps the app running once the main window is closed.
-    await app.evaluate(() => (globalThis as unknown as { __unbiaseRunner: { openPreferences(): void } }).__unbiaseRunner.openPreferences());
-    await windowTitled(app, 'Preferences');
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Stub')!.close());
-    await expect.poll(() => app.windows().length).toBe(1);
+    await expect.poll(() => app.windows().length).toBe(0);
 
     await app.evaluate(() => (globalThis as unknown as { __unbiaseRunner: { openPage(path: string): void } }).__unbiaseRunner.openPage('/chat'));
     const reopened = await windowTitled(app, 'Chat');
@@ -251,5 +258,6 @@ test.describe('Mac app shell, CI mode', () => {
     launched = await launchApp({ startUrl: url });
     await expect(launched.window.getByText("Can't reach Unbiase Code")).toBeVisible();
     await expect(launched.window.getByRole('link', { name: 'Try again' })).toHaveAttribute('href', url);
+    expect(await launched.window.evaluate(() => typeof (window as unknown as { unbiaseCode?: unknown }).unbiaseCode)).toBe('undefined');
   });
 });

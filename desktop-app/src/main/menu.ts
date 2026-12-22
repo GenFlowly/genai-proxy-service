@@ -12,23 +12,21 @@ export const GO_PAGES: readonly { id: string; label: string; path: string; accel
   { id: 'go-instructions', label: 'Instructions', path: '/instructions', accelerator: 'CommandOrControl+5' },
 ];
 
+/** The web app's Settings page, which Settings… (⌘,) and the menu bar's Settings… open. */
+export const SETTINGS_PATH = '/settings';
+
 /**
- * The standard Mac menus, Settings… (⌘,) opening Preferences, Go opening the web app's pages, and
- * Help opening support in the default browser.
+ * The standard Mac menus, Settings… (⌘,) opening the web app's Settings, Go opening the web app's
+ * pages, and Help opening support in the default browser.
  */
-export function buildMenuTemplate(
-  appName: string,
-  opener: ExternalOpener,
-  openPreferences?: () => void,
-  openPage?: (path: string) => void,
-): MenuItemConstructorOptions[] {
+export function buildMenuTemplate(appName: string, opener: ExternalOpener, openPage?: (path: string) => void): MenuItemConstructorOptions[] {
   return [
     {
       label: appName,
       submenu: [
         { role: 'about' },
         { type: 'separator' },
-        ...(openPreferences ? [{ label: 'Settings…', accelerator: 'CommandOrControl+,', click: () => openPreferences() }, { type: 'separator' as const }] : []),
+        ...(openPage ? [{ id: 'settings', label: 'Settings…', accelerator: 'CommandOrControl+,', click: () => openPage(SETTINGS_PATH) }, { type: 'separator' as const }] : []),
         { role: 'services' },
         { type: 'separator' },
         { role: 'hide' },
