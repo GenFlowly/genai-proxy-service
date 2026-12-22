@@ -7,6 +7,7 @@ import type { TreeMenuItem } from '@genflowly/component-library'
 import MobileMenuBody from '../../../components/widgets/MobileMenuBody/MobileMenuBody'
 import { ICONS } from '../../../constants/icons'
 import { useIsPaygo } from '../../../hooks/usePaygo'
+import { macBridge } from '../../../utils/macBridge'
 import { settingsSectionsFor } from '../settingsNav'
 import styles from './SettingsSidebar.module.scss'
 
@@ -29,14 +30,15 @@ export function SettingsSidebar({ onNavigate, menu = false }: SettingsSidebarPro
     const location = useLocation()
     const [query, setQuery] = useState('')
     const paygo = useIsPaygo()
+    const mac = macBridge() !== null
 
-    const items: TreeMenuItem[] = useMemo(() => settingsSectionsFor(paygo).map(section => ({
+    const items: TreeMenuItem[] = useMemo(() => settingsSectionsFor(paygo, mac).map(section => ({
         key: section.key,
         label: t(section.labelKey),
         icon: section.icon,
         path: section.path,
         children: section.pages?.map(page => ({ key: page.key, label: t(page.labelKey), path: page.path })),
-    })), [t, paygo])
+    })), [t, paygo, mac])
 
     const supportHit = { key: 'support', label: t('settingsPage.nav.support'), icon: ICONS.CHAT_BUBBLE, path: '/support' }
 

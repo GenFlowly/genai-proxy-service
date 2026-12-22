@@ -4,6 +4,7 @@ import { MemoryRouter, Routes, Route, useLocation } from 'react-router';
 import SettingsPage from './SettingsPage';
 import { useSettingsShell } from './SettingsShellContext';
 import { replacePaygoAccount, setPaygoCustomer } from '../../stores/paygoStore';
+import { installMacBridge, removeMacBridge } from './settingsTestUtils';
 
 jest.mock('../../components/navbar/Navbar', () => () => <div data-testid="navbar">Navbar</div>);
 // The real MobileHeader drives the hamburger overlay via LayoutContext and is
@@ -42,6 +43,8 @@ jest.mock('./components/usage/WebSearchUsageSettings', () => ({ WebSearchUsageSe
 jest.mock('./components/DeveloperSettings', () => ({ DeveloperSettings: () => mockReportingPage('page-developer', '2 API keys') }));
 jest.mock('./components/ToolsSettings', () => ({ ToolsSettings: () => <div data-testid="page-tools" /> }));
 jest.mock('./components/ConnectorsSettings', () => ({ ConnectorsSettings: () => <div data-testid="page-connectors" /> }));
+jest.mock('./components/macApp/CodingPermissionsSettings', () => ({ CodingPermissionsSettings: () => <div data-testid="page-coding" /> }));
+jest.mock('./components/macApp/MacFoldersSettings', () => ({ MacFoldersSettings: () => <div data-testid="page-folders" /> }));
 
 function MockReportingPage({ testId, statusText }: { testId: string; statusText: string }) {
     const { setHeader, infoOpen } = useSettingsShell();
@@ -97,6 +100,8 @@ describe('SettingsPage', () => {
         ['/settings/ai/defaults', '/settings/defaults/agents', 'page-agents'],
         ['/settings/actions', '/settings/defaults/agents', 'page-agents'],
         ['/settings/usage', '/settings/usage/llm-models', 'page-usage-llm'],
+        ['/settings/tools', '/settings/connectors/tools', 'page-tools'],
+        ['/settings/connectors', '/settings/connectors/connectors', 'page-connectors'],
         ['/settings/nowhere', '/settings/profile/account', 'page-account'],
     ])('old link %s redirects to %s', (from, to, page) => {
         renderAt(from);
@@ -141,9 +146,51 @@ describe('SettingsPage', () => {
         });
     });
 
-    test('Tools and Connectors keep their routes though they are not in the menu', () => {
-        renderAt('/settings/tools');
-        expect(screen.getByTestId('page-tools')).toBeInTheDocument();
+    test.each([
+        ['/settings/connectors/connectors', 'page-connectors', 'Connectors'],
+        ['/settings/connectors/tools', 'page-tools', 'Tools'],
+    ])('%s opens in the Connectors section', (path, page, title) => {
+        renderAt(path);
+
+        expect(screen.getByTestId(page)).toBeInTheDocument();
+        expect(screen.getByTestId('settings-section-connectors')).toHaveAttribute('aria-expanded', 'true');
+        expect(document.title).toContain(title);
+    });
+
+    describe('Mac app pages', () => {
+        afterEach(() => removeMacBridge());
+
+        test.each([
+            ['/settings/mac-app/coding', 'page-coding'],
+            ['/settings/mac-app/folders', 'page-folders'],
+        ])('in the Mac app %s opens, under Mac app in the menu', (path, page) => {
+            installMacBridge();
+            renderAt(path);
+
+            expect(screen.getByTestId(page)).toBeInTheDocument();
+            expect(screen.getByTestId('current-path')).toHaveTextContent(path);
+            expect(screen.getByTestId('settings-section-mac-app')).toHaveAttribute('aria-expanded', 'true');
+        });
+
+        test('in the Mac app /settings/mac-app opens Coding permissions', () => {
+            installMacBridge();
+            renderAt('/settings/mac-app');
+
+            expect(screen.getByTestId('current-path')).toHaveTextContent('/settings/mac-app/coding');
+            expect(screen.getByTestId('page-coding')).toBeInTheDocument();
+        });
+
+        test.each([
+            '/settings/mac-app',
+            '/settings/mac-app/coding',
+            '/settings/mac-app/folders',
+        ])('outside the Mac app %s lands on Settings home', (path) => {
+            renderAt(path);
+
+            expect(screen.getByTestId('current-path')).toHaveTextContent('/settings/profile/account');
+            expect(screen.getByTestId('page-account')).toBeInTheDocument();
+            expect(screen.queryByTestId('settings-section-mac-app')).not.toBeInTheDocument();
+        });
     });
 
     test('clicking a menu page switches pages', () => {

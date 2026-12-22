@@ -1,0 +1,80 @@
+@import '../../../../styles/themes.scss';
+
+.empty {
+    margin: 0;
+    color: $color-text-muted;
+    font-size: 0.875rem;
+}
+
+// Under a preference's name: its level, then its servers
+.controls {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.servers {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.meta {
+    font-size: 0.8125rem;
+    color: $color-text-muted;
+    overflow-wrap: anywhere;
+}
+
+.folder {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.8125rem;
+    color: $color-text-muted;
+    overflow-wrap: anywhere;
+}
+
+.pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 4px;
+}
+
+.actions {
+    // A PillButton's min-width can't size a flex box around it, so each button gets its own column
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(120px, max-content);
+    gap: 8px;
+}
+
+.serverList {
+    display: flex;
+    flex-direction: column;
+    margin-bottom: 16px;
+}
+
+.link {
+    color: $color-primary;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    text-decoration: none;
+
+    &:hover {
+        text-decoration: underline;
+    }
+}
+
+.dialogText {
+    margin: 0 0 16px;
+    color: $color-text-primary;
+    font-size: 0.875rem;
+    line-height: 1.5;
+}
+
+.dialogActions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}

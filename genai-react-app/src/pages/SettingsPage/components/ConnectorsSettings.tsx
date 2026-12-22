@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../../../context/AuthContext'
 import { useToast } from '../../../context/ToastContext'
-import { InputTextWithHint, PillButton } from '@genflowly/component-library'
+import { InputTextWithHint, PillButton, StatusPill } from '@genflowly/component-library'
 import { ICONS } from '../../../constants/icons'
 import { getToolCredentialStatuses, storeToolCredentials } from '../../../services/customerToolsService'
 import {
@@ -28,13 +28,14 @@ import {
 } from '../../../services/connectorsService'
 import styles from './ConnectorsSettings.module.scss'
 import { serverMessageText } from '../../../utils/serverMessage'
+import { MacSecretStatus, MacTestOutcome, macBridge } from '../../../utils/macBridge'
 import { useSettingsShell } from '../SettingsShellContext'
 
 /** Credentials stored from this page are plain secret values, not OAuth. */
 const AUTH_TYPE = 'api_key'
 
 /** Where imported drafts land, so the page can point at them. */
-const TOOLS_PATH = '/settings/tools'
+const TOOLS_PATH = '/settings/connectors/tools'
 
 const isHttps = (url: string): boolean => url.trim().toLowerCase().startsWith('https://')
 
@@ -78,6 +79,10 @@ interface LocalFieldErrors {
  *
  * Secret values are posted to the credential store and referenced by name; a
  * connector request never carries one.
+ *
+ * In the Mac app, a server that runs on the Mac also shows its secrets on this
+ * Mac and can be tested there. Their values are typed in the Mac app's own
+ * window, never on this page.
  */
 export function ConnectorsSettings(): React.ReactElement {
     const { t } = useTranslation()
@@ -131,6 +136,12 @@ export function ConnectorsSettings(): React.ReactElement {
     const [localError, setLocalError] = useState<string | null>(null)
     const [savingLocal, setSavingLocal] = useState(false)
 
+    // Only in the Mac app: each local server's secrets on this Mac and what its last Test found
+    const bridge = macBridge()
+    const [macSecrets, setMacSecrets] = useState<Record<string, MacSecretStatus[]>>({})
+    const [testOutcomes, setTestOutcomes] = useState<Record<string, MacTestOutcome>>({})
+    const [macBusy, setMacBusy] = useState<{ serverId: string; action: 'secret' | 'test' } | null>(null)
+
     const loadConnectors = useCallback(async () => {
         if (!isAuthenticated || !customerId) return
         try {
@@ -150,6 +161,22 @@ export function ConnectorsSettings(): React.ReactElement {
     useEffect(() => {
         loadConnectors()
     }, [loadConnectors])
+
+    const loadMacSecrets = useCallback(async () => {
+        if (!bridge) return
+        try {
+            setMacSecrets(await bridge.localSecrets())
+        } catch (error) {
+            console.error(error)
+            showToast(t('settingsPage.connectorsSettings.macErrorToast'))
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [bridge])
+
+    // An edited server can need other secrets, so they are read again with the list
+    useEffect(() => {
+        if (connectors.some(connector => connector.kind === 'local')) void loadMacSecrets()
+    }, [connectors, loadMacSecrets])
 
     const resetFlow = () => {
         setUrl('')
@@ -439,6 +466,104 @@ export function ConnectorsSettings(): React.ReactElement {
         }
     }
 
+    const handleSecret = async (serverId: string, name: string, forget: boolean) => {
+        if (!bridge) return
+        setMacBusy({ serverId, action: 'secret' })
+        try {
+            if (forget) await bridge.forgetLocalSecret(serverId, name)
+            else await bridge.setLocalSecret(serverId, name)
+        } catch (error) {
+            console.error(error)
+            showToast(t('settingsPage.connectorsSettings.macErrorToast'))
+        } finally {
+            setMacBusy(null)
+        }
+        await loadMacSecrets()
+    }
+
+    const handleTest = async (serverId: string) => {
+        if (!bridge) return
+        setMacBusy({ serverId, action: 'test' })
+        try {
+            const outcome = await bridge.testLocalServer(serverId)
+            setTestOutcomes(previous => ({ ...previous, [serverId]: outcome }))
+        } catch (error) {
+            console.error(error)
+            const message = t('settingsPage.connectorsSettings.macErrorToast')
+            setTestOutcomes(previous => ({ ...previous, [serverId]: { error: message } }))
+        } finally {
+            setMacBusy(null)
+        }
+        // A Test reports the tools it found, so the list shows them
+        await loadConnectors()
+    }
+
+    const testText = (outcome: MacTestOutcome): string => {
+        if ('error' in outcome) return outcome.error
+        if (outcome.tools.length === 0) return t('settingsPage.connectorsSettings.testFoundNone')
+        return t('settingsPage.connectorsSettings.testFound', {
+            count: outcome.tools.length,
+            tools: outcome.tools.join(', '),
+        })
+    }
+
+    /** A local server's secrets on this Mac, and its last Test. */
+    const renderMacDetails = (serverId: string) => {
+        const secrets = macSecrets[serverId] ?? []
+        const outcome = testOutcomes[serverId]
+        const busy = macBusy?.serverId === serverId
+        return (
+            <>
+                {secrets.length > 0 && (
+                    <ul className={styles.secretList}>
+                        {secrets.map(secret => (
+                            <li
+                                key={secret.name}
+                                className={styles.secretRow}
+                                data-testid={`local-secret-${serverId}-${secret.name}`}
+                            >
+                                <span className={styles.secretName}>{secret.name}</span>
+                                <StatusPill kind={secret.set ? 'ok' : 'unset'}>
+                                    {secret.set
+                                        ? t('settingsPage.connectorsSettings.secretSet')
+                                        : t('settingsPage.connectorsSettings.secretNotSet')}
+                                </StatusPill>
+                                <PillButton
+                                    onClick={() => handleSecret(serverId, secret.name, false)}
+                                    label={secret.set
+                                        ? t('settingsPage.connectorsSettings.changeSecret')
+                                        : t('settingsPage.connectorsSettings.setSecret')}
+                                    variant="secondary"
+                                    size="sm"
+                                    disabled={busy}
+                                    data-testid={`set-secret-${serverId}-${secret.name}`}
+                                />
+                                {secret.set && (
+                                    <PillButton
+                                        onClick={() => handleSecret(serverId, secret.name, true)}
+                                        label={t('settingsPage.connectorsSettings.remove')}
+                                        variant="secondary"
+                                        size="sm"
+                                        disabled={busy}
+                                        data-testid={`remove-secret-${serverId}-${secret.name}`}
+                                    />
+                                )}
+                            </li>
+                        ))}
+                    </ul>
+                )}
+                {outcome && (
+                    <span
+                        className={'error' in outcome ? styles.testError : styles.testFound}
+                        data-testid={`local-test-result-${serverId}`}
+                    >
+                        {testText(outcome)}
+                    </span>
+                )}
+            </>
+        )
+    }
+
     const selectionFull = selected.length >= MAX_IMPORTED_OPERATIONS
 
     const renderAddressFields = (
@@ -533,6 +658,17 @@ export function ConnectorsSettings(): React.ReactElement {
                                     </span>
                                 </div>
                                 <div className={styles.connectorActions}>
+                                    {bridge && connector.kind === 'local' && (
+                                        <PillButton
+                                            onClick={() => handleTest(connector.id)}
+                                            label={macBusy?.serverId === connector.id && macBusy.action === 'test'
+                                                ? t('settingsPage.connectorsSettings.testingLabel')
+                                                : t('settingsPage.connectorsSettings.test')}
+                                            variant="secondary"
+                                            disabled={macBusy?.serverId === connector.id}
+                                            data-testid={`test-local-${connector.id}`}
+                                        />
+                                    )}
                                     {connector.kind === 'local' && connector.local && (
                                         <PillButton
                                             onClick={() => handleEditLocal(connector)}
@@ -556,6 +692,9 @@ export function ConnectorsSettings(): React.ReactElement {
                                         data-testid={`disconnect-connector-${connector.id}`}
                                     />
                                 </div>
+                                {bridge && connector.kind === 'local' && (
+                                    <div className={styles.macDetails}>{renderMacDetails(connector.id)}</div>
+                                )}
                             </div>
                         ))}
                     </div>

@@ -26,9 +26,9 @@ const page = (section: string, key: string, labelKey: string, id = key): Setting
 })
 
 /**
- * The Settings menu: grouped sections, each with its pages. Tools and
- * Connectors keep their routes but are not listed. Support and the privacy
- * policy live only in the phone menu's footer card.
+ * The Settings menu: grouped sections, each with its pages. The Mac app's
+ * section is listed only in the Mac app. Support and the privacy policy live
+ * only in the phone menu's footer card.
  */
 export const SETTINGS_SECTIONS: SettingsNavSection[] = [
     {
@@ -68,6 +68,16 @@ export const SETTINGS_SECTIONS: SettingsNavSection[] = [
         ],
     },
     {
+        key: 'connectors',
+        labelKey: 'settingsPage.nav.connectors',
+        icon: ICONS.LINK,
+        path: '/settings/connectors',
+        pages: [
+            page('connectors', 'connectors', 'settingsPage.nav.connectors'),
+            page('connectors', 'tools', 'settingsPage.nav.tools'),
+        ],
+    },
+    {
         key: 'usage',
         labelKey: 'settingsPage.nav.usage',
         icon: ICONS.TOKENS,
@@ -85,6 +95,16 @@ export const SETTINGS_SECTIONS: SettingsNavSection[] = [
         icon: ICONS.EDIT,
         path: '/settings/developer',
     },
+    {
+        key: 'mac-app',
+        labelKey: 'settingsPage.nav.macApp',
+        icon: ICONS.LAPTOP,
+        path: '/settings/mac-app',
+        pages: [
+            page('mac-app', 'coding', 'settingsPage.nav.codingPermissions'),
+            page('mac-app', 'folders', 'settingsPage.nav.macFolders'),
+        ],
+    },
 ]
 
 /** Where Settings opens, and where a page the customer can't see sends them. */
@@ -93,16 +113,14 @@ export const SETTINGS_HOME = '/settings/profile/account'
 /** The BYOK pages: a PAYGO customer runs on the platform's providers and adds no keys. */
 const BYOK_SECTION = 'byok'
 
-/** The menu a customer sees: without the BYOK pages for PAYGO. */
-export function settingsSectionsFor(paygo: boolean): SettingsNavSection[] {
-    return paygo ? SETTINGS_SECTIONS.filter(section => section.key !== BYOK_SECTION) : SETTINGS_SECTIONS
-}
+/** The Mac app's pages: what it keeps on the Mac, so only the Mac app can show them. */
+const MAC_APP_SECTION = 'mac-app'
 
-/** Pages that keep a route but aren't in the menu. */
-const UNLISTED: SettingsNavSection[] = [
-    { key: 'tools', labelKey: 'settingsPage.settingsSidebar.tools', icon: ICONS.EDIT, path: '/settings/tools' },
-    { key: 'connectors', labelKey: 'settingsPage.settingsSidebar.connectors', icon: ICONS.EDIT, path: '/settings/connectors' },
-]
+/** The menu a customer sees: without the BYOK pages for PAYGO, and with the Mac app's only in the Mac app. */
+export function settingsSectionsFor(paygo: boolean, mac: boolean): SettingsNavSection[] {
+    return SETTINGS_SECTIONS.filter(section =>
+        !(paygo && section.key === BYOK_SECTION) && (mac || section.key !== MAC_APP_SECTION))
+}
 
 const isUnder = (pathname: string, base: string) => pathname === base || pathname.startsWith(`${base}/`)
 
@@ -113,14 +131,14 @@ export function isByokPath(pathname: string): boolean {
 
 /** The section and page a route belongs to, for titles and breadcrumbs. */
 export function findSettingsLocation(pathname: string): { section?: SettingsNavSection; page?: SettingsNavPage } {
-    const section = [...SETTINGS_SECTIONS, ...UNLISTED].find(s => isUnder(pathname, s.path))
+    const section = SETTINGS_SECTIONS.find(s => isUnder(pathname, s.path))
     const found = section?.pages?.find(p => isUnder(pathname, p.path))
     return { section, page: found }
 }
 
 /** A page by its id, with its section. */
 export function findSettingsPage(id: string): { section: SettingsNavSection; page?: SettingsNavPage } | undefined {
-    for (const section of [...SETTINGS_SECTIONS, ...UNLISTED]) {
+    for (const section of SETTINGS_SECTIONS) {
         if (!section.pages && section.key === id) return { section }
         const found = section.pages?.find(p => p.id === id)
         if (found) return { section, page: found }

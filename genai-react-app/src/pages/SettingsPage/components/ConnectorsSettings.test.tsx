@@ -3,6 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ConnectorsSettings } from './ConnectorsSettings'
 import { SettingsShellContext } from '../SettingsShellContext'
+import { installMacBridge, removeMacBridge } from '../settingsTestUtils'
 import { useAuth } from '../../../context/AuthContext'
 import { useToast } from '../../../context/ToastContext'
 import { getToolCredentialStatuses, storeToolCredentials } from '../../../services/customerToolsService'
@@ -55,6 +56,7 @@ jest.mock('@genflowly/component-library', () => ({
             {label}
         </button>
     ),
+    StatusPill: ({ children }: any) => <span>{children}</span>,
 }))
 
 const mockUseAuth = useAuth as jest.Mock
@@ -322,7 +324,7 @@ describe('ConnectorsSettings', () => {
         await waitFor(() => {
             expect(mockShowToast).toHaveBeenCalledWith('1 tool imported as a draft.')
         })
-        expect(screen.getByTestId('open-tools')).toHaveAttribute('href', '/settings/tools')
+        expect(screen.getByTestId('open-tools')).toHaveAttribute('href', '/settings/connectors/tools')
         expect(document.body.textContent).not.toContain(SECRET)
     })
 
@@ -793,7 +795,7 @@ describe('ConnectorsSettings', () => {
             confirmSpy.mockRestore()
         })
 
-        test('the page is the same in a browser and inside the Mac app', async () => {
+        test('a Mac app user agent alone changes nothing on the page', async () => {
             mockList.mockResolvedValue({ connectors: [NOTION_CONNECTOR, PLAYWRIGHT_CONNECTOR, GITHUB_CONNECTOR] })
             const renderWith = async (userAgent: string) => {
                 const spy = jest.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(userAgent)
@@ -810,6 +812,111 @@ describe('ConnectorsSettings', () => {
             const macApp = await renderWith('Mozilla/5.0 (Macintosh) GenflowlyDesktop/0.1.0 runner/run_1')
 
             expect(macApp).toBe(browser)
+        })
+    })
+
+    describe('in the Mac app', () => {
+        const secrets = (set: boolean) => ({ lms_github: [{ name: 'GITHUB_TOKEN', set }], lms_playwright: [] })
+
+        afterEach(() => removeMacBridge())
+
+        const renderLocal = async () => {
+            mockList.mockResolvedValue({ connectors: [NOTION_CONNECTOR, PLAYWRIGHT_CONNECTOR, GITHUB_CONNECTOR] })
+            render(<ConnectorsSettings />)
+            await screen.findByTestId('connector-row-lms_github')
+        }
+
+        test('a local server shows its secrets on this Mac, set or not', async () => {
+            installMacBridge({ localSecrets: jest.fn().mockResolvedValue(secrets(false)) })
+            await renderLocal()
+
+            const secret = await screen.findByTestId('local-secret-lms_github-GITHUB_TOKEN')
+            expect(secret).toHaveTextContent('GITHUB_TOKEN')
+            expect(secret).toHaveTextContent('Not set')
+            expect(screen.getByTestId('set-secret-lms_github-GITHUB_TOKEN')).toHaveTextContent('Set…')
+            expect(screen.queryByTestId('remove-secret-lms_github-GITHUB_TOKEN')).not.toBeInTheDocument()
+            expect(screen.getByTestId('test-local-lms_github')).toBeInTheDocument()
+            expect(screen.getByTestId('test-local-lms_playwright')).toBeInTheDocument()
+            expect(screen.queryByTestId('test-local-notion')).not.toBeInTheDocument()
+        })
+
+        test('Set… asks the Mac app for the value, then reads the statuses again', async () => {
+            const bridge = installMacBridge({
+                localSecrets: jest.fn().mockResolvedValueOnce(secrets(false)).mockResolvedValue(secrets(true)),
+            })
+            await renderLocal()
+
+            await userEvent.click(await screen.findByTestId('set-secret-lms_github-GITHUB_TOKEN'))
+
+            expect(bridge.setLocalSecret).toHaveBeenCalledWith('lms_github', 'GITHUB_TOKEN')
+            await waitFor(() => expect(screen.getByTestId('set-secret-lms_github-GITHUB_TOKEN')).toHaveTextContent('Change…'))
+            expect(screen.getByTestId('local-secret-lms_github-GITHUB_TOKEN')).not.toHaveTextContent('Not set')
+            expect(screen.getByTestId('remove-secret-lms_github-GITHUB_TOKEN')).toBeInTheDocument()
+            expect(bridge.localSecrets).toHaveBeenCalledTimes(2)
+        })
+
+        test('Remove forgets the value on this Mac, then reads the statuses again', async () => {
+            const bridge = installMacBridge({
+                localSecrets: jest.fn().mockResolvedValueOnce(secrets(true)).mockResolvedValue(secrets(false)),
+            })
+            await renderLocal()
+
+            await userEvent.click(await screen.findByTestId('remove-secret-lms_github-GITHUB_TOKEN'))
+
+            expect(bridge.forgetLocalSecret).toHaveBeenCalledWith('lms_github', 'GITHUB_TOKEN')
+            await waitFor(() => expect(screen.getByTestId('local-secret-lms_github-GITHUB_TOKEN')).toHaveTextContent('Not set'))
+            expect(screen.queryByTestId('remove-secret-lms_github-GITHUB_TOKEN')).not.toBeInTheDocument()
+        })
+
+        test('a failed Mac app call says so and still reads the statuses again', async () => {
+            const bridge = installMacBridge({
+                localSecrets: jest.fn().mockResolvedValue(secrets(false)),
+                setLocalSecret: jest.fn().mockRejectedValue(new Error("Error invoking remote method 'unbiase:set-local-secret': Error: Not a secret of a local server.")),
+            })
+            await renderLocal()
+
+            await userEvent.click(await screen.findByTestId('set-secret-lms_github-GITHUB_TOKEN'))
+
+            await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith("The Mac app couldn't do that. Please try again."))
+            await waitFor(() => expect(bridge.localSecrets).toHaveBeenCalledTimes(2))
+        })
+
+        test('the Test button shows the tools it found, then reloads the list', async () => {
+            const bridge = installMacBridge({
+                testLocalServer: jest.fn().mockResolvedValue({ tools: ['get_issue', 'list_issues'], reported: true }),
+            })
+            await renderLocal()
+            expect(mockList).toHaveBeenCalledTimes(1)
+
+            await userEvent.click(screen.getByTestId('test-local-lms_github'))
+
+            expect(bridge.testLocalServer).toHaveBeenCalledWith('lms_github')
+            expect(await screen.findByTestId('local-test-result-lms_github'))
+                .toHaveTextContent('Found 2 tools: get_issue, list_issues')
+            await waitFor(() => expect(mockList).toHaveBeenCalledTimes(2))
+        })
+
+        test('the Test button shows why the server did not start', async () => {
+            installMacBridge({
+                testLocalServer: jest.fn().mockResolvedValue({ error: 'GITHUB_TOKEN is not set.' }),
+            })
+            await renderLocal()
+
+            await userEvent.click(screen.getByTestId('test-local-lms_github'))
+
+            expect(await screen.findByTestId('local-test-result-lms_github')).toHaveTextContent('GITHUB_TOKEN is not set.')
+            expect(screen.queryByTestId('local-test-result-lms_playwright')).not.toBeInTheDocument()
+        })
+
+        test('outside the Mac app, a local server shows no secrets and no Test', async () => {
+            await renderLocal()
+
+            expect(screen.queryByTestId('local-secret-lms_github-GITHUB_TOKEN')).not.toBeInTheDocument()
+            expect(screen.queryByTestId('test-local-lms_github')).not.toBeInTheDocument()
+            await openLocalFlow()
+            expect(screen.getByTestId('local-note')).toHaveTextContent(
+                'These servers run only in coding agent steps, started by the Mac app on your Mac.'
+            )
         })
     })
 
