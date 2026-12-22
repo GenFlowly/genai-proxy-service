@@ -407,7 +407,10 @@ fun Application.configureRouting(
         registerGetInstructionVersionRoutes(instructionService, customerProfileService)
         registerGetInstructionSharedUsersRoutes(instructionService, customerProfileService)
         registerGetInstructionUsageRoutes(instructionUsageService, customerProfileService)
-        registerCreateConversationTitleRoutes(conversationManagementService, customerProfileService)
+        registerCreateConversationTitleRoutes(
+            conversationManagementService, customerProfileService,
+            logContent = !appConfig.isProduction
+        )
         registerGetAIUsageActivityRoutes(conversationService, customerProfileService)
         registerGetCustomerConversationsPaginatedRoutes(customerProfileService, conversationManagementService)
         registerDeleteConversationRoutes(customerProfileService, conversationManagementService)

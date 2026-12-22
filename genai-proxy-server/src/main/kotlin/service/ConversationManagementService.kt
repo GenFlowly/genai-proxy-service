@@ -166,7 +166,7 @@ class ConversationManagementService(
             val title = result.text.trim().removePrefix("\"").removeSuffix("\"").trim().take(200)
             if (title.isNotBlank()) {
                 updateConversationTitle(conversationId, customerId, title)
-                logger.info("Conversation title set for $conversationId: '$title'")
+                logger.info("Conversation title set for $conversationId (${title.length} chars)")
                 title
             } else {
                 null

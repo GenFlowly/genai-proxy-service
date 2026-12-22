@@ -25,7 +25,9 @@ private val logger = LoggerFactory.getLogger("CreateConversationTitleRoute")
 
 fun Route.registerCreateConversationTitleRoutes(
     conversationManagementService: ConversationManagementService,
-    customerProfileService: CustomerProfileService
+    customerProfileService: CustomerProfileService,
+    /** Log request payloads (user content) — off in production, see Routing.kt. */
+    logContent: Boolean = false
 ) {
     authenticate("auth0", "apiKey") {
         post(Routes.CREATE_CONVERSATION_TITLE, {
@@ -65,10 +67,12 @@ fun Route.registerCreateConversationTitleRoutes(
                 if (!call.ensureAiDataConsent(customerProfileService)) return@post
 
                 logger.info(
-                    "Received CreateConversationTitle request from customerId {}: {}",
-                    customerId,
-                    request
+                    "Received CreateConversationTitle request from customerId {} — conversationId={} promptLength={}",
+                    customerId, request.conversationId, request.prompt.length
                 )
+                if (logContent) {
+                    logger.info("CreateConversationTitle request payload: {}", request)
+                }
 
                 val title = conversationManagementService.createConversationTitle(
                     request.conversationId,
