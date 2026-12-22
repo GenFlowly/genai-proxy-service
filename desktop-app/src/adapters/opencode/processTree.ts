@@ -86,12 +86,16 @@ export function trackEvery(trackers: ProcessTracker[], everyMs: number): () => v
 export class ProcessTracker {
   private readonly seen = new Map<number, ProcessInfo>();
 
-  /** `list` for scanning; `freshList` for signalling, a list begun once it's asked for. */
+  /** `list` for scanning; `freshList` for the last scan and for signalling, a list begun once it's asked for. */
   constructor(private readonly rootPid: number, private readonly list: List = listProcesses, private readonly freshList: List = list) {}
 
-  /** Adds what runs under the CLI now. */
-  async scan(): Promise<void> {
-    const all = await this.list();
+  /**
+   * Adds what runs under the CLI now. The last scan before the CLI and its server end is `fresh`:
+   * the ps under way may have begun before their latest command started, and once they've ended,
+   * a command in a process group of its own can't be traced to them.
+   */
+  async scan(fresh = false): Promise<void> {
+    const all = await (fresh ? this.freshList() : this.list());
     const children = new Map<number, ProcessInfo[]>();
     for (const info of all) children.set(info.ppid, [...(children.get(info.ppid) ?? []), info]);
     const queue = [this.rootPid, ...this.seen.keys()];

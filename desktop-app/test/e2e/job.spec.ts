@@ -318,9 +318,11 @@ test.describe('Coding jobs, CI mode', () => {
   });
 
   test("Settings… opens the web app's Settings in place, and loads it over a page of the app's own", async () => {
+    // The page's first call gets CLAIM_MS, as the claim it comes before does; then four page changes of up to 10 s each.
+    test.setTimeout(CLAIM_MS + 60_000);
     launched = await launch('edit-files');
     const page = launched.window;
-    await expect(page.locator('#status')).toContainText('pinged');
+    await expect(page.locator('#status')).toContainText('pinged', { timeout: CLAIM_MS });
     await page.evaluate(() => { (window as unknown as { loadedOnce: boolean }).loadedOnce = true; });
     await clickMenuItem(launched.app, 'settings');
     await expect(page).toHaveURL(`${server.url}/settings`);

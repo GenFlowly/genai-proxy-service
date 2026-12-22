@@ -213,9 +213,12 @@ export const DIALOG_MS = 20_000;
 /**
  * From the claim, or from answering the run dialog, to the job's end: the CLI's checks, git before
  * and after, the MCP setup and the recording's own waits, up to 12.8 s (OpenCode's edit-files).
- * Idle this takes 2 to 15 s.
+ * Idle this takes 2 to 15 s. At a load average of 300, OpenCode's happy path (10.4 s of recorded
+ * waits, 12 s idle) took 28 to 35 s: the runner's work before and after the CLI (git, the MCP
+ * setup, the report) went from under 1 s to 7 to 10 s each, OpenCode's own start and end from
+ * 0.2 s to 2 s.
  */
-export const JOB_RUN_MS = 45_000;
+export const JOB_RUN_MS = 90_000;
 /** A test with one job: launch and the claim, the run dialog, the run, and the test's own checks. */
 export const JOB_TEST_MS = CLAIM_MS + DIALOG_MS + JOB_RUN_MS + 25_000;
 
