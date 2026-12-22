@@ -77,7 +77,8 @@ private val logger = KotlinLogging.logger {}
  *     same step rules as 15, except its LLM steps may call tools other than
  *     helpers), takes either a fixed list of items or itemsFrom a key, and
  *     names the key it saves its results to. maxParallel is 1 to 10
- *     (default 5), maxItems 1 to 100 (default 20), and a fixed list fits it.
+ *     (default 5), maxItems 1 to 100 (default 20), and a fixed list fits it;
+ *     label, when set, is text.
  *     A step sits inside one Parallel or For each step at most.
  * 18–20. Every path to End writes the answer, Parallel branches write
  *     different keys, and a step reads only keys written before it on every
@@ -120,6 +121,13 @@ private val logger = KotlinLogging.logger {}
  *     own tool list) names tools the step can call, other than ask_user (which
  *     already asks the person). A step inside a flow step can't pause, so it
  *     can't flag any.
+ * 26. The run settings a changed step sets are in range: an LLM step's
+ *     max_tokens 1 to 200000, max_rounds 1 to 100, max_turn_tokens 0 to
+ *     2000000, compaction_threshold_tokens 1000 to 1000000,
+ *     maxToolResultChars 500 to 200000 and maxWebSearchesHard 1 to 20, its
+ *     compaction_model and helper text; a Tools step's max_tool_result_chars
+ *     500 to 200000 and max_web_searches_hard 1 to 20; a Memory step's
+ *     recall_recency_weight 0 to 5 and recall_half_life_days 0.1 to 3650.
  */
 object GraphValidationService {
 
@@ -138,6 +146,29 @@ object GraphValidationService {
     private val APPROVAL_ROUNDS = 1..5
 
     private val jsonParser = Json { ignoreUnknownKeys = true }
+
+    /** Rule 26, by step kind: the whole-number settings, the number settings and the text settings. */
+    private val STEP_WHOLE_NUMBERS = mapOf(
+        "llm" to mapOf(
+            "max_tokens" to 1..200_000,
+            "max_rounds" to 1..100,
+            "max_turn_tokens" to 0..2_000_000,
+            "compaction_threshold_tokens" to 1_000..1_000_000,
+            "maxToolResultChars" to 500..200_000,
+            "maxWebSearchesHard" to 1..20,
+        ),
+        "tools" to mapOf(
+            "max_tool_result_chars" to 500..200_000,
+            "max_web_searches_hard" to 1..20,
+        ),
+    )
+    private val STEP_NUMBERS = mapOf(
+        "memory" to mapOf(
+            "recall_recency_weight" to 0.0..5.0,
+            "recall_half_life_days" to 0.1..3650.0,
+        ),
+    )
+    private val STEP_TEXTS = mapOf("llm" to listOf("compaction_model", "helper"))
 
     // ── Public API ────────────────────────────────────────────────────────────
 
@@ -221,6 +252,7 @@ object GraphValidationService {
             "GENERATION"
         }
         nodePatchConfigs.forEach { (id, config) -> collect(id, "config") { validateNodeConfigs(mapOf(id to config)) } }
+        nodePatchConfigs.forEach { (id, config) -> validateStepSettings(id, GraphNodeTypes.kinds[types[id]], config, issues) }
 
         // Parse the edges blob once — all structural checks use it.
         val edgesObj = try {
@@ -408,6 +440,51 @@ object GraphValidationService {
             }
         }
     }
+
+    /** Rule 26: each setting out of range is its own issue, on that setting. */
+    private fun validateStepSettings(nodeId: String, kind: String?, config: String, issues: MutableList<ValidationIssue>) {
+        val settings = runCatching { jsonParser.parseToJsonElement(config) as? JsonObject }.getOrNull() ?: return
+        fun guard(setting: String, rule: () -> Unit) {
+            try {
+                rule()
+            } catch (e: IllegalArgumentException) {
+                issues += ValidationIssue.of(nodeId, setting, e)
+            }
+        }
+        fun set(setting: String) = settings[setting]?.takeIf { it !is JsonNull }
+        STEP_WHOLE_NUMBERS[kind].orEmpty().forEach { (setting, range) ->
+            val value = set(setting) ?: return@forEach
+            guard(setting) {
+                val n = (value as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+                requireInput(
+                    n != null && n in range, AgentMessage.AGENT_FLOW_SETTING_OUT_OF_RANGE,
+                    "nodeId" to nodeId, "setting" to setting, "min" to range.first, "max" to range.last,
+                )
+            }
+        }
+        STEP_NUMBERS[kind].orEmpty().forEach { (setting, range) ->
+            val value = set(setting) ?: return@forEach
+            guard(setting) {
+                val n = (value as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull
+                requireInput(
+                    n != null && n in range, AgentMessage.AGENT_STEP_SETTING_NUMBER_OUT_OF_RANGE,
+                    "nodeId" to nodeId, "setting" to setting, "min" to plain(range.start), "max" to plain(range.endInclusive),
+                )
+            }
+        }
+        STEP_TEXTS[kind].orEmpty().forEach { setting ->
+            val value = set(setting) ?: return@forEach
+            guard(setting) {
+                requireInput(
+                    (value as? JsonPrimitive)?.isString == true,
+                    AgentMessage.AGENT_STEP_SETTING_TEXT_INVALID, "nodeId" to nodeId, "setting" to setting,
+                )
+            }
+        }
+    }
+
+    /** 0.1 as "0.1", 5.0 as "5". */
+    private fun plain(n: Double): String = if (n % 1.0 == 0.0) n.toLong().toString() else n.toString()
 
     private fun validateTemperature(nodeId: String, value: JsonElement) {
         if (value is JsonNull) return
@@ -964,6 +1041,12 @@ object GraphValidationService {
                 val vendors = (items as? JsonArray)?.count { item -> (item as? JsonObject)?.get("vendor") != null } ?: 0
                 requireInput(vendors > 0, AgentMessage.AGENT_FOR_EACH_KEYED_VENDORS_NEED_ITEMS, "nodeId" to fid)
                 intIn(it, 1..10, 1, fid, "minKeyedVendors")
+            }
+            config["label"]?.takeIf { it !is JsonNull }?.let { label ->
+                requireInput(
+                    (label as? JsonPrimitive)?.isString == true, AgentMessage.AGENT_STEP_SETTING_TEXT_INVALID,
+                    "nodeId" to fid, "setting" to "label",
+                )
             }
             val ids = steps.map { it!! }
             ids.forEach { checkStep(it, fid, branch = null) }

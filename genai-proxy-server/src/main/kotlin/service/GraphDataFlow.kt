@@ -236,8 +236,10 @@ object GraphDataFlow {
 
         fun itemOutside(stepId: String, inForEach: Boolean) {
             if (inForEach) return
+            // A For each step's label names each branch from its item.
+            val ownItem = if (nodeTypeById[stepId] == "FOR_EACH") setOf("label") else emptySet()
             cfg(stepId).forEach { (field, value) ->
-                if (field != "input_template" && value is JsonPrimitive && value.isString &&
+                if (field != "input_template" && field !in ownItem && value is JsonPrimitive && value.isString &&
                     placeholder.findAll(value.content).any { it.groupValues[1].substringBefore('.') == "item" }) {
                     issue(stepId, field, AgentMessage.AGENT_STEP_USES_ITEM_OUTSIDE_FOR_EACH, "field" to field)
                 }

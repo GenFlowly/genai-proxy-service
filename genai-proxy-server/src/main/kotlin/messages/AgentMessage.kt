@@ -115,6 +115,8 @@ enum class AgentMessage(override val english: String) : ServerMessage {
         "Node '{nodeId}': '{stepId}' asks the person; only steps outside a For each, Parallel or Loop step can."
     ),
     AGENT_FLOW_SETTING_OUT_OF_RANGE("Node '{nodeId}': {setting} must be a whole number from {min} to {max}."),
+    AGENT_STEP_SETTING_NUMBER_OUT_OF_RANGE("Node '{nodeId}': {setting} must be a number from {min} to {max}."),
+    AGENT_STEP_SETTING_TEXT_INVALID("Node '{nodeId}': {setting} must be text."),
     AGENT_FOR_EACH_STEPS_MISSING("Node '{nodeId}': a For each step lists the steps each branch runs."),
     AGENT_FOR_EACH_ITEMS_SOURCE(
         "Node '{nodeId}': a For each step runs over a fixed list of items or itemsFrom a key, one of the two."

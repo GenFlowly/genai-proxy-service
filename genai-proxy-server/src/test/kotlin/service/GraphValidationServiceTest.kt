@@ -341,6 +341,12 @@ class GraphValidationServiceTest {
     }
 
     @Test
+    fun `a For each step's label is a template that names each branch from its item`() {
+        validateForEach("""{"items":[{"claim":"c"}],"steps":["A"],"saves":"answers","maxParallel":10,"label":"{item.claim}"}""")
+        validateForEach("""{"items":[{"vendor":"openai","model":"m"}],"steps":["A"],"saves":"answers","label":"{item.vendor} · {item.model}"}""")
+    }
+
+    @Test
     fun `a step that judges a For each's vendors on one of them is a warning, not an issue`() {
         val types = linkedMapOf("F" to "FOR_EACH", "A" to "GENERATION", "J" to "QUERY_ANALYZER", "Z" to "RESPONSE_GENERATOR")
         fun configs(judgeVendor: String) = mapOf(
@@ -373,6 +379,8 @@ class GraphValidationServiceTest {
             Triple("""{"items":[1],"steps":["A"]}""", emptyMap(), "saves names the key its results go to"),
             Triple("""{"items":[1],"steps":["A"],"saves":"generated_response"}""", emptyMap(), "never the answer"),
             Triple("""{"items":[1],"steps":["A"],"saves":"answers","maxParallel":0}""", emptyMap(), "maxParallel must be a whole number from 1 to 10"),
+            Triple("""{"items":[1],"steps":["A"],"saves":"answers","maxParallel":11}""", emptyMap(), "maxParallel must be a whole number from 1 to 10"),
+            Triple("""{"items":[1],"steps":["A"],"saves":"answers","label":5}""", emptyMap(), "label must be text"),
             Triple("""{"items":[1],"steps":["A"],"saves":"answers","maxItems":"20"}""", emptyMap(), "maxItems must be a whole number from 1 to 100"),
             Triple("""{"items":[1,2,3],"steps":["A"],"saves":"answers","maxItems":2}""", emptyMap(), "has 3 items; it runs at most 2"),
             Triple("""{"items":[1],"steps":["X"],"saves":"answers"}""", emptyMap(), "names unknown step 'X'"),
@@ -485,6 +493,132 @@ class GraphValidationServiceTest {
         }.issues.single { it.code == "AGENT_BRANCH_STEP_UNKNOWN" }
         assertEquals("Node 'P' branch 2 names unknown step 'X'.", branch.message)
         assertEquals(mapOf("nodeId" to "P", "branch" to "2", "stepId" to "X"), branch.params)
+    }
+
+    // ── Rule 26: a step's run settings ───────────────────────────────────────
+
+    /** Issues with step S (of [type]) before the answering step; [changed] false leaves S as stored. */
+    private fun stepIssues(type: String, config: String, changed: Boolean = true): List<ValidationIssue> {
+        val types = linkedMapOf("S" to type, "Z" to "RESPONSE_GENERATOR")
+        val configs = mapOf("S" to config, "Z" to """{"output_key":"generated_response"}""")
+        return GraphValidationService.check(
+            nodeIds = types.keys.toList(), nodeTypeById = types, entryPoint = "S",
+            edgesJson = """{"edges":[{"from":"S","to":"Z"},{"from":"Z","to":"__end__"}]}""",
+            maxIterations = 10, name = null, isDefault = null, isOnlyGraph = false,
+            nodePatchConfigs = if (changed) configs else emptyMap(), nodeConfigs = configs,
+        ).issues
+    }
+
+    private val llmRanges = listOf(
+        Triple("max_tokens", 1, 200_000),
+        Triple("max_rounds", 1, 100),
+        Triple("max_turn_tokens", 0, 2_000_000),
+        Triple("compaction_threshold_tokens", 1_000, 1_000_000),
+        Triple("maxToolResultChars", 500, 200_000),
+        Triple("maxWebSearchesHard", 1, 20),
+    )
+
+    @Test
+    fun `an LLM step's settings at either end of their range, or unset, are accepted`() {
+        val low = llmRanges.joinToString(",") { (k, min, _) -> "\"$k\":$min" }
+        val high = llmRanges.joinToString(",") { (k, _, max) -> "\"$k\":$max" }
+        val unset = llmRanges.joinToString(",") { (k, _, _) -> "\"$k\":null" }
+        for (config in listOf(
+            """{"output_key":"notes",$low,"compaction_model":"gpt-5.4-nano","helper":"HLP1","temperature":0.35}""",
+            """{"output_key":"notes",$high,"compaction_model":"","helper":""}""",
+            """{"output_key":"notes",$unset,"compaction_model":null,"helper":null}""",
+        )) {
+            assertEquals(emptyList(), stepIssues("QUERY_ANALYZER", config), config)
+        }
+    }
+
+    @Test
+    fun `an LLM step's whole-number setting out of its range is an issue on that setting`() {
+        for ((setting, min, max) in llmRanges) {
+            for (value in listOf("${min - 1}", "${max + 1}", "\"$min\"", "1.5", "true", "[1]")) {
+                val issues = stepIssues("GENERATION", """{"output_key":"notes","$setting":$value}""")
+                assertEquals(
+                    listOf(ValidationIssue("S", setting, "Node 'S': $setting must be a whole number from $min to $max.", null,
+                        "AGENT_FLOW_SETTING_OUT_OF_RANGE", mapOf("nodeId" to "S", "setting" to setting, "min" to "$min", "max" to "$max"))),
+                    issues, "$setting = $value",
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `each setting out of range is its own issue`() {
+        val issues = stepIssues("GENERATION", """{"output_key":"notes","max_tokens":0,"max_rounds":101,"temperature":3}""")
+        assertEquals(listOf("config", "max_tokens", "max_rounds"), issues.map { it.field })
+        assertEquals(listOf("AGENT_NODE_TEMPERATURE_INVALID", "AGENT_FLOW_SETTING_OUT_OF_RANGE", "AGENT_FLOW_SETTING_OUT_OF_RANGE"),
+            issues.map { it.code })
+    }
+
+    @Test
+    fun `an LLM step's compaction model and helper are text`() {
+        for (setting in listOf("compaction_model", "helper")) {
+            for (value in listOf("5", "true", "[\"x\"]", "{}")) {
+                val issues = stepIssues("GENERATION", """{"output_key":"notes","$setting":$value}""")
+                assertEquals(
+                    listOf(ValidationIssue("S", setting, "Node 'S': $setting must be text.", null,
+                        "AGENT_STEP_SETTING_TEXT_INVALID", mapOf("nodeId" to "S", "setting" to setting))),
+                    issues, "$setting = $value",
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `a Tools step's result size and hard search cap are in range`() {
+        assertEquals(emptyList(), stepIssues("TOOL_EXECUTOR", """{"tools":["web_search"],"max_tool_result_chars":500,"max_web_searches_hard":20}"""))
+        assertEquals(emptyList(), stepIssues("TOOL_EXECUTOR", """{"tools":["web_search"],"max_tool_result_chars":200000,"max_web_searches_hard":1}"""))
+        val cases = listOf(
+            Triple("max_tool_result_chars", "499", "from 500 to 200000"),
+            Triple("max_tool_result_chars", "200001", "from 500 to 200000"),
+            Triple("max_web_searches_hard", "0", "from 1 to 20"),
+            Triple("max_web_searches_hard", "21", "from 1 to 20"),
+        )
+        for ((setting, value, range) in cases) {
+            val issue = stepIssues("TOOL_EXECUTOR", """{"tools":["web_search"],"$setting":$value}""").single()
+            assertEquals("S" to setting, issue.stepId to issue.field)
+            assertEquals("Node 'S': $setting must be a whole number $range.", issue.message)
+        }
+    }
+
+    @Test
+    fun `a Memory step's recency weight and half-life are numbers in range`() {
+        assertEquals(emptyList(), stepIssues("MEMORY", """{"recall_recency_weight":0,"recall_half_life_days":0.1}"""))
+        assertEquals(emptyList(), stepIssues("MEMORY", """{"recall_recency_weight":5,"recall_half_life_days":3650}"""))
+        assertEquals(emptyList(), stepIssues("MEMORY", """{"recall_recency_weight":0.2,"recall_half_life_days":30}"""))
+        val cases = listOf(
+            Triple("recall_recency_weight", "-0.1", "0" to "5"),
+            Triple("recall_recency_weight", "5.5", "0" to "5"),
+            Triple("recall_recency_weight", "\"0.2\"", "0" to "5"),
+            Triple("recall_half_life_days", "0.05", "0.1" to "3650"),
+            Triple("recall_half_life_days", "3651", "0.1" to "3650"),
+        )
+        for ((setting, value, range) in cases) {
+            assertEquals(
+                listOf(ValidationIssue("S", setting, "Node 'S': $setting must be a number from ${range.first} to ${range.second}.", null,
+                    "AGENT_STEP_SETTING_NUMBER_OUT_OF_RANGE",
+                    mapOf("nodeId" to "S", "setting" to setting, "min" to range.first, "max" to range.second))),
+                stepIssues("MEMORY", """{"$setting":$value}"""), "$setting = $value",
+            )
+        }
+    }
+
+    @Test
+    fun `a setting is checked on the kind of step that takes it`() {
+        // The snake form is a Tools step's, the camel form an LLM step's own.
+        assertEquals(emptyList(), stepIssues("GENERATION", """{"output_key":"notes","max_tool_result_chars":1,"max_web_searches_hard":99}"""))
+        assertEquals(emptyList(), stepIssues("TOOL_EXECUTOR", """{"tools":[],"maxToolResultChars":1,"max_tokens":0}"""))
+        assertEquals(emptyList(), stepIssues("MEMORY", """{"max_tokens":0,"max_rounds":0}"""))
+    }
+
+    @Test
+    fun `a step's settings are checked when it changes, so an agent saved before stays editable`() {
+        assertEquals(emptyList(), stepIssues("GENERATION", """{"output_key":"notes","max_tokens":0}""", changed = false))
+        assertEquals(emptyList(), stepIssues("MEMORY", """{"recall_half_life_days":0}""", changed = false))
     }
 
     // ── Route steps ──────────────────────────────────────────────────────────
