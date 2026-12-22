@@ -279,6 +279,15 @@ enum AgentsService {
     }
 }
 
+extension AgentsService {
+    /// A new agent from the editor (POST /agents/graph): each step still carries its temp id,
+    /// which the server swaps for a stored one.
+    static func createGraph(token: String, request: CreateGraphAgentRequest) async throws -> Agent {
+        let (data, _) = try await APIClient.request(Endpoints.createAgentGraph, method: .post, token: token, body: request, retries: 0)
+        return try JSONDecoder().decode(Agent.self, from: data)
+    }
+}
+
 // MARK: - Helpers (src/services/helpersService.ts)
 
 enum HelpersService {

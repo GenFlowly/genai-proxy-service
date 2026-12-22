@@ -359,9 +359,31 @@ struct AgentsMenuContent: View {
 
     var body: some View {
         MobileMenuBody(searchText: $query, searchPlaceholder: L("layout.mobileMenu.searchAgents")) {
+            SidebarWidget(variant: .directory) { createRow }
             SidebarWidget(variant: .directory) { categoriesCard }
             SidebarWidget(variant: .directory) { agentsCard }
         }
+    }
+
+    /// Create agent (the web's menu action): a new agent opens in the editor.
+    private var createRow: some View {
+        Button {
+            onClose()
+            router.navigate(.newAgent)
+        } label: {
+            HStack(spacing: 8) {
+                WebIcon(name: "compose", size: 18, color: AppTheme.primary)
+                Text(L("agentsPage.agentsPage.createAgent"))
+                    .webText(15, 500)
+                    .foregroundStyle(AppTheme.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 8)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(WebPressStyle())
+        .accessibilityIdentifier("menu-create-agent-button")
     }
 
     private var categoriesCard: some View {

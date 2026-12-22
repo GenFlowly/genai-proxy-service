@@ -222,6 +222,27 @@ struct InstructionSnapshot: Codable, Equatable {
     var instruction: String
 }
 
+/// A new agent (CreateGraphAgentRequest in agents.models.ts): its steps keep the editor's temp
+/// ids, which the edges and entry point use.
+struct CreateGraphAgentRequest: Codable, Equatable {
+    struct Node: Codable, Equatable {
+        var tempId: String
+        var nodeType: String
+        var name: String
+        var config: String
+    }
+
+    var name: String
+    var maxIterations: Int
+    var entryPoint: String
+    var edges: String
+    var layout: String?
+    var inputName: String?
+    /// Omitted: the server makes it a Conversation agent.
+    var category: String?
+    var nodes: [Node]
+}
+
 struct SaveDraftRequest<Snapshot: Codable>: Codable {
     var baseVersion: Int
     var rev: Int?

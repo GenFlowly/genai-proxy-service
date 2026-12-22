@@ -3126,6 +3126,15 @@
 "agentEditor.issue.unreachable" = "Unreachable from the entry point: {{names}}.";
 "agentEditor.cancel" = "Cancel";
 "agentEditor.keyboardDone" = "Done";
+"agentEditor.newTitle" = "New agent";
+"agentEditor.newAgentName" = "New agent";
+"agentEditor.notSavedYet" = "Not saved yet";
+"agentEditor.save" = "Save";
+"agentEditor.saving" = "Saving…";
+"agentEditor.leave" = "Leave";
+"agentEditor.created" = "{{name}} is saved.";
+"agentEditor.llm.createInstruction" = "＋ Create new instruction…";
+"agentEditor.llm.editInstruction" = "Edit in Instructions ↗︎";
 "agentEditor.creativity.none" = "None · exact";
 "agentEditor.creativity.low" = "Low · steady responses";
 "agentEditor.creativity.medium" = "Medium · varied responses";

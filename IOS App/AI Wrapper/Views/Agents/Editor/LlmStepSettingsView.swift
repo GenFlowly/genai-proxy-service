@@ -121,6 +121,7 @@ struct LlmInstructionPane: View {
 
     private static let inlineValue = "__inline__"
     private static let createInlineValue = "__create_inline__"
+    private static let createValue = "__create__"
 
     private var graph: AgentGraph { model.graph }
     private var config: JSObject { graph.config(id) }
@@ -248,6 +249,11 @@ struct LlmInstructionPane: View {
                     EditorHint(text: L("agentEditor.llm.versionTextMissing", ["version": version ?? 0]))
                 }
                 HStack(spacing: 12) {
+                    if !model.readOnly {
+                        EditorLink(text: L("agentEditor.llm.editInstruction"), id: "agent-steps-llm-\(id)-instruction-edit") {
+                            model.instructionScreen = .edit(selected.id)
+                        }
+                    }
                     EditorLink(text: refresh == .busy ? L("agentEditor.llm.refreshing") : L("agentEditor.llm.refresh"), disabled: refresh == .busy) {
                         Task {
                             refresh = .busy
@@ -265,11 +271,19 @@ struct LlmInstructionPane: View {
         if canInline { options.append(.init(value: Self.createInlineValue, label: L("agentEditor.llm.createInline"))) }
         if inline { options.append(.init(value: Self.inlineValue, label: L("agentEditor.llm.inlineInstruction"))) }
         if !instructionId.isEmpty && !known { options.append(.init(value: instructionId, label: instructionId)) }
-        return options + model.instructions.map { .init(value: $0.id, label: $0.name) }
+        // The answering step can't hold an inline instruction: a new one is made in Instructions.
+        // First, like the inline one, so a long list of instructions doesn't hide it.
+        if !canInline { options.insert(.init(value: Self.createValue, label: L("agentEditor.llm.createInstruction")), at: 0) }
+        options += model.instructions.map { .init(value: $0.id, label: $0.name) }
+        return options
     }
 
     private func pickInstruction(_ value: String, current version: Int?) {
         if value == Self.inlineValue { return }
+        if value == Self.createValue {
+            model.instructionScreen = .create
+            return
+        }
         if value == Self.createInlineValue {
             inlineOpen = true
             if !(config.string("instruction_id") ?? "").isEmpty {

@@ -226,7 +226,7 @@ struct ContentView: View {
         case .agentHistory(let agent):
             AgentHistoryView(agent: agent)
         case .newAgent:
-            AgentDesktopNoticeView(graphId: nil)
+            EditAgentView()
         case .instructions:
             InstructionsPageView()
         case .instructionDetail(let id, let version):

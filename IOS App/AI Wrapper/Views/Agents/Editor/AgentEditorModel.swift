@@ -113,6 +113,19 @@ nonisolated struct KeyRename: Equatable {
     let label: String
 }
 
+/// What a step's instruction opens over the editor: a new instruction, or one to edit.
+enum InstructionScreen: Identifiable, Equatable {
+    case create
+    case edit(String)
+
+    var id: String {
+        switch self {
+        case .create: return "new"
+        case .edit(let id): return id
+        }
+    }
+}
+
 /// The agent editor's state: the agent as edited so far, its draft and commit, and what the
 /// steps' settings offer (instructions, models, helpers, the values each step can read).
 /// Mirrors AgentEditor.tsx with its host page, GraphAgentEditorPage.tsx.
@@ -136,6 +149,11 @@ final class AgentEditorModel: ObservableObject {
     @Published var errorMessage: String?
     @Published private(set) var forking = false
     @Published private(set) var opened = false
+    /// A new agent (/agents/new): nothing is stored until Save creates it, so it has no draft.
+    let isNew: Bool
+    @Published private(set) var saving = false
+    /// The Instructions screen opened over the editor, from a step's instruction.
+    @Published var instructionScreen: InstructionScreen?
 
     let draft: VersionedDraft<AgentSnapshot>
     private var getToken: () async throws -> String = { throw APIError(status: 401, message: "Not signed in") }
@@ -145,12 +163,57 @@ final class AgentEditorModel: ObservableObject {
 
     init(agent: Agent) {
         self.agent = agent
+        isNew = false
         let baseline = Self.baseline(of: agent)
         self.baseline = baseline
         graph = baseline
         pickedCategory = Self.picked(nil, agent)
         draft = VersionedDraft(type: "agents", id: agent.graphId, same: AgentSnapshot.sameAgent)
         forwarding = draft.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+    }
+
+    /// A new agent with no steps, named `name`, until Save stores it.
+    init(newAgentNamed name: String) {
+        let blank = StepsModel.blankGraph(name)
+        agent = Agent(graphId: "", name: name, isDefault: false, entryPoint: blank.entryPoint, maxIterations: blank.maxIterations, edges: blank.edges, nodes: [])
+        isNew = true
+        let baseline = GraphCanonical.canonical(RouteModel.withRouteSteps(blank))
+        self.baseline = baseline
+        graph = baseline
+        pickedCategory = .conversation
+        draft = VersionedDraft(type: "agents", id: "", same: AgentSnapshot.sameAgent)
+        forwarding = draft.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+    }
+
+    /// A new agent's edits so far, which leaving would lose.
+    var unsaved: Bool { isNew && (graph != baseline || pickedCategory != .conversation) }
+
+    /// What Save sends for a new agent: every step keeps its temp id.
+    static func createRequest(_ graph: AgentGraph, category: AgentCategory) -> CreateGraphAgentRequest {
+        CreateGraphAgentRequest(
+            name: graph.name,
+            maxIterations: graph.maxIterations,
+            entryPoint: graph.entryPoint,
+            edges: graph.edges,
+            layout: graph.layout,
+            inputName: (graph.inputName ?? "").isEmpty ? nil : graph.inputName,
+            category: category.rawValue,
+            nodes: graph.nodes.map { .init(tempId: $0.nodeId, nodeType: $0.nodeType, name: $0.name, config: $0.config) }
+        )
+    }
+
+    /// Stores a new agent; nil when the server refused it, with its reason in `errorMessage`.
+    func create() async -> Agent? {
+        guard isNew, !saving else { return nil }
+        errorMessage = nil
+        saving = true
+        defer { saving = false }
+        do {
+            return try await AgentsService.createGraph(token: try await getToken(), request: Self.createRequest(graph, category: category))
+        } catch {
+            errorMessage = (error as? APIError)?.message ?? L("agentsPage.graphEditorPage.saveFailed")
+            return nil
+        }
     }
 
     var readOnly: Bool { agent.isSystem == true }
@@ -215,7 +278,7 @@ final class AgentEditorModel: ObservableObject {
         async let instructionsLoad: Void = loadInstructions()
         async let helpersLoad: Void = loadHelpers()
         async let ownToolsLoad: Void = loadOwnTools()
-        if editable {
+        if editable && !isNew {
             draft.onStale = { [weak self] in Task { await self?.reload() } }
             await draft.load(published: AgentSnapshot(baseline, category: publishedCategory.rawValue), version: publishedVersion, restoreFrom: nil, getToken: getToken)
             if let snapshot = draft.snapshot, draft.autosave.hasDraft {
@@ -225,7 +288,7 @@ final class AgentEditorModel: ObservableObject {
         }
         opened = true
         scheduleCheck()
-        if editable { draft.update(AgentSnapshot(graph, category: category.rawValue)) }
+        if editable && !isNew { draft.update(AgentSnapshot(graph, category: category.rawValue)) }
         _ = await (instructionsLoad, helpersLoad, ownToolsLoad)
     }
 
@@ -298,7 +361,7 @@ final class AgentEditorModel: ObservableObject {
     }
 
     private func afterEdit() {
-        draft.update(AgentSnapshot(graph, category: category.rawValue))
+        if !isNew { draft.update(AgentSnapshot(graph, category: category.rawValue)) }
         scheduleCheck()
     }
 
@@ -391,7 +454,7 @@ final class AgentEditorModel: ObservableObject {
         return true
     }
 
-    func leave() { draft.leave() }
+    func leave() { if !isNew { draft.leave() } }
 
     // MARK: Vendors
 

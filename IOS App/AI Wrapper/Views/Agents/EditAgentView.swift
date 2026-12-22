@@ -13,9 +13,15 @@ struct EditAgentView: View {
     @StateObject private var model: AgentEditorModel
     @State private var showIssues = false
     @State private var confirmingDiscard = false
+    @State private var confirmingLeave = false
 
     init(agent: Agent) {
         _model = StateObject(wrappedValue: AgentEditorModel(agent: agent))
+    }
+
+    /// A new agent (/agents/new): Save creates it, then it opens like any other.
+    init() {
+        _model = StateObject(wrappedValue: AgentEditorModel(newAgentNamed: L("agentEditor.newAgentName")))
     }
 
     /// Code isn't a choice: an agent is Code exactly when it has a Coding agent step, and then
@@ -31,12 +37,14 @@ struct EditAgentView: View {
 
     var body: some View {
         DetailScaffold(
-            title: L("agentEditor.title"),
+            title: L(model.isNew ? "agentEditor.newTitle" : "agentEditor.title"),
             subtitle: model.graph.name,
-            menuItems: [MobileHeaderMenuItem(label: L("agentEditor.history"), action: openHistory)],
+            menuItems: model.isNew ? [] : [
+                MobileHeaderMenuItem(label: L("agentEditor.history"), action: openHistory),
+            ],
             backLabel: L("agentEditor.back"),
             onLeading: back,
-            actions: model.editable && model.opened ? AnyView(
+            actions: model.isNew ? AnyView(newAgentActions) : model.editable && model.opened ? AnyView(
                 VersionDraftActions(draft: model.draft, testId: "agent-draft", invalid: !model.issues.isEmpty, onBack: back, onCommitted: committed)
             ) : nil,
             headerFade: true
@@ -50,7 +58,7 @@ struct EditAgentView: View {
             if showIssues, !model.issues.isEmpty { issuesBox }
             agentCard
             AgentStepsList(model: model)
-            if model.editable && model.opened {
+            if model.editable && model.opened && !model.isNew {
                 InputTextWithHint(placeholder: L("versionDraft.message"), text: Binding(get: { model.draft.message }, set: { model.draft.message = $0 }))
                     .accessibilityIdentifier("agent-draft-message")
                 Text(L("versionDraft.hint", ["version": model.publishedVersion + 1]))
@@ -65,6 +73,13 @@ struct EditAgentView: View {
         }
         .onChange(of: auth.aiVendorAPIKeyStatusList) { _, statuses in model.keyStatuses = statuses }
         .onDisappear { model.leave() }
+        .sheet(item: $model.instructionScreen, onDismiss: { Task { await model.loadInstructions() } }) { screen in
+            InstructionScreenSheet(screen: screen) { model.instructionScreen = nil }
+        }
+        .alert(L("agentsPage.graphEditorPage.unsavedChangesWarning"), isPresented: $confirmingLeave) {
+            Button(L("agentEditor.leave"), role: .destructive) { router.navigate(.agents) }
+            Button(L("agentEditor.cancel"), role: .cancel) {}
+        }
         // A number pad has no return key: Done leaves the field, which keeps what was typed.
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
@@ -96,7 +111,10 @@ struct EditAgentView: View {
     private var statusRow: some View {
         let changed = model.draft.changed
         return FlowLayout(spacing: 12, lineSpacing: 2) {
-            if model.editable {
+            if model.isNew {
+                Text(L("agentEditor.notSavedYet")).webText(13.5).foregroundStyle(AppTheme.textMuted).frame(minHeight: 36)
+                    .accessibilityIdentifier("agent-editor-version")
+            } else if model.editable {
                 Text(VersionLabels.draftStatus(changed: changed, draftBase: model.draft.draftBase, published: model.publishedVersion))
                     .webText(13.5, changed ? 600 : 400)
                     .foregroundStyle(changed ? AppTheme.textPrimary : AppTheme.textMuted)
@@ -124,7 +142,9 @@ struct EditAgentView: View {
                 Text(L("versionDraft.current", ["version": model.publishedVersion]))
                     .webText(13.5).foregroundStyle(AppTheme.textMuted).frame(minHeight: 36)
             }
-            VersionTextButton(label: L("agentEditor.history"), id: "agent-editor-history", action: openHistory)
+            if !model.isNew {
+                VersionTextButton(label: L("agentEditor.history"), id: "agent-editor-history", action: openHistory)
+            }
             if model.editable {
                 Button { showIssues.toggle() } label: {
                     StatusPill(
@@ -194,8 +214,34 @@ struct EditAgentView: View {
     // MARK: Actions
 
     private func back() {
+        if model.unsaved {
+            confirmingLeave = true
+            return
+        }
         model.leave()
         router.navigate(.agents)
+    }
+
+    /// A new agent's Back and Save (the web's Save in the editor bar).
+    private var newAgentActions: some View {
+        HStack(spacing: 12) {
+            PillButton(label: L("versionDraft.back"), style: .secondary, disabled: model.saving, fullWidth: true, action: back)
+            PillButton(
+                label: model.saving ? L("agentEditor.saving") : L("agentEditor.save"),
+                disabled: model.saving || !model.unsaved || !model.issues.isEmpty,
+                fullWidth: true
+            ) {
+                Task { await save() }
+            }
+            .accessibilityIdentifier("agent-editor-save")
+        }
+    }
+
+    private func save() async {
+        guard let created = await model.create() else { return }
+        ai.applyAgent(created)
+        toasts.showToast(L("agentEditor.created", ["name": created.name]))
+        router.navigate(.editAgent(created))
     }
 
     private func openHistory() {
@@ -264,5 +310,39 @@ enum AgentConfigJSON {
     static func isValid(_ raw: String) -> Bool {
         guard let data = raw.data(using: .utf8) else { return false }
         return (try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])) != nil
+    }
+}
+
+/// An Instructions screen over the agent editor (the web opens it in a new tab): a new
+/// instruction, or one to edit. Where the screen would go next, it closes instead, so the
+/// editor is still there with its steps as they were.
+struct InstructionScreenSheet: View {
+    let screen: InstructionScreen
+    let onClose: () -> Void
+
+    @StateObject private var router: AppRouter
+
+    init(screen: InstructionScreen, onClose: @escaping () -> Void) {
+        self.screen = screen
+        self.onClose = onClose
+        let router = AppRouter()
+        switch screen {
+        case .create: router.route = .instructionEdit(nil)
+        case .edit(let id): router.route = .instructionEdit(id)
+        }
+        _router = StateObject(wrappedValue: router)
+    }
+
+    var body: some View {
+        Group {
+            switch screen {
+            case .create: InstructionEditView(instructionId: nil)
+            case .edit(let id): InstructionEditView(instructionId: id)
+            }
+        }
+        .environmentObject(router)
+        .onChange(of: router.route) { _, _ in onClose() }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("instruction-screen-sheet")
     }
 }
