@@ -179,7 +179,8 @@ export function DefaultsSettings(): React.ReactElement {
      * agents. Agents already serving a request type (agent.requestType is set
      * by the backend for mapped graphs) are hidden EXCEPT those currently
      * mapped or selected for this row — otherwise the dropdown couldn't
-     * display the existing mapping.
+     * display the existing mapping. Code agents can't do these jobs (the
+     * server refuses the mapping), so they're hidden the same way.
      */
     const optionsFor = useCallback(
         (row: MappingRow) => {
@@ -196,7 +197,7 @@ export function DefaultsSettings(): React.ReactElement {
                 ...agents
                     .filter(
                         agent =>
-                            !agent.requestType ||
+                            (!agent.requestType && agentCategory(agent) !== 'CODE') ||
                             mappedGraphIds.includes(agent.graphId) ||
                             agent.graphId === selectedGraphId
                     )

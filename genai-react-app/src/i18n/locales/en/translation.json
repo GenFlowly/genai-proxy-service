@@ -48,6 +48,7 @@
             "noSearchMatchesTitle": "No agents match “{{query}}”"
         },
         "categories": {
+            "code": "Code",
             "conversation": "Conversation",
             "instructions": "Instructions",
             "memory": "Memory",

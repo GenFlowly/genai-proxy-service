@@ -263,6 +263,33 @@ describe('DefaultsSettings', () => {
         expect(within(conversationSelect).queryByText('My Memory Agent')).not.toBeInTheDocument();
     });
 
+    test('Code agents are offered nowhere: not as the Conversation agent, not for a built-in job', async () => {
+        mockAgentsFetch.mockResolvedValue({
+            agents: [
+                ...agentsResponse.agents,
+                { graphId: 'GRP4', name: 'Fix the build', requestType: null, isSystem: false, category: 'CODE', isDefault: false },
+                // A response from before the Code category: the Coding agent step still makes it Code.
+                {
+                    graphId: 'GRP5', name: 'Old coder', requestType: null, isSystem: false, category: 'CONVERSATION', isDefault: false,
+                    nodes: [{ nodeId: 'code', nodeType: 'CODING_AGENT', name: 'Coding agent', config: '{}' }],
+                },
+            ],
+        });
+        await renderLoaded();
+        await conversationPrefilled();
+
+        const conversationSelect = screen.getByTestId('default-agent-CONVERSATION');
+        expect(within(conversationSelect).getByText('Free Agent')).toBeInTheDocument();
+        expect(within(conversationSelect).queryByText('Fix the build')).not.toBeInTheDocument();
+        expect(within(conversationSelect).queryByText('Old coder')).not.toBeInTheDocument();
+        for (const row of ['TITLE', 'MEMORY_EXTRACTION', 'INSTRUCTION_PERSONA']) {
+            const select = screen.getByTestId(`default-agent-${row}`);
+            expect(within(select).queryByText('Fix the build')).not.toBeInTheDocument();
+            expect(within(select).queryByText('Old coder')).not.toBeInTheDocument();
+        }
+        expect(within(screen.getByTestId('default-agent-TITLE')).getByText('Free Agent')).toBeInTheDocument();
+    });
+
     test('changing the Conversation Agent saves the preferred agent and updates the AI context', async () => {
         await renderLoaded();
         await conversationPrefilled();

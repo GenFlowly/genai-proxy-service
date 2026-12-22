@@ -12,13 +12,23 @@ export interface AgentNode {
  * category (stored attribute → request-type mapping → CONVERSATION), but the
  * field stays optional here for responses cached by older clients.
  */
-export type AgentCategory = 'CONVERSATION' | 'MEMORY' | 'TITLE_CREATOR' | 'INSTRUCTIONS'
+export type AgentCategory = 'CONVERSATION' | 'CODE' | 'MEMORY' | 'TITLE_CREATOR' | 'INSTRUCTIONS'
 
-export const AGENT_CATEGORIES: AgentCategory[] = ['CONVERSATION', 'MEMORY', 'TITLE_CREATOR', 'INSTRUCTIONS']
+export const AGENT_CATEGORIES: AgentCategory[] = ['CONVERSATION', 'CODE', 'MEMORY', 'TITLE_CREATOR', 'INSTRUCTIONS']
 
-/** The category to filter/act on when a response predates categories. */
+/**
+ * The category to filter/act on. An agent with a Coding agent step is always CODE, whatever an
+ * older response says; otherwise the stored category, or CONVERSATION when a response predates
+ * categories.
+ */
 export function agentCategory(agent: Agent): AgentCategory {
+    if (hasCodingAgentStep(agent)) return 'CODE'
     return agent.category ?? 'CONVERSATION'
+}
+
+/** Whether the agent has a Coding agent step, which makes it a Code agent. */
+export function hasCodingAgentStep(agent: Pick<Agent, 'nodes'>): boolean {
+    return !!agent.nodes?.some(n => n.nodeType === CODING_AGENT_NODE_TYPE)
 }
 
 export interface Agent {
@@ -85,7 +95,7 @@ export const CODING_AGENT_NODE_TYPE = 'CODING_AGENT'
 export function isCodingAgentSelected(agents: Agent[], selectedAgentId: string | null): boolean {
     const id = effectiveDefaultAgentId(agents, selectedAgentId)
     const agent = agents.find(a => a.graphId === id)
-    return !!agent?.nodes?.some(n => n.nodeType === CODING_AGENT_NODE_TYPE)
+    return !!agent && hasCodingAgentStep(agent)
 }
 
 // ── Create request types ──────────────────────────────────────────────────────
