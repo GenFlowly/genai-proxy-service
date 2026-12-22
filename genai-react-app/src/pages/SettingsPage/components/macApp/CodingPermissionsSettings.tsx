@@ -24,6 +24,7 @@ import {
     saveCodingPreference,
 } from '../../../../services/codingPreferencesService'
 import { Connector, listConnectors } from '../../../../services/connectorsService'
+import { agentDataBridge } from '../../../../utils/macBridge'
 import { SettingsFrame } from '../SettingsFrame'
 import { useSettingsShell } from '../../SettingsShellContext'
 import styles from './MacAppPages.module.scss'
@@ -74,6 +75,36 @@ export function CodingPermissionsSettings(): React.ReactElement {
     // The preference whose servers are being chosen, and the ones ticked so far
     const [choosing, setChoosing] = useState<CodingPreference | null>(null)
     const [chosen, setChosen] = useState<McpServerRef[]>([])
+    // Review each run for learnings (UA-404): a Mac-side switch; null in a Mac app without it
+    const [review, setReview] = useState<boolean | null>(null)
+    const [reviewBusy, setReviewBusy] = useState(false)
+
+    useEffect(() => {
+        const bridge = agentDataBridge()
+        if (!bridge?.reviewRuns) return
+        let stale = false
+        bridge.reviewRuns().then(on => {
+            if (!stale) setReview(on)
+        }).catch(error => console.error(error))
+        return () => {
+            stale = true
+        }
+    }, [])
+
+    const changeReview = async (on: boolean) => {
+        const bridge = agentDataBridge()
+        if (!bridge?.setReviewRuns) return
+        setReviewBusy(true)
+        try {
+            setReview(await bridge.setReviewRuns(on))
+            showToast(t(on ? 'settingsPage.codingPermissions.reviewOnToast' : 'settingsPage.codingPermissions.reviewOffToast'))
+        } catch (error: any) {
+            console.error(error)
+            showToast(error?.message || t('settingsPage.codingPermissions.saveErrorToast'))
+        } finally {
+            setReviewBusy(false)
+        }
+    }
 
     const load = useCallback(async () => {
         if (!isAuthenticated || !customerId) return
@@ -307,6 +338,19 @@ export function CodingPermissionsSettings(): React.ReactElement {
                     />
                 </div>
             </Modal>
+            {review !== null && (
+                <SettingsCard title={t('settingsPage.codingPermissions.reviewCard')} data-testid="coding-review">
+                    <ToggleRow
+                        label={t('settingsPage.codingPermissions.reviewToggle')}
+                        description={t('settingsPage.codingPermissions.reviewToggleHint')}
+                        checked={review}
+                        disabled={reviewBusy}
+                        onChange={checked => void changeReview(checked)}
+                        data-testid="coding-review-toggle"
+                    />
+                    <p className={styles.empty} data-testid="coding-review-usage">{t('settingsPage.codingPermissions.reviewUsage')}</p>
+                </SettingsCard>
+            )}
         </SettingsFrame>
     )
 }

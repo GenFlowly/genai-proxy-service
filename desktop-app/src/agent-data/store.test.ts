@@ -98,4 +98,13 @@ describe('the agent data store', () => {
     expect(store.summarize(record)).toEqual({ id: record.id, path: fs.realpathSync(root), names: ['demo'], counts: { conversations: 0, notes: 1, instructions: 0, skills: 0, mcpServers: 0 }, learnedNotes: 0 });
     expect(store.read().sources.codex?.lastImportAt).toBe('b');
   });
+
+  it('keeps the review switch, off until turned on (UA-404)', () => {
+    expect(store.reviewRuns()).toBe(false);
+    expect(store.setReviewRuns(true)).toBe(true);
+    expect(store.reviewRuns()).toBe(true);
+    expect(store.read().reviewRuns).toBe(true);
+    store.setReviewRuns(false);
+    expect(store.reviewRuns()).toBe(false);
+  });
 });

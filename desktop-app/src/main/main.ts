@@ -4,6 +4,7 @@ import path from 'path';
 import { buildContextPack, describeContextPack } from '../agent-data/contextPack';
 import { checkLearnedNotes, describeLearned, learnedNotesInstruction, snapshotLearned } from '../agent-data/learnedNotes';
 import { RunRecorder } from '../agent-data/runRecord';
+import { titleFrom } from '../agent-data/importers/types';
 import { ImportJob, WorkerHandle } from '../agent-data/importJob';
 import { importers } from '../agent-data/importers/registry';
 import type { Vendor } from '../agent-data/model';
@@ -278,7 +279,11 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
         ...agentDataStore.listSkills(path.join(agentDataStore.global.dir, 'skills')).map((name) => ({ name, source: path.join(agentDataStore.global.dir, 'skills', name) })),
       ];
     },
-    recordRun: (job, folder, agent) => new RunRecorder(agentDataStore, agentDataStore.workspace(folder, job.settings.workspace), { jobId: job.jobId, agent, prompt: job.prompt, startedAt: new Date() }),
+    recordRun: (job, folder, agent, review) => new RunRecorder(agentDataStore, agentDataStore.workspace(folder, job.settings.workspace), {
+      jobId: review ? `${job.jobId}-review` : job.jobId, agent, prompt: review?.prompt ?? job.prompt, startedAt: new Date(),
+      ...(review && { reviewOf: job.jobId, title: `Review: ${titleFrom(job.prompt, 'Coding run')}` }),
+    }),
+    reviewRuns: () => agentDataStore.reviewRuns(),
     mcp: async (job) => McpHost.start({
       runnerId,
       jobId: job.jobId,

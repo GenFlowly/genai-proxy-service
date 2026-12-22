@@ -9,6 +9,7 @@ import { isJob, Job, JobMcpServer } from './job';
 import { JsonFile } from './jsonFile';
 import { LogFields } from './log';
 import { McpServerOption } from './mcpServers';
+import { REVIEW_MAX_TURNS, reviewPrompt } from './reviewRun';
 import { folderExists, Workspaces } from './workspaces';
 
 /** How long one long poll for the next job waits on the server (its most is 25 s). */
@@ -103,7 +104,10 @@ export interface JobLoopOptions {
   /** The folder's memory and instructions for the run, within the CLI's budget; null when there are none. */
   contextPack?: (folder: string, budget: number | undefined) => ContextForRun | null;
   learned?: LearnedNotes;
-  recordRun?: (job: Job, folder: string, agent: string) => RunRecord;
+  /** The Mac's record of a run; with `review`, of the review pass that followed the job's run. */
+  recordRun?: (job: Job, folder: string, agent: string, review?: { prompt: string }) => RunRecord;
+  /** Whether a finished run is followed by a review pass that keeps learned notes (UA-404). */
+  reviewRuns?: () => boolean;
   /** The skills the run gets, the folder's first, then the global ones: each a folder with a SKILL.md. */
   skillsFor?: (folder: string) => { name: string; source: string }[];
   sleep?: (ms: number) => Promise<void>;
@@ -297,9 +301,11 @@ export class JobLoop {
     const skills = this.skillsInto(job, folder, runDir);
     const learnedBefore = learnedDir ? this.options.learned!.snapshot(learnedDir) : null;
     const record = this.recordFor(job, folder, adapter.name);
+    const happened: AgentEvent[] = [];
     const push = (event: AgentEvent) => {
       sender.push(event);
       record?.push(event);
+      happened.push(event);
     };
     let result;
     try {
@@ -342,6 +348,48 @@ export class JobLoop {
     }
     await sender.flush().catch(ended);
     await this.report(current, result, folder, before);
+    await this.review(current, adapter, folder, settings.model ?? undefined, result, happened);
+  }
+
+  /**
+   * The review pass (UA-404), when it is on: after a finished run, the same CLI reads the folder and
+   * what happened and keeps notes in the learned folder, which is the only place it may write. Its
+   * record goes next to the run's. The server hears nothing of it; it is the Mac's own.
+   */
+  private async review(current: Current, adapter: Adapter, folder: string, model: string | undefined, result: RunResult, happened: AgentEvent[]): Promise<void> {
+    const { job } = current;
+    if (!this.options.reviewRuns?.() || !this.options.learned || current.ending || result.status !== 'finished') return;
+    if (!adapter.reviews) return this.options.log('review skipped', { jobId: job.jobId, agent: adapter.id, reason: 'no learned folder for this CLI' });
+    const learnedDir = this.options.learned.dir(folder);
+    const prompt = reviewPrompt({ task: job.prompt, result, events: happened });
+    const record = this.recordFor(job, folder, adapter.name, { prompt });
+    const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-review-'));
+    const context = this.contextFor(job, folder, adapter, learnedDir, runDir);
+    const before = this.options.learned.snapshot(learnedDir);
+    this.options.log('review started', { jobId: job.jobId, agent: adapter.id });
+    try {
+      const run = await adapter.start({
+        prompt, folder, model, level: 'read', review: true, learnedDir, maxTurns: REVIEW_MAX_TURNS,
+        ...(context && { context: { dir: context.dir, file: context.file, text: context.text } }),
+      });
+      current.run = run;
+      if (current.ending) await run.stop();
+      for await (const event of run.events) record?.push(inFolder(event, folder));
+      const outcome = await run.result;
+      let notes: string | null = null;
+      try {
+        notes = this.options.learned.check(learnedDir, before, `${job.jobId}-review`);
+      } catch (error) {
+        this.options.log('learned notes check failed', { jobId: job.jobId, message: (error as Error).message });
+      }
+      if (notes) record?.push({ type: 'message', text: notes });
+      record?.finish(outcome);
+      this.options.log('review finished', { jobId: job.jobId, status: outcome.status, notes: notes ?? 'none' });
+    } catch (error) {
+      this.options.log('review failed', { jobId: job.jobId, message: (error as Error).message });
+    } finally {
+      fs.rmSync(runDir, { recursive: true, force: true });
+    }
   }
 
   /** The workspace's folder on this Mac: asked for the first time, then remembered. */
@@ -443,10 +491,10 @@ export class JobLoop {
   }
 
   /** The Mac's copy of the run's record, or null when it can't be started. */
-  private recordFor(job: Job, folder: string, agent: string): RunRecord | null {
+  private recordFor(job: Job, folder: string, agent: string, review?: { prompt: string }): RunRecord | null {
     if (!this.options.recordRun) return null;
     try {
-      return this.options.recordRun(job, folder, agent);
+      return this.options.recordRun(job, folder, agent, review);
     } catch (error) {
       this.options.log('run record not started', { jobId: job.jobId, message: (error as Error).message });
       return null;

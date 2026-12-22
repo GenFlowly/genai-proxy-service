@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { checkLearnedNotes, describeLearned, learnedNotesInstruction, snapshotLearned } from './learnedNotes';
+import { checkLearnedNotes, describeLearned, learnedNotesInstruction, snapshotLearned, fenced } from './learnedNotes';
 import { AgentDataStore } from './store';
 
 describe('learned notes', () => {
@@ -61,5 +61,12 @@ describe('learned notes', () => {
     fs.utimesSync(path.join(dir, 'old.md'), new Date(), new Date(Date.now() + 5_000));
     fs.appendFileSync(path.join(dir, 'old.md'), 'More.\n');
     expect(checkLearnedNotes(store, dir, before, 'job_2').kept).toEqual(['old.md']);
+  });
+
+  it('treats bare name and description lines at the top as frontmatter without fences', () => {
+    expect(fenced('name: DynamoDB Local\ndescription: Start it first.\nThe tests need it.\n')).toBe('---\nname: DynamoDB Local\ndescription: Start it first.\n---\nThe tests need it.\n');
+    expect(fenced('---\nname: x\n---\nbody')).toBe('---\nname: x\n---\nbody');
+    expect(fenced('description: only\nbody')).toBe('description: only\nbody');
+    expect(fenced('The tests need it.')).toBe('The tests need it.');
   });
 });

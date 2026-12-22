@@ -33,6 +33,8 @@ export const PRELOAD_CHANNELS = {
   addTerminalSwitchToShell: 'unbiase:add-terminal-switch-to-shell',
   removeTerminalSwitchFromShell: 'unbiase:remove-terminal-switch-from-shell',
   agentDataVersion: 'unbiase:agent-data-version',
+  reviewRuns: 'unbiase:review-runs',
+  setReviewRuns: 'unbiase:set-review-runs',
   continueInBuild: 'unbiase:continue-in-build',
   takeHandoff: 'unbiase:take-handoff',
   updateState: 'unbiase:update-state',

@@ -26,6 +26,8 @@ function setup() {
     version: jest.fn(() => 3),
     continueInBuild: jest.fn(),
     takeHandoff: jest.fn(() => 'text'),
+    reviewRuns: jest.fn(() => false),
+    setReviewRuns: jest.fn((on: boolean) => on),
   };
   const log = jest.fn();
   const deps = { agentData: agentData as unknown as AgentDataService, log } as unknown as SettingsBridgeDeps;
@@ -102,5 +104,20 @@ describe('the agent data bridge calls', () => {
     expect(await t.bridge.agentDataSummary()).toEqual({ root: '/r', workspaces: [], totals: {} });
     expect(await t.bridge.agentDataSources()).toEqual([]);
     expect(await t.bridge.mcpProposals()).toEqual([]);
+  });
+
+  it('reads and sets the review switch, refusing anything but a boolean (UA-404)', async () => {
+    const t = setup();
+    expect(await t.bridge.reviewRuns()).toBe(false);
+    expect(await t.bridge.setReviewRuns(true)).toBe(true);
+    expect(t.agentData.setReviewRuns).toHaveBeenCalledWith(true);
+    await expect(t.bridge.setReviewRuns('yes' as unknown as boolean)).rejects.toThrow('Not a switch position.');
+  });
+
+  it("lists the app's own runs when asked for the unbiase vendor, and still refuses an unknown one", async () => {
+    const t = setup();
+    await t.bridge.importedConversations({ vendor: 'unbiase', limit: 20 });
+    expect(t.agentData.conversations).toHaveBeenLastCalledWith(expect.objectContaining({ vendor: 'unbiase' }));
+    await expect(t.bridge.importedConversations({ vendor: 'cursor-x' })).rejects.toThrow('Not a coding tool.');
   });
 });

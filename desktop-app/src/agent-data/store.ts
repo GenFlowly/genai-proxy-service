@@ -16,6 +16,8 @@ export interface StoreFile {
   importing?: Vendor[];
   /** The Terminal switch (UA-397): on, and when the vendor copies were made. */
   terminalSwitch?: { on: boolean; copiedAt?: string };
+  /** Review each run for learnings (UA-404): off until turned on in Settings. */
+  reviewRuns?: boolean;
 }
 
 export class StoreTooNew extends Error {}
@@ -76,7 +78,7 @@ export class AgentDataStore {
   }
 
   private migrate(old: Partial<StoreFile>): StoreFile {
-    return { version: STORE_VERSION, imports: old.imports ?? [], sources: old.sources ?? {}, ...(old.importing && { importing: old.importing }), ...(old.terminalSwitch && { terminalSwitch: old.terminalSwitch }) };
+    return { version: STORE_VERSION, imports: old.imports ?? [], sources: old.sources ?? {}, ...(old.importing && { importing: old.importing }), ...(old.terminalSwitch && { terminalSwitch: old.terminalSwitch }), ...(old.reviewRuns !== undefined && { reviewRuns: old.reviewRuns }) };
   }
 
   get index(): HistoryIndex {
@@ -91,6 +93,16 @@ export class AgentDataStore {
 
   read(): StoreFile {
     return this.file.read();
+  }
+
+  /** Whether a finished run is followed by a review pass that keeps learned notes (UA-404). */
+  reviewRuns(): boolean {
+    return this.file.read().reviewRuns === true;
+  }
+
+  setReviewRuns(on: boolean): boolean {
+    this.update((store) => ({ ...store, reviewRuns: on }));
+    return on;
   }
 
   update(fn: (store: StoreFile) => StoreFile): StoreFile {

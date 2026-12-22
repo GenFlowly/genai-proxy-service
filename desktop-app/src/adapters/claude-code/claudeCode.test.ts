@@ -80,6 +80,21 @@ describe('Claude Code: the command line', () => {
     }
   });
 
+  it('runs a review pass at Read only with edits allowed in the learned notes folder alone (UA-404)', () => {
+    const learned = '/Users/p/Library/Application Support/Unbiase Code/agent-data/workspaces/x/memory/learned';
+    const args = adapter.args({ prompt: 'p', folder: '/tmp', level: 'read', review: true, learnedDir: learned });
+    expect(args.slice(args.indexOf('--tools'), args.indexOf('--tools') + 4)).toEqual(['--tools', 'Read,Edit,Write,Glob,Grep', '--permission-mode', 'dontAsk']);
+    expect(args[args.indexOf('--allowedTools') + 1]).toBe(`Edit(/${learned}/**),Write(/${learned}/**)`);
+    expect(args.slice(args.indexOf('--add-dir'), args.indexOf('--add-dir') + 3)).toEqual(['--add-dir', '/tmp', learned]);
+    expect(JSON.parse(args[args.indexOf('--settings') + 1])).toEqual({ autoMemoryDirectory: learned });
+    expect(args[args.indexOf('--append-system-prompt') + 1]).toContain('write only in your notes folder');
+    expect(adapter.reviews).toBe(true);
+    // Without the folder there is nothing to review into: a plain Read only run.
+    const plain = adapter.args({ prompt: 'p', folder: '/tmp', level: 'read', review: true });
+    expect(plain.slice(plain.indexOf('--tools'), plain.indexOf('--tools') + 2)).toEqual(['--tools', 'Read,Edit,Write,Glob,Grep']);
+    expect(plain).not.toContain('--allowedTools');
+  });
+
   it('lets the agent write its learned notes folder, and nothing else new, at Edit files and above, with its own auto memory there too', () => {
     const learned = '/Users/p/Library/Application Support/Unbiase Code/agent-data/workspaces/x/memory/learned';
     const read = adapter.args({ prompt: 'p', folder: '/tmp', level: 'read', learnedDir: learned });

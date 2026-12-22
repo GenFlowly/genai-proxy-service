@@ -77,8 +77,10 @@ function folderEntries(folder: string, access: 'read' | 'write'): Record<string,
  * may be in one). Never `:danger-full-access`. (Codex starts the job's MCP servers outside this
  * sandbox, as Claude Code does, so their relays reach the runner's sockets.)
  */
-export function permissionProfile(level: PermissionLevel, home: string, folder: string, learnedDir?: string): Record<string, unknown> {
+export function permissionProfile(level: PermissionLevel, home: string, folder: string, learnedDir?: string, review = false): Record<string, unknown> {
   const denied = deniedReads(home);
+  // A review pass (UA-404): read-only everywhere, except the learned notes folder, which it may write.
+  if (review && learnedDir) return { extends: ':read-only', filesystem: { ...denied, ...folderEntries(folder, 'read'), ...folderEntries(learnedDir, 'write') } };
   if (level === 'read') return { extends: ':read-only', filesystem: { ...denied, ...folderEntries(folder, 'read') } };
   // The learned notes folder is inside the app's profile, which is denied; its own entry, more specific, wins.
   const filesystem = { ':slash_tmp': 'read', ...denied, ...folderEntries(folder, 'write'), ...(learnedDir && folderEntries(learnedDir, 'write')) };
@@ -177,9 +179,12 @@ export function skillsText(start: StartOptions): string {
   return parts.length > 2 ? parts.join('\n\n') : '';
 }
 
+/** The review pass in words (UA-404). */
+export const REVIEW_NOTE = "In this run you can read files, and write only in your notes folder named below. You can't change the folder's files or run commands.";
+
 export function codexArgs(start: StartOptions, home = os.homedir()): string[] {
   const { model, effort } = modelAndEffort(start.model);
-  const instructions = [LEVEL_NOTES[start.level], start.context?.text, skillsText(start)].filter(Boolean).join('\n\n');
+  const instructions = [start.review ? REVIEW_NOTE : LEVEL_NOTES[start.level], start.context?.text, skillsText(start)].filter(Boolean).join('\n\n');
   return [
     'exec', '--json',
     ...ISOLATED,
@@ -189,8 +194,8 @@ export function codexArgs(start: StartOptions, home = os.homedir()): string[] {
     '-c', 'agents.enabled=false',
     '-c', 'skills.include_instructions=false',
     '-c', `default_permissions=${toml(PROFILE)}`,
-    '-c', `permissions.${PROFILE}=${toml(permissionProfile(start.level, home, start.folder, start.learnedDir))}`,
-    ...LEVEL_FLAGS[start.level],
+    '-c', `permissions.${PROFILE}=${toml(permissionProfile(start.level, home, start.folder, start.learnedDir, start.review))}`,
+    ...(start.review ? LEVEL_FLAGS.edit : LEVEL_FLAGS[start.level]),
     ...mcpOverride(start.mcp?.servers ?? []),
     '-c', `developer_instructions=${toml(instructions)}`,
     ...(model ? ['-m', model] : []),
@@ -243,6 +248,7 @@ export function createCodexAdapter(options: { isPackaged: boolean; passEnv?: rea
     id: ID,
     name: NAME,
     levelDetails: LEVEL_DETAILS,
+    reviews: true,
     serverSecretsReadableAt: SERVER_SECRETS_READABLE_AT,
     contextBudget: 24_000,
     args: (start) => codexArgs(start),

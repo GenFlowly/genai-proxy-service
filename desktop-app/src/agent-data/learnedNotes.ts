@@ -1,6 +1,15 @@
 import fs from 'fs';
 import path from 'path';
 import { parseNote } from './frontmatter';
+
+/** A note that opens with bare `name:` and `description:` lines wrote its frontmatter without the fences: add them. */
+export function fenced(text: string): string {
+  if (text.startsWith('---')) return text;
+  const lines = text.split('\n');
+  const head = lines.findIndex((line) => !/^(name|description):\s*\S/.test(line));
+  if (head < 1 || !lines.slice(0, head).some((line) => line.startsWith('name:'))) return text;
+  return ['---', ...lines.slice(0, head), '---', ...lines.slice(head)].join('\n');
+}
 import type { AgentDataStore } from './store';
 
 /** The most a learned note may be. */
@@ -80,7 +89,7 @@ export function checkLearnedNotes(store: AgentDataStore, dir: string, before: Le
       continue;
     }
     const text = fs.readFileSync(file, 'utf8');
-    const { frontmatter, body } = parseNote(text);
+    const { frontmatter, body } = parseNote(fenced(text));
     if (!index && !body.trim()) {
       aside(name, 'no text');
       continue;

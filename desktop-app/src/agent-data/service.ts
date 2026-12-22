@@ -2,7 +2,7 @@ import type { LogFields } from '../runner/log';
 import { buildHandoff, HandoffBox } from './handoff';
 import type { ImportJob, ImportStatus } from './importJob';
 import type { Importer } from './importers/types';
-import { addCounts, Counts, emptyCounts, ImportedConversation, IndexedEvent, isVendor, McpProposalView, NoteInfo, proposalView, SourceInfo, Turn, Vendor, VENDOR_NAMES, VENDORS, WorkspaceSummary } from './model';
+import { addCounts, Counts, emptyCounts, ImportedConversation, IndexedEvent, isVendor, McpProposalView, NoteInfo, proposalView, SourceInfo, Turn, Vendor, VENDOR_NAMES, VENDORS, WorkspaceSummary, ConversationVendor } from './model';
 import { MAX_WINDOW } from './historyIndex';
 import type { VendorHomes } from './paths';
 import { planRemoveOriginals, RemovalPlan, RemovalResult, removeOriginals, StalePlan } from './removeOriginals';
@@ -130,7 +130,7 @@ export class AgentDataService {
     return { root: store.paths.root, workspaces, totals };
   }
 
-  conversations(query: { folderId?: string; vendor?: Vendor; query?: string; offset?: number; limit?: number }) {
+  conversations(query: { folderId?: string; vendor?: ConversationVendor; query?: string; offset?: number; limit?: number }) {
     return this.deps.store.index.listConversations(query);
   }
 
@@ -223,6 +223,17 @@ export class AgentDataService {
     this.deps.store.adoptProposal(proposalId, serverId);
     this.deps.log('proposal adopted', { proposal: proposalId, server: serverId, secrets: stored });
     return { stored };
+  }
+
+  /** Review each run for learnings (UA-404): a Mac-side switch, as the runs and their usage are this Mac's. */
+  reviewRuns(): boolean {
+    return this.deps.store.reviewRuns();
+  }
+
+  setReviewRuns(on: boolean): boolean {
+    const state = this.deps.store.setReviewRuns(on);
+    this.deps.log('review runs', { on });
+    return state;
   }
 
   terminalSwitch(): TerminalSwitchState {
