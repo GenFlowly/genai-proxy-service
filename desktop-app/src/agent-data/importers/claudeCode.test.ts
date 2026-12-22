@@ -133,6 +133,7 @@ describe('the Claude Code importer', () => {
 describe('Claude Code transcripts', () => {
   it('takes out what Claude Code added to the words', () => {
     expect(spokenText('Do it<system-reminder>\nsecret\n</system-reminder> now<local-command-caveat>x</local-command-caveat>')).toBe('Do it now');
+    expect(spokenText('<task-notification>\n<task-id>x</task-id>\n</task-notification>\n\n<pasted_content id="a">go</pasted_content>')).toBe('go');
   });
 
   it('skips sidechain records and meta messages, and names MCP calls', () => {
