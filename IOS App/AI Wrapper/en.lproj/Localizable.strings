@@ -2532,6 +2532,7 @@
 "serverMessages.DESKTOP_FAIL_CODE_MISSING" = "Say why the coding job failed: the code is missing.";
 "serverMessages.DESKTOP_UNAVAILABLE" = "Coding jobs aren't available right now. Please try again.";
 "serverMessages.DESKTOP_RELEASES_UNAVAILABLE" = "No Mac app release is available right now.";
+"serverMessages.DESKTOP_UPDATE_REQUIRED" = "Unbiase Code {{minimumVersion}} or later is needed to run coding agents on this Mac. Update the app to continue.";
 "serverMessages.INTERNAL_ERROR" = "Internal server error";
 "serverMessages.INVALID_REQUEST" = "Invalid request";
 "serverMessages.INVALID_REQUEST_FORMAT" = "Invalid request format";
