@@ -1,0 +1,72 @@
+name: Re-run macOS jobs GitHub never started
+
+# GitHub's hosted macOS pools sometimes have no machine for a queued job. After about 15 minutes
+# GitHub cancels it with "The job was not acquired by Runner of type hosted even after multiple
+# attempts": no step ran, and the run fails although nothing was tested or built. GitHub doesn't
+# retry it. On 2026-12-22 that cancelled 14 macOS jobs, among them the Production iOS TestFlight
+# run of main e234b630, so that merge never reached TestFlight (UA-441).
+# When one of the workflows below finishes, this re-runs the job GitHub cancelled that way. It
+# does so only when that is the run's one job that didn't succeed: a job that ran and failed, or
+# that someone cancelled, leaves the run for a person to look at. It never goes past the third
+# attempt. workflow_run workflows run from the default branch, so this works once it's on main.
+on:
+  workflow_run:
+    workflows:
+      - Production iOS TestFlight
+      - Nightly iOS accessibility audit
+      - Desktop app CI
+      - Desktop app release
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  rerun:
+    name: Re-run jobs that never got a runner
+    if: github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-run jobs that never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          if [ "$RUN_ATTEMPT" -ge 3 ]; then
+            echo "Run $RUN_ID is on attempt $RUN_ATTEMPT. Not re-running it again."
+            exit 0
+          fi
+
+          jobs=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs" \
+            --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | [.id, (.steps | length), .name] | @tsv')
+          unassigned=()
+          while IFS=$'\t' read -r id steps name; do
+            [ -n "$id" ] || continue
+            notes=$(gh api "repos/$REPO/check-runs/$id/annotations" --jq '[.[].message] | join(" ")')
+            if [ "$steps" -eq 0 ] && [[ "$notes" == *"was not acquired by Runner"* ]]; then
+              echo "\"$name\" never got a runner: $notes"
+              unassigned+=("$id")
+            else
+              echo "\"$name\" ran or was cancelled for another reason. Leaving run $RUN_ID as it is."
+              exit 0
+            fi
+          done <<< "$jobs"
+
+          if [ ${#unassigned[@]} -eq 0 ]; then
+            echo "No job of run $RUN_ID attempt $RUN_ATTEMPT was left without a runner."
+            exit 0
+          fi
+
+          # Each workflow above has one macOS job. Several unassigned jobs is something else.
+          if [ ${#unassigned[@]} -gt 1 ]; then
+            echo "::warning::${#unassigned[@]} jobs of run $RUN_ID never got a runner. Re-run it by hand."
+            exit 0
+          fi
+          # Re-runs the job and the jobs that need it; the jobs it needs keep their results.
+          gh api -X POST "repos/$REPO/actions/jobs/${unassigned[0]}/rerun" --silent
+          echo "::notice::Re-ran job ${unassigned[0]} of run $RUN_ID, which GitHub never started."
