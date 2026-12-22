@@ -1480,8 +1480,11 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
             own_steps = (None, round_key) if is_response_node else (round_key,)
             loop_msgs = [m for m in state.get("loop_messages") or [] if m.get("step") in own_steps]
             if loop_msgs and is_response_node:
+                # A compaction_model is one of the step's vendor's models;
+                # without one the summary runs on the run's model.
+                compaction_state = step_state if config.get("compaction_model") else state
                 replay_msgs, compaction_scratch, compaction_usage = (
-                    await _compact_loop_messages(state, config, loop_msgs, use_durable)
+                    await _compact_loop_messages(compaction_state, config, loop_msgs, use_durable)
                 )
             else:
                 replay_msgs = loop_msgs
