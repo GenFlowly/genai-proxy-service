@@ -104,11 +104,12 @@ What a coding run gets from the agent data folder, whichever CLI runs it (`src/a
 
 Unbiase Code ships outside the Mac App Store, as a DMG signed with our Developer ID and notarized by Apple. The App Store's sandbox would stop the coding CLIs it runs from reaching their own files and tools.
 
-1. **Bump the version:** change `version` in `package.json` in a commit of its own. It is the app's `CFBundleShortVersionString` and the `GenflowlyDesktop/<version>` in its user agent. Versions are `major.minor.patch`, and each release must be above the last.
-2. **Release to development:** run the "Desktop app release" workflow with target `development` and `notes`, a sentence or two on what's new. Set `minimum_version` when older apps must update, for example when the runner's API changed; left empty, the minimum stays as it was.
-3. **Then production:** the same run, same version and notes, with target `production`.
+1. **Bump the version:** change `version` in `package.json`. It is the app's `CFBundleShortVersionString` and the `GenflowlyDesktop/<version>` in its user agent. Versions are `major.minor.patch`, and each release must be above the last.
+2. **Say what's new:** add the version to `release-notes.json`, with `notes`, a sentence or two the update toast shows, and `minimumVersion` when older apps must update (for example when the runner's API changed). Left out, the minimum stays as it was. A Jest test fails while `package.json`'s version has no notes.
+3. **Push to development:** the "Desktop app release" workflow releases the version to development on its own. A push that changes `package.json` or `release-notes.json` but not the version ends at the workflow's check.
+4. **Then production:** run the same workflow by hand with target `production`. Its `notes` and `minimum_version` inputs, when given, win over `release-notes.json`; a run by hand can also release to development again after a failure.
 
-A version already released, one below the current release, or a minimum above the version stops the run before it builds. Otherwise it builds, signs, notarizes and checks the app, keeps the DMG and the ZIP as the run's artifact, and publishes to that stage's desktop releases bucket (`DesktopReleasesBucketName`, an output of the S3 stack):
+A version already released, one below the current release, missing notes or a minimum above the version stops the run at its first job, on Linux, before a Mac is taken. Otherwise it builds, signs, notarizes and checks the app, keeps the DMG and the ZIP as the run's artifact, and publishes to that stage's desktop releases bucket (`DesktopReleasesBucketName`, an output of the S3 stack):
 
 - `<version>/Unbiase Code-<version>.dmg`, the download;
 - `<version>/Unbiase Code-<version>.zip`, what the app's updater installs;

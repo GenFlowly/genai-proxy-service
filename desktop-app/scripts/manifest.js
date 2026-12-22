@@ -10,9 +10,13 @@
  * is optional: apps below it must update.
  *
  *   node scripts/manifest.js add [--in releases.json] [--out new.json | --dry-run]
- *     --version 0.2.1 --build 57 --notes "…" [--minimum 0.2.0] --zip <key> --dmg <key> [--pub-date <ISO>]
+ *     --version 0.2.1 --build 57 [--notes "…"] [--minimum 0.2.0] [--notes-file release-notes.json]
+ *     --zip <key> --dmg <key> [--pub-date <ISO>]
+ *   node scripts/manifest.js released [--in releases.json] --version 0.2.1
  *
  * --in may name a file that doesn't exist: the first release. --dry-run checks and writes nothing.
+ * Notes and a minimum left empty come from the version's entry in --notes-file. `released` prints
+ * true when the manifest already lists the version, else false.
  */
 const fs = require('fs');
 
@@ -104,6 +108,39 @@ function addRelease(manifest, release, { minimumVersion } = {}) {
   return next;
 }
 
+/** Whether the manifest lists the version; null, the first release, lists none. */
+function isReleased(manifest, version) {
+  parseVersion(version);
+  if (manifest === null || manifest === undefined) return false;
+  checkManifest(manifest);
+  return manifest.releases.some((listed) => compareVersions(listed.version, version) === 0);
+}
+
+/**
+ * The notes and minimum version release-notes.json gives a version, either missing when it gives
+ * none: { "0.2.1": { "notes": "…", "minimumVersion": "0.2.0" } }. A release pushed to development
+ * takes them from there; one run by hand may give its own.
+ */
+function notesFor(notesFile, version) {
+  if (!notesFile || typeof notesFile !== 'object' || Array.isArray(notesFile)) throw new Error('The release notes file is not a JSON object.');
+  const entry = Object.prototype.hasOwnProperty.call(notesFile, version) ? notesFile[version] : undefined;
+  if (entry === undefined) return {};
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new Error(`The release notes for ${version} are not an object with "notes".`);
+  return { notes: entry.notes, minimumVersion: entry.minimumVersion };
+}
+
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (error) {
+    throw new Error(`${file} isn't JSON: ${error.message}`, { cause: error });
+  }
+}
+
+function given(value) {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
 /** The time now as the manifest writes it: ISO 8601 in UTC, to the second. */
 function releaseDate(now = new Date()) {
   return now.toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -127,32 +164,41 @@ function parseArgs(argv) {
   return { command, options };
 }
 
-const KNOWN = ['in', 'out', 'version', 'build', 'notes', 'minimum', 'zip', 'dmg', 'pub-date', 'dryRun'];
+const KNOWN = {
+  add: ['in', 'out', 'version', 'build', 'notes', 'minimum', 'notes-file', 'zip', 'dmg', 'pub-date', 'dryRun'],
+  released: ['in', 'version'],
+};
+const USAGE = 'Usage: node scripts/manifest.js add [--in old.json] (--out new.json | --dry-run) --version … --build … [--notes …] [--minimum …] [--notes-file …] --zip … --dmg …\n'
+  + '       node scripts/manifest.js released [--in releases.json] --version …';
 
-/** The CLI; returns the new manifest. */
+/** The CLI; `add` returns the new manifest, `released` whether the version is listed. */
 function cli(argv, { now = new Date(), log = console.log } = {}) {
   const { command, options } = parseArgs(argv);
-  if (command !== 'add') throw new Error('Usage: node scripts/manifest.js add [--in old.json] (--out new.json | --dry-run) --version … --build … --notes … [--minimum …] --zip … --dmg …');
-  const unknown = Object.keys(options).filter((name) => !KNOWN.includes(name));
+  if (!Object.prototype.hasOwnProperty.call(KNOWN, command)) throw new Error(USAGE);
+  const unknown = Object.keys(options).filter((name) => !KNOWN[command].includes(name));
   if (unknown.length) throw new Error(`Unknown option ${unknown.map((name) => `--${name}`).join(', ')}.`);
+
+  const current = options.in && fs.existsSync(options.in) ? readJson(options.in) : null;
+  if (command === 'released') {
+    const released = isReleased(current, options.version);
+    log(String(released));
+    return released;
+  }
   if (!options.out && !options.dryRun) throw new Error('Give --out new.json, or --dry-run.');
 
-  let current = null;
-  if (options.in && fs.existsSync(options.in)) {
-    try {
-      current = JSON.parse(fs.readFileSync(options.in, 'utf8'));
-    } catch (error) {
-      throw new Error(`${options.in} isn't JSON: ${error.message}`, { cause: error });
-    }
+  const fromFile = options['notes-file'] ? notesFor(readJson(options['notes-file']), options.version) : {};
+  const notes = given(options.notes) ? options.notes : fromFile.notes;
+  if (!given(notes) && options['notes-file']) {
+    throw new Error(`${options.version} has no notes in ${options['notes-file']}. Add them there, or give notes when running the release by hand.`);
   }
   const next = addRelease(current, {
     version: options.version,
     build: options.build,
     pubDate: options['pub-date'] || releaseDate(now),
-    notes: options.notes,
+    notes,
     zip: options.zip,
     dmg: options.dmg,
-  }, { minimumVersion: options.minimum });
+  }, { minimumVersion: given(options.minimum) ? options.minimum : fromFile.minimumVersion });
 
   const minimum = next.minimumVersion ? `, minimum ${next.minimumVersion}` : '';
   const first = current ? `after ${current.currentRelease}` : 'the first release';
@@ -165,7 +211,7 @@ function cli(argv, { now = new Date(), log = console.log } = {}) {
   return next;
 }
 
-module.exports = { compareVersions, isVersion, addRelease, releaseDate, cli };
+module.exports = { compareVersions, isVersion, addRelease, isReleased, notesFor, releaseDate, cli };
 
 if (require.main === module) {
   try {

@@ -24,8 +24,10 @@ const manifest = require('../scripts/manifest.js') as {
   compareVersions(a: string, b: string): number;
   isVersion(value: unknown): boolean;
   addRelease(current: unknown, release: Partial<Release>, options?: { minimumVersion?: string }): Manifest;
+  isReleased(current: unknown, version: string): boolean;
+  notesFor(notesFile: unknown, version: string): { notes?: unknown; minimumVersion?: unknown };
   releaseDate(now?: Date): string;
-  cli(argv: string[], options?: { now?: Date; log?: (line: string) => void }): Manifest;
+  cli(argv: string[], options?: { now?: Date; log?: (line: string) => void }): Manifest | boolean;
 };
 /* eslint-enable @typescript-eslint/no-require-imports */
 
@@ -187,6 +189,59 @@ describe('addRelease', () => {
   });
 });
 
+describe('isReleased', () => {
+  const current = { currentRelease: '0.2.1', releases: [release('0.2.1'), release('0.2.0')] };
+
+  it('is true for a listed version, current or not', () => {
+    expect(manifest.isReleased(current, '0.2.1')).toBe(true);
+    expect(manifest.isReleased(current, '0.2.0')).toBe(true);
+  });
+
+  it('is false for a version not listed, and for the first release', () => {
+    expect(manifest.isReleased(current, '0.2.2')).toBe(false);
+    expect(manifest.isReleased(null, '0.2.0')).toBe(false);
+  });
+
+  it('refuses a malformed version or manifest', () => {
+    expect(() => manifest.isReleased(current, 'v0.2.2')).toThrow('isn\'t major.minor.patch');
+    expect(() => manifest.isReleased({ releases: [] }, '0.2.2')).toThrow('currentRelease');
+  });
+});
+
+describe('notesFor', () => {
+  const notesFile = {
+    '0.2.0': { notes: 'Updates now arrive inside the app.', minimumVersion: '0.2.0' },
+    '0.2.1': { notes: 'Fixes.' },
+  };
+
+  it('gives the version\'s notes and minimum', () => {
+    expect(manifest.notesFor(notesFile, '0.2.0')).toEqual({ notes: 'Updates now arrive inside the app.', minimumVersion: '0.2.0' });
+    expect(manifest.notesFor(notesFile, '0.2.1')).toEqual({ notes: 'Fixes.', minimumVersion: undefined });
+  });
+
+  it('gives nothing for a version it doesn\'t list', () => {
+    expect(manifest.notesFor(notesFile, '0.2.2')).toEqual({});
+    expect(manifest.notesFor(notesFile, 'constructor')).toEqual({});
+  });
+
+  it('refuses a file or entry of the wrong shape', () => {
+    expect(() => manifest.notesFor([], '0.2.0')).toThrow('not a JSON object');
+    expect(() => manifest.notesFor({ '0.2.0': 'Fixes.' }, '0.2.0')).toThrow('not an object with "notes"');
+  });
+});
+
+describe('desktop-app/release-notes.json', () => {
+  it('has notes for package.json\'s version, so pushing it to development can release it', () => {
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const { version } = require('../package.json') as { version: string };
+    const notesFile = require('../release-notes.json') as unknown;
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    const { notes, minimumVersion } = manifest.notesFor(notesFile, version);
+    expect(typeof notes === 'string' && notes.trim()).toBeTruthy();
+    if (minimumVersion !== undefined) expect(manifest.compareVersions(String(minimumVersion), version)).toBeLessThanOrEqual(0);
+  });
+});
+
 describe('releaseDate', () => {
   it('is UTC to the second', () => {
     expect(manifest.releaseDate(new Date('2026-12-22T10:00:00.123Z'))).toBe('2026-12-22T10:00:00Z');
@@ -269,6 +324,40 @@ describe('the command line', () => {
     const file = path.join(dir, 'releases.json');
     fs.writeFileSync(file, '<Error>AccessDenied</Error>');
     expect(() => add('--in', file, '--dry-run', ...fields('0.2.0'))).toThrow(`${file} isn't JSON`);
+  });
+
+  describe('--notes-file', () => {
+    let notesFile: string;
+    beforeEach(() => {
+      notesFile = path.join(dir, 'release-notes.json');
+      fs.writeFileSync(notesFile, JSON.stringify({ '0.2.0': { notes: 'From the file.', minimumVersion: '0.2.0' } }));
+    });
+
+    it('fills empty notes and minimum from the version\'s entry', () => {
+      const out = path.join(dir, 'new.json');
+      add('--out', out, ...fields('0.2.0', ''), '--minimum', '', '--notes-file', notesFile);
+      expect(read(out)).toMatchObject({ minimumVersion: '0.2.0', releases: [{ notes: 'From the file.' }] });
+    });
+
+    it('lets notes and a minimum given by hand win', () => {
+      const out = path.join(dir, 'new.json');
+      add('--out', out, ...fields('0.2.0', 'By hand.'), '--minimum', '0.1.0', '--notes-file', notesFile);
+      expect(read(out)).toMatchObject({ minimumVersion: '0.1.0', releases: [{ notes: 'By hand.' }] });
+    });
+
+    it('says where to add notes for a version it doesn\'t list', () => {
+      expect(() => add('--dry-run', ...fields('0.2.1', ''), '--notes-file', notesFile))
+        .toThrow(`0.2.1 has no notes in ${notesFile}. Add them there, or give notes when running the release by hand.`);
+    });
+  });
+
+  it('says whether a version is released', () => {
+    const file = path.join(dir, 'releases.json');
+    expect(manifest.cli(['released', '--in', file, '--version', '0.2.0'], { log })).toBe(false);
+    add('--in', file, '--out', file, ...fields('0.2.0'));
+    expect(manifest.cli(['released', '--in', file, '--version', '0.2.0'], { log })).toBe(true);
+    expect(lines).toEqual(['false', `${file}: 0.2.0 (the first release).`, 'true']);
+    expect(() => manifest.cli(['released', '--in', file, '--version', '0.2.0', '--notes', 'x'], { log })).toThrow('Unknown option --notes');
   });
 
   it('refuses unknown commands, unknown options, missing values and no output', () => {
