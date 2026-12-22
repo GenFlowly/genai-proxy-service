@@ -608,6 +608,7 @@ extension AppTheme {
         case .documents: return accentOrange
         case .todos: return accentLime
         case .similarity: return accentCyan
+        case .turns: return accentGold
         case .human: return accentTeal
         case .coding: return accentFuchsia
         case .other: return textMuted

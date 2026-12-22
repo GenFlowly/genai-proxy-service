@@ -62,12 +62,14 @@ enum AppTheme {
         static let accentViolet = dynamic(light: "#8A3FC4", dark: "#B160EB")
         static let accentGreen = dynamic(light: "#1D8A3A", dark: "#22A040")
         static let accentTeal = dynamic(light: "#1A7FA8", dark: "#2A9AC4")
-        // Thinking-panel tool lanes (subagent, files, documents, to-dos, similarity)
+        // Thinking-panel tool lanes (subagent, files, documents, to-dos, similarity,
+        // earlier turns)
         static let accentRose = dynamic(light: "#C2185B", dark: "#FF6B9D")
         static let accentIndigo = dynamic(light: "#3F51B5", dark: "#7B8CFF")
         static let accentOrange = dynamic(light: "#D9480F", dark: "#FF8A3D")
         static let accentLime = dynamic(light: "#5C8D1B", dark: "#A3D65C")
         static let accentCyan = dynamic(light: "#0E7C86", dark: "#3EC9D6")
+        static let accentGold = dynamic(light: "#8A7400", dark: "#E3C41F")
         // A coding agent's work (the Coding agent step and its lane)
         static let accentFuchsia = dynamic(light: "#C2189F", dark: "#FF6FDC")
         /// The current match of a find (StepReader `.markCurrent`), under `textInverse`: the amber,
@@ -134,6 +136,7 @@ enum AppTheme {
     static let accentOrange = Color(uiColor: UI.accentOrange)
     static let accentLime = Color(uiColor: UI.accentLime)
     static let accentCyan = Color(uiColor: UI.accentCyan)
+    static let accentGold = Color(uiColor: UI.accentGold)
     static let accentFuchsia = Color(uiColor: UI.accentFuchsia)
     static let findMatch = Color(uiColor: UI.findMatch)
 

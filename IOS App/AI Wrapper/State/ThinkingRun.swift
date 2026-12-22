@@ -10,7 +10,7 @@ import Foundation
 
 /// The lanes of the status bar: what one stretch of the run's time was spent on.
 enum ThinkingLane: String, CaseIterable {
-    case memory, reasoning, search, knowledge, subagent, files, documents, todos, similarity, human, coding, other, failed
+    case memory, reasoning, search, knowledge, subagent, files, documents, todos, similarity, turns, human, coding, other, failed
 }
 
 /// Which lane a tool's calls count in. A tool missing here is "other".
@@ -25,6 +25,7 @@ let thinkingToolLanes: [String: ThinkingLane] = [
     "document": .documents,
     "write_todos": .todos,
     "similarity": .similarity,
+    "read_conversation_turn": .turns,
     "ask_user": .human,
     "search_memories": .memory,
 ]

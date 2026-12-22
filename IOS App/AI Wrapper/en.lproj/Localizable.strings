@@ -545,6 +545,7 @@
 "conversation.activity.lane.documents" = "Documents";
 "conversation.activity.lane.todos" = "To-dos";
 "conversation.activity.lane.similarity" = "Similarity";
+"conversation.activity.lane.turns" = "Earlier turns";
 "conversation.activity.lane.human" = "Asked you";
 "conversation.activity.lane.coding" = "Coding";
 "conversation.activity.lane.other" = "Other tool";
