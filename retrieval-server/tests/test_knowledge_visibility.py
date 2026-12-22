@@ -85,6 +85,24 @@ class VisibleResultsTests(unittest.TestCase):
 
         self.assertEqual([], kept)
 
+    def test_a_conversation_hit_carries_its_conversations_title_from_the_same_read(self):
+        ddb = _FakeDynamo({
+            ("Conversation", "CU1", "titled"): {"conversationId": "titled", "title": "Packing for Lisbon"},
+            ("Conversation", "CU1", "untitled"): {"conversationId": "untitled"},
+        })
+        results = [
+            _hit("conversation_voyage_4_large", conversation_key="titled"),
+            _hit("conversation_voyage_4_large", conversation_key="untitled"),
+            _hit("email_voyage_4_large", subject="Invoice"),
+        ]
+
+        kept = visible_results("CU1", results, dynamodb=ddb)
+
+        self.assertEqual(["Packing for Lisbon", None, None], [r.get("conversation_title") for r in kept])
+        self.assertEqual(1, len(ddb.requests))
+        self.assertIn("#title", ddb.requests[0]["Conversation"]["ProjectionExpression"])
+        self.assertNotIn("conversation_title", results[0])
+
     def test_email_only_results_need_no_lookup(self):
         results = [_hit("email_voyage_4_large", subject="Invoice")]
 
@@ -138,6 +156,7 @@ class SearchKnowledgeAppliesVisibilityTests(unittest.TestCase):
         fields = client.search.call_args.kwargs["output_fields"]
         self.assertIn("conversation_key", fields)
         self.assertIn("note_key", fields)
+        self.assertIn("message_key", fields)
 
 
 if __name__ == "__main__":

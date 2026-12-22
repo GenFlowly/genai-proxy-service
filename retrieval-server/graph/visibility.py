@@ -64,15 +64,16 @@ def _batch_get(dynamodb, table: str, keys: list[dict], projection: str, names: d
     return items
 
 
-def _visible_conversations(dynamodb, customer_id: str, keys: set[str]) -> set[str]:
+def _visible_conversations(dynamodb, customer_id: str, keys: set[str]) -> dict[str, str]:
+    """Visible conversation ids and their titles ("" when untitled)."""
     if not keys:
-        return set()
+        return {}
     rows = _batch_get(
         dynamodb, CONVERSATION_TABLE_NAME,
         [{"customerId": customer_id, "conversationId": key} for key in sorted(keys)],
-        "#id, #archived", {"#id": "conversationId", "#archived": "archivedAt"},
+        "#id, #archived, #title", {"#id": "conversationId", "#archived": "archivedAt", "#title": "title"},
     )
-    return {row["conversationId"] for row in rows if not row.get("archivedAt")}
+    return {row["conversationId"]: row.get("title") or "" for row in rows if not row.get("archivedAt")}
 
 
 def _visible_notes(dynamodb, customer_id: str, keys: set[str]) -> set[str]:
@@ -136,7 +137,11 @@ def visible_results(customer_id: str, results: list[dict], dynamodb=None) -> lis
     customer and isn't archived or soft-deleted, one per text (unique_texts).
     A conversation or note hit without its key is dropped: it can't be
     checked. Raises when DynamoDB can't answer, so nothing unchecked is
-    returned."""
+    returned.
+
+    A conversation hit comes back with its conversation's title as
+    "conversation_title" (its chunks carry none), read in the same request,
+    so a citation of it can be named."""
     results = unique_texts(results)
     typed = [(result, *_source_key(result)) for result in results]
     if all(data_type not in ("conversation", "notes") for _, data_type, _ in typed):
@@ -149,8 +154,10 @@ def visible_results(customer_id: str, results: list[dict], dynamodb=None) -> lis
         "conversation": _visible_conversations(dynamodb, customer_id, conversation_keys),
         "notes": _visible_notes(dynamodb, customer_id, note_keys),
     }
+    titles = visible["conversation"]
     kept = [
-        result for result, data_type, key in typed
+        {**result, "conversation_title": titles[key]} if data_type == "conversation" and titles[key] else result
+        for result, data_type, key in typed
         if data_type not in visible or key in visible[data_type]
     ]
     if len(kept) < len(results):

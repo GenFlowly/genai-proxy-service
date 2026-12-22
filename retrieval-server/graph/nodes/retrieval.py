@@ -167,7 +167,8 @@ async def search_knowledge(
                 # An exchange can be chunked, so excluded ones may take more than one slot each.
                 limit=top_n + (min(len(exclude_message_ids) * 2, _EXCLUDED_OVERFETCH_CAP) if is_conversation else 0),
                 search_params=search_params,
-                # The source keys let visible_results check each hit's row.
+                # The source keys let visible_results check each hit's row
+                # and a citation of the hit open it (message_key: the reply).
                 output_fields=[
                     "note_value", "title", "subject", "client", "custom_topic", "custom_resolution",
                     "conversation_key", "note_key", "message_key",
