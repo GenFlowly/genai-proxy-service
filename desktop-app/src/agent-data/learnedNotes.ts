@@ -81,15 +81,23 @@ export function checkLearnedNotes(store: AgentDataStore, dir: string, before: Le
     }
     const text = fs.readFileSync(file, 'utf8');
     const { frontmatter, body } = parseNote(text);
-    if (!index && (!frontmatter?.fields.name || !frontmatter.fields.description || !body.trim())) {
-      aside(name, 'no name, description or text');
+    if (!index && !body.trim()) {
+      aside(name, 'no text');
       continue;
     }
     if (SECRET_SHAPES.some((shape) => shape.test(text))) {
       aside(name, 'looks like it holds a key');
       continue;
     }
-    if (!index) store.writeNote(dir, text, { vendor: 'unbiase', path: `run ${jobId}` }, { fileName: name });
+    // An agent that skipped the frontmatter still wrote a fact: the file name and first line stand in.
+    const firstLine = body.split('\n').map((l) => l.replace(/^#+\s*/, '').trim()).find(Boolean) ?? '';
+    if (!index) {
+      store.writeNote(dir, text, { vendor: 'unbiase', path: `run ${jobId}` }, {
+        fileName: name,
+        name: frontmatter?.fields.name ?? name.replace(/\.md$/i, ''),
+        description: frontmatter?.fields.description ?? firstLine.slice(0, 120),
+      });
+    }
     outcome.kept.push(name);
   }
   return outcome;
