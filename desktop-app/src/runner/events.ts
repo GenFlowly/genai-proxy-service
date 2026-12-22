@@ -13,6 +13,8 @@ export interface ServerEvent {
   path?: string;
   tool?: string;
   status?: string;
+  /** A question's answer, once the person gave it. */
+  answer?: string;
   /** An MCP call's server, its arguments (as JSON) and how long it took. */
   server?: string;
   arguments?: string;
@@ -46,6 +48,8 @@ export function toServerEvent(event: AgentEvent): Omit<ServerEvent, 'seq' | 'at'
         type: 'tool', tool: event.tool, status: event.status, server: event.server, arguments: event.arguments,
         ...(event.text && { text: event.text }), ...(event.durationMs !== undefined && { durationMs: event.durationMs }),
       };
+    case 'question':
+      return { type: 'question', status: event.status, text: event.text, ...(event.answer !== undefined && { answer: event.answer }) };
     case 'error':
       return { type: 'error', status: event.code, text: event.text };
     case 'usage':

@@ -61,6 +61,7 @@ class CodingAuditRoutesTest {
             bearer("apiKey") { authenticate { ApiKeyPrincipal(it.token) } }
         }
         val profiles = mockk<CustomerProfileService>(relaxed = true)
+        coEvery { codingJobs.start(any(), any(), any()) } returns CodingReply(204, "")
         routing {
             registerDesktopRunnerRoutes(codingJobs, profiles, audit)
             registerCodingJobRecordRoutes(audit, profiles)

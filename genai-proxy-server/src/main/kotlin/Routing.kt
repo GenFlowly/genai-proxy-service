@@ -128,6 +128,8 @@ object Routes {
     const val DESKTOP_JOB_FINISH = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/finish"
     const val DESKTOP_JOB_FAIL = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/fail"
     const val DESKTOP_JOB_START = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/start"
+    const val DESKTOP_JOB_QUESTIONS = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/questions"
+    const val DESKTOP_JOB_QUESTION = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/questions/{questionId}"
     const val DESKTOP_JOB_MCP_TOOLS = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/mcp/tools"
     const val DESKTOP_JOB_MCP_CALL = "$API_V1/desktop/runners/{runnerId}/jobs/{jobId}/mcp/call"
     const val DESKTOP_RELEASES = "$API_V1/desktop/releases"

@@ -159,6 +159,12 @@ enum Endpoints {
     static var getRequestAgents: URL { URL(string: "\(base)/request-agents")! }
     static func requestAgentMapping(_ requestType: String) -> URL { URL(string: "\(base)/request-agents/\(enc(requestType))")! }
     static func agent(_ graphId: String) -> URL { URL(string: "\(base)/agents/\(enc(graphId))")! }
+    static var agentCheck: URL { URL(string: "\(base)/agents/check")! }
+    static var createAgentGraph: URL { URL(string: "\(base)/agents/graph")! }
+    static func agentTestRuns(_ graphId: String) -> URL { URL(string: "\(base)/agents/\(enc(graphId))/test-runs")! }
+    static func agentTestRun(_ graphId: String, _ runId: String) -> URL { URL(string: "\(base)/agents/\(enc(graphId))/test-runs/\(enc(runId))")! }
+    static var helpers: URL { URL(string: "\(base)/helpers")! }
+    static func helper(_ helperId: String) -> URL { URL(string: "\(base)/helpers/\(enc(helperId))")! }
     // Embedding keys / models + vector-db
     static var getEmbeddingKeys: URL { URL(string: "\(base)/embedding-keys")! }
     static var storeEmbeddingKey: URL { URL(string: "\(base)/store-embedding-key")! }

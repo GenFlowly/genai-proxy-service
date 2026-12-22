@@ -72,6 +72,29 @@ describe('FakeServer', () => {
     expect((await fetch(next)).status).toBe(204);
   });
 
+  it("takes a running job's question, answers its long poll once answerQuestion is called, and withdraws it when the job ends (UA-480)", async () => {
+    const job = server.queueJob(contractJob({ jobId: 'job_q' }));
+    await fetch(`${server.url}/api/v1/desktop/runners/r1/jobs/next`);
+    const asked = await fetch(`${server.url}/api/v1/desktop/runners/r1/jobs/job_q/questions`, { method: 'POST', body: JSON.stringify(contract('question.request.json')) });
+    const askedBody = await asked.json();
+    const { questionId, requestId } = askedBody;
+    expect(Object.keys(askedBody).sort()).toEqual(Object.keys(contract('question.response.json')).sort());
+    expect(requestId).toBe((contract('question.request.json').request as { request_id: string }).request_id);
+    expect(job.questions.map((q) => q.status)).toEqual(['open']);
+    const waiting = fetch(`${server.url}/api/v1/desktop/runners/r1/jobs/job_q/questions/${questionId}?wait=5`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    server.answerQuestion(questionId, 'Blue', ['Blue']);
+    const answer = await (await waiting).json();
+    expect(Object.keys(answer).sort()).toEqual(Object.keys(contract('answer.response.json')).sort());
+    expect(answer).toMatchObject({ questionId, reply: 'Blue', selections: ['Blue'] });
+    const again = await fetch(`${server.url}/api/v1/desktop/runners/r1/jobs/job_q/questions`, { method: 'POST', body: JSON.stringify(contract('question.request.json')) });
+    const second = (await again.json()).questionId;
+    expect((await fetch(`${server.url}/api/v1/desktop/runners/r1/jobs/job_q/questions/${second}`)).status).toBe(204);
+    server.stopJob('job_q');
+    expect((await fetch(`${server.url}/api/v1/desktop/runners/r1/jobs/job_q/questions/${second}`)).status).toBe(410);
+    expect((await fetch(`${server.url}/api/v1/desktop/runners/r1/jobs/job_q/questions`, { method: 'POST', body: JSON.stringify(contract('question.request.json')) })).status).toBe(409);
+  });
+
   it("answers the MCP bridge in the contract's shapes for a running job, and records each call", async () => {
     const job = server.queueJob(contractJob({ jobId: 'job_bridge' }));
     const base = `${server.url}/api/v1/desktop/runners/r-1/jobs/job_bridge/mcp`;

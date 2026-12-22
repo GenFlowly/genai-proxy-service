@@ -208,3 +208,81 @@ class DeleteRoutesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class QuestionRoutesTest(unittest.TestCase):
+    """The coding agent's questions to the person, and the start notice (UA-480, UA-481)."""
+
+    REQUEST = {"type": "coding_question", "request_id": "toolu_1:0", "prompt": "Which colour?", "tool": "AskUserQuestion"}
+
+    def setUp(self):
+        app = FastAPI()
+        app.include_router(router)
+        self.client = TestClient(app)
+        patcher = patch("durable_runtime.is_ready", return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def body(self, **more):
+        return {"customer_id": "c", "runner_id": "r", **more}
+
+    def test_a_claimed_job_publishes_the_claimed_phase(self):
+        job = coding_jobs.job_view(job_row())
+        with patch.object(coding_jobs, "is_registered", AsyncMock(return_value=True)), \
+                patch.object(coding_jobs, "wait_for_job", AsyncMock(return_value=job)), \
+                patch.object(coding_jobs, "publish_events", AsyncMock()) as publish:
+            self.client.get("/coding/runners/next-job", params={"customer_id": "c", "runner_id": "r"})
+        self.assertEqual(publish.await_args.args, (job, [{"type": "phase", "phase": "claimed", "seq": -1}]))
+
+    def test_start_publishes_the_started_phase(self):
+        job = coding_jobs.job_view(job_row())
+        with patch.object(coding_jobs, "start_job", AsyncMock(return_value=job)) as start, \
+                patch.object(coding_jobs, "publish_events", AsyncMock()) as publish:
+            response = self.client.post("/coding/jobs/job_1/start", json=self.body())
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(start.await_args.args, ("c", "r", "job_1"))
+        self.assertEqual(publish.await_args.args, (job, [{"type": "phase", "phase": "started", "seq": 0}]))
+
+    def test_start_refusals(self):
+        for error, status in ((coding_jobs.JobNotFound("job_1"), 404), (coding_jobs.JobNotRunning("finished"), 409)):
+            with patch.object(coding_jobs, "start_job", AsyncMock(side_effect=error)), patch.object(coding_jobs, "publish_events", AsyncMock()) as publish:
+                self.assertEqual(self.client.post("/coding/jobs/job_1/start", json=self.body()).status_code, status)
+            publish.assert_not_awaited()
+
+    def test_a_question_is_kept_and_put_in_front_of_the_person(self):
+        job = coding_jobs.job_view(job_row())
+        question = {"questionId": "cq_1", "requestId": "toolu_1:0", "status": "queued", "reply": None, "selections": None}
+        with patch.object(coding_jobs, "ask_question", AsyncMock(return_value=(job, question))) as ask, \
+                patch.object(coding_jobs, "publish_question", AsyncMock()) as publish:
+            response = self.client.post("/coding/jobs/job_1/questions", json=self.body(request=self.REQUEST))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"questionId": "cq_1", "requestId": "toolu_1:0"})
+        self.assertEqual(ask.await_args.args, ("c", "r", "job_1", self.REQUEST))
+        self.assertEqual(publish.await_args.args, (job, self.REQUEST))
+
+    def test_question_refusals(self):
+        for error, status, message in ((coding_jobs.JobNotFound("job_1"), 404, "job not found"), (coding_jobs.JobNotRunning("stopped"), 409, "job not running")):
+            with patch.object(coding_jobs, "ask_question", AsyncMock(side_effect=error)), patch.object(coding_jobs, "publish_question", AsyncMock()) as publish:
+                response = self.client.post("/coding/jobs/job_1/questions", json=self.body(request=self.REQUEST))
+            self.assertEqual((response.status_code, response.json()["detail"]["error"]), (status, message))
+            publish.assert_not_awaited()
+        self.assertEqual(self.client.post("/coding/jobs/job_1/questions", json=self.body()).status_code, 422)
+
+    def answer(self, status, **more):
+        return {"questionId": "cq_1", "requestId": "toolu_1:0", "status": status, "reply": None, "selections": None, **more}
+
+    def test_the_answer_poll_waits_at_most_the_cap_and_answers_by_the_questions_state(self):
+        params = {"customer_id": "c", "runner_id": "r", "wait": 999}
+        cases = [
+            (None, 404, None),
+            (self.answer("queued"), 204, None),
+            (self.answer("withdrawn"), 410, None),
+            (self.answer("answered", reply="Blue", selections=["Blue"]), 200, {"questionId": "cq_1", "reply": "Blue", "selections": ["Blue"]}),
+        ]
+        for question, status, body in cases:
+            with patch.object(coding_jobs, "wait_for_answer", AsyncMock(return_value=question)) as wait:
+                response = self.client.get("/coding/jobs/job_1/questions/cq_1", params=params)
+            self.assertEqual(response.status_code, status, question)
+            self.assertEqual(wait.await_args.args, ("c", "r", "job_1", "cq_1", 25))
+            if body is not None:
+                self.assertEqual(response.json(), body)

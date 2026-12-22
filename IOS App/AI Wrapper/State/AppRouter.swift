@@ -42,6 +42,7 @@ final class AppRouter: ObservableObject {
         case newMemory                 // "/memory/new"
         case agents                    // "/agents"
         case editAgent(Agent)          // "/agents/:graphId"
+        case agentHistory(Agent)       // "/agents/:graphId/history"
         case newAgent                  // "/agents/new"
         case instructions              // "/instructions"
         case instructionDetail(String, version: Int? = nil) // "/instructions/:id?version="
@@ -112,7 +113,7 @@ final class AppRouter: ObservableObject {
     var pageMenu: MenuLayer {
         switch route {
         case .chat, .memory, .memoryDetail, .memoryEdit, .memoryHistory, .memoryUsage, .memoryInference, .newMemory, .agents, .settings: return .l2
-        case .editAgent, .newAgent, .instructions, .instructionDetail, .instructionEdit, .instructionHistory, .instructionUsage, .privacyPolicy, .support: return .l1
+        case .editAgent, .agentHistory, .newAgent, .instructions, .instructionDetail, .instructionEdit, .instructionHistory, .instructionUsage, .privacyPolicy, .support: return .l1
         }
     }
 
@@ -132,7 +133,7 @@ final class AppRouter: ObservableObject {
         switch route {
         case .chat: return "Chat"
         case .memory, .memoryDetail, .memoryEdit, .memoryHistory, .memoryUsage, .memoryInference, .newMemory: return "Memory"
-        case .agents, .editAgent, .newAgent: return "Agents"
+        case .agents, .editAgent, .agentHistory, .newAgent: return "Agents"
         case .instructions, .instructionDetail, .instructionEdit, .instructionHistory, .instructionUsage: return "Instructions"
         case .settings, .privacyPolicy, .support: return ""
         }

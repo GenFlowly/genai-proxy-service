@@ -190,7 +190,7 @@ struct ContentView: View {
             MobileMenu(onClose: close) {
                 AgentsMenuContent(onClose: close)
             }
-        case .editAgent, .newAgent, .instructions, .instructionDetail, .instructionEdit, .instructionHistory, .instructionUsage, .privacyPolicy, .support:
+        case .editAgent, .agentHistory, .newAgent, .instructions, .instructionDetail, .instructionEdit, .instructionHistory, .instructionUsage, .privacyPolicy, .support:
             // These pages have no L2 Menu; their hamburger opens the L1 Menu.
             EmptyView()
         }
@@ -221,9 +221,12 @@ struct ContentView: View {
         case .agents:
             AgentsPageView()
         case .editAgent(let agent):
-            AgentDesktopNoticeView(graphId: agent.graphId)
+            EditAgentView(agent: agent)
+                .id(agent.graphId)
+        case .agentHistory(let agent):
+            AgentHistoryView(agent: agent)
         case .newAgent:
-            AgentDesktopNoticeView(graphId: nil)
+            EditAgentView()
         case .instructions:
             InstructionsPageView()
         case .instructionDetail(let id, let version):

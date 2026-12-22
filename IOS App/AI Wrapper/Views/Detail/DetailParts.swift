@@ -172,6 +172,9 @@ struct DetailScaffold<Content: View>: View {
     /// The `.id` to scroll to the top while a tall field below it has the keyboard, so `actions`
     /// doesn't cover the lines being typed.
     var keyboardScrollTarget: String?
+    /// Fades content out under the header band, so dense pages don't read through between its
+    /// buttons and pill.
+    var headerFade = false
     @ViewBuilder var content: Content
     @Environment(\.mobileHeaderInset) private var headerInset
 
@@ -203,6 +206,21 @@ struct DetailScaffold<Content: View>: View {
                 }
                 // The keyboard is already up when focus moves here from another field.
                 .onChange(of: keyboardScrollTarget) { _, _ in scrollToKeyboardTarget(proxy) }
+            }
+
+            if headerFade {
+                LinearGradient(
+                    stops: [
+                        .init(color: AppTheme.background, location: 0),
+                        .init(color: AppTheme.background, location: 0.72),
+                        .init(color: AppTheme.background.opacity(0), location: 1),
+                    ],
+                    startPoint: .top, endPoint: .bottom
+                )
+                // From the safe area's top, where the status bar band ends, to just under the header.
+                .frame(height: headerInset + 14)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
 
             if let subtitle {

@@ -111,7 +111,7 @@ class CodingJobTablesTest(unittest.IsolatedAsyncioTestCase):
         )
         await self.pool.open(wait=True, timeout=10)
         async with self.pool.connection() as conn:
-            await conn.execute(f"DROP TABLE IF EXISTS {coding_jobs.JOBS_TABLE}, {coding_jobs.RUNNERS_TABLE}")
+            await conn.execute(f"DROP TABLE IF EXISTS {coding_jobs.JOBS_TABLE}, {coding_jobs.RUNNERS_TABLE}, {coding_jobs.QUESTIONS_TABLE}")
         self.sent = []
 
         async def notify(run_id, message):
@@ -494,3 +494,99 @@ class CodingJobTablesTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(DB_URL, "set CODING_TEST_DATABASE_URL to a throwaway Postgres")
+class CodingQuestionTablesTest(CodingJobTablesTest):
+    """A coding agent's questions to the person (UA-480), on the same tables."""
+
+    QUESTION = {"type": "coding_question", "request_id": "toolu_1:0", "prompt": "Which colour?",
+                "options": [{"label": "Red"}, {"label": "Blue"}], "multiSelect": False, "tool": "AskUserQuestion"}
+
+    async def _running_job(self):
+        await coding_jobs.register_runner(self.customer, self.runner, "Mac", "0.2.3", [])
+        job = await self._job()
+        claimed = await coding_jobs.claim_next_job(self.customer, self.runner)
+        self.assertEqual(claimed["jobId"], job["jobId"])
+        return job["jobId"]
+
+    async def test_a_question_is_kept_open_on_the_running_job_with_its_request_id(self):
+        job_id = await self._running_job()
+        job, question = await coding_jobs.ask_question(self.customer, self.runner, job_id, self.QUESTION)
+        self.assertEqual(job["jobId"], job_id)
+        self.assertTrue(question["questionId"].startswith("cq_"))
+        self.assertEqual((question["requestId"], question["status"], question["reply"]), ("toolu_1:0", "queued", None))
+        got = await coding_jobs.get_question(self.customer, self.runner, job_id, question["questionId"])
+        self.assertEqual(got, question)
+
+    async def test_only_the_runners_running_job_can_ask(self):
+        job_id = await self._running_job()
+        with self.assertRaises(coding_jobs.JobNotFound):
+            await coding_jobs.ask_question(self.customer, "someone-else", job_id, self.QUESTION)
+        await coding_jobs.finish_job(self.customer, self.runner, job_id, {"finalAnswer": "done"})
+        with self.assertRaises(coding_jobs.JobNotRunning):
+            await coding_jobs.ask_question(self.customer, self.runner, job_id, self.QUESTION)
+
+    async def test_the_answer_reaches_the_question_by_run_and_request_id(self):
+        job_id = await self._running_job()
+        _, first = await coding_jobs.ask_question(self.customer, self.runner, job_id, self.QUESTION)
+        _, second = await coding_jobs.ask_question(self.customer, self.runner, job_id, {**self.QUESTION, "request_id": "toolu_1:1", "prompt": "Which size?"})
+        self.assertTrue(await coding_jobs.answer_question("run_1", "toolu_1:0", "Blue", ["Blue"]))
+        answered = await coding_jobs.get_question(self.customer, self.runner, job_id, first["questionId"])
+        self.assertEqual((answered["status"], answered["reply"], answered["selections"]), ("answered", "Blue", ["Blue"]))
+        still = await coding_jobs.get_question(self.customer, self.runner, job_id, second["questionId"])
+        self.assertEqual(still["status"], "queued")
+        self.assertFalse(await coding_jobs.answer_question("run_1", "toolu_1:0", "Red"), "answered once")
+
+    async def test_an_answer_without_a_request_id_goes_to_the_newest_open_question(self):
+        job_id = await self._running_job()
+        await coding_jobs.ask_question(self.customer, self.runner, job_id, self.QUESTION)
+        _, newest = await coding_jobs.ask_question(self.customer, self.runner, job_id, {**self.QUESTION, "request_id": "toolu_1:1"})
+        self.assertTrue(await coding_jobs.answer_question("run_1", None, "Large"))
+        got = await coding_jobs.get_question(self.customer, self.runner, job_id, newest["questionId"])
+        self.assertEqual((got["status"], got["reply"], got["selections"]), ("answered", "Large", None))
+
+    async def test_a_run_with_no_open_question_takes_no_answer(self):
+        await self._running_job()
+        self.assertFalse(await coding_jobs.answer_question("run_1", None, "hello"))
+        self.assertFalse(await coding_jobs.answer_question("run_other", "toolu_1:0", "hello"))
+
+    async def test_waiting_for_the_answer_returns_when_it_comes(self):
+        job_id = await self._running_job()
+        _, question = await coding_jobs.ask_question(self.customer, self.runner, job_id, self.QUESTION)
+        still = await coding_jobs.wait_for_answer(self.customer, self.runner, job_id, question["questionId"], 0.2, poll_sec=0.05)
+        self.assertEqual(still["status"], "queued")
+
+        async def answer_soon():
+            await asyncio.sleep(0.15)
+            await coding_jobs.answer_question("run_1", "toolu_1:0", "Blue")
+
+        started = time.monotonic()
+        answered, _ = await asyncio.gather(
+            coding_jobs.wait_for_answer(self.customer, self.runner, job_id, question["questionId"], 5, poll_sec=0.05),
+            answer_soon())
+        self.assertEqual((answered["status"], answered["reply"]), ("answered", "Blue"))
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertIsNone(await coding_jobs.wait_for_answer(self.customer, "someone-else", job_id, question["questionId"], 0))
+
+    async def test_a_job_that_ends_withdraws_its_open_questions(self):
+        job_id = await self._running_job()
+        _, open_one = await coding_jobs.ask_question(self.customer, self.runner, job_id, self.QUESTION)
+        _, answered = await coding_jobs.ask_question(self.customer, self.runner, job_id, {**self.QUESTION, "request_id": "toolu_1:1"})
+        await coding_jobs.answer_question("run_1", "toolu_1:1", "Blue")
+        await coding_jobs.fail_job(self.customer, job_id, "CODING_AGENT_STOPPED", runner_id=self.runner)
+        self.assertEqual((await coding_jobs.get_question(self.customer, self.runner, job_id, open_one["questionId"]))["status"], "withdrawn")
+        self.assertEqual((await coding_jobs.get_question(self.customer, self.runner, job_id, answered["questionId"]))["status"], "answered")
+        self.assertFalse(await coding_jobs.answer_question("run_1", "toolu_1:0", "late"))
+
+    async def test_stopping_the_run_withdraws_its_questions_and_deleting_the_job_removes_them(self):
+        job_id = await self._running_job()
+        _, question = await coding_jobs.ask_question(self.customer, self.runner, job_id, self.QUESTION)
+        self.assertEqual(await coding_jobs.stop_run_jobs("run_1"), [job_id])
+        self.assertEqual((await coding_jobs.get_question(self.customer, self.runner, job_id, question["questionId"]))["status"], "withdrawn")
+        self.assertEqual(await coding_jobs.delete_run_jobs(self.customer, ["run_1"]), 1)
+        self.assertIsNone(await coding_jobs.get_question(self.customer, self.runner, job_id, question["questionId"]))
+
+    def test_phase_events_sort_before_the_runners_events(self):
+        self.assertEqual(coding_jobs.phase_event("claimed"), {"type": "phase", "phase": "claimed", "seq": -1})
+        self.assertEqual(coding_jobs.phase_event("started"), {"type": "phase", "phase": "started", "seq": 0})

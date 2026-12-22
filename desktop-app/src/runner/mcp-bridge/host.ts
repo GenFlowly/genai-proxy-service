@@ -20,6 +20,23 @@ export interface BridgeApi {
   reportLocalTools(serverId: string, tools: { name: string; description?: string }[]): Promise<ApiReply>;
 }
 
+/** A permission request or an AskUserQuestion the CLI sends to the prompt tool (UA-480). */
+export interface AskRequest {
+  toolName: string;
+  input: Record<string, unknown>;
+  toolUseId?: string;
+}
+
+/** The prompt tool's answer, as Claude Code reads it: allow (with the input it should use), or deny with a reason. */
+export type AskReply =
+  | { behavior: 'allow'; updatedInput?: Record<string, unknown> }
+  | { behavior: 'deny'; message: string };
+
+/** Our own server among the job's, and the tool the CLI's questions go through. */
+export const APP_SERVER = 'unbiase';
+export const ASK_TOOL = 'approval_prompt';
+const UNANSWERED: AskReply = { behavior: 'deny', message: "The person didn't answer: the run ended." };
+
 export interface McpHostOptions {
   runnerId: string;
   jobId: string;
@@ -28,6 +45,8 @@ export interface McpHostOptions {
   secrets: SecretStore;
   /** Asks the person for a local server's missing secret; null when they cancel. */
   askSecret(request: { server: string; name: string }): Promise<string | null>;
+  /** Answers the CLI's questions to the person; when given, the app's server with the ask tool is served too. */
+  ask?: (request: AskRequest) => Promise<AskReply>;
   /** The local servers whose tools this Mac already reported, by id and command line. */
   reported: { has(key: string): boolean; add(key: string): void };
   /** A local server's environment before its secrets: PATH and the system basics. */
@@ -69,7 +88,7 @@ socket.on('close', () => process.exit(0));
 
 /** A server's name as the CLI sees it (mcp__<name>__<tool>): letters, digits and dashes, unique in the job. */
 export function serverNames(servers: JobMcpServer[]): string[] {
-  const taken = new Set<string>();
+  const taken = new Set<string>([APP_SERVER]);
   return servers.map((server) => {
     const base = (server.name || server.id).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'server';
     let name = base;
@@ -109,6 +128,8 @@ export class McpHost {
   readonly skipped: { name: string; reason: string }[] = [];
   private readonly served: Served[] = [];
   private readonly clients: Client[] = [];
+  /** Questions waiting on the person; closing answers them with a refusal. */
+  private readonly pendingAsks = new Set<(reply: AskReply) => void>();
   private connectorTools?: Promise<{ connector: string; name: string; description?: string; inputSchema?: Tool['inputSchema'] }[]>;
 
   private constructor(readonly dir: string, private readonly options: McpHostOptions) {}
@@ -119,6 +140,7 @@ export class McpHost {
     fs.writeFileSync(path.join(dir, 'relay.js'), RELAY, { mode: 0o600 });
     const host = new McpHost(dir, options);
     try {
+      if (options.ask) await host.serve(APP_SERVER, { kind: 'app', id: APP_SERVER }, 0, host.asker(options.ask));
       const names = serverNames(options.servers);
       for (const [i, server] of options.servers.entries()) {
         const handlers = server.kind === 'connector' ? host.connector(server) : await host.local(server);
@@ -129,6 +151,43 @@ export class McpHost {
       throw error;
     }
     return host;
+  }
+
+  /** Where the CLI's questions go: the ask tool, whose reply is the prompt tool's JSON answer. */
+  ask?: { server: string; tool: string };
+
+  /** The app's own server: one tool, which puts the CLI's question to the person and returns the answer. */
+  private asker(ask: (request: AskRequest) => Promise<AskReply>) {
+    this.ask = { server: APP_SERVER, tool: ASK_TOOL };
+    const tool: Tool = {
+      name: ASK_TOOL,
+      description: 'Asks the person before a tool runs, or puts the questions of AskUserQuestion to them.',
+      inputSchema: {
+        type: 'object',
+        properties: { tool_name: { type: 'string' }, input: { type: 'object' }, tool_use_id: { type: 'string' } },
+        required: ['tool_name', 'input'],
+      },
+    };
+    return {
+      list: async () => [tool],
+      call: async (name: string, args: Record<string, unknown>): Promise<CallToolResult> => {
+        if (name !== ASK_TOOL) return text(`No tool named ${name}.`, true);
+        const request: AskRequest = {
+          toolName: String(args.tool_name ?? ''),
+          input: args.input && typeof args.input === 'object' ? (args.input as Record<string, unknown>) : {},
+          ...(typeof args.tool_use_id === 'string' && { toolUseId: args.tool_use_id }),
+        };
+        let closed: (reply: AskReply) => void = () => undefined;
+        const ended = new Promise<AskReply>((resolve) => (closed = resolve));
+        this.pendingAsks.add(closed);
+        try {
+          const reply = await Promise.race([ask(request).catch((): AskReply => UNANSWERED), ended]);
+          return text(JSON.stringify(reply));
+        } finally {
+          this.pendingAsks.delete(closed);
+        }
+      },
+    };
   }
 
   /** The connector's tools and calls, through our server for this job. */
@@ -201,7 +260,7 @@ export class McpHost {
 
   private async serve(
     name: string,
-    job: JobMcpServer,
+    job: { kind: McpStdioServer['kind']; id: string },
     n: number,
     handlers: { list(): Promise<Tool[]>; call(tool: string, args: Record<string, unknown>): Promise<CallToolResult> },
   ): Promise<void> {
@@ -243,6 +302,11 @@ export class McpHost {
 
   /** Stops the local servers and the sockets, and deletes the job's folder with the CLI's setup in it. */
   async close(): Promise<void> {
+    // A question still waiting is refused, and the refusal reaches the CLI before its socket goes.
+    if (this.pendingAsks.size) {
+      for (const answer of this.pendingAsks) answer(UNANSWERED);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
     await Promise.all(this.clients.map((client) => client.close().catch(() => undefined)));
     await Promise.all(this.served.map(({ listen, sockets }) => new Promise<void>((resolve) => {
       for (const socket of sockets) socket.destroy();

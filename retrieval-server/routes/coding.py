@@ -12,6 +12,9 @@ their customer_id. A Mac app's runner talks to the proxy; see coding_jobs.py.
   POST /coding/mcp/tools                        the tools of the connectors a job may use
   POST /coding/jobs/{job_id}/mcp/call           one connector call for a running job (mcp_bridge.py)
   POST /coding/jobs/{job_id}/servers            the MCP servers the run dialog chose, for this run
+  POST /coding/jobs/{job_id}/start              the person approved the run; the CLI is starting
+  POST /coding/jobs/{job_id}/questions          the coding agent asks the person something
+  GET  /coding/jobs/{job_id}/questions/{id}     long poll for the person's answer
   POST /coding/delete-conversation-jobs         delete chats' jobs, whoever ran them
   POST /coding/delete-run-jobs                  delete an account's jobs of some runs (test runs)
   POST /coding/delete-customer                  delete an account's jobs and runners
@@ -72,6 +75,17 @@ class FailBody(BaseModel):
     params: Optional[dict[str, Any]] = None
 
 
+class StartBody(BaseModel):
+    customer_id: str
+    runner_id: str
+
+
+class QuestionBody(BaseModel):
+    customer_id: str
+    runner_id: str
+    request: dict[str, Any]
+
+
 def _require_ready() -> None:
     if not durable_runtime.is_ready():
         raise HTTPException(status_code=503, detail="coding jobs need durable runs, which are not available")
@@ -107,6 +121,7 @@ async def next_job(customer_id: str, runner_id: str, wait: float = MAX_WAIT_SEC)
     if job is None:
         return Response(status_code=204)
     logger.info("Runner %s took job %s (run %s)", runner_id, job["jobId"], job["runId"])
+    await coding_jobs.publish_events(job, [coding_jobs.phase_event("claimed")])
     return job
 
 
@@ -246,6 +261,47 @@ def _may_have_rows(customer_id: str, ids: Optional[list[str]] = None) -> bool:
     _require_ready()
     return True
 
+
+
+@router.post("/jobs/{job_id}/start", status_code=204)
+async def start_job(job_id: str, body: StartBody):
+    _require_ready()
+    try:
+        job = await coding_jobs.start_job(body.customer_id, body.runner_id, job_id)
+    except coding_jobs.JobNotFound:
+        raise _not_found(job_id)
+    except coding_jobs.JobNotRunning as e:
+        raise HTTPException(status_code=409, detail={"error": "job not running", "status": e.status})
+    await coding_jobs.publish_events(job, [coding_jobs.phase_event("started")])
+    return Response(status_code=204)
+
+
+@router.post("/jobs/{job_id}/questions")
+async def ask_question(job_id: str, body: QuestionBody):
+    _require_ready()
+    try:
+        job, question = await coding_jobs.ask_question(body.customer_id, body.runner_id, job_id, body.request)
+    except coding_jobs.JobNotFound:
+        raise _not_found(job_id)
+    except coding_jobs.JobNotRunning as e:
+        raise HTTPException(status_code=409, detail={"error": "job not running", "status": e.status})
+    await coding_jobs.publish_question(job, {**body.request, "request_id": question["requestId"]})
+    logger.info("Job %s asks the person (question %s, run %s)", job_id, question["questionId"], job["runId"])
+    return {"questionId": question["questionId"], "requestId": question["requestId"]}
+
+
+@router.get("/jobs/{job_id}/questions/{question_id}")
+async def question_answer(job_id: str, question_id: str, customer_id: str, runner_id: str, wait: float = 0.0):
+    """200 with the answer, 204 while the person hasn't answered, 410 once the job ended first."""
+    _require_ready()
+    question = await coding_jobs.wait_for_answer(customer_id, runner_id, job_id, question_id, min(max(wait, 0.0), MAX_WAIT_SEC))
+    if question is None:
+        raise HTTPException(status_code=404, detail={"error": "question not found", "question_id": question_id})
+    if question["status"] == coding_jobs.QUEUED:
+        return Response(status_code=204)
+    if question["status"] == coding_jobs.WITHDRAWN:
+        raise HTTPException(status_code=410, detail={"error": "question withdrawn", "question_id": question_id})
+    return {"questionId": question["questionId"], "reply": question["reply"], "selections": question["selections"]}
 
 @router.post("/delete-conversation-jobs")
 async def delete_conversation_jobs(body: DeleteConversationJobsBody):

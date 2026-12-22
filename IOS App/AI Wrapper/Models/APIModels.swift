@@ -222,6 +222,71 @@ struct InstructionSnapshot: Codable, Equatable {
     var instruction: String
 }
 
+/// A new agent (CreateGraphAgentRequest in agents.models.ts): its steps keep the editor's temp
+/// ids, which the edges and entry point use.
+struct CreateGraphAgentRequest: Codable, Equatable {
+    struct Node: Codable, Equatable {
+        var tempId: String
+        var nodeType: String
+        var name: String
+        var config: String
+    }
+
+    var name: String
+    var maxIterations: Int
+    var entryPoint: String
+    var edges: String
+    var layout: String?
+    var inputName: String?
+    /// Omitted: the server makes it a Conversation agent.
+    var category: String?
+    var nodes: [Node]
+}
+
+/// A test run kept with its agent (agentTestRunsService.ts): what was asked, what ran it and
+/// how it went.
+struct SavedTestRun: Codable, Equatable, Identifiable {
+    var id: String
+    var graphId: String
+    var question: String
+    /// The agent version it ran; with `draft`, the version your draft started from.
+    var version: Int
+    var draft: Bool
+    var vendor: String
+    var model: String
+    var startedAt: String
+    var durationMs: Int?
+    /// done | stopped | failed
+    var status: String
+    var inputTokens: Int?
+    var outputTokens: Int?
+    var costUsd: Double?
+}
+
+/// A kept run with its response and activity log.
+struct SavedTestRunDetail {
+    var run: SavedTestRun
+    var response: String
+    var activity: [ActivityEvent]
+    var error: String?
+    var stopReason: String?
+
+    init(data: Data) throws {
+        struct Fields: Decodable {
+            var run: SavedTestRun
+            var response: String
+            var error: String?
+            var stopReason: String?
+        }
+        let fields = try JSONDecoder().decode(Fields.self, from: data)
+        run = fields.run
+        response = fields.response
+        error = fields.error
+        stopReason = fields.stopReason
+        activity = (JSONValue.parse(data)?["activity"]?.array ?? []).compactMap(ActivityEvent.init(json:))
+    }
+}
+
 struct SaveDraftRequest<Snapshot: Codable>: Codable {
     var baseVersion: Int
     var rev: Int?
@@ -486,6 +551,8 @@ struct Agent: Codable, Identifiable, Equatable {
     var edges: String
     var nodes: [AgentNode]
     var layout: String?
+    /// The agent's name for the person's message; nil reads "Prompt".
+    var inputName: String?
     /// True for admin-published System-owned agents (shared, read-only). Editing
     /// requires forking first (POST .../fork).
     var isSystem: Bool?
@@ -500,6 +567,8 @@ struct Agent: Codable, Identifiable, Equatable {
     var lastUsedAt: String?
     /// A ready-made agent to start from (Use template).
     var isTemplate: Bool?
+    /// The published version: what chats run.
+    var version: Int?
 
     var id: String { graphId }
 
@@ -522,7 +591,7 @@ struct Agent: Codable, Identifiable, Equatable {
     /// Empty agent used to open the editor in "create" mode.
     static let blank = Agent(
         graphId: "", name: "", isDefault: false, entryPoint: "",
-        maxIterations: 10, edges: "[]", nodes: [], layout: nil, isSystem: nil,
+        maxIterations: 10, edges: "[]", nodes: [], layout: nil, inputName: nil, isSystem: nil,
         requestType: nil, category: nil, createdAt: nil, updatedAt: nil
     )
 }

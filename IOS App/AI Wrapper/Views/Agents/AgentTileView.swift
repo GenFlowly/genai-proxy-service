@@ -446,6 +446,8 @@ struct AgentDetailsSheet: View {
     let path: AgentPath
     let createdBy: String
     let onUseInChat: (() -> Void)?
+    /// Opens the agent in the editor (read-only for a System agent).
+    var onEdit: (() -> Void)?
     let onClose: () -> Void
 
     @State private var copied = false
@@ -457,6 +459,13 @@ struct AgentDetailsSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 header
+                if let onEdit {
+                    PillButton(
+                        label: L(agent.isSystem == true ? "agentsPage.detailsSheet.viewSteps" : "agentsPage.detailsSheet.editSteps"),
+                        icon: "edit", size: .lg, fullWidth: true, minWidth: nil, action: onEdit
+                    )
+                    .accessibilityIdentifier("agent-details-edit")
+                }
                 SidebarWidget(title: L("agentsPage.detailsSheet.title"), icon: "info", bodyInsets: EdgeInsets(top: 2, leading: 12, bottom: 8, trailing: 12)) {
                     details
                 }
@@ -550,7 +559,7 @@ struct AgentDetailsSheet: View {
 
     private var desktop: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(L("agentsPage.detailsSheet.desktopBody"))
+            Text(L(onEdit == nil ? "agentsPage.detailsSheet.desktopBody" : "agentsPage.detailsSheet.desktopBodyTryIt"))
                 .webText(13.5, lineHeight: 19.6)
                 .foregroundStyle(AppTheme.textPrimary)
             Text(verbatim: url)

@@ -284,10 +284,11 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       ...(review && { reviewOf: job.jobId, title: `Review: ${titleFrom(job.prompt, 'Coding run')}` }),
     }),
     reviewRuns: () => agentDataStore.reviewRuns(),
-    mcp: async (job, ended) => McpHost.start({
+    mcp: async (job, ended, ask) => McpHost.start({
       runnerId,
       jobId: job.jobId,
       servers: job.preferences?.mcpServers ?? [],
+      ask,
       api: {
         mcpTools: (jobId) => api.mcpTools(runnerId, jobId),
         mcpCall: (jobId, call) => api.mcpCall(runnerId, jobId, call),

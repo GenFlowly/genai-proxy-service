@@ -133,6 +133,16 @@ export class RunnerApi {
     return this.call('POST', `${this.runner(runnerId)}/jobs/${encodeURIComponent(jobId)}/mcp/call`, call, 150_000);
   }
 
+  /** A running job's question to the person (UA-480): 200 {questionId, requestId}, 404 or 409. */
+  askQuestion(runnerId: string, jobId: string, request: object): Promise<ApiReply> {
+    return this.call('POST', `${this.runner(runnerId)}/jobs/${encodeURIComponent(jobId)}/questions`, { request });
+  }
+
+  /** The answer to a question, waiting up to `waitSec` for it: 200 {reply, selections}, 204 not yet, 410 withdrawn. */
+  questionAnswer(runnerId: string, jobId: string, questionId: string, waitSec: number): Promise<ApiReply> {
+    return this.call('GET', `${this.runner(runnerId)}/jobs/${encodeURIComponent(jobId)}/questions/${encodeURIComponent(questionId)}?wait=${waitSec}`, undefined, (waitSec + 15) * 1000);
+  }
+
   /** The tools a local MCP server offers, the first time this Mac started it, for Settings → Connectors. */
   reportLocalTools(serverId: string, tools: { name: string; description?: string }[]): Promise<ApiReply> {
     return this.call('PUT', `/api/v1/local-mcp-servers/${encodeURIComponent(serverId)}/tools`, { tools });

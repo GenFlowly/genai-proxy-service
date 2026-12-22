@@ -63,6 +63,7 @@ class RunDialogServersRoutesTest {
             bearer("apiKey") { authenticate { ApiKeyPrincipal(it.token) } }
         }
         coEvery { codingJobs.job("CU-A", runner, jobId) } returns CodingReply(200, fixture("job.response.json"))
+        coEvery { codingJobs.start("CU-A", runner, jobId) } returns CodingReply(204, "")
         routing { registerDesktopRunnerRoutes(codingJobs, mockk<CustomerProfileService>(relaxed = true), audit, preferences) }
     }
 

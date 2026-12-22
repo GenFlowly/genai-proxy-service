@@ -15,6 +15,8 @@ export interface RecordedRequest {
   path: string;
   /** Values of a route's :name segments. */
   params: Record<string, string>;
+  /** The query string's values. */
+  query: Record<string, string>;
   headers: http.IncomingHttpHeaders;
   body: string;
   at: number;
@@ -73,6 +75,17 @@ export interface FakeJob {
   start?: Record<string, unknown>;
   /** The connector calls the runner made through the MCP bridge. */
   mcpCalls: FakeMcpCall[];
+  /** The questions the runner put to the person, in order (question.request.json). */
+  questions: FakeQuestion[];
+}
+
+/** A question to the person, and its answer once given with answerQuestion. */
+export interface FakeQuestion {
+  questionId: string;
+  request: Record<string, unknown> & { request_id: string; prompt: string };
+  status: 'open' | 'answered' | 'withdrawn';
+  reply?: string;
+  selections?: string[];
 }
 
 /** A connector call through the MCP bridge, as mcp-call.request.json has it. */
@@ -156,6 +169,26 @@ export class FakeServer {
     this.route('POST /api/v1/desktop/runners/:runnerId/jobs/:jobId/fail', (req) => this.end(req.params.jobId, 'failed', (job) => {
       job.failure = JSON.parse(req.body);
     }));
+    this.route('POST /api/v1/desktop/runners/:runnerId/jobs/:jobId/questions', (req) => {
+      const job = this.jobs.get(req.params.jobId);
+      if (!job) return { status: 404, json: { code: 'DESKTOP_JOB_NOT_FOUND' } };
+      if (job.status !== 'running') return { status: 409, json: { code: 'DESKTOP_JOB_NOT_RUNNING', params: { status: job.status } } };
+      const request = JSON.parse(req.body).request as FakeQuestion['request'];
+      const question: FakeQuestion = { questionId: `cq_${this.questionCount++}`, request, status: 'open' };
+      job.questions.push(question);
+      return { json: { ...contract('question.response.json'), questionId: question.questionId, requestId: request.request_id } };
+    });
+    this.route('GET /api/v1/desktop/runners/:runnerId/jobs/:jobId/questions/:questionId', async (req) => {
+      const job = this.jobs.get(req.params.jobId);
+      const question = job?.questions.find((q) => q.questionId === req.params.questionId);
+      if (!job || !question) return { status: 404, json: { code: 'DESKTOP_QUESTION_NOT_FOUND' } };
+      const wait = Math.min(25, Number(req.query.wait ?? 0)) * 1000;
+      const end = Date.now() + wait;
+      while (question.status === 'open' && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 50));
+      if (question.status === 'withdrawn') return { status: 410, json: { code: 'DESKTOP_QUESTION_WITHDRAWN' } };
+      if (question.status === 'open') return { status: 204 };
+      return { json: { ...contract('answer.response.json'), questionId: question.questionId, reply: question.reply, selections: question.selections ?? [] } };
+    });
     this.route('POST /api/v1/desktop/runners/:runnerId/jobs/:jobId/start', (req) => {
       const job = this.jobs.get(req.params.jobId);
       if (!job) return { status: 404, json: { code: 'DESKTOP_JOB_NOT_FOUND' } };
@@ -214,6 +247,7 @@ export class FakeServer {
       this.preferences.delete(`${req.params.scope}#${req.params.id}`) ? { status: 204 } : { status: 404, json: { code: 'CODING_PREFERENCE_NOT_FOUND' } });
   }
 
+  private questionCount = 1;
   private release: FakeRelease | null = null;
   private updateRequired: { minimumVersion: string; currentRelease?: string } | null = null;
 
@@ -271,7 +305,7 @@ export class FakeServer {
   readonly jobs = new Map<string, FakeJob>();
 
   queueJob(job: FakeJob['job']): FakeJob {
-    const entry: FakeJob = { job, status: 'queued', events: [], mcpCalls: [] };
+    const entry: FakeJob = { job, status: 'queued', events: [], mcpCalls: [], questions: [] };
     this.jobs.set(job.jobId, entry);
     return entry;
   }
@@ -280,6 +314,20 @@ export class FakeServer {
   stopJob(jobId: string): void {
     const job = this.jobs.get(jobId);
     if (job && (job.status === 'queued' || job.status === 'running')) job.status = 'stopped';
+    this.withdraw(job);
+  }
+
+  /** The person's answer to a question the runner asked; its long poll returns it. */
+  answerQuestion(questionId: string, reply: string, selections?: string[]): void {
+    for (const job of this.jobs.values()) {
+      const question = job.questions.find((q) => q.questionId === questionId);
+      if (question && question.status === 'open') Object.assign(question, { status: 'answered', reply, ...(selections && { selections }) });
+    }
+  }
+
+  /** A job that ended takes its open questions with it. */
+  private withdraw(job: FakeJob | undefined): void {
+    for (const question of job?.questions ?? []) if (question.status === 'open') question.status = 'withdrawn';
   }
 
   /** The preferences the runner saved. */
@@ -294,6 +342,7 @@ export class FakeServer {
     if (job.status !== 'running') return { status: 409, json: { code: 'DESKTOP_JOB_NOT_RUNNING', params: { status: job.status } } };
     job.status = status;
     keep(job);
+    this.withdraw(job);
     return { json: { ...job.job, status } };
   }
 
@@ -393,12 +442,13 @@ export class FakeServer {
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
-    const path = (req.url ?? '/').split('?')[0];
+    const [path, search = ''] = (req.url ?? '/').split('?');
     const route = this.match(req.method ?? 'GET', path);
     const recorded: RecordedRequest = {
       method: req.method ?? 'GET',
       path,
       params: route?.params ?? {},
+      query: Object.fromEntries(new URLSearchParams(search)),
       headers: req.headers,
       body: Buffer.concat(chunks).toString('utf8'),
       at: Date.now(),

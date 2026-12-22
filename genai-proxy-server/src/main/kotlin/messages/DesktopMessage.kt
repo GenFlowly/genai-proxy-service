@@ -15,6 +15,8 @@ enum class DesktopMessage(
     DESKTOP_EVENTS_TOO_MANY("Send at most {max} events at a time."),
     DESKTOP_EVENT_TOO_LARGE("An event of a coding job can be at most {max} characters."),
     DESKTOP_FAIL_CODE_MISSING("Say why the coding job failed: the code is missing."),
+    DESKTOP_QUESTION_INVALID("A coding job's question needs a request id and a prompt of at most {max} characters, with at most {maxOptions} options."),
+    DESKTOP_QUESTION_WITHDRAWN("Coding job '{jobId}' no longer waits for an answer to this question."),
     DESKTOP_UNAVAILABLE("Coding jobs aren't available right now. Please try again."),
     DESKTOP_RELEASES_UNAVAILABLE("No Mac app release is available right now."),
     DESKTOP_UPDATE_REQUIRED("Unbiase Code {minimumVersion} or later is needed to run coding agents on this Mac. Update the app to continue."),

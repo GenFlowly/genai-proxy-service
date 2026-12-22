@@ -133,6 +133,7 @@ class DesktopVersionGateTest {
                 "POST /api/v1/desktop/runners", "POST $base/heartbeat", "GET $base/jobs/next", "GET $base/jobs/$jobId",
                 "POST $base/jobs/$jobId/events", "POST $base/jobs/$jobId/finish", "POST $base/jobs/$jobId/fail",
                 "POST $base/jobs/$jobId/start", "GET $base/jobs/$jobId/mcp/tools", "POST $base/jobs/$jobId/mcp/call",
+                "POST $base/jobs/$jobId/questions", "GET $base/jobs/$jobId/questions/$jobId",
             ),
             names,
         )

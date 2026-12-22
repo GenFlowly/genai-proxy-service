@@ -3,7 +3,7 @@ import Foundation
 /// A JSON value that keeps object key order. JSONDecoder and JSONSerialization both
 /// lose it, and the thinking box prints tool-call arguments in the order the model
 /// wrote them (`web_search(days=30, query="…", topic="general")`).
-indirect enum JSONValue {
+nonisolated indirect enum JSONValue {
     case null
     case bool(Bool)
     case number(String)
@@ -198,7 +198,7 @@ indirect enum JSONValue {
     }
 }
 
-extension JSONValue: Encodable {
+nonisolated extension JSONValue: Encodable {
     private struct DynamicKey: CodingKey {
         let stringValue: String
         var intValue: Int? { nil }
@@ -234,7 +234,7 @@ extension JSONValue: Encodable {
     }
 }
 
-extension JSONValue: Equatable {
+nonisolated extension JSONValue: Equatable {
     static func == (lhs: JSONValue, rhs: JSONValue) -> Bool {
         switch (lhs, rhs) {
         case (.null, .null): return true

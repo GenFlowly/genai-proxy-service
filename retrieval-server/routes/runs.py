@@ -171,6 +171,13 @@ async def resume_run(run_id: str, body: dict):
     st = await _status(run_id)
     if st is None:
         raise HTTPException(status_code=404, detail="run not found")
+    # A reply while a Coding agent step waits answers the coding agent's open question (UA-480);
+    # the step's own wait takes no replies.
+    if isinstance(body.get("reply"), str) and await coding_jobs.answer_question(
+            run_id, body.get("request_id") if isinstance(body.get("request_id"), str) else None,
+            body["reply"], body.get("selections") if isinstance(body.get("selections"), list) else None):
+        logger.info("Answered a coding question of run %s", run_id)
+        return {"run_id": run_id, "status": "resume_delivered"}
     try:
         await DBOS.send_async(run_id, body, topic="resume")
     except Exception:

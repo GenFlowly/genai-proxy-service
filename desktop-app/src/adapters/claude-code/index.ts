@@ -25,6 +25,14 @@ export const LEVEL_FLAGS: Record<PermissionLevel, string[]> = {
   edit_and_run: ['--tools', 'Read,Edit,Write,Glob,Grep,Bash', '--permission-mode', 'acceptEdits'],
 };
 
+/**
+ * With somewhere to send a question (StartOptions.ask), the person can be asked (UA-480): the
+ * AskUserQuestion tool exists, and the level that asked nothing asks through the prompt tool.
+ * acceptEdits already sends anything it doesn't accept to the prompt tool.
+ */
+export const ASK_TOOL_NAME = 'AskUserQuestion';
+const ASKING_MODE: Partial<Record<PermissionLevel, string>> = { read: 'default' };
+
 /** Tools a level lets run without asking, before the job's MCP servers are added. */
 const LEVEL_ALLOWED: Record<PermissionLevel, string[]> = { read: [], edit: [], edit_and_run: ['Bash'] };
 
@@ -217,11 +225,14 @@ export function createClaudeCodeAdapter(options: { isPackaged: boolean; passEnv?
     // The job's servers were chosen in our app, so their tools run without asking, at any level.
     const allowed = [...LEVEL_ALLOWED[start.level], ...reviewAllowed(start), ...servers.map((s) => `mcp__${s.name}`)];
     const skills = skillArgs(start);
+    const ask = start.ask && !start.review ? start.ask : undefined;
+    const mode = (ask && ASKING_MODE[start.level]) ?? flagsFor(start)[3];
     return [
     '-p', start.prompt,
     '--output-format', 'stream-json', '--verbose',
     ...ISOLATED,
-    '--tools', skills.tools, ...flagsFor(start).slice(2),
+    '--tools', ask ? `${skills.tools},${ASK_TOOL_NAME}` : skills.tools, '--permission-mode', mode,
+    ...(ask ? ['--permission-prompt-tool', `mcp__${ask.server}__${ask.tool}`] : []),
     ...skills.args,
     ...(allowed.length ? ['--allowedTools', allowed.join(',')] : []),
     ...(start.mcp && servers.length ? ['--mcp-config', path.join(start.mcp.dir, MCP_CONFIG_FILE)] : []),

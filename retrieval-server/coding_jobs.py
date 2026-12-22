@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 RUNNERS_TABLE = "coding_runners"
 JOBS_TABLE = "coding_jobs"
+QUESTIONS_TABLE = "coding_questions"
 
 # A runner without a heartbeat for this long is offline, and its jobs fail.
 OFFLINE_AFTER_SEC = 120
@@ -46,6 +47,10 @@ LOST_HANDOFF_SEC = 30
 _NOT_SENT = object()
 
 QUEUED, RUNNING, FINISHED, FAILED, STOPPED = "queued", "running", "finished", "failed", "stopped"
+# A question's states: asked and open, answered by the person, or withdrawn because the job ended.
+ANSWERED, WITHDRAWN = "answered", "withdrawn"
+# How often a runner's long poll for an answer looks again.
+_ANSWER_POLL_SEC = 0.5
 ENDED = frozenset({FINISHED, FAILED, STOPPED})
 _ALLOWED = {
     QUEUED: {RUNNING, FAILED, STOPPED},
@@ -114,6 +119,31 @@ _CREATE_STATEMENTS = (
     f"""
     CREATE INDEX IF NOT EXISTS {JOBS_TABLE}_run ON {JOBS_TABLE} (run_id)
     """,
+    # A question the coding agent asked the person mid-run (UA-480): the run shows it as its
+    # awaiting_input, the answer comes back through POST /runs/{id}/resume, and the runner polls
+    # for it. A job that ends withdraws what it still asked.
+    f"""
+    CREATE TABLE IF NOT EXISTS {QUESTIONS_TABLE} (
+        question_id  TEXT        PRIMARY KEY,
+        job_id       TEXT        NOT NULL,
+        customer_id  TEXT        NOT NULL,
+        run_id       TEXT        NOT NULL,
+        runner_id    TEXT        NOT NULL,
+        request_id   TEXT        NOT NULL,
+        request      JSONB       NOT NULL,
+        status       TEXT        NOT NULL,
+        reply        TEXT,
+        selections   JSONB,
+        asked_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+        answered_at  TIMESTAMPTZ
+    )
+    """,
+    f"""
+    CREATE INDEX IF NOT EXISTS {QUESTIONS_TABLE}_run_status ON {QUESTIONS_TABLE} (run_id, status, asked_at)
+    """,
+    f"""
+    CREATE INDEX IF NOT EXISTS {QUESTIONS_TABLE}_job ON {QUESTIONS_TABLE} (job_id)
+    """,
 )
 
 _pool = None
@@ -122,11 +152,26 @@ _notify_run: Optional[Callable[[str, dict], Awaitable[None]]] = None
 # Adds a batch's new events to the run, so the thinking panel shows them live. The Coding
 # agent step registers it (graph/nodes/coding_agent), since it owns the step's activity.
 _event_listener: Optional[Callable[[dict, list[dict]], Awaitable[None]]] = None
+# Puts a question in front of the person as the run's awaiting_input (durable_runtime registers it).
+_question_listener: Optional[Callable[[dict, dict], Awaitable[None]]] = None
 
 
 def set_event_listener(listener: Optional[Callable[[dict, list[dict]], Awaitable[None]]]) -> None:
     global _event_listener
     _event_listener = listener
+
+
+def set_question_listener(listener: Optional[Callable[[dict, dict], Awaitable[None]]]) -> None:
+    global _question_listener
+    _question_listener = listener
+
+
+async def publish_question(job: dict, request: dict) -> None:
+    if _question_listener is not None:
+        try:
+            await _question_listener(job, request)
+        except Exception:
+            logger.exception("Could not put job %s's question in front of the person (run %s)", job.get("jobId"), job.get("runId"))
 
 
 async def publish_events(job: dict, events: list[dict]) -> None:
@@ -483,6 +528,110 @@ async def accept_events(customer_id: str, runner_id: str, job_id: str, events: l
     return job_view(updated), fresh
 
 
+def phase_event(phase: str) -> dict:
+    """A step.coding event the server makes, not the CLI: `claimed` when the Mac took the job,
+    `started` when the person approved the run. Their seq keeps them before the runner's events."""
+    return {"type": "phase", "phase": phase, "seq": -1 if phase == "claimed" else 0}
+
+
+def question_view(row: dict) -> dict:
+    return {"questionId": row["question_id"], "requestId": row["request_id"], "status": row["status"],
+            "reply": row["reply"], "selections": row["selections"]}
+
+
+async def _running_job(customer_id: str, runner_id: str, job_id: str) -> dict:
+    row = await get_job(customer_id, job_id, runner_id)
+    if row is None:
+        raise JobNotFound(job_id)
+    if row["status"] != RUNNING:
+        raise JobNotRunning(row["status"])
+    return row
+
+
+async def ask_question(customer_id: str, runner_id: str, job_id: str, request: dict) -> tuple[dict, dict]:
+    """The coding agent asked the person something: keeps the question open on the job and
+    returns the job and the question, for the caller to put in front of the person."""
+    row = await _running_job(customer_id, runner_id, job_id)
+    request = without_nul(request)
+    question_id = f"cq_{uuid.uuid4().hex[:24]}"
+    async with _pool.connection() as conn:
+        cur = await conn.execute(
+            f"""
+            INSERT INTO {QUESTIONS_TABLE} (question_id, job_id, customer_id, run_id, runner_id, request_id, request, status)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING *
+            """,
+            (question_id, job_id, customer_id, row["run_id"], runner_id, str(request.get("request_id") or question_id),
+             Json(request), QUEUED),
+        )
+        question = await cur.fetchone()
+    return job_view(row), question_view(question)
+
+
+async def start_job(customer_id: str, runner_id: str, job_id: str) -> dict:
+    """The person approved the run on the Mac and the CLI is starting."""
+    return job_view(await _running_job(customer_id, runner_id, job_id))
+
+
+async def answer_question(run_id: str, request_id: Optional[str], reply: str,
+                          selections: Optional[list] = None) -> bool:
+    """The person's answer, from POST /runs/{id}/resume: goes to the run's open question with
+    that request_id, or its newest open one when the answer names none. False when the run has
+    no open question, so the answer is for the run itself."""
+    async with _pool.connection() as conn:
+        cur = await conn.execute(
+            f"""
+            UPDATE {QUESTIONS_TABLE} SET status = %s, reply = %s, selections = %s, answered_at = now()
+            WHERE question_id = (
+                SELECT question_id FROM {QUESTIONS_TABLE}
+                WHERE run_id = %s AND status = %s AND (%s::text IS NULL OR request_id = %s)
+                ORDER BY asked_at DESC
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+            )
+            RETURNING question_id
+            """,
+            (ANSWERED, without_nul(reply), Json(without_nul(selections)) if selections is not None else None,
+             run_id, QUEUED, request_id, request_id),
+        )
+        return await cur.fetchone() is not None
+
+
+async def get_question(customer_id: str, runner_id: str, job_id: str, question_id: str) -> Optional[dict]:
+    async with _pool.connection() as conn:
+        cur = await conn.execute(
+            f"SELECT * FROM {QUESTIONS_TABLE} WHERE question_id = %s AND job_id = %s AND customer_id = %s AND runner_id = %s",
+            (question_id, job_id, customer_id, runner_id),
+        )
+        row = await cur.fetchone()
+        return question_view(row) if row else None
+
+
+async def wait_for_answer(customer_id: str, runner_id: str, job_id: str, question_id: str, wait_sec: float,
+                          poll_sec: float = _ANSWER_POLL_SEC) -> Optional[dict]:
+    """Long poll: the question as soon as it is answered or withdrawn, else as it stands after
+    wait_sec (still queued); None when there is no such question for this runner's job."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + max(0.0, wait_sec)
+    while True:
+        question = await get_question(customer_id, runner_id, job_id, question_id)
+        if question is None or question["status"] != QUEUED:
+            return question
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return question
+        await asyncio.sleep(min(poll_sec, remaining))
+
+
+async def _withdraw_questions(where: str, params: tuple) -> int:
+    async with _pool.connection() as conn:
+        cur = await conn.execute(
+            f"UPDATE {QUESTIONS_TABLE} SET status = %s, answered_at = now() WHERE status = %s AND {where}",
+            (WITHDRAWN, QUEUED, *params),
+        )
+        return cur.rowcount
+
+
 def without_nul(value):
     """The value with every NUL character in its text replaced by U+FFFD. Postgres can't store
     NUL in text or jsonb, and a CLI's output (a binary file, a command's bytes) may carry one."""
@@ -517,6 +666,7 @@ async def _end(customer_id: str, job_id: str, target: str, runner_id: Optional[s
     if updated is None:
         current = await get_job(customer_id, job_id)
         raise InvalidTransition(current["status"] if current else "missing", target)
+    await _withdraw_questions("job_id = %s", (job_id,))
     return updated
 
 
@@ -558,7 +708,10 @@ async def stop_run_jobs(run_id: str) -> list[str]:
             """,
             (STOPPED, run_id, QUEUED, RUNNING),
         )
-        return [row["job_id"] for row in await cur.fetchall()]
+        stopped = [row["job_id"] for row in await cur.fetchall()]
+    if stopped:
+        await _withdraw_questions("run_id = %s", (run_id,))
+    return stopped
 
 
 async def delete_conversation_jobs(conversation_ids: list[str]) -> int:
@@ -596,6 +749,9 @@ async def _delete_jobs(where: str, params: tuple) -> int:
     async with _pool.connection() as conn:
         cur = await conn.execute(f"DELETE FROM {JOBS_TABLE} WHERE {where} RETURNING job_id, run_id, status", params)
         rows = await cur.fetchall()
+    if rows:
+        async with _pool.connection() as conn:
+            await conn.execute(f"DELETE FROM {QUESTIONS_TABLE} WHERE job_id = ANY(%s)", ([row["job_id"] for row in rows],))
     for row in rows:
         if row["status"] not in ENDED:
             await _notify(row, {"coding_job": row["job_id"], "status": STOPPED, "code": STOPPED_CODE})

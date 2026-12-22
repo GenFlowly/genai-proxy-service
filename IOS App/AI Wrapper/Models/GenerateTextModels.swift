@@ -78,6 +78,9 @@ struct GenerateTextStreamRequest: Codable {
     /// How many vendor responses the turn has (one stream request each). Memory learns
     /// once per turn, from all of them, after the last one.
     var turnResponseCount: Int?
+    /// A test run from the agent editor: runs the agent's draft (else its committed version),
+    /// keeps the run with the agent, and saves no conversation or memory.
+    var testRun: Bool?
 }
 
 struct GenerateTextResponse: Codable {
