@@ -5,6 +5,8 @@ const API_PREFIX = '/api/v1';
 
 export const endpoints = {
     onboardCustomer: `${BASE}${API_PREFIX}/onboard`,
+    // 302 to the latest Mac app DMG; answers 404 until a release has been published.
+    desktopDownload: `${BASE}${API_PREFIX}/desktop/releases/download`,
     storeCustomerVendorApiKey: `${BASE}${API_PREFIX}/store-api-key`,
     storeCustomerVendorConfig: `${BASE}${API_PREFIX}/store-vendor-config`,
     getEmbeddingKeys: `${BASE}${API_PREFIX}/embedding-keys`,
