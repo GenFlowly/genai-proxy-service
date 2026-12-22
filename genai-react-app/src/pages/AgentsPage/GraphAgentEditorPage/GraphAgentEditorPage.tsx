@@ -33,6 +33,7 @@ import {
     renderAgentSpec,
 } from '../../../services/agentSpecService'
 import { useProviderCatalog } from '../../../hooks/queries/useProviderCatalog'
+import { useOwnTools } from '../../../hooks/queries/useOwnTools'
 import { getTextGenerationModels } from '../../../services/getTextGenerationModelsService'
 import { AGENT_EDITOR_MIN_WIDTH } from '../../../constants/breakpoints'
 import { AIVendor, catalogIdFor } from '../../../constants/vendors'
@@ -241,6 +242,8 @@ export default function GraphAgentEditorPage() {
     const [readableKeys, setReadableKeys] = useState<AgentValidationResponse['readableKeys'] | undefined>(undefined)
     const [helpers, setHelpers] = useState<LibraryHelper[]>([])
     const { data: providerCatalog } = useProviderCatalog()
+    // The account's own tools for the Tools tab; until they load, a step's own tools read as not available
+    const { data: ownTools } = useOwnTools()
     const [loadError, setLoadError] = useState<string | null>(null)
     const [instructions, setInstructions] = useState<InstructionOption[]>([])
     const [saving, setSaving] = useState(false)
@@ -902,6 +905,7 @@ export default function GraphAgentEditorPage() {
                         onRefreshInstructions={refreshInstructions}
                         readableKeys={readableKeys}
                         helperLibrary={helperLibrary}
+                        ownTools={ownTools}
                         specApi={specApi}
                         tryIt={
                             <AgentTryIt
