@@ -4,11 +4,10 @@ import { MemoryRouter, useLocation } from 'react-router'
 import '@testing-library/jest-dom'
 import { L1Menu } from '../../../../components/sections/L1Menu/L1Menu'
 import { useAuth } from '../../../../context/AuthContext'
-import { useConversation } from '../../../../context/ConversationContext'
 import { useLayout } from '../../../../context/LayoutContext'
+import { rememberConversationPath } from '../../../../hooks/lastConversationPath'
 
 jest.mock('../../../../context/AuthContext', () => ({ useAuth: jest.fn() }))
-jest.mock('../../../../context/ConversationContext', () => ({ useConversation: jest.fn() }))
 jest.mock('../../../../context/LayoutContext', () => ({ useLayout: jest.fn() }))
 jest.mock('../../../../components/common/ThemeToggle/ThemeToggle', () => ({
     __esModule: true,
@@ -50,7 +49,7 @@ describe('L1Menu', () => {
     beforeEach(() => {
         jest.clearAllMocks()
         ;(useAuth as jest.Mock).mockReturnValue(signedOut)
-        ;(useConversation as jest.Mock).mockReturnValue({ conversationId: null })
+        sessionStorage.clear()
         ;(useLayout as jest.Mock).mockReturnValue({ setLeftSidebarExpanded: mockSetLeftSidebarExpanded })
     })
 
@@ -143,8 +142,8 @@ describe('L1Menu', () => {
             expect(mockSetLeftSidebarExpanded).toHaveBeenCalledWith(false)
         })
 
-        test('picking Chat with a conversation open returns to it', () => {
-            ;(useConversation as jest.Mock).mockReturnValue({ conversationId: 'abc' })
+        test('picking Chat returns to the chat last open there', () => {
+            rememberConversationPath('chat', 'abc')
             renderMenu()
 
             fireEvent.click(screen.getByTestId('l1-menu-item-chat'))
@@ -152,8 +151,8 @@ describe('L1Menu', () => {
             expect(screen.getByTestId('location')).toHaveTextContent('/chat/abc {"openMobileMenu":true}')
         })
 
-        test('picking Chat with a Build conversation open starts a new chat', () => {
-            ;(useConversation as jest.Mock).mockReturnValue({ conversationId: 'abc', conversationSpace: 'build' })
+        test('picking Chat with only a Build conversation remembered starts a new chat', () => {
+            rememberConversationPath('build', 'abc')
             renderMenu()
 
             fireEvent.click(screen.getByTestId('l1-menu-item-chat'))
@@ -186,17 +185,18 @@ describe('L1Menu', () => {
                 expect(screen.getByTestId('location')).toHaveTextContent('/build {"openMobileMenu":true}')
             })
 
-            test('picking Build with a Build conversation open returns to it', () => {
-                ;(useConversation as jest.Mock).mockReturnValue({ conversationId: 'abc', conversationSpace: 'build' })
-                renderMenu()
+            test('picking Build returns to the build conversation last open there', () => {
+                rememberConversationPath('chat', 'xyz')
+                rememberConversationPath('build', 'abc')
+                renderMenu({ pathname: '/chat/xyz', state: { appMenu: true } })
 
                 fireEvent.click(screen.getByTestId('l1-menu-item-build'))
 
                 expect(screen.getByTestId('location')).toHaveTextContent('/build/abc {"openMobileMenu":true}')
             })
 
-            test('picking Build with a Chat conversation open starts a new build chat', () => {
-                ;(useConversation as jest.Mock).mockReturnValue({ conversationId: 'abc', conversationSpace: 'chat' })
+            test('picking Build with only a Chat conversation remembered starts a new build chat', () => {
+                rememberConversationPath('chat', 'abc')
                 renderMenu()
 
                 fireEvent.click(screen.getByTestId('l1-menu-item-build'))

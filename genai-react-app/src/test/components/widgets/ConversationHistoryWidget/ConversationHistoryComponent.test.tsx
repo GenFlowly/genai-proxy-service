@@ -90,6 +90,7 @@ describe('ConversationHistoryComponent', () => {
         jest.clearAllMocks()
         mockPathname = '/chat'
         clearHistoryCache() // The module-level SWR cache must not leak between tests
+        sessionStorage.clear()
         setupMocks()
         mockGetCustomerConversations.mockResolvedValue({
             conversations: defaultConversations,
@@ -589,6 +590,9 @@ describe('ConversationHistoryComponent', () => {
     test('does not navigate away if the deleted conversation is not the active one', async () => {
         setupMocks({ conversationId: 'conv-2', conversationTitle: null, activeId: 'conv-2' })
         ;(deleteConversation as jest.Mock).mockResolvedValue(undefined)
+        // Chat's link would still come back to it
+        sessionStorage.setItem('unbiase:lastConversationPath:chat', '/chat/conv-1')
+        sessionStorage.setItem('unbiase:lastConversationPath:build', '/build/b-1')
 
         render(<ConversationHistoryComponent />)
 
@@ -609,6 +613,8 @@ describe('ConversationHistoryComponent', () => {
         })
 
         expect(mockNavigate).not.toHaveBeenCalledWith('/')
+        expect(sessionStorage.getItem('unbiase:lastConversationPath:chat')).toBeNull()
+        expect(sessionStorage.getItem('unbiase:lastConversationPath:build')).toBe('/build/b-1')
     })
 
     test('nothing is deleted until the user confirms, and cancel closes the dialog', async () => {
@@ -632,6 +638,7 @@ describe('ConversationHistoryComponent', () => {
 
     test('a failed delete keeps the conversation and the dialog, and says so', async () => {
         ;(deleteConversation as jest.Mock).mockRejectedValue(new Error('Failed to delete conversation: Bad Gateway'))
+        sessionStorage.setItem('unbiase:lastConversationPath:chat', '/chat/conv-1')
 
         render(<ConversationHistoryComponent />)
 
@@ -648,6 +655,7 @@ describe('ConversationHistoryComponent', () => {
         })
         expect(screen.getByTestId('conv-history-item-conv-1')).toBeInTheDocument()
         expect(mockNavigate).not.toHaveBeenCalledWith('/chat')
+        expect(sessionStorage.getItem('unbiase:lastConversationPath:chat')).toBe('/chat/conv-1')
     })
 
     describe('pinned conversations', () => {

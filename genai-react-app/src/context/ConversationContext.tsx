@@ -29,6 +29,7 @@ import { forkConversation as forkConversationApi, markConversationRead } from '.
 import { CONVERSATION_FORKED_EVENT, CONVERSATION_LIST_CHANGED_EVENT, ConversationListChange } from '../constants/events'
 import { Space } from '../models/conversationHistory.models'
 import { spaceOf, spacePath } from '../hooks/useSpace'
+import { forgetConversationPath } from '../hooks/lastConversationPath'
 import { effectiveSpaceAgentId, spaceAgents } from '../hooks/useSpaceAgents'
 import { customerAgentsCache } from '../services/defaultsCacheService'
 import { isDesktopApp } from '../utils/desktopApp'
@@ -509,6 +510,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 // below, so it never renders there.
                 const onOtherPage = loadedSpace !== spaceRef.current
                     && pathnameRef.current === spacePath(spaceRef.current, data.conversationId)
+                // The page showed none of its own: its Chat or Build link opens a new chat
+                if (onOtherPage) forgetConversationPath(spaceRef.current)
                 if (onOtherPage && isDesktopApp(navigator.userAgent)) {
                     navigate(spacePath(loadedSpace, data.conversationId), { replace: true })
                 }

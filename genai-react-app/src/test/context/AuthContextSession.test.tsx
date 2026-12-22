@@ -198,12 +198,18 @@ describe('AuthContext session handling', () => {
         renderWithProvider()
         await waitFor(() => expect(screen.getByTestId('loading')).toHaveTextContent('READY'))
 
+        sessionStorage.setItem('unbiase:lastConversationPath:chat', '/chat/c-1')
+        sessionStorage.setItem('unbiase:lastConversationPath:build', '/build/b-1')
+
         fireEvent.click(screen.getByTestId('logout-full'))
 
         expect(mockAuth0Logout).toHaveBeenCalledWith({
             logoutParams: { returnTo: 'http://localhost' },
         })
         expect(localStorage.getItem('customerId')).toBeNull()
+        // The next account in this tab doesn't land on this one's conversations
+        expect(sessionStorage.getItem('unbiase:lastConversationPath:chat')).toBeNull()
+        expect(sessionStorage.getItem('unbiase:lastConversationPath:build')).toBeNull()
     })
 
     test('local-only logout suppresses the redirect', async () => {

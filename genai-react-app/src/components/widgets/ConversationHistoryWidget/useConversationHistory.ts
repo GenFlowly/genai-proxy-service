@@ -21,6 +21,7 @@ import {
 import { ConversationSummary, ForkConversationResponse, Project, Space } from '../../../models/conversationHistory.models'
 import { CONVERSATION_FORKED_EVENT, CONVERSATION_LIST_CHANGED_EVENT, ConversationListChange } from '../../../constants/events'
 import { spacePath } from '../../../hooks/useSpace'
+import { forgetConversation } from '../../../hooks/lastConversationPath'
 import {
     loadHistoryCache,
     saveHistoryCache,
@@ -478,6 +479,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
         try {
             const token = await getAccessTokenSilently()
             await deleteConversation(token, convId)
+            forgetConversation(convId)
             setItems(prev => prev.filter(c => c.conversationId !== convId))
             setPinned(prev => prev.filter(c => c.conversationId !== convId))
             removeFromProjectItems(convId)

@@ -74,6 +74,33 @@ test.describe('Mac app shell, CI mode', () => {
     expect(server.requestsTo('/chat')).toHaveLength(1);
   });
 
+  test('Go → Chat and Go → Build go back to the conversation the page remembers for each (UA-341)', async () => {
+    server.route('GET /chat', () => ({ html: appPage('Chat') }));
+    launched = await launchApp({ startUrl: `${server.url}/chat` });
+    const { app, window } = launched;
+    await expect(window).toHaveTitle('Chat');
+    const before = await loadedAt(window);
+    // As the web app keeps them, per tab; the Build one here is Chat's, so it isn't followed.
+    await window.evaluate(() => {
+      sessionStorage.setItem('unbiase:lastConversationPath:chat', '/chat/C1');
+      sessionStorage.setItem('unbiase:lastConversationPath:build', '/chat/C1');
+    });
+
+    await clickMenuItem(app, 'go-build');
+    await expect(window).toHaveTitle('/build');
+    await clickMenuItem(app, 'go-chat');
+    await expect(window).toHaveTitle('/chat/C1');
+    expect(window.url()).toBe(`${server.url}/chat/C1`);
+    expect(await loadedAt(window)).toBe(before);
+    expect(server.requestsTo('/chat/C1')).toEqual([]);
+
+    await window.evaluate(() => sessionStorage.setItem('unbiase:lastConversationPath:build', '/build/B1'));
+    await clickMenuItem(app, 'go-build');
+    await expect(window).toHaveTitle('/build/B1');
+    expect(await loadedAt(window)).toBe(before);
+    expect(await pageGlobals(window)).toEqual(['undefined', 'undefined', 'undefined', 'undefined']);
+  });
+
   test("Go loads the page when the window isn't on the web app, such as the error page", async () => {
     const { url, port } = server;
     await server.stop();

@@ -18,6 +18,7 @@ import { StoreCustomerVectorDBConfigResponse } from '../models/storeCustomerVect
 import { clearHistoryCache } from '../components/widgets/ConversationHistoryWidget/historyCache'
 import { memoriesCache } from '../services/memoriesService'
 import { clearRecentInstructionsCache } from '../components/common/InstructionPickerModal/recentInstructionsCache'
+import { forgetAllConversationPaths } from '../hooks/lastConversationPath'
 import { customerKey } from '../utils/storageKeys'
 import { queryClient } from '../queryClient'
 import {
@@ -124,6 +125,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         clearHistoryCache()
         memoriesCache.clear()
         clearRecentInstructionsCache()
+        // The departing account's conversations, which Chat and Build link back to in this tab
+        forgetAllConversationPaths()
         try {
             localStorage.clear()
         } catch (e) {

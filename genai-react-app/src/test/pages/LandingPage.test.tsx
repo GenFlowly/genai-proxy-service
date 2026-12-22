@@ -26,6 +26,7 @@ const mockResetConversation = jest.fn();
 jest.mock('../../context/ConversationContext', () => ({
     useConversation: () => ({
         conversationId: global.mockContextId, // Dynamic mock based on global var for test setup
+        conversationSpace: global.mockContextSpace,
         conversationTitle: global.mockContextId ? 'Trip to Kyoto' : null,
         loadConversation: mockLoadConversation,
         resetConversation: mockResetConversation,
@@ -48,6 +49,8 @@ describe('LandingPage Routing Logic', () => {
         mockLoadConversation.mockClear();
         mockResetConversation.mockClear();
         global.mockContextId = null;
+        global.mockContextSpace = null;
+        sessionStorage.clear();
 
         mockGetPageConfig.mockReturnValue({
             pageId: 'CHAT_PAGE',
@@ -199,6 +202,63 @@ describe('LandingPage Routing Logic', () => {
         });
     });
 
+    describe("the conversation Chat's and Build's links come back to", () => {
+        const renderAt = (path: string) => render(
+            <MemoryRouter initialEntries={[path]}>
+                <Routes>
+                    <Route path="/chat" element={<LandingPage />} />
+                    <Route path="/chat/:conversationId" element={<LandingPage />} />
+                    <Route path="/build" element={<LandingPage />} />
+                    <Route path="/build/:conversationId" element={<LandingPage />} />
+                </Routes>
+            </MemoryRouter>
+        );
+        const remembered = (space: string) => sessionStorage.getItem(`unbiase:lastConversationPath:${space}`);
+
+        test.each([
+            ['chat', '/chat/123'],
+            ['build', '/build/123'],
+        ])('a %s conversation loaded on its page is remembered for that space', (space, path) => {
+            global.mockContextId = '123';
+            global.mockContextSpace = space as 'chat' | 'build';
+            renderAt(path);
+
+            expect(remembered(space)).toBe(path);
+            expect(remembered(space === 'chat' ? 'build' : 'chat')).toBeNull();
+        });
+
+        test('not before it has loaded', () => {
+            global.mockContextId = '999';
+            global.mockContextSpace = 'chat';
+            renderAt('/chat/123');
+
+            expect(remembered('chat')).toBeNull();
+        });
+
+        test("a build conversation shown under /chat isn't Chat's", () => {
+            global.mockContextId = '123';
+            global.mockContextSpace = 'build';
+            renderAt('/chat/123');
+
+            expect(remembered('chat')).toBeNull();
+            expect(remembered('build')).toBeNull();
+        });
+
+        test.each([
+            ['chat', '/chat'],
+            ['chat', '/chat/'],
+            ['build', '/build'],
+        ])("the bare page is a new chat: %s's is forgotten, the other space's kept", (space, path) => {
+            sessionStorage.setItem('unbiase:lastConversationPath:chat', '/chat/c-1');
+            sessionStorage.setItem('unbiase:lastConversationPath:build', '/build/b-1');
+            renderAt(path);
+
+            expect(remembered(space)).toBeNull();
+            const other = space === 'chat' ? 'build' : 'chat';
+            expect(remembered(other)).toBe(other === 'chat' ? '/chat/c-1' : '/build/b-1');
+        });
+    });
+
     describe('on Build', () => {
         const renderBuild = (path = '/build') => render(
             <MemoryRouter initialEntries={[path]}>
@@ -257,4 +317,5 @@ describe('LandingPage Routing Logic', () => {
 // Helper for dynamic mocking
 declare global {
     var mockContextId: string | null;
+    var mockContextSpace: 'chat' | 'build' | null;
 }

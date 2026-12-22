@@ -19,12 +19,22 @@ describe('pageUrl', () => {
 });
 
 describe('inPlaceScript', () => {
-  /** Runs the script against a stand-in for the page's globals, returning its value and what it did. */
-  function run(path: string) {
-    const page = { history: { pushState: jest.fn() }, dispatchEvent: jest.fn(), PopStateEvent: class { constructor(readonly type: string) {} } };
+  /**
+   * Runs the script against a stand-in for the page's globals, its sessionStorage holding `stored`,
+   * returning its value, what it did, and the page's globals after.
+   */
+  function run(path: string, stored: Record<string, unknown> = {}, sessionStorage: { getItem: jest.Mock } = { getItem: jest.fn((key: string) => stored[key] ?? null) }) {
+    const page = {
+      history: { pushState: jest.fn() },
+      dispatchEvent: jest.fn(),
+      PopStateEvent: class { constructor(readonly type: string) {} },
+      sessionStorage,
+    };
     const value: unknown = vm.runInNewContext(inPlaceScript(path), page);
-    return { value, pushState: page.history.pushState, dispatchEvent: page.dispatchEvent };
+    return { value, pushState: page.history.pushState, dispatchEvent: page.dispatchEvent, getItem: sessionStorage.getItem, globals: Object.keys(page) };
   }
+  const CHAT_KEY = 'unbiase:lastConversationPath:chat';
+  const BUILD_KEY = 'unbiase:lastConversationPath:build';
 
   it('pushes the path and tells the router, and gives nothing back', () => {
     const { value, pushState, dispatchEvent } = run('/build');
@@ -36,6 +46,61 @@ describe('inPlaceScript', () => {
   it('passes the path as a string literal, never as code', () => {
     const path = "/x'); alert(1); ('\"</script>\u2028";
     expect(run(path).pushState).toHaveBeenCalledWith({}, '', path);
+  });
+
+  it.each([
+    ['/chat', { [CHAT_KEY]: '/chat/C1', [BUILD_KEY]: '/build/B1' }, '/chat/C1'],
+    ['/build', { [CHAT_KEY]: '/chat/C1', [BUILD_KEY]: '/build/B1' }, '/build/B1'],
+    ['/chat', { [BUILD_KEY]: '/build/B1' }, '/chat'],
+    ['/build', {}, '/build'],
+  ])('%s goes back to the conversation the page remembers for it (%j)', (path, stored, pushed) => {
+    const { value, pushState, dispatchEvent, globals } = run(path, stored);
+    expect(pushState).toHaveBeenCalledWith({}, '', pushed);
+    expect(dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'popstate' }));
+    expect(value).toBeUndefined();
+    // Nothing of the script's is left on the page.
+    expect(globals).toEqual(['history', 'dispatchEvent', 'PopStateEvent', 'sessionStorage']);
+  });
+
+  it.each([
+    ['the other space', '/build', '/chat/C1'],
+    ['the other space', '/chat', '/build/B1'],
+    ['a bare page', '/chat', '/chat/'],
+    ['a deeper path', '/chat', '/chat/C1/edit'],
+    ['a query', '/chat', '/chat/C1?x=1'],
+    ['a fragment', '/build', '/build/B1#x'],
+    ['another origin', '/chat', 'https://example.com/chat/C1'],
+    ['a protocol-relative URL', '/chat', '//example.com/chat/C1'],
+    ['a script', '/chat', 'javascript:alert(1)//chat/C1'],
+    ['a path with it in the middle', '/build', '/x/build/B1'],
+    ['a number', '/chat', 42],
+    ['an object', '/chat', { toString: () => '/chat/C1' }],
+  ])('ignores %s in the remembered value (%s, %j)', (_name, path, value) => {
+    const key = path === '/chat' ? CHAT_KEY : BUILD_KEY;
+    expect(run(path, { [key]: value }).pushState).toHaveBeenCalledWith({}, '', path);
+  });
+
+  it('opens the bare page when the page keeps its storage to itself', () => {
+    const { pushState } = run('/chat', {}, { getItem: jest.fn(() => { throw new Error('SecurityError'); }) });
+    expect(pushState).toHaveBeenCalledWith({}, '', '/chat');
+  });
+
+  it.each(['/memory', '/agents', '/chat/C2', '/build/B2'])('reads nothing remembered for %s', (path) => {
+    const { pushState, getItem } = run(path, { [CHAT_KEY]: '/chat/C1', [BUILD_KEY]: '/build/B1' });
+    expect(pushState).toHaveBeenCalledWith({}, '', path);
+    expect(getItem).not.toHaveBeenCalled();
+  });
+
+  it('puts the remembered key and pattern in as string literals', () => {
+    expect(inPlaceScript('/chat')).toContain(JSON.stringify(CHAT_KEY));
+    expect(inPlaceScript('/build')).toContain(JSON.stringify('^/build/[^/?#]+$'));
+    expect(inPlaceScript('/memory')).toBe(`history.pushState({}, '', "/memory"); dispatchEvent(new PopStateEvent('popstate')); void 0;`);
+  });
+
+  it.each(['constructor', '__proto__'])('reads nothing remembered for %s, an Object property', (path) => {
+    const { pushState, getItem } = run(path);
+    expect(pushState).toHaveBeenCalledWith({}, '', path);
+    expect(getItem).not.toHaveBeenCalled();
   });
 });
 

@@ -16,11 +16,25 @@ export function pageUrl(path: string, startUrl: string): string {
 }
 
 /**
- * Changes the web app's page without a reload: its router follows popstate. The path goes in as a
- * JSON string literal, and the script's value is undefined, so nothing of the page comes back.
+ * Chat and Build go back to the conversation last open there: the web app keeps it per tab in
+ * sessionStorage, as /chat/<id> or /build/<id> (UA-341). A bare /chat or /build starts a new chat.
+ */
+const REMEMBERED_CONVERSATION: Readonly<Record<string, { key: string; pattern: string }>> = {
+  '/chat': { key: 'unbiase:lastConversationPath:chat', pattern: '^/chat/[^/?#]+$' },
+  '/build': { key: 'unbiase:lastConversationPath:build', pattern: '^/build/[^/?#]+$' },
+};
+
+/**
+ * Changes the web app's page without a reload: its router follows popstate. For Chat and Build the
+ * page's remembered conversation is read and checked inside the page. Every literal goes in as a JSON
+ * string, and the script's value is undefined, so nothing of the page comes back.
  */
 export function inPlaceScript(path: string): string {
-  return `history.pushState({}, '', ${JSON.stringify(path)}); dispatchEvent(new PopStateEvent('popstate')); void 0;`;
+  const remembered = Object.hasOwn(REMEMBERED_CONVERSATION, path) ? REMEMBERED_CONVERSATION[path] : undefined;
+  const target = remembered
+    ? `(function () { try { var p = sessionStorage.getItem(${JSON.stringify(remembered.key)}); if (typeof p === 'string' && new RegExp(${JSON.stringify(remembered.pattern)}).test(p)) return p; } catch (e) {} return ${JSON.stringify(path)}; })()`
+    : JSON.stringify(path);
+  return `history.pushState({}, '', ${target}); dispatchEvent(new PopStateEvent('popstate')); void 0;`;
 }
 
 /**

@@ -197,6 +197,7 @@ describe('ConversationContext on Build', () => {
     describe('a conversation opened on the other space\'s page', () => {
         const MAC_APP = 'Mozilla/5.0 Chrome/156.0.0.0 Safari/537.36 GenflowlyDesktop/0.1.0 runner/7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
         let userAgent: jest.SpyInstance | undefined;
+        beforeEach(() => sessionStorage.clear());
         afterEach(() => userAgent?.mockRestore());
         const inMacApp = () => {
             userAgent = jest.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(MAC_APP);
@@ -223,6 +224,29 @@ describe('ConversationContext on Build', () => {
             expect(getByTestId('navigation')).toHaveTextContent('REPLACE');
             expect(getByTestId('space')).toHaveTextContent('build');
             expect(getByTestId('blocks')).toHaveTextContent('1');
+        });
+
+        test("it is no longer the conversation the page's Chat or Build link comes back to", async () => {
+            inMacApp();
+            sessionStorage.setItem('unbiase:lastConversationPath:chat', '/chat/c-1');
+            sessionStorage.setItem('unbiase:lastConversationPath:build', '/build/b-1');
+            loaded({ space: 'build' });
+            const { getByTestId } = renderAt('/chat/c-9');
+
+            await act(async () => { getByTestId('load').click(); });
+
+            expect(sessionStorage.getItem('unbiase:lastConversationPath:chat')).toBeNull();
+            expect(sessionStorage.getItem('unbiase:lastConversationPath:build')).toBe('/build/b-1');
+        });
+
+        test('one on its own page keeps what is remembered', async () => {
+            sessionStorage.setItem('unbiase:lastConversationPath:chat', '/chat/c-1');
+            loaded({ space: 'chat' });
+            const { getByTestId } = renderAt('/chat/c-9');
+
+            await act(async () => { getByTestId('load').click(); });
+
+            expect(sessionStorage.getItem('unbiase:lastConversationPath:chat')).toBe('/chat/c-1');
         });
 
         test('in the Mac app, /build/:id of a chat conversation becomes /chat/:id', async () => {
@@ -259,12 +283,14 @@ describe('ConversationContext on Build', () => {
         });
 
         test('in a browser, a build conversation stays put with its content withheld, until New Chat', async () => {
+            sessionStorage.setItem('unbiase:lastConversationPath:chat', '/chat/c-1');
             loaded({ space: 'build', contentWithheld: true, blocks: [] });
             const { getByTestId } = renderAt('/chat/c-9');
 
             await act(async () => { getByTestId('load').click(); });
 
             expect(getByTestId('path')).toHaveTextContent(/^\/chat\/c-9$/);
+            expect(sessionStorage.getItem('unbiase:lastConversationPath:chat')).toBeNull();
             expect(getByTestId('withheld')).toHaveTextContent('true');
             expect(getByTestId('space')).toHaveTextContent('build');
             expect(getByTestId('blocks')).toHaveTextContent('0');

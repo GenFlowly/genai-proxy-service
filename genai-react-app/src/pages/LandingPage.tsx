@@ -13,6 +13,7 @@ import { getPageConfig } from '../config/PageWidgetConfig'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { useResponsiveBreakpoints } from '../hooks/useResponsiveBreakpoints'
 import { spacePath, useSpace } from '../hooks/useSpace'
+import { forgetConversationPath, rememberConversationPath } from '../hooks/lastConversationPath'
 
 function LandingPageContent() {
     const { t } = useTranslation()
@@ -53,9 +54,12 @@ function LandingPageContent() {
 export default function LandingPage() {
     const { conversationId: routeId } = useParams<{ conversationId: string }>()
     const space = useSpace()
-    const { loadConversation, conversationId: contextId, resetConversation } = useConversation()
+    const { loadConversation, conversationId: contextId, conversationSpace, resetConversation } = useConversation()
     const location = useLocation()
     const { isNarrow } = useResponsiveBreakpoints()
+    // The bare /chat or /build page (not a navigation in between): a new chat
+    const base = spacePath(space)
+    const isBasePage = location.pathname === base || location.pathname === `${base}/`
 
     // 📱 The app never scrolls the window (each page scrolls internally),
     // but iOS Safari force-scrolls the window when the keyboard opens, and
@@ -90,16 +94,21 @@ export default function LandingPage() {
                 if (!location.pathname.includes(routeId)) return
                 loadConversation(routeId)
             }
-        } else {
+        } else if (contextId && isBasePage) {
             // If URL has NO ID (New Chat) but context has an ID, reset it
-            // Only reset if we are explicitly on the bare /chat or /build page (not during navigation transition)
-            const base = spacePath(space)
-            const isBasePage = location.pathname === base || location.pathname === `${base}/`
-            if (contextId && isBasePage) {
-                resetConversation()
-            }
+            resetConversation()
         }
-    }, [routeId, contextId, loadConversation, resetConversation, location.pathname, space])
+    }, [routeId, contextId, loadConversation, resetConversation, location.pathname, isBasePage])
+
+    // The space's Chat or Build link comes back to the conversation shown here once it has
+    // loaded as one of the space's own; the bare page is a new chat, with nothing to come back to.
+    useEffect(() => {
+        if (!routeId) {
+            if (isBasePage) forgetConversationPath(space)
+        } else if (routeId === contextId && conversationSpace === space) {
+            rememberConversationPath(space, routeId)
+        }
+    }, [routeId, contextId, conversationSpace, space, isBasePage])
 
     // Keyed by space: Chat and Build each mount their own lists and search
     return (

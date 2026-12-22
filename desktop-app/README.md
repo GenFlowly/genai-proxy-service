@@ -6,7 +6,7 @@ The window shows the live web app, unchanged. The page gets no access to the Mac
 
 ## Menus
 
-- **Go:** Chat ⌘1, Build ⌘2, Memory ⌘3, Agents ⌘4 and Instructions ⌘5 open the web app's pages (`src/main/menu.ts`), and the menu bar's Open Build does the same for Build. When the window shows the web app, the main process runs `history.pushState` and a `popstate` event in the page, so its router changes page without a reload and what's open there stays open. On any other page, such as sign-in or the "Can't reach" page, the window loads the page instead (`src/main/navigation.ts`). Nothing comes back from the page.
+- **Go:** Chat ⌘1, Build ⌘2, Memory ⌘3, Agents ⌘4 and Instructions ⌘5 open the web app's pages (`src/main/menu.ts`), and the menu bar's Open Build does the same for Build. When the window shows the web app, the main process runs `history.pushState` and a `popstate` event in the page, so its router changes page without a reload and what's open there stays open. Chat and Build go back to the conversation last open there, which the web app keeps per tab in `sessionStorage` (`unbiase:lastConversationPath:chat` and `:build`); the script reads and checks it inside the page, and a bare /chat or /build, a new chat, is the fallback. On any other page, such as sign-in or the "Can't reach" page, the window loads the page instead (`src/main/navigation.ts`). Nothing comes back from the page.
 - **Settings…** (⌘,) in the app menu opens Preferences.
 - **Help** opens support in the default browser.
 

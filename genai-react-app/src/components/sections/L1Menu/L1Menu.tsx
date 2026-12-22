@@ -3,13 +3,12 @@ import { Link, useLocation } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@genflowly/component-library'
 import { useAuth } from '../../../context/AuthContext'
-import { useConversation } from '../../../context/ConversationContext'
 import { useLayout } from '../../../context/LayoutContext'
 import { APP_NAME } from '../../../constants/appName'
 import { ICONS } from '../../../constants/icons'
 import { MenuLocationState, OPEN_L2_MENU_STATE } from '../../../hooks/useAppMenu'
 import { spacePath } from '../../../hooks/useSpace'
-import { isNavItemActive, NavItem, visibleNavItems } from '../../widgets/NavbarMenuWidget/NavbarMenu'
+import { isNavItemActive, useNavItemPath, visibleNavItems } from '../../widgets/NavbarMenuWidget/NavbarMenu'
 import ThemeToggle from '../../common/ThemeToggle/ThemeToggle'
 import logo from '../../../assets/icons/logo.png'
 import styles from './L1Menu.module.scss'
@@ -25,7 +24,6 @@ const ITEMS_WITHOUT_L2_MENU = ['instructions']
 export const L1Menu: React.FC = () => {
     const { t } = useTranslation()
     const { loginWithRedirect, isAuthenticated, isOnboarding, user, customerPicture, customerName } = useAuth()
-    const { conversationId, conversationSpace } = useConversation()
     const { setLeftSidebarExpanded } = useLayout()
     const location = useLocation()
 
@@ -36,12 +34,7 @@ export const L1Menu: React.FC = () => {
 
     const brandLogo = <img src={logo} alt="" className={styles.logo} />
 
-    const itemTarget = (item: NavItem) => {
-        // A bare /chat or /build would reset the conversation that's open on that page
-        const openSpace = conversationSpace ?? 'chat'
-        if (conversationId && item.id === openSpace) return spacePath(openSpace, conversationId)
-        return item.path
-    }
+    const itemTarget = useNavItemPath()
 
     return (
         <div
