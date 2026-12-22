@@ -1,5 +1,5 @@
 import React from 'react'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import '@testing-library/jest-dom'
 
@@ -64,6 +64,8 @@ jest.mock('@auth0/auth0-react', () => ({
 import { useAuth } from '../context/AuthContext'
 import { useAuth0 } from '@auth0/auth0-react'
 import { useLayout } from '../context/LayoutContext'
+import { useToast } from '../context/ToastContext'
+import { installMacBridge, removeMacBridge } from '../pages/SettingsPage/settingsTestUtils'
 import { useResponsiveBreakpoints } from '../hooks/useResponsiveBreakpoints'
 import AppContent from '../AppContent'
 import { withQueryClient } from './utils/queryWrapper'
@@ -72,6 +74,7 @@ const mockUseAuth = useAuth as jest.Mock
 const mockUseAuth0 = useAuth0 as jest.Mock
 
 const mockSetLeftSidebarExpanded = jest.fn()
+const mockShowToast = jest.fn()
 
 const LocationProbe = () => {
     const location = useLocation()
@@ -92,6 +95,7 @@ describe('AppContent', () => {
         jest.clearAllMocks()
         mockUseAuth.mockReturnValue({ isLoading: false })
         ;(useLayout as jest.Mock).mockReturnValue({ setLeftSidebarExpanded: mockSetLeftSidebarExpanded })
+        ;(useToast as jest.Mock).mockReturnValue({ showToast: mockShowToast, dismissToast: jest.fn() })
         ;(useResponsiveBreakpoints as jest.Mock).mockReturnValue({ isNarrow: false, isMobile: false })
         mockUseAuth0.mockReturnValue({
             isAuthenticated: false,
@@ -470,6 +474,44 @@ describe('AppContent', () => {
 
         await waitFor(() => expect(completeOnboarding).toHaveBeenCalled())
         expect(screen.getByTestId('location')).toHaveTextContent('/memory null')
+    })
+
+    describe("the Mac app's update toast", () => {
+        const available = { kind: 'available', currentVersion: '0.1.0', version: '0.2.0', notes: '', dismissed: false }
+        const flush = () => act(async () => {})
+        afterEach(removeMacBridge)
+
+        test('shows when signed out, over the chat the Mac app keeps', async () => {
+            installMacBridge({ updateState: jest.fn().mockResolvedValue(available), onUpdate: jest.fn(() => jest.fn()), updateAction: jest.fn() })
+            renderAt('/chat')
+
+            await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith(
+                'Unbiase Code 0.2.0 is available.',
+                expect.objectContaining({ sticky: true })
+            ))
+            expect(screen.getByTestId('chat-page')).toBeInTheDocument()
+        })
+
+        test('shows for a signed-in person too', async () => {
+            mockUseAuth.mockReturnValue({ isLoading: false, isAuthenticated: true, isOnboarding: false, onboardingCompleted: true })
+            installMacBridge({ updateState: jest.fn().mockResolvedValue(available), onUpdate: jest.fn(() => jest.fn()), updateAction: jest.fn() })
+            renderAt('/chat')
+
+            await waitFor(() => expect(mockShowToast).toHaveBeenCalledTimes(1))
+        })
+
+        test('shows nothing in a browser', async () => {
+            renderAt('/chat')
+            await flush()
+            expect(mockShowToast).not.toHaveBeenCalled()
+        })
+
+        test('shows nothing in a Mac app too old to update itself', async () => {
+            installMacBridge()
+            renderAt('/chat')
+            await flush()
+            expect(mockShowToast).not.toHaveBeenCalled()
+        })
     })
 
     test('the appMenu state is ignored on desktop', () => {

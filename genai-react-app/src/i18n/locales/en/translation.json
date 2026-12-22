@@ -405,6 +405,9 @@
             "cancel": "Cancel",
             "delete": "Delete",
             "deleting": "Deleting..."
+        },
+        "toast": {
+            "close": "Close"
         }
     },
     "conversation": {
@@ -3846,6 +3849,24 @@
             "iphone": "iPhone app",
             "signIn": "Sign in",
             "copyright": "© {{year}} Unbiase AI"
+        }
+    },
+    "macApp": {
+        "update": {
+            "available": "Unbiase Code {{version}} is available.",
+            "availableWithNotes": "Unbiase Code {{version}} is available. {{notes}}",
+            "update": "Update",
+            "notNow": "Not now",
+            "downloading": "Downloading Unbiase Code {{version}}…",
+            "ready": "Unbiase Code {{version}} is ready.",
+            "restartNow": "Restart now",
+            "whenIQuit": "When I quit",
+            "afterJob": "Restarting to update after this coding job finishes.",
+            "failed": "Couldn't download Unbiase Code {{version}}.",
+            "tryAgain": "Try again",
+            "upToDate": "Unbiase Code is up to date.",
+            "required": "Unbiase Code {{version}} or later is needed to run coding agents.",
+            "updateAndRestart": "Update and Restart"
         }
     }
 }

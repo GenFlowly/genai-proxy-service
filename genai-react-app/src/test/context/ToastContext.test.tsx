@@ -6,7 +6,13 @@ import { ToastProvider, useToast } from '../../context/ToastContext';
 jest.mock('@genflowly/component-library', () => ({
     ...jest.requireActual('@genflowly/component-library'),
     Toast: ({ toast, onRemove }: any) => (
-        <div data-testid="toast-item" onClick={() => onRemove(toast.id)}>
+        <div
+            data-testid="toast-item"
+            data-duration={toast.duration}
+            data-sticky={toast.sticky}
+            data-actions={toast.actions?.map((action: any) => action.label).join(',')}
+            onClick={() => onRemove(toast.id)}
+        >
             {toast.message}
         </div>
     ),
@@ -24,7 +30,66 @@ const TestComponent = () => {
     );
 };
 
+/** Calls the context's functions straight from a test. */
+let context: ReturnType<typeof useToast>;
+const ContextProbe = () => {
+    context = useToast();
+    return null;
+};
+
 describe('ToastContext', () => {
+    test('a number is still the duration', () => {
+        render(<ToastProvider><ContextProbe /></ToastProvider>);
+
+        act(() => {
+            context.showToast('Saved', 5000);
+        });
+
+        expect(screen.getByTestId('toast-item')).toHaveAttribute('data-duration', '5000');
+        expect(screen.getByTestId('toast-item')).not.toHaveAttribute('data-sticky');
+    });
+
+    test('options carry the duration, the buttons and sticky', () => {
+        render(<ToastProvider><ContextProbe /></ToastProvider>);
+        const onClick = jest.fn();
+
+        act(() => {
+            context.showToast('Update ready', { duration: 8000, sticky: true, actions: [{ label: 'Restart', onClick, primary: true }] });
+        });
+
+        const toast = screen.getByTestId('toast-item');
+        expect(toast).toHaveAttribute('data-duration', '8000');
+        expect(toast).toHaveAttribute('data-sticky', 'true');
+        expect(toast).toHaveAttribute('data-actions', 'Restart');
+    });
+
+    test('showToast returns the id that dismissToast takes away', () => {
+        render(<ToastProvider><ContextProbe /></ToastProvider>);
+
+        let first = '';
+        act(() => {
+            first = context.showToast('First', { sticky: true });
+            context.showToast('Second');
+        });
+        act(() => {
+            context.dismissToast(first);
+        });
+
+        expect(screen.queryByText('First')).not.toBeInTheDocument();
+        expect(screen.getByText('Second')).toBeInTheDocument();
+    });
+
+    test('dismissing a toast that is already gone changes nothing', () => {
+        render(<ToastProvider><ContextProbe /></ToastProvider>);
+
+        act(() => {
+            context.showToast('Still here');
+            context.dismissToast('gone');
+        });
+
+        expect(screen.getByText('Still here')).toBeInTheDocument();
+    });
+
     test('shows toast message in DOM', () => {
         render(
             <ToastProvider>

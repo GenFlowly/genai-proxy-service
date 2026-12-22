@@ -182,6 +182,19 @@ export interface MacNote {
     bytes: number
 }
 
+/** Where the Mac app is with its own updates. */
+export type UpdateState =
+    | { kind: 'idle'; currentVersion: string }
+    | { kind: 'up-to-date'; currentVersion: string }
+    | { kind: 'available'; currentVersion: string; version: string; notes: string; dismissed: boolean }
+    | { kind: 'downloading'; currentVersion: string; version: string }
+    | { kind: 'ready'; currentVersion: string; version: string; afterJob: boolean; onQuit: boolean }
+    | { kind: 'failed'; currentVersion: string; version: string; dismissed: boolean }
+    | { kind: 'update-required'; currentVersion: string; minimumVersion: string; version?: string; downloading: boolean; failed: boolean }
+
+/** What the person chose on an update toast. */
+export type UpdateAction = 'update' | 'update-and-restart' | 'later' | 'restart' | 'install-on-quit' | 'retry' | 'check'
+
 /**
  * The Terminal switch: whether the `claude` and `codex` commands run in Terminal keep their data
  * in the agent data folder, where each tool's copy is, the two export lines that point the
@@ -216,6 +229,11 @@ export interface MacBridge {
     /** Opens the Mac's folder picker for that workspace; true when a folder was chosen. */
     changeFolder(name: string): Promise<boolean>
     forgetFolder(name: string): Promise<void>
+    /** Updates: only in a Mac app new enough to update itself. */
+    updateState?(): Promise<UpdateState>
+    /** Calls the handler with each new update state; returns the unsubscribe. */
+    onUpdate?(handler: (state: UpdateState) => void): () => void
+    updateAction?(action: UpdateAction): Promise<void>
 }
 
 /** Version 2 of the bridge: the agent data folder, imported from the coding tools on this Mac. */
@@ -279,4 +297,14 @@ export function macBridge(): MacBridge | null {
 export function agentDataBridge(): MacAgentDataBridge | null {
     const bridge = macBridge()
     return bridge && bridge.version >= 2 && typeof (bridge as MacAgentDataBridge).agentDataSources === 'function' ? (bridge as MacAgentDataBridge) : null
+}
+
+export type MacUpdates = Required<Pick<MacBridge, 'updateState' | 'onUpdate' | 'updateAction'>>
+
+/** The Mac app's updater, or null outside the Mac app and in one too old to update itself. */
+export function macUpdates(): MacUpdates | null {
+    const bridge = macBridge()
+    if (!bridge?.updateState || !bridge.onUpdate || !bridge.updateAction) return null
+    const { updateState, onUpdate, updateAction } = bridge
+    return { updateState, onUpdate, updateAction }
 }
