@@ -653,6 +653,46 @@ class SpillTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out["loop_messages"][1]["content"], "t ran")
         self.assertEqual(store.writes, {})
 
+    def _sized_tool(self, size):
+        class _Sized(_Recorder):
+            async def run(self, args, context):
+                return ToolResult(content="S" + "x" * (size - 2) + "E")
+
+        return _Sized("sized")
+
+    def _step_state(self, step_config, tools_config=None):
+        state = _state([{"id": "1", "name": "sized"}], ["sized", "fs_read"])
+        state["tool_step"] = "Research"
+        state["node_configs"] = {"Research": step_config, "node-1": tools_config or {}}
+        return state
+
+    async def test_a_step_with_its_own_tools_spills_at_its_own_size(self):
+        store = self._Store()
+        state = self._step_state({"tools": ["sized", "fs_read"], "maxToolResultChars": 600})
+        out = await self._run_with_store(state, [self._sized_tool(2_000), _Recorder("fs_read")], store)
+
+        [key] = store.writes
+        self.assertIn("/results/sized_1.txt", key)
+        self.assertEqual(len(store.writes[key]), 2_000)
+        content = out["loop_messages"][1]["content"]
+        self.assertLess(len(content), 1_000)
+        self.assertIn('fs_read(path="results/sized_1.txt"', content)
+
+    async def test_the_steps_size_wins_over_its_tools_steps(self):
+        store = self._Store()
+        state = self._step_state({"tools": ["sized"], "maxToolResultChars": 20_000}, {"max_tool_result_chars": 500})
+        out = await self._run_with_store(state, [self._sized_tool(2_000)], store)
+
+        self.assertEqual(store.writes, {})
+        self.assertEqual(len(out["loop_messages"][1]["content"]), 2_000)
+
+    async def test_a_step_without_its_own_tools_keeps_the_tools_steps_size(self):
+        store = self._Store()
+        state = self._step_state({"maxToolResultChars": 600})
+        await self._run_with_store(state, [self._sized_tool(2_000)], store)
+
+        self.assertEqual(store.writes, {})  # 2,000 < the default 8,000
+
 
 class FailureTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_failing_tool_becomes_content_not_an_exception(self):
@@ -824,6 +864,48 @@ class HardSearchCapTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Consolidate", contents[0])
         for content in contents[1:]:
             self.assertIn("no longer available this turn", content)
+
+    def _step_state(self, n, step_config, scratch=None):
+        state = _state(self._searches(n), ["web_search"])
+        state["tool_step"] = "Research"
+        state["node_configs"] = {"Research": step_config}
+        state["scratch"] = scratch or {}
+        return state
+
+    async def test_a_step_with_its_own_tools_sets_its_own_hard_cap(self):
+        tool = _Recorder("web_search")
+        state = self._step_state(1, {"tools": ["web_search"], "maxWebSearchesHard": 2},
+                                 scratch={"web_search_calls:Research": 2})
+        out = await _run(state, [tool])
+
+        self.assertEqual(tool.run_count, 0)
+        self.assertIn("limit (2)", out["loop_messages"][1]["content"])
+
+    async def test_the_steps_hard_cap_wins_over_its_tools_steps(self):
+        tool = _Recorder("web_search")
+        state = self._step_state(1, {"tools": ["web_search"], "maxWebSearchesHard": 8},
+                                 scratch={"web_search_calls:Research": 6})
+        state["node_configs"]["node-1"] = {"max_web_searches_hard": 3}
+        out = await _run(state, [tool])
+
+        self.assertEqual(tool.run_count, 1)  # past the soft budget: the one grace search
+        self.assertIn("Consolidate", out["loop_messages"][1]["content"])
+
+    async def test_the_accounts_setting_still_wins_over_the_steps_hard_cap(self):
+        tool = _Recorder("web_search", credential_ref="WEB_SEARCH")
+        state = self._step_state(3, {"tools": ["web_search"], "maxWebSearchesHard": 10})
+        out = await _run(state, [tool], settings={"WEB_SEARCH": {"max_searches_per_turn": "1"}})
+
+        self.assertEqual(tool.run_count, 1)
+        self.assertIn("limit (1)", out["loop_messages"][2]["content"])
+
+    async def test_a_step_without_its_own_tools_keeps_the_default_hard_cap(self):
+        tool = _Recorder("web_search")
+        state = self._step_state(1, {"maxWebSearchesHard": 2}, scratch={"web_search_calls": 4})
+        out = await _run(state, [tool])
+
+        self.assertEqual(tool.run_count, 1)  # default cap 5 still allows the grace
+        self.assertIn("Consolidate", out["loop_messages"][1]["content"])
 
     async def test_malformed_customer_setting_falls_back_to_default(self):
         tool = _Recorder("web_search", credential_ref="WEB_SEARCH")
