@@ -57,6 +57,11 @@ _FS_PREFIX_TEMPLATE = "customers/{customer_id}/agent-fs/{namespace}/"
 # per-round context growth AND checkpoint size.
 _DEFAULT_MAX_TOOL_RESULT_CHARS = 8_000
 
+# Reads of the scratch FS are never spilled, whatever the limit: spilling
+# fs_read's result would hide the very file it reads, and its own `length`
+# (at most 30,000 characters) already bounds what comes back.
+_NEVER_SPILLED = frozenset({"fs_read", "fs_list"})
+
 # Per-turn web-search budget (node config "max_web_searches"). Searches within
 # budget run as issued. Once the turn's running total (scratch
 # "web_search_calls", which survives durable resume) reaches it, fan-out stops
@@ -721,7 +726,7 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
                 round_usage = _add_usage(round_usage, result.usage)
             # Oversized results spill to the scratch FS: the model gets a
             # structure-preserving excerpt plus the path to the full output.
-            if len(content) > max_result_chars:
+            if name not in _NEVER_SPILLED and len(content) > max_result_chars:
                 content, spilled = _spill_oversized(
                     content, name, seq, max_result_chars,
                     context.store, fs_prefix, fs_read_enabled,

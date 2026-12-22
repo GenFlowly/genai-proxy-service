@@ -693,6 +693,62 @@ class SpillTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(store.writes, {})  # 2,000 < the default 8,000
 
+    class _Files(_Store):
+        """A scratch FS holding one spilled 40,000-character result."""
+
+        def __init__(self):
+            super().__init__()
+            self.files = {}
+
+        def get(self, key):
+            if key not in self.files:
+                raise KeyError(key)
+            return self.files[key]
+
+    async def _read(self, args, step_config, tools_config=None):
+        from graph.fs_tools import FsReadTool
+
+        store = self._Files()
+        state = _state([{"id": "1", "name": "fs_read", "args": args}], ["fs_read"])
+        state["tool_step"] = "Research"
+        state["node_configs"] = {"Research": step_config, "node-1": tools_config or {}}
+        state["scratch"] = {"fs_namespace": "ns"}
+        store.files["customers/cust-1/agent-fs/ns/results/web_search_1.txt"] = ("R" * 40_000).encode()
+        out = await self._run_with_store(state, [FsReadTool()], store)
+        return out["loop_messages"][1]["content"], store
+
+    async def test_reading_a_spilled_file_never_spills_again(self):
+        for step_config, tools_config in (({"tools": ["fs_read"], "maxToolResultChars": 600}, None),
+                                          ({}, {"max_tool_result_chars": 500})):
+            content, store = await self._read({"path": "results/web_search_1.txt"}, step_config, tools_config)
+
+            self.assertEqual(store.writes, {})
+            self.assertNotIn("characters omitted", content)
+            self.assertTrue(content.startswith("results/web_search_1.txt (40000 chars total, showing 0-6000)"))
+            self.assertEqual(content.count("R"), 6_000)  # fs_read's default length
+
+    async def test_fs_reads_own_length_still_bounds_what_comes_back(self):
+        content, _ = await self._read({"path": "results/web_search_1.txt", "offset": 100, "length": 250},
+                                      {"tools": ["fs_read"], "maxToolResultChars": 600})
+        self.assertEqual(content.count("R"), 250)
+        self.assertIn("showing 100-350", content)
+
+        content, _ = await self._read({"path": "results/web_search_1.txt", "length": 50_000},
+                                      {"tools": ["fs_read"], "maxToolResultChars": 600})
+        self.assertEqual(content.count("R"), 30_000)  # fs_read's most per read
+        self.assertIn("showing 0-30000", content)
+
+    async def test_a_long_scratch_listing_is_never_spilled(self):
+        store = self._Store()
+        listing = _Recorder("fs_list", content="Files in your scratch space:\n" + "results/x.txt (9 bytes)\n" * 200)
+        state = self._step_state({"tools": ["fs_list"], "maxToolResultChars": 600})
+        state["tool_calls"] = [{"id": "1", "name": "fs_list"}]
+        state["builtin_tools"] = ["fs_list"]
+        out = await self._run_with_store(state, [listing], store)
+
+        self.assertEqual(store.writes, {})
+        self.assertGreater(len(out["loop_messages"][1]["content"]), 4_000)
+
 
 class FailureTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_failing_tool_becomes_content_not_an_exception(self):
