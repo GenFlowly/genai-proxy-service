@@ -3,6 +3,7 @@ package com.genflowly.service
 import com.genflowly.messages.ConversationMessage
 import com.genflowly.messages.HasServerMessage
 import com.genflowly.messages.ModerationMessage
+import com.genflowly.messages.ProjectMessage
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.params
 import com.genflowly.messages.requireInput
@@ -10,6 +11,7 @@ import com.genflowly.di.AppScope
 import com.genflowly.models.Conversation
 import com.genflowly.models.RequestType
 import com.genflowly.models.ShareRole
+import com.genflowly.models.Space
 import com.genflowly.models.api.ConversationSummary
 import com.genflowly.models.api.ForkConversationResponse
 import com.genflowly.models.api.GetCustomerConversationsResponse
@@ -230,6 +232,7 @@ class ConversationManagementService(
      * previous assignment — this is also the move-between-projects path).
      * Owner-only for the same reason as pinning: the assignment is written to
      * the caller's own row and surfaces in the caller's own history sidebar.
+     * The project must be in the conversation's space.
      */
     suspend fun assignConversationToProject(
         conversationId: String,
@@ -237,8 +240,11 @@ class ConversationManagementService(
         projectId: String
     ) {
         requireOwner(conversationId, customerId, ConversationMessage.CONVERSATION_ASSIGN_PROJECT_FORBIDDEN)
-        projectRepository.getProject(customerId, projectId)
+        val project = projectRepository.getProject(customerId, projectId)
             ?: throw ProjectNotFoundException()
+        val conversationSpace = conversationRepository.getConversationAttributes(conversationId, customerId)?.space
+            ?: Space.CHAT
+        requireInput(project.space == conversationSpace, ProjectMessage.PROJECT_NOT_IN_CONVERSATION_SPACE)
         conversationRepository.setConversationProject(conversationId, customerId, projectId)
     }
 
@@ -255,7 +261,8 @@ class ConversationManagementService(
      * conversation owned by the caller, titled "Forked <source title>",
      * containing a copy of every message up to and including the fork point —
      * nothing after it. The parent id is recorded on the new row so the
-     * sidebar can draw the fork tree, and a fork can itself be forked.
+     * sidebar can draw the fork tree, and a fork can itself be forked. The
+     * fork is in the source's space.
      *
      * Any read access (owner, direct share, PUBLIC) suffices — a fork only
      * duplicates content the caller can already see, into the caller's own
@@ -292,7 +299,8 @@ class ConversationManagementService(
         val fork = Conversation(
             customerId = callerCustomerId,
             client = source.client,
-            projectId = if (isOwner) attributes?.projectId else null
+            projectId = if (isOwner) attributes?.projectId else null,
+            space = source.space
         )
         val title = "Forked ${attributes?.title?.trim().takeUnless { it.isNullOrBlank() } ?: "conversation"}"
             .take(200)
@@ -355,25 +363,28 @@ class ConversationManagementService(
             projectId = fork.projectId,
             pinnedAt = pinnedAt,
             createdAt = now,
-            updatedAt = now
+            updatedAt = now,
+            space = fork.space
         )
     }
 
     suspend fun getPinnedConversations(
         customerId: String,
         pageSize: Int = 50,
-        exclusiveStartKey: String? = null
+        exclusiveStartKey: String? = null,
+        space: Space = Space.CHAT
     ): GetPinnedConversationsResponse {
-        val page = conversationRepository.getPinnedConversationsByCustomer(customerId, pageSize, exclusiveStartKey)
+        val page = conversationRepository.getPinnedConversationsByCustomer(customerId, pageSize, exclusiveStartKey, space)
         return page.copy(conversations = enrichWithProjectNames(page.conversations, customerId))
     }
 
     suspend fun getCustomerConversationsPaginated(
         customerId: String,
         pageSize: Int = 10,
-        exclusiveStartKey: String? = null
+        exclusiveStartKey: String? = null,
+        space: Space = Space.CHAT
     ): GetCustomerConversationsResponse {
-        val page = conversationRepository.getConversationsByCustomerPaginated(customerId, pageSize, exclusiveStartKey)
+        val page = conversationRepository.getConversationsByCustomerPaginated(customerId, pageSize, exclusiveStartKey, space)
         return page.copy(conversations = enrichWithProjectNames(page.conversations, customerId))
     }
 
@@ -382,14 +393,21 @@ class ConversationManagementService(
      * the ONLY sanctioned read path for "conversations in project X" (never
      * filter-after-read on the customer partition). No projectName
      * enrichment: the caller is rendering inside the project it asked about.
+     * A project is in one space, so its conversations need no filter; asking
+     * for it from the other space is refused (PROJECT_NOT_IN_CONVERSATION_SPACE).
      */
     suspend fun getProjectConversations(
         customerId: String,
         projectId: String,
         pageSize: Int = 50,
-        exclusiveStartKey: String? = null
-    ): GetCustomerConversationsResponse =
-        conversationRepository.getConversationsByProject(customerId, projectId, pageSize, exclusiveStartKey)
+        exclusiveStartKey: String? = null,
+        space: Space = Space.CHAT
+    ): GetCustomerConversationsResponse {
+        projectRepository.getProject(customerId, projectId)?.let { project ->
+            requireInput(project.space == space, ProjectMessage.PROJECT_NOT_IN_CONVERSATION_SPACE)
+        }
+        return conversationRepository.getConversationsByProject(customerId, projectId, pageSize, exclusiveStartKey)
+    }
 
     /**
      * Resolves projectName at read time (names are never denormalized onto

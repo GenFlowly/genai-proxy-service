@@ -2,6 +2,7 @@ package com.genflowly.service
 
 import com.genflowly.models.Conversation
 import com.genflowly.models.Message
+import com.genflowly.models.Space
 import com.genflowly.models.api.CustomerMemory
 import com.genflowly.models.api.MemoryKind
 import com.genflowly.models.api.MemorySourceType
@@ -68,8 +69,9 @@ class UnifiedSearchHybridTest {
         type = type, key = key, title = "", score = score, snippet = "vector snippet", matchedChunks = 1, createdAt = ""
     )
 
-    private fun ownConversation(id: String, title: String) {
-        coEvery { conversations.getConversationById(id) } returns Conversation(conversationId = id, customerId = "CU1", client = "web")
+    private fun ownConversation(id: String, title: String, space: Space = Space.CHAT) {
+        coEvery { conversations.getConversationById(id) } returns
+            Conversation(conversationId = id, customerId = "CU1", client = "web", space = space)
         coEvery { conversations.isConversationArchived(id, "CU1") } returns false
         coEvery { conversations.getConversationTitle(id, "CU1") } returns title
     }
@@ -121,6 +123,31 @@ class UnifiedSearchHybridTest {
         assertEquals("Tax questions", results[0].title)
         assertEquals("2026-11-05T11:00:00Z", results[0].createdAt)
         assertEquals(SearchResultItem.MATCH_KEYWORD, results[0].match)
+    }
+
+    @Test
+    fun `a search keeps only the conversations of its space, by vector and by keyword`() = runTest {
+        nothingPending()
+        coEvery { pending.listPending("CU1", PendingVectorType.CONVERSATION, any()) } returns listOf(
+            item(PendingVectorType.CONVERSATION, "A1", "C-chat-new"),
+            item(PendingVectorType.CONVERSATION, "A2", "C-build-new")
+        )
+        coEvery { conversations.getMessages(listOf("C-chat-new" to "A1", "C-build-new" to "A2")) } returns listOf(
+            message("A1", "C-chat-new", "home office", null, "2026-11-05T10:00:00Z"),
+            message("A2", "C-build-new", "home office", null, "2026-11-05T11:00:00Z")
+        )
+        ownConversation("C-chat-new", "Chat pending")
+        ownConversation("C-build-new", "Build pending", Space.BUILD)
+        ownConversation("C-chat", "Chat indexed")
+        ownConversation("C-build", "Build indexed", Space.BUILD)
+        coEvery { retrieval.search(any(), any(), any(), any()) } returns
+            listOf(hit("conversation", "C-chat", 0.9), hit("conversation", "C-build", 0.8))
+
+        val chat = service.search("CU1", "home office", 10, listOf("conversation"))
+        val build = service.search("CU1", "home office", 10, listOf("conversation"), Space.BUILD)
+
+        assertEquals(setOf("C-chat-new", "C-chat"), chat.map { it.key }.toSet())
+        assertEquals(setOf("C-build-new", "C-build"), build.map { it.key }.toSet())
     }
 
     @Test

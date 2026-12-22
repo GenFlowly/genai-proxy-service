@@ -5,6 +5,7 @@ import com.genflowly.messages.VoiceMessage
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.HasServerMessage
+import com.genflowly.messages.InvalidInputException
 import com.genflowly.models.AIVendor
 import com.genflowly.providers.RetrievalServerClient
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
@@ -81,7 +82,9 @@ class VoiceSessionService(
     private val retrievalServerClient: RetrievalServerClient,
     private val costCalculationService: CostCalculationService,
     private val json: Json,
-    private val graphRepository: com.genflowly.repository.GraphRepository
+    private val graphRepository: com.genflowly.repository.GraphRepository,
+    /** The agent's space: a voice turn follows the same space rules as a typed one. */
+    private val agentSpaces: AgentSpaces = AgentSpaces(graphRepository)
 ) {
     private val logger = LoggerFactory.getLogger("VoiceSessionService")
 
@@ -199,8 +202,8 @@ class VoiceSessionService(
         // Optional explicit agent (graph) for the knowledge tool — null keeps
         // the server-side default resolution, same contract as generate-text.
         val agentId = init["agentId"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+        val graphItem = agentId?.let { graphRepository.getCustomerGraph(it) }
         if (agentId != null) {
-            val graphItem = graphRepository.getCustomerGraph(agentId)
             val owner = graphItem?.get("customerId")?.s()
             val accessible = graphItem != null && graphItem["deletedAt"] == null &&
                 (owner == customerId || owner == com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER)
@@ -220,13 +223,16 @@ class VoiceSessionService(
             )?.instruction ?: ""
         } else ""
 
-        // --- Resolve or create the conversation (enforces write access) ---
+        // --- Resolve or create the conversation (enforces write access and the agent's space) ---
         val requestedConversationId = init["conversationId"]?.jsonPrimitive?.content
         val requestedProjectId = init["projectId"]?.jsonPrimitive?.content
         val conversationId = try {
             conversationService.resolveWritableConversationId(
-                customerId, client, requestedConversationId, requestedProjectId
+                customerId, client, requestedConversationId, requestedProjectId, space = agentSpaces.spaceOf(graphItem)
             )
+        } catch (e: InvalidInputException) {
+            // The agent or the project is in the other space: the client shows that message itself.
+            return SessionInitResult.Rejected(e.serverMessage, e.params)
         } catch (e: Exception) {
             // A refusal the server worded (no write access) is shown; any other failure's text stays in the log.
             if (e !is HasServerMessage) logger.error("Voice session: conversation could not be resolved", e.redactedForLog())

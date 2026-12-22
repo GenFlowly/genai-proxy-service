@@ -53,7 +53,8 @@ class CustomerProfileService(
         memoryLearnFromChats: Boolean? = null,
         memoryLearnFromNotes: Boolean? = null,
         memoryUseInReplies: Boolean? = null,
-        indexChats: Boolean? = null
+        indexChats: Boolean? = null,
+        preferredCodeAgentId: String? = null
     ) {
         customerProfileRepository.savePreferences(
             customerId,
@@ -65,7 +66,8 @@ class CustomerProfileService(
             memoryLearnFromChats,
             memoryLearnFromNotes,
             memoryUseInReplies,
-            indexChats
+            indexChats,
+            preferredCodeAgentId
         )
     }
 

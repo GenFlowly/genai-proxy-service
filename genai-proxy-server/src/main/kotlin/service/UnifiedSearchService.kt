@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import com.genflowly.models.Message
+import com.genflowly.models.Space
 import com.genflowly.models.api.SearchResultItem
 import com.genflowly.observability.Metrics
 import com.genflowly.providers.RetrievalServerClient
@@ -29,7 +30,8 @@ import org.slf4j.LoggerFactory
  *    failed lookup only drops keyword results.
  *
  * Both get the same per-type visibility rules (owner-only + archived
- * conversations hidden, soft-deleted notes and forgotten memories dropped) and
+ * conversations and those of the other space hidden, soft-deleted notes and
+ * forgotten memories dropped) and
  * current titles from DynamoDB — the index stores only chunk text and keys.
  * Semantic data types without an enrichment rule pass through as-is, so newly
  * indexed types become searchable without proxy changes.
@@ -47,18 +49,20 @@ class UnifiedSearchService(
     /**
      * Throws [com.genflowly.providers.SearchNotConfiguredException] before
      * searching anything when the customer has no vector DB or embedding key.
+     * Conversation hits are those of [space]; other types have no space.
      */
     suspend fun search(
         customerId: String,
         query: String,
         limit: Int,
-        types: List<String>? = null
+        types: List<String>? = null,
+        space: Space = Space.CHAT
     ): List<SearchResultItem> = coroutineScope {
         customerEntitlementService.requireSearchable(customerId)
-        val keyword = async { keywordMatches(customerId, query, types) }
+        val keyword = async { keywordMatches(customerId, query, types, space) }
         val semantic = retrievalServerClient.search(customerId, query, limit, types).mapNotNull { hit ->
             when (hit.type) {
-                "conversation" -> enrichConversation(customerId, hit)
+                "conversation" -> enrichConversation(customerId, hit, space)
                 "notes" -> enrichNote(customerId, hit)
                 "memory" -> enrichMemory(customerId, hit)
                 else -> toResult(hit, title = hit.title)
@@ -69,8 +73,8 @@ class UnifiedSearchService(
 
     // ─── Semantic ─────────────────────────────────────────────────────────────
 
-    private suspend fun enrichConversation(customerId: String, hit: SearchVectorHit): SearchResultItem? {
-        val visible = visibleConversation(customerId, hit.key) ?: return null
+    private suspend fun enrichConversation(customerId: String, hit: SearchVectorHit, space: Space): SearchResultItem? {
+        val visible = visibleConversation(customerId, hit.key, space) ?: return null
         return toResult(hit, title = visible.title)
     }
 
@@ -103,14 +107,19 @@ class UnifiedSearchService(
 
     // ─── Keyword ──────────────────────────────────────────────────────────────
 
-    private suspend fun keywordMatches(customerId: String, query: String, types: List<String>?): List<SearchResultItem> {
+    private suspend fun keywordMatches(
+        customerId: String,
+        query: String,
+        types: List<String>?,
+        space: Space
+    ): List<SearchResultItem> {
         val matcher = KeywordMatcher(query)
         if (matcher.isEmpty) return emptyList()
         fun wanted(type: PendingVectorType) = types == null || type.token in types
         return coroutineScope {
             listOfNotNull(
                 if (wanted(PendingVectorType.CONVERSATION)) async {
-                    bestEffort(PendingVectorType.CONVERSATION) { conversationMatches(customerId, matcher) }
+                    bestEffort(PendingVectorType.CONVERSATION) { conversationMatches(customerId, matcher, space) }
                 } else null,
                 if (wanted(PendingVectorType.NOTE)) async {
                     bestEffort(PendingVectorType.NOTE) { noteMatches(customerId, matcher) }
@@ -136,7 +145,7 @@ class UnifiedSearchService(
     }
 
     /** One result per conversation: its newest matching exchange. */
-    private suspend fun conversationMatches(customerId: String, matcher: KeywordMatcher): List<SearchResultItem> {
+    private suspend fun conversationMatches(customerId: String, matcher: KeywordMatcher, space: Space): List<SearchResultItem> {
         val pending = vectorSyncPendingRepository
             .listPending(customerId, PendingVectorType.CONVERSATION, KEYWORD_SCAN_LIMIT)
             .mapNotNull { item -> item.conversationId?.let { it to item.key } }
@@ -154,7 +163,7 @@ class UnifiedSearchService(
             .values
             .mapNotNull { exchanges ->
                 val newest = exchanges.maxBy { it.createdAt ?: "" }
-                val visible = visibleConversation(customerId, newest.conversationId) ?: return@mapNotNull null
+                val visible = visibleConversation(customerId, newest.conversationId, space) ?: return@mapNotNull null
                 keywordResult(
                     type = PendingVectorType.CONVERSATION,
                     key = newest.conversationId,
@@ -213,8 +222,8 @@ class UnifiedSearchService(
 
     private class VisibleConversation(val title: String?)
 
-    /** The conversation when this customer may see it in search, else null. */
-    private suspend fun visibleConversation(customerId: String, conversationId: String): VisibleConversation? {
+    /** The conversation when this customer may see it in a search of [space], else null. */
+    private suspend fun visibleConversation(customerId: String, conversationId: String, space: Space): VisibleConversation? {
         val conversation = conversationRepository.getConversationById(conversationId)
         if (conversation == null || conversation.customerId != customerId) {
             // The collection is per-customer, but never trust the index for
@@ -224,6 +233,8 @@ class UnifiedSearchService(
             }
             return null
         }
+        // getConversationById reads conversationIdIndex, whose ALL projection carries the space.
+        if (conversation.space != space) return null
         // Conversations archived before deletes became permanent keep their
         // vectors until they are purged (scratch/purge_archived_items.py).
         if (conversationRepository.isConversationArchived(conversationId, customerId)) return null

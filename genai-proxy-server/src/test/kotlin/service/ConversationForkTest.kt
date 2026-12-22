@@ -3,6 +3,7 @@ package com.genflowly.service
 import com.genflowly.models.Conversation
 import com.genflowly.models.Message
 import com.genflowly.models.ShareRole
+import com.genflowly.models.Space
 import com.genflowly.repository.ConversationAttributes
 import com.genflowly.repository.ConversationRepository
 import io.mockk.Runs
@@ -73,10 +74,11 @@ class ConversationForkTest {
     private fun stub(
         role: ShareRole? = ShareRole.OWNER,
         caller: String = owner,
-        attributes: ConversationAttributes? = ConversationAttributes(title = "Trip plan")
+        attributes: ConversationAttributes? = ConversationAttributes(title = "Trip plan"),
+        space: Space = Space.CHAT
     ) {
         coEvery { conversationService.getConversationRole(conv, caller) } returns role
-        coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conv, owner, "REACT_APP")
+        coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conv, owner, "REACT_APP", space = space)
         coEvery { conversationRepo.getConversationAttributes(conv, owner) } returns attributes
         coEvery { conversationRepo.getMessagesForConversation(conv) } returns messages
         coEvery {
@@ -127,6 +129,36 @@ class ConversationForkTest {
         // Original sequence and timestamps are preserved on write
         assertEquals(listOf(0, 1, 2, 3), copies.map { it.sequence })
         coVerify(exactly = 4) { conversationRepo.createMessage(any(), preserveCreatedAt = true) }
+    }
+
+    @Test
+    fun `a fork stays in its parent's space`() = runTest {
+        for (space in Space.entries) {
+            stub(space = space)
+            captureCopies()
+
+            val response = service.forkConversation(conv, "a1", owner)
+
+            assertEquals(space, response.space)
+            coVerify(exactly = 1) {
+                conversationRepo.createForkedConversation(
+                    match { it.conversationId == response.conversationId && it.space == space }, any(), any(), conv
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `a shared build conversation forks into the forker's build space`() = runTest {
+        stub(role = ShareRole.VIEW, caller = other, space = Space.BUILD)
+        captureCopies()
+
+        val response = service.forkConversation(conv, "a1", other)
+
+        assertEquals(Space.BUILD, response.space)
+        coVerify(exactly = 1) {
+            conversationRepo.createForkedConversation(match { it.customerId == other && it.space == Space.BUILD }, any(), any(), conv)
+        }
     }
 
     @Test

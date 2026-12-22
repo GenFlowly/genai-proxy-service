@@ -1,6 +1,8 @@
 package com.genflowly.repository
 
 import com.genflowly.DynamoDBConstants.ARCHIVED_AT_KEY
+import com.genflowly.DynamoDBConstants.BUILD_CUSTOMER_ID_KEY
+import com.genflowly.DynamoDBConstants.CONVERSATION_BUILD_UPDATED_GSI_KEY
 import com.genflowly.DynamoDBConstants.CONVERSATION_CUSTOMER_UPDATED_GSI_KEY
 import com.genflowly.DynamoDBConstants.CONVERSATION_ID_GSI_KEY
 import com.genflowly.DynamoDBConstants.CONVERSATION_ID_KEY
@@ -16,6 +18,7 @@ import com.genflowly.DynamoDBConstants.PARENT_CONVERSATION_ID_KEY
 import com.genflowly.DynamoDBConstants.PENDING_RUNS_KEY
 import com.genflowly.DynamoDBConstants.PINNED_AT_KEY
 import com.genflowly.DynamoDBConstants.PROJECT_ID_KEY
+import com.genflowly.DynamoDBConstants.SPACE_KEY
 import com.genflowly.DynamoDBConstants.VENDORS_KEY
 import com.genflowly.models.api.ConversationSummary
 import com.genflowly.models.api.GetCustomerConversationsResponse
@@ -28,6 +31,7 @@ import kotlinx.serialization.json.Json
 import com.genflowly.models.Conversation
 import com.genflowly.models.Message
 import com.genflowly.models.ModelCostShare
+import com.genflowly.models.Space
 import com.genflowly.models.toCostShare
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
@@ -95,7 +99,8 @@ data class ConversationAttributes(
     val pinnedAt: String? = null,
     val archivedAt: String? = null,
     val projectId: String? = null,
-    val parentConversationId: String? = null
+    val parentConversationId: String? = null,
+    val space: Space = Space.CHAT
 )
 
 /** A reply's per-model shares as its message row stores them: compact JSON, zeros and nulls left out. */
@@ -106,6 +111,18 @@ private val usageSharesJson = Json { ignoreUnknownKeys = true }
  * so a long run of archived rows can't hold a request open.
  */
 private const val MAX_LISTING_QUERIES_PER_PAGE = 20
+
+/**
+ * A build row's space attributes: `space` and the buildUpdatedAtIndex key
+ * (its owner). A chat row carries neither, so it never enters that index.
+ */
+private fun spaceAttributes(space: Space, customerId: String): Map<String, AttributeValue> =
+    if (space == Space.BUILD) mapOf(
+        SPACE_KEY to AttributeValue.builder().s(Space.BUILD.wire).build(),
+        BUILD_CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build()
+    ) else emptyMap()
+
+private fun spaceOf(item: Map<String, AttributeValue>?): Space = Space.ofStored(item?.get(SPACE_KEY)?.s())
 
 /**
  * Data access for the Conversation and Message tables.
@@ -131,6 +148,7 @@ class ConversationRepository(
             conversation.projectId?.takeIf { it.isNotBlank() }?.let {
                 base[PROJECT_ID_KEY] = AttributeValue.builder().s(it).build()
             }
+            base += spaceAttributes(conversation.space, conversation.customerId)
             val item = withTimestamps(base)
 
             val putReq = PutItemRequest.builder()
@@ -176,6 +194,7 @@ class ConversationRepository(
             pinnedAt?.let {
                 item[PINNED_AT_KEY] = AttributeValue.builder().s(it).build()
             }
+            item += spaceAttributes(conversation.space, conversation.customerId)
 
             dynamoDbClient.putItem(
                 PutItemRequest.builder()
@@ -215,7 +234,8 @@ class ConversationRepository(
             pinnedAt = item[PINNED_AT_KEY]?.s(),
             archivedAt = item[ARCHIVED_AT_KEY]?.s(),
             projectId = item[PROJECT_ID_KEY]?.s(),
-            parentConversationId = item[PARENT_CONVERSATION_ID_KEY]?.s()
+            parentConversationId = item[PARENT_CONVERSATION_ID_KEY]?.s(),
+            space = spaceOf(item)
         )
     }
 
@@ -605,14 +625,17 @@ class ConversationRepository(
         Conversation(
             conversationId = conversationId,
             customerId = ownerCustomerId,
-            client = client
+            client = client,
+            space = spaceOf(item)
         )
     }
 
     /**
-     * Fetches up to [pageSize] conversations for the given customer, most
-     * recently updated first, using a GSI on the Conversation table keyed by
-     * customerId and sorted by updatedAt (bumped on every message write).
+     * Fetches up to [pageSize] conversations of [space] for the given customer,
+     * most recently updated first (updatedAt is bumped on every message write).
+     * Chat reads [CONVERSATION_CUSTOMER_UPDATED_GSI_KEY], which holds every
+     * row, and drops the build ones; build reads the sparse
+     * [CONVERSATION_BUILD_UPDATED_GSI_KEY], which holds only build rows.
      *
      * @param customerId   Partition value to filter by.
      * @param pageSize     Maximum number of items to return (default 10).
@@ -622,161 +645,113 @@ class ConversationRepository(
     suspend fun getConversationsByCustomerPaginated(
         customerId: String,
         pageSize: Int = 10,
-        exclusiveStartKey: String? = null
+        exclusiveStartKey: String? = null,
+        space: Space = Space.CHAT
     ): GetCustomerConversationsResponse = withContext(Dispatchers.IO) {
-        // Resume from prior page if a continuation token was supplied
-        var startKey: Map<String, AttributeValue>? = null
-        if (!exclusiveStartKey.isNullOrBlank()) {
-            try {
-                val keyMap: Map<String, String> = Json.decodeFromString(exclusiveStartKey)
-                startKey = keyMap.mapValues { (_, v) -> AttributeValue.builder().s(v).build() }
-            } catch (e: Exception) {
-                logger.warn("Failed to parse exclusiveStartKey, starting from beginning: ${e.message}")
-            }
+        val (indexName, partitionKey) = when (space) {
+            Space.CHAT -> CONVERSATION_CUSTOMER_UPDATED_GSI_KEY to CUSTOMER_ID_KEY
+            Space.BUILD -> CONVERSATION_BUILD_UPDATED_GSI_KEY to BUILD_CUSTOMER_ID_KEY
         }
-
-        // DynamoDB applies Limit before the archived filter, so one read can come back
-        // short or empty with more behind it. Asking only for the rows still missing
-        // keeps LastEvaluatedKey on the last row returned.
-        val items = mutableListOf<Map<String, AttributeValue>>()
-        var queries = 0
-        do {
-            val queryBuilder = QueryRequest.builder()
+        val page = readListingRows(
+            customerId = customerId,
+            space = space,
+            pageSize = pageSize,
+            startKey = decodeStartKey(exclusiveStartKey, setOf(partitionKey, "updatedAt", CUSTOMER_ID_KEY, CONVERSATION_ID_KEY)),
+            // The listing GSIs' INCLUDE projections carry neither projectId,
+            // parentConversationId, pinnedAt, vendors nor space, and changing a
+            // GSI projection means replacing the index: each read's rows
+            // (≤50 keys) are batch-got from the base table instead.
+            baseProjection = "$CONVERSATION_ID_KEY, #pid, #parent, #pa, #v, #lr, #rd, #sp",
+            baseNames = mapOf(
+                "#pid" to PROJECT_ID_KEY,
+                "#parent" to PARENT_CONVERSATION_ID_KEY,
+                "#pa" to PINNED_AT_KEY,
+                "#v" to VENDORS_KEY,
+                "#lr" to LAST_REPLY_AT_KEY,
+                "#rd" to LAST_READ_AT_KEY,
+                "#sp" to SPACE_KEY
+            )
+        ) { limit, startKey ->
+            QueryRequest.builder()
                 .tableName(CONVERSATION_TABLE)
-                .indexName(CONVERSATION_CUSTOMER_UPDATED_GSI_KEY)
+                .indexName(indexName)
                 .keyConditionExpression("#cid = :cid")
                 .filterExpression("attribute_not_exists(#aa)")
-                .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY, "#aa" to ARCHIVED_AT_KEY))
+                .expressionAttributeNames(mapOf("#cid" to partitionKey, "#aa" to ARCHIVED_AT_KEY))
                 .expressionAttributeValues(mapOf(
                     ":cid" to AttributeValue.builder().s(customerId).build()
                 ))
                 .scanIndexForward(false) // newest first (descending by sort key)
-                .limit(pageSize - items.size)
-            startKey?.let { queryBuilder.exclusiveStartKey(it) }
+                .limit(limit)
+                .apply { startKey?.let { exclusiveStartKey(it) } }
+                .build()
+        }
 
-            val response = dynamoDbClient.query(queryBuilder.build())
-            items += response.items()
-            startKey = response.lastEvaluatedKey().takeIf { response.hasLastEvaluatedKey() && it.isNotEmpty() }
-            queries++
-        } while (items.size < pageSize && startKey != null && queries < MAX_LISTING_QUERIES_PER_PAGE)
-
-        // The listing GSI's INCLUDE projection carries neither projectId,
-        // parentConversationId, pinnedAt nor vendors, and changing a GSI
-        // projection means replacing the index. One BatchGetItem on the base
-        // table per page (≤50 keys) fills the gap instead.
-        val pageConversationIds = items.mapNotNull { it[CONVERSATION_ID_KEY]?.s() }
-        val baseRowByConversation: Map<String, Map<String, AttributeValue>> =
-            if (pageConversationIds.isEmpty()) emptyMap()
-            else dynamoDbClient.batchGetWithRetry(
-                tableName = CONVERSATION_TABLE,
-                keys = pageConversationIds.map {
-                    mapOf(
-                        CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
-                        CONVERSATION_ID_KEY to AttributeValue.builder().s(it).build()
-                    )
-                },
-                projectionExpression = "$CONVERSATION_ID_KEY, #pid, #parent, #pa, #v, #lr, #rd",
-                expressionAttributeNames = mapOf(
-                    "#pid" to PROJECT_ID_KEY,
-                    "#parent" to PARENT_CONVERSATION_ID_KEY,
-                    "#pa" to PINNED_AT_KEY,
-                    "#v" to VENDORS_KEY,
-                    "#lr" to LAST_REPLY_AT_KEY,
-                    "#rd" to LAST_READ_AT_KEY
-                )
-            ).mapNotNull { item ->
-                item[CONVERSATION_ID_KEY]?.s()?.let { it to item }
-            }.toMap()
-
-        val conversations = items.mapNotNull { item ->
-            val convId    = item[CONVERSATION_ID_KEY]?.s() ?: return@mapNotNull null
-            val title     = item["title"]?.s()
-            val createdAt = item["createdAt"]?.s()
-            val updatedAt = item["updatedAt"]?.s()
-            val baseRow   = baseRowByConversation[convId]
-
+        val conversations = page.rows.mapNotNull { (item, baseRow) ->
+            val convId = item[CONVERSATION_ID_KEY]?.s() ?: return@mapNotNull null
             ConversationSummary(
                 conversationId = convId,
-                title = title,
-                createdAt = createdAt,
-                updatedAt = updatedAt,
+                title = item["title"]?.s(),
+                createdAt = item["createdAt"]?.s(),
+                updatedAt = item["updatedAt"]?.s(),
                 pinnedAt = baseRow?.get(PINNED_AT_KEY)?.s(),
                 vendors = resolveVendors(customerId, convId, baseRow?.get(VENDORS_KEY)),
                 projectId = baseRow?.get(PROJECT_ID_KEY)?.s(),
                 parentConversationId = baseRow?.get(PARENT_CONVERSATION_ID_KEY)?.s(),
-                unread = isUnread(baseRow)
+                unread = isUnread(baseRow),
+                space = space
             )
         }
 
-        // Serialise LastEvaluatedKey as a simple JSON string so it is safe to round-trip through the API
-        val nextPageToken: String? = startKey?.let { key ->
-            Json.encodeToString(key.mapValues { (_, v) -> v.s() ?: "" })
-        }
-
-        GetCustomerConversationsResponse(conversations = conversations, lastEvaluatedKey = nextPageToken)
+        GetCustomerConversationsResponse(conversations = conversations, lastEvaluatedKey = encodeStartKey(page.nextKey))
     }
 
     /**
-     * One page of the customer's pinned (and not archived) conversations, most
-     * recently pinned first.
+     * One page of the customer's pinned (and not archived) conversations of
+     * [space], most recently pinned first.
      *
      * Queries the sparse [CONVERSATION_PINNED_GSI_KEY] index: pinnedAt only
      * exists while a conversation is pinned, so the index holds exactly the
      * pinned set, pre-sorted by the sort key — read cost scales with pinned
      * count, not the customer's total conversations. The index projection
-     * carries every ConversationSummary field, so no base-table follow-up.
+     * carries the summary fields; the base-table batch-get adds the read
+     * stamps and the space, and the other space's rows are dropped there.
      */
     suspend fun getPinnedConversationsByCustomer(
         customerId: String,
         pageSize: Int = 50,
-        exclusiveStartKey: String? = null
+        exclusiveStartKey: String? = null,
+        space: Space = Space.CHAT
     ): GetPinnedConversationsResponse = withContext(Dispatchers.IO) {
-        val queryBuilder = QueryRequest.builder()
-            .tableName(CONVERSATION_TABLE)
-            .indexName(CONVERSATION_PINNED_GSI_KEY)
-            .keyConditionExpression("#cid = :cid")
-            .filterExpression("attribute_not_exists(#aa)")
-            .expressionAttributeNames(mapOf(
-                "#cid" to CUSTOMER_ID_KEY,
-                "#aa" to ARCHIVED_AT_KEY
-            ))
-            .expressionAttributeValues(mapOf(
-                ":cid" to AttributeValue.builder().s(customerId).build()
-            ))
-            .scanIndexForward(false) // most recently pinned first
-            .limit(pageSize)
-
-        if (!exclusiveStartKey.isNullOrBlank()) {
-            try {
-                val keyMap: Map<String, String> = Json.decodeFromString(exclusiveStartKey)
-                queryBuilder.exclusiveStartKey(keyMap.mapValues { (_, v) -> AttributeValue.builder().s(v).build() })
-            } catch (e: Exception) {
-                logger.warn("Failed to parse pinned exclusiveStartKey, starting from beginning: ${e.message}")
-            }
+        val page = readListingRows(
+            customerId = customerId,
+            space = space,
+            pageSize = pageSize,
+            startKey = decodeStartKey(exclusiveStartKey, setOf(CUSTOMER_ID_KEY, PINNED_AT_KEY, CONVERSATION_ID_KEY)),
+            // The pinned index's INCLUDE projection lacks the read stamps and the
+            // space, and changing it means replacing the index.
+            baseProjection = "$CONVERSATION_ID_KEY, #lr, #rd, #sp",
+            baseNames = mapOf("#lr" to LAST_REPLY_AT_KEY, "#rd" to LAST_READ_AT_KEY, "#sp" to SPACE_KEY)
+        ) { limit, startKey ->
+            QueryRequest.builder()
+                .tableName(CONVERSATION_TABLE)
+                .indexName(CONVERSATION_PINNED_GSI_KEY)
+                .keyConditionExpression("#cid = :cid")
+                .filterExpression("attribute_not_exists(#aa)")
+                .expressionAttributeNames(mapOf(
+                    "#cid" to CUSTOMER_ID_KEY,
+                    "#aa" to ARCHIVED_AT_KEY
+                ))
+                .expressionAttributeValues(mapOf(
+                    ":cid" to AttributeValue.builder().s(customerId).build()
+                ))
+                .scanIndexForward(false) // most recently pinned first
+                .limit(limit)
+                .apply { startKey?.let { exclusiveStartKey(it) } }
+                .build()
         }
 
-        val response = dynamoDbClient.query(queryBuilder.build())
-
-        // The pinned index's INCLUDE projection lacks the read stamps, and changing
-        // it means replacing the index: one BatchGetItem per page fills them in.
-        val pinnedIds = response.items().mapNotNull { it[CONVERSATION_ID_KEY]?.s() }
-        val stampsByConversation: Map<String, Map<String, AttributeValue>> =
-            if (pinnedIds.isEmpty()) emptyMap()
-            else dynamoDbClient.batchGetWithRetry(
-                tableName = CONVERSATION_TABLE,
-                keys = pinnedIds.map {
-                    mapOf(
-                        CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
-                        CONVERSATION_ID_KEY to AttributeValue.builder().s(it).build()
-                    )
-                },
-                projectionExpression = "$CONVERSATION_ID_KEY, #lr, #rd",
-                expressionAttributeNames = mapOf("#lr" to LAST_REPLY_AT_KEY, "#rd" to LAST_READ_AT_KEY)
-            ).mapNotNull { item ->
-                item[CONVERSATION_ID_KEY]?.s()?.let { it to item }
-            }.toMap()
-
-        val conversations = response.items().mapNotNull { item ->
+        val conversations = page.rows.mapNotNull { (item, baseRow) ->
             val convId = item[CONVERSATION_ID_KEY]?.s() ?: return@mapNotNull null
             ConversationSummary(
                 conversationId = convId,
@@ -787,16 +762,94 @@ class ConversationRepository(
                 vendors = resolveVendors(customerId, convId, item[VENDORS_KEY]),
                 projectId = item[PROJECT_ID_KEY]?.s(),
                 parentConversationId = item[PARENT_CONVERSATION_ID_KEY]?.s(),
-                unread = isUnread(stampsByConversation[convId])
+                unread = isUnread(baseRow),
+                space = space
             )
         }
 
-        val nextPageToken: String? = if (response.hasLastEvaluatedKey() && response.lastEvaluatedKey().isNotEmpty()) {
-            Json.encodeToString(response.lastEvaluatedKey().mapValues { (_, v) -> v.s() ?: "" })
-        } else null
-
-        GetPinnedConversationsResponse(conversations = conversations, lastEvaluatedKey = nextPageToken)
+        GetPinnedConversationsResponse(conversations = conversations, lastEvaluatedKey = encodeStartKey(page.nextKey))
     }
+
+    /** A listing page's index rows, each with its base-table row (null when the row is gone), and where the next page starts. */
+    private class ListingRows(
+        val rows: List<Pair<Map<String, AttributeValue>, Map<String, AttributeValue>?>>,
+        val nextKey: Map<String, AttributeValue>?
+    )
+
+    /**
+     * Reads a listing index until [pageSize] rows of [space] are in hand, the
+     * rows run out, or [MAX_LISTING_QUERIES_PER_PAGE] reads were made. Each
+     * read's rows are batch-got from the base table ([baseProjection] must
+     * name `#sp`) and kept only when their space is [space]; a row whose base
+     * row is gone counts as chat. DynamoDB applies Limit before the filter, so
+     * a read can come back short or empty with more behind it; asking only for
+     * the rows still missing keeps LastEvaluatedKey on the last row read, and
+     * every row up to it was kept or dropped, so the next page starts right
+     * after it.
+     */
+    private suspend fun readListingRows(
+        customerId: String,
+        space: Space,
+        pageSize: Int,
+        startKey: Map<String, AttributeValue>?,
+        baseProjection: String,
+        baseNames: Map<String, String>,
+        query: (limit: Int, startKey: Map<String, AttributeValue>?) -> QueryRequest
+    ): ListingRows {
+        val rows = mutableListOf<Pair<Map<String, AttributeValue>, Map<String, AttributeValue>?>>()
+        var key = startKey
+        var queries = 0
+        do {
+            val response = dynamoDbClient.query(query(pageSize - rows.size, key))
+            val ids = response.items().mapNotNull { it[CONVERSATION_ID_KEY]?.s() }
+            val baseRowByConversation: Map<String, Map<String, AttributeValue>> =
+                if (ids.isEmpty()) emptyMap()
+                else dynamoDbClient.batchGetWithRetry(
+                    tableName = CONVERSATION_TABLE,
+                    keys = ids.map {
+                        mapOf(
+                            CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+                            CONVERSATION_ID_KEY to AttributeValue.builder().s(it).build()
+                        )
+                    },
+                    projectionExpression = baseProjection,
+                    expressionAttributeNames = baseNames
+                ).mapNotNull { item ->
+                    item[CONVERSATION_ID_KEY]?.s()?.let { it to item }
+                }.toMap()
+            response.items().forEach { item ->
+                val baseRow = item[CONVERSATION_ID_KEY]?.s()?.let { baseRowByConversation[it] }
+                if (spaceOf(baseRow) == space) rows += item to baseRow
+            }
+            key = response.lastEvaluatedKey().takeIf { response.hasLastEvaluatedKey() && it.isNotEmpty() }
+            queries++
+        } while (rows.size < pageSize && key != null && queries < MAX_LISTING_QUERIES_PER_PAGE)
+        return ListingRows(rows, key)
+    }
+
+    /**
+     * A listing cursor as the client sent it, or null to start from the top:
+     * absent, unreadable, or from another listing (its attributes aren't
+     * [indexKeys], the index's and the table's keys, so DynamoDB would refuse it).
+     */
+    private fun decodeStartKey(exclusiveStartKey: String?, indexKeys: Set<String>): Map<String, AttributeValue>? {
+        if (exclusiveStartKey.isNullOrBlank()) return null
+        val keyMap: Map<String, String> = try {
+            Json.decodeFromString(exclusiveStartKey)
+        } catch (e: Exception) {
+            logger.warn("Failed to parse exclusiveStartKey, starting from beginning: ${e.message}")
+            return null
+        }
+        if (keyMap.keys != indexKeys) {
+            logger.warn("exclusiveStartKey is from another listing, starting from beginning")
+            return null
+        }
+        return keyMap.mapValues { (_, v) -> AttributeValue.builder().s(v).build() }
+    }
+
+    /** Serialises LastEvaluatedKey as a simple JSON string so it is safe to round-trip through the API. */
+    private fun encodeStartKey(key: Map<String, AttributeValue>?): String? =
+        key?.let { Json.encodeToString(it.mapValues { (_, v) -> v.s() ?: "" }) }
 
     /**
      * Vendors for a summary row: the denormalized [VENDORS_KEY] set when
@@ -894,7 +947,7 @@ class ConversationRepository(
                     )
                 },
                 // "title" is a DynamoDB reserved word — alias it
-                projectionExpression = "$CONVERSATION_ID_KEY, #t, createdAt, updatedAt, #aa, #pa, #parent, #v, #lr, #rd",
+                projectionExpression = "$CONVERSATION_ID_KEY, #t, createdAt, updatedAt, #aa, #pa, #parent, #v, #lr, #rd, #sp",
                 expressionAttributeNames = mapOf(
                     "#t" to "title",
                     "#aa" to ARCHIVED_AT_KEY,
@@ -902,7 +955,8 @@ class ConversationRepository(
                     "#parent" to PARENT_CONVERSATION_ID_KEY,
                     "#v" to VENDORS_KEY,
                     "#lr" to LAST_REPLY_AT_KEY,
-                    "#rd" to LAST_READ_AT_KEY
+                    "#rd" to LAST_READ_AT_KEY,
+                    "#sp" to SPACE_KEY
                 )
             ).mapNotNull { item ->
                 item[CONVERSATION_ID_KEY]?.s()?.let { it to item }
@@ -921,7 +975,8 @@ class ConversationRepository(
                 vendors = resolveVendors(customerId, convId, baseRow[VENDORS_KEY]),
                 projectId = projectId,
                 parentConversationId = baseRow[PARENT_CONVERSATION_ID_KEY]?.s(),
-                unread = isUnread(baseRow)
+                unread = isUnread(baseRow),
+                space = spaceOf(baseRow)
             )
         }
 

@@ -3,6 +3,7 @@ package com.genflowly.service
 import com.genflowly.messages.HasServerMessage
 import com.genflowly.messages.ProjectMessage
 import com.genflowly.messages.requireInput
+import com.genflowly.models.Space
 import com.genflowly.models.api.CodingScope
 import com.genflowly.models.api.GetProjectsResponse
 import com.genflowly.models.api.Project
@@ -32,30 +33,35 @@ class ProjectService(
 ) {
     private val logger = LoggerFactory.getLogger(ProjectService::class.java)
 
-    suspend fun createProject(customerId: String, name: String): Project {
-        val project = projectRepository.createProject(customerId, validateName(name))
+    suspend fun createProject(customerId: String, name: String, space: Space = Space.CHAT): Project {
+        val project = projectRepository.createProject(customerId, validateName(name), space)
         cacheVersionService.bumpCustomer(customerId, CacheVersionRepository.Resource.PROJECTS)
         return project
     }
 
     /**
-     * Without pageSize: the full list, most recently updated first (what the
-     * sidebar renders). With pageSize: one cursor-paged chunk in projectId
-     * order — the base table has no updatedAt sort key, so a paged read
-     * cannot honor the recency ordering.
+     * The customer's projects in [space]. Without pageSize: the full list,
+     * most recently updated first (what the sidebar renders). With pageSize:
+     * one cursor-paged chunk in projectId order — the base table has no
+     * updatedAt sort key, so a paged read cannot honor the recency ordering.
+     * The other space's projects are dropped from the chunk read, so a page
+     * can come back short; its cursor still marks where the next one starts.
      */
     suspend fun getProjects(
         customerId: String,
         pageSize: Int? = null,
-        exclusiveStartKey: String? = null
+        exclusiveStartKey: String? = null,
+        space: Space = Space.CHAT
     ): GetProjectsResponse {
         if (pageSize == null) {
             return GetProjectsResponse(
-                projects = projectRepository.getProjects(customerId).sortedByDescending { it.updatedAt }
+                projects = projectRepository.getProjects(customerId)
+                    .filter { it.space == space }
+                    .sortedByDescending { it.updatedAt }
             )
         }
         val (projects, nextKey) = projectRepository.getProjectsPage(customerId, pageSize, exclusiveStartKey)
-        return GetProjectsResponse(projects = projects, lastEvaluatedKey = nextKey)
+        return GetProjectsResponse(projects = projects.filter { it.space == space }, lastEvaluatedKey = nextKey)
     }
 
     suspend fun renameProject(customerId: String, projectId: String, name: String) {

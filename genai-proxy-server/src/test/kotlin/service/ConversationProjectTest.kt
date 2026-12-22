@@ -5,6 +5,7 @@ import com.genflowly.models.api.ConversationSummary
 import com.genflowly.models.api.GetCustomerConversationsResponse
 import com.genflowly.models.api.GetPinnedConversationsResponse
 import com.genflowly.models.api.Project
+import com.genflowly.repository.ConversationAttributes
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.ProjectRepository
 import io.mockk.coEvery
@@ -41,6 +42,7 @@ class ConversationProjectTest {
 
     private fun stubRole(customerId: String, role: ShareRole?) {
         coEvery { conversationService.getConversationRole(conv, customerId) } returns role
+        coEvery { conversationRepo.getConversationAttributes(conv, customerId) } returns ConversationAttributes()
     }
 
     private fun project(id: String = proj, name: String = "Research") = Project(
