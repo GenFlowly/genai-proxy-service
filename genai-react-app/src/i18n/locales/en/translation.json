@@ -849,6 +849,7 @@
                 "documents": "Documents",
                 "todos": "To-dos",
                 "similarity": "Similarity",
+                "turns": "Earlier turns",
                 "human": "Asked you",
                 "other": "Other tool",
                 "failed": "Failed",
