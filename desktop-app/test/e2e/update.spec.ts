@@ -1,4 +1,4 @@
-import { ElectronApplication, expect, test } from '@playwright/test';
+import { ElectronApplication, expect, Page, test } from '@playwright/test';
 import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
@@ -13,6 +13,8 @@ import { clickMenuItem, closeApp, JOB_TEST_MS, launchApp, LaunchedApp, LIVE, run
 const NEXT = VERSION.replace(/\d+$/, (patch) => String(Number(patch) + 1));
 /** The fake updater, and the first check soon after launch instead of 30 s. */
 const FAKE_UPDATER = { GENFLOWLY_TEST_UPDATER: 'fake', GENFLOWLY_TEST_UPDATE_DELAY_MS: '300' };
+/** The fake updater with no check of its own during the test: the page asks for one. */
+const PAGE_CHECKS = { GENFLOWLY_TEST_UPDATER: 'fake', GENFLOWLY_TEST_UPDATE_DELAY_MS: '600000' };
 
 interface FakeCalls {
   setFeedURL: { url: string; serverType: string }[];
@@ -51,6 +53,26 @@ function appMenuItem(app: ElectronApplication, id: string): Promise<{ label: str
     const item = Menu.getApplicationMenu()?.getMenuItemById(itemId);
     return item ? { label: item.label, enabled: item.enabled } : null;
   }, id);
+}
+
+type BridgePage = { __updates: UpdateState[]; __later: UpdateState[]; __stopLater(): void; unbiaseCode: Record<string, (...args: unknown[]) => unknown> };
+
+/** A call of the bridge, made by the page as our web app makes it. */
+function bridge(page: Page, call: string, ...args: unknown[]): Promise<unknown> {
+  return page.evaluate(([name, values]) => (window as unknown as BridgePage).unbiaseCode[name as string](...(values as unknown[])), [call, args] as const);
+}
+
+/** The page listens for the updater, as the web app's toast does: what it hears collects in window.__updates. */
+function listen(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    const w = window as unknown as BridgePage;
+    w.__updates = [];
+    w.unbiaseCode.onUpdate((state: UpdateState) => w.__updates.push(state));
+  });
+}
+
+function heard(page: Page): Promise<UpdateState[]> {
+  return page.evaluate(() => (window as unknown as BridgePage).__updates);
 }
 
 function gitRepo(): string {
@@ -121,6 +143,74 @@ test.describe('Updates, CI mode', () => {
     const log = fs.readFileSync(path.join((await runnerState(app)).logs, 'runner.log'), 'utf8');
     expect(log).toContain('"event":"update installing"');
     expect(log).not.toContain('/api/v1/desktop/releases');
+  });
+
+  test('the page hears every change over the bridge and drives the updater: Not now, Check, Update, Restart', async () => {
+    server.publishRelease({ currentRelease: NEXT, notes: 'Faster runs.' });
+    launched = await launchApp({ startUrl: `${server.url}/`, env: PAGE_CHECKS });
+    const { app, window } = launched;
+    await expect(window).toHaveTitle('Stub');
+    await listen(window);
+    // A second listener that stops listening: it hears nothing after.
+    await window.evaluate(() => {
+      const w = window as unknown as BridgePage;
+      w.__later = [];
+      w.__stopLater = w.unbiaseCode.onUpdate((state: UpdateState) => w.__later.push(state)) as () => void;
+    });
+    expect(await bridge(window, 'updateState')).toEqual({ kind: 'idle', currentVersion: VERSION });
+
+    await bridge(window, 'updateAction', 'check');
+    const available = { kind: 'available', currentVersion: VERSION, version: NEXT, notes: 'Faster runs.', dismissed: false };
+    await expect.poll(() => heard(window)).toEqual([available]);
+    await window.evaluate(() => (window as unknown as BridgePage).__stopLater());
+
+    await bridge(window, 'updateAction', 'later');
+    expect(await bridge(window, 'updateState')).toEqual({ ...available, dismissed: true });
+    expect(await appMenuItem(app, 'update')).toEqual({ label: `Update to ${NEXT}…`, enabled: true });
+    expect((await trayMenu(app)).items.find((item) => item.id === 'update')?.label).toBe(`Update to ${NEXT}…`);
+    expect((await updates(app)).calls).toEqual({ setFeedURL: [], checkForUpdates: 0, quitAndInstall: 0 });
+
+    await bridge(window, 'updateAction', 'check');
+    expect(await bridge(window, 'updateState')).toEqual(available);
+    await bridge(window, 'updateAction', 'update');
+    await expect.poll(async () => (await heard(window)).at(-1)?.kind).toBe('ready');
+    await bridge(window, 'updateAction', 'restart');
+    await expect.poll(async () => (await updates(app)).calls.quitAndInstall).toBe(1);
+    await expect.poll(() => heard(window)).toEqual([
+      available, { ...available, dismissed: true }, available,
+      { kind: 'downloading', currentVersion: VERSION, version: NEXT },
+      { kind: 'ready', currentVersion: VERSION, version: NEXT, afterJob: false, onQuit: false },
+    ]);
+    expect(await window.evaluate(() => (window as unknown as BridgePage).__later)).toEqual([available]);
+    await expect(bridge(window, 'updateAction', 'quit')).rejects.toThrow('Not an update action.');
+    await expect(bridge(window, 'updateAction', { action: 'restart' })).rejects.toThrow('Not an update action.');
+  });
+
+  test('Check for Updates… with nothing new tells the page once; the state then reads idle', async () => {
+    launched = await launchApp({ startUrl: `${server.url}/`, env: PAGE_CHECKS });
+    const { app, window } = launched;
+    await expect(window).toHaveTitle('Stub');
+    await listen(window);
+    await clickMenuItem(app, 'check-for-updates');
+    await expect.poll(() => heard(window)).toEqual([{ kind: 'up-to-date', currentVersion: VERSION }]);
+    expect(await bridge(window, 'updateState')).toEqual({ kind: 'idle', currentVersion: VERSION });
+    expect(await appMenuItem(app, 'update')).toBeNull();
+  });
+
+  test('a download that fails says so, and Retry tries again', async () => {
+    server.publishRelease({ currentRelease: NEXT });
+    launched = await launchApp({ startUrl: `${server.url}/`, env: { ...PAGE_CHECKS, GENFLOWLY_TEST_UPDATER: 'fake-fail' } });
+    const { app, window } = launched;
+    await expect(window).toHaveTitle('Stub');
+    await bridge(window, 'updateAction', 'check');
+    await bridge(window, 'updateAction', 'update');
+    await expect.poll(async () => (await updates(app)).state).toEqual({ kind: 'failed', currentVersion: VERSION, version: NEXT, dismissed: false });
+    expect(await appMenuItem(app, 'update')).toEqual({ label: `Retry the update to ${NEXT}…`, enabled: true });
+    await clickMenuItem(app, 'update');
+    await expect.poll(async () => (await updates(app)).calls.checkForUpdates).toBe(2);
+    await expect.poll(() => updateKind(app)).toBe('failed');
+    const log = fs.readFileSync(path.join((await runnerState(app)).logs, 'runner.log'), 'utf8');
+    expect(log).toContain('The fake download failed, as asked.');
   });
 
   test('Restart to Update during a coding job waits for the job, takes no new one, then restarts', async () => {

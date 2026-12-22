@@ -44,6 +44,7 @@ Unbiase Code finds new versions on its own and installs one only after the perso
 - **Consent first:** once Squirrel.Mac, Electron's updater, has downloaded an update, it installs it at the next quit and can't be told not to. So the app reads the feed itself, and hands it to Squirrel only when the person chooses Update. Until then nothing is downloaded.
 - **Ready:** **Restart to Update** installs it now. With a coding job running it waits for the job to end and takes no new one meanwhile. Left alone, the update installs at the next quit.
 - **Failed:** the menus offer **Retry the update to 0.2.0…**; why it failed is in `runner.log`. An unpackaged app (`npm start`) isn't signed, so its downloads always fail.
+- **The web app's toast:** the page hears the updater and answers through the bridge, `window.unbiaseCode` (`src/main/preload.ts`): `updateState()`, `onUpdate(handler)`, which returns the unsubscribe, and `updateAction(action)`, one of `update`, `update-and-restart`, `later` (Not now), `restart`, `install-on-quit` (When I quit), `retry` and `check`. Like the bridge's other calls, they answer only the main window's top frame on our site, and the events go only to that page. The state never holds an error, a URL or a path. With the window closed, the menu bar's menu carries the same choices.
 - **Log:** every change is a line in `runner.log`, never with a URL.
 
 ## Coding jobs

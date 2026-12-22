@@ -30,7 +30,7 @@ import { LogFields, RunnerLog } from '../runner/log';
 import { Runner, RunnerState, stateLabel } from '../runner/runner';
 import { TokenCapture } from '../runner/tokenCapture';
 import { folderExists, Workspaces } from '../runner/workspaces';
-import { fromSettingsPage, mainWindowPreferences, registerSettingsBridge, settingsBridge } from './bridge';
+import { fromSettingsPage, mainWindowPreferences, registerSettingsBridge, sendUpdate, settingsBridge } from './bridge';
 import { readBuildTarget } from './buildTarget';
 import { BrowserSignIn, parseSignInRequest, signInFailedPage, signInWaitingPage } from './browserSignIn';
 import { AppConfig, resolveConfig } from './config';
@@ -300,6 +300,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     chooseFolder: (workspace) => dialogs.chooseFolder({ workspace, stepName: null }),
     folderExists,
     agentData,
+    updates,
     log: (event, fields) => log.write(event, fields),
   }), (event) => fromSettingsPage(event, mainWindow?.webContents ?? null, config.appOrigins));
   const trayActions: TrayActions = {
@@ -325,7 +326,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     takeJobs();
     if (state.kind === 'signed-out') jobs.pause();
   });
-  updates.onState(() => showRunnerState(runner.state, updates.state, trayActions));
+  updates.onState((state) => {
+    showRunnerState(runner.state, updates.state, trayActions);
+    sendUpdate(mainWindow?.webContents ?? null, state, config.appOrigins);
+  });
   showRunnerState(runner.state, updates.state, trayActions);
   log.write('started', { runnerId, version: app.getVersion() });
   let quitting = false;

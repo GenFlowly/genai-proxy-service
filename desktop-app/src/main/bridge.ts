@@ -7,11 +7,12 @@ import type { TestOutcome } from '../runner/mcp-bridge/localServer';
 import type { SecretStore } from '../runner/secrets';
 import type { Workspaces } from '../runner/workspaces';
 import { isAllowedUrl, WEB_PREFERENCES } from './security';
+import { isUpdateAction, Updater, UpdateState } from './updater';
 
 /**
- * The channels of window.unbiaseCode, the bridge our site's Settings page gets in the main window.
- * preload.ts can't import this file (a sandboxed preload loads no files of ours), so it keeps a
- * copy that a test holds equal.
+ * The channels of window.unbiaseCode, the bridge our site's pages get in the main window: Settings
+ * for what lives on this Mac, and the update toast. preload.ts can't import this file (a sandboxed
+ * preload loads no files of ours), so it keeps a copy that a test holds equal.
  */
 export const BRIDGE_CHANNELS = {
   localSecrets: 'unbiase:local-secrets',
@@ -43,10 +44,15 @@ export const BRIDGE_CHANNELS = {
   agentDataVersion: 'unbiase:agent-data-version',
   continueInBuild: 'unbiase:continue-in-build',
   takeHandoff: 'unbiase:take-handoff',
+  updateState: 'unbiase:update-state',
+  updateAction: 'unbiase:update-action',
 } as const;
 
 /** The bridge's version, as the page reads it: 2 since the agent data calls. */
 export const BRIDGE_VERSION = 2;
+
+/** The channel the updater's state goes out on, main to page (onUpdate). */
+export const UPDATE_EVENT = 'unbiase:update';
 
 /** The switch that tells the preload which origins are our site; the bridge is there only on them. */
 export const APP_ORIGINS_SWITCH = '--unbiase-app-origins=';
@@ -71,6 +77,8 @@ export interface SettingsBridgeDeps {
   folderExists(folder: string): boolean;
   /** The agent data folder: imports from the coding tools on this Mac (UA-386). */
   agentData: AgentDataService;
+  /** The updater, for the page's update toast. */
+  updates: Pick<Updater, 'state' | 'action'>;
   log(event: string, fields: LogFields): void;
 }
 
@@ -220,7 +228,29 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     agentDataVersion: async () => deps.agentData.version(),
     continueInBuild: async (conversationId) => deps.agentData.continueInBuild(idArg(conversationId, 'a conversation')),
     takeHandoff: async (token) => deps.agentData.takeHandoff(idArg(token, 'a handoff')),
+    updateState: async () => deps.updates.state,
+    updateAction: async (action) => {
+      if (!isUpdateAction(action)) throw new Error('Not an update action.');
+      await deps.updates.action(action);
+    },
   };
+}
+
+/** The parts of the main window's WebContents an update event needs. */
+export interface UpdateTarget {
+  isDestroyed(): boolean;
+  getURL(): string;
+  send(channel: string, ...args: unknown[]): void;
+}
+
+/**
+ * Tells the main window's page what the updater is doing, while it shows our site: send reaches
+ * its top frame only. Whether it was sent.
+ */
+export function sendUpdate(target: UpdateTarget | null, state: UpdateState, appOrigins: readonly string[]): boolean {
+  if (!target || target.isDestroyed() || !isAllowedUrl(target.getURL(), appOrigins)) return false;
+  target.send(UPDATE_EVENT, state);
+  return true;
 }
 
 /** The parts of an IPC event the guard reads. */

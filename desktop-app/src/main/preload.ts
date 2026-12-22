@@ -1,8 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 /*
- * The main window's preload: window.unbiaseCode, for our site's Settings page. It runs sandboxed,
- * where it may load only electron, so the channels are kept here as well as in bridge.ts.
+ * The main window's preload: window.unbiaseCode, for our site's Settings page and update toast. It
+ * runs sandboxed, where it may load only electron, so the channels are kept here as well as in
+ * bridge.ts.
  */
 export const PRELOAD_CHANNELS = {
   localSecrets: 'unbiase:local-secrets',
@@ -34,8 +35,11 @@ export const PRELOAD_CHANNELS = {
   agentDataVersion: 'unbiase:agent-data-version',
   continueInBuild: 'unbiase:continue-in-build',
   takeHandoff: 'unbiase:take-handoff',
+  updateState: 'unbiase:update-state',
+  updateAction: 'unbiase:update-action',
 } as const;
 export const PRELOAD_VERSION = 2;
+export const PRELOAD_UPDATE_EVENT = 'unbiase:update';
 export const PRELOAD_ORIGINS_SWITCH = '--unbiase-app-origins=';
 
 /** Our site's origins, as the main process passed them; other pages get no bridge. */
@@ -50,6 +54,15 @@ export function exposeBridge(): void {
   contextBridge.exposeInMainWorld('unbiaseCode', {
     version: PRELOAD_VERSION,
     ...Object.fromEntries((Object.keys(PRELOAD_CHANNELS) as (keyof typeof PRELOAD_CHANNELS)[]).map((name) => [name, call(PRELOAD_CHANNELS[name])])),
+    // The handler gets the updater's state on each change, never the IPC event. Returns the unsubscribe.
+    onUpdate: (handler: unknown) => {
+      if (typeof handler !== 'function') throw new TypeError('onUpdate takes a function.');
+      const listener = (_event: unknown, state: unknown) => (handler as (state: unknown) => void)(state);
+      ipcRenderer.on(PRELOAD_UPDATE_EVENT, listener);
+      return () => {
+        ipcRenderer.removeListener(PRELOAD_UPDATE_EVENT, listener);
+      };
+    },
   });
 }
 
