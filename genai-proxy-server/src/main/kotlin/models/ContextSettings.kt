@@ -55,7 +55,7 @@ data class ContextSettings(
     val snapshotSize: SnapshotSize = SnapshotSize.MEDIUM,
     /** K: every K-th snapshot is rebuilt from the raw transcript instead of folded into the previous one. */
     val rebuildEvery: Int = DEFAULT_REBUILD_EVERY,
-    /** Null: the helper model background tasks run on (the primary vendor's small default). */
+    /** Null: the primary vendor's low-cost model (RequestAgentSeeds.vendorLowCostModels). */
     val snapshotModel: AIConfig? = null,
 ) {
     companion object {
