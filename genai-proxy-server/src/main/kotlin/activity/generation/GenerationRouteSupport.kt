@@ -1,5 +1,6 @@
 package com.genflowly.activity.generation
 
+import com.genflowly.messages.ConversationMessage
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.ModerationMessage
 import com.genflowly.messages.respondError
@@ -16,9 +17,10 @@ import org.slf4j.Logger
  * Shared error handling for the generation routes: malformed request bodies and
  * request-validation failures (IllegalArgumentException from the generation
  * validator — too many/oversize PDFs, wrong type, unowned/unuploaded
- * attachment, mutually-exclusive options) become 400s; a FREE customer at a
- * cap 429 LIMIT_REACHED with Retry-After until the reset; a PAYGO turn with
- * no platform key 503 NO_PLATFORM_KEY; anything else a 500.
+ * attachment, mutually-exclusive options) become 400s; a conversation the
+ * caller can't write to 403 with its code (CONVERSATION_WRITE_FORBIDDEN); a
+ * FREE customer at a cap 429 LIMIT_REACHED with Retry-After until the reset;
+ * a PAYGO turn with no platform key 503 NO_PLATFORM_KEY; anything else a 500.
  * Inline so a non-local `return@post` inside [block] still exits the route
  * handler.
  */
@@ -36,6 +38,8 @@ suspend inline fun ApplicationCall.handleGenerationErrors(
         respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
     } catch (e: com.genflowly.service.ContentBlockedException) {
         respondError(HttpStatusCode.UnprocessableEntity, e, ModerationMessage.MESSAGE_CONTENT_BLOCKED)
+    } catch (e: com.genflowly.service.ConversationAccessDeniedException) {
+        respondError(HttpStatusCode.Forbidden, e, ConversationMessage.CONVERSATION_WRITE_FORBIDDEN)
     } catch (e: com.genflowly.service.PaygoLimitReachedException) {
         val wait = java.time.Duration.between(java.time.Instant.now(), e.resetsAt).seconds.coerceAtLeast(1)
         response.header(HttpHeaders.RetryAfter, wait.toString())

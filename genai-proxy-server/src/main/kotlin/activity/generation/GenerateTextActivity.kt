@@ -65,7 +65,7 @@ fun Route.registerGenerateTextRoutes(
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.Forbidden) {
-                    description = "Authenticated user has no customer profile (not onboarded)"
+                    description = "Authenticated user has no customer profile (not onboarded), or can't write to the conversation (CONVERSATION_WRITE_FORBIDDEN)"
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.InternalServerError) {
