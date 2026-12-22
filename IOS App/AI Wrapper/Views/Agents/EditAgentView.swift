@@ -58,8 +58,11 @@ struct EditAgentView: View {
         }
         .task {
             let auth = auth
+            model.keyStatuses = auth.aiVendorAPIKeyStatusList
+            if let token = try? await auth.getAccessTokenSilently() { await ProviderCatalog.shared.load(token: token) }
             await model.open { try await auth.getAccessTokenSilently() }
         }
+        .onChange(of: auth.aiVendorAPIKeyStatusList) { _, statuses in model.keyStatuses = statuses }
         .onDisappear { model.leave() }
         .accessibilityIdentifier("agent-editor")
     }

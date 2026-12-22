@@ -379,4 +379,36 @@ final class AgentEditorModel: ObservableObject {
     }
 
     func leave() { draft.leave() }
+
+    // MARK: Vendors
+
+    /// The account's key statuses, for the vendors a step may pick.
+    @Published var keyStatuses: [AIVendorAPIKeyStatus] = []
+
+    private var validKeyStatuses: [AIVendorAPIKeyStatus] {
+        keyStatuses.filter { $0.status == APIKeyStatus.valid || $0.isAPIKeyValid == true }
+    }
+
+    /// A step's model preference: only vendors the account has a valid key for (the graph
+    /// runs on the account's own keys).
+    var keyedVendors: [(id: String, label: String)] {
+        validKeyStatuses.map { ($0.aiVendor, vendorLabel($0.aiVendor)) }
+    }
+
+    func vendorLabel(_ vendor: String) -> String { ProviderCatalog.shared.displayName(for: vendor) }
+
+    /// Helpers run on any vendor the account has a key for; the other built-in providers,
+    /// and any a helper already uses, are listed without one.
+    var helperVendors: [(id: String, label: String, hasKey: Bool)] {
+        let keyed = Set(validKeyStatuses.map { ProviderCatalog.catalogId(forStored: $0.aiVendor) })
+        let inUse = Set(helpers.compactMap(\.vendor))
+        let providers = ProviderCatalog.shared.providers
+        let listed = providers.filter { $0.native == true || keyed.contains($0.id) || inUse.contains($0.id) }
+        let unlisted = inUse.sorted().filter { vendor in !providers.contains { $0.id == vendor } }
+        return listed.map { ($0.id, $0.displayName, keyed.contains($0.id)) } + unlisted.map { ($0, vendorLabel($0), keyed.contains($0)) }
+    }
+
+    func providerModels(_ vendor: String) -> [String] {
+        ProviderCatalog.shared.providers.first { $0.id == vendor }?.models.map(\.name) ?? []
+    }
 }
