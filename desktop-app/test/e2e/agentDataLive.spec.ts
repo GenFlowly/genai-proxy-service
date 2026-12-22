@@ -133,10 +133,15 @@ test.describe('Portable context pages, live mode', () => {
     await window.getByTestId('imported-continue').click();
     await expect(window).toHaveURL(/\/build/, { timeout: 60_000 });
     const composer = window.getByRole('textbox').first();
-    await expect(composer).toHaveValue(/Continuing a .* conversation/, { timeout: 60_000 });
-    const draft = await composer.inputValue();
-    console.log(`HANDOFF (${draft.length} chars) for "${title}":\n${draft.slice(0, 700)}`);
+    await expect(composer).toContainText(/Continuing a .* conversation/, { timeout: 60_000 });
+    // The composer is a CodeMirror editor, which renders only the lines in view: the whole draft is its document.
+    const draft = (await composer.evaluate((e) => {
+      const content = (e.classList.contains('cm-content') ? e : e.querySelector('.cm-content')) as (HTMLElement & { cmView?: { view: { state: { doc: { toString(): string } } } } }) | null;
+      return content?.cmView?.view.state.doc.toString() ?? (e as HTMLTextAreaElement).value ?? (e as HTMLElement).innerText;
+    })) as string;
+    console.log(`HANDOFF (${draft.length} chars in the editor's document) for "${title}":\n${draft.slice(0, 300)}\n…\n${draft.slice(-200)}`);
     expect(draft).toContain('Pick up from here.');
+    expect(draft.length).toBeGreaterThan(500);
     expect(window.url()).not.toContain('handoff=');
     await keepScreenshot(window, '10-build-handoff');
 
