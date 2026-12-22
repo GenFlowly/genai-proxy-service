@@ -31,6 +31,7 @@
 "agentsPage.agentsPage.retry" = "Retry";
 "agentsPage.agentsPage.title" = "Agents";
 "agentsPage.agentsPage.createAgent" = "Create agent";
+"agentsPage.categories.code" = "Code";
 "agentsPage.categories.conversation" = "Conversation";
 "agentsPage.categories.instructions" = "Instructions";
 "agentsPage.categories.memory" = "Memory";
@@ -222,6 +223,7 @@
 "agentsPage.nodeConfigEditor.thinkingHint_generic" = "Applied to whichever model serves this node at request time; models without thinking controls ignore it.";
 "agentsPage.nodeConfigEditor.thinkingHint_unsupported" = "This model has no thinking controls — the setting is ignored.";
 "agentsPage.nodeConfigEditor.versionControlAriaLabel" = "Instruction version";
+"agentsPage.nodeTypes.codingAgent" = "Coding agent";
 "agentsPage.nodeTypes.queryAnalyzer" = "Query Analyzer";
 "agentsPage.nodeTypes.queryRewriter" = "Query Rewriter";
 "agentsPage.nodeTypes.reflectiveGenerator" = "Reflective Generator";
@@ -2285,6 +2287,8 @@
 "serverMessages.AGENT_NOT_FOUND" = "Agent not found";
 "serverMessages.AGENT_NODE_PRESET_MISSING" = "Node preset not found";
 "serverMessages.AGENT_CATEGORY_INVALID" = "category must be one of {{allowed}}";
+"serverMessages.AGENT_CATEGORY_CODE_NEEDS_CODING_STEP" = "Only an agent with a Coding agent step can be in the Code category.";
+"serverMessages.AGENT_CATEGORY_CODE_NOT_MAPPABLE" = "A Code agent can't do this job. Pick an agent without a Coding agent step.";
 "serverMessages.AGENT_NODE_TYPE_RETIRED" = "Node '{{nodeId}}' has node type '{{nodeType}}', which is no longer offered; it runs as an LLM Loop.";
 "serverMessages.AGENT_STEP_JUDGES_OWN_VENDOR" = "Step '{{stepId}}' judges answers from {{vendors}} on {{vendor}}, one of them. A vendor none of the answers used judges more fairly.";
 "serverMessages.AGENT_STEP_TOOL_UNKNOWN" = "Step '{{stepId}}' lists tool '{{tool}}', which doesn't exist.";
@@ -2469,6 +2473,9 @@
 "serverMessages.CONVERSATION_NOT_FOUND" = "Conversation not found";
 "serverMessages.CONVERSATION_MESSAGE_NOT_FOUND" = "Message {{messageId}} not found in conversation {{conversationId}}";
 "serverMessages.CONVERSATION_ARCHIVED_SHARE" = "Cannot share an archived conversation";
+"serverMessages.SPACE_INVALID" = "Unknown space {{space}}. Use chat or build.";
+"serverMessages.AGENT_NOT_IN_CONVERSATION_SPACE" = "This agent can't be used in this chat. Code agents run on the Build page in Unbiase Code; other agents run in Chat.";
+"serverMessages.CONVERSATION_OPENS_IN_MAC_APP" = "Open in Unbiase Code.";
 "serverMessages.CODING_AGENT_NO_RUNNER" = "Open the Mac app to run this step.";
 "serverMessages.CODING_AGENT_CLI_MISSING" = "{{agent}} isn't installed on this Mac.";
 "serverMessages.CODING_AGENT_CLI_SIGNED_OUT" = "{{agent}} isn't signed in on this Mac.";
@@ -2643,6 +2650,7 @@
 "serverMessages.PROJECT_NOT_FOUND" = "Project not found";
 "serverMessages.PROJECT_NAME_BLANK" = "Project name must not be blank";
 "serverMessages.PROJECT_NAME_TOO_LONG" = "Project name must be at most {{max}} characters";
+"serverMessages.PROJECT_NOT_IN_CONVERSATION_SPACE" = "This chat and this project are in different places: one is on Build, the other in Chat.";
 "serverMessages.STATS_DATE_INVALID" = "Dates are YYYY-MM-DD (UTC); got '{{value}}'.";
 "serverMessages.STATS_FROM_AFTER_TO" = "from is after to.";
 "serverMessages.REPORT_NOT_ALLOWED" = "You can't report this item.";

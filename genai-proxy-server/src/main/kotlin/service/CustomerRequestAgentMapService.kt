@@ -78,8 +78,8 @@ class CustomerRequestAgentMapService(
 
     /**
      * Upserts this customer's override for one action. The graph must be the
-     * customer's own agent (or a System-published one) and pass the same
-     * chain validation the admin mapping uses.
+     * customer's own agent (or a System-published one), no Code agent, and
+     * pass the same chain validation the admin mapping uses.
      * @throws IllegalArgumentException on an unusable or foreign graph → 400.
      */
     suspend fun putEntry(
@@ -95,6 +95,7 @@ class CustomerRequestAgentMapService(
             AgentMessage.AGENT_GRAPH_NOT_OWNED,
             "graphId" to request.graphId
         )
+        graphRepository.requireNotCodeAgent(graphItem)
 
         // Validates the rest of the chain: GENERATION entry node → parseable
         // config → existing instruction.

@@ -6,10 +6,13 @@ import { useAuth } from '../../../context/AuthContext'
 import { useContentSearch } from '../../../hooks/queries/useContentSearch'
 import { SearchDataType, SearchResultItem } from '../../../services/searchService'
 import { isSearchNotConfigured, searchSetupMessageKey, searchSetupPath } from '../../../services/searchError'
+import { Space } from '../../../models/conversationHistory.models'
 
 interface MenuSearchResultsProps {
     query: string
     types: SearchDataType[]
+    // The page's space, for a conversation search
+    space?: Space
     untitledLabel: string
     onSelect: (result: SearchResultItem) => void
     // Called after leaving for Settings, so the menu can close.
@@ -24,6 +27,7 @@ interface MenuSearchResultsProps {
 export default function MenuSearchResults({
     query,
     types,
+    space,
     untitledLabel,
     onSelect,
     onLeave,
@@ -33,7 +37,7 @@ export default function MenuSearchResults({
     const { t } = useTranslation()
     const navigate = useNavigate()
     const { isSignedOut } = useAuth()
-    const { data, isFetching, isError, error } = useContentSearch(query, types)
+    const { data, isFetching, isError, error } = useContentSearch(query, types, space)
     const results = data ?? []
     const notConfigured = isSearchNotConfigured(error) ? error : null
 

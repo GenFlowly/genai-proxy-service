@@ -9,6 +9,8 @@ export interface OnboardCustomerResponse {
         preferredModels?: AIConfig[]
         /** Preferred conversation agent (graphId); absent = follow the server default */
         preferredAgentId?: string
+        /** The Build page's remembered Code agent (graphId); absent = none picked yet */
+        preferredCodeAgentId?: string
         /** Legacy single default embedding model name; absent = platform default */
         embeddingModel?: string
         /** Default embedding model for conversation indexing; falls back to embeddingModel */

@@ -104,8 +104,11 @@ class AgentSpecService(
                 inputName = graph.inputName,
                 edges = graph.edges,
                 nodes = graph.nodes.map { AgentNodeResponse(it.nodeId, it.nodeType, it.name, it.config) },
-                category = graph.category?.let { c -> AgentCategory.entries.firstOrNull { it.name == c.uppercase() }?.name }
-                    ?: AgentCategory.CONVERSATION.name,
+                category = AgentCategory.of(
+                    graph.nodes.map { it.nodeType },
+                    graph.category?.let { c -> AgentCategory.entries.firstOrNull { it.name == c.uppercase() }?.name }
+                        ?: AgentCategory.CONVERSATION.name,
+                ),
             ),
         )
 
@@ -789,6 +792,10 @@ class AgentSpecService(
                 return null
             }
             readSteps(stepsEl, listOf("steps"))
+            val stepTypes = steps.map { it.type }
+            if (category == AgentCategory.CODE.name && !AgentCategory.hasCodingStep(stepTypes)) {
+                issue(listOf("category"), AgentMessage.AGENT_CATEGORY_CODE_NEEDS_CODING_STEP, field = "category")
+            }
             resolveApprovalSteps()
             if (steps.size > MAX_STEPS) issue(listOf("steps"), AgentSpecMessage.AGENT_SPEC_TOO_MANY_STEPS, "count" to steps.size, "max" to MAX_STEPS)
             checkReferences(helpers.map { it.specId }.toSet(), instructions.map { it.specId }.toSet())
@@ -797,7 +804,7 @@ class AgentSpecService(
             wireToolLoops(edges)
             return Plan(
                 name = name ?: "",
-                category = category,
+                category = AgentCategory.of(stepTypes, category),
                 maxRounds = maxRounds,
                 inputName = inputName,
                 steps = steps.toList(),

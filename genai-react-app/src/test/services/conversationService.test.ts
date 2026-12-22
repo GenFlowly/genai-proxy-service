@@ -301,6 +301,29 @@ describe('conversationService', () => {
         expect(result?.blocks).toHaveLength(0);
     });
 
+    test('getConversation keeps the space, chat when the server names none', async () => {
+        const respond = (body: object) => mockFetchWithRetry.mockResolvedValueOnce({ ok: true, json: jest.fn().mockResolvedValue(body) });
+        respond({ promptAndResponseList: [], space: 'build' });
+        respond({ promptAndResponseList: [], space: 'chat' });
+        respond({ promptAndResponseList: [] });
+
+        expect((await getConversation(mockToken, mockConversationId))?.space).toBe('build');
+        expect((await getConversation(mockToken, mockConversationId))?.space).toBe('chat');
+        expect((await getConversation(mockToken, mockConversationId))?.space).toBe('chat');
+    });
+
+    test('getConversation says when the server withheld a build conversation, keeping its title', async () => {
+        mockFetchWithRetry.mockResolvedValueOnce({
+            ok: true,
+            json: jest.fn().mockResolvedValue({ promptAndResponseList: [], title: 'Fix the build', space: 'build', contentWithheld: true }),
+        });
+        mockFetchWithRetry.mockResolvedValueOnce({ ok: true, json: jest.fn().mockResolvedValue({ promptAndResponseList: [] }) });
+
+        const withheld = await getConversation(mockToken, mockConversationId);
+        expect(withheld).toMatchObject({ title: 'Fix the build', space: 'build', contentWithheld: true, blocks: [] });
+        expect((await getConversation(mockToken, mockConversationId))?.contentWithheld).toBe(false);
+    });
+
     test('getConversation handles block with no responses', async () => {
         const mockBackendResponse = {
             promptAndResponseList: [

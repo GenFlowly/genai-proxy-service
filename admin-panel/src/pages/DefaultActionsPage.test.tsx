@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import { clearEtagCache } from '../api/client'
 import { shortDate } from '../lib/format'
-import { adminRoutes, titleAgent } from '../test/fixtures'
+import { adminRoutes, codingAgent, titleAgent } from '../test/fixtures'
 import { callsTo, failure, mockApi, MockRoute, pending } from '../test/fetchMock'
 import { renderApp } from '../test/renderApp'
 
@@ -122,6 +122,24 @@ describe('the Default actions page', () => {
         await user.click(screen.getByTestId('action-save-NOTE_TITLE'))
         expect(await screen.findByText(/Request ID req-map-400$/)).toBeInTheDocument()
         expect(screen.getByTestId('action-form-NOTE_TITLE')).toBeInTheDocument()
+    })
+
+    it('shows the server’s refusal when a Code agent is picked for an action', async () => {
+        const refusal = "A Code agent can't do this job. Pick an agent without a Coding agent step."
+        const fetchMock = mockApi(routes({
+            'GET /api/v1/agents': { body: { agents: [titleAgent, codingAgent] } },
+            'PUT /api/v1/admin/request-agent-map/NOTE_TITLE': failure('req-code-400', 400, 'AGENT_CATEGORY_CODE_NOT_MAPPABLE', refusal),
+        }))
+        const { user } = renderApp('/mappings')
+
+        await user.click(await screen.findByTestId('action-remap-NOTE_TITLE'))
+        await user.selectOptions(screen.getByTestId('action-agent-NOTE_TITLE'), 'GRPCODE')
+        await user.click(screen.getByTestId('action-save-NOTE_TITLE'))
+
+        await waitFor(() => expect(callsTo(fetchMock, 'PUT', '/api/v1/admin/request-agent-map/NOTE_TITLE')).toHaveLength(1))
+        expect(await screen.findByText(`${refusal} · Request ID req-code-400`)).toBeInTheDocument()
+        expect(screen.getByTestId('action-form-NOTE_TITLE')).toBeInTheDocument()
+        expect(card('NOTE_TITLE')).toHaveTextContent('No agent · action off')
     })
 
     it('disables an action only after DISABLE is typed', async () => {

@@ -4,13 +4,16 @@ import com.genflowly.messages.ConversationMessage
 import com.genflowly.messages.GenerationMessage
 import com.genflowly.messages.HasServerMessage
 import com.genflowly.messages.ModerationMessage
+import com.genflowly.messages.ProjectMessage
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.params
+import com.genflowly.messages.requireInput
 import com.genflowly.models.Conversation
 import com.genflowly.models.GenerateTextResponse
 import com.genflowly.models.Message
 import com.genflowly.models.Prompt
 import com.genflowly.models.ShareRole
+import com.genflowly.models.Space
 import com.genflowly.models.api.GetConversationResponse
 import com.genflowly.models.api.MessageSender
 import com.genflowly.models.api.PromptAndResponse
@@ -125,6 +128,11 @@ class ConversationService(
      */
     suspend fun getConversationRole(conversationId: String, callerCustomerId: String): ShareRole? {
         val conversation = conversationRepository.getConversationById(conversationId) ?: return null
+        return roleOn(conversationId, conversation, callerCustomerId)
+    }
+
+    /** [getConversationRole] for [conversationId]'s row, already read as [conversation]. */
+    private suspend fun roleOn(conversationId: String, conversation: Conversation, callerCustomerId: String): ShareRole? {
         if (conversation.customerId == callerCustomerId) return ShareRole.OWNER
 
         val directShareRole = shareRepository.getConversationShare(conversationId, callerCustomerId)
@@ -164,12 +172,32 @@ class ConversationService(
         return conversationRepository.getConversationTitle(conversationId, owner.customerId)
     }
 
-    suspend fun getConversationHistory(conversationId: String, customerId: String): GetConversationResponse {
+    /**
+     * The conversation's turns for a caller who may read it. With
+     * [withholdBuildContent] (a caller that isn't the Mac app), a build
+     * conversation comes back with its title, space and the caller's role
+     * only: its messages are never read.
+     */
+    suspend fun getConversationHistory(
+        conversationId: String,
+        customerId: String,
+        withholdBuildContent: Boolean = false
+    ): GetConversationResponse {
         val role = getConversationRole(conversationId, customerId)
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
 
         val owner = conversationRepository.getConversationById(conversationId)
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
+
+        if (withholdBuildContent && owner.space == Space.BUILD) {
+            return GetConversationResponse(
+                promptAndResponseList = emptyList(),
+                title = conversationRepository.getConversationTitle(conversationId, owner.customerId),
+                role = role,
+                space = Space.BUILD,
+                contentWithheld = true
+            )
+        }
 
         val messages = conversationRepository.getMessagesForConversation(conversationId)
             .sortedBy { it.sequence }
@@ -312,7 +340,7 @@ class ConversationService(
         }
         // Backward-compatible single pointer (first pending run) for older clients.
         val pendingRunId = pendingRuns.firstOrNull()?.runId
-        return GetConversationResponse(pairs, title, role, vendorTotals, pendingRunId)
+        return GetConversationResponse(pairs, title, role, vendorTotals, pendingRunId, space = owner.space)
     }
 
     /**
@@ -334,12 +362,14 @@ class ConversationService(
     suspend fun createConversation(
         customerId: String,
         client: String,
-        projectId: String? = null
+        projectId: String? = null,
+        space: Space = Space.CHAT
     ): String {
         val conversation = Conversation(
             customerId = customerId, client =
             client,
-            projectId = projectId
+            projectId = projectId,
+            space = space
         )
         conversationRepository.createConversation(conversation)
         return conversation.conversationId
@@ -348,8 +378,12 @@ class ConversationService(
     /**
      * Returns a conversation id the caller may write to: creates a fresh
      * conversation when none is given, otherwise enforces write access
-     * (OWNER/EDIT) on the existing one. [projectId] only applies to the
-     * create branch — it places the new conversation in that project.
+     * (OWNER/EDIT) on the existing one. [space] is the space of the turn's
+     * agent: a new conversation is born in it, and an existing one must be in
+     * it (AGENT_NOT_IN_CONVERSATION_SPACE), read from the row the access check
+     * already loads. [projectId] only applies to the create branch — it
+     * places the new conversation in that project, which must be in [space]
+     * too (PROJECT_NOT_IN_CONVERSATION_SPACE).
      * [prompt] from someone the conversation is shared with goes through the
      * content filter, since the owner and other recipients will see it.
      */
@@ -358,7 +392,8 @@ class ConversationService(
         client: String,
         conversationId: String? = null,
         projectId: String? = null,
-        prompt: String? = null
+        prompt: String? = null,
+        space: Space = Space.CHAT
     ): String {
         if (conversationId.isNullOrBlank()) {
             // A project that doesn't exist for this customer is dropped rather
@@ -366,25 +401,29 @@ class ConversationService(
             // because a sidebar grouping went stale (e.g. the project was
             // deleted between selecting it and sending the first message).
             val validProjectId = projectId?.takeIf { it.isNotBlank() }?.let {
-                if (projectRepository.getProject(customerId, it) != null) {
+                val project = projectRepository.getProject(customerId, it)
+                if (project != null) {
+                    requireInput(project.space == space, ProjectMessage.PROJECT_NOT_IN_CONVERSATION_SPACE)
                     it
                 } else {
                     logger.warn("Dropping unknown project $it for new conversation of customer $customerId")
                     null
                 }
             }
-            return createConversation(customerId, client, validProjectId)
+            return createConversation(customerId, client, validProjectId, space)
         }
         // Enforce that the caller can write to this conversation. New conversations
         // just created above have no shares yet, so this check only applies when
         // continuing an existing one.
-        val role = getConversationRole(conversationId, customerId)
-        if (role == null || !role.canEdit) {
+        val conversation = conversationRepository.getConversationById(conversationId)
+        val role = conversation?.let { roleOn(conversationId, it, customerId) }
+        if (conversation == null || role == null || !role.canEdit) {
             throw ConversationAccessDeniedException(
                 ConversationMessage.CONVERSATION_WRITE_FORBIDDEN,
                 params("customerId" to customerId, "conversationId" to conversationId)
             )
         }
+        requireInput(conversation.space == space, ConversationMessage.AGENT_NOT_IN_CONVERSATION_SPACE)
         if (role == ShareRole.EDIT && prompt != null) {
             if (!contentFilter.isAllowed(prompt)) {
                 logger.warn("Refused a post into shared conversation $conversationId: it breaks the content rules")

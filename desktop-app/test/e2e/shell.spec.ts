@@ -1,7 +1,28 @@
-import { expect, test } from '@playwright/test';
+import { expect, Page, test } from '@playwright/test';
 import { parseMarker } from '../../src/main/userAgent';
 import { FakeServer, STUB_TOKEN } from '../fake-server/fakeServer';
-import { closeApp, externalOpens, launchApp, LaunchedApp, LIVE, recordExternalOpens, screenshotOnFailure } from './app';
+import { clickMenuItem, closeApp, externalOpens, launchApp, LaunchedApp, LIVE, recordExternalOpens, runnerState, screenshotOnFailure, windowTitled } from './app';
+
+/** The page's Node, process, bridge and module globals: all four are always undefined. */
+function pageGlobals(window: Page): Promise<string[]> {
+  return window.evaluate(() => {
+    const page = window as unknown as Record<string, unknown>;
+    return [typeof page.require, typeof page.process, typeof page.electron, typeof page.module];
+  });
+}
+
+/** A page of the web app as the Go menu meets it: it notes when it loaded, and its router follows popstate. */
+function appPage(title: string): string {
+  return `<!doctype html><title>${title}</title><h1>${title}</h1>
+<script>
+window.__loadedAt = performance.timeOrigin;
+addEventListener('popstate', function () { document.title = location.pathname; });
+</script>`;
+}
+
+function loadedAt(window: Page): Promise<number> {
+  return window.evaluate(() => (window as unknown as { __loadedAt: number }).__loadedAt);
+}
 
 test.describe('Mac app shell, CI mode', () => {
   test.skip(LIVE, 'CI mode only');
@@ -28,11 +49,128 @@ test.describe('Mac app shell, CI mode', () => {
 
   test('gives the page no Node, no process and no bridge', async () => {
     launched = await launchApp({ startUrl: `${server.url}/` });
-    const globals = await launched.window.evaluate(() => {
-      const page = window as unknown as Record<string, unknown>;
-      return [typeof page.require, typeof page.process, typeof page.electron, typeof page.module];
+    expect(await pageGlobals(launched.window)).toEqual(['undefined', 'undefined', 'undefined', 'undefined']);
+  });
+
+  test("Go changes the web app's page in place, without a reload", async () => {
+    server.route('GET /chat', () => ({ html: appPage('Chat') }));
+    server.route('GET /build', () => ({ html: appPage('Build') }));
+    launched = await launchApp({ startUrl: `${server.url}/chat` });
+    const { app, window } = launched;
+    await expect(window).toHaveTitle('Chat');
+    const before = await loadedAt(window);
+
+    await clickMenuItem(app, 'go-build');
+    // The page's router heard popstate at the new path.
+    await expect(window).toHaveTitle('/build');
+    expect(window.url()).toBe(`${server.url}/build`);
+    expect(await loadedAt(window)).toBe(before);
+    expect(server.requestsTo('/build')).toEqual([]);
+    expect(await pageGlobals(window)).toEqual(['undefined', 'undefined', 'undefined', 'undefined']);
+
+    await clickMenuItem(app, 'go-chat');
+    await expect(window).toHaveTitle('/chat');
+    expect(await loadedAt(window)).toBe(before);
+    expect(server.requestsTo('/chat')).toHaveLength(1);
+  });
+
+  test('Go → Chat and Go → Build go back to the conversation the page remembers for each (UA-341)', async () => {
+    server.route('GET /chat', () => ({ html: appPage('Chat') }));
+    launched = await launchApp({ startUrl: `${server.url}/chat` });
+    const { app, window } = launched;
+    await expect(window).toHaveTitle('Chat');
+    const before = await loadedAt(window);
+    // As the web app keeps them, per tab; the Build one here is Chat's, so it isn't followed.
+    await window.evaluate(() => {
+      sessionStorage.setItem('unbiase:lastConversationPath:chat', '/chat/C1');
+      sessionStorage.setItem('unbiase:lastConversationPath:build', '/chat/C1');
     });
-    expect(globals).toEqual(['undefined', 'undefined', 'undefined', 'undefined']);
+
+    await clickMenuItem(app, 'go-build');
+    await expect(window).toHaveTitle('/build');
+    await clickMenuItem(app, 'go-chat');
+    await expect(window).toHaveTitle('/chat/C1');
+    expect(window.url()).toBe(`${server.url}/chat/C1`);
+    expect(await loadedAt(window)).toBe(before);
+    expect(server.requestsTo('/chat/C1')).toEqual([]);
+
+    await window.evaluate(() => sessionStorage.setItem('unbiase:lastConversationPath:build', '/build/B1'));
+    await clickMenuItem(app, 'go-build');
+    await expect(window).toHaveTitle('/build/B1');
+    expect(await loadedAt(window)).toBe(before);
+    expect(await pageGlobals(window)).toEqual(['undefined', 'undefined', 'undefined', 'undefined']);
+  });
+
+  test("Go loads the page when the window isn't on the web app, such as the error page", async () => {
+    const { url, port } = server;
+    await server.stop();
+    launched = await launchApp({ startUrl: `${url}/` });
+    const { app, window } = launched;
+    await expect(window.getByText("Can't reach Unbiase Code")).toBeVisible();
+    server.route('GET /build', () => ({ html: appPage('Build') }));
+    await server.start(port);
+
+    await clickMenuItem(app, 'go-build');
+    await expect(window).toHaveTitle('Build');
+    expect(window.url()).toBe(`${url}/build`);
+    const [build] = server.requestsTo('/build');
+    expect(parseMarker(build.headers['user-agent'])?.runnerId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(await pageGlobals(window)).toEqual(['undefined', 'undefined', 'undefined', 'undefined']);
+  });
+
+  test('opening a page makes the window again when it was closed', async () => {
+    server.route('GET /chat', () => ({ html: appPage('Chat') }));
+    launched = await launchApp({ startUrl: `${server.url}/` });
+    const { app, window } = launched;
+    await expect(window).toHaveTitle('Stub');
+    // An open Preferences window keeps the app running once the main window is closed.
+    await app.evaluate(() => (globalThis as unknown as { __unbiaseRunner: { openPreferences(): void } }).__unbiaseRunner.openPreferences());
+    await windowTitled(app, 'Preferences');
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Stub')!.close());
+    await expect.poll(() => app.windows().length).toBe(1);
+
+    await app.evaluate(() => (globalThis as unknown as { __unbiaseRunner: { openPage(path: string): void } }).__unbiaseRunner.openPage('/chat'));
+    const reopened = await windowTitled(app, 'Chat');
+    expect(reopened.url()).toBe(`${server.url}/chat`);
+    expect(server.requestsTo('/')).toHaveLength(1);
+    expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Chat')!.isVisible())).toBe(true);
+  });
+
+  test('closing its only window leaves the app in the menu bar, and Go → Build opens a new one', async () => {
+    server.route('GET /build', () => ({ html: appPage('Build') }));
+    launched = await launchApp({ startUrl: `${server.url}/`, env: { GENFLOWLY_TEST_HEARTBEAT_MS: '500' } });
+    const { app } = launched;
+    await expect.poll(async () => (await runnerState(app)).kind, { timeout: 30_000 }).toBe('connected');
+    // Electron's own handling of the last window closing quits the app, which starts with before-quit.
+    await app.evaluate(({ app: electronApp }) => {
+      electronApp.once('before-quit', () => Object.assign(globalThis, { __quitStarted: true }));
+    });
+    // As its red button does.
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+    await expect.poll(() => app.windows().length).toBe(0);
+
+    // The runner is still connected and keeps its heartbeat.
+    const heartbeats = server.runnerCalls().heartbeats.length;
+    await expect.poll(() => server.runnerCalls().heartbeats.length, { timeout: 15_000 }).toBeGreaterThan(heartbeats + 1);
+    expect((await runnerState(app)).kind).toBe('connected');
+    await clickMenuItem(app, 'go-build');
+    const reopened = await windowTitled(app, 'Build');
+    expect(reopened.url()).toBe(`${server.url}/build`);
+    expect(await app.evaluate(() => (globalThis as { __quitStarted?: boolean }).__quitStarted ?? false)).toBe(false);
+    expect(app.process().exitCode).toBeNull();
+  });
+
+  test('quits with its window closed', async () => {
+    launched = await launchApp({ startUrl: `${server.url}/` });
+    const { app, window } = launched;
+    await expect(window).toHaveTitle('Stub');
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+    await expect.poll(() => app.windows().length).toBe(0);
+    const child = app.process();
+
+    // What Quit in the app menu and the menu bar does: app.quit().
+    await app.close();
+    expect(child.exitCode).toBe(0);
   });
 
   test('opens an outside link in the default browser and stays on the page', async () => {

@@ -1,0 +1,16 @@
+@import '../../../styles/themes.scss';
+
+.note {
+    margin: 0;
+    line-height: 1.45;
+}
+
+.link {
+    color: $color-primary;
+    font-weight: 500;
+    text-decoration: none;
+
+    &:hover {
+        text-decoration: underline;
+    }
+}

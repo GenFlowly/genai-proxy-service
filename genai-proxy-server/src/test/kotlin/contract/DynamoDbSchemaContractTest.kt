@@ -81,4 +81,15 @@ class DynamoDbSchemaContractTest {
         val usage = schema.getValue(DynamoDBConstants.CUSTOMER_USAGE_TABLE)
         assertEquals(listOf("customerId", "usageDate"), usage.keySchema.map { it.attributeName })
     }
+
+    @Test
+    fun `the build listing index has the keys and projection of the chat listing index`() {
+        val conversation = DynamoDbLocal.schema.getValue(DynamoDBConstants.CONVERSATION_TABLE)
+        val build = conversation.index(DynamoDBConstants.CONVERSATION_BUILD_UPDATED_GSI_KEY)
+        val chat = conversation.index(DynamoDBConstants.CONVERSATION_CUSTOMER_UPDATED_GSI_KEY)
+
+        assertEquals(listOf(DynamoDBConstants.BUILD_CUSTOMER_ID_KEY, "updatedAt"), build.keySchema.map { it.attributeName })
+        assertEquals("INCLUDE", build.projection.projectionType)
+        assertEquals(chat.projection.nonKeyAttributes?.toSet(), build.projection.nonKeyAttributes?.toSet())
+    }
 }

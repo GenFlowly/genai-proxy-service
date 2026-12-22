@@ -8,5 +8,6 @@ data class Conversation(
     val client: String,
     // Project the conversation is born into (sidebar grouping); assignable
     // later via the assign/unassign-project endpoints
-    val projectId: String? = null
+    val projectId: String? = null,
+    val space: Space = Space.CHAT
 )

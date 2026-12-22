@@ -114,6 +114,48 @@ class GetCustomerAgentsTest {
         assertEquals("CONVERSATION", agents.first { it.graphId == "GRP-TITLE" }.category)
     }
 
+    private fun step(nodeId: String, nodeType: String): Map<String, AttributeValue> = mapOf(
+        "nodeId" to AttributeValue.builder().s(nodeId).build(),
+        "nodeType" to AttributeValue.builder().s(nodeType).build(),
+        "name" to AttributeValue.builder().s(nodeId).build(),
+        "config" to AttributeValue.builder().s("{}").build(),
+    )
+
+    @Test
+    fun `an agent with a Coding agent step lists as CODE whatever its row says, from the steps already read`() = runTest {
+        coEvery { graphRepo.listCustomerGraphs("CU1") } returns listOf(
+            graphItem("GRP-CODER", isDefault = false, category = "CONVERSATION", nodeIds = listOf("N-CODE", "N-ANSWER")),
+            graphItem("GRP-PLAIN", isDefault = false, category = "CONVERSATION", nodeIds = listOf("N-PLAIN")),
+            // A row that says CODE without a coding step lists as CONVERSATION.
+            graphItem("GRP-STALE", isDefault = false, category = "CODE", nodeIds = listOf("N-STALE")),
+        )
+        coEvery { graphRepo.listCustomerGraphNodes("CU1") } returns listOf(
+            step("N-CODE", "CODING_AGENT"),
+            step("N-ANSWER", "RESPONSE_GENERATOR"),
+            step("N-PLAIN", "RESPONSE_GENERATOR"),
+            step("N-STALE", "RESPONSE_GENERATOR"),
+        )
+        systemAgents()
+
+        val byId = service.getCustomerAgents("CU1").agents.associateBy { it.graphId }
+
+        assertEquals("CODE", byId.getValue("GRP-CODER").category)
+        assertEquals("CONVERSATION", byId.getValue("GRP-PLAIN").category)
+        assertEquals("CONVERSATION", byId.getValue("GRP-STALE").category)
+        coVerify(exactly = 0) { graphRepo.getCustomerGraphNodes(any()) }
+        coVerify(exactly = 0) { graphRepo.getCustomerGraph(any()) }
+    }
+
+    @Test
+    fun `a single agent with a Coding agent step answers as CODE`() = runTest {
+        val row = graphItem("GRP-CODER", isDefault = false, category = "CONVERSATION", nodeIds = listOf("N-CODE")) +
+            ("customerId" to AttributeValue.builder().s("CU1").build())
+        coEvery { graphRepo.getCustomerGraph("GRP-CODER") } returns row
+        coEvery { graphRepo.getCustomerGraphNodes(listOf("N-CODE")) } returns listOf(step("N-CODE", "CODING_AGENT"))
+
+        assertEquals("CODE", service.getAgent("CU1", "GRP-CODER").category)
+    }
+
     @Test
     fun `the System agents are read again only when their version moves`() = runTest {
         coEvery { graphRepo.listCustomerGraphs(any()) } returns emptyList()

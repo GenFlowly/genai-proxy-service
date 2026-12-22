@@ -1,5 +1,6 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
 import AgentPickerWidget from '../../../../../components/widgets/SidebarWidgets/AgentPickerWidget/AgentPickerWidget';
 import { useSidebarWidget } from '../../../../../hooks/useSidebarWidget';
 import { useAuth } from '../../../../../context/AuthContext';
@@ -24,6 +25,12 @@ jest.mock('@genflowly/component-library', () => ({
     ),
 }));
 
+let path = '/chat';
+const renderPicker = () =>
+    render(withQueryClient(<MemoryRouter initialEntries={[path]}><AgentPickerWidget /></MemoryRouter>));
+
+const CODING_NODE = { nodeId: 'N1', nodeType: 'CODING_AGENT', name: 'Code', config: '{}' };
+
 const agent = (overrides: Record<string, any> = {}) => ({
     graphId: 'GRP1',
     name: 'Agent One',
@@ -42,6 +49,7 @@ describe('AgentPickerWidget', () => {
     const mockGetCustomerAgents = agentsService.getCustomerAgents as jest.Mock;
     const mockSavePreferences = configService.saveAIConfigPreferences as jest.Mock;
     const mockSetSelectedAgentId = jest.fn();
+    const mockSetSelectedCodeAgentId = jest.fn();
     const mockGetAccessTokenSilently = jest.fn();
     const mockShowToast = jest.fn();
 
@@ -49,10 +57,15 @@ describe('AgentPickerWidget', () => {
     // test gets its own customerId by default — a stale envelope from an
     // earlier test must never paint into the next one.
     let testSeq = 0;
-    const setup = (selectedAgentId: string | null = null, customerId?: string) => {
+    const setup = (selectedAgentId: string | null = null, customerId?: string, selectedCodeAgentId: string | null = null) => {
         const effectiveCustomerId = customerId ?? `cust-${testSeq}`;
         mockUseSidebarWidget.mockReturnValue({
-            ai: { selectedAgentId, setSelectedAgentId: mockSetSelectedAgentId },
+            ai: {
+                selectedAgentId,
+                setSelectedAgentId: mockSetSelectedAgentId,
+                selectedCodeAgentId,
+                setSelectedCodeAgentId: mockSetSelectedCodeAgentId,
+            },
             auth: {
                 getAccessTokenSilently: mockGetAccessTokenSilently,
                 customerId: effectiveCustomerId,
@@ -70,6 +83,7 @@ describe('AgentPickerWidget', () => {
 
     beforeEach(() => {
         jest.clearAllMocks();
+        path = '/chat';
         testSeq += 1;
         mockUseToast.mockReturnValue({ showToast: mockShowToast });
         mockSavePreferences.mockResolvedValue(undefined);
@@ -86,7 +100,7 @@ describe('AgentPickerWidget', () => {
             ],
         });
 
-        render(withQueryClient(<AgentPickerWidget />));
+        renderPicker();
 
         expect(await screen.findByTestId('agent-option-GRP-SYS')).toBeInTheDocument();
         expect(screen.getByTestId('agent-option-GRP-OWN')).toBeInTheDocument();
@@ -105,7 +119,7 @@ describe('AgentPickerWidget', () => {
             ],
         });
 
-        render(withQueryClient(<AgentPickerWidget />));
+        renderPicker();
 
         expect(await screen.findByTestId('agent-option-GRP-LEGACY')).toBeInTheDocument();
         expect(screen.getByTestId('agent-option-GRP-CONV')).toBeInTheDocument();
@@ -121,7 +135,7 @@ describe('AgentPickerWidget', () => {
             ],
         });
 
-        render(withQueryClient(<AgentPickerWidget />));
+        renderPicker();
 
         const select = await screen.findByTestId('agent-picker-select');
         expect(select).toHaveValue('GRP-SYS');
@@ -135,7 +149,7 @@ describe('AgentPickerWidget', () => {
             ],
         });
 
-        render(withQueryClient(<AgentPickerWidget />));
+        renderPicker();
 
         expect(await screen.findByTestId('agent-picker-select')).toHaveValue('GRP-FORK');
     });
@@ -148,7 +162,7 @@ describe('AgentPickerWidget', () => {
             ],
         });
 
-        render(withQueryClient(<AgentPickerWidget />));
+        renderPicker();
 
         const select = await screen.findByTestId('agent-picker-select');
         fireEvent.change(select, { target: { value: 'GRP-OWN' } });
@@ -178,7 +192,7 @@ describe('AgentPickerWidget', () => {
             ],
         });
 
-        render(withQueryClient(<AgentPickerWidget />));
+        renderPicker();
 
         expect(await screen.findByTestId('agent-picker-select')).toHaveValue('GRP-OTHER');
         expect(screen.getByTestId('agent-option-GRP-OTHER')).toHaveTextContent('Research Agent (Default)');
@@ -195,7 +209,7 @@ describe('AgentPickerWidget', () => {
             ],
         });
 
-        render(withQueryClient(<AgentPickerWidget />));
+        renderPicker();
 
         fireEvent.change(await screen.findByTestId('agent-picker-select'), { target: { value: 'GRP-OWN' } });
         await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Could not save agent preference'));
@@ -209,7 +223,7 @@ describe('AgentPickerWidget', () => {
             ],
         });
 
-        render(withQueryClient(<AgentPickerWidget />));
+        renderPicker();
 
         expect(await screen.findByTestId('agent-option-GRP-SYS')).toHaveTextContent(
             'Default Smart Agent (System, Default)'
@@ -225,7 +239,7 @@ describe('AgentPickerWidget', () => {
             ],
         });
 
-        render(withQueryClient(<AgentPickerWidget />));
+        renderPicker();
 
         await waitFor(() => expect(mockSetSelectedAgentId).toHaveBeenCalledWith(null));
     });
@@ -235,7 +249,7 @@ describe('AgentPickerWidget', () => {
             agents: [agent({ graphId: 'GRP-SYS', name: 'Default Smart Agent', isSystem: true, isDefault: true })],
         });
 
-        render(withQueryClient(<AgentPickerWidget />));
+        renderPicker();
 
         await screen.findByTestId('agent-picker-select');
         expect(screen.getByTestId('agent-picker-widget')).toContainElement(screen.getByRole('heading', { name: 'Agent' }));
@@ -244,7 +258,7 @@ describe('AgentPickerWidget', () => {
     it('says when there are no agents', async () => {
         mockGetCustomerAgents.mockResolvedValue({ agents: [] });
 
-        render(withQueryClient(<AgentPickerWidget />));
+        renderPicker();
 
         expect(await screen.findByText('No agents available')).toBeInTheDocument();
         expect(screen.queryByTestId('agent-picker-select')).not.toBeInTheDocument();
@@ -263,7 +277,7 @@ describe('AgentPickerWidget', () => {
             getAccessTokenSilently: mockGetAccessTokenSilently,
         });
 
-        render(withQueryClient(<AgentPickerWidget />));
+        renderPicker();
 
         expect(await screen.findByText('Please log in first.')).toBeInTheDocument();
         expect(screen.queryByText('No agents available')).not.toBeInTheDocument();
@@ -273,7 +287,7 @@ describe('AgentPickerWidget', () => {
     it('shows an error message when loading fails with no cached copy', async () => {
         mockGetCustomerAgents.mockRejectedValue(new Error('boom'));
 
-        render(withQueryClient(<AgentPickerWidget />));
+        renderPicker();
 
         expect(await screen.findByText('Could not load agents')).toBeInTheDocument();
     });
@@ -283,14 +297,100 @@ describe('AgentPickerWidget', () => {
         mockGetCustomerAgents.mockResolvedValue({
             agents: [agent({ graphId: 'GRP-SYS', name: 'Default Smart Agent', isSystem: true, isDefault: true })],
         });
-        const { unmount } = render(withQueryClient(<AgentPickerWidget />));
+        const { unmount } = renderPicker();
         await screen.findByTestId('agent-option-GRP-SYS');
         unmount();
 
         mockGetCustomerAgents.mockRejectedValue(new Error('boom'));
-        render(withQueryClient(<AgentPickerWidget />));
+        renderPicker();
 
         expect(await screen.findByTestId('agent-option-GRP-SYS')).toBeInTheDocument();
         expect(screen.queryByText('Could not load agents')).not.toBeInTheDocument();
+    });
+
+    it('on Chat, lists no Code agent', async () => {
+        mockGetCustomerAgents.mockResolvedValue({
+            agents: [
+                agent({ graphId: 'GRP-CONV', name: 'Chat Agent', isDefault: true }),
+                agent({ graphId: 'GRP-CODE', name: 'Coder', nodes: [CODING_NODE] }),
+            ],
+        });
+
+        renderPicker();
+
+        expect(await screen.findByTestId('agent-option-GRP-CONV')).toBeInTheDocument();
+        expect(screen.queryByTestId('agent-option-GRP-CODE')).not.toBeInTheDocument();
+    });
+
+    describe('on Build', () => {
+        beforeEach(() => {
+            path = '/build';
+        });
+
+        const agents = {
+            agents: [
+                agent({ graphId: 'GRP-CONV', name: 'Chat Agent', isDefault: true, isSystem: true }),
+                agent({ graphId: 'GRP-CODE-A', name: 'Coder A', nodes: [CODING_NODE] }),
+                agent({ graphId: 'GRP-CODE-B', name: 'Coder B', category: 'CODE', nodes: [CODING_NODE] }),
+            ],
+        };
+
+        it('lists only Code agents, and runs the first one until one is picked', async () => {
+            mockGetCustomerAgents.mockResolvedValue(agents);
+
+            renderPicker();
+
+            expect(await screen.findByTestId('agent-picker-select')).toHaveValue('GRP-CODE-A');
+            expect(screen.getByTestId('agent-option-GRP-CODE-B')).toBeInTheDocument();
+            expect(screen.queryByTestId('agent-option-GRP-CONV')).not.toBeInTheDocument();
+        });
+
+        it("shows Build's own pick, not Chat's", async () => {
+            setup('GRP-CONV', undefined, 'GRP-CODE-B');
+            mockGetCustomerAgents.mockResolvedValue(agents);
+
+            renderPicker();
+
+            expect(await screen.findByTestId('agent-picker-select')).toHaveValue('GRP-CODE-B');
+            expect(screen.getByTestId('agent-option-GRP-CODE-B')).toHaveTextContent('Coder B (Default)');
+        });
+
+        it("a pick is Build's: stored apart from Chat's and saved as the Code agent preference", async () => {
+            mockGetCustomerAgents.mockResolvedValue(agents);
+
+            renderPicker();
+
+            fireEvent.change(await screen.findByTestId('agent-picker-select'), { target: { value: 'GRP-CODE-B' } });
+            expect(mockSetSelectedCodeAgentId).toHaveBeenCalledWith('GRP-CODE-B');
+            expect(mockSetSelectedAgentId).not.toHaveBeenCalled();
+            await waitFor(() =>
+                expect(mockSavePreferences).toHaveBeenCalledWith('token', {
+                    aiConfigPreferences: { preferredCodeAgentId: 'GRP-CODE-B' },
+                })
+            );
+        });
+
+        it('drops a remembered Code agent that no longer exists', async () => {
+            setup('GRP-CONV', undefined, 'GRP-CODE-GONE');
+            mockGetCustomerAgents.mockResolvedValue(agents);
+
+            renderPicker();
+
+            await waitFor(() => expect(mockSetSelectedCodeAgentId).toHaveBeenCalledWith(null));
+            expect(mockSetSelectedAgentId).not.toHaveBeenCalled();
+        });
+
+        it('with no Code agent on the account, says so and links to the Code category', async () => {
+            mockGetCustomerAgents.mockResolvedValue({ agents: [agents.agents[0]] });
+
+            renderPicker();
+
+            expect(await screen.findByTestId('code-agent-needed')).toHaveTextContent(
+                'Build chats run a Code agent, an agent with a Coding agent step, and this account has none yet.'
+            );
+            expect(screen.getByTestId('code-agent-needed-link')).toHaveAttribute('href', '/agents?category=CODE');
+            expect(screen.queryByTestId('agent-picker-select')).not.toBeInTheDocument();
+            expect(screen.queryByText('No agents available')).not.toBeInTheDocument();
+        });
     });
 });

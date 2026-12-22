@@ -242,6 +242,11 @@ async function renderLoadedEditor(agent: Agent = baseAgent, path = `/agents/${ag
     await waitFor(() => expect(screen.getByTestId('agent-editor')).toBeInTheDocument());
 }
 
+/** [graph] with one more step, a Coding agent step. */
+function withCodingStep<G extends { nodes: { nodeId: string; nodeType: string; name: string; config: string }[] }>(graph: G, nodeId = 'node-code'): G {
+    return { ...graph, nodes: [...graph.nodes, { nodeId, nodeType: 'CODING_AGENT', name: 'Coding agent', config: '{}' }] };
+}
+
 /** Renames the agent in the editor and commits it as v2 with the message "Rename". */
 async function commitRename() {
     (versioningService.saveDraft as jest.Mock).mockResolvedValue({
@@ -579,6 +584,8 @@ describe('GraphAgentEditorPage', () => {
         expect(mockEditorProps.breadcrumbs.map((c: any) => c.label)).toEqual(['Agents', 'Memory']);
         act(() => mockEditorProps.breadcrumbs[0].onClick());
         await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/agents'));
+        act(() => mockEditorProps.breadcrumbs[1].onClick());
+        await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/agents?category=MEMORY'));
     });
 
     test('a new agent with unsaved steps asks before the breadcrumb leaves; an own agent keeps its draft and leaves', async () => {
@@ -592,7 +599,7 @@ describe('GraphAgentEditorPage', () => {
         expect(mockNavigate).not.toHaveBeenCalledWith('/agents');
 
         act(() => mockEditorProps.breadcrumbs[1].onClick());
-        expect(mockNavigate).toHaveBeenCalledWith('/agents');
+        expect(mockNavigate).toHaveBeenCalledWith('/agents?category=CONVERSATION');
         confirm.mockRestore();
     });
 
@@ -641,6 +648,127 @@ describe('GraphAgentEditorPage', () => {
         await waitFor(() => expect(mockEditorProps.category).toBe('MEMORY'));
         expect(mockEditorProps.graph).toBe(graph);
         expect(mockEditorProps.specApi).toBe(specApi);
+    });
+
+    // ── The Code category ────────────────────────────────────────────────────
+
+    test('adding a Coding agent step locks the category on Code; removing it brings the pick back', async () => {
+        (versioningService.saveDraft as jest.Mock).mockResolvedValue({
+            publishedVersion: 1, draft: { baseVersion: 1, rev: 1, updatedAt: 'now' },
+        });
+        await renderLoadedEditor({ ...baseAgent, category: 'MEMORY' } as Agent);
+        act(() => mockEditorProps.onDraftChange(emittedFrom(baseAgent)));
+        expect(mockEditorProps.category).toBe('MEMORY');
+        expect(mockEditorProps.categoryOptions.map((o: any) => o.value)).not.toContain('CODE');
+
+        act(() => mockEditorProps.onDirtyChange(true));
+        act(() => mockEditorProps.onDraftChange(withCodingStep(emittedFrom(baseAgent))));
+        expect(mockEditorProps.category).toBe('CODE');
+        expect(mockEditorProps.categoryOptions).toEqual([{ value: 'CODE', label: 'Code' }]);
+        expect(mockEditorProps.otherChanges).toBe(true);
+        // Listed under its published category until a commit.
+        expect(mockEditorProps.breadcrumbs[1].label).toBe('Memory');
+        await waitFor(() => expect(versioningService.saveDraft).toHaveBeenCalledWith(
+            mockToken, 'agents', 'graph-001',
+            expect.objectContaining({ snapshot: expect.objectContaining({ category: 'CODE' }) }),
+        ), { timeout: 3000 });
+
+        // The one-option select can only say Code, and Code is never a pick.
+        act(() => mockEditorProps.onCategoryChange('CODE'));
+        expect(mockEditorProps.category).toBe('CODE');
+
+        act(() => mockEditorProps.onDraftChange(emittedFrom(baseAgent)));
+        expect(mockEditorProps.category).toBe('MEMORY');
+        expect(mockEditorProps.categoryOptions.map((o: any) => o.value)).toEqual(['CONVERSATION', 'MEMORY', 'TITLE_CREATOR', 'INSTRUCTIONS']);
+    });
+
+    test('a Code agent opens locked on Code; without its step it falls back to Conversation', async () => {
+        const coder = { ...baseAgent, ...withCodingStep(emittedFrom(baseAgent)), category: 'CODE' } as Agent;
+        await renderLoadedEditor(coder);
+        expect(mockEditorProps.category).toBe('CODE');
+        expect(mockEditorProps.categoryOptions).toEqual([{ value: 'CODE', label: 'Code' }]);
+        expect(mockEditorProps.breadcrumbs.map((c: any) => c.label)).toEqual(['Agents', 'Code']);
+        act(() => mockEditorProps.breadcrumbs[1].onClick());
+        await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/agents?category=CODE'));
+
+        act(() => mockEditorProps.onDraftChange(emittedFrom(baseAgent)));
+        expect(mockEditorProps.category).toBe('CONVERSATION');
+        expect(mockEditorProps.otherChanges).toBe(true);
+    });
+
+    test('a saved draft with a Coding agent step opens on Code before the editor reports it', async () => {
+        (versioningService.getDraft as jest.Mock).mockResolvedValue({
+            publishedVersion: 1,
+            draft: { baseVersion: 1, rev: 2, updatedAt: 'now' },
+            snapshot: { ...withCodingStep(emittedFrom(baseAgent)), category: 'CODE' },
+        });
+        await renderLoadedEditor();
+        await waitFor(() => expect(mockEditorProps.draft).not.toBeNull());
+        expect(mockEditorProps.category).toBe('CODE');
+
+        // The draft's CODE isn't a pick: without the step it's Conversation again.
+        act(() => mockEditorProps.onDraftChange(emittedFrom(baseAgent)));
+        expect(mockEditorProps.category).toBe('CONVERSATION');
+    });
+
+    test('Commit sends Code only while the agent has a Coding agent step', async () => {
+        (versioningService.saveDraft as jest.Mock).mockResolvedValue({
+            publishedVersion: 1, draft: { baseVersion: 1, rev: 1, updatedAt: 'now' },
+        });
+        (versioningService.commitDraft as jest.Mock).mockResolvedValue({ version: 2 });
+        await renderLoadedEditor({ ...baseAgent, category: 'MEMORY' } as Agent);
+        const coding = withCodingStep(emittedFrom(baseAgent));
+        (agentsService.getAgent as jest.Mock).mockResolvedValue({ ...baseAgent, ...coding, category: 'CODE', version: 2 });
+        act(() => mockEditorProps.onDirtyChange(true));
+        act(() => mockEditorProps.onDraftChange(coding));
+
+        await act(async () => mockEditorProps.onCommit(coding, ''));
+
+        expect(versioningService.saveDraft).toHaveBeenLastCalledWith(
+            mockToken, 'agents', 'graph-001',
+            expect.objectContaining({ snapshot: expect.objectContaining({ category: 'CODE' }) }),
+        );
+        await waitFor(() => expect(mockEditorProps.breadcrumbs[1].label).toBe('Code'));
+    });
+
+    test('a new agent: the first Coding agent step switches to Code and it saves as CODE; without one, the pick', async () => {
+        (agentsService.createGraphAgent as jest.Mock)
+            .mockRejectedValueOnce(new Error('try again'))
+            .mockResolvedValueOnce({ ...baseAgent, graphId: 'graph-code-1' });
+        renderAt('/agents/new');
+        await screen.findByTestId('agent-editor');
+        const plain = { ...emittedFrom(baseAgent), graphId: undefined };
+        act(() => mockEditorProps.onDraftChange(plain));
+        act(() => mockEditorProps.onCategoryChange('MEMORY'));
+        expect(mockEditorProps.category).toBe('MEMORY');
+
+        await act(async () => mockEditorProps.onSave(plain));
+        expect(agentsService.createGraphAgent).toHaveBeenLastCalledWith(mockToken, expect.objectContaining({ category: 'MEMORY' }));
+
+        const coding = withCodingStep(plain);
+        act(() => mockEditorProps.onDraftChange(coding));
+        expect(mockEditorProps.category).toBe('CODE');
+        expect(mockEditorProps.categoryOptions).toEqual([{ value: 'CODE', label: 'Code' }]);
+        expect(mockEditorProps.breadcrumbs[1].label).toBe('Code');
+
+        await act(async () => mockEditorProps.onSave(coding));
+        expect(agentsService.createGraphAgent).toHaveBeenLastCalledWith(mockToken, expect.objectContaining({ category: 'CODE' }));
+    });
+
+    test('a new agent: removing the last Coding agent step restores the category picked before it', async () => {
+        renderAt('/agents/new');
+        await screen.findByTestId('agent-editor');
+        const plain = { ...emittedFrom(baseAgent), graphId: undefined };
+        act(() => mockEditorProps.onCategoryChange('INSTRUCTIONS'));
+        act(() => mockEditorProps.onDraftChange(withCodingStep(withCodingStep(plain, 'code-1'), 'code-2')));
+        expect(mockEditorProps.category).toBe('CODE');
+
+        act(() => mockEditorProps.onDraftChange(withCodingStep(plain, 'code-2')));
+        expect(mockEditorProps.category).toBe('CODE');
+
+        act(() => mockEditorProps.onDraftChange(plain));
+        expect(mockEditorProps.category).toBe('INSTRUCTIONS');
+        expect(mockEditorProps.breadcrumbs[1].label).toBe('Instructions');
     });
 
     test('opens /instructions in a new tab on onRequestCreateInstruction', async () => {

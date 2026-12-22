@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import Navbar from '../../components/navbar/Navbar'
 import MobileHeader from '../../components/widgets/MobileHeader/MobileHeader'
@@ -17,11 +17,12 @@ import { useCustomerAgents } from '../../hooks/queries/useCustomerAgents'
 import { useRequestAgents } from '../../hooks/queries/useRequestAgents'
 import { downloadSpec, exportAgentSpec, importAgentSpec } from '../../services/agentSpecService'
 import { saveAIConfigPreferences } from '../../services/saveAIConfigService'
-import { Agent, agentCategory, effectiveDefaultAgentId } from '../../models/agents.models'
+import { Agent, agentCategory } from '../../models/agents.models'
+import { effectiveSpaceAgentId, spaceAgents } from '../../hooks/useSpaceAgents'
 import { useAI } from '../../context/AIContext'
 import { AGENT_EDITOR_MIN_WIDTH } from '../../constants/breakpoints'
 import { ICONS } from '../../constants/icons'
-import { CATEGORY_LABEL_KEYS, CategoryFilter } from './components/AgentsCategoryNav'
+import { CATEGORY_LABEL_KEYS, CategoryFilter, categoryFromParam } from './components/AgentsCategoryNav'
 import AgentsMenuContent from './components/AgentsMenuContent'
 import AgentTile, { AgentTileAction } from './components/AgentTile'
 import AgentDetailsDock from './components/AgentDetailsDock'
@@ -69,6 +70,8 @@ interface DeleteState {
 export default function AgentsPage() {
     const { t } = useTranslation()
     const navigate = useNavigate()
+    const [params] = useSearchParams()
+    const categoryParam = params.get('category')
     const { setLeftSidebarExpanded, setRightSidebarExpanded } = useLayout()
     const { getAccessTokenSilently, customerName, aiConfigPreferences } = useAuth()
     const { showToast } = useToast()
@@ -85,7 +88,7 @@ export default function AgentsPage() {
         : null
     const { data: requestAgents } = useRequestAgents()
     const usedForByAgent = useMemo(() => requestTypesByAgent(requestAgents?.entries ?? []), [requestAgents])
-    const [category, setCategory] = useState<CategoryFilter>('CONVERSATION')
+    const [category, setCategory] = useState<CategoryFilter>(() => categoryFromParam(categoryParam))
     const [show, setShow] = useState<AgentsShowFilter>('all')
     const [query, setQuery] = useState('')
     const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -97,7 +100,11 @@ export default function AgentsPage() {
     const [confirmDelete, setConfirmDelete] = useState<DeleteState | null>(null)
     const fileInput = useRef<HTMLInputElement>(null)
     const { selectedAgentId, setSelectedAgentId } = useAI()
-    const defaultId = effectiveDefaultAgentId(agents, selectedAgentId)
+    // The badge marks the agent Chat runs, so never a Code agent: those run on Build.
+    const defaultId = useMemo(
+        () => effectiveSpaceAgentId(spaceAgents(agents, 'chat'), 'chat', selectedAgentId),
+        [agents, selectedAgentId]
+    )
 
     const paths = useMemo(() => {
         const byId = new Map<string, AgentPath>()
@@ -120,6 +127,12 @@ export default function AgentsPage() {
         setLeftSidebarExpanded(false)
         setRightSidebarExpanded(false)
     }, [setLeftSidebarExpanded, setRightSidebarExpanded])
+
+    // A link to /agents?category=… opens on that category, also while the page is open. Only the
+    // param counts: same-URL navigations that carry menu state leave the picked category alone.
+    useEffect(() => {
+        setCategory(categoryFromParam(categoryParam))
+    }, [categoryParam])
 
     // A tile picked from a menu: select it and bring it into view.
     useEffect(() => {
@@ -477,7 +490,8 @@ export default function AgentsPage() {
                         tryIt: () => openAgent(selected, 'tryIt=1'),
                         fork: () => forkAndOpen(selected),
                         exportSpec: format => exportSpec(selected, format),
-                        remove: selected.isSystem || selected.isDefault
+                        // A Code agent is never the chat default, so a stored default flag doesn't keep it.
+                        remove: selected.isSystem || (selected.isDefault && agentCategory(selected) !== 'CODE')
                             ? undefined
                             : () => setConfirmDelete({ agent: selected, deleting: false, error: null }),
                     } : null}

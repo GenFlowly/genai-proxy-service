@@ -14,14 +14,18 @@ import {
     GetPinnedConversationsResponse,
     GetProjectsResponse,
     Project,
+    Space,
 } from '../models/conversationHistory.models';
+
+// Every listing names its space, Chat's too: nothing depends on the server's default.
 
 export const getCustomerConversations = async (
     token: string,
     pageSize: number = 10,
-    lastEvaluatedKey?: string | null
+    lastEvaluatedKey?: string | null,
+    space: Space = 'chat'
 ): Promise<GetCustomerConversationsResponse> => {
-    const params = new URLSearchParams({ pageSize: String(pageSize) });
+    const params = new URLSearchParams({ pageSize: String(pageSize), space });
     if (lastEvaluatedKey) {
         params.set('lastEvaluatedKey', lastEvaluatedKey);
     }
@@ -54,9 +58,10 @@ export const getProjectConversations = async (
     token: string,
     projectId: string,
     pageSize: number = 50,
-    lastEvaluatedKey?: string | null
+    lastEvaluatedKey?: string | null,
+    space: Space = 'chat'
 ): Promise<GetCustomerConversationsResponse> => {
-    const params = new URLSearchParams({ projectId, pageSize: String(pageSize) });
+    const params = new URLSearchParams({ projectId, pageSize: String(pageSize), space });
     if (lastEvaluatedKey) {
         params.set('lastEvaluatedKey', lastEvaluatedKey);
     }
@@ -79,9 +84,11 @@ export const getProjectConversations = async (
 };
 
 export const getPinnedConversations = async (
-    token: string
+    token: string,
+    space: Space = 'chat'
 ): Promise<GetPinnedConversationsResponse> => {
-    const response = await fetchWithRetry(endpoints.getPinnedConversations, {
+    const params = new URLSearchParams({ space });
+    const response = await fetchWithRetry(`${endpoints.getPinnedConversations}?${params.toString()}`, {
         method: HttpMethod.GET,
         headers: {
             Authorization: `Bearer ${token}`,
@@ -175,8 +182,9 @@ export const forkConversation = async (
     return response.json();
 };
 
-export const getProjects = async (token: string): Promise<GetProjectsResponse> => {
-    const response = await fetchWithRetry(endpoints.getProjects, {
+export const getProjects = async (token: string, space: Space = 'chat'): Promise<GetProjectsResponse> => {
+    const params = new URLSearchParams({ space });
+    const response = await fetchWithRetry(`${endpoints.getProjects}?${params.toString()}`, {
         method: HttpMethod.GET,
         headers: {
             Authorization: `Bearer ${token}`,
@@ -190,9 +198,11 @@ export const getProjects = async (token: string): Promise<GetProjectsResponse> =
     return response.json();
 };
 
+/** A new project in the space; its conversations can only be from that space. */
 export const createProject = async (
     token: string,
-    name: string
+    name: string,
+    space: Space = 'chat'
 ): Promise<Project> => {
     const response = await fetchWithRetry(endpoints.createProject, {
         method: HttpMethod.POST,
@@ -200,7 +210,7 @@ export const createProject = async (
             Authorization: `Bearer ${token}`,
             'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ name }),
+        body: JSON.stringify({ name, space }),
     });
 
     if (!response.ok) {

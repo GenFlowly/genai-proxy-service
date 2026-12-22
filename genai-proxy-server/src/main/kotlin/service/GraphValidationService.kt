@@ -125,7 +125,7 @@ object GraphValidationService {
     private val ROUTE_OPS = listOf("is", "is_not", "contains", "not_contains", "is_empty", "is_not_empty", "greater_than", "less_than")
     private val ROUTE_OPS_WITHOUT_VALUE = setOf("is_empty", "is_not_empty")
     private val ROUTE_NUMBER_OPS = setOf("greater_than", "less_than")
-    private const val CODING_KIND = "coding"
+    private const val CODING_KIND = GraphNodeTypes.CODING_KIND
     private val CODING_AGENTS = setOf("claude-code", "codex", "opencode")
     private val CODING_TIME_LIMIT_MINUTES = 1..60
     private const val APPROVED = "approved"

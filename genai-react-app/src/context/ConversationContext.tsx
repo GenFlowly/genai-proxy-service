@@ -1,6 +1,6 @@
 // src/context/ConversationContext.tsx
 import React, { createContext, useContext, useState, ReactNode, useRef, useEffect, useCallback, useMemo } from 'react'
-import { useNavigate } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 import { AIVendor } from '../constants/vendors'
 import { useAuth } from './AuthContext'
 import { AIConfig, useAI } from './AIContext'
@@ -26,10 +26,24 @@ import { customerKey, StorageSuffix } from '../utils/storageKeys'
 import { AttachmentRef } from '../models/attachment.models'
 import { createConversationTitle } from '../services/createConversationTitleService'
 import { forkConversation as forkConversationApi, markConversationRead } from '../services/conversationHistoryService'
-import { CONVERSATION_FORKED_EVENT, CONVERSATION_LIST_CHANGED_EVENT } from '../constants/events'
+import { CONVERSATION_FORKED_EVENT, CONVERSATION_LIST_CHANGED_EVENT, ConversationListChange } from '../constants/events'
+import { Space } from '../models/conversationHistory.models'
+import { spaceOf, spacePath } from '../hooks/useSpace'
+import { forgetConversationPath } from '../hooks/lastConversationPath'
+import { effectiveSpaceAgentId, spaceAgents } from '../hooks/useSpaceAgents'
+import { customerAgentsCache } from '../services/defaultsCacheService'
+import { isDesktopApp } from '../utils/desktopApp'
 import i18n from '../i18n'
 
-const ConversationContext = createContext<IConversationContext | undefined>(undefined)
+/** The library's conversation surface, plus what only this app knows about the conversation. */
+export interface AppConversationContext extends IConversationContext {
+    /** The space of the conversation on screen; null for a new chat, which takes its page's. */
+    conversationSpace: Space | null
+    /** The server kept the conversation's messages back: a build conversation outside the Mac app. */
+    contentWithheld: boolean
+}
+
+const ConversationContext = createContext<AppConversationContext | undefined>(undefined)
 const ConversationUIContext = createContext<IConversationUIContext | undefined>(undefined)
 
 // crypto.randomUUID requires a secure context — fall back for plain-HTTP dev hosts and jsdom
@@ -162,11 +176,32 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         setSelectedInstructionId,
         customerInstructions,
         selectedAgentId,
+        selectedCodeAgentId,
     } = useAI()
     const navigate = useNavigate()
+    // The page's space. A turn's whole run reads the one of the render it
+    // started from, so its navigations stay on that page.
+    const { pathname } = useLocation()
+    const space = spaceOf(pathname)
+    const spaceRef = useRef(space)
+    spaceRef.current = space
+    const pathnameRef = useRef(pathname)
+    pathnameRef.current = pathname
+
+    // The agent the page's chats run: Chat's pick (null follows the server's
+    // default), or on Build the Code agent its picker shows, out of the agents
+    // already loaded for that picker, so a turn costs no extra request.
+    const spaceAgentId = (): string | null => {
+        if (space !== 'build') return selectedAgentId
+        const loaded = customerId ? customerAgentsCache.getEnvelope(customerId)?.data?.agents : undefined
+        if (!loaded) return selectedCodeAgentId ?? null
+        return effectiveSpaceAgentId(spaceAgents(loaded, 'build'), 'build', selectedCodeAgentId ?? null)
+    }
 
 
     const [conversationId, setConversationId] = useState<string>('')
+    const [conversationSpace, setConversationSpace] = useState<Space | null>(null)
+    const [contentWithheld, setContentWithheld] = useState(false)
     const [activeBlockId, setActiveBlockId] = useState<string>('')
     const [conversationTitle, setConversationTitle] = useState<string | null>(null)
     const [conversationRole, setConversationRole] = useState<'OWNER' | 'EDIT' | 'VIEW'>('OWNER')
@@ -349,7 +384,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             selectedResponseId: selectedResponseId ?? '',
             conversationId: conversationIdRef.current,
             client: 'REACT_APP',
-            agentId: selectedAgentId,
+            agentId: spaceAgentId(),
             // Starting fresh inside a project: the new conversation is born in it
             projectId: conversationIdRef.current ? undefined : pendingProjectIdRef.current,
         })
@@ -365,11 +400,12 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         // Update conversation ID and navigate if changed
         if (newConversationId && newConversationId !== conversationIdRef.current) {
             setConversationId(newConversationId)
+            setConversationSpace(space)
             conversationIdRef.current = newConversationId
             console.log('SET Conversation ID', newConversationId)
 
             // Sync URL
-            navigate(`/chat/${newConversationId}`)
+            navigate(spacePath(space, newConversationId))
         }
 
         console.log('DEBUG response:', response)
@@ -426,7 +462,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             selectedResponseId: selectedResponseId ?? '',
             conversationId: idOverride || conversationIdRef.current,
             client: 'REACT_APP',
-            agentId: selectedAgentId,
+            agentId: spaceAgentId(),
             // Starting fresh inside a project: the new conversation is born in it
             projectId: (idOverride || conversationIdRef.current) ? undefined : pendingProjectIdRef.current,
             regenerateMessageId,
@@ -436,9 +472,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
     }
 
     // A reply ended: one in the chat on screen has been read; any other leaves its
-    // chat unread. Either way the history list refreshes to show it.
-    const replyEnded = useCallback((replyConversationId?: string | null) => {
-        const listChanged = () => window.dispatchEvent(new CustomEvent(CONVERSATION_LIST_CHANGED_EVENT))
+    // chat unread. Either way the history list of its space refreshes to show it.
+    const replyEnded = useCallback((replyConversationId: string | null | undefined, replySpace: Space) => {
+        const listChanged = () => window.dispatchEvent(new CustomEvent<ConversationListChange>(
+            CONVERSATION_LIST_CHANGED_EVENT, { detail: { space: replySpace } }))
         if (!replyConversationId || replyConversationId !== conversationIdRef.current) {
             listChanged()
             return
@@ -467,7 +504,20 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             const data = await getConversation(token, id)
 
             if (data && data.blocks) {
+                const loadedSpace = data.space ?? 'chat'
+                // In the Mac app a conversation opens on its own space's page,
+                // when it was asked for on the other's. Same tick as the state
+                // below, so it never renders there.
+                const onOtherPage = loadedSpace !== spaceRef.current
+                    && pathnameRef.current === spacePath(spaceRef.current, data.conversationId)
+                // The page showed none of its own: its Chat or Build link opens a new chat
+                if (onOtherPage) forgetConversationPath(spaceRef.current)
+                if (onOtherPage && isDesktopApp(navigator.userAgent)) {
+                    navigate(spacePath(loadedSpace, data.conversationId), { replace: true })
+                }
                 setConversationId(data.conversationId)
+                setConversationSpace(loadedSpace)
+                setContentWithheld(!!data.contentWithheld)
                 setConversationBlockList(data.blocks)
                 setConversationRole(data.role)
                 if (token && data.role === 'OWNER') {
@@ -554,7 +604,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                                 b.conversationBlockId === bId
                                     ? { ...b, isLoading: b.responseMessages.some(m => m.messageId !== targetId && m.isLoading), responseMessages: b.responseMessages.map(m => m.messageId === targetId ? { ...m, isLoading: false } : m) }
                                     : b))
-                            replyEnded(data.conversationId)
+                            replyEnded(data.conversationId, data.space ?? 'chat')
                         }
                         followRun(getAccessTokenSilently, cursor, data.conversationId, {
                             onDelta: (c) => { acc += c; gotContent = true; patch(m => ({ ...m, text: acc })) },
@@ -619,7 +669,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                     // 403 with a live Auth0 session is "no access", not
                     // "logged out" — redirecting to login here would loop.
                     showToast(i18n.t('toasts.conversation.noAccess'))
-                    navigate('/chat')
+                    navigate(spacePath(spaceRef.current))
                 }
             } else {
                 console.error("Failed to load conversation", err)
@@ -683,7 +733,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             const fork = await forkConversationApi(token, sourceConversationId, messageId)
             window.dispatchEvent(new CustomEvent(CONVERSATION_FORKED_EVENT, { detail: fork }))
             showToast(i18n.t('conversation.conversationHistory.forkedToast'))
-            navigate(`/chat/${fork.conversationId}`)
+            // A fork stays in its parent's space, the page it was made on
+            navigate(spacePath(spaceRef.current, fork.conversationId))
         } catch (err) {
             console.error('Failed to fork conversation:', err)
             showToast(i18n.t('conversation.conversationHistory.forkFailed'))
@@ -692,7 +743,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
 
     const resetConversation = useCallback(() => {
         streamSessionRef.current++
-        navigate('/chat')
+        navigate(spacePath(spaceRef.current))
         if (customerId) {
             // Drafts older component-library versions left in localStorage
             Object.keys(localStorage).forEach(key => {
@@ -706,6 +757,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         // '' and its effect would never clear the ref.
         conversationIdRef.current = ''
         setConversationId('')
+        setConversationSpace(null)
+        setContentWithheld(false)
         // A fresh block id: the left chat's editor would otherwise stay mounted
         // for the new chat, still holding the prompt it sent.
         setConversationBlockList([
@@ -765,6 +818,12 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         const aiConfigs = config.filter(c => c.aiVendor && c.model && c.model.trim() !== '')
         if (aiConfigs.length === 0) {
             showToast(i18n.t('toasts.ai.selectVendorAndModel'))
+            return null
+        }
+
+        // A Build chat runs a Code agent or nothing: the server refuses it without one
+        if (space === 'build' && !spaceAgentId()) {
+            showToast(i18n.t('sidebar.agentPickerWidget.noCodeAgents'))
             return null
         }
 
@@ -954,7 +1013,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                     await streamVendor(conf, msgId, noteId, explicitConversationId, index)
                 } finally {
                     releaseStream(`${id}-${conf.aiVendor}`)
-                    replyEnded(explicitConversationId || resolvedConversationId)
+                    replyEnded(explicitConversationId || resolvedConversationId, space)
                 }
             }
             const streamVendor = async (conf: AIConfig, msgId: string, onIdResolved?: (id: string) => void, explicitConversationId?: string, index: number = 0) => {
@@ -1464,7 +1523,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             if (conversationIdRef.current && conversationIdRef.current !== id) {
                 // Sync state so LandingPage knows we match
                 setConversationId(conversationIdRef.current)
-                navigate(`/chat/${conversationIdRef.current}`)
+                setConversationSpace(space)
+                navigate(spacePath(space, conversationIdRef.current))
             }
 
         } catch (err: any) {
@@ -1540,9 +1600,11 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
     // field is a dep; render-time getters (getSelectedResponseForBlock,
     // getVendorSelectionForBlock) are useCallbacks keyed to their state so
     // the value refreshes exactly when their data changes.
-    const value = useMemo<IConversationContext>(() => ({
+    const value = useMemo<AppConversationContext>(() => ({
         conversationBlockList,
         conversationId,
+        conversationSpace,
+        contentWithheld,
         activeBlockId,
         setActiveBlockId,
         systemPrompt,
@@ -1571,6 +1633,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
     }), [
         conversationBlockList,
         conversationId,
+        conversationSpace,
+        contentWithheld,
         activeBlockId,
         systemPrompt,
         setSystemPrompt,

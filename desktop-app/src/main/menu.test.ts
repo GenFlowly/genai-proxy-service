@@ -1,5 +1,5 @@
 import { loadErrorPage } from './loadError';
-import { buildMenuTemplate, SUPPORT_URL } from './menu';
+import { buildMenuTemplate, GO_PAGES, SUPPORT_URL } from './menu';
 
 describe('buildMenuTemplate', () => {
   it('has the standard Mac menus', () => {
@@ -16,6 +16,29 @@ describe('buildMenuTemplate', () => {
     expect(settings.accelerator).toBe('CommandOrControl+,');
     settings.click!();
     expect(openPreferences).toHaveBeenCalledTimes(1);
+  });
+
+  it('puts Go between View and Window, with the app submenu as before', () => {
+    const menu = buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, jest.fn(), jest.fn());
+    expect(menu.map((item) => item.role ?? item.label)).toEqual(['Unbiase Code', 'editMenu', 'viewMenu', 'Go', 'windowMenu', 'help']);
+    const app = (menu[0].submenu as { role?: string; type?: string }[]).map((i) => i.role ?? i.type);
+    expect(app).toEqual(['about', 'separator', undefined, 'separator', 'services', 'separator', 'hide', 'hideOthers', 'unhide', 'separator', 'quit']);
+  });
+
+  it("opens the web app's pages from Go, ⌘1 to ⌘5", () => {
+    const openPage = jest.fn();
+    const go = buildMenuTemplate('Unbiase Code', { openExternal: jest.fn() }, undefined, openPage)[3];
+    const items = go.submenu as { id: string; label: string; accelerator: string; click: () => void }[];
+    expect(items.map(({ id, label, accelerator }) => [id, label, accelerator])).toEqual([
+      ['go-chat', 'Chat', 'CommandOrControl+1'],
+      ['go-build', 'Build', 'CommandOrControl+2'],
+      ['go-memory', 'Memory', 'CommandOrControl+3'],
+      ['go-agents', 'Agents', 'CommandOrControl+4'],
+      ['go-instructions', 'Instructions', 'CommandOrControl+5'],
+    ]);
+    for (const item of items) item.click();
+    expect(openPage.mock.calls).toEqual([['/chat'], ['/build'], ['/memory'], ['/agents'], ['/instructions']]);
+    expect(GO_PAGES.map((page) => page.path)).toEqual(['/chat', '/build', '/memory', '/agents', '/instructions']);
   });
 
   it('opens support in the default browser from Help', () => {

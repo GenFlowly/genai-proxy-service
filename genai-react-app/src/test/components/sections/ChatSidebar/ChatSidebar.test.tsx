@@ -16,23 +16,27 @@ jest.mock('react-router', () => ({
     useNavigate: () => mockNavigate,
 }))
 
+// The cards list the page's space (ConversationHistoryComponent reads it itself)
 jest.mock('../../../../components/widgets/ConversationHistoryWidget/ConversationHistoryComponent', () => ({
     __esModule: true,
-    default: () => <div data-testid="history-cards" />,
+    default: () => {
+        const { useSpace } = jest.requireActual('../../../../hooks/useSpace')
+        return <div data-testid="history-cards">{useSpace()}</div>
+    },
 }))
 
 jest.mock('../../../../components/widgets/MobileMenuBody/MenuSearchResults', () => ({
     __esModule: true,
-    default: ({ query, onSelect }: { query: string; onSelect: (r: { key: string }) => void }) => (
+    default: ({ query, space, onSelect }: { query: string; space?: string; onSelect: (r: { key: string }) => void }) => (
         <div data-testid="search-results">
-            results for {query}
+            results for {query} in {space}
             <button data-testid="pick-result" onClick={() => onSelect({ key: 'conv-9' })}>pick</button>
         </div>
     ),
 }))
 
-const renderSidebar = () => render(
-    <MemoryRouter>
+const renderSidebar = (path = '/chat') => render(
+    <MemoryRouter initialEntries={[path]}>
         <LayoutProvider>
             <ChatSidebar />
         </LayoutProvider>
@@ -99,13 +103,24 @@ describe('ChatSidebar', () => {
         renderSidebar()
         fireEvent.change(screen.getByTestId('chat-sidebar-search'), { target: { value: 'heater' } })
 
-        expect(screen.getByTestId('search-results')).toHaveTextContent('results for heater')
+        expect(screen.getByTestId('search-results')).toHaveTextContent('results for heater in chat')
         expect(screen.getByTestId('chat-sidebar-cards')).not.toBeVisible()
 
         fireEvent.click(screen.getByTestId('pick-result'))
         expect(mockNavigate).toHaveBeenCalledWith('/chat/conv-9')
         expect(screen.getByTestId('chat-sidebar-search')).toHaveValue('')
         expect(screen.getByTestId('chat-sidebar-cards')).toBeVisible()
+    })
+
+    test("under /build, the cards and the search are Build's, and a result opens on Build", () => {
+        renderSidebar('/build')
+        expect(screen.getByTestId('history-cards')).toHaveTextContent('build')
+
+        fireEvent.change(screen.getByTestId('chat-sidebar-search'), { target: { value: 'heater' } })
+        expect(screen.getByTestId('search-results')).toHaveTextContent('results for heater in build')
+
+        fireEvent.click(screen.getByTestId('pick-result'))
+        expect(mockNavigate).toHaveBeenCalledWith('/build/conv-9')
     })
 
     test('Escape clears the search; the field stays, and so does an empty one that loses focus', () => {

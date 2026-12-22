@@ -104,9 +104,10 @@ object DynamoDBConstants {
     // The agent's name for the person's message ({original_query}); absent reads
     // "Prompt". Presentational: templates and the runtime keep the key.
     const val GRAPH_INPUT_NAME_KEY = "inputName"
-    // AgentCategory name (CONVERSATION|MEMORY|TITLE_CREATOR|INSTRUCTIONS); may be
+    // AgentCategory name (CONVERSATION|CODE|MEMORY|TITLE_CREATOR|INSTRUCTIONS); may be
     // absent on graphs created before categories — responses then derive it from
-    // the request-agent map, else default CONVERSATION.
+    // the request-agent map, else default CONVERSATION. An agent with a Coding
+    // agent step reads CODE whatever is stored.
     const val GRAPH_CATEGORY_KEY = "category"
     // One customer's use of one agent (theirs or a System one): PK customerId,
     // SK graphId. Chat turns that ran it (atomic ADD) and when the last one did
@@ -148,6 +149,14 @@ object DynamoDBConstants {
     const val CONVERSATION_PINNED_GSI_KEY = "pinnedIndex"
     // Sparse GSI (projectId, updatedAt), KEYS_ONLY: only project-assigned rows.
     const val CONVERSATION_PROJECT_GSI_KEY = "projectIndex"
+    // The space a Conversation or CustomerProjects row is in ("build"); written
+    // only on build rows, so absent means chat.
+    const val SPACE_KEY = "space"
+    // Equal to customerId, written only on build Conversation rows: the
+    // partition key of the sparse buildUpdatedAtIndex (buildCustomerId,
+    // updatedAt), which lists the Build page newest activity first.
+    const val BUILD_CUSTOMER_ID_KEY = "buildCustomerId"
+    const val CONVERSATION_BUILD_UPDATED_GSI_KEY = "buildUpdatedAtIndex"
     // Conversation this one was forked from (POST /conversation/fork). Never
     // removed or updated after creation; the sidebar uses it to draw the fork
     // tree. A dangling value (parent archived/deleted) renders the fork flat.

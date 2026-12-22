@@ -23,6 +23,7 @@ import { MoreMenu } from '../../DetailPage/DetailParts'
 import { useSharedItemModeration } from '../../../hooks/useSharedItemModeration'
 import { useConversationOutline } from '../../../hooks/useConversationOutline'
 import { usePendingProjectName } from '../../../hooks/usePendingProjectName'
+import { useSpace } from '../../../hooks/useSpace'
 import { ModerationError } from '../../../services/moderationService'
 
 export default function ConversationHeader(): React.ReactElement | null {
@@ -35,6 +36,7 @@ export default function ConversationHeader(): React.ReactElement | null {
     const [isOutlineOpen, setOutlineOpen] = useState(false)
     const outline = useConversationOutline()
     const pendingProjectName = usePendingProjectName()
+    const space = useSpace()
     const { showToast } = useToast()
     const [isShareModalOpen, setShareModalOpen] = useState(false)
 
@@ -160,7 +162,7 @@ export default function ConversationHeader(): React.ReactElement | null {
                 menuItems={menuItems}
                 // The menu heading names the page you're on — the same label
                 // as this page's navbar item, not the menu's content
-                menuTitle={NAV_ITEMS.find(item => item.id === 'chat')?.label}
+                menuTitle={NAV_ITEMS.find(item => item.id === space)?.label}
                 menuAction={{
                     label: t('conversation.conversationHeader.newChat'),
                     icon: ICONS.COMPOSE,

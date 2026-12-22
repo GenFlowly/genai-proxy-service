@@ -244,6 +244,13 @@ struct AI_WrapperApp: App {
                     if CommandLine.arguments.contains("--mock-new-chat") {
                         router.navigate(.chat)
                     }
+                    // A build conversation opened by link, as the server returns it outside the Mac app.
+                    if CommandLine.arguments.contains("--mock-build-conversation") {
+                        router.navigate(.chat)
+                        conversation.conversationTitle = "Fix the build"
+                        conversation.conversationId = "mock-build"
+                        conversation.opensInMacApp = true
+                    }
                     // The editor as a signed-in user sees it: an instruction on its chip and a
                     // valid key, so send lights up once there is a draft
                     if CommandLine.arguments.contains("--mock-instruction") {

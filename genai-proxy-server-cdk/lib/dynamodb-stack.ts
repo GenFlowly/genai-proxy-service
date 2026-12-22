@@ -261,6 +261,26 @@ export class DynamoDBStack extends cdk.Stack {
                     },
                     projectionType: dynamodb.ProjectionType.KEYS_ONLY,
                 },
+                // The only Conversation index change in its deploy (one GSI
+                // creation per stack update); the proxy code that queries it
+                // ships only after it is ACTIVE.
+                {
+                    // Sparse: only build-space rows carry buildCustomerId (equal
+                    // to customerId); chat rows never enter. Serves the Build
+                    // page's listing, newest activity first, with the same
+                    // projection as customerIdUpdatedAtIndex.
+                    indexName: 'buildUpdatedAtIndex',
+                    partitionKey: {
+                        name: 'buildCustomerId',
+                        type: dynamodb.AttributeType.STRING,
+                    },
+                    sortKey: {
+                        name: 'updatedAt',
+                        type: dynamodb.AttributeType.STRING,
+                    },
+                    projectionType: dynamodb.ProjectionType.INCLUDE,
+                    nonKeyAttributes: ['conversationId', 'title', 'createdAt', 'archivedAt'],
+                },
             ],
         };
 

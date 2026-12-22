@@ -24,8 +24,9 @@ import { AppConfig, resolveConfig } from './config';
 import { ElectronJobDialogs, PreferencesSource } from './electronDialogs';
 import { parsePreferences } from '../runner/preferences';
 import { loadErrorPage } from './loadError';
-import { trayIconName, trayMenuTemplate } from './tray';
+import { TrayActions, trayIconName, trayMenuTemplate } from './tray';
 import { buildMenuTemplate } from './menu';
+import { navigateTo, pageUrl } from './navigation';
 import { fileRunnerIdStore, getOrCreateRunnerId } from './runnerId';
 import { ExternalOpener, guardNavigation, permissionHandler, WEB_PREFERENCES } from './security';
 import { buildUserAgent } from './userAgent';
@@ -43,7 +44,7 @@ if (!app.isPackaged && process.env.GENFLOWLY_USER_DATA_DIR) {
 
 // Held for the app's life: a tray the garbage collector takes leaves the menu bar.
 let tray: Tray | null = null;
-// The web app's window; the run dialog and the Workspaces window are others.
+// The web app's window; the run dialog and the Preferences window are others.
 let mainWindow: BrowserWindow | null = null;
 
 function showWindow(): void {
@@ -54,17 +55,27 @@ function showWindow(): void {
   window.focus();
 }
 
-function showRunnerState(state: RunnerState, logsFolder: string, openPreferences: () => void): void {
+/**
+ * Opens one of the web app's pages, from the Go menu or the menu bar. The menus are made before the
+ * window, and the window may have been closed since, so it is looked up here and made again if gone.
+ */
+function openPage(config: AppConfig, pagePath: string): void {
+  const window = mainWindow;
+  if (!window || window.isDestroyed()) {
+    createMainWindow(config, pageUrl(pagePath, config.startUrl));
+    return;
+  }
+  showWindow();
+  void navigateTo(window.webContents, pagePath, config);
+}
+
+function showRunnerState(state: RunnerState, actions: TrayActions): void {
   if (!tray) {
     tray = new Tray(nativeImage.createFromPath(path.join(ASSETS, `${trayIconName(state)}.png`)));
   }
   tray.setImage(nativeImage.createFromPath(path.join(ASSETS, `${trayIconName(state)}.png`)));
   tray.setToolTip(`${app.getName()}: ${stateLabel(state)}`);
-  tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(state, {
-    showWindow,
-    openPreferences,
-    openLogs: () => void shell.openPath(logsFolder),
-  })));
+  tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(state, actions)));
 }
 
 /**
@@ -203,6 +214,12 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     },
   };
   const openPreferences = () => dialogs.openPreferences(workspaces, preferences);
+  const trayActions: TrayActions = {
+    showWindow,
+    openPage: (pagePath) => openPage(config, pagePath),
+    openPreferences,
+    openLogs: () => void shell.openPath(log.folder),
+  };
   const apiUrls = [`${config.apiOrigin}/api/*`];
   session.defaultSession.webRequest.onBeforeSendHeaders({ urls: apiUrls }, (details, callback) => {
     capture.observeRequest(details.url, details.requestHeaders);
@@ -215,12 +232,12 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     callback({});
   });
   runner.onState((state) => {
-    showRunnerState(state, log.folder, openPreferences);
+    showRunnerState(state, trayActions);
     log.write('state', { state: state.kind });
     if (state.kind === 'connected' || state.kind === 'running') jobs.start();
     if (state.kind === 'signed-out') jobs.pause();
   });
-  showRunnerState(runner.state, log.folder, openPreferences);
+  showRunnerState(runner.state, trayActions);
   log.write('started', { runnerId, version: app.getVersion() });
   let quitting = false;
   app.on('before-quit', (event) => {
@@ -248,6 +265,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       job: () => jobs.running?.jobId ?? null,
       workspaces: () => workspaces.list(),
       openPreferences,
+      openPage: trayActions.openPage,
       // Tests run with GENFLOWLY_TEST_SECRETS: in-memory secrets, never on the Mac.
       secret: (serverId: string, name: string) => secrets.get(serverId, name),
     };
@@ -255,7 +273,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   return { runner, openPreferences };
 }
 
-function createMainWindow(config: AppConfig): BrowserWindow {
+function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWindow {
   const window = new BrowserWindow({
     width: 1280,
     height: 860,
@@ -296,7 +314,7 @@ function createMainWindow(config: AppConfig): BrowserWindow {
     if (mainWindow === window) mainWindow = null;
   });
   mainWindow = window;
-  void window.loadURL(config.startUrl);
+  void window.loadURL(url);
   return window;
 }
 
@@ -325,11 +343,13 @@ async function start(): Promise<void> {
     createOpenCodeAdapter({ isPackaged: app.isPackaged, passEnv }),
   ]);
   const { openPreferences } = startRunner(config, runnerId, adapters);
-  Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate(app.getName(), opener, openPreferences)));
+  Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate(app.getName(), opener, openPreferences, (pagePath) => openPage(config, pagePath))));
   createMainWindow(config);
   app.on('activate', () => {
     if (!mainWindow || mainWindow.isDestroyed()) createMainWindow(config);
   });
+  // A menu bar app: with its windows closed the runner keeps taking jobs. Quit ends it.
+  app.on('window-all-closed', () => undefined);
 }
 
 if (!app.requestSingleInstanceLock()) {

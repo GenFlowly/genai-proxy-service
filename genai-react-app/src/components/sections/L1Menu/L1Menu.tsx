@@ -3,12 +3,12 @@ import { Link, useLocation } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@genflowly/component-library'
 import { useAuth } from '../../../context/AuthContext'
-import { useConversation } from '../../../context/ConversationContext'
 import { useLayout } from '../../../context/LayoutContext'
 import { APP_NAME } from '../../../constants/appName'
 import { ICONS } from '../../../constants/icons'
 import { MenuLocationState, OPEN_L2_MENU_STATE } from '../../../hooks/useAppMenu'
-import { isNavItemActive, NAV_ITEMS } from '../../widgets/NavbarMenuWidget/NavbarMenu'
+import { spacePath } from '../../../hooks/useSpace'
+import { isNavItemActive, useNavItemPath, visibleNavItems } from '../../widgets/NavbarMenuWidget/NavbarMenu'
 import ThemeToggle from '../../common/ThemeToggle/ThemeToggle'
 import logo from '../../../assets/icons/logo.png'
 import styles from './L1Menu.module.scss'
@@ -24,7 +24,6 @@ const ITEMS_WITHOUT_L2_MENU = ['instructions']
 export const L1Menu: React.FC = () => {
     const { t } = useTranslation()
     const { loginWithRedirect, isAuthenticated, isOnboarding, user, customerPicture, customerName } = useAuth()
-    const { conversationId } = useConversation()
     const { setLeftSidebarExpanded } = useLayout()
     const location = useLocation()
 
@@ -35,11 +34,7 @@ export const L1Menu: React.FC = () => {
 
     const brandLogo = <img src={logo} alt="" className={styles.logo} />
 
-    const itemTarget = (item: typeof NAV_ITEMS[number]) => {
-        // A bare /chat would reset the conversation that's open
-        if (item.id === 'chat' && conversationId) return `/chat/${conversationId}`
-        return item.path
-    }
+    const itemTarget = useNavItemPath()
 
     return (
         <div
@@ -56,7 +51,7 @@ export const L1Menu: React.FC = () => {
 
             {isSignedIn ? (
                 <nav className={styles.nav} aria-label={t('layout.mobileMenu.menu')}>
-                    {NAV_ITEMS.map((item) => {
+                    {visibleNavItems().map((item) => {
                         const isActive = isNavItemActive(location.pathname, item.path)
                         const hasL2Menu = !ITEMS_WITHOUT_L2_MENU.includes(item.id)
                         return (
@@ -113,7 +108,7 @@ export const L1Menu: React.FC = () => {
                         type="button"
                         className={styles.loginButton}
                         onClick={() => loginWithRedirect({
-                            appState: { returnTo: '/chat', returnState: OPEN_L2_MENU_STATE },
+                            appState: { returnTo: spacePath('chat'), returnState: OPEN_L2_MENU_STATE },
                         })}
                         data-testid="l1-menu-login"
                     >

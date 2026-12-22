@@ -1,13 +1,15 @@
 import XCTest
 
 /// The phone's agents list on the canned `--mock-agents`: the System default, the claim
-/// comparison template, a 100-step pipeline and an agent of your own. No sign-in, no backend.
+/// comparison template, a 100-step pipeline, an agent of your own and a coding agent. No
+/// sign-in, no backend.
 final class AgentsListUITests: XCTestCase {
     private static let systemAgent = "GRP7C7B8B103694"
     private static let hundredSteps = "GRPHUNDREDSTEPS"
+    private static let codingAgent = "GRPFIXTHEBUILD"
     private static let nodeTypeCodes = [
         "GENERATION", "RESPONSE_GENERATOR", "TOOL_EXECUTOR", "MEMORY", "HUMAN_INPUT",
-        "QUERY_ANALYZER", "FOR_EACH", "LOOP", "PARALLEL",
+        "QUERY_ANALYZER", "FOR_EACH", "LOOP", "PARALLEL", "CODING_AGENT",
     ]
 
     override func setUpWithError() throws {
@@ -28,6 +30,22 @@ final class AgentsListUITests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    /// Picks Code in the menu, then the coding agent there: the page shows Code with its tile
+    /// expanded.
+    @MainActor
+    private func openTheCodingAgent(_ app: XCUIApplication, menuShot: String? = nil) {
+        app.buttons["Menu"].tap()
+        let code = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Code,")).firstMatch
+        XCTAssertTrue(code.waitForExistence(timeout: 5))
+        XCTAssertEqual(code.label, "Code, 1")
+        code.tap()
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Fix the build,")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        if let menuShot { shot(app, menuShot) }
+        row.tap()
+        XCTAssertTrue(app.otherElements["agent-tile-steps-\(Self.codingAgent)"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -116,6 +134,8 @@ final class AgentsListUITests: XCTestCase {
             toggle.tap()
             everything.append(app.debugDescription)
         }
+        openTheCodingAgent(app)
+        everything.append(app.debugDescription)
         for code in Self.nodeTypeCodes {
             XCTAssertFalse(everything.contains { $0.contains(code) }, "\(code) shows")
         }
@@ -149,6 +169,29 @@ final class AgentsListUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["agent-tile-usage-\(Self.systemAgent)"].label, "2 steps · Used 1,284 times")
         XCTAssertEqual(app.staticTexts["agent-tile-usage-GRPCLAIMTEMPLATE"].label, "9 steps · Never used")
         XCTAssertTrue(app.staticTexts["last Nov 28"].exists)
+    }
+
+    /// UA-324: a coding agent is listed under Code, not Conversation, and isn't offered for a chat.
+    @MainActor
+    func testACodingAgentIsListedUnderCodeAndNotOfferedForAChat() throws {
+        let app = launch()
+        XCTAssertTrue(app.buttons["agent-tile-toggle-\(Self.systemAgent)"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Conversation · 4"].exists)
+        XCTAssertFalse(app.buttons["agent-tile-toggle-\(Self.codingAgent)"].exists)
+
+        openTheCodingAgent(app, menuShot: "code-menu-light")
+        XCTAssertTrue(app.staticTexts["Code · 1"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["agent-tile-toggle-\(Self.systemAgent)"].exists)
+        XCTAssertFalse(app.buttons["agent-tile-toggle-GRPDEEPRESEARCH"].exists)
+        shot(app, "code-category-light")
+
+        app.buttons["agents-details-button"].tap()
+        let sheet = app.descendants(matching: .any).matching(identifier: "agent-details-sheet").firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+        XCTAssertTrue(sheet.staticTexts["Fix the build"].exists)
+        XCTAssertTrue(app.buttons["agent-details-copy"].exists)
+        XCTAssertFalse(app.buttons["agent-details-use-in-chat"].exists, "a Code agent offers Use in chat")
+        shot(app, "code-agent-details-light")
     }
 
     @MainActor

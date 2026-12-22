@@ -280,6 +280,10 @@
       "TableName": "Conversation",
       "AttributeDefinitions": [
         {
+          "AttributeName": "buildCustomerId",
+          "AttributeType": "S"
+        },
+        {
           "AttributeName": "conversationId",
           "AttributeType": "S"
         },
@@ -411,6 +415,28 @@
           ],
           "Projection": {
             "ProjectionType": "KEYS_ONLY"
+          }
+        },
+        {
+          "IndexName": "buildUpdatedAtIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "buildCustomerId",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "updatedAt",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "NonKeyAttributes": [
+              "conversationId",
+              "title",
+              "createdAt",
+              "archivedAt"
+            ],
+            "ProjectionType": "INCLUDE"
           }
         }
       ]

@@ -184,6 +184,15 @@ export function externalOpens(app: ElectronApplication): Promise<string[]> {
   return app.evaluate(() => (globalThis as unknown as OpenRecorder).__opened ?? []);
 }
 
+/** Clicks an item of the app's menu, found by its id, as a person choosing it would. */
+export async function clickMenuItem(app: ElectronApplication, id: string): Promise<void> {
+  await app.evaluate(({ Menu }, itemId) => {
+    const item = Menu.getApplicationMenu()?.getMenuItemById(itemId);
+    if (!item) throw new Error(`no menu item ${itemId}`);
+    item.click();
+  }, id);
+}
+
 /** The app's window with this title, once it is open. */
 export async function windowTitled(app: ElectronApplication, title: string, timeout = 15_000): Promise<Page> {
   let found: Page | undefined;

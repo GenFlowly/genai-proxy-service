@@ -138,7 +138,8 @@ private suspend fun saveWithLockRecovery(
             prefs?.memoryLearnFromChats,
             prefs?.memoryLearnFromNotes,
             prefs?.memoryUseInReplies,
-            prefs?.indexChats
+            prefs?.indexChats,
+            prefs?.preferredCodeAgentId
         )
     }
     try {

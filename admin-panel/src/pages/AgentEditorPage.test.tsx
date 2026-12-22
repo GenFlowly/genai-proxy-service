@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import { clearEtagCache } from '../api/client'
-import { adminRoutes, titleAgent } from '../test/fixtures'
+import { adminRoutes, codingAgent, titleAgent } from '../test/fixtures'
 import { callsTo, failure, mockApi, MockRoute, pending } from '../test/fetchMock'
 import { renderApp } from '../test/renderApp'
 
@@ -15,15 +15,19 @@ const systemAgent = {
 }
 
 const AGENT = '/api/v1/agents/GRPSYS'
+const CODER = '/api/v1/agents/GRPCODE'
 
 function routes(overrides: Record<string, MockRoute> = {}): Record<string, MockRoute> {
     return {
         ...adminRoutes(),
-        'GET /api/v1/agents': { body: { agents: [systemAgent] } },
+        'GET /api/v1/agents': { body: { agents: [systemAgent, codingAgent] } },
         [`GET ${AGENT}`]: { body: systemAgent },
+        [`GET ${CODER}`]: { body: codingAgent },
         ...overrides,
     }
 }
+
+const optionLabels = (select: HTMLElement) => within(select).getAllByRole('option').map((option) => option.textContent)
 
 describe('the agent editor', () => {
     beforeEach(() => {
@@ -71,6 +75,34 @@ describe('the agent editor', () => {
         expect(callsTo(fetchMock, 'PUT', AGENT)[0].body).toEqual({ category: 'MEMORY' })
         expect(await screen.findByText('Category set to Memory')).toBeInTheDocument()
         expect(screen.getByTestId('agent-editor-category')).toHaveValue('MEMORY')
+    })
+
+    it('shows a coding agent’s category as Code, with nothing else to pick', async () => {
+        mockApi(routes())
+        renderApp('/default-agents/agent/GRPCODE')
+
+        const select = await screen.findByTestId('agent-editor-category')
+        expect(select).toHaveValue('CODE')
+        expect(optionLabels(select)).toEqual(['Code'])
+    })
+
+    it('never offers Code for an agent without a coding step', async () => {
+        mockApi(routes())
+        renderApp('/default-agents/agent/GRPSYS')
+
+        const select = await screen.findByTestId('agent-editor-category')
+        expect(select).toHaveValue('TITLE_CREATOR')
+        expect(optionLabels(select)).toEqual(['Conversation', 'Memory', 'Title creator', 'Instructions'])
+    })
+
+    it('shows the server’s refusal of the Code category in the editor', async () => {
+        const refusal = 'Only an agent with a Coding agent step can be in the Code category.'
+        mockApi(routes({ [`PUT ${CODER}`]: failure('req-code-400', 400, 'AGENT_CATEGORY_CODE_NEEDS_CODING_STEP', refusal) }))
+        const { user } = renderApp('/default-agents/agent/GRPCODE')
+
+        await user.type(await screen.findByTestId('agent-editor-name'), '!')
+        await user.click(screen.getByTestId('agent-editor-save'))
+        expect(await screen.findByTestId('agent-editor-error')).toHaveTextContent(`${refusal} · Request ID req-code-400`)
     })
 
     it('opens the conversation default, and offers to publish one when there is none', async () => {

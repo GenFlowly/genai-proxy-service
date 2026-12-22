@@ -4,11 +4,10 @@ import { MemoryRouter, useLocation } from 'react-router'
 import '@testing-library/jest-dom'
 import { L1Menu } from '../../../../components/sections/L1Menu/L1Menu'
 import { useAuth } from '../../../../context/AuthContext'
-import { useConversation } from '../../../../context/ConversationContext'
 import { useLayout } from '../../../../context/LayoutContext'
+import { rememberConversationPath } from '../../../../hooks/lastConversationPath'
 
 jest.mock('../../../../context/AuthContext', () => ({ useAuth: jest.fn() }))
-jest.mock('../../../../context/ConversationContext', () => ({ useConversation: jest.fn() }))
 jest.mock('../../../../context/LayoutContext', () => ({ useLayout: jest.fn() }))
 jest.mock('../../../../components/common/ThemeToggle/ThemeToggle', () => ({
     __esModule: true,
@@ -50,7 +49,7 @@ describe('L1Menu', () => {
     beforeEach(() => {
         jest.clearAllMocks()
         ;(useAuth as jest.Mock).mockReturnValue(signedOut)
-        ;(useConversation as jest.Mock).mockReturnValue({ conversationId: null })
+        sessionStorage.clear()
         ;(useLayout as jest.Mock).mockReturnValue({ setLeftSidebarExpanded: mockSetLeftSidebarExpanded })
     })
 
@@ -143,13 +142,73 @@ describe('L1Menu', () => {
             expect(mockSetLeftSidebarExpanded).toHaveBeenCalledWith(false)
         })
 
-        test('picking Chat with a conversation open returns to it', () => {
-            ;(useConversation as jest.Mock).mockReturnValue({ conversationId: 'abc' })
+        test('picking Chat returns to the chat last open there', () => {
+            rememberConversationPath('chat', 'abc')
             renderMenu()
 
             fireEvent.click(screen.getByTestId('l1-menu-item-chat'))
 
             expect(screen.getByTestId('location')).toHaveTextContent('/chat/abc {"openMobileMenu":true}')
+        })
+
+        test('picking Chat with only a Build conversation remembered starts a new chat', () => {
+            rememberConversationPath('build', 'abc')
+            renderMenu()
+
+            fireEvent.click(screen.getByTestId('l1-menu-item-chat'))
+
+            expect(screen.getByTestId('location')).toHaveTextContent('/chat {"openMobileMenu":true}')
+        })
+
+        describe('in the Mac app', () => {
+            let userAgent: jest.SpyInstance
+            beforeEach(() => {
+                userAgent = jest.spyOn(window.navigator, 'userAgent', 'get')
+                    .mockReturnValue('Mozilla/5.0 Chrome/156.0.0.0 Safari/537.36 GenflowlyDesktop/0.1.0 runner/7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f')
+            })
+            afterEach(() => userAgent.mockRestore())
+
+            test('lists Build after Chat, current under /build/abc', () => {
+                renderMenu({ pathname: '/build/abc', state: { appMenu: true } })
+
+                const ids = screen.getAllByRole('link').map(link => link.getAttribute('data-testid'))
+                expect(ids.slice(0, 2)).toEqual(['l1-menu-item-chat', 'l1-menu-item-build'])
+                expect(screen.getByTestId('l1-menu-item-build')).toHaveAttribute('aria-current', 'page')
+                expect(screen.getByTestId('l1-menu-item-chat')).not.toHaveAttribute('aria-current')
+            })
+
+            test('picking Build asks for its L2 Menu', () => {
+                renderMenu()
+
+                fireEvent.click(screen.getByTestId('l1-menu-item-build'))
+
+                expect(screen.getByTestId('location')).toHaveTextContent('/build {"openMobileMenu":true}')
+            })
+
+            test('picking Build returns to the build conversation last open there', () => {
+                rememberConversationPath('chat', 'xyz')
+                rememberConversationPath('build', 'abc')
+                renderMenu({ pathname: '/chat/xyz', state: { appMenu: true } })
+
+                fireEvent.click(screen.getByTestId('l1-menu-item-build'))
+
+                expect(screen.getByTestId('location')).toHaveTextContent('/build/abc {"openMobileMenu":true}')
+            })
+
+            test('picking Build with only a Chat conversation remembered starts a new build chat', () => {
+                rememberConversationPath('chat', 'abc')
+                renderMenu()
+
+                fireEvent.click(screen.getByTestId('l1-menu-item-build'))
+
+                expect(screen.getByTestId('location')).toHaveTextContent('/build {"openMobileMenu":true}')
+            })
+        })
+
+        test('in a browser there is no Build', () => {
+            renderMenu()
+
+            expect(screen.queryByTestId('l1-menu-item-build')).not.toBeInTheDocument()
         })
 
         test('the account row asks for the Settings L2 Menu', () => {

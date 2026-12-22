@@ -48,6 +48,7 @@
             "noSearchMatchesTitle": "No agents match “{{query}}”"
         },
         "categories": {
+            "code": "Code",
             "conversation": "Conversation",
             "instructions": "Instructions",
             "memory": "Memory",
@@ -2281,7 +2282,9 @@
             "pleaseLogInFirst": "Please log in first.",
             "systemBadge": "System",
             "defaultBadge": "Default",
-            "failedToSave": "Could not save agent preference"
+            "failedToSave": "Could not save agent preference",
+            "noCodeAgents": "Build chats run a Code agent, an agent with a Coding agent step, and this account has none yet.",
+            "openCodeAgents": "Make one in Agents"
         }
     },
     "toasts": {
@@ -2604,6 +2607,8 @@
         "AGENT_NOT_FOUND": "Agent not found",
         "AGENT_NODE_PRESET_MISSING": "Node preset not found",
         "AGENT_CATEGORY_INVALID": "category must be one of {{allowed}}",
+        "AGENT_CATEGORY_CODE_NEEDS_CODING_STEP": "Only an agent with a Coding agent step can be in the Code category.",
+        "AGENT_CATEGORY_CODE_NOT_MAPPABLE": "A Code agent can't do this job. Pick an agent without a Coding agent step.",
         "AGENT_NODE_TYPE_RETIRED": "Node '{{nodeId}}' has node type '{{nodeType}}', which is no longer offered; it runs as an LLM Loop.",
         "AGENT_STEP_JUDGES_OWN_VENDOR": "Step '{{stepId}}' judges answers from {{vendors}} on {{vendor}}, one of them. A vendor none of the answers used judges more fairly.",
         "AGENT_STEP_TOOL_UNKNOWN": "Step '{{stepId}}' lists tool '{{tool}}', which doesn't exist.",
@@ -2788,6 +2793,9 @@
         "CONVERSATION_NOT_FOUND": "Conversation not found",
         "CONVERSATION_MESSAGE_NOT_FOUND": "Message {{messageId}} not found in conversation {{conversationId}}",
         "CONVERSATION_ARCHIVED_SHARE": "Cannot share an archived conversation",
+        "SPACE_INVALID": "Unknown space {{space}}. Use chat or build.",
+        "AGENT_NOT_IN_CONVERSATION_SPACE": "This agent can't be used in this chat. Code agents run on the Build page in Unbiase Code; other agents run in Chat.",
+        "CONVERSATION_OPENS_IN_MAC_APP": "Open in Unbiase Code.",
         "CODING_AGENT_NO_RUNNER": "Open the Mac app to run this step.",
         "CODING_AGENT_CLI_MISSING": "{{agent}} isn't installed on this Mac.",
         "CODING_AGENT_CLI_SIGNED_OUT": "{{agent}} isn't signed in on this Mac.",
@@ -2962,6 +2970,7 @@
         "PROJECT_NOT_FOUND": "Project not found",
         "PROJECT_NAME_BLANK": "Project name must not be blank",
         "PROJECT_NAME_TOO_LONG": "Project name must be at most {{max}} characters",
+        "PROJECT_NOT_IN_CONVERSATION_SPACE": "This chat and this project are in different places: one is on Build, the other in Chat.",
         "STATS_DATE_INVALID": "Dates are YYYY-MM-DD (UTC); got '{{value}}'.",
         "STATS_FROM_AFTER_TO": "from is after to.",
         "REPORT_NOT_ALLOWED": "You can't report this item.",

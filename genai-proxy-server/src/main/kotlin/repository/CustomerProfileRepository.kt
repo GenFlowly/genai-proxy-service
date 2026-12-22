@@ -601,7 +601,8 @@ class CustomerProfileRepository(
         memoryLearnFromChats: Boolean? = null,
         memoryLearnFromNotes: Boolean? = null,
         memoryUseInReplies: Boolean? = null,
-        indexChats: Boolean? = null
+        indexChats: Boolean? = null,
+        preferredCodeAgentId: String? = null
     ) = withContext(Dispatchers.IO) {
         try {
             val now = Instant.now().toString()
@@ -663,13 +664,18 @@ class CustomerProfileRepository(
 
             // Blank = clear (revert to the default agent), non-blank = set.
             val removeParts = mutableListOf<String>()
-            if (preferredAgentId != null) {
-                attrNames["#preferredAgentId"] = "preferredAgentId"
-                if (preferredAgentId.isBlank()) {
-                    removeParts.add("#preferredAgentId")
-                } else {
-                    updateParts.add("#preferredAgentId = :preferredAgentId")
-                    attrValues[":preferredAgentId"] = AttributeValue.builder().s(preferredAgentId).build()
+            listOf(
+                PREFERRED_AGENT_ID to preferredAgentId,
+                PREFERRED_CODE_AGENT_ID to preferredCodeAgentId,
+            ).forEach { (attribute, agentId) ->
+                if (agentId != null) {
+                    attrNames["#$attribute"] = attribute
+                    if (agentId.isBlank()) {
+                        removeParts.add("#$attribute")
+                    } else {
+                        updateParts.add("#$attribute = :$attribute")
+                        attrValues[":$attribute"] = AttributeValue.builder().s(agentId).build()
+                    }
                 }
             }
 
@@ -789,7 +795,8 @@ class CustomerProfileRepository(
                 embeddingModelConversations = item["embeddingModelConversations"]?.s(),
                 embeddingModelNotes = item["embeddingModelNotes"]?.s(),
                 embeddingModelChosenAt = item["embeddingModelChosenAt"]?.s(),
-                preferredAgentId = item["preferredAgentId"]?.s(),
+                preferredAgentId = item[PREFERRED_AGENT_ID]?.s(),
+                preferredCodeAgentId = item[PREFERRED_CODE_AGENT_ID]?.s(),
                 memoryLearnFromChats = item[MEMORY_LEARN_FROM_CHATS]?.bool(),
                 memoryLearnFromNotes = item[MEMORY_LEARN_FROM_NOTES]?.bool(),
                 memoryUseInReplies = item[MEMORY_USE_IN_REPLIES]?.bool(),
@@ -1240,6 +1247,8 @@ class CustomerProfileRepository(
         private const val MEMORY_LEARN_FROM_NOTES = "memoryLearnFromNotes"
         private const val MEMORY_USE_IN_REPLIES = "memoryUseInReplies"
         private const val INDEX_CHATS = "indexChats"
+        private const val PREFERRED_AGENT_ID = "preferredAgentId"
+        private const val PREFERRED_CODE_AGENT_ID = "preferredCodeAgentId"
         private const val IS_VECTOR_DB_STORING_ENABLED = "isVectorDbStoringEnabled"
         private const val IS_EMBEDDING_CREATION_ENABLED = "isEmbeddingCreationEnabled"
         private const val IS_WEB_SEARCH_ENABLED = "isWebSearchEnabled"

@@ -2,6 +2,7 @@ package com.genflowly.activity.conversation
 
 import com.genflowly.Routes
 import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.ProjectMessage
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondInternalError
@@ -30,7 +31,8 @@ fun Route.registerAssignConversationProjectRoutes(
             tags("Conversations")
             summary = "Put a conversation into a project"
             description = "Replaces any previous assignment, so this is also how a conversation " +
-                    "moves between projects. Owner-only, like pinning."
+                    "moves between projects. Owner-only, like pinning. The project must be in the " +
+                    "conversation's space."
             request {
                 queryParameter<String>("conversationId") {
                     description = "Conversation to assign"
@@ -47,7 +49,8 @@ fun Route.registerAssignConversationProjectRoutes(
                     body<StatusResponse>()
                 }
                 code(HttpStatusCode.BadRequest) {
-                    description = "Missing conversationId or projectId"
+                    description = "Missing conversationId or projectId, or the project is in the other " +
+                            "space (PROJECT_NOT_IN_CONVERSATION_SPACE)"
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.Forbidden) {
@@ -89,6 +92,8 @@ fun Route.registerAssignConversationProjectRoutes(
                 call.respondError(HttpStatusCode.Forbidden, e, GeneralMessage.FORBIDDEN)
             } catch (e: ProjectNotFoundException) {
                 call.respondError(HttpStatusCode.NotFound, e, ProjectMessage.PROJECT_NOT_FOUND)
+            } catch (e: InvalidInputException) {
+                call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             } catch (e: Exception) {
                 call.respondInternalError(e)
             }

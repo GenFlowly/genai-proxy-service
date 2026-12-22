@@ -2,6 +2,8 @@ package com.genflowly.activity.search
 
 import com.genflowly.Routes
 import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.InvalidInputException
+import com.genflowly.messages.respondError
 import com.genflowly.messages.respondInternalError
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.ErrorResponse
@@ -10,7 +12,9 @@ import com.genflowly.models.api.SearchResponse
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.UnifiedSearchService
 import com.genflowly.utils.ensureAiDataConsent
+import com.genflowly.utils.SPACE_PARAM
 import com.genflowly.utils.requireAuthenticatedCustomerId
+import com.genflowly.utils.spaceParam
 import io.github.smiley4.ktoropenapi.get
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.auth.authenticate
@@ -31,7 +35,8 @@ fun Route.registerSearchRoutes(
             description = "Searches conversations, notes, memories and emails by meaning. " +
                     "Query parameter 'q' is required; 'limit' caps results (max $MAX_LIMIT); " +
                     "'types' optionally restricts the searched data types as a comma-separated " +
-                    "list (e.g. types=conversation,notes). Returns matched items ranked by " +
+                    "list (e.g. types=conversation,notes); 'space' (chat by default, or build) " +
+                    "keeps only that space's conversations. Returns matched items ranked by " +
                     "similarity, each with its best-matching snippet."
             response {
                 code(HttpStatusCode.OK) {
@@ -39,7 +44,7 @@ fun Route.registerSearchRoutes(
                     body<SearchResponse>()
                 }
                 code(HttpStatusCode.BadRequest) {
-                    description = "Missing or blank 'q' query parameter"
+                    description = "Missing or blank 'q' query parameter, or unknown '$SPACE_PARAM' (SPACE_INVALID)"
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.Conflict) {
@@ -73,8 +78,14 @@ fun Route.registerSearchRoutes(
                     ?.map { it.trim().lowercase() }
                     ?.filter { it.isNotBlank() }
                     ?.takeIf { it.isNotEmpty() }
+                val space = try {
+                    call.spaceParam()
+                } catch (e: InvalidInputException) {
+                    call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
+                    return@get
+                }
 
-                val results = unifiedSearchService.search(customerId, query, limit, types)
+                val results = unifiedSearchService.search(customerId, query, limit, types, space)
 
                 call.respond(HttpStatusCode.OK, SearchResponse(results = results))
             } catch (e: Exception) {

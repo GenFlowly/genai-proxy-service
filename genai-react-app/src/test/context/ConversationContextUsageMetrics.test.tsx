@@ -45,7 +45,8 @@ jest.mock('../../context/ToastContext', () => ({
 }));
 
 jest.mock('react-router', () => ({
-    useNavigate: () => jest.fn()
+    useNavigate: () => jest.fn(),
+    useLocation: () => ({ pathname: '/chat' }),
 }));
 
 const mockGetAIUsageActivity = jest.spyOn(getAIUsageServiceModule, 'getAIUsageActivity');

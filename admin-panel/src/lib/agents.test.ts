@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { agentPath, pathText, stepsSummary } from '../components/agents/agentPath'
 import { AgentResponse } from '../models/requestAgents.models'
 import { DefaultGraphResponse } from '../models/defaultGraph.models'
-import { copyOf, withDefaultGraph } from './agents'
+import { AGENT_CATEGORIES, agentCategory, categoryLabel, categoryOptions, copyOf, withDefaultGraph } from './agents'
 
 const agent = (graphId: string, extra: Partial<AgentResponse> = {}): AgentResponse => ({
     graphId,
@@ -25,6 +25,34 @@ const defaultGraph = {
     edges: '{}',
     nodes: [{ nodeId: 'n1', nodeType: 'GENERATION', name: 'Agent', config: '{}' }],
 } as DefaultGraphResponse
+
+const codingStep = { nodeId: 'n2', nodeType: 'CODING_AGENT', name: 'Fix it', config: '{}' }
+
+describe('the Code category', () => {
+    it('is a category the pickers know, labelled Code', () => {
+        expect(AGENT_CATEGORIES).toContain('CODE')
+        expect(categoryLabel('CODE')).toBe('Code')
+    })
+
+    it('is every agent with a Coding agent step, whatever its row says, and no other', () => {
+        const step = agent('A').nodes[0]
+        expect(agentCategory(agent('CODER', { category: 'MEMORY', nodes: [step, codingStep] }))).toBe('CODE')
+        expect(agentCategory(agent('CODER', { category: undefined, nodes: [codingStep] }))).toBe('CODE')
+        expect(agentCategory(agent('PLAIN', { category: 'MEMORY' }))).toBe('MEMORY')
+        expect(agentCategory(agent('OLD'))).toBe('CONVERSATION')
+    })
+
+    it('is the only choice for a coding agent and never one for the rest', () => {
+        expect(categoryOptions(agent('CODER', { nodes: [codingStep] }))).toEqual([{ value: 'CODE', label: 'Code' }])
+        const plain = ['CONVERSATION', 'MEMORY', 'TITLE_CREATOR', 'INSTRUCTIONS']
+        expect(categoryOptions(agent('PLAIN')).map((option) => option.value)).toEqual(plain)
+        expect(categoryOptions(null).map((option) => option.value)).toEqual(plain)
+    })
+
+    it('goes with a copy of a coding agent', () => {
+        expect(copyOf(agent('CODER', { category: 'CONVERSATION', nodes: [codingStep] })).category).toBe('CODE')
+    })
+})
 
 describe('withDefaultGraph', () => {
     it('puts the System default first, once, and no other agent counts as the default', () => {

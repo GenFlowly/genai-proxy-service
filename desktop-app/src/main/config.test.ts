@@ -21,6 +21,11 @@ describe('resolveConfig', () => {
     expect(config.allowedOrigins).not.toContain('http://localhost:3500');
   });
 
+  it("counts only the target's origins as the web app's, not the sign-in pages", () => {
+    expect(resolveConfig({ target: 'production', isPackaged: true, env: {} }).appOrigins).toEqual(['https://genflowly.com', 'https://www.genflowly.com']);
+    expect(resolveConfig({ target: 'local', isPackaged: false, env: {} }).appOrigins).toEqual(['http://localhost:3500']);
+  });
+
   it.each([
     ['local', 'http://localhost:3500'],
     ['development', 'https://api-development.genflowly.com'],
@@ -52,6 +57,7 @@ describe('resolveConfig', () => {
     expect(config).toEqual({
       target: 'local',
       startUrl: 'http://127.0.0.1:5555/stub',
+      appOrigins: ['http://127.0.0.1:5555'],
       allowedOrigins: ['http://127.0.0.1:5555'],
       signInOrigin: 'http://127.0.0.1:5555',
       apiOrigin: 'http://127.0.0.1:5555',

@@ -46,6 +46,7 @@ import {
     AgentValidationResponse,
     CreateGraphAgentRequest,
     agentCategory,
+    hasCodingAgentStep,
 } from '../../../models/agents.models'
 import { InstructionResponse } from '../../../models/instruction.models'
 import styles from './GraphAgentEditorPage.module.scss'
@@ -129,6 +130,15 @@ export function snapshotOf(graph: AgentGraph, category: AgentCategory): AgentSna
         layout: graph.layout ?? null,
         nodes: graph.nodes.map(n => ({ nodeId: n.nodeId, nodeType: n.nodeType, name: n.name, config: n.config })),
     }
+}
+
+/**
+ * The category picked for a saved agent: the draft's pick, else the published one. Code is never a
+ * pick (a Coding agent step makes it), so it reads as Conversation.
+ */
+export function pickedCategoryOf(draftChoice: AgentCategory | null, agent: Agent): AgentCategory {
+    const picked = draftChoice ?? agent.category
+    return picked && picked !== 'CODE' ? picked : 'CONVERSATION'
 }
 
 /** A saved draft as the editor opens it. */
@@ -239,7 +249,8 @@ export default function GraphAgentEditorPage() {
     // Read through a ref, so callbacks built on it keep their identity while the draft changes.
     const dirtyRef = useRef(dirty)
     const [forking, setForking] = useState(false)
-    // Category for NEW agents; an existing agent's goes into its draft.
+    // Category for NEW agents; an existing agent's goes into its draft. Never CODE: only a Coding
+    // agent step makes an agent a Code agent.
     const [newAgentCategory, setNewAgentCategory] = useState<AgentCategory>('CONVERSATION')
 
     const isReadOnly = !!agent?.isSystem
@@ -252,10 +263,16 @@ export default function GraphAgentEditorPage() {
     // The version a saved draft started from; null when it's the published one.
     const [draftBase, setDraftBase] = useState<number | null>(null)
     const [committing, setCommitting] = useState(false)
+    // The agent as edited so far, saved or not.
+    const [draft, setDraft] = useState<AgentGraph | null>(null)
     const publishedCategory = agent ? agentCategory(agent) : newAgentCategory
-    const draftCategory = draftCategoryChoice ?? publishedCategory
-    const categoryRef = useRef({ draft: draftCategory, published: publishedCategory })
-    categoryRef.current = { draft: draftCategory, published: publishedCategory }
+    // The category picked for the agent. A Coding agent step overrides it with Code, so removing the
+    // last one brings it back.
+    const pickedCategory = agent ? pickedCategoryOf(draftCategoryChoice, agent) : newAgentCategory
+    const hasCodingStep = hasCodingAgentStep(draft ?? openDraft ?? agent ?? { nodes: [] })
+    const draftCategory: AgentCategory = hasCodingStep ? 'CODE' : pickedCategory
+    const categoryRef = useRef({ draft: draftCategory, published: publishedCategory, picked: pickedCategory })
+    categoryRef.current = { draft: draftCategory, published: publishedCategory, picked: pickedCategory }
     const autosave = useDraftAutosave<AgentSnapshot>({
         type: 'agents',
         id: editable && agent ? agent.graphId : null,
@@ -456,9 +473,6 @@ export default function GraphAgentEditorPage() {
         showCheck(token => getAgentValidation(token, checkedId))
     }, [agent, isDesktop, showCheck])
 
-    // The draft's check, a moment after each edit: before a save, a new agent's steps and a new step
-    // still list what earlier steps write.
-    const [draft, setDraft] = useState<AgentGraph | null>(null)
     // The agent's name as edited so far, so a rename shows in the tab before it's saved.
     useDocumentTitle([draft?.name ?? agent?.name, t('agentsPage.agentsPage.title')])
     // Every edit of an own agent saves to its draft a moment later.
@@ -466,6 +480,8 @@ export default function GraphAgentEditorPage() {
     useEffect(() => {
         if (editable && draft) scheduleDraft(snapshotOf(draft, draftCategory))
     }, [editable, draft, draftCategory, scheduleDraft])
+    // The draft's check, a moment after each edit: before a save, a new agent's steps and a new step
+    // still list what earlier steps write.
     useEffect(() => {
         if (!draft || isReadOnly || !isDesktop) return
         const timer = setTimeout(
@@ -674,7 +690,7 @@ export default function GraphAgentEditorPage() {
                     maxIterations: emitted.maxIterations,
                     entryPoint: emitted.entryPoint,
                     edges: emitted.edges,
-                    category: newAgentCategory,
+                    category: hasCodingAgentStep(emitted) ? 'CODE' : newAgentCategory,
                     ...(emitted.layout !== undefined ? { layout: emitted.layout } : {}),
                     ...(emitted.inputName ? { inputName: emitted.inputName } : {}),
                     ...(emitted.isDefault !== undefined ? { isDefault: emitted.isDefault } : {}),
@@ -714,8 +730,10 @@ export default function GraphAgentEditorPage() {
         }
     }, [agent, getAccessTokenSilently, navigate, t])
 
-    // A new agent's category goes with its creation; an existing one's into its draft.
+    // A new agent's category goes with its creation; an existing one's into its draft. Code is never
+    // a pick: it comes with a Coding agent step.
     const handleCategoryChange = useCallback((value: AgentCategory) => {
+        if (value === 'CODE') return
         if (!agent) setNewAgentCategory(value)
         else setDraftCategoryChoice(value)
     }, [agent])
@@ -726,7 +744,7 @@ export default function GraphAgentEditorPage() {
         setErrorMessage(null)
         setCommitting(true)
         try {
-            autosave.schedule(snapshotOf(emitted, categoryRef.current.draft))
+            autosave.schedule(snapshotOf(emitted, hasCodingAgentStep(emitted) ? 'CODE' : categoryRef.current.picked))
             const rev = await autosave.flush()
             if (rev == null) throw new Error(t('agentsPage.graphEditorPage.nothingToCommit'))
             const token = await getAccessTokenSilently()
@@ -777,18 +795,19 @@ export default function GraphAgentEditorPage() {
         [t],
     )
 
+    // With a Coding agent step the select holds Code alone, so it can't change; otherwise Code isn't offered.
     const categoryOptions = useMemo(
-        () => AGENT_CATEGORIES.map(c => ({ value: c, label: categoryLabel(c) })),
-        [categoryLabel],
+        () => (hasCodingStep ? (['CODE'] as AgentCategory[]) : AGENT_CATEGORIES.filter(c => c !== 'CODE'))
+            .map(c => ({ value: c, label: categoryLabel(c) })),
+        [hasCodingStep, categoryLabel],
     )
 
-    const breadcrumbs = useMemo(() => {
-        const toAgents = () => leave('/agents')
-        return [
-            { label: t('agentsPage.agentsPage.title'), onClick: toAgents },
-            { label: categoryLabel(agent ? agentCategory(agent) : newAgentCategory), onClick: toAgents },
-        ]
-    }, [agent, newAgentCategory, categoryLabel, leave, t])
+    // A saved agent is listed under its published category; a new one under the one it will get.
+    const crumbCategory = agent ? agentCategory(agent) : draftCategory
+    const breadcrumbs = useMemo(() => [
+        { label: t('agentsPage.agentsPage.title'), onClick: () => leave('/agents') },
+        { label: categoryLabel(crumbCategory), onClick: () => leave(`/agents?category=${crumbCategory}`) },
+    ], [crumbCategory, categoryLabel, leave, t])
 
     const handleRequestCreateInstruction = useCallback(() => {
         window.open('/instructions', '_blank')

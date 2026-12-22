@@ -2,9 +2,10 @@
 import Foundation
 
 /// Canned agents for `--mock-agents` launches and the agent-path tests: the boards' System
-/// default, the claim comparison template, a 100-step pipeline and an agent of your own.
+/// default, the claim comparison template, a 100-step pipeline, an agent of your own and a
+/// coding agent.
 enum AgentFixtures {
-    static var all: [Agent] { [systemDefault, claimComparison, hundredSteps, deepResearch] }
+    static var all: [Agent] { [systemDefault, claimComparison, hundredSteps, deepResearch, fixTheBuild] }
 
     private static func node(_ id: String, _ type: String, _ name: String, _ config: [String: Any] = [:]) -> AgentNode {
         let data = (try? JSONSerialization.data(withJSONObject: config, options: [.sortedKeys])) ?? Data("{}".utf8)
@@ -144,6 +145,23 @@ enum AgentFixtures {
             isSystem: false, category: "CONVERSATION",
             createdAt: "2026-11-02T10:00:00Z", updatedAt: "2026-11-27T10:00:00Z",
             usageCount: 12, lastUsedAt: "2026-11-27T18:00:00Z"
+        )
+    }
+
+    /// Plan → a Coding agent step → Report. Its stored category is from before Code existed;
+    /// the coding step still makes it a Code agent.
+    static var fixTheBuild: Agent {
+        Agent(
+            graphId: "GRPFIXTHEBUILD", name: "Fix the build", isDefault: false, entryPoint: "plan", maxIterations: 10,
+            edges: edges([("plan", "code"), ("code", "report"), ("report", AgentPath.endId)]),
+            nodes: [
+                node("plan", "GENERATION", "Plan the fix", ["output_key": "plan"]),
+                node("code", Agent.codingAgentNodeType, "Make the change", ["agent": "claude-code", "workspace": "web-app", "max_level": "edit"]),
+                node("report", "GENERATION", "Report"),
+            ],
+            isSystem: false, category: "CONVERSATION",
+            createdAt: "2026-12-10T10:00:00Z", updatedAt: "2026-12-18T10:00:00Z",
+            usageCount: 3, lastUsedAt: "2026-12-18T16:00:00Z"
         )
     }
 }

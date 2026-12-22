@@ -18,8 +18,10 @@ import {
     assignConversationToProject,
     unassignConversationFromProject,
 } from '../../../services/conversationHistoryService'
-import { ConversationSummary, ForkConversationResponse, Project } from '../../../models/conversationHistory.models'
-import { CONVERSATION_FORKED_EVENT, CONVERSATION_LIST_CHANGED_EVENT } from '../../../constants/events'
+import { ConversationSummary, ForkConversationResponse, Project, Space } from '../../../models/conversationHistory.models'
+import { CONVERSATION_FORKED_EVENT, CONVERSATION_LIST_CHANGED_EVENT, ConversationListChange } from '../../../constants/events'
+import { spacePath } from '../../../hooks/useSpace'
+import { forgetConversation } from '../../../hooks/lastConversationPath'
 import {
     loadHistoryCache,
     saveHistoryCache,
@@ -49,13 +51,15 @@ export interface ProjectBucket {
  * Everything the Projects and Chats widgets show and do: the lists (recents
  * paged, pinned, projects with their members fetched lazily), their mutations
  * and the state of the dialogs those mutations open. One instance feeds both
- * widgets, so a change in one shows in the other at once.
+ * widgets, so a change in one shows in the other at once. Everything is of
+ * one space: Chat's lists never hold Build's conversations or projects.
  */
-export function useConversationHistory({ onSelect }: { onSelect?: () => void } = {}) {
+export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?: () => void; space?: Space } = {}) {
     const { t } = useTranslation()
     const { getAccessTokenSilently, isAuthenticated, customerId } = useAuth()
     const {
         conversationId,
+        conversationSpace,
         conversationTitle,
         pendingProjectId,
         startConversationInProject,
@@ -67,7 +71,7 @@ export function useConversationHistory({ onSelect }: { onSelect?: () => void } =
 
     // Stale-while-revalidate: paint the last known list immediately (if any),
     // then refresh from the API in the background
-    const cached = useMemo(() => loadHistoryCache(customerId), [customerId])
+    const cached = useMemo(() => loadHistoryCache(customerId, space), [customerId, space])
     const [items, setItems] = useState<ConversationSummary[]>(cached?.items ?? [])
     const [pinned, setPinned] = useState<ConversationSummary[]>(cached?.pinned ?? [])
     const [lastKey, setLastKey] = useState<string | null>(cached?.lastKey ?? null)
@@ -125,7 +129,7 @@ export function useConversationHistory({ onSelect }: { onSelect?: () => void } =
         setError(false)
         try {
             const token = await getAccessTokenSilently()
-            const resp = await getCustomerConversations(token, PAGE_SIZE, startKey)
+            const resp = await getCustomerConversations(token, PAGE_SIZE, startKey, space)
             hasLoadedRef.current = true
             setItems(prev => startKey ? [...prev, ...resp.conversations] : resp.conversations)
             setLastKey(resp.lastEvaluatedKey)
@@ -136,7 +140,7 @@ export function useConversationHistory({ onSelect }: { onSelect?: () => void } =
         } finally {
             setIsLoading(false)
         }
-    }, [isAuthenticated, getAccessTokenSilently])
+    }, [isAuthenticated, getAccessTokenSilently, space])
 
     // The pinned list has no pagination; the server is the source of truth for
     // which conversations belong in the Pinned section
@@ -144,13 +148,13 @@ export function useConversationHistory({ onSelect }: { onSelect?: () => void } =
         if (!isAuthenticated) return
         try {
             const token = await getAccessTokenSilently()
-            const resp = await getPinnedConversations(token)
+            const resp = await getPinnedConversations(token, space)
             setPinned(resp.conversations)
         } catch {
             // Keep whatever pinned state we already have (cache or optimistic);
             // a failed pinned refresh must not take down the history list
         }
-    }, [isAuthenticated, getAccessTokenSilently])
+    }, [isAuthenticated, getAccessTokenSilently, space])
 
     // The user's projects; they render in the Projects widget even while
     // empty, so a project is visible from the moment it is created
@@ -158,13 +162,13 @@ export function useConversationHistory({ onSelect }: { onSelect?: () => void } =
         if (!isAuthenticated) return
         try {
             const token = await getAccessTokenSilently()
-            const resp = await getProjects(token)
+            const resp = await getProjects(token, space)
             setProjects(resp.projects)
         } catch {
             // Keep whatever projects state we already have; a failed projects
             // refresh must not take down the history list
         }
-    }, [isAuthenticated, getAccessTokenSilently])
+    }, [isAuthenticated, getAccessTokenSilently, space])
 
     // Conversations assigned to a project THIS session, keyed by projectId.
     // A members fetch landing right after an assignment can predate the
@@ -180,7 +184,7 @@ export function useConversationHistory({ onSelect }: { onSelect?: () => void } =
             const token = await getAccessTokenSilently()
             let cursor = startKey
             do {
-                const resp = await getProjectConversations(token, projectId, PROJECT_PAGE_SIZE, cursor)
+                const resp = await getProjectConversations(token, projectId, PROJECT_PAGE_SIZE, cursor, space)
                 // Read the payload BEFORE setState: a malformed response must blow
                 // up here inside the catch, not later inside React's updater
                 const fetched = resp.conversations
@@ -207,7 +211,7 @@ export function useConversationHistory({ onSelect }: { onSelect?: () => void } =
             // Keep the cached members; a failed project refresh must not take
             // down the sidebar
         }
-    }, [isAuthenticated, getAccessTokenSilently])
+    }, [isAuthenticated, getAccessTokenSilently, space])
 
     // Fetch a project's members at most once per mount; expanding it again
     // reuses the loaded list (mutations keep it patched locally)
@@ -320,12 +324,14 @@ export function useConversationHistory({ onSelect }: { onSelect?: () => void } =
     // the cache so the next mount paints instantly
     useEffect(() => {
         if (!hasLoadedRef.current) return
-        saveHistoryCache(customerId, { items, pinned, lastKey, hasMore, projects, projectItems })
-    }, [customerId, items, pinned, lastKey, hasMore, projects, projectItems])
+        saveHistoryCache(customerId, space, { items, pinned, lastKey, hasMore, projects, projectItems })
+    }, [customerId, space, items, pinned, lastKey, hasMore, projects, projectItems])
 
-    // Patch title in list when the active conversation gets a generated title
+    // Patch title in list when the active conversation gets a generated title.
+    // Only a conversation of this list's space: the one left open on the
+    // other page must not join it.
     useEffect(() => {
-        if (!conversationId || !conversationTitle) return
+        if (!conversationId || !conversationTitle || (conversationSpace ?? 'chat') !== space) return
         setItems(prev => {
             const idx = prev.findIndex(c => c.conversationId === conversationId)
             if (idx === -1) {
@@ -378,7 +384,7 @@ export function useConversationHistory({ onSelect }: { onSelect?: () => void } =
                 }
             })
         }
-    }, [conversationId, conversationTitle, pendingProjectId, projects, patchProjectItemsEntry])
+    }, [conversationId, conversationSpace, space, conversationTitle, pendingProjectId, projects, patchProjectItemsEntry])
 
     // Insert a fork the moment it is created (ConversationContext announces it
     // right before navigating there): the list is only fetched on mount, and
@@ -414,17 +420,22 @@ export function useConversationHistory({ onSelect }: { onSelect?: () => void } =
     }, [projects, upsertIntoProjectItems])
 
     // A reply that finished (here or anywhere else) can leave a chat unread: the
-    // list is refreshed when one ends and whenever the tab comes back into view.
+    // list is refreshed when one of its space ends and whenever the tab comes
+    // back into view.
     useEffect(() => {
-        const onChanged = () => { fetchPage(); fetchPinned() }
-        const onVisible = () => { if (document.visibilityState === 'visible') onChanged() }
+        const refresh = () => { fetchPage(); fetchPinned() }
+        const onChanged = (e: Event) => {
+            const changed = (e as CustomEvent<ConversationListChange | undefined>).detail?.space
+            if (!changed || changed === space) refresh()
+        }
+        const onVisible = () => { if (document.visibilityState === 'visible') refresh() }
         window.addEventListener(CONVERSATION_LIST_CHANGED_EVENT, onChanged)
         document.addEventListener('visibilitychange', onVisible)
         return () => {
             window.removeEventListener(CONVERSATION_LIST_CHANGED_EVENT, onChanged)
             document.removeEventListener('visibilitychange', onVisible)
         }
-    }, [fetchPage, fetchPinned])
+    }, [fetchPage, fetchPinned, space])
 
     const loadMore = useCallback(() => { fetchPage(lastKey) }, [fetchPage, lastKey])
 
@@ -446,7 +457,7 @@ export function useConversationHistory({ onSelect }: { onSelect?: () => void } =
         setItems(markRead)
         setPinned(markRead)
         setProjectItems(prev => Object.fromEntries(Object.entries(prev).map(([id, list]) => [id, markRead(list)])))
-        navigate(`/chat/${convId}`)
+        navigate(spacePath(space, convId))
         onSelect?.()
     }
 
@@ -468,12 +479,13 @@ export function useConversationHistory({ onSelect }: { onSelect?: () => void } =
         try {
             const token = await getAccessTokenSilently()
             await deleteConversation(token, convId)
+            forgetConversation(convId)
             setItems(prev => prev.filter(c => c.conversationId !== convId))
             setPinned(prev => prev.filter(c => c.conversationId !== convId))
             removeFromProjectItems(convId)
             setDeleteTarget(null)
             if (convId === activeId) {
-                navigate('/chat')
+                navigate(spacePath(space))
             }
         } catch (err) {
             console.error('Failed to delete conversation:', err)
@@ -550,7 +562,7 @@ export function useConversationHistory({ onSelect }: { onSelect?: () => void } =
         setIsCreatingProject(true)
         try {
             const token = await getAccessTokenSilently()
-            const project = await createProject(token, name)
+            const project = await createProject(token, name, space)
             // The server lists most-recently-updated first, so prepend
             setProjects(prev => [project, ...prev])
             setExpandedProject(project.projectId, true)

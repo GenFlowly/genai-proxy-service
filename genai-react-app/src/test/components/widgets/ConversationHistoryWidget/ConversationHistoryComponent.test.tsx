@@ -18,7 +18,8 @@ import {
     assignConversationToProject,
     unassignConversationFromProject,
 } from '../../../../services/conversationHistoryService'
-import { clearHistoryCache } from '../../../../components/widgets/ConversationHistoryWidget/historyCache'
+import { clearHistoryCache, loadHistoryCache, saveHistoryCache } from '../../../../components/widgets/ConversationHistoryWidget/historyCache'
+import { CONVERSATION_LIST_CHANGED_EVENT } from '../../../../constants/events'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 jest.mock('../../../../context/AuthContext')
@@ -28,10 +29,12 @@ jest.mock('../../../../context/ToastContext', () => ({
 }))
 jest.mock('../../../../services/conversationHistoryService')
 let mockParams = { conversationId: undefined as string | undefined }
+let mockPathname = '/chat'
 
 jest.mock('react-router', () => ({
     useNavigate: () => mockNavigate,
     useParams: () => mockParams,
+    useLocation: () => ({ pathname: mockPathname }),
 }))
 jest.mock('../../../../components/widgets/ConversationHistoryWidget/ConversationHistory.module.scss', () => ({}), { virtual: true })
 
@@ -63,6 +66,7 @@ function setupMocks({
     conversationTitle = null as string | null,
     activeId = undefined as string | undefined,
     pendingProjectId = null as string | null,
+    conversationSpace = undefined as 'chat' | 'build' | null | undefined,
 } = {}) {
     mockParams = { conversationId: activeId }
     mockGetAccessTokenSilently.mockResolvedValue('mock-token')
@@ -73,6 +77,7 @@ function setupMocks({
     })
     ;(useConversation as jest.Mock).mockReturnValue({
         conversationId,
+        conversationSpace,
         conversationTitle,
         pendingProjectId,
         startConversationInProject: mockStartConversationInProject,
@@ -83,7 +88,9 @@ function setupMocks({
 describe('ConversationHistoryComponent', () => {
     beforeEach(() => {
         jest.clearAllMocks()
+        mockPathname = '/chat'
         clearHistoryCache() // The module-level SWR cache must not leak between tests
+        sessionStorage.clear()
         setupMocks()
         mockGetCustomerConversations.mockResolvedValue({
             conversations: defaultConversations,
@@ -377,7 +384,7 @@ describe('ConversationHistoryComponent', () => {
             })
             // Original items still present; next page requested from the cursor
             expect(screen.getByTestId('conv-history-item-conv-1')).toBeInTheDocument()
-            expect(mockGetCustomerConversations).toHaveBeenLastCalledWith('mock-token', 15, 'page2-key')
+            expect(mockGetCustomerConversations).toHaveBeenLastCalledWith('mock-token', 15, 'page2-key', 'chat')
         } finally {
             io.restore()
         }
@@ -412,7 +419,7 @@ describe('ConversationHistoryComponent', () => {
             await waitFor(() => {
                 expect(screen.getByTestId('conv-history-item-conv-3')).toBeInTheDocument()
             }, { timeout: 4000 })
-            expect(mockGetCustomerConversations).toHaveBeenLastCalledWith('mock-token', 15, 'page2-key')
+            expect(mockGetCustomerConversations).toHaveBeenLastCalledWith('mock-token', 15, 'page2-key', 'chat')
             expect(screen.getByTestId('conv-history-item-conv-1')).toBeInTheDocument()
         } finally {
             io.restore()
@@ -583,6 +590,9 @@ describe('ConversationHistoryComponent', () => {
     test('does not navigate away if the deleted conversation is not the active one', async () => {
         setupMocks({ conversationId: 'conv-2', conversationTitle: null, activeId: 'conv-2' })
         ;(deleteConversation as jest.Mock).mockResolvedValue(undefined)
+        // Chat's link would still come back to it
+        sessionStorage.setItem('unbiase:lastConversationPath:chat', '/chat/conv-1')
+        sessionStorage.setItem('unbiase:lastConversationPath:build', '/build/b-1')
 
         render(<ConversationHistoryComponent />)
 
@@ -603,6 +613,8 @@ describe('ConversationHistoryComponent', () => {
         })
 
         expect(mockNavigate).not.toHaveBeenCalledWith('/')
+        expect(sessionStorage.getItem('unbiase:lastConversationPath:chat')).toBeNull()
+        expect(sessionStorage.getItem('unbiase:lastConversationPath:build')).toBe('/build/b-1')
     })
 
     test('nothing is deleted until the user confirms, and cancel closes the dialog', async () => {
@@ -626,6 +638,7 @@ describe('ConversationHistoryComponent', () => {
 
     test('a failed delete keeps the conversation and the dialog, and says so', async () => {
         ;(deleteConversation as jest.Mock).mockRejectedValue(new Error('Failed to delete conversation: Bad Gateway'))
+        sessionStorage.setItem('unbiase:lastConversationPath:chat', '/chat/conv-1')
 
         render(<ConversationHistoryComponent />)
 
@@ -642,6 +655,7 @@ describe('ConversationHistoryComponent', () => {
         })
         expect(screen.getByTestId('conv-history-item-conv-1')).toBeInTheDocument()
         expect(mockNavigate).not.toHaveBeenCalledWith('/chat')
+        expect(sessionStorage.getItem('unbiase:lastConversationPath:chat')).toBe('/chat/conv-1')
     })
 
     describe('pinned conversations', () => {
@@ -847,7 +861,7 @@ describe('ConversationHistoryComponent', () => {
             expect(projectRow).toHaveAttribute('aria-expanded', 'true')
             // Expanding fires the lazy members fetch; subsections fill in
             await waitFor(() => {
-                expect(mockGetProjectConversations).toHaveBeenCalledWith('mock-token', 'proj-1', 50, null)
+                expect(mockGetProjectConversations).toHaveBeenCalledWith('mock-token', 'proj-1', 50, null, 'chat')
             })
             expect(await screen.findByTestId('conv-history-item-conv-p3')).toBeInTheDocument()
             expect(screen.getByText('Pinned')).toBeInTheDocument()
@@ -880,7 +894,7 @@ describe('ConversationHistoryComponent', () => {
                 expect(screen.getByTestId('conv-history-item-conv-p1')).toBeInTheDocument()
             })
             expect(screen.getByTestId('conv-history-project-proj-1')).toHaveAttribute('aria-expanded', 'true')
-            expect(mockGetProjectConversations).toHaveBeenCalledWith('mock-token', 'proj-1', 50, null)
+            expect(mockGetProjectConversations).toHaveBeenCalledWith('mock-token', 'proj-1', 50, null, 'chat')
         })
 
         test('an expanded project loads all its pages, with no Load more row', async () => {
@@ -904,8 +918,8 @@ describe('ConversationHistoryComponent', () => {
             await waitFor(() => {
                 expect(screen.getByTestId('conv-history-item-conv-p-old')).toBeInTheDocument()
             })
-            expect(mockGetProjectConversations).toHaveBeenNthCalledWith(1, 'mock-token', 'proj-1', 50, null)
-            expect(mockGetProjectConversations).toHaveBeenNthCalledWith(2, 'mock-token', 'proj-1', 50, 'proj-page2')
+            expect(mockGetProjectConversations).toHaveBeenNthCalledWith(1, 'mock-token', 'proj-1', 50, null, 'chat')
+            expect(mockGetProjectConversations).toHaveBeenNthCalledWith(2, 'mock-token', 'proj-1', 50, 'proj-page2', 'chat')
             expect(screen.getByTestId('conv-history-item-conv-p1')).toBeInTheDocument()
             expect(screen.queryByText('Load more')).not.toBeInTheDocument()
         })
@@ -975,7 +989,7 @@ describe('ConversationHistoryComponent', () => {
             fireEvent.click(row)
 
             await waitFor(() => {
-                expect(mockGetProjectConversations).toHaveBeenCalledWith('mock-token', 'proj-9', 50, null)
+                expect(mockGetProjectConversations).toHaveBeenCalledWith('mock-token', 'proj-9', 50, null, 'chat')
             })
             // Fetched and genuinely empty: the subsections vanish and the row
             // settles into the chevron-less empty-project rendering
@@ -1001,7 +1015,7 @@ describe('ConversationHistoryComponent', () => {
             fireEvent.click(screen.getByTestId('new-project-create-btn'))
 
             await waitFor(() => {
-                expect(createProject).toHaveBeenCalledWith('mock-token', 'My Research')
+                expect(createProject).toHaveBeenCalledWith('mock-token', 'My Research', 'chat')
             })
             await waitFor(() => {
                 expect(screen.getByTestId('conv-history-project-PRJNEW')).toBeInTheDocument()
@@ -1104,7 +1118,7 @@ describe('ConversationHistoryComponent', () => {
             // renders visible once the first message creates it (covered by
             // the born-in-project test below)
             await waitFor(() => {
-                expect(mockGetProjectConversations).toHaveBeenCalledWith('mock-token', 'proj-1', 50, null)
+                expect(mockGetProjectConversations).toHaveBeenCalledWith('mock-token', 'proj-1', 50, null, 'chat')
             })
             await waitFor(() => {
                 expect(screen.getByTestId('conv-history-project-proj-1')).not.toHaveAttribute('aria-expanded')
@@ -1389,5 +1403,96 @@ describe('ConversationHistoryComponent', () => {
         expect(parent.textContent).not.toMatch(/2026/)
         // Another day: the date too
         expect(fork.textContent).toMatch(/2026/)
+    })
+
+    describe('on Build', () => {
+        beforeEach(() => {
+            mockPathname = '/build'
+            mockGetProjects.mockResolvedValue({
+                projects: [{ projectId: 'proj-b', name: 'Repo', createdAt: '', updatedAt: '' }],
+            })
+        })
+
+        test('every list it fetches is the build space\'s', async () => {
+            mockCreateProject.mockResolvedValue({ projectId: 'PRJB2', name: 'Site', createdAt: '', updatedAt: '' })
+            render(<ConversationHistoryComponent />)
+
+            await waitFor(() => expect(mockGetCustomerConversations).toHaveBeenCalledWith('mock-token', 15, null, 'build'))
+            expect(mockGetPinnedConversations).toHaveBeenCalledWith('mock-token', 'build')
+            expect(mockGetProjects).toHaveBeenCalledWith('mock-token', 'build')
+
+            fireEvent.click(await screen.findByTestId('conv-history-project-proj-b'))
+            await waitFor(() => expect(mockGetProjectConversations).toHaveBeenCalledWith('mock-token', 'proj-b', 50, null, 'build'))
+
+            fireEvent.click(screen.getByTestId('conv-history-new-project'))
+            fireEvent.change(screen.getByPlaceholderText('Project name'), { target: { value: 'Site' } })
+            fireEvent.click(screen.getByTestId('new-project-create-btn'))
+            await waitFor(() => expect(createProject).toHaveBeenCalledWith('mock-token', 'Site', 'build'))
+        })
+
+        test("keeps its own cache, and never paints Chat's", async () => {
+            saveHistoryCache('cust-1', 'chat', {
+                items: [{ conversationId: 'conv-chat', title: 'A chat', createdAt: null, updatedAt: null }],
+                pinned: [], lastKey: null, hasMore: false, projects: [], projectItems: {},
+            })
+            mockGetCustomerConversations.mockReturnValue(new Promise(() => {}))
+            render(<ConversationHistoryComponent />)
+
+            expect(screen.queryByText('A chat')).not.toBeInTheDocument()
+
+            mockGetCustomerConversations.mockResolvedValue({ conversations: defaultConversations, lastEvaluatedKey: null })
+            act(() => { window.dispatchEvent(new CustomEvent(CONVERSATION_LIST_CHANGED_EVENT, { detail: { space: 'build' } })) })
+            await screen.findByTestId('conv-history-item-conv-1')
+
+            await waitFor(() => expect(loadHistoryCache('cust-1', 'build')?.items.map(c => c.conversationId)).toEqual(['conv-1', 'conv-2']))
+            expect(loadHistoryCache('cust-1', 'chat')?.items.map(c => c.conversationId)).toEqual(['conv-chat'])
+            expect(localStorage.getItem('cust-1_conversation_history_cache_v1_build')).not.toBeNull()
+            expect(localStorage.getItem('cust-1_conversation_history_cache_v1_chat')).not.toBeNull()
+        })
+
+        test("refreshes for its own space's changes and for unscoped ones, not for Chat's", async () => {
+            render(<ConversationHistoryComponent />)
+            await waitFor(() => expect(mockGetCustomerConversations).toHaveBeenCalledTimes(1))
+
+            act(() => { window.dispatchEvent(new CustomEvent(CONVERSATION_LIST_CHANGED_EVENT, { detail: { space: 'chat' } })) })
+            await act(async () => {})
+            expect(mockGetCustomerConversations).toHaveBeenCalledTimes(1)
+            expect(mockGetPinnedConversations).toHaveBeenCalledTimes(1)
+
+            act(() => { window.dispatchEvent(new CustomEvent(CONVERSATION_LIST_CHANGED_EVENT, { detail: { space: 'build' } })) })
+            await waitFor(() => expect(mockGetCustomerConversations).toHaveBeenCalledTimes(2))
+
+            act(() => { window.dispatchEvent(new CustomEvent(CONVERSATION_LIST_CHANGED_EVENT)) })
+            await waitFor(() => expect(mockGetCustomerConversations).toHaveBeenCalledTimes(3))
+        })
+
+        test('opens a conversation on Build, and deleting the open one returns to Build', async () => {
+            ;(deleteConversation as jest.Mock).mockResolvedValue(undefined)
+            setupMocks({ activeId: 'conv-1' })
+            render(<ConversationHistoryComponent />)
+
+            fireEvent.click(await screen.findByTestId('conv-history-item-conv-2'))
+            expect(mockNavigate).toHaveBeenCalledWith('/build/conv-2')
+
+            openRowMenu('conv-1')
+            fireEvent.click(screen.getByTestId('conv-delete-btn-conv-1'))
+            fireEvent.click(screen.getByTestId('delete-conversation-confirm'))
+            await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/build'))
+        })
+
+        test("a chat left open from Chat doesn't join Build's list", async () => {
+            setupMocks({ conversationId: 'conv-from-chat', conversationTitle: 'From Chat', conversationSpace: 'chat' })
+            render(<ConversationHistoryComponent />)
+
+            await screen.findByTestId('conv-history-item-conv-1')
+            expect(screen.queryByText('From Chat')).not.toBeInTheDocument()
+        })
+
+        test('a new build chat joins the list when its title arrives', async () => {
+            setupMocks({ conversationId: 'conv-new', conversationTitle: 'New build', conversationSpace: 'build' })
+            render(<ConversationHistoryComponent />)
+
+            expect(await screen.findByText('New build')).toBeInTheDocument()
+        })
     })
 })

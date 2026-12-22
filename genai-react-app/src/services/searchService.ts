@@ -2,6 +2,7 @@ import { HttpMethod } from '../constants/http'
 import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
 import { searchErrorFrom } from './searchError'
+import { Space } from '../models/conversationHistory.models'
 
 export type SearchDataType = 'conversation' | 'memory'
 
@@ -22,12 +23,14 @@ interface SearchResponse {
     results: SearchResultItem[]
 }
 
+/** `space` keeps the conversation hits to that page's; memories aren't in a space. */
 export async function searchContent(
     token: string,
     query: string,
-    types: SearchDataType[]
+    types: SearchDataType[],
+    space?: Space
 ): Promise<SearchResultItem[]> {
-    const url = `${endpoints.search}?q=${encodeURIComponent(query)}&types=${types.join(',')}`
+    const url = `${endpoints.search}?q=${encodeURIComponent(query)}&types=${types.join(',')}${space ? `&space=${space}` : ''}`
     const response = await fetchWithRetry(url, {
         method: HttpMethod.GET,
         headers: {

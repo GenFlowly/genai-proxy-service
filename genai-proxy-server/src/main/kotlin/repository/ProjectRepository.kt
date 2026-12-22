@@ -4,6 +4,8 @@ import com.genflowly.DynamoDBConstants
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
 import com.genflowly.DynamoDBConstants.PROJECT_ID_KEY
 import com.genflowly.DynamoDBConstants.PROJECT_NAME_KEY
+import com.genflowly.DynamoDBConstants.SPACE_KEY
+import com.genflowly.models.Space
 import com.genflowly.models.api.Project
 import com.genflowly.models.generateProjectId
 import java.time.Instant
@@ -23,23 +25,28 @@ import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 
 /**
  * Data access for the CustomerProjects table (PK=customerId, SK=projectId).
- * A project row holds only its name and timestamps; membership lives on the
- * Conversation rows as a projectId attribute, owned by ConversationRepository.
+ * A project row holds only its name, its space (stored only when build) and
+ * timestamps; membership lives on the Conversation rows as a projectId
+ * attribute, owned by ConversationRepository.
  */
 class ProjectRepository(
     private val dynamoDbClient: DynamoDbClient,
     private val logger: KLogger
 ) {
 
-    suspend fun createProject(customerId: String, name: String): Project = withContext(Dispatchers.IO) {
+    suspend fun createProject(
+        customerId: String,
+        name: String,
+        space: Space = Space.CHAT
+    ): Project = withContext(Dispatchers.IO) {
         val projectId = generateProjectId()
-        val item = withTimestamps(
-            mapOf(
-                CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
-                PROJECT_ID_KEY to AttributeValue.builder().s(projectId).build(),
-                PROJECT_NAME_KEY to AttributeValue.builder().s(name).build()
-            )
+        val fields = mutableMapOf(
+            CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+            PROJECT_ID_KEY to AttributeValue.builder().s(projectId).build(),
+            PROJECT_NAME_KEY to AttributeValue.builder().s(name).build()
         )
+        if (space == Space.BUILD) fields[SPACE_KEY] = AttributeValue.builder().s(Space.BUILD.wire).build()
+        val item = withTimestamps(fields)
         dynamoDbClient.putItem(
             PutItemRequest.builder()
                 .tableName(DynamoDBConstants.CUSTOMER_PROJECTS_TABLE)
@@ -48,7 +55,7 @@ class ProjectRepository(
         )
         logger.info { "Created project $projectId for customer $customerId" }
         val now = item["createdAt"]?.s() ?: Instant.now().toString()
-        Project(projectId = projectId, name = name, createdAt = now, updatedAt = now)
+        Project(projectId = projectId, name = name, createdAt = now, updatedAt = now, space = space)
     }
 
     suspend fun getProjects(customerId: String): List<Project> = withContext(Dispatchers.IO) {
@@ -180,7 +187,8 @@ class ProjectRepository(
             projectId = projectId,
             name = name,
             createdAt = item["createdAt"]?.s() ?: "",
-            updatedAt = item["updatedAt"]?.s() ?: ""
+            updatedAt = item["updatedAt"]?.s() ?: "",
+            space = Space.ofStored(item[SPACE_KEY]?.s())
         )
     }
 }

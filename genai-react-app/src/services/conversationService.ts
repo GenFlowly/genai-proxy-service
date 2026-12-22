@@ -8,6 +8,7 @@ import { ActivityEvent, isActivityEvent } from '@genflowly/component-library';
 import { AttachmentRef } from '../models/attachment.models';
 import { AIVendor } from '../constants/vendors';
 import { SearchUserResponse } from '../models/user.models';
+import { Space } from '../models/conversationHistory.models';
 import { parseServerDate } from '../utils/timeUtils';
 import { ServerMessage, serverMessageText, translatedActivity } from '../utils/serverMessage';
 import i18n from '../i18n';
@@ -72,6 +73,9 @@ interface BackendGetConversationResponse {
     role?: ConversationRole;
     /** Durable run currently generating this conversation's reply, if any. */
     pendingRunId?: string | null;
+    space?: Space | null;
+    /** A build conversation asked for outside the Mac app: title and space only, no messages. */
+    contentWithheld?: boolean | null;
 }
 
 /** An in-flight durable run to reattach to on reload, and the response message it feeds. */
@@ -92,6 +96,10 @@ export interface GetConversationResponse {
     /** Every in-flight run for the latest turn — one per vendor. The client
      *  reattaches to each, feeding its own response card. */
     pendingRuns?: PendingRunRef[];
+    /** Chat or Build; a server that predates spaces sends none, which is chat. */
+    space?: Space;
+    /** The server kept the messages back: a build conversation opened outside the Mac app. */
+    contentWithheld?: boolean;
 }
 
 export async function getConversation(
@@ -214,6 +222,8 @@ export async function getConversation(
         role: data.role ?? 'OWNER',
         pendingRunId: data.pendingRunId ?? null,
         pendingRuns,
+        space: data.space === 'build' ? 'build' : 'chat',
+        contentWithheld: data.contentWithheld === true,
     };
 }
 

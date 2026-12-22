@@ -17,6 +17,26 @@ describe('searchContent', () => {
         expect(options.headers.Authorization).toBe('Bearer token')
     })
 
+    test("keeps conversation hits to the page's space", async () => {
+        mockFetch.mockReset()
+        mockFetch.mockResolvedValue({ ok: true, json: async () => ({ results: [] }) })
+
+        await searchContent('token', 'x', ['conversation'], 'build')
+        await searchContent('token', 'x', ['conversation'], 'chat')
+
+        expect(mockFetch.mock.calls[0][0]).toMatch(/\/search\?q=x&types=conversation&space=build$/)
+        expect(mockFetch.mock.calls[1][0]).toMatch(/&space=chat$/)
+    })
+
+    test('a search without a space names none', async () => {
+        mockFetch.mockReset()
+        mockFetch.mockResolvedValue({ ok: true, json: async () => ({ results: [] }) })
+
+        await searchContent('token', 'x', ['memory'])
+
+        expect(mockFetch.mock.calls[0][0]).not.toContain('space=')
+    })
+
     test('throws on a failed response', async () => {
         mockFetch.mockResolvedValue({ ok: false, status: 500, statusText: 'Server Error' })
         await expect(searchContent('token', 'a', ['memory'])).rejects.toThrow('Search failed: 500')

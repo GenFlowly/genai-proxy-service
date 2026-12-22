@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import { clearEtagCache } from '../api/client'
-import { adminRoutes, titleAgent } from '../test/fixtures'
+import { adminRoutes, codingAgent, titleAgent } from '../test/fixtures'
 import { callsTo, failure, mockApi, MockRoute, pending } from '../test/fetchMock'
 import { renderApp } from '../test/renderApp'
 
@@ -75,6 +75,17 @@ describe('the Agents page', () => {
         expect(screen.queryByTestId('agent-edit-settings')).not.toBeInTheDocument()
     })
 
+    it('shows a coding agent as Code on its tile and in the dock', async () => {
+        mockApi(routes({ 'GET /api/v1/agents': { body: { agents: [loopGraph, codingAgent] } } }))
+        const { user } = renderApp('/default-agents')
+
+        const coder = await screen.findByTestId('agent-tile-GRPCODE')
+        expect(coder).toHaveTextContent('Code')
+        expect(coder).not.toHaveTextContent('Conversation')
+        await user.click(coder)
+        expect(screen.getByTestId('agent-details')).toHaveTextContent('CategoryCode')
+    })
+
     it('keeps a long name on one line with its full name as the tooltip', async () => {
         mockApi(routes())
         renderApp('/default-agents')
@@ -144,6 +155,10 @@ describe('the Agents page', () => {
         await user.click(await screen.findByTestId('agents-new'))
         const form = screen.getByTestId('agent-form')
         expect(within(form).getByTestId('agent-form-save')).toBeDisabled()
+        // A one-step agent has no Coding agent step, so Code is never a choice
+        const category = within(form).getByTestId('agent-form-category')
+        expect(within(category).getByRole('option', { name: 'Conversation' })).toBeInTheDocument()
+        expect(within(category).queryByRole('option', { name: 'Code' })).not.toBeInTheDocument()
         await user.type(within(form).getByTestId('agent-form-name'), 'Persona maker')
         await user.selectOptions(within(form).getByTestId('agent-form-category'), 'INSTRUCTIONS')
         await user.selectOptions(within(form).getByTestId('agent-form-instruction'), 'INS1')

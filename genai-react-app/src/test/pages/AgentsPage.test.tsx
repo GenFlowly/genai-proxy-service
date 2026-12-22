@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -15,6 +15,7 @@ import { CUSTOMER_AGENTS_QUERY_KEY } from '../../hooks/queries/queryKeys';
 import { createTestQueryClient } from '../utils/queryWrapper';
 import { customerAgentsCache } from '../../services/defaultsCacheService';
 import { chainAgent, ownAgent, systemAgent, templateAgent } from './AgentsPage/agentFixtures';
+import type { Agent } from '../../models/agents.models';
 
 // ── Static mocks ──────────────────────────────────────────────────────────────
 
@@ -116,15 +117,37 @@ let client: QueryClient;
 let customerSeq = 0;
 let customerId = '';
 
-function renderPage() {
+// The page's own navigate is mocked; this one really moves the router, as a link does.
+let goTo: (path: string, options?: { state?: unknown }) => void = () => {};
+function GoTo() {
+    goTo = jest.requireActual('react-router').useNavigate();
+    return null;
+}
+
+function renderPage(path = '/agents') {
     return render(
         <QueryClientProvider client={client}>
-            <MemoryRouter>
+            <MemoryRouter initialEntries={[path]}>
+                <GoTo />
                 <AgentsPage />
             </MemoryRouter>
         </QueryClientProvider>
     );
 }
+
+/** An agent with a Coding agent step, from a response that still says Conversation. */
+const codeAgent = (over: Partial<Agent> = {}) => ownAgent({
+    graphId: 'GRPCODE000001',
+    name: 'Fix the build',
+    entryPoint: 'code',
+    edges: JSON.stringify({ edges: [{ from: 'code', to: '__end__' }] }),
+    nodes: [{ nodeId: 'code', nodeType: 'CODING_AGENT', name: 'Coding agent', config: '{}' }],
+    category: 'CONVERSATION',
+    ...over,
+});
+
+/** The mask-painted icon inside a category row. */
+const iconOf = (row: HTMLElement) => row.querySelector<HTMLElement>('[aria-hidden="true"][style]');
 
 /** What the real deleteAgent does to the shared list. */
 function deleteDropsFromCache() {
@@ -503,6 +526,93 @@ describe('AgentsPage', () => {
         expect(screen.getByTestId('agents-sub-bar')).toHaveTextContent('Memory');
     });
 
+    test('Code lists the agents with a Coding agent step, with its icon and count, and filters to them', async () => {
+        withAgents([ownAgent(), codeAgent()]);
+        renderPage();
+        await waitFor(() => expect(screen.getByText('Deep research')).toBeInTheDocument());
+
+        const code = screen.getByTestId('agents-category-code');
+        expect(code).toHaveTextContent(/^Code1$/);
+        expect(iconOf(code)?.getAttribute('style')).toContain('code-bracket.svg');
+        expect(screen.getByTestId('agents-category-conversation')).toHaveTextContent(/^Conversation1$/);
+        const order = screen.getAllByTestId(/^agents-category-(conversation|code|memory|title_creator|instructions)$/)
+            .map(el => el.getAttribute('data-testid'));
+        expect(order.slice(0, 2)).toEqual(['agents-category-conversation', 'agents-category-code']);
+        expect(screen.queryByTestId('agent-tile-GRPCODE000001')).not.toBeInTheDocument();
+
+        await userEvent.click(code);
+        expect(tile('GRPCODE000001').getByText('code')).toBeInTheDocument();
+        expect(screen.queryByText('Deep research')).not.toBeInTheDocument();
+        expect(screen.getByTestId('agents-sub-bar')).toHaveTextContent('Code');
+    });
+
+    test('a link to /agents?category=CODE opens on Code', async () => {
+        withAgents([ownAgent(), codeAgent()]);
+        renderPage('/agents?category=CODE');
+        expect(await screen.findByTestId('agent-tile-GRPCODE000001')).toBeInTheDocument();
+        expect(screen.queryByText('Deep research')).not.toBeInTheDocument();
+        expect(screen.getByTestId('agents-category-code')).toHaveAttribute('aria-current', 'true');
+    });
+
+    test('a Code agent is never badged Default, even as the own default or the pick: chats run the System default (UA-336)', async () => {
+        mockSelectedAgentId = 'GRPCODE000001';
+        withAgents([systemAgent(), ownAgent(), codeAgent({ isDefault: true })]);
+        renderPage('/agents?category=CODE');
+        expect(await screen.findByTestId('agent-tile-GRPCODE000001')).toBeInTheDocument();
+        expect(tile('GRPCODE000001').queryByText('Default')).not.toBeInTheDocument();
+        // Its stored default flag no longer keeps it from being deleted.
+        await userEvent.click(screen.getByTestId('agent-tile-GRPCODE000001'));
+        expect(dock().getByTestId('agent-dock-delete')).toBeInTheDocument();
+
+        await userEvent.click(screen.getByTestId('agents-category-conversation'));
+        expect(tile('GRPSYSTEM0001').getByText('Default')).toBeInTheDocument();
+        expect(tile('GRPOWN0000001').queryByText('Default')).not.toBeInTheDocument();
+        mockSelectedAgentId = null;
+    });
+
+    test('the own default chat agent offers no Delete', async () => {
+        withAgents([systemAgent(), ownAgent({ isDefault: true })]);
+        renderPage('/agents');
+        await userEvent.click(await screen.findByTestId('agent-tile-GRPOWN0000001'));
+        expect(dock().queryByTestId('agent-dock-delete')).not.toBeInTheDocument();
+    });
+
+    test('an unknown ?category falls back to Conversation', async () => {
+        withAgents([ownAgent(), codeAgent()]);
+        renderPage('/agents?category=NOPE');
+        expect(await screen.findByText('Deep research')).toBeInTheDocument();
+        expect(screen.queryByTestId('agent-tile-GRPCODE000001')).not.toBeInTheDocument();
+    });
+
+    test('a link to another category while the page is open switches to it', async () => {
+        withAgents([ownAgent(), codeAgent()]);
+        renderPage('/agents');
+        expect(await screen.findByText('Deep research')).toBeInTheDocument();
+
+        act(() => goTo('/agents?category=CODE'));
+        expect(screen.getByTestId('agent-tile-GRPCODE000001')).toBeInTheDocument();
+        expect(screen.queryByText('Deep research')).not.toBeInTheDocument();
+    });
+
+    test('a same-URL navigation with menu state (opening the app menu) keeps the picked category', async () => {
+        withAgents([ownAgent(), codeAgent(), ownAgent({ graphId: 'GRPMEMORY0001', name: 'Memory Agent', category: 'MEMORY' })]);
+        renderPage('/agents?category=CODE');
+        expect(await screen.findByTestId('agent-tile-GRPCODE000001')).toBeInTheDocument();
+        await userEvent.click(screen.getByTestId('agents-category-memory'));
+        expect(screen.getByText('Memory Agent')).toBeInTheDocument();
+
+        // What useOpenAppMenu does: the same location again, with the menu in its state; Back closes it.
+        act(() => goTo('/agents?category=CODE', { state: { appMenu: true } }));
+        expect(screen.getByText('Memory Agent')).toBeInTheDocument();
+        act(() => goTo('/agents?category=CODE', { state: null }));
+        expect(screen.getByText('Memory Agent')).toBeInTheDocument();
+        expect(screen.queryByTestId('agent-tile-GRPCODE000001')).not.toBeInTheDocument();
+
+        act(() => goTo('/agents?category=CONVERSATION'));
+        expect(screen.getByText('Deep research')).toBeInTheDocument();
+        expect(screen.queryByText('Memory Agent')).not.toBeInTheDocument();
+    });
+
     test('Used for lists the agents behind app features and picks one', async () => {
         const titleAgent = ownAgent({ graphId: 'GRPTITLE00001', name: 'Title Creator', isSystem: true, category: 'TITLE_CREATOR' });
         withAgents([ownAgent(), titleAgent]);
@@ -554,6 +664,22 @@ describe('AgentsPage', () => {
             expect(agentsGrid().getByText('Memory Agent')).toBeInTheDocument();
             expect(mobileMenu().getByTestId('agents-menu-agent-GRPMEMORY0001')).toBeInTheDocument();
             expect(mockSetLeftSidebarExpanded).not.toHaveBeenCalledWith(false);
+        });
+
+        test('the menu lists Code with its icon and count, and picking it filters to Code agents', async () => {
+            withAgents([ownAgent(), codeAgent()]);
+            renderPage();
+            await waitFor(() => expect(agentsGrid().getByText('Deep research')).toBeInTheDocument());
+
+            const code = mobileMenu().getByTestId('agents-menu-category-code');
+            expect(code).toHaveTextContent(/^Code1$/);
+            expect(iconOf(code)?.getAttribute('style')).toContain('code-bracket.svg');
+            await userEvent.click(code);
+
+            expect(agentsGrid().getByText('Fix the build')).toBeInTheDocument();
+            expect(agentsGrid().queryByText('Deep research')).not.toBeInTheDocument();
+            expect(mobileMenu().getByTestId('agents-menu-agent-GRPCODE000001')).toBeInTheDocument();
+            expect(mobileMenu().queryByTestId('agents-menu-agent-GRPOWN0000001')).not.toBeInTheDocument();
         });
 
         test('tapping an agent in the menu closes it and scrolls to its tile', async () => {

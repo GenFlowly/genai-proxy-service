@@ -1,6 +1,7 @@
 package com.genflowly.models.api
 
 import com.genflowly.models.ShareRole
+import com.genflowly.models.Space
 import kotlinx.serialization.Serializable
 import com.genflowly.models.GenerateTextResponse
 import com.genflowly.models.Prompt
@@ -18,7 +19,13 @@ data class GetConversationResponse(
      * reply (DURABLE_AGENTS_DBOS_PLAN §5.8). A reloading client reattaches to
      * GET /runs/{pendingRunId}/stream to resume watching the in-flight response.
      */
-    val pendingRunId: String? = null
+    val pendingRunId: String? = null,
+    val space: Space = Space.CHAT,
+    /**
+     * A build conversation asked for outside the Mac app: only its title,
+     * space and the caller's role come back, never its messages.
+     */
+    val contentWithheld: Boolean = false
 )
 
 /** Conversation-wide token usage and exact USD cost for one AI vendor. */

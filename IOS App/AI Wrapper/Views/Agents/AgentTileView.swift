@@ -555,11 +555,14 @@ struct AgentDetailsSheet: View {
                     copied = true
                 }
                 .accessibilityIdentifier("agent-details-copy")
-                PillButton(
-                    label: L("agentsPage.detailsSheet.useInChat"), icon: "chat-bubble",
-                    size: .lg, disabled: onUseInChat == nil, fullWidth: true, minWidth: nil
-                ) { onUseInChat?() }
-                    .accessibilityIdentifier("agent-details-use-in-chat")
+                // A Code agent runs only on the Mac app's Build page, so it never goes to a chat.
+                if agent.resolvedCategory != .code {
+                    PillButton(
+                        label: L("agentsPage.detailsSheet.useInChat"), icon: "chat-bubble",
+                        size: .lg, disabled: onUseInChat == nil, fullWidth: true, minWidth: nil
+                    ) { onUseInChat?() }
+                        .accessibilityIdentifier("agent-details-use-in-chat")
+                }
             }
             .task(id: copied) {
                 guard copied else { return }

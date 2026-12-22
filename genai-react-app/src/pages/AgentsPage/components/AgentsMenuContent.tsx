@@ -10,6 +10,7 @@ import styles from '../AgentsPage.module.scss'
 
 const CATEGORY_MENU_ICONS: Record<CategoryFilter, string> = {
     CONVERSATION: ICONS.CHAT_BUBBLE,
+    CODE: ICONS.CODE,
     MEMORY: ICONS.BRAIN,
     TITLE_CREATOR: ICONS.TAG,
     INSTRUCTIONS: ICONS.DOCUMENT_TEXT,

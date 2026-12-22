@@ -10,6 +10,9 @@ final class ConversationStore: ObservableObject {
     @Published var conversationId: String = ""
     @Published var conversationTitle: String?
     @Published var conversationRole: ConversationRole = .owner
+    /// The open conversation is a build conversation: the page shows only `opensInMacAppNote`.
+    @Published var opensInMacApp = false
+    static let opensInMacAppNote = ServerMessage(code: "CONVERSATION_OPENS_IN_MAC_APP")
     @Published var blocks: [ConversationBlock] = [ConversationStore.defaultBlock()]
     @Published var selectedResponseByBlock: [String: String] = [:]
     @Published var vendorSelectionByBlock: [String: [String]] = [:]
@@ -278,6 +281,9 @@ final class ConversationStore: ObservableObject {
             blocks = data.blocks.isEmpty ? [Self.defaultBlock()] : data.blocks
             conversationRole = data.role
             conversationTitle = data.title
+            opensInMacApp = data.opensInMacApp
+            // Nothing of a build conversation shows here, so the chat's instruction pick stays.
+            if data.opensInMacApp { return }
             ai?.selectedInstructionId = data.instructionId
             if data.role == .owner, !token.isEmpty { markRead(data.conversationId, token: token) }
 
@@ -534,6 +540,7 @@ final class ConversationStore: ObservableObject {
         vendorSelectionByBlock = [:]
         conversationTitle = nil
         conversationRole = .owner
+        opensInMacApp = false
         editorPrompt = ""
         awaitingInputs = [:]
         pendingProjectId = nil

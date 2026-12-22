@@ -41,9 +41,8 @@ struct DefaultsSettingsView: View {
     /// Only the user's own agents are candidates for action rows.
     private var ownAgents: [Agent] { ai.agents.filter { $0.isSystem != true } }
 
-    private var conversationAgents: [Agent] {
-        ai.agents.filter { $0.requestType == nil && $0.resolvedCategory == .conversation }
-    }
+    /// The same agents the chat picker offers.
+    private var conversationAgents: [Agent] { ai.conversationAgents }
 
     private var rows: [MappingRow] { Self.buildRows(actions) }
 
@@ -163,9 +162,17 @@ struct DefaultsSettingsView: View {
             platformLabel = L("settingsPage.defaultAgents.platformDefault")
         }
         return [.init(value: Self.platformDefault, label: platformLabel)]
-            + ownAgents
-                .filter { $0.requestType == nil || mapped.contains($0.graphId) || $0.graphId == current }
+            + Self.jobCandidates(ownAgents, mapped: mapped, current: current)
                 .map { .init(value: $0.graphId, label: $0.name) }
+    }
+
+    /// The agents a job row offers: those free for a job, plus the ones mapped or picked here.
+    /// A Code agent can't do a job, so it shows only when it already does this one.
+    static func jobCandidates(_ agents: [Agent], mapped: [String], current: String?) -> [Agent] {
+        agents.filter { agent in
+            (agent.requestType == nil && agent.resolvedCategory != .code)
+                || mapped.contains(agent.graphId) || agent.graphId == current
+        }
     }
 
     private func load() async {

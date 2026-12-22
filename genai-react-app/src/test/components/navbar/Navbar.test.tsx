@@ -160,6 +160,30 @@ describe('Navbar Component', () => {
         expect(loginBtn).toHaveFocus();
     });
 
+    test.each(['/chat', '/build', '/build/abc'])('shows the AI-settings toggle under %s', (path) => {
+        mockUseAuth.mockReturnValue(defaultAuthValues);
+
+        render(
+            <MemoryRouter initialEntries={[path]}>
+                <LayoutProvider><Navbar /></LayoutProvider>
+            </MemoryRouter>
+        );
+
+        expect(screen.getByTestId('mobile-right-sidebar-toggle')).toBeInTheDocument();
+    });
+
+    test('has no AI-settings toggle away from Chat and Build', () => {
+        mockUseAuth.mockReturnValue(defaultAuthValues);
+
+        render(
+            <MemoryRouter initialEntries={['/memory']}>
+                <LayoutProvider><Navbar /></LayoutProvider>
+            </MemoryRouter>
+        );
+
+        expect(screen.queryByTestId('mobile-right-sidebar-toggle')).not.toBeInTheDocument();
+    });
+
     test('handles focus navigation (authenticated)', async () => {
         mockUseAuth.mockReturnValue({
             ...defaultAuthValues,

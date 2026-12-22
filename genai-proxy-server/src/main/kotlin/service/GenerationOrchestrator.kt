@@ -54,6 +54,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 
 /**
  * Orchestrates the primary text-generation flows (batch + streaming): request
@@ -89,6 +90,8 @@ class GenerationOrchestrator(
     private val paygoCaps: PaygoCapService? = null,
     /** The key each turn runs on: the customer's own, else a platform key for PAYGO customers. */
     private val chatKeys: ChatKeyResolver = ChatKeyResolver(customerCredentialsService),
+    /** Which space each turn's agent runs in: a Code agent's conversations are on the Build page. */
+    private val agentSpaces: AgentSpaces = AgentSpaces(graphRepository),
 ) {
     private val logger = LoggerFactory.getLogger("GenerationOrchestrator")
 
@@ -207,11 +210,11 @@ class GenerationOrchestrator(
     /**
      * Validates an explicitly requested agent (graph): it must exist, not be
      * deleted, and be owned by the customer or published by System. Same
-     * access rule as GraphService.getAgent. No-op for null (server-side
-     * default resolution).
+     * access rule as GraphService.getAgent. Returns its live row, or null
+     * for no agent (server-side default resolution).
      */
-    private suspend fun validateAgentAccess(agentId: String?, customerId: String) {
-        if (agentId.isNullOrBlank()) return
+    private suspend fun validateAgentAccess(agentId: String?, customerId: String): Map<String, AttributeValue>? {
+        if (agentId.isNullOrBlank()) return null
         val item = graphRepository.getCustomerGraph(agentId)
         val owner = item?.get("customerId")?.s()
         requireInput(
@@ -219,6 +222,7 @@ class GenerationOrchestrator(
             GenerationMessage.GENERATION_AGENT_NOT_FOUND,
             "agentId" to agentId
         )
+        return item
     }
 
     /**
@@ -301,7 +305,7 @@ class GenerationOrchestrator(
         requestValidator.validateAttachments(attachments, customerId)
         requestValidator.validateTools(tools, toolResults, aiConfig.map { it.aiVendor }, customerId)
         requireInput(responseSchema == null || tools.isEmpty(), GenerationMessage.GENERATION_SCHEMA_WITH_TOOLS)
-        validateAgentAccess(agentId, customerId)
+        val agentGraph = validateAgentAccess(agentId, customerId)
         paygoCaps?.requireWithinCaps(customerId)
         // Every vendor's key before anything is saved: no key refuses the whole turn.
         val keys = coroutineScope {
@@ -318,9 +322,10 @@ class GenerationOrchestrator(
         val effectiveInstructionId = instructionResp?.id ?: ""
         val effectiveInstructionVersion = instructionResp?.version?.toString() ?: ""
 
-        // Step 1 - Fetch existing or Create new conversation
-        val activeConversationId =
-            conversationService.resolveWritableConversationId(customerId, client, conversationId, projectId, userRequestRawPrompt)
+        // Step 1 - Fetch existing or Create new conversation, in the agent's space
+        val activeConversationId = conversationService.resolveWritableConversationId(
+            customerId, client, conversationId, projectId, userRequestRawPrompt, agentSpaces.spaceOf(agentGraph)
+        )
         val turnStartedAt = java.time.Instant.now().toString()
         val memoryProjectId = if (memoryEnabled) {
             conversationService.getOwnedConversationProjectId(activeConversationId, customerId)
@@ -569,7 +574,7 @@ class GenerationOrchestrator(
         requestValidator.validateAttachments(attachments, customerId)
         requestValidator.validateTools(tools, toolResults, aiConfig.map { it.aiVendor }, customerId)
         requireInput(responseSchema == null || tools.isEmpty(), GenerationMessage.GENERATION_SCHEMA_WITH_TOOLS)
-        validateAgentAccess(agentId, customerId)
+        val agentGraph = validateAgentAccess(agentId, customerId)
         paygoCaps?.requireWithinCaps(customerId)
         // The key before anything is saved: a turn with none is refused whole.
         val chatKey = aiConfig.firstOrNull()?.let { chatKeys.resolve(customerId, it.aiVendor, it.model, adminPanel) }
@@ -588,9 +593,10 @@ class GenerationOrchestrator(
         val effectiveInstructionId = instructionResp?.id ?: ""
         val effectiveInstructionVersion = instructionResp?.version?.toString() ?: ""
 
-        // Step 1 - Fetch existing or Create new conversation (a test run has none)
-        val activeConversationId = if (testRun) "" else
-            conversationService.resolveWritableConversationId(customerId, client, conversationId, projectId, userRequestRawPrompt)
+        // Step 1 - Fetch existing or Create new conversation in the agent's space (a test run has none)
+        val activeConversationId = if (testRun) "" else conversationService.resolveWritableConversationId(
+            customerId, client, conversationId, projectId, userRequestRawPrompt, agentSpaces.spaceOf(agentGraph)
+        )
         val turnStartedAt = java.time.Instant.now().toString()
         val memoryProjectId = if (memoryEnabled && !testRun) {
             conversationService.getOwnedConversationProjectId(activeConversationId, customerId)

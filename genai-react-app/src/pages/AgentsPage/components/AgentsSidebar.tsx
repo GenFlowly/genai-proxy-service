@@ -27,6 +27,7 @@ const SHOW_FILTERS: { id: AgentsShowFilter; labelKey: string }[] = [
 
 const CATEGORY_SVG: Record<CategoryFilter, string> = {
     CONVERSATION: ICONS.CHAT_BUBBLE,
+    CODE: ICONS.CODE,
     MEMORY: ICONS.BRAIN,
     TITLE_CREATOR: ICONS.TAG,
     INSTRUCTIONS: ICONS.DOCUMENT_TEXT,

@@ -45,6 +45,7 @@ import composeIcon from '../assets/icons/compose.svg'
 import chatBubbleIcon from '../assets/icons/chat-bubble.svg'
 import tagIcon from '../assets/icons/tag.svg'
 import documentTextIcon from '../assets/icons/document-text.svg'
+import codeBracketIcon from '../assets/icons/code-bracket.svg'
 
 export const ICONS = {
     EDIT: editIcon,
@@ -92,4 +93,5 @@ export const ICONS = {
     CHAT_BUBBLE: chatBubbleIcon,
     TAG: tagIcon,
     DOCUMENT_TEXT: documentTextIcon,
+    CODE: codeBracketIcon,
 }

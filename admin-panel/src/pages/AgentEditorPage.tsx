@@ -15,7 +15,7 @@ import {
     toEditorGraph,
     toInstructionOptions,
 } from '../lib/agentGraph'
-import { actionLabel, AGENT_CATEGORIES, categoryLabel, createdByOf, isActionMapped } from '../lib/agents'
+import { actionLabel, agentCategory, categoryLabel, categoryOptions, createdByOf, isActionMapped } from '../lib/agents'
 import { useVendorDisplayNames } from '../lib/vendorNames'
 import { agentPath } from '../components/agents/agentPath'
 import { AgentDetailsCard } from '../components/agents/AgentDock'
@@ -24,8 +24,6 @@ import AdminPage from '../shell/AdminPage'
 import DesktopOnly from '../shell/DesktopOnly'
 import { errorToastText, useToast } from '../shell/ToastContext'
 import styles from './AgentEditorPage.module.css'
-
-const CATEGORY_OPTIONS = AGENT_CATEGORIES.map((category) => ({ value: category, label: categoryLabel(category) }))
 
 /** The editor's file name decides the format; anything else is left to the server to sniff. */
 function formatOf(file: File): SpecFormat | undefined {
@@ -67,7 +65,9 @@ export function AgentEditorPage({ kind }: AgentEditorPageProps) {
     const graphKey = isDefault ? queries.defaultGraph().queryKey : queries.agentGraph(graphId).queryKey
     // The editor starts over whenever this object changes, so it changes only with a new stored graph
     const editorGraph = useMemo<AgentGraph | null>(() => (graph ? toEditorGraph(graph) : null), [graph])
-    const shownCategory = category ?? graph?.category ?? 'CONVERSATION'
+    const shownCategory = category ?? (graph ? agentCategory(graph) : 'CONVERSATION')
+    // A saved Coding agent step locks the category on Code: the server keeps such an agent there
+    const shownCategoryOptions = useMemo(() => categoryOptions(graph), [graph])
 
     const specApi = useMemo<AgentSpecApi>(() => ({
         render: (edited, editedCategory, format) => renderAgentSpec(edited, editedCategory, format),
@@ -158,7 +158,7 @@ export function AgentEditorPage({ kind }: AgentEditorPageProps) {
                 graph={editorGraph}
                 breadcrumbs={[{ label: 'Agents', onClick: () => navigate('/default-agents') }]}
                 category={isDefault ? undefined : shownCategory}
-                categoryOptions={isDefault ? undefined : CATEGORY_OPTIONS}
+                categoryOptions={isDefault ? undefined : shownCategoryOptions}
                 onCategoryChange={(value) => void changeCategory(value)}
                 instructions={instructions}
                 conditionOptions={CONDITION_OPTIONS}

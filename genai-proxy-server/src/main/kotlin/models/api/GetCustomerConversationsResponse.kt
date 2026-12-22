@@ -1,6 +1,7 @@
 package com.genflowly.models.api
 
 import com.genflowly.models.ShareRole
+import com.genflowly.models.Space
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -22,7 +23,8 @@ data class ConversationSummary(
     // their parent. Null for non-forks and when the parent is unknown.
     val parentConversationId: String? = null,
     // A reply was saved after the owner last read the conversation.
-    val unread: Boolean = false
+    val unread: Boolean = false,
+    val space: Space = Space.CHAT
 )
 
 @Serializable

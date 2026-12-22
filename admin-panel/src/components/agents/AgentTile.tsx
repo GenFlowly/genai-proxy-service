@@ -1,7 +1,7 @@
 import { Fragment } from 'react'
 import { Icon } from '@genflowly/component-library'
 import { ICONS } from '../../constants/icons'
-import { categoryLabel } from '../../lib/agents'
+import { agentCategory, categoryLabel } from '../../lib/agents'
 import { shortDate } from '../../lib/format'
 import { AgentResponse } from '../../models/requestAgents.models'
 import { AgentPath, pathText } from './agentPath'
@@ -56,7 +56,7 @@ export default function AgentTile({ agent, path, served, createdBy, detail, sele
                         {action.on ? action.label : `${action.label} · off`}
                     </span>
                 ))}
-                {!(collapsed && served.length > 0) && <span className={styles.chip}>{categoryLabel(agent.category)}</span>}
+                {!(collapsed && served.length > 0) && <span className={styles.chip}>{categoryLabel(agentCategory(agent))}</span>}
                 {!agent.isDefault && served.length === 0 && <span className={styles.chip}>Unassigned</span>}
                 {collapsed && (
                     <>

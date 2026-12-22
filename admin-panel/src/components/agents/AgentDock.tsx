@@ -1,6 +1,6 @@
 import { PillButton, SettingsCard } from '@genflowly/component-library'
 import { ICONS } from '../../constants/icons'
-import { categoryLabel } from '../../lib/agents'
+import { agentCategory, categoryLabel } from '../../lib/agents'
 import { longDate } from '../../lib/format'
 import { AgentResponse } from '../../models/requestAgents.models'
 import { AgentPath, stepsSummary } from './agentPath'
@@ -27,7 +27,7 @@ export function AgentDetailsCard({ agent, path, served, createdBy }: AgentDetail
         <SettingsCard title="Details" icon={ICONS.INFO} data-testid="agent-details">
             <dl className={styles.kv}>
                 <dt>Name</dt><dd>{agent.name}</dd>
-                <dt>Category</dt><dd>{categoryLabel(agent.category)}</dd>
+                <dt>Category</dt><dd>{categoryLabel(agentCategory(agent))}</dd>
                 <dt>Serves</dt><dd>{servesText(agent, served)}</dd>
                 <dt>Steps</dt><dd>{stepsSummary(path) || '—'}</dd>
                 <dt>Max rounds</dt><dd>{agent.maxIterations}</dd>

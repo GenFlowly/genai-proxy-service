@@ -7,6 +7,7 @@ struct AgentPathTests {
     private static let nodeTypeCodes = [
         "GENERATION", "RESPONSE_GENERATOR", "TOOL_EXECUTOR", "MEMORY", "HUMAN_INPUT", "APPROVAL",
         "QUERY_ANALYZER", "QUERY_REWRITER", "RESULT_RANKER", "FOR_EACH", "LOOP", "PARALLEL", "ROUTE",
+        "CODING_AGENT",
     ]
 
     private func titles(_ path: AgentPath) -> [String] { path.chips.map(\.title) }

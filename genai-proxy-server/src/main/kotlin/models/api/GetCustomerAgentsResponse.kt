@@ -45,8 +45,8 @@ data class AgentResponse(
     val requestType: String? = null,
     /**
      * [com.genflowly.models.AgentCategory] name. Always resolved server-side:
-     * the stored attribute when present, else derived from the request-agent
-     * map, else CONVERSATION.
+     * CODE for an agent with a Coding agent step, else the stored attribute
+     * when present, else derived from the request-agent map, else CONVERSATION.
      */
     val category: String = "CONVERSATION",
     val createdAt: String? = null,

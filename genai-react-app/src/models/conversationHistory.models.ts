@@ -1,3 +1,9 @@
+/**
+ * Where a conversation or project lives: Chat, or Build (the Mac app's page for
+ * Code agents). Lowercase on the wire; a row without one is in chat.
+ */
+export type Space = 'chat' | 'build';
+
 export interface ConversationSummary {
     conversationId: string;
     title: string | null;
@@ -15,6 +21,7 @@ export interface ConversationSummary {
     parentConversationId?: string | null;
     // A reply arrived after the owner last read it: the row shows a dot.
     unread?: boolean;
+    space?: Space;
 }
 
 /** POST /conversation/fork — the newly created forked conversation. */
@@ -42,6 +49,7 @@ export interface Project {
     name: string;
     createdAt: string;
     updatedAt: string;
+    space?: Space;
 }
 
 export interface GetProjectsResponse {

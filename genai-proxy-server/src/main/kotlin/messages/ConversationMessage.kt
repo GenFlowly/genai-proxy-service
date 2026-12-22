@@ -15,4 +15,7 @@ enum class ConversationMessage(override val english: String) : ServerMessage {
     CONVERSATION_NOT_FOUND("Conversation not found"),
     CONVERSATION_MESSAGE_NOT_FOUND("Message {messageId} not found in conversation {conversationId}"),
     CONVERSATION_ARCHIVED_SHARE("Cannot share an archived conversation"),
+    SPACE_INVALID("Unknown space {space}. Use chat or build."),
+    AGENT_NOT_IN_CONVERSATION_SPACE("This agent can't be used in this chat. Code agents run on the Build page in Unbiase Code; other agents run in Chat."),
+    CONVERSATION_OPENS_IN_MAC_APP("Open in Unbiase Code."),
 }

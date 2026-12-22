@@ -45,6 +45,17 @@ struct EditAgentView: View {
 
     private var isReadOnly: Bool { agent.isSystem == true }
 
+    /// Code isn't a choice: an agent is Code exactly when it has a Coding agent step, and then
+    /// Code is all its category can be.
+    static func categoryChoices(for agent: Agent) -> [AgentCategory] {
+        agent.hasCodingAgentStep ? [.code] : AgentCategory.allCases.filter { $0 != .code }
+    }
+
+    /// The account's own default, except a Code agent: chats run the System default instead.
+    static func showsDefaultBadge(_ agent: Agent) -> Bool {
+        agent.isDefault && !agent.hasCodingAgentStep
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             CompactNavbar()
@@ -109,7 +120,7 @@ struct EditAgentView: View {
                             .foregroundStyle(AppTheme.textPrimary)
                         HStack(spacing: 8) {
                             metaText
-                            if agent.isDefault {
+                            if Self.showsDefaultBadge(agent) {
                                 AgentDefaultBadge(size: 11.2, horizontalPadding: 9, verticalPadding: 2.6, kerning: 0)
                             }
                             if isReadOnly {
@@ -258,8 +269,8 @@ struct EditAgentView: View {
                     AgentFieldLabel(L("agentsPage.editAgentPage.categoryLabel"))
                     WebFieldSelect(
                         value: category.rawValue,
-                        options: AgentCategory.allCases.map { .init(value: $0.rawValue, label: L($0.labelKey)) },
-                        disabled: isReadOnly,
+                        options: Self.categoryChoices(for: agent).map { .init(value: $0.rawValue, label: L($0.labelKey)) },
+                        disabled: isReadOnly || agent.hasCodingAgentStep,
                         onChange: { value in
                             if let picked = AgentCategory(rawValue: value) { category = picked }
                         }

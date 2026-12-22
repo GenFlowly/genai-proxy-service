@@ -355,12 +355,18 @@ struct BackendGetConversationResponse {
     var title: String?
     var role: ConversationRole?
     var pendingRunId: String?
+    var space: ConversationSpace?
+    /// True when the server left the messages out: a build conversation asked for outside the
+    /// Mac app.
+    var contentWithheld: Bool
 
     init?(json: JSONValue) {
         guard let list = json["promptAndResponseList"]?.array else { return nil }
         title = json["title"]?.string
         role = json["role"]?.string.flatMap(ConversationRole.init(rawValue:))
         pendingRunId = json["pendingRunId"]?.string
+        space = json["space"]?.string.flatMap(ConversationSpace.init(rawValue:))
+        contentWithheld = json["contentWithheld"]?.boolean ?? false
         items = list.map { item in
             let prompt = item["prompt"]
             let attachments: [AttachmentRef] = prompt?["attachments"]?.array?.compactMap(Self.attachment) ?? []
@@ -424,6 +430,8 @@ struct GetConversationResult {
     var role: ConversationRole
     var pendingRunId: String?
     var pendingRuns: [PendingRunRef]
+    /// A build conversation: it runs only in the Mac app, so this app shows none of it.
+    var opensInMacApp = false
 }
 
 // MARK: - Conversation title (src/models/createConversationTitle.models.ts)
@@ -454,6 +462,8 @@ struct AgentNode: Codable, Identifiable, Equatable, Hashable {
 /// Coarse grouping of agents by what they power (server always resolves one).
 enum AgentCategory: String, Codable, CaseIterable {
     case conversation = "CONVERSATION"
+    /// Agents with a Coding agent step. They run on the Mac app's Build page, never in a chat.
+    case code = "CODE"
     case memory = "MEMORY"
     case titleCreator = "TITLE_CREATOR"
     case instructions = "INSTRUCTIONS"
@@ -485,9 +495,20 @@ struct Agent: Codable, Identifiable, Equatable {
 
     var id: String { graphId }
 
-    /// The category to filter/act on (responses predating categories → CONVERSATION).
+    /// The node type of a Coding agent step (CODING_AGENT_NODE_TYPE).
+    static let codingAgentNodeType = "CODING_AGENT"
+
+    /// Whether the agent has a Coding agent step, which makes it a Code agent.
+    var hasCodingAgentStep: Bool {
+        nodes.contains { $0.nodeType == Self.codingAgentNodeType }
+    }
+
+    /// The category to filter/act on. An agent with a Coding agent step is Code whatever an older
+    /// response says; otherwise the stored category, or CONVERSATION for a response predating
+    /// categories.
     var resolvedCategory: AgentCategory {
-        category.flatMap(AgentCategory.init(rawValue:)) ?? .conversation
+        if hasCodingAgentStep { return .code }
+        return category.flatMap(AgentCategory.init(rawValue:)) ?? .conversation
     }
 
     /// Empty agent used to open the editor in "create" mode.

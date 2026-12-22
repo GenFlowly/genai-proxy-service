@@ -2,6 +2,8 @@ package com.genflowly.service
 
 import com.genflowly.DynamoDBConstants
 import com.genflowly.SYSTEM_SCOPE
+import com.genflowly.messages.AgentMessage
+import com.genflowly.messages.InvalidInputException
 import com.genflowly.models.RequestType
 import com.genflowly.models.api.PutRequestAgentMapRequest
 import com.genflowly.repository.GraphRepository
@@ -11,7 +13,9 @@ import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
@@ -28,6 +32,49 @@ class RequestAgentMapAdminServiceTest {
     )
 
     private val request = PutRequestAgentMapRequest(mapKey = "PersonaCustom", graphId = "GRP1")
+
+    private fun av(s: String) = AttributeValue.builder().s(s).build()
+
+    private fun stepsOf(vararg nodeTypes: Pair<String, String>) = mapOf(
+        DynamoDBConstants.GRAPH_NODE_IDS_KEY to AttributeValue.builder().l(nodeTypes.map { av(it.first) }).build()
+    ).also { graph ->
+        coEvery { graphRepo.getCustomerGraphNodes(nodeTypes.map { it.first }) } returns nodeTypes.map { (id, type) ->
+            mapOf(DynamoDBConstants.NODE_ID_KEY to av(id), DynamoDBConstants.NODE_TYPE_KEY to av(type))
+        }
+    }
+
+    @BeforeTest
+    fun noSteps() {
+        coEvery { graphRepo.getCustomerGraphNodes(any()) } returns emptyList()
+    }
+
+    @Test
+    fun `putMapEntry refuses a Code agent before writing anything`() = runTest {
+        coEvery { graphRepo.getCustomerGraph("GRP1") } returns
+            graphOwnedBy("CU-admin") + stepsOf("NOD1" to "CODING_AGENT", "NOD2" to "RESPONSE_GENERATOR")
+
+        val e = assertFailsWith<InvalidInputException> {
+            service.putMapEntry(RequestType.MEMORY_EXTRACTION, request, "CU-admin")
+        }
+
+        assertEquals(AgentMessage.AGENT_CATEGORY_CODE_NOT_MAPPABLE, e.serverMessage)
+        coVerify(exactly = 0) { resolution.buildAgentFromGraph(any(), any(), any()) }
+        coVerify(exactly = 0) { graphRepo.transferGraphOwnership(any(), any()) }
+        coVerify(exactly = 0) { graphRepo.setGraphCategory(any(), any()) }
+        coVerify(exactly = 0) { mapRepo.putMapEntry(any()) }
+    }
+
+    @Test
+    fun `putMapEntry still stamps the map's category on an agent without a coding step`() = runTest {
+        coEvery { graphRepo.getCustomerGraph("GRP1") } returns
+            graphOwnedBy(DynamoDBConstants.SYSTEM_GRAPH_OWNER) + stepsOf("NOD1" to "RESPONSE_GENERATOR")
+        coEvery { graphRepo.setGraphCategory(any(), any()) } returns Unit
+
+        service.putMapEntry(RequestType.MEMORY_EXTRACTION, request, "CU-admin")
+
+        coVerify { graphRepo.setGraphCategory("GRP1", "MEMORY") }
+        coVerify { mapRepo.putMapEntry(match { it.graphId == "GRP1" && it.requestType == "MEMORY_EXTRACTION" }) }
+    }
 
     @Test
     fun `putMapEntry rejects a graph the calling admin does not own`() = runTest {

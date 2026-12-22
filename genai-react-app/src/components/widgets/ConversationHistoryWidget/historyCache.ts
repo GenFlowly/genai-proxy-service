@@ -1,5 +1,5 @@
-import { ConversationSummary, Project } from '../../../models/conversationHistory.models'
-import { createCustomerCache } from '../../../utils/customerListCache'
+import { ConversationSummary, Project, Space } from '../../../models/conversationHistory.models'
+import { CustomerCache, createCustomerCache } from '../../../utils/customerListCache'
 import { StorageSuffix } from '../../../utils/storageKeys'
 
 export interface HistoryCacheState {
@@ -14,7 +14,7 @@ export interface HistoryCacheState {
     projectItems: Record<string, ConversationSummary[]>
 }
 
-const store = createCustomerCache<HistoryCacheState>(StorageSuffix.conversationHistory, parsed => {
+const validate = (parsed: unknown): HistoryCacheState | null => {
     const p = parsed as Partial<HistoryCacheState> | null
     if (!p || !Array.isArray(p.items)) return null
     return {
@@ -28,24 +28,30 @@ const store = createCustomerCache<HistoryCacheState>(StorageSuffix.conversationH
             ? p.projectItems
             : {},
     }
-})
-
-export function loadHistoryCache(customerId: string | null): HistoryCacheState | null {
-    return store.load(customerId)
 }
 
-export function saveHistoryCache(customerId: string | null, next: HistoryCacheState): void {
-    store.save(customerId, next)
+// One list per space, so Chat and Build never paint each other's history
+const stores: Record<Space, CustomerCache<HistoryCacheState>> = {
+    chat: createCustomerCache(`${StorageSuffix.conversationHistory}_chat`, validate),
+    build: createCustomerCache(`${StorageSuffix.conversationHistory}_build`, validate),
+}
+
+export function loadHistoryCache(customerId: string | null, space: Space): HistoryCacheState | null {
+    return stores[space].load(customerId)
+}
+
+export function saveHistoryCache(customerId: string | null, space: Space, next: HistoryCacheState): void {
+    stores[space].save(customerId, next)
 }
 
 /**
- * Rewrites the cached history of the customer this session is showing. The
- * project mutations in conversationHistoryService call it, so a project
- * renamed or deleted in one place paints right in every list seeded from
- * this cache.
+ * Rewrites the cached history of the customer this session is showing, in
+ * both spaces. The project mutations in conversationHistoryService call it,
+ * so a project renamed or deleted in one place paints right in every list
+ * seeded from this cache.
  */
 export function patchHistoryCache(updater: (state: HistoryCacheState) => HistoryCacheState): void {
-    store.patch(updater)
+    Object.values(stores).forEach(store => store.patch(updater))
 }
 
 /** The cached history with the project's new name everywhere it appears. */
@@ -108,7 +114,7 @@ export function setExpandedSection(sectionId: string, expanded: boolean): void {
 
 /** Logout hook / test helper: forget everything, for every customer. */
 export function clearHistoryCache(): void {
-    store.clear()
+    Object.values(stores).forEach(store => store.clear())
     expandedProjects.clear()
     expandedSections.clear()
 }
