@@ -186,12 +186,14 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
     const navigate = useNavigate()
     // The page's space. A turn's whole run reads the one of the render it
     // started from, so its navigations stay on that page.
-    const { pathname } = useLocation()
+    const { pathname, state: locationState } = useLocation()
     const space = spaceOf(pathname)
     const spaceRef = useRef(space)
     spaceRef.current = space
     const pathnameRef = useRef(pathname)
     pathnameRef.current = pathname
+    const locationStateRef = useRef(locationState)
+    locationStateRef.current = locationState
 
     // The agent the page's chats run: Chat's pick (null follows the server's
     // default), or on Build the Code agent its picker shows, out of the agents
@@ -518,7 +520,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 // The page showed none of its own: its Chat or Build link opens a new chat
                 if (onOtherPage) forgetConversationPath(spaceRef.current)
                 if (onOtherPage && isDesktopApp(navigator.userAgent)) {
-                    navigate(spacePath(loadedSpace, data.conversationId), { replace: true })
+                    // Keeps what the navigation asked for, e.g. a cited reply to show
+                    navigate(spacePath(loadedSpace, data.conversationId), { replace: true, state: locationStateRef.current })
                 }
                 setConversationId(data.conversationId)
                 setConversationSpace(loadedSpace)

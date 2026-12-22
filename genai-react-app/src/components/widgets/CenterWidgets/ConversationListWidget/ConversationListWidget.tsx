@@ -1,11 +1,12 @@
-import React, { useMemo, useState } from 'react'
-import { useNavigate } from 'react-router'
+import React, { useCallback, useMemo, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router'
 import {
     ConversationWidget,
     ConversationWidgetProvider,
     ConversationWidgetContextValue,
     ConversationWidgetRunRequests,
     runRequestOf,
+    type WebSource,
 } from '@genflowly/component-library'
 import { useConversation, useConversationUI, useRunHitl } from '../../../../context/ConversationContext'
 import { useAuth } from '../../../../context/AuthContext'
@@ -24,6 +25,8 @@ import InstructionChip from './InstructionChip'
 import ConversationNote from './ConversationNote'
 import { memoryPath, memoryInferencePath } from '../../../../pages/MemoryPage/memoryPaths'
 import { serverMessageText } from '../../../../utils/serverMessage'
+import { useSpace } from '../../../../hooks/useSpace'
+import { citedConversationRoute, revealMessageIdOf } from './citedConversation'
 
 /**
  * Adapter between the app's contexts/services and the shared
@@ -61,6 +64,20 @@ export default function ConversationListWidget() {
         openMemoryPage: () => navigate('/memory'),
     }), [navigate])
 
+    // A source citing a past conversation opens it at the cited reply, which
+    // the widget shows in place of the latest once the conversation is open.
+    const space = useSpace()
+    const openSource = useCallback((source: WebSource) => {
+        const route = citedConversationRoute(source, space)
+        if (route) navigate(route.path, { state: route.state })
+    }, [navigate, space])
+    const location = useLocation()
+    const revealMessageId = revealMessageIdOf(location.state)
+    const conversationWithReveal = useMemo(
+        () => ({ ...conversation, revealMessageId }),
+        [conversation, revealMessageId]
+    )
+
     const composer = useMemo(() => ({
         controls: <InstructionChip onClick={() => setPickerOpen(true)} />,
         canCompose,
@@ -90,7 +107,7 @@ export default function ConversationListWidget() {
     }), [awaitingInputs, submitRunAnswer, stopRun, canCompose, asker, blocks, getVendorDisplayName])
 
     const value = useMemo<ConversationWidgetContextValue>(() => ({
-        conversation,
+        conversation: conversationWithReveal,
         conversationUI,
         auth: {
             isAuthenticated,
@@ -109,13 +126,14 @@ export default function ConversationListWidget() {
             getActivityDetail,
             getVendorDisplayName,
             ...memoryNavigation,
+            openSource,
         },
         layout: { isLeftSidebarExpanded: isChatSidebarExpanded, isRightSidebarExpanded: isAiDockExpanded },
         showToast,
         composer,
         runRequests,
     }), [
-        conversation,
+        conversationWithReveal,
         conversationUI,
         isAuthenticated,
         customerId,
@@ -126,6 +144,7 @@ export default function ConversationListWidget() {
         getAccessTokenSilently,
         getVendorDisplayName,
         memoryNavigation,
+        openSource,
         isChatSidebarExpanded,
         isAiDockExpanded,
         showToast,
