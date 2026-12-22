@@ -1,0 +1,22 @@
+{
+  "vendor": "codex",
+  "version": "0.177.4",
+  "recordedAt": "2026-12-22T03:53:00Z",
+  "leftOut": {
+    "auth.json, logs_2.sqlite, models_cache.json, .tmp/, installation_id, queue_1.sqlite, goals_1.sqlite, thread_history_1.sqlite, turn_metadata_1.sqlite, skills/.system": "not copied: never read, or Codex's own bookkeeping",
+    "session_meta.base_instructions.text": "replaced by a placeholder (OpenAI's system prompt, 18 KB per rollout)",
+    "response_item.additional_tools.tools": "emptied (the tool schemas, 27 KB per rollout)",
+    "developer messages": "cut to their first 120 characters",
+    "world_state.state": "emptied",
+    "thread_read_receipts": "rows deleted",
+    "paths": "the scratch home and project became /Users/fixture/.codex and /Users/fixture/proj"
+  },
+  "note": "Three `codex exec` runs in a scratch CODEX_HOME on macOS (read-only sandbox, workspace-write, read-only): a declined command and patch, a patch that applied plus `ls`, and a `sed` read. Memory generation did not run for exec, so memories_1.sqlite holds its schema and no stage1_outputs rows. config.toml is written by hand in the shape of the real one (the scratch home had none).",
+  "expected": {
+    "conversations": 3,
+    "notes": 0,
+    "instructions": 0,
+    "skills": 0,
+    "mcpServers": 1
+  }
+}

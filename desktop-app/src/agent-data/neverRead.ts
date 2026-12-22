@@ -13,8 +13,8 @@ export const NEVER_READ: Record<Vendor, { paths: string[]; names: string[]; tabl
     tables: [],
   },
   codex: {
-    paths: ['auth.json', 'auth.json.lock', 'auth.lock', 'logs_2.sqlite', 'models_cache.json', '.tmp', 'tmp', 'shell_snapshots', 'thread-writer-locks', 'tui-thread-reference-capabilities', 'installation_id', '.sandbox_migration'],
-    names: ['auth.json'],
+    paths: ['auth.json', 'auth.json.lock', 'auth.lock', 'logs_2.sqlite', 'logs_2.sqlite-wal', 'logs_2.sqlite-shm', 'models_cache.json', 'bits-and-bolts', 'version.json', 'slash_command_usage.json', 'slash_command_usage.lock', '.tmp', 'tmp', 'shell_snapshots', 'thread-writer-locks', 'tui-thread-reference-capabilities', 'installation_id', '.sandbox_migration', 'skills/.system'],
+    names: ['auth.json', 'auth.json.lock'],
     tables: [],
   },
   opencode: {

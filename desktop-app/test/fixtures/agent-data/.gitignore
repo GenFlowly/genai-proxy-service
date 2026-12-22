@@ -1,0 +1,2 @@
+# Quirk output made at test time (quirks.js): the 50 MB transcript and the WAL database are never committed.
+*/generated/
