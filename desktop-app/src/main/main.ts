@@ -140,11 +140,19 @@ function localSecrets(log: RunnerLog): SecretStore {
   return after(moving, store);
 }
 
-/** An import worker: a utility process running importWorker.js for one vendor. */
+/**
+ * An import worker: a utility process running importWorker.js for one vendor. An unpackaged app
+ * under test can hold each worker's start back with GENFLOWLY_TEST_IMPORT_DELAY_MS, for an import
+ * that is still running when the test acts.
+ */
 function spawnImportWorker(vendor: Vendor): WorkerHandle {
   const child = utilityProcess.fork(path.join(__dirname, '..', 'agent-data', 'importWorker.js'), [], { serviceName: `Unbiase Code import: ${vendor}` });
+  const delayMs = !app.isPackaged ? Number(process.env.GENFLOWLY_TEST_IMPORT_DELAY_MS ?? 0) : 0;
   return {
-    send: (message: ToWorker) => child.postMessage(message),
+    send: (message: ToWorker) => {
+      if (message.type === 'start' && delayMs > 0) setTimeout(() => child.postMessage(message), delayMs);
+      else child.postMessage(message);
+    },
     onMessage: (listener) => child.on('message', (message: unknown) => listener(message as FromWorker)),
     onExit: (listener) => child.on('exit', (code) => listener(code)),
     kill: () => void child.kill(),
@@ -156,7 +164,7 @@ function spawnImportWorker(vendor: Vendor): WorkerHandle {
  * utility processes, and the sources on this Mac (an unpackaged app can point them at a fixture
  * home with GENFLOWLY_AGENT_SOURCES_HOME). An import a quit cut off is recorded as cancelled.
  */
-function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingServer[]>, secrets: SecretStore, openPage: (path: string) => void): { service: AgentDataService; store: AgentDataStore } {
+function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingServer[]>, secrets: SecretStore, openPage: (path: string) => void): { service: AgentDataService; store: AgentDataStore; job: ImportJob } {
   const store = new AgentDataStore(AgentDataPaths.under(app.getPath('userData')).root);
   const sourcesHome = !app.isPackaged ? process.env.GENFLOWLY_AGENT_SOURCES_HOME : undefined;
   const realHomes = () => vendorHomes(process.env, os.homedir(), sourcesHome);
@@ -184,7 +192,7 @@ function startAgentData(log: RunnerLog, existingServers: () => Promise<ExistingS
     openPage,
     log: write,
   });
-  return { service, store };
+  return { service, store, job };
 }
 
 /** The account's connectors and local servers, as the proposals are matched against them. */
@@ -219,7 +227,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   if (swept) log.write('mcp leftovers deleted', { folders: swept });
   const reported = new JsonFile<string[]>(path.join(app.getPath('userData'), 'mcp-reported.json'), () => []);
   const secrets = localSecrets(log);
-  const { service: agentData, store: agentDataStore } = startAgentData(log, () => existingServersFrom(api), secrets, (pagePath) => openPage(config, pagePath));
+  const { service: agentData, store: agentDataStore, job: importJob } = startAgentData(log, () => existingServersFrom(api), secrets, (pagePath) => openPage(config, pagePath));
   const jobs = new JobLoop({
     api,
     runnerId,
@@ -230,7 +238,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     log: (event, fields) => log.write(event, fields),
     onJob: (running) => {
       runner.setJob(running && { step: running.job.settings.stepName ?? 'Coding agent', agent: running.cli });
-      if (!running) updates.jobEnded();
+      if (!running) updates.workEnded();
     },
     serverOptions: async () => serverOptions(...(await Promise.all([api.listConnectors(), api.listLocalServers()]))),
     contextPack: (folder, budget) => {
@@ -285,11 +293,21 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     feedUrl: `${config.apiOrigin}/api/v1/desktop/releases`,
     currentVersion: app.getVersion(),
     autoUpdater: backend,
-    host: { jobRunning: () => jobs.running !== null, holdJobs: () => jobs.pause(), resumeJobs: () => takeJobs(), endJob: () => jobs.quit() },
+    host: {
+      jobRunning: () => jobs.running !== null,
+      holdJobs: () => jobs.pause(),
+      resumeJobs: () => takeJobs(),
+      endJob: () => jobs.quit(),
+      importRunning: () => importJob.active,
+      cancelImport: () => importJob.cancel(),
+    },
     log: (event, fields) => log.write(event, fields),
     firstCheckMs,
   });
   updater = updates;
+  importJob.onChange((status) => {
+    if (!status.running) updates.workEnded();
+  });
   // Jobs come while the runner is connected, unless a restart for an update is waiting for the running one.
   const takeJobs = () => {
     if ((runner.state.kind === 'connected' || runner.state.kind === 'running') && !updates.holdsJobs) jobs.start();

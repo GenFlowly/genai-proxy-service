@@ -58,9 +58,11 @@ describe('the menu bar item', () => {
   it.each<[UpdateState, string, string, boolean, string | null]>([
     [{ kind: 'available', ...V, version: '0.2.0', notes: 'Faster.', dismissed: true }, 'Update available: 0.2.0', 'Update to 0.2.0…', true, 'update'],
     [{ kind: 'downloading', ...V, version: '0.2.0' }, 'Downloading the update to 0.2.0…', 'Downloading 0.2.0…', false, null],
-    [{ kind: 'ready', ...V, version: '0.2.0', afterJob: false, onQuit: false }, 'Update 0.2.0 ready: restart to update', 'Restart to Update', true, 'restart'],
-    [{ kind: 'ready', ...V, version: '0.2.0', afterJob: true, onQuit: false }, 'Update 0.2.0 ready: restarts when the coding job ends', 'Restart to Update', true, 'restart'],
-    [{ kind: 'ready', ...V, version: '0.2.0', afterJob: false, onQuit: true }, 'Update 0.2.0 ready: installs when you quit', 'Restart to Update', true, 'restart'],
+    [{ kind: 'ready', ...V, version: '0.2.0', afterJob: false, afterImport: false, onQuit: false }, 'Update 0.2.0 ready: restart to update', 'Restart to Update', true, 'restart'],
+    [{ kind: 'ready', ...V, version: '0.2.0', afterJob: true, afterImport: false, onQuit: false }, 'Update 0.2.0 ready: restarts when the coding job ends', 'Restart to Update', true, 'restart'],
+    [{ kind: 'ready', ...V, version: '0.2.0', afterJob: false, afterImport: true, onQuit: false }, 'Update 0.2.0 ready: restarts when the import ends', 'Restart to Update', true, 'restart'],
+    [{ kind: 'ready', ...V, version: '0.2.0', afterJob: true, afterImport: true, onQuit: false }, 'Update 0.2.0 ready: restarts when the coding job and the import end', 'Restart to Update', true, 'restart'],
+    [{ kind: 'ready', ...V, version: '0.2.0', afterJob: false, afterImport: false, onQuit: true }, 'Update 0.2.0 ready: installs when you quit', 'Restart to Update', true, 'restart'],
     [{ kind: 'failed', ...V, version: '0.2.0', dismissed: false }, "The update to 0.2.0 didn't download", 'Retry the update to 0.2.0…', true, 'retry'],
   ])('%j: says "%s", and offers "%s"', (update, line, label, enabled, action) => {
     const act = actions();

@@ -34,7 +34,9 @@ function updateToast(state: UpdateState, t: TFunction, send: (action: UpdateActi
         case 'downloading':
             return sticky(t('macApp.update.downloading', { version: state.version }))
         case 'ready':
+            if (state.afterJob && state.afterImport) return { message: t('macApp.update.afterJobAndImport'), options: {} }
             if (state.afterJob) return { message: t('macApp.update.afterJob'), options: {} }
+            if (state.afterImport) return { message: t('macApp.update.afterImport'), options: {} }
             if (state.onQuit) return null
             return sticky(t('macApp.update.ready', { version: state.version }), [
                 button(t('macApp.update.restartNow'), 'restart', true),

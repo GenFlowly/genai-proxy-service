@@ -11,14 +11,15 @@ export type UpdateState =
   | { kind: 'up-to-date'; currentVersion: string }
   | { kind: 'available'; currentVersion: string; version: string; notes: string; dismissed: boolean }
   | { kind: 'downloading'; currentVersion: string; version: string }
-  | { kind: 'ready'; currentVersion: string; version: string; afterJob: boolean; onQuit: boolean }
+  /** `afterJob` and `afterImport`: a restart is waiting for the running coding job, or import, to end. */
+  | { kind: 'ready'; currentVersion: string; version: string; afterJob: boolean; afterImport: boolean; onQuit: boolean }
   | { kind: 'failed'; currentVersion: string; version: string; dismissed: boolean }
   /** This version may no longer run coding jobs. `version` is the release to update to, when known. */
   | { kind: 'update-required'; currentVersion: string; minimumVersion: string; version?: string; downloading: boolean; failed: boolean };
 
 /**
  * What the person can choose. `update` is the consent to download; `later` hides the toast until
- * the next launch; `restart` installs now, or once the running coding job ends; `install-on-quit`
+ * the next launch; `restart` installs now, or once the running coding job and import end; `install-on-quit`
  * leaves it to the next quit; `retry` downloads again; `check` is Check for Updates….
  * `update-and-restart` is the consent and the restart in one.
  */
@@ -101,7 +102,7 @@ export interface AutoUpdaterLike {
 
 export type FeedFetch = (url: string, init: { signal?: AbortSignal }) => Promise<{ status: number; text(): Promise<string> }>;
 
-/** What the updater needs of the app's coding jobs. */
+/** What the updater needs of the app's coding jobs and agent data imports. */
 export interface UpdaterHost {
   jobRunning(): boolean;
   /** A restart is waiting for the running job: take no new ones. */
@@ -110,6 +111,9 @@ export interface UpdaterHost {
   resumeJobs(): void;
   /** Ends the running job and reports it as stopped. */
   endJob(): Promise<void>;
+  importRunning(): boolean;
+  /** Cancels the running import, which is recorded as cancelled. */
+  cancelImport(): Promise<void>;
 }
 
 export interface UpdaterOptions {
@@ -141,10 +145,10 @@ function parseJson(text: string): unknown {
  * Finds a new version of the app on its own and installs it only with the person's consent. It
  * reads our feed itself, 30 s after launch, every 6 hours and on Check for Updates…; a newer
  * release is `available`. Only Update hands the feed to Squirrel, which downloads it (`downloading`,
- * then `ready`, or `failed`). Restart installs it now, or once the running coding job ends; a quit
- * installs it anyway. A feed or a server that needs a later version makes it `update-required`,
- * whose restart ends a running job rather than wait: the server refuses its events anyway. Every
- * change is a line in the runner's log.
+ * then `ready`, or `failed`). Restart installs it now, or once the running coding job and agent
+ * data import have ended; a quit installs it anyway. A feed or a server that needs a later version
+ * makes it `update-required`, whose restart ends a running job and cancels an import rather than
+ * wait: the server refuses the job's events anyway. Every change is a line in the runner's log.
  */
 export class Updater {
   /** The feed's release, when it is later than this version. */
@@ -157,7 +161,8 @@ export class Updater {
   private target: string | null = null;
   /** The version the person said Not now to, for this launch. */
   private dismissed: string | null = null;
-  private afterJob = false;
+  /** A restart is waiting for the running coding job or import to end. */
+  private waiting = false;
   private onQuit = false;
   private restartWhenReady = false;
   private restarting = false;
@@ -184,9 +189,9 @@ export class Updater {
     return this.restarting;
   }
 
-  /** Whether new coding jobs wait: a restart is waiting for the running one, or is under way. */
+  /** Whether new coding jobs wait: a restart is waiting for running work, or is under way. */
   get holdsJobs(): boolean {
-    return this.afterJob || this.restarting;
+    return this.waiting || this.restarting;
   }
 
   onState(listener: (state: UpdateState) => void): void {
@@ -232,8 +237,8 @@ export class Updater {
       case 'install-on-quit':
         if (this.phase !== 'ready') return;
         this.onQuit = true;
-        if (this.afterJob) {
-          this.afterJob = false;
+        if (this.waiting) {
+          this.waiting = false;
           this.options.host.resumeJobs();
         }
         this.emit();
@@ -258,9 +263,15 @@ export class Updater {
     this.emit();
   }
 
-  /** The running coding job ended: a restart that waited for it happens now. */
-  jobEnded(): void {
-    if (this.afterJob && this.phase === 'ready' && !this.options.host.jobRunning()) this.install();
+  /** A coding job or an import ended: a restart that waited happens now, unless the other still runs. */
+  workEnded(): void {
+    if (!this.waiting || this.phase !== 'ready' || this.restarting) return;
+    if (this.busy()) this.emit();
+    else this.install();
+  }
+
+  private busy(): boolean {
+    return this.options.host.jobRunning() || this.options.host.importRunning();
   }
 
   private schedule(ms: number): void {
@@ -355,7 +366,7 @@ export class Updater {
     updater.on('update-downloaded', () => {
       if (this.phase !== 'downloading') return;
       this.phase = 'ready';
-      this.afterJob = false;
+      this.waiting = false;
       this.onQuit = false;
       this.emit();
       if (this.restartWhenReady) this.restart();
@@ -373,16 +384,19 @@ export class Updater {
     this.emit();
   }
 
-  /** Installs now, or once the running coding job ends; a required update ends the job first. */
+  /**
+   * Installs now, or once the running coding job and import have ended; a required update ends the
+   * job and cancels the import first.
+   */
   private restart(): void {
     if (this.phase !== 'ready' || this.restarting) return;
-    if (this.options.host.jobRunning() && this.minimum()) {
-      void this.endJobAndInstall();
+    if (this.busy() && this.minimum()) {
+      void this.endWorkAndInstall();
       return;
     }
-    if (this.options.host.jobRunning()) {
-      if (this.afterJob) return;
-      this.afterJob = true;
+    if (this.busy()) {
+      if (this.waiting) return;
+      this.waiting = true;
       this.onQuit = false;
       this.options.host.holdJobs();
       this.emit();
@@ -391,11 +405,20 @@ export class Updater {
     this.install();
   }
 
-  private async endJobAndInstall(): Promise<void> {
+  private async endWorkAndInstall(): Promise<void> {
+    const { host, log } = this.options;
     this.restarting = true;
-    this.options.host.holdJobs();
-    this.options.log('update: ending the coding job to restart');
-    await this.options.host.endJob().catch((error: unknown) => this.options.log('update: the job did not end', { message: logMessage(error) }));
+    host.holdJobs();
+    const ending: Promise<void>[] = [];
+    if (host.jobRunning()) {
+      log('update: ending the coding job to restart');
+      ending.push(host.endJob().catch((error: unknown) => log('update: the job did not end', { message: logMessage(error) })));
+    }
+    if (host.importRunning()) {
+      log('update: cancelling the import to restart');
+      ending.push(host.cancelImport().catch((error: unknown) => log('update: the import did not stop', { message: logMessage(error) })));
+    }
+    await Promise.all(ending);
     this.install();
   }
 
@@ -415,7 +438,7 @@ export class Updater {
   /** Squirrel couldn't restart: the update still installs at the next quit. */
   private callOffRestart(): void {
     this.restarting = false;
-    this.afterJob = false;
+    this.waiting = false;
     this.restartWhenReady = false;
     this.options.host.resumeJobs();
     this.emit();
@@ -434,7 +457,10 @@ export class Updater {
     }
     switch (this.phase) {
       case 'ready':
-        return { kind: 'ready', currentVersion, version: target, afterJob: this.afterJob, onQuit: this.onQuit };
+        return {
+          kind: 'ready', currentVersion, version: target,
+          afterJob: this.waiting && this.options.host.jobRunning(), afterImport: this.waiting && this.options.host.importRunning(), onQuit: this.onQuit,
+        };
       case 'downloading':
         return { kind: 'downloading', currentVersion, version: target };
       case 'failed':

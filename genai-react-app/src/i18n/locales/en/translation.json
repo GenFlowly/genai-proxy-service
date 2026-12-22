@@ -3855,6 +3855,8 @@
             "restartNow": "Restart now",
             "whenIQuit": "When I quit",
             "afterJob": "Restarting to update after this coding job finishes.",
+            "afterImport": "Restarting to update after this import finishes.",
+            "afterJobAndImport": "Restarting to update after this coding job and this import finish.",
             "failed": "Couldn't download Unbiase Code {{version}}.",
             "tryAgain": "Try again",
             "upToDate": "Unbiase Code is up to date.",

@@ -65,7 +65,7 @@ describe('buildMenuTemplate', () => {
   it.each<[UpdateState, string, boolean, string | null]>([
     [{ kind: 'available', ...V, version: '0.10.0', notes: '', dismissed: true }, 'Update to 0.10.0…', true, 'update'],
     [{ kind: 'downloading', ...V, version: '0.10.0' }, 'Downloading 0.10.0…', false, null],
-    [{ kind: 'ready', ...V, version: '0.10.0', afterJob: true, onQuit: false }, 'Restart to Update', true, 'restart'],
+    [{ kind: 'ready', ...V, version: '0.10.0', afterJob: true, afterImport: false, onQuit: false }, 'Restart to Update', true, 'restart'],
     [{ kind: 'failed', ...V, version: '0.10.0', dismissed: true }, 'Retry the update to 0.10.0…', true, 'retry'],
   ])('%j: the app menu offers "%s" after Check for Updates…', (state, label, enabled, action) => {
     const act = jest.fn();

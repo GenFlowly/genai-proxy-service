@@ -28,7 +28,7 @@ class FakeSquirrel extends EventEmitter implements AutoUpdaterLike {
   }
 }
 
-function setup(options: { reply?: { status: number; body?: unknown } | Error; version?: string; jobRunning?: boolean } = {}) {
+function setup(options: { reply?: { status: number; body?: unknown } | Error; version?: string; jobRunning?: boolean; importRunning?: boolean } = {}) {
   let reply = options.reply ?? { status: 200, body: feed('0.2.0') };
   const fetchImpl = jest.fn(async (_url: string, _init: object) => {
     if (reply instanceof Error) throw reply;
@@ -38,7 +38,11 @@ function setup(options: { reply?: { status: number; body?: unknown } | Error; ve
   const squirrel = new FakeSquirrel();
   const log = jest.fn();
   let jobRunning = options.jobRunning ?? false;
-  const host = { jobRunning: () => jobRunning, holdJobs: jest.fn(), resumeJobs: jest.fn(), endJob: jest.fn(async () => { jobRunning = false; }) };
+  let importRunning = options.importRunning ?? false;
+  const host = {
+    jobRunning: () => jobRunning, holdJobs: jest.fn(), resumeJobs: jest.fn(), endJob: jest.fn(async () => { jobRunning = false; }),
+    importRunning: () => importRunning, cancelImport: jest.fn(async () => { importRunning = false; }),
+  };
   const updater = new Updater({ feedUrl: FEED_URL, currentVersion: options.version ?? '0.1.0', autoUpdater: squirrel, host, log, fetch: fetchImpl });
   const states: UpdateState[] = [];
   updater.onState((state) => states.push(state));
@@ -47,6 +51,7 @@ function setup(options: { reply?: { status: number; body?: unknown } | Error; ve
     kinds: () => states.map((s) => s.kind),
     answer: (next: typeof reply) => { reply = next; },
     setJob: (running: boolean) => { jobRunning = running; },
+    setImport: (running: boolean) => { importRunning = running; },
     logged: () => JSON.stringify(log.mock.calls),
   };
 }
@@ -211,7 +216,7 @@ describe('Updater', () => {
   it('asks nothing of Squirrel before Update, whatever else is chosen', async () => {
     const t = setup();
     for (const action of ['check', 'later', 'restart', 'install-on-quit', 'retry', 'check'] as const) await t.updater.action(action);
-    t.updater.jobEnded();
+    t.updater.workEnded();
     expect(t.squirrel.touched).toBe(0);
     expect(t.squirrel.eventNames()).toEqual([]);
   });
@@ -226,7 +231,7 @@ describe('Updater', () => {
     expect(t.updater.state).toEqual({ kind: 'downloading', currentVersion: '0.1.0', version: '0.2.0' });
     t.squirrel.emit('update-available');
     t.squirrel.emit('update-downloaded', {}, 'notes', 'Unbiase Code 0.2.0', new Date(), ZIP_URL);
-    expect(t.updater.state).toEqual({ kind: 'ready', currentVersion: '0.1.0', version: '0.2.0', afterJob: false, onQuit: false });
+    expect(t.updater.state).toEqual({ kind: 'ready', currentVersion: '0.1.0', version: '0.2.0', afterJob: false, afterImport: false, onQuit: false });
     expect(t.kinds()).toEqual(['available', 'available', 'downloading', 'ready']);
     expect(t.squirrel.quitAndInstall).not.toHaveBeenCalled();
   });
@@ -294,17 +299,62 @@ describe('Updater', () => {
     await t.updater.action('update');
     t.squirrel.emit('update-downloaded');
     await t.updater.action('restart');
-    expect(t.updater.state).toMatchObject({ kind: 'ready', afterJob: true, onQuit: false });
+    expect(t.updater.state).toMatchObject({ kind: 'ready', afterJob: true, afterImport: false, onQuit: false });
     expect(t.host.holdJobs).toHaveBeenCalledTimes(1);
     expect(t.updater.holdsJobs).toBe(true);
     expect(t.squirrel.quitAndInstall).not.toHaveBeenCalled();
     await t.updater.action('restart');
     expect(t.host.holdJobs).toHaveBeenCalledTimes(1);
     t.setJob(false);
-    t.updater.jobEnded();
+    t.updater.workEnded();
     expect(t.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
     expect(t.updater.installing).toBe(true);
     expect(t.host.resumeJobs).not.toHaveBeenCalled();
+  });
+
+  it('Restart now during an import waits for it, then installs, and never cancels it', async () => {
+    const t = setup({ importRunning: true });
+    await t.updater.action('check');
+    await t.updater.action('update');
+    t.squirrel.emit('update-downloaded');
+    await t.updater.action('restart');
+    expect(t.updater.state).toMatchObject({ kind: 'ready', afterJob: false, afterImport: true, onQuit: false });
+    expect(t.updater.holdsJobs).toBe(true);
+    expect(t.squirrel.quitAndInstall).not.toHaveBeenCalled();
+    t.setImport(false);
+    t.updater.workEnded();
+    expect(t.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
+    expect(t.host.cancelImport).not.toHaveBeenCalled();
+  });
+
+  it('Restart now waits for both a coding job and an import, whichever ends last', async () => {
+    const t = setup({ jobRunning: true, importRunning: true });
+    await t.updater.action('check');
+    await t.updater.action('update');
+    t.squirrel.emit('update-downloaded');
+    await t.updater.action('restart');
+    expect(t.updater.state).toMatchObject({ kind: 'ready', afterJob: true, afterImport: true });
+    t.setJob(false);
+    t.updater.workEnded();
+    expect(t.squirrel.quitAndInstall).not.toHaveBeenCalled();
+    expect(t.updater.state).toMatchObject({ kind: 'ready', afterJob: false, afterImport: true });
+    expect(t.updater.holdsJobs).toBe(true);
+    t.setImport(false);
+    t.updater.workEnded();
+    expect(t.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
+    expect(t.host.endJob).not.toHaveBeenCalled();
+    expect(t.host.cancelImport).not.toHaveBeenCalled();
+  });
+
+  it('an import or job ending with no restart waiting installs nothing', async () => {
+    const t = setup({ importRunning: true });
+    await t.updater.action('check');
+    await t.updater.action('update');
+    t.squirrel.emit('update-downloaded');
+    t.setImport(false);
+    t.updater.workEnded();
+    expect(t.squirrel.quitAndInstall).not.toHaveBeenCalled();
+    expect(t.updater.state).toMatchObject({ kind: 'ready', afterJob: false, afterImport: false });
   });
 
   it('When I quit leaves it to the next quit, and calls off a restart that waited for the job', async () => {
@@ -318,7 +368,7 @@ describe('Updater', () => {
     expect(t.host.resumeJobs).toHaveBeenCalledTimes(1);
     expect(t.updater.holdsJobs).toBe(false);
     t.setJob(false);
-    t.updater.jobEnded();
+    t.updater.workEnded();
     expect(t.squirrel.quitAndInstall).not.toHaveBeenCalled();
     // Restart now still works afterwards.
     await t.updater.action('restart');
@@ -458,6 +508,36 @@ describe('Updater', () => {
       expect(t.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
       expect(t.updater.state).toMatchObject({ kind: 'ready', afterJob: false });
       expect(t.log).toHaveBeenCalledWith('update: ending the coding job to restart');
+      expect(t.host.cancelImport).not.toHaveBeenCalled();
+    });
+
+    it('a running import is cancelled, and a running job ended, before the restart, never waited for', async () => {
+      const t = setup({ jobRunning: true, importRunning: true, reply: { status: 404 } });
+      let cancelled: () => void = () => undefined;
+      t.host.cancelImport.mockImplementationOnce(() => new Promise<void>((resolve) => { cancelled = resolve; }));
+      t.updater.required('0.2.0', '0.2.1');
+      await t.updater.action('update-and-restart');
+      t.squirrel.emit('update-downloaded');
+      expect(t.host.endJob).toHaveBeenCalledTimes(1);
+      expect(t.host.cancelImport).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(t.squirrel.quitAndInstall).not.toHaveBeenCalled();
+      cancelled();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(t.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
+      expect(t.log).toHaveBeenCalledWith('update: cancelling the import to restart');
+    });
+
+    it('restarts even when cancelling the import fails', async () => {
+      const t = setup({ importRunning: true, reply: { status: 404 } });
+      t.host.cancelImport.mockRejectedValueOnce(new Error('stuck'));
+      t.updater.required('0.2.0', '0.2.1');
+      await t.updater.action('update-and-restart');
+      t.squirrel.emit('update-downloaded');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(t.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
+      expect(t.host.endJob).not.toHaveBeenCalled();
+      expect(t.log).toHaveBeenCalledWith('update: the import did not stop', { message: 'stuck' });
     });
 
     it('restarts even when ending the job fails', async () => {
