@@ -1,7 +1,11 @@
 name: Desktop app release
 
-# Builds Unbiase Code.dmg: universal, signed with our Developer ID, notarized and stapled.
-# Run by hand from the Actions tab. Hosting the download and automatic updates come later.
+# Releases Unbiase Code to one stage: a universal app, signed with our Developer ID, notarized and
+# stapled, as Unbiase Code-<version>.dmg (the download) and Unbiase Code-<version>.zip (what the
+# app's updater installs). Both go to the stage's desktop releases bucket (the S3 stack's
+# DesktopReleasesBucketName output) under <version>/, and then the release is added to
+# releases.json at the bucket's root, which the proxy reads to offer the update. The version is
+# desktop-app/package.json's. Run by hand from the Actions tab: development first, then production.
 #
 # Secrets (organization secrets, named like the iOS release's):
 #   MAC_DEVELOPER_ID_CERT_P12        the "Developer ID Application" certificate and key, .p12, base64
@@ -9,22 +13,41 @@ name: Desktop app release
 #   APP_STORE_CONNECT_API_KEY_P8     the App Store Connect API key the iOS release uses, .p8, base64
 #   APP_STORE_CONNECT_API_KEY_ID     its key ID
 #   APP_STORE_CONNECT_API_ISSUER_ID  its issuer ID
+# and the target environment's AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, as the deploys use.
 on:
   workflow_dispatch:
     inputs:
       target:
-        description: Which web app the release shows
+        description: Which stage to release to (and which web app the release shows)
         type: choice
         options: [production, development]
         default: production
+      notes:
+        description: What's new, in a sentence or two. The update toast shows it.
+        type: string
+        required: true
+      minimum_version:
+        description: Apps below this version must update (major.minor.patch, at most this release). Empty keeps the current minimum.
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
+
+# One release per stage at a time, so two runs can't both rewrite releases.json.
+concurrency:
+  group: desktop-app-release-${{ inputs.target }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
 
 jobs:
   release:
     runs-on: macos-latest
     timeout-minutes: 60
+    environment: ${{ inputs.target }}
     defaults:
       run:
         working-directory: desktop-app
@@ -41,6 +64,49 @@ jobs:
 
       - name: Install
         run: npm ci
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # Before the build: a version already released, one below the current release, empty notes or
+      # a bad minimum stop the run here, before anything is signed or notarized.
+      - name: Check the version
+        env:
+          NOTES: ${{ inputs.notes }}
+          MINIMUM_VERSION: ${{ inputs.minimum_version }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
+          ZIP="$(node -p "require('./scripts/release.js').releaseFiles().zip")"
+          DMG="$(node -p "require('./scripts/release.js').releaseFiles().dmg")"
+          BUCKET="$(aws cloudformation describe-stacks --stack-name gen-ai-proxy-service-S3Stack \
+            --query "Stacks[0].Outputs[?OutputKey=='DesktopReleasesBucketName'].OutputValue" --output text)"
+          if [ -z "$BUCKET" ] || [ "$BUCKET" = "None" ]; then
+            echo "::error::gen-ai-proxy-service-S3Stack has no DesktopReleasesBucketName output in ${{ inputs.target }}. Deploy the proxy's CDK first."
+            exit 1
+          fi
+          {
+            echo "VERSION=$VERSION"
+            echo "ZIP=$ZIP"
+            echo "DMG=$DMG"
+            echo "BUCKET=$BUCKET"
+          } >> "$GITHUB_ENV"
+
+          FOUND="$(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix releases.json \
+            --query "Contents[?Key=='releases.json'].Key" --output text)"
+          if [ "$FOUND" = "releases.json" ]; then
+            aws s3 cp "s3://$BUCKET/releases.json" "$RUNNER_TEMP/releases.json" --only-show-errors
+          else
+            echo "No releases.json in $BUCKET yet: $VERSION will be the first release."
+          fi
+          node scripts/manifest.js add --in "$RUNNER_TEMP/releases.json" --dry-run \
+            --version "$VERSION" --build "$BUILD_NUMBER" --notes "$NOTES" --minimum "$MINIMUM_VERSION" \
+            --zip "$VERSION/$ZIP" --dmg "$VERSION/$DMG"
 
       - name: Signing certificate into a throwaway keychain
         env:
@@ -73,12 +139,40 @@ jobs:
           BUILD_NUMBER: ${{ github.run_number }}
         run: npm run build && node scripts/release.js "${{ inputs.target }}" --require-signed
 
-      - name: Keep the DMG
+      - name: Keep the DMG and the ZIP
         uses: actions/upload-artifact@v4
         with:
           name: unbiase-code-${{ inputs.target }}-${{ github.run_number }}
-          path: desktop-app/out/release/*.dmg
+          path: |
+            desktop-app/out/release/*.dmg
+            desktop-app/out/release/*.zip
+          if-no-files-found: error
           retention-days: 30
+
+      # The files first and releases.json last, so a failed upload never offers a release. The
+      # manifest is read again here, so a release published since the check isn't lost.
+      - name: Publish
+        env:
+          NOTES: ${{ inputs.notes }}
+          MINIMUM_VERSION: ${{ inputs.minimum_version }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          aws s3 cp "out/release/$ZIP" "s3://$BUCKET/$VERSION/$ZIP" --content-type application/zip --only-show-errors
+          aws s3 cp "out/release/$DMG" "s3://$BUCKET/$VERSION/$DMG" --content-type application/x-apple-diskimage --only-show-errors
+
+          rm -f "$RUNNER_TEMP/releases.json"
+          FOUND="$(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix releases.json \
+            --query "Contents[?Key=='releases.json'].Key" --output text)"
+          if [ "$FOUND" = "releases.json" ]; then
+            aws s3 cp "s3://$BUCKET/releases.json" "$RUNNER_TEMP/releases.json" --only-show-errors
+          fi
+          node scripts/manifest.js add --in "$RUNNER_TEMP/releases.json" --out "$RUNNER_TEMP/releases.new.json" \
+            --version "$VERSION" --build "$BUILD_NUMBER" --notes "$NOTES" --minimum "$MINIMUM_VERSION" \
+            --zip "$VERSION/$ZIP" --dmg "$VERSION/$DMG"
+          aws s3 cp "$RUNNER_TEMP/releases.new.json" "s3://$BUCKET/releases.json" \
+            --content-type application/json --cache-control no-cache --only-show-errors
+          echo "Released $VERSION to ${{ inputs.target }}: s3://$BUCKET/$VERSION/ and releases.json."
 
       - name: Remove the keychain and key
         if: always()

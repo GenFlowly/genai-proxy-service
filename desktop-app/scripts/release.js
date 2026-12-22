@@ -1,7 +1,9 @@
 /*
- * Makes the release people download: a universal Unbiase Code.app (Apple silicon and Intel), signed
- * with our Developer ID under the hardened runtime, notarized and stapled, in a signed, notarized
- * and stapled Unbiase Code.dmg in out/release/. Then checks it the way Gatekeeper will.
+ * Makes the release: a universal Unbiase Code.app (Apple silicon and Intel), signed with our
+ * Developer ID under the hardened runtime, notarized and stapled. In out/release/ it puts the app in
+ * Unbiase Code-<version>.dmg, signed, notarized and stapled, which people download, and in
+ * Unbiase Code-<version>.zip, which the app's updater installs from. Then checks both the way
+ * Gatekeeper will.
  *
  *   node scripts/release.js [production|development] [--unsigned | --require-signed]
  *
@@ -44,6 +46,17 @@ function notarizeCredentials(env = process.env) {
   return { appleApiKey: APPLE_API_KEY, appleApiKeyId: APPLE_API_KEY_ID, appleApiIssuer: APPLE_API_ISSUER };
 }
 
+/** The release's files in out/release/, named by version; the bucket keeps them under <version>/. */
+function releaseFiles(releaseVersion = version) {
+  return { zip: `${productName}-${releaseVersion}.zip`, dmg: `${productName}-${releaseVersion}.dmg` };
+}
+
+/** The app zipped the way Squirrel.Mac installs it: the .app at the top, its metadata kept. */
+function makeZip(app, zip) {
+  fs.rmSync(zip, { force: true });
+  run('ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', app, zip]);
+}
+
 /** A compressed DMG holding the app and a link to /Applications to drag it to. */
 function makeDmg(app, dmg) {
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-dmg-'));
@@ -74,9 +87,35 @@ function check(name, skip, fn) {
   }
 }
 
-function verify({ app, dmg, target, signed, notarized }) {
-  const info = path.join(app, 'Contents', 'Info.plist');
-  const key = (name) => run('plutil', ['-extract', name, 'raw', info]).trim();
+function plistKey(app, name) {
+  return run('plutil', ['-extract', name, 'raw', path.join(app, 'Contents', 'Info.plist')]).trim();
+}
+
+/** Unpacks the ZIP the way the updater will, then checks the app in it: its version, signature and ticket. */
+function verifyZip({ zip, unsigned, unnotarized }) {
+  const unpacked = fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-zip-'));
+  const app = path.join(unpacked, `${productName}.app`);
+  try {
+    const unzips = check(`the ZIP unpacks to ${productName}.app ${version}`, null, () => {
+      run('ditto', ['-x', '-k', zip, unpacked]);
+      const shown = plistKey(app, 'CFBundleShortVersionString');
+      if (shown !== version) throw new Error(`its CFBundleShortVersionString is ${shown}, not ${version}`);
+      return `${path.basename(zip)} ${shown}`;
+    });
+    const unzipped = unzips[1] === 'pass' ? null : "the ZIP didn't unpack";
+    return [
+      unzips,
+      check("the ZIP's app: codesign --verify --deep --strict", unsigned || unzipped, () => run('codesign', ['--verify', '--deep', '--strict', app])),
+      check("Gatekeeper accepts the ZIP's app (spctl)", unnotarized || unzipped, () => run('spctl', ['--assess', '--type', 'execute', '-vv', app])),
+      check("ticket stapled to the ZIP's app", unnotarized || unzipped, () => run('xcrun', ['stapler', 'validate', app])),
+    ];
+  } finally {
+    fs.rmSync(unpacked, { recursive: true, force: true });
+  }
+}
+
+function verify({ app, dmg, zip, target, signed, notarized }) {
+  const key = (name) => plistKey(app, name);
   const unsigned = signed ? null : 'not signed';
   const unnotarized = notarized ? null : 'not notarized';
   return [
@@ -115,6 +154,7 @@ function verify({ app, dmg, target, signed, notarized }) {
     check('Gatekeeper accepts the DMG (spctl)', unnotarized, () =>
       run('spctl', ['--assess', '--type', 'open', '--context', 'context:primary-signature', '-vv', dmg], { stdio: ['ignore', 'pipe', 'pipe'] })),
     check('ticket stapled to the DMG', unnotarized, () => run('xcrun', ['stapler', 'validate', dmg])),
+    ...verifyZip({ zip, unsigned, unnotarized }),
   ];
 }
 
@@ -141,18 +181,22 @@ async function main() {
   const app = path.join(appDir, `${productName}.app`);
   const releaseDir = path.join(ROOT, 'out', 'release');
   fs.mkdirSync(releaseDir, { recursive: true });
-  const dmg = path.join(releaseDir, `${productName}${target === 'production' ? '' : ` (${target})`}.dmg`);
+  const files = releaseFiles();
+  const zip = path.join(releaseDir, files.zip);
+  const dmg = path.join(releaseDir, files.dmg);
+  // packageApp has stapled the app, so the ZIP carries the ticket.
+  makeZip(app, zip);
   makeDmg(app, dmg);
   if (identity) run('codesign', ['--sign', identity, '--timestamp', dmg]);
   if (credentials) notarizeDmg(dmg, credentials);
 
-  const results = verify({ app, dmg, target, signed: Boolean(identity), notarized: Boolean(credentials) });
+  const results = verify({ app, dmg, zip, target, signed: Boolean(identity), notarized: Boolean(credentials) });
   for (const [name, status, detail] of results) console.log(`${status.toUpperCase().padEnd(4)}  ${name}${detail ? `  — ${detail.trim().split('\n')[0]}` : ''}`);
-  console.log(`\n${dmg}`);
+  console.log(`\n${zip}\n${dmg}`);
   if (results.some(([, status]) => status === 'fail')) process.exit(1);
 }
 
-module.exports = { pickIdentity, findIdentity, notarizeCredentials, makeDmg, verify };
+module.exports = { pickIdentity, findIdentity, notarizeCredentials, releaseFiles, makeZip, makeDmg, verify };
 
 if (require.main === module) {
   main().catch((error) => {

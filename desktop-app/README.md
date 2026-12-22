@@ -23,7 +23,7 @@ The window shows the live web app, unchanged. The page gets no access to the Mac
 | `npm run e2e:profile` | Opens the app with the live-mode profile, to sign in once. |
 | `npm run package` | An unsigned app in `out/development/` that shows https://development.genflowly.com. |
 | `npm run package:release` | The same for https://genflowly.com, in `out/production/`. |
-| `npm run release` | The release: a universal app, signed, notarized and stapled, in `out/release/Unbiase Code.dmg`. See Releasing. |
+| `npm run release` | The release: a universal app, signed, notarized and stapled, in `out/release/Unbiase Code-<version>.dmg` and `Unbiase Code-<version>.zip`. See Releasing. |
 | `npm run release:check` | The same build unsigned, with the checks that don't need a signature (CI runs it). |
 
 ## The runner
@@ -81,10 +81,22 @@ The agent data folder, `agent-data/` in the app's user data folder, is the canon
 
 Unbiase Code ships outside the Mac App Store, as a DMG signed with our Developer ID and notarized by Apple. The App Store's sandbox would stop the coding CLIs it runs from reaching their own files and tools.
 
-- **Manifest:** `scripts/package.js` (`packagerOptions`). It sets the bundle ID `com.unbiase.code`, the category Developer Tools, macOS 12 or later, the copyright, and `ITSAppUsesNonExemptEncryption` false (HTTPS only).
+1. **Bump the version:** change `version` in `package.json` in a commit of its own. It is the app's `CFBundleShortVersionString` and the `GenflowlyDesktop/<version>` in its user agent. Versions are `major.minor.patch`, and each release must be above the last.
+2. **Release to development:** run the "Desktop app release" workflow with target `development` and `notes`, a sentence or two on what's new. Set `minimum_version` when older apps must update, for example when the runner's API changed; left empty, the minimum stays as it was.
+3. **Then production:** the same run, same version and notes, with target `production`.
+
+A version already released, one below the current release, or a minimum above the version stops the run before it builds. Otherwise it builds, signs, notarizes and checks the app, keeps the DMG and the ZIP as the run's artifact, and publishes to that stage's desktop releases bucket (`DesktopReleasesBucketName`, an output of the S3 stack):
+
+- `<version>/Unbiase Code-<version>.dmg`, the download;
+- `<version>/Unbiase Code-<version>.zip`, what the app's updater installs;
+- `releases.json` at the root, last, with the release first in its list (`scripts/manifest.js`). A failed upload therefore never offers a release.
+
+The proxy reads `releases.json`, and apps below the new version show a toast with the notes. Nothing installs until the person taps Update.
+
+- **Manifest:** `scripts/package.js` (`packagerOptions`). It sets the bundle ID `com.unbiase.code`, the category Developer Tools, macOS 13 or later, the copyright, and `ITSAppUsesNonExemptEncryption` false (HTTPS only).
 - **Entitlements:** `distribution/entitlements.mac.plist`. It has JIT only, under the hardened runtime, and no sandbox.
-- **Locally:** `npm run release`. It signs with the keychain's "Developer ID Application" identity for team FQ229A9NBM, and notarizes with an App Store Connect API key from `APPLE_API_KEY` (the .p8 path), `APPLE_API_KEY_ID` and `APPLE_API_ISSUER`. It then checks the build as Gatekeeper will: the signature, the hardened runtime, `spctl`, and the stapled tickets on the app and the DMG.
-- **CI:** the "Desktop app release" workflow, run by hand. It signs and notarizes from repository secrets and keeps the DMG as an artifact.
+- **Locally:** `npm run release`. It signs with the keychain's "Developer ID Application" identity for team FQ229A9NBM, and notarizes with an App Store Connect API key from `APPLE_API_KEY` (the .p8 path), `APPLE_API_KEY_ID` and `APPLE_API_ISSUER`. It makes the ZIP from the stapled app, then checks the build as Gatekeeper will: the signature, the hardened runtime, `spctl`, the stapled tickets on the app and the DMG, and the app the ZIP unpacks to. It publishes nothing.
+- **CI:** the "Desktop app release" workflow above. It signs and notarizes from organization secrets, and writes to the bucket with the target environment's AWS keys.
 - **Icon:** `python3 scripts/make_icon.py` remakes `assets/icon.icns` and `assets/icon.png` from the iOS app's icon.
 
 ## Signing in
