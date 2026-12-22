@@ -160,11 +160,13 @@ class ConversationTitleGenerationTest {
         stubOwnerAccess()
         coEvery { conversationService.getConversationRole(conv, "cust-stranger") } returns null
 
-        service.launchTitleGenerationAsync(conv, cust, prompt)
+        val generation = service.launchTitleGenerationAsync(conv, cust, prompt)
         assertFailsWith<ConversationAccessDeniedException> {
             service.createConversationTitle(conv, "cust-stranger", prompt)
         }
         gate.complete(Unit)
+        // The owner's generation went ahead regardless; awaiting it keeps the check off the IO dispatcher's timing.
+        generation.await()
         coVerify(exactly = 1) { executor.executeWithCustomerKey(any(), any(), any(), any()) }
     }
 
