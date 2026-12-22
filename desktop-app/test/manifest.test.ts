@@ -8,7 +8,7 @@ interface Release {
   build: string;
   pubDate: string;
   commit?: string;
-  notes: string;
+  notes?: string;
   zip: string;
   dmg: string;
 }
@@ -29,8 +29,9 @@ const manifest = require('../scripts/manifest.js') as {
   nextVersion(current: unknown, floor: string): string;
   lastCommit(current: unknown): string;
   notesFor(notesFile: unknown, version: string): { notes?: unknown; minimumVersion?: unknown };
+  notesFromCommits(subjects: string[], max?: number): string;
   releaseDate(now?: Date): string;
-  cli(argv: string[], options?: { now?: Date; log?: (line: string) => void }): Manifest | boolean | string;
+  cli(argv: string[], options?: { now?: Date; log?: (line: string) => void; readInput?: () => string }): Manifest | boolean | string;
 };
 /* eslint-enable @typescript-eslint/no-require-imports */
 
@@ -124,8 +125,8 @@ describe('addRelease', () => {
     expect(() => manifest.addRelease(published, release(bad))).toThrow(/isn't major\.minor\.patch/);
   });
 
-  it.each(['', '   ', undefined])('needs notes (%p)', (notes) => {
-    expect(() => manifest.addRelease(published, { ...release('0.3.0'), notes })).toThrow('The release needs notes.');
+  it.each(['', '   ', undefined])('leaves out notes that are empty (%p): the toast then names only the version', (notes) => {
+    expect(manifest.addRelease(published, { ...release('0.3.0'), notes }).releases[0]).not.toHaveProperty('notes');
   });
 
   it('trims the notes', () => {
@@ -304,6 +305,46 @@ describe('the release\'s commit', () => {
   });
 });
 
+describe('notesFromCommits', () => {
+  it('keeps feat, fix and perf commits, each a sentence without its type and issue ids', () => {
+    expect(manifest.notesFromCommits([
+      'feat: review each run for learnings, with a Settings toggle (UA-404)',
+      'ci(desktop): the release version counts itself per stage (UA-426)',
+      'fix(desktop,web): Restart to Update waits for a running import too (UA-420)',
+      'test(desktop): the live check reads the whole value (UA-421)',
+      'perf(desktop)!: the import reads each file once.',
+    ])).toBe('Review each run for learnings, with a Settings toggle. Restart to Update waits for a running import too. The import reads each file once.');
+  });
+
+  it('leaves out tests, CI, docs, chores, refactors and subjects with no type', () => {
+    expect(manifest.notesFromCommits([
+      'test(desktop): OpenCode tests hold on a busy Mac (UA-417)',
+      'ci: Desktop app CI runs on Intel',
+      'docs(desktop): a released target keeps its name',
+      'chore(desktop): version 0.2.1',
+      'refactor(desktop): one place for paths',
+      'Merge pull request #557 from GenFlowly/development',
+      'feature: not a conventional type',
+    ])).toBe('');
+  });
+
+  it('removes every list of issue ids, keeping other parentheses', () => {
+    expect(manifest.notesFromCommits(['feat(web): the landing page follows the chosen boards (UA-409, UA-411, UA-412) (P2-7)']))
+      .toBe('The landing page follows the chosen boards.');
+    expect(manifest.notesFromCommits(['fix: Settings (in the app menu) opens in place (UA-12)'])).toBe('Settings (in the app menu) opens in place.');
+  });
+
+  it('takes the newest three, once each', () => {
+    const subjects = ['fix: a', 'fix: a.', 'feat: b', 'fix: c', 'fix: d'];
+    expect(manifest.notesFromCommits(subjects)).toBe('A. B. C.');
+    expect(manifest.notesFromCommits(subjects, 1)).toBe('A.');
+  });
+
+  it('skips a subject that is only its type and ids', () => {
+    expect(manifest.notesFromCommits(['fix: (UA-1)', 'fix:   ', 'fix: real'])).toBe('Real.');
+  });
+});
+
 describe('releaseDate', () => {
   it('is UTC to the second', () => {
     expect(manifest.releaseDate(new Date('2026-12-22T10:00:00.123Z'))).toBe('2026-12-22T10:00:00Z');
@@ -393,16 +434,33 @@ describe('the command line', () => {
     expect(lines.pop()).toBe('');
   });
 
-  it('stores the commit, and falls back from given notes to the file\'s entry to the default', () => {
+  it('stores the commit, and takes the given notes, else the file\'s entry, else the commits\', else none', () => {
     const notesFile = path.join(dir, 'release-notes.json');
     fs.writeFileSync(notesFile, JSON.stringify({ '0.2.2': { notes: 'From the file.' } }));
     const out = path.join(dir, 'out.json');
-    add(...fields('0.2.2', ''), '--commit', '8cd7b7cb', '--notes-file', notesFile, '--out', out);
+    add(...fields('0.2.2', ''), '--commit', '8cd7b7cb', '--notes-file', notesFile, '--commit-notes', 'From the commits.', '--out', out);
     expect(read(out).releases[0]).toMatchObject({ version: '0.2.2', commit: '8cd7b7cb', notes: 'From the file.' });
-    add(...fields('0.2.3', ''), '--notes-file', notesFile, '--out', out);
-    expect(read(out).releases[0].notes).toBe('Unbiase Code 0.2.3.');
-    add(...fields('0.2.4', 'Given.'), '--notes-file', notesFile, '--out', out);
+    add(...fields('0.2.3', ''), '--notes-file', notesFile, '--commit-notes', 'From the commits.', '--out', out);
+    expect(read(out).releases[0].notes).toBe('From the commits.');
+    add(...fields('0.2.4', ''), '--notes-file', notesFile, '--commit-notes', '', '--out', out);
+    expect(read(out).releases[0]).not.toHaveProperty('notes');
+    add(...fields('0.2.5', 'Given.'), '--notes-file', notesFile, '--commit-notes', 'From the commits.', '--out', out);
     expect(read(out).releases[0].notes).toBe('Given.');
+  });
+
+  it('commit-notes: makes the notes from the subjects on standard input', () => {
+    const input = 'feat: review each run for learnings (UA-404)\nci(desktop): counts itself (UA-426)\n\nfix(desktop): OpenCode ends a command (UA-417)\n';
+    expect(manifest.cli(['commit-notes'], { log, readInput: () => input })).toBe('Review each run for learnings. OpenCode ends a command.');
+    expect(manifest.cli(['commit-notes'], { log, readInput: () => 'test: x\n' })).toBe('');
+    expect(lines).toEqual(['Review each run for learnings. OpenCode ends a command.', '']);
+    expect(() => manifest.cli(['commit-notes', '--in', 'x'], { log, readInput: () => '' })).toThrow('Unknown option --in');
+  });
+
+  it('commit-notes runs as a script, reading git log\'s lines from a pipe', () => {
+    const script = path.join(__dirname, '..', 'scripts', 'manifest.js');
+    const run = spawnSync(process.execPath, [script, 'commit-notes'], { input: 'fix(desktop): the toast names the version once (UA-433)\ndocs: x\n', encoding: 'utf8' });
+    expect(run.status).toBe(0);
+    expect(run.stdout).toBe('The toast names the version once.\n');
   });
 
   it('says so when --in is not JSON', () => {
@@ -430,10 +488,10 @@ describe('the command line', () => {
       expect(read(out)).toMatchObject({ minimumVersion: '0.1.0', releases: [{ notes: 'By hand.' }] });
     });
 
-    it('takes the default note for a version it doesn\'t list', () => {
+    it('gives no notes for a version it doesn\'t list, with no commits\' notes', () => {
       const out = path.join(dir, 'new.json');
       add('--out', out, ...fields('0.2.1', ''), '--notes-file', notesFile);
-      expect(read(out).releases[0].notes).toBe('Unbiase Code 0.2.1.');
+      expect(read(out).releases[0]).not.toHaveProperty('notes');
     });
   });
 

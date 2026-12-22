@@ -10,9 +10,10 @@ name: Desktop app release
 # main (a merged development → main PR) releases to production. The version counts itself: one
 # patch above the stage's newest release, or desktop-app/package.json's version when the stage has
 # none or is below it (so a minor or major bump there still takes effect); the build is stamped
-# with it. The notes are the subjects of the commits since the stage's previous release, unless
-# release-notes.json has an entry for the version or the run gives its own. A run from the Actions
-# tab picks its stage, and can release again after a failure.
+# with it. The notes are the run's own, else release-notes.json's entry for the version, else the
+# feat, fix and perf commits since the stage's previous release without their issue ids; with none,
+# the release has no notes. A run from the Actions tab picks its stage, and can release again after
+# a failure.
 #
 # Secrets (organization secrets, named like the iOS release's):
 #   MAC_DEVELOPER_ID_CERT_P12        the "Developer ID Application" certificate and key, .p12, base64
@@ -35,7 +36,7 @@ on:
         options: [production, development]
         default: production
       notes:
-        description: What's new, in a sentence or two. The update toast shows it. Empty takes the commits since the last release, or the version's entry in desktop-app/release-notes.json.
+        description: What's new, in a sentence or two. The update toast shows it. Empty takes the version's entry in desktop-app/release-notes.json, else the feat and fix commits since the last release.
         type: string
         required: false
         default: ''
@@ -77,6 +78,7 @@ jobs:
       dmg: ${{ steps.check.outputs.dmg }}
       bucket: ${{ steps.check.outputs.bucket }}
       notes: ${{ steps.check.outputs.notes }}
+      commit_notes: ${{ steps.check.outputs.commit_notes }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -123,19 +125,17 @@ jobs:
           ZIP="$(VERSION="$VERSION" node -p "require('./scripts/release.js').releaseFiles(process.env.VERSION, process.env.TARGET).zip")"
           DMG="$(VERSION="$VERSION" node -p "require('./scripts/release.js').releaseFiles(process.env.VERSION, process.env.TARGET).dmg")"
 
-          # Notes given to the run win; else the subjects of the desktop-app commits since the stage's
-          # previous release, on one line; else manifest.js takes release-notes.json's entry or the default.
-          if [ -z "$NOTES" ]; then
-            PREVIOUS="$(node scripts/manifest.js last-commit --in "$RUNNER_TEMP/releases.json")"
-            if [ -n "$PREVIOUS" ] && git cat-file -e "$PREVIOUS^{commit}" 2>/dev/null; then
-              NOTES="$(git log --no-merges --format=%s "$PREVIOUS..HEAD" -- . \
-                | sed -E 's/^[a-z]+(\([^)]*\))?!?: //; s/\.+$//; s/^(.)/\U\1/' | head -6 | paste -sd '|' - | sed 's/|/. /g')"
-              if [ -n "$NOTES" ]; then NOTES="$NOTES."; fi
-            fi
+          # The notes: the run's own; else release-notes.json's entry for the version; else the feat,
+          # fix and perf commits to desktop-app since the stage's previous release (manifest.js
+          # commit-notes); else none, and the toast names only the version.
+          COMMIT_NOTES=""
+          PREVIOUS="$(node scripts/manifest.js last-commit --in "$RUNNER_TEMP/releases.json")"
+          if [ -n "$PREVIOUS" ] && git cat-file -e "$PREVIOUS^{commit}" 2>/dev/null; then
+            COMMIT_NOTES="$(git log --no-merges --format=%s "$PREVIOUS..HEAD" -- . | node scripts/manifest.js commit-notes)"
           fi
           node scripts/manifest.js add --in "$RUNNER_TEMP/releases.json" --dry-run \
             --version "$VERSION" --build "$BUILD_NUMBER" --commit "$GITHUB_SHA" --notes "$NOTES" --minimum "$MINIMUM_VERSION" \
-            --notes-file release-notes.json --zip "$VERSION/$ZIP" --dmg "$VERSION/$DMG"
+            --notes-file release-notes.json --commit-notes "$COMMIT_NOTES" --zip "$VERSION/$ZIP" --dmg "$VERSION/$DMG"
           {
             echo "release=true"
             echo "version=$VERSION"
@@ -143,6 +143,7 @@ jobs:
             echo "dmg=$DMG"
             echo "bucket=$BUCKET"
             echo "notes=$NOTES"
+            echo "commit_notes=$COMMIT_NOTES"
           } >> "$GITHUB_OUTPUT"
 
   release:
@@ -162,6 +163,7 @@ jobs:
       DMG: ${{ needs.check.outputs.dmg }}
       BUCKET: ${{ needs.check.outputs.bucket }}
       NOTES: ${{ needs.check.outputs.notes }}
+      COMMIT_NOTES: ${{ needs.check.outputs.commit_notes }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -247,7 +249,7 @@ jobs:
           fi
           node scripts/manifest.js add --in "$RUNNER_TEMP/releases.json" --out "$RUNNER_TEMP/releases.new.json" \
             --version "$VERSION" --build "$BUILD_NUMBER" --commit "$GITHUB_SHA" --notes "$NOTES" --minimum "$MINIMUM_VERSION" \
-            --notes-file release-notes.json --zip "$VERSION/$ZIP" --dmg "$VERSION/$DMG"
+            --notes-file release-notes.json --commit-notes "$COMMIT_NOTES" --zip "$VERSION/$ZIP" --dmg "$VERSION/$DMG"
           aws s3 cp "$RUNNER_TEMP/releases.new.json" "s3://$BUCKET/releases.json" \
             --content-type application/json --cache-control no-cache --only-show-errors
           echo "Released $VERSION to $TARGET: s3://$BUCKET/$VERSION/ and releases.json."
