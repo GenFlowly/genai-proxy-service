@@ -120,9 +120,9 @@ enum AuditFilter {
     /// Lines the web cuts with an ellipsis at the default text size, which wrap whole above it
     /// (`webLineLimit`).
     static let webTruncatedLines: Set<String> = ["thinking-step-head"]
-    /// Text the audit reports as clipped at the default size for a reason not yet found, by the
-    /// words it shows (the walk runs in English), each with its issue in the rule's comment.
-    static let unexplainedClipping: Set<String> = ["TIME"]
+    /// Text the audit reports as clipped at the default size though it shows whole, by the words
+    /// it shows (the walk runs in English), each with its evidence in the rule's comment.
+    static let misreadClipping: Set<String> = ["TIME"]
 
     /// One of the trailing editor's own elements: the same text in the same place.
     static func isTrailingEditorElement(_ finding: AuditFinding, in scene: AuditScene) -> Bool {
@@ -243,10 +243,10 @@ enum AuditFilter {
         // identifier inside the tile's one element), reported as clipped in light and dark though it
         // shows whole in every configuration, while STEPS, SOURCES and SEARCHES, the same
         // component, pass. Ruled out: room (1pt more, or the tile's full width), its place on
-        // screen (200pt lower), the header or the composer over it, and the string. The cause is
-        // not found yet (UA-425); at AX XXXL the label is checked as any other.
+        // screen (200pt lower), the header or the composer over it, and the string. The audit is
+        // wrong about it (UA-425); at AX XXXL the label is checked as any other.
         if finding.kind == .textClipped, scene.atDefaultTextSize, finding.identifier.isEmpty,
-           unexplainedClipping.contains(finding.label) { return true }
+           misreadClipping.contains(finding.label) { return true }
         // System bar buttons keep a fixed size and offer the Large Content Viewer instead.
         if finding.kind == .dynamicType, scene.navigationBar != .zero, scene.navigationBar.contains(frame) { return true }
         // The system keyboard and its prediction bar.

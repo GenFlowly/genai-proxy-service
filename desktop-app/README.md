@@ -113,7 +113,11 @@ Unbiase Code ships outside the Mac App Store, as a DMG signed with our Developer
 
 1. **Push to development:** every push that touches `desktop-app/` makes the "Desktop app release" workflow release to development. The version counts itself: one patch above development's newest release, or `package.json`'s `version` when development has none or is below it. The build is stamped with it, so it is the app's `CFBundleShortVersionString` and the `GenflowlyDesktop/<version>` in its user agent.
 2. **Merge to main:** the same workflow releases to production when the development → main PR merges, counting production's own patches the same way. A run by hand from the Actions tab picks its stage and releases again after a failure.
-3. **What's new:** the update toast shows the subjects of the commits since the stage's previous release (the manifest records each release's commit). To say it better, or to require an update, add the coming version to `release-notes.json` with `notes` and `minimumVersion` (apps below it must update; left out, the minimum stays as it was); a run by hand's `notes` and `minimum_version` inputs win over everything.
+3. **What's new:** the update toast shows the release's notes after "Unbiase Code <version> is available." They are, first to last:
+   - a run by hand's `notes` input (its `minimum_version` likewise wins over everything);
+   - the coming version's entry in `release-notes.json`, with `notes` and `minimumVersion` (apps below it must update; left out, the minimum stays as it was). This is how a release that merges to main gets notes written for people;
+   - the `feat`, `fix` and `perf` commits to `desktop-app/` since the stage's previous release, at most three, each without its type and issue ids (`manifest.js` `notesFromCommits`; the manifest records each release's commit). Tests, CI, docs and chores are left out;
+   - none: the toast then says only "Unbiase Code <version> is available."
 4. **A bigger step:** raise `minor` or `major` in `package.json`; the next release takes that version on each stage.
 
 A minimum above the version, or a manifest in the bucket that doesn't parse, stops the run at its first job, on Linux, before a Mac is taken. Otherwise it builds, signs, notarizes and checks the app, keeps the DMG and the ZIP as the run's artifact, and publishes to that stage's desktop releases bucket (`DesktopReleasesBucketName`, an output of the S3 stack):

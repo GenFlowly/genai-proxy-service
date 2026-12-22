@@ -8,21 +8,25 @@
  *
  * Newest release first. Versions are major.minor.patch, compared number by number. minimumVersion
  * is optional: apps below it must update. `commit` is what the release was built from; the next
- * release's notes are the commits since it.
+ * release's notes are the commits since it. `notes` is left out when there are none, and the
+ * update toast then names only the version.
  *
  *   node scripts/manifest.js next [--in releases.json] --floor <package.json's version>
  *   node scripts/manifest.js last-commit [--in releases.json]
  *   node scripts/manifest.js add [--in releases.json] [--out new.json | --dry-run]
  *     --version 0.2.1 --build 57 [--commit <sha>] [--notes "…"] [--minimum 0.2.0] [--notes-file release-notes.json]
- *     --zip <key> --dmg <key> [--pub-date <ISO>]
+ *     [--commit-notes "…"] --zip <key> --dmg <key> [--pub-date <ISO>]
  *   node scripts/manifest.js released [--in releases.json] --version 0.2.1
+ *   git log --format=%s <last commit>..HEAD -- . | node scripts/manifest.js commit-notes
  *
  * --in may name a file that doesn't exist: the first release. `next` prints the version to release:
  * one patch above the stage's newest release, or --floor when the stage has none or is below it, so
  * a bump of package.json's minor or major still takes effect. `last-commit` prints the current
  * release's commit, or nothing. --dry-run checks and writes nothing. Notes and a minimum left empty
- * come from the version's entry in --notes-file; notes still empty are "Unbiase Code <version>.".
- * `released` prints true when the manifest already lists the version, else false.
+ * come from the version's entry in --notes-file; notes still empty are --commit-notes (what
+ * commit-notes printed), and else none. Written notes win over the commits. `released` prints true
+ * when the manifest already lists the version, else false. `commit-notes` turns the commit subjects
+ * it reads, newest first, into notes (see notesFromCommits), and prints nothing when none qualify.
  */
 const fs = require('fs');
 
@@ -69,8 +73,8 @@ function required(value, what) {
 
 /**
  * The manifest with one more release, newest first. `manifest` is the current one, or null for the
- * first release. `minimumVersion` empty or left out keeps the current minimum. Throws when the
- * version is malformed, already released or not above the newest release, when the notes are empty,
+ * first release. Empty notes are left out. `minimumVersion` empty or left out keeps the current
+ * minimum. Throws when the version is malformed, already released or not above the newest release,
  * or when the minimum is malformed or above the new version.
  */
 function addRelease(manifest, release, { minimumVersion } = {}) {
@@ -90,12 +94,13 @@ function addRelease(manifest, release, { minimumVersion } = {}) {
   if (typeof pubDate !== 'string' || Number.isNaN(Date.parse(pubDate))) throw new Error(`The release date "${pubDate}" isn't a date.`);
   const sha = typeof commit === 'string' ? commit.trim().toLowerCase() : '';
   if (sha && !COMMIT.test(sha)) throw new Error(`The commit "${commit}" isn't a git SHA.`);
+  const text = typeof notes === 'string' ? notes.trim() : '';
   const entry = {
     version,
     build: buildNumber,
     pubDate,
     ...(sha ? { commit: sha } : {}),
-    notes: required(notes, 'notes'),
+    ...(text ? { notes: text } : {}),
     zip: required(zip, 'the ZIP\'s key'),
     dmg: required(dmg, 'the DMG\'s key'),
   };
@@ -167,6 +172,30 @@ function notesFor(notesFile, version) {
   return { notes: entry.notes, minimumVersion: entry.minimumVersion };
 }
 
+/** A commit subject whose change people would notice: `feat`, `fix` or `perf`, any scope. */
+const USER_FACING = /^(?:feat|fix|perf)(?:\([^)]*\))?!?:\s*/;
+/** A list of Linear issue ids in parentheses, as subjects end: " (UA-404)", " (UA-409, UA-411)". */
+const ISSUE_IDS = /\s*\((?:[A-Z][A-Z0-9]*-\d+)(?:\s*,\s*[A-Z][A-Z0-9]*-\d+)*\)/g;
+
+/**
+ * Release notes from commit subjects, newest first: only the `feat`, `fix` and `perf` ones, each
+ * without its type and issue ids, as a sentence; at most `max`. Tests, CI, docs and chores aren't
+ * news to the person updating. Empty when none qualify.
+ */
+function notesFromCommits(subjects, max = 3) {
+  const lines = [];
+  for (const subject of subjects) {
+    if (lines.length >= max) break;
+    const match = USER_FACING.exec(subject.trim());
+    if (!match) continue;
+    const text = subject.trim().slice(match[0].length).replace(ISSUE_IDS, '').trim().replace(/[.\s]+$/, '');
+    if (!text) continue;
+    const line = `${text[0].toUpperCase()}${text.slice(1)}.`;
+    if (!lines.includes(line)) lines.push(line);
+  }
+  return lines.join(' ');
+}
+
 function readJson(file) {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -203,26 +232,34 @@ function parseArgs(argv) {
 }
 
 const KNOWN = {
-  add: ['in', 'out', 'version', 'build', 'commit', 'notes', 'minimum', 'notes-file', 'zip', 'dmg', 'pub-date', 'dryRun'],
+  add: ['in', 'out', 'version', 'build', 'commit', 'notes', 'minimum', 'notes-file', 'commit-notes', 'zip', 'dmg', 'pub-date', 'dryRun'],
   released: ['in', 'version'],
   next: ['in', 'floor'],
   'last-commit': ['in'],
+  'commit-notes': [],
 };
-const USAGE = 'Usage: node scripts/manifest.js add [--in old.json] (--out new.json | --dry-run) --version … --build … [--commit …] [--notes …] [--minimum …] [--notes-file …] --zip … --dmg …\n'
+const USAGE = 'Usage: node scripts/manifest.js add [--in old.json] (--out new.json | --dry-run) --version … --build … [--commit …] [--notes …] [--minimum …] [--notes-file …] [--commit-notes …] --zip … --dmg …\n'
   + '       node scripts/manifest.js released [--in releases.json] --version …\n'
   + '       node scripts/manifest.js next [--in releases.json] --floor …\n'
-  + '       node scripts/manifest.js last-commit [--in releases.json]';
+  + '       node scripts/manifest.js last-commit [--in releases.json]\n'
+  + '       git log --format=%s … | node scripts/manifest.js commit-notes';
 
 /**
  * The CLI; `add` returns the new manifest, `released` whether the version is listed, `next` the
- * version to release, `last-commit` the current release's commit.
+ * version to release, `last-commit` the current release's commit, `commit-notes` the notes made
+ * from the commit subjects on standard input.
  */
-function cli(argv, { now = new Date(), log = console.log } = {}) {
+function cli(argv, { now = new Date(), log = console.log, readInput = () => fs.readFileSync(0, 'utf8') } = {}) {
   const { command, options } = parseArgs(argv);
   if (!Object.prototype.hasOwnProperty.call(KNOWN, command)) throw new Error(USAGE);
   const unknown = Object.keys(options).filter((name) => !KNOWN[command].includes(name));
   if (unknown.length) throw new Error(`Unknown option ${unknown.map((name) => `--${name}`).join(', ')}.`);
 
+  if (command === 'commit-notes') {
+    const notes = notesFromCommits(readInput().split('\n').filter((line) => line.trim()));
+    log(notes);
+    return notes;
+  }
   const current = options.in && fs.existsSync(options.in) ? readJson(options.in) : null;
   if (command === 'released') {
     const released = isReleased(current, options.version);
@@ -242,7 +279,7 @@ function cli(argv, { now = new Date(), log = console.log } = {}) {
   if (!options.out && !options.dryRun) throw new Error('Give --out new.json, or --dry-run.');
 
   const fromFile = options['notes-file'] ? notesFor(readJson(options['notes-file']), options.version) : {};
-  const notes = given(options.notes) ? options.notes : given(fromFile.notes) ? fromFile.notes : `Unbiase Code ${options.version}.`;
+  const notes = [options.notes, fromFile.notes, options['commit-notes']].find(given) ?? '';
   const next = addRelease(current, {
     version: options.version,
     build: options.build,
@@ -264,7 +301,7 @@ function cli(argv, { now = new Date(), log = console.log } = {}) {
   return next;
 }
 
-module.exports = { compareVersions, isVersion, addRelease, isReleased, nextVersion, lastCommit, notesFor, releaseDate, cli };
+module.exports = { compareVersions, isVersion, addRelease, isReleased, nextVersion, lastCommit, notesFor, notesFromCommits, releaseDate, cli };
 
 if (require.main === module) {
   try {
