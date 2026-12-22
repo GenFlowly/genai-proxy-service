@@ -15,6 +15,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 
@@ -117,7 +118,7 @@ class ConversationTitleGenerationTest {
 
     @Test
     fun `createConversationTitle returns the stored title without generating`() = runBlocking {
-        coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conv, cust, "REACT_APP")
+        stubOwnerAccess()
         coEvery { conversationRepo.getConversationTitle(conv, cust) } returns "Existing Title"
 
         assertEquals("Existing Title", service.createConversationTitle(conv, cust, prompt))
@@ -133,6 +134,38 @@ class ConversationTitleGenerationTest {
         assertEquals("Baking Bread", service.createConversationTitle(conv, cust, prompt))
         coVerify(exactly = 1) { executor.executeWithCustomerKey(any(), any(), any(), any()) }
         coVerify(exactly = 1) { conversationRepo.updateConversationTitle(conv, cust, "Baking Bread") }
+    }
+
+    @Test
+    fun `the customer whose turn started the generation awaits it without an access read`() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        gateGeneration(gate)
+        coEvery { conversationService.getConversationRole(conv, cust) } returns ShareRole.OWNER
+        coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conv, cust, "REACT_APP")
+
+        service.launchTitleGenerationAsync(conv, cust, prompt)
+        val pending = async { service.createConversationTitle(conv, cust, prompt) }
+        delay(50)
+        gate.complete(Unit)
+
+        assertEquals("Baking Bread", pending.await())
+        // The one role read is the generation's own, storing the title.
+        coVerify(exactly = 1) { conversationService.getConversationRole(conv, cust) }
+    }
+
+    @Test
+    fun `someone who can't read the conversation gets no title, not even an in-flight one`() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        gateGeneration(gate)
+        stubOwnerAccess()
+        coEvery { conversationService.getConversationRole(conv, "cust-stranger") } returns null
+
+        service.launchTitleGenerationAsync(conv, cust, prompt)
+        assertFailsWith<ConversationAccessDeniedException> {
+            service.createConversationTitle(conv, "cust-stranger", prompt)
+        }
+        gate.complete(Unit)
+        coVerify(exactly = 1) { executor.executeWithCustomerKey(any(), any(), any(), any()) }
     }
 
     @Test

@@ -61,7 +61,10 @@ class ConversationManagementService(
      * dedupe into a single generation. In-memory is sufficient: deployment is
      * single-instance, and a lost entry only costs one extra generation.
      */
-    private val inFlightTitles = ConcurrentHashMap<String, Deferred<String?>>()
+    private val inFlightTitles = ConcurrentHashMap<String, InFlightTitle>()
+
+    /** A running title generation and the customer whose request started it. */
+    private class InFlightTitle(val customerId: String, val title: Deferred<String?>)
 
     /**
      * Start title generation in the background (fire-and-forget) unless one
@@ -74,18 +77,19 @@ class ConversationManagementService(
         prompt: String,
         instructionName: String? = null
     ): Deferred<String?> {
-        inFlightTitles[conversationId]?.let { return it }
+        inFlightTitles[conversationId]?.let { return it.title }
         // LAZY so the deferred can't complete (and self-deregister) before it
         // has been registered in the map.
         val deferred = appScope.async(start = CoroutineStart.LAZY) {
             generateAndStoreTitle(conversationId, customerId, prompt, instructionName)
         }
-        val existing = inFlightTitles.putIfAbsent(conversationId, deferred)
+        val entry = InFlightTitle(customerId, deferred)
+        val existing = inFlightTitles.putIfAbsent(conversationId, entry)
         if (existing != null) {
             deferred.cancel()
-            return existing
+            return existing.title
         }
-        deferred.invokeOnCompletion { inFlightTitles.remove(conversationId, deferred) }
+        deferred.invokeOnCompletion { inFlightTitles.remove(conversationId, entry) }
         deferred.start()
         return deferred
     }
@@ -96,6 +100,13 @@ class ConversationManagementService(
      * new UI conversations), else returns the stored title, else generates
      * now (old clients, restart mid-generation). Checked in that order — an
      * in-flight job that completes between checks lands in the stored read.
+     *
+     * Only for a caller who may read the conversation (owner, direct share or
+     * PUBLIC, as GET /chat checks); anyone else, like an id with no
+     * conversation, gets ConversationAccessDeniedException. The customer whose
+     * request started the in-flight job skips that read: that request created
+     * the conversation or passed this check, and a just-created conversation's
+     * row can still be missing from the id index the check reads.
      */
     suspend fun createConversationTitle(
         conversationId: String,
@@ -103,8 +114,13 @@ class ConversationManagementService(
         prompt: String,
         instructionName: String? = null
     ): String? {
-        inFlightTitles[conversationId]?.let { inFlight ->
-            return withTimeoutOrNull(TITLE_AWAIT_TIMEOUT_MS) { inFlight.await() }
+        val inFlight = inFlightTitles[conversationId]
+        if (inFlight?.customerId != customerId) {
+            conversationService.getConversationRole(conversationId, customerId)
+                ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
+        }
+        inFlight?.let {
+            return withTimeoutOrNull(TITLE_AWAIT_TIMEOUT_MS) { it.title.await() }
         }
         // Title lives on the OWNER's row (the caller may be a shared editor)
         conversationRepository.getConversationById(conversationId)?.let { owner ->

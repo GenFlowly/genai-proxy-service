@@ -18,6 +18,7 @@ import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import kotlinx.serialization.SerializationException
 import org.slf4j.LoggerFactory
+import com.genflowly.service.ConversationAccessDeniedException
 import com.genflowly.service.ConversationManagementService
 
 private val logger = LoggerFactory.getLogger("CreateConversationTitleRoute")
@@ -31,7 +32,8 @@ fun Route.registerCreateConversationTitleRoutes(
             tags("Conversations")
             summary = "Generate a conversation title"
             description = "Uses AI to generate and store a short title for the conversation based " +
-                    "on the prompt and instruction name."
+                    "on the prompt and instruction name, or returns the one it has. Only for a caller " +
+                    "who can read the conversation."
             request {
                 body<CreateConversationTitleRequest> {
                     description = "Conversation, prompt and instruction context"
@@ -45,6 +47,10 @@ fun Route.registerCreateConversationTitleRoutes(
                 }
                 code(HttpStatusCode.BadRequest) {
                     description = "Malformed request body"
+                    body<ErrorResponse>()
+                }
+                code(HttpStatusCode.Forbidden) {
+                    description = "Caller does not have access to this conversation"
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.InternalServerError) {
@@ -76,6 +82,8 @@ fun Route.registerCreateConversationTitleRoutes(
                     CreateConversationTitleResponse(title = title)
                 )
 
+            } catch (e: ConversationAccessDeniedException) {
+                call.respondMessage(HttpStatusCode.Forbidden, GeneralMessage.ACCESS_DENIED)
             } catch (e: SerializationException) {
                 logger.warn("Malformed CreateConversationTitle request ({})", e.javaClass.simpleName)
                 call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
