@@ -523,6 +523,9 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
         "memory_enabled": bool(state.get("memory_enabled")),
         # Scope and usage-log keys for search_memories (see MemoryContext).
         "memory_context": state.get("memory_context"),
+        # The thread the proxy sent (see ContextWindow): what knowledge search
+        # leaves out and the turns read_conversation_turn can read.
+        "context_window": state.get("context_window"),
         "similarity_threshold": similarity_threshold,
     })
 

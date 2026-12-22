@@ -76,7 +76,7 @@ class AgentTemplateTests(unittest.TestCase):
         _, nodes = _load()
         executor = next(n for n in nodes if n["nodeType"] == "TOOL_EXECUTOR")
         for tool in ("search_knowledge_base", "write_todos", "fs_write",
-                     "fs_read", "fs_list", "spawn_agent"):
+                     "fs_read", "fs_list", "spawn_agent", "read_conversation_turn"):
             self.assertIn(tool, executor["config"]["tools"])
 
     def test_generator_carries_the_harness_config(self):

@@ -16,6 +16,7 @@
     "fs_list",
     "spawn_agent",
     "similarity",
-    "ask_user"
+    "ask_user",
+    "read_conversation_turn"
   ]
 }

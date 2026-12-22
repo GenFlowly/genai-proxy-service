@@ -42,8 +42,9 @@ _ATTACHMENT_KEY_TEMPLATE = "customers/{customer_id}/attachments/{artifact_id}"
 # whose implicit arrival would change the behavior of existing graphs:
 # search_memories exposes learned user memories and additionally requires
 # memory consent (MEMORY_CONSENT_TOOLS below); the agent-harness tools (todos,
-# scratch FS, subagent spawning) are opt-in capabilities an agent graph names,
-# never a behavior an untouched graph silently grows.
+# scratch FS, subagent spawning) and read_conversation_turn are opt-in
+# capabilities an agent graph names, never a behavior an untouched graph
+# silently grows.
 #
 # search_knowledge_base is deliberately NOT here: with the RETRIEVAL graph
 # node gone, the tool is the only knowledge-search path, so every graph with
@@ -58,6 +59,7 @@ _EXPLICIT_ONLY_TOOLS = {
     "spawn_agent",
     "similarity",
     "ask_user",
+    "read_conversation_turn",
 }
 
 # Tools that expose the user's learned memories. Bound only when the request
@@ -90,6 +92,7 @@ def get_registry() -> ToolRegistry:
         from graph.knowledge_tool import SearchKnowledgeBaseTool
         from graph.memory_tool import SearchMemoriesTool
         from graph.ask_user_tool import AskUserTool
+        from graph.conversation_turn_tool import ReadConversationTurnTool
         from graph.similarity_tool import SimilarityTool
         from graph.spawn_tool import SpawnAgentTool
 
@@ -101,6 +104,7 @@ def get_registry() -> ToolRegistry:
         registry.register(SpawnAgentTool())
         registry.register(SimilarityTool())
         registry.register(AskUserTool())
+        registry.register(ReadConversationTurnTool())
         _registry = registry
     return _registry
 

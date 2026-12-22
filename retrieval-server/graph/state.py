@@ -168,6 +168,13 @@ class RetrievalState(TypedDict):
     # none (see graph.entitlements). Gates the tools bound and EPISODIC recall.
     entitlements: Optional[dict]
 
+    # The request's ContextWindow as a dict (conversation_id,
+    # exclude_message_ids, turns, authors, pinned_turn), or None when the run
+    # isn't a conversation turn. Knowledge search leaves the excluded replies
+    # out and scopes "this_conversation" by it; read_conversation_turn
+    # resolves T-numbers through its turns.
+    context_window: Optional[dict]
+
     # Written by the MEMORY node: the rendered "what you know about this user"
     # block (both sections), and its two parts. The response-generating nodes
     # append the CORE part to their persona and send the per-message recalled
