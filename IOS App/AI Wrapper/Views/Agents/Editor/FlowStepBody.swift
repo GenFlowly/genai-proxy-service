@@ -119,6 +119,7 @@ struct ForEachBody: View {
             }
             .accessibilityIdentifier("agent-steps-items-\(id)")
             if form != nil && form?.index == nil { itemFormView }
+            settingLines(config)
             InnerStepList(model: model, flowId: id, chain: FlowModel.chainsOf(graph.node(id)).first ?? [])
             FlowLine {
                 FlowLabel(from.isEmpty ? L("agentEditor.flow.forEachJoin", ["n": (items ?? []).count]) : L("agentEditor.flow.forEachJoinList"))
@@ -138,6 +139,47 @@ struct ForEachBody: View {
 
     private func change(_ patch: [(String, JSONValue?)]) {
         model.change(FlowModel.setFlowConfig(model.graph, id, patch))
+    }
+
+    private func numberSetting(_ config: JSObject, _ key: String, min: Double, max: Double, placeholder: String, label: String) -> some View {
+        let value: Double? = { if case .number? = config[key] { return config.number(key) }; return nil }()
+        return EditorNumberField(value: value, placeholder: placeholder, min: min, max: max, integer: true, width: 64, disabled: model.readOnly, id: "agent-steps-\(key)-\(id)", accessibility: label) { next in
+            change([(key, next.map { .num($0) })])
+        }
+    }
+
+    /// How each branch is named, how many run at a time, how many items the list may have,
+    /// and, for vendor items, how many vendors need a key.
+    @ViewBuilder
+    private func settingLines(_ config: JSObject) -> some View {
+        let label = config.string("label") ?? ""
+        let namesVendors = (items ?? []).contains(where: Self.isVendorItem) || config["minKeyedVendors"] != nil
+        FlowLine {
+            FlowLabel(L("agentEditor.flow.forEachLabel"))
+            BranchLabelField(value: label, readOnly: model.readOnly, testId: "agent-steps-label-input-\(id)") { text in
+                change([("label", text.isEmpty ? nil : .string(text))])
+            }
+            InfoDot(text: L("agentEditor.flow.forEachLabelHint")).frame(height: 30)
+        }
+        .accessibilityIdentifier("agent-steps-label-\(id)")
+        FlowLine {
+            FlowLabel(L("agentEditor.flow.forEachRuns"))
+            numberSetting(config, "maxParallel", min: 1, max: 10, placeholder: "5", label: L("agentEditor.flow.forEachRuns"))
+            FlowLabel(L("agentEditor.flow.forEachAtATime"))
+            numberSetting(config, "maxItems", min: 1, max: 100, placeholder: "20", label: L("agentEditor.flow.forEachItems"))
+            FlowLabel(L("agentEditor.flow.forEachItems"))
+            InfoDot(text: L("agentEditor.flow.forEachLimitsHint")).frame(height: 30)
+        }
+        .accessibilityIdentifier("agent-steps-limits-\(id)")
+        if namesVendors {
+            FlowLine {
+                FlowLabel(L("agentEditor.flow.forEachKeyedVendors"))
+                numberSetting(config, "minKeyedVendors", min: 1, max: 10, placeholder: "", label: L("agentEditor.flow.forEachKeyedVendors"))
+                FlowLabel(L("agentEditor.flow.forEachKeyedVendorsEnd"))
+                InfoDot(text: L("agentEditor.flow.forEachKeyedVendorsHint")).frame(height: 30)
+            }
+            .accessibilityIdentifier("agent-steps-keyed-vendors-\(id)")
+        }
     }
 
     /// Renames the value `from` after `label`, and every step that reads it.
@@ -161,7 +203,16 @@ struct ForEachBody: View {
     private func itemChip(_ index: Int, _ item: JSONValue) -> some View {
         let label = Self.itemLabel(item, vendorLabel: model.vendorLabel)
         return HStack(spacing: 4) {
-            Text(label).webText(13, 500).foregroundStyle(AppTheme.textPrimary).lineLimit(1)
+            if !model.readOnly && Self.editable(item) {
+                Button { startEdit(index, item) } label: {
+                    Text(label).webText(13, 500).foregroundStyle(AppTheme.textPrimary).lineLimit(1)
+                }
+                .buttonStyle(WebPressStyle())
+                .accessibilityLabel(L("agentEditor.flow.editItem", ["name": label]))
+                .accessibilityIdentifier("agent-steps-item-edit-\(id)-\(index)")
+            } else {
+                Text(label).webText(13, 500).foregroundStyle(AppTheme.textPrimary).lineLimit(1)
+            }
             if !model.readOnly {
                 Button {
                     var list = items ?? []
@@ -181,6 +232,28 @@ struct ForEachBody: View {
         .background(AppTheme.surfaceInset, in: Capsule())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("agent-steps-item-\(id)-\(index)")
+    }
+
+    /// An item edited by its name: a plain value, or an object with a name.
+    static func nameOf(_ item: JSONValue) -> String? {
+        switch item {
+        case .string(let text): return text
+        case .number(let text): return text
+        case .object: return JSObject(item)?.string("name")
+        default: return nil
+        }
+    }
+
+    static func editable(_ item: JSONValue) -> Bool { isVendorItem(item) || nameOf(item) != nil }
+
+    private func startEdit(_ index: Int, _ item: JSONValue) {
+        if Self.isVendorItem(item), let object = JSObject(item) {
+            let vendor = object["vendor"].map { $0.string ?? $0.jsStringify } ?? ""
+            form = ItemForm(index: index, vendorMode: true, vendor: vendor, modelName: object["model"].map { $0.string ?? $0.jsStringify } ?? "")
+            Task { await model.models(for: vendor) }
+        } else {
+            form = ItemForm(index: index, vendorMode: false, text: Self.nameOf(item) ?? "")
+        }
     }
 
     @ViewBuilder
@@ -311,6 +384,33 @@ struct ForEachBody: View {
     }
 }
 
+/// "Each branch is named": a template the item's fields fill in; an empty one removes the key.
+struct BranchLabelField: View {
+    let value: String
+    let readOnly: Bool
+    let testId: String
+    let onChange: (String) -> Void
+
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField(L("agentEditor.flow.forEachLabelPlaceholder"), text: $text)
+            .webText(14).padding(.horizontal, 10).frame(minWidth: 200).frame(height: 30)
+            .fixedSize()
+            .textInputAutocapitalization(.never).autocorrectionDisabled()
+            .focused($focused)
+            .disabled(readOnly)
+            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: DSRadius.md))
+            .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(focused ? AppTheme.primary : AppTheme.border, lineWidth: 1))
+            .accessibilityLabel(L("agentEditor.flow.forEachLabel"))
+            .accessibilityIdentifier(testId)
+            .onAppear { text = value }
+            .onChange(of: value) { _, new in if !focused { text = new } }
+            .onChange(of: text) { _, new in if focused, new != value { onChange(new) } }
+    }
+}
+
 // MARK: - Loop
 
 struct LoopBody: View {
@@ -374,12 +474,18 @@ struct LoopBody: View {
         return ["value", "bool", "list_empty"].contains(type) ? type : "value"
     }
 
+    /// The runtime's exit types, as the line reads them.
+    private static let exitTypes = [("value", "agentEditor.flow.loopIs"), ("bool", "agentEditor.flow.loopIsTrue"), ("list_empty", "agentEditor.flow.loopIsEmpty")]
+
     @ViewBuilder
     private func exitTypeControl(_ exitType: String) -> some View {
-        if exitType == "list_empty" {
-            FlowLabel(L("agentEditor.flow.loopIsEmpty"))
+        if model.readOnly {
+            FlowLabel(L(Self.exitTypes.first { $0.0 == exitType }?.1 ?? "agentEditor.flow.loopIs"))
         } else {
-            FlowLabel(L("agentEditor.flow.loopIs"))
+            InlineSelect(value: exitType, options: Self.exitTypes.map { .init(value: $0.0, label: L($0.1)) }, id: "agent-steps-loop-type-\(id)") { type in
+                setExit([("type", .string(type))])
+            }
+            .accessibilityLabel(L("agentEditor.flow.loopExitType"))
         }
     }
 

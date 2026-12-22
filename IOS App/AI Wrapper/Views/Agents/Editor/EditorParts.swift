@@ -215,15 +215,22 @@ struct EditorNumberField: View {
             }
     }
 
-    private func fits(_ number: Double) -> Bool {
+    private func fits(_ number: Double) -> Bool { Self.fits(number, min: min, max: max, integer: integer) }
+
+    /// Whether a typed number is saved as it's typed: in range, and whole when it must be.
+    static func fits(_ number: Double, min: Double, max: Double, integer: Bool) -> Bool {
         number.isFinite && number >= min && number <= max && (!integer || number == number.rounded())
+    }
+
+    /// The number a typed one becomes when the field is left: in range, rounded when whole.
+    static func kept(_ number: Double, min: Double, max: Double, integer: Bool) -> Double {
+        Swift.min(max, Swift.max(min, integer ? GraphCanonical.jsRound(number) : number))
     }
 
     private func leave() {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
         if typed, !trimmed.isEmpty, let number = Self.number(trimmed), number.isFinite {
-            let whole = integer ? GraphCanonical.jsRound(number) : number
-            let kept = Swift.min(max, Swift.max(min, whole))
+            let kept = Self.kept(number, min: min, max: max, integer: integer)
             if kept != value { onChange(kept) }
             text = Self.format(kept)
         } else {

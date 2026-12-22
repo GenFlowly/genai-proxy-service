@@ -24,6 +24,21 @@ nonisolated enum StepToolsSource: Equatable {
     enum BlockedReason: String { case routes, parallel }
 }
 
+/// A tool of the account's own, listed in a step's Tools tab after the built-in ones.
+nonisolated struct OwnToolOption: Equatable {
+    struct Source: Equatable {
+        /// "http" or "mcp".
+        let kind: String
+        let name: String
+    }
+
+    /// The runtime name written to `tools`: an HTTP tool's row name, or `<connector>_<tool>` for MCP.
+    let name: String
+    let label: String
+    var description: String?
+    var source: Source?
+}
+
 /// Why a step can't turn a tool on where it is.
 nonisolated enum ToolUnavailable: String, Equatable {
     case routes, parallel, innerHelpers, innerAskUser
@@ -211,8 +226,83 @@ nonisolated enum StepTools {
 
     /// Turns one switch on or off, keeping every other name in the list.
     static func setTool(_ graph: AgentGraph, _ id: String, _ tool: StepTool, _ on: Bool) -> AgentGraph {
-        let names = names(graph, id).filter { !tool.names.contains($0) }
-        return setNames(graph, id, on ? names + tool.names : names)
+        setToolNames(graph, id, tool.names, on)
+    }
+
+    /// Turns these runtime names on or off together, keeping every other name in the list.
+    static func setToolNames(_ graph: AgentGraph, _ id: String, _ toolNames: [String], _ on: Bool) -> AgentGraph {
+        let names = names(graph, id).filter { !toolNames.contains($0) }
+        return setNames(graph, id, on ? names + toolNames : names)
+    }
+
+    /// Whether the step's tool calls can wait for the person's approval at all.
+    static func stepCanAsk(_ graph: AgentGraph, _ id: String) -> Bool {
+        if ownerOf(graph, id) != nil { return false }
+        if case .blocked = source(graph, id) { return false }
+        return true
+    }
+
+    /// Turns "Ask before using" on or off for these runtime names together.
+    static func setAskBeforeNames(_ graph: AgentGraph, _ id: String, _ toolNames: [String], _ on: Bool) -> AgentGraph {
+        let source = source(graph, id)
+        if case .blocked = source { return graph }
+        let kept = askBeforeNames(graph, id).filter { !toolNames.contains($0) }
+        let askBefore = listOrNil(on ? kept + toolNames : kept)
+        if case .loop(let toolsSteps) = source {
+            return toolsSteps.reduce(graph) { $0.patchingConfig($1, [("ask_before", askBefore)]) }
+        }
+        return graph.patchingConfig(id, [("ask_before", askBefore)])
+    }
+
+    /// Every runtime name a built-in switch turns on.
+    static var builtInNames: [String] { all.flatMap(\.names) }
+
+    /// Own tools as the Tools tab groups them: HTTP tools first, then each MCP connector's.
+    static func ownToolGroups(_ ownTools: [OwnToolOption]) -> [(connector: String?, tools: [OwnToolOption])] {
+        var groups: [(connector: String?, tools: [OwnToolOption])] = []
+        let http = ownTools.filter { $0.source?.kind != "mcp" }
+        if !http.isEmpty { groups.append((nil, http)) }
+        for tool in ownTools where tool.source?.kind == "mcp" {
+            if let index = groups.firstIndex(where: { $0.connector == tool.source?.name }) {
+                groups[index].tools.append(tool)
+            } else {
+                groups.append((tool.source?.name, [tool]))
+            }
+        }
+        return groups
+    }
+
+    /// The names on the list that are neither built in nor one of the account's own tools.
+    static func unavailableToolNames(_ names: [String], _ ownTools: [OwnToolOption]) -> [String] {
+        names.filter { name in !builtInNames.contains(name) && !ownTools.contains { $0.name == name } }
+    }
+
+    /// A limit on the step's tool calls: kept on its loop's Tools step for the answering step
+    /// without a list, else on the step, as the searches per turn are.
+    enum ToolLimit {
+        case searchCap, resultChars
+
+        var loopKey: String { self == .searchCap ? "max_web_searches_hard" : "max_tool_result_chars" }
+        var ownKey: String { self == .searchCap ? "maxWebSearchesHard" : "maxToolResultChars" }
+        var min: Double { self == .searchCap ? 1 : 500 }
+        var max: Double { self == .searchCap ? 20 : 200_000 }
+        var fallback: Int { self == .searchCap ? 5 : 8000 }
+    }
+
+    /// The step's own value for the limit, or nil when it sets none (the runtime's applies).
+    static func toolLimit(_ graph: AgentGraph, _ id: String, _ limit: ToolLimit) -> Double? {
+        if case .blocked = source(graph, id) { return nil }
+        let value = toolSetting(graph, id, ownKey: limit.ownKey, loopKey: limit.loopKey)
+        guard case .number? = value, let number = value?.double, number.isFinite else { return nil }
+        return number
+    }
+
+    /// Sets the limit where the step's tool list lives; nil removes it. A value out of range,
+    /// or not whole, changes nothing.
+    static func setToolLimit(_ graph: AgentGraph, _ id: String, _ limit: ToolLimit, _ value: Double?) -> AgentGraph {
+        if case .blocked = source(graph, id) { return graph }
+        if let value, value != value.rounded() || value < limit.min || value > limit.max { return graph }
+        return setToolSetting(graph, id, ownKey: limit.ownKey, loopKey: limit.loopKey, value.map { .num($0) })
     }
 
     /// The config that holds a tool setting: the step's own, or its loop's first Tools step.

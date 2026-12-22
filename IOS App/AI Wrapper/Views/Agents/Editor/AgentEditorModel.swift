@@ -131,6 +131,8 @@ final class AgentEditorModel: ObservableObject {
     @Published private(set) var instructions: [InstructionOption] = []
     @Published private(set) var helpers: [LibraryHelper] = []
     @Published private(set) var vendorModels: [String: [String]] = [:]
+    /// The account's own tools; nil until they've loaded.
+    @Published private(set) var ownTools: [OwnToolOption]?
     @Published var errorMessage: String?
     @Published private(set) var forking = false
     @Published private(set) var opened = false
@@ -212,6 +214,7 @@ final class AgentEditorModel: ObservableObject {
         self.getToken = getToken
         async let instructionsLoad: Void = loadInstructions()
         async let helpersLoad: Void = loadHelpers()
+        async let ownToolsLoad: Void = loadOwnTools()
         if editable {
             draft.onStale = { [weak self] in Task { await self?.reload() } }
             await draft.load(published: AgentSnapshot(baseline, category: publishedCategory.rawValue), version: publishedVersion, restoreFrom: nil, getToken: getToken)
@@ -223,7 +226,7 @@ final class AgentEditorModel: ObservableObject {
         opened = true
         scheduleCheck()
         if editable { draft.update(AgentSnapshot(graph, category: category.rawValue)) }
-        _ = await (instructionsLoad, helpersLoad)
+        _ = await (instructionsLoad, helpersLoad, ownToolsLoad)
     }
 
     /// The agent as committed now, after a commit or a refused one.
@@ -247,6 +250,14 @@ final class AgentEditorModel: ObservableObject {
     func loadInstructions() async {
         guard let token = try? await getToken(), let list = try? await InstructionService.getCustomerInstructions(token: token) else { return }
         instructions = InstructionOption.options(list.instructions)
+    }
+
+    /// The account's own tools (GET /api/v1/tools), grouped by the connectors' labels; a
+    /// connector list that fails only costs the labels.
+    func loadOwnTools() async {
+        guard let token = try? await getToken(), let tools = try? await ToolsService.listTools(token: token) else { return }
+        let connectors = (try? await ConnectorsService.listConnectors(token: token)) ?? []
+        ownTools = OwnTools.options(tools, connectors)
     }
 
     func loadHelpers() async {

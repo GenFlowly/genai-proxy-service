@@ -169,9 +169,20 @@ struct LlmInstructionPane: View {
         Task { await model.models(for: vendor) }
     }
 
-    @ViewBuilder
+    /// "Runs as a helper": the saved helper the step runs as (its instruction, model and round cap).
     private var helperField: some View {
-        EmptyView()
+        let helperId = config.string("helper") ?? ""
+        let known = model.helpers.contains { $0.id == helperId }
+        let options: [InputSelectWithHint.Option] = [.init(value: "", label: L("agentEditor.llm.noHelper"))]
+            + model.helpers.map { .init(value: $0.id, label: $0.name) }
+            + (helperId.isEmpty || known ? [] : [.init(value: helperId, label: L("agentEditor.llm.helperUnavailable", ["id": helperId]))])
+        return VStack(alignment: .leading, spacing: 6) {
+            InputSelectWithHint(hint: L("agentEditor.llm.runsAsHelper"), placeholder: L("agentEditor.llm.noHelper"), value: helperId, options: options, stacked: true) { value in
+                setConfig([("helper", value.isEmpty ? nil : .string(value))])
+            }
+            .accessibilityIdentifier("agent-steps-llm-\(id)-helper")
+            EditorHint(text: L("agentEditor.llm.runsAsHelperHint"))
+        }
     }
 
     // MARK: Instruction
@@ -385,9 +396,16 @@ struct LlmInstructionPane: View {
         }
     }
 
-    @ViewBuilder
+    /// The exact temperature beside the Creativity presets, from 0 to 2.
     private func temperatureField(_ config: JSObject) -> some View {
-        EmptyView()
+        let value: Double? = { if case .number? = config["temperature"] { return config.number("temperature") }; return nil }()
+        return HStack(spacing: 8) {
+            EditorLabel(L("agentEditor.llm.temperature"), info: L("agentEditor.llm.temperatureHint"))
+            Spacer()
+            EditorNumberField(value: value, min: 0, max: 2, width: 90, id: "agent-steps-llm-\(id)-temperature", accessibility: L("agentEditor.llm.temperature")) { next in
+                setConfig([("temperature", next.map { .num($0) })])
+            }
+        }
     }
 }
 
@@ -622,19 +640,115 @@ struct LlmLoopBox: View {
         return value != 0 && value.isFinite ? Int(value) : graph.maxIterations
     }
 
+    /// The runtime's summarizing point for the answering step's tool rounds.
+    static let compactAfterDefault = 40000
+
+    private func setConfig(_ patch: [(String, JSONValue?)]) {
+        model.change(model.graph.patchingConfig(id, patch))
+    }
+
+    private func number(_ config: JSObject, _ key: String) -> Double? {
+        if case .number? = config[key] { return config.number(key) }
+        return nil
+    }
+
     var body: some View {
-        let rounds = Self.rounds(model.graph, id)
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                WebIcon(name: "refresh-icon", size: 13, color: AppTheme.textMuted)
-                Text(L("agentEditor.llm.loopLine", ["count": rounds])).webText(13, 500).foregroundStyle(AppTheme.textPrimary)
+        let graph = model.graph
+        let config = graph.config(id)
+        let rounds = Self.rounds(graph, id)
+        let line = L("agentEditor.llm.loopLine", ["count": "\u{0}"]).components(separatedBy: "\u{0}")
+        VStack(alignment: .leading, spacing: 8) {
+            FlowLayout(spacing: 6, lineSpacing: 6) {
+                WebIcon(name: "refresh-icon", size: 13, color: AppTheme.textMuted).frame(height: 36)
+                if let before = line.first, !before.isEmpty {
+                    Text(before.trimmingCharacters(in: .whitespaces)).webText(13, 500).foregroundStyle(AppTheme.textPrimary).frame(minHeight: 36)
+                }
+                EditorNumberField(value: number(config, "max_rounds"), placeholder: String(graph.maxIterations), min: 1, max: 100, integer: true, width: 64, id: "agent-steps-llm-\(id)-max-rounds", accessibility: L("agentEditor.llm.maxRounds")) { value in
+                    setConfig([("max_rounds", value.map { .num($0) })])
+                }
+                if line.count > 1, !line[1].isEmpty {
+                    Text(line[1].trimmingCharacters(in: .whitespaces)).webText(13, 500).foregroundStyle(AppTheme.textPrimary).frame(minHeight: 36)
+                }
+                InfoDot(text: L("agentEditor.llm.maxRoundsHint", ["n": graph.maxIterations])).frame(height: 36)
             }
             Text(L("agentEditor.llm.loopExplain", ["count": rounds])).webText(12.5, lineHeight: 17).foregroundStyle(AppTheme.textMuted)
+            if StepTools.isAnsweringStep(graph, id) { budgets(config) }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(AppTheme.surfaceInset.opacity(0.6), in: RoundedRectangle(cornerRadius: DSRadius.md))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("agent-steps-llm-\(id)-loop")
+    }
+
+    /// The answering step's budgets: its tokens per turn, and when and with what model the
+    /// older tool rounds are summarized.
+    private func budgets(_ config: JSObject) -> some View {
+        let vendor = config.object("model_preference")?.string("vendor") ?? ""
+        let models = vendor.isEmpty ? [] : (model.vendorModels[vendor] ?? [])
+        let compactModel = config.string("compaction_model") ?? ""
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                EditorLabel(L("agentEditor.llm.turnTokens"), info: L("agentEditor.llm.turnTokensHint"))
+                Spacer()
+                EditorNumberField(value: number(config, "max_turn_tokens"), min: 0, max: 2_000_000, integer: true, width: 110, id: "agent-steps-llm-\(id)-turn-tokens", accessibility: L("agentEditor.llm.turnTokens")) { value in
+                    setConfig([("max_turn_tokens", value.map { .num($0) })])
+                }
+            }
+            HStack(spacing: 8) {
+                EditorLabel(L("agentEditor.llm.compactAfter"), info: L("agentEditor.llm.compactAfterHint", ["n": Self.compactAfterDefault.formatted(.number.locale(Locale(identifier: "en_US")))]))
+                Spacer()
+                EditorNumberField(value: number(config, "compaction_threshold_tokens"), placeholder: String(Self.compactAfterDefault), min: 1000, max: 1_000_000, integer: true, width: 110, id: "agent-steps-llm-\(id)-compact-after", accessibility: L("agentEditor.llm.compactAfter")) { value in
+                    setConfig([("compaction_threshold_tokens", value.map { .num($0) })])
+                }
+            }
+            HStack(spacing: 8) {
+                EditorLabel(L("agentEditor.llm.compactModel"), info: L("agentEditor.llm.compactModelHint"))
+                Spacer()
+                if !vendor.isEmpty && !models.isEmpty {
+                    InlineSelect(
+                        value: compactModel,
+                        placeholder: L("agentEditor.llm.compactModelDefault"),
+                        options: [.init(value: "", label: L("agentEditor.llm.compactModelDefault"))]
+                            + ((compactModel.isEmpty || models.contains(compactModel)) ? [] : [.init(value: compactModel, label: compactModel)])
+                            + models.map { .init(value: $0, label: $0) },
+                        id: "agent-steps-llm-\(id)-compact-model"
+                    ) { value in setConfig([("compaction_model", value.isEmpty ? nil : .string(value))]) }
+                } else {
+                    CompactModelField(value: compactModel, testId: "agent-steps-llm-\(id)-compact-model") { text in
+                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        setConfig([("compaction_model", trimmed.isEmpty ? nil : .string(trimmed))])
+                    }
+                }
+            }
+        }
+        .padding(.top, 4)
+        .task(id: vendor) { await model.models(for: vendor) }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("agent-steps-llm-\(id)-budgets")
+    }
+}
+
+/// "Summarize with" as a model name, while the step has no vendor to list models for.
+struct CompactModelField: View {
+    let value: String
+    let testId: String
+    let onChange: (String) -> Void
+
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField(L("agentEditor.llm.compactModelDefault"), text: $text)
+            .webText(14).padding(.horizontal, 10).frame(width: 170, height: 34)
+            .textInputAutocapitalization(.never).autocorrectionDisabled()
+            .focused($focused)
+            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: DSRadius.md))
+            .overlay(RoundedRectangle(cornerRadius: DSRadius.md).strokeBorder(focused ? AppTheme.primary : AppTheme.border, lineWidth: 1))
+            .accessibilityLabel(L("agentEditor.llm.compactModel"))
+            .accessibilityIdentifier(testId)
+            .onAppear { text = value }
+            .onChange(of: value) { _, new in if !focused { text = new } }
+            .onChange(of: text) { _, new in if focused { onChange(new) } }
     }
 }

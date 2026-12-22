@@ -109,7 +109,8 @@ nonisolated enum StepSummary {
                 } else {
                     value = exit?["value"].map { $0.string ?? $0.jsStringify } ?? ""
                 }
-                return L("agentEditor.summary.loopUntil", ["key": "{\(key)}", "value": value, "n": passes.map(JSONValue.jsNumber) ?? "?"])
+                let template = exit?.string("type") == "bool" ? "agentEditor.summary.loopTrue" : exit?.string("type") == "list_empty" ? "agentEditor.summary.loopEmpty" : "agentEditor.summary.loopUntil"
+                return L(template, ["key": "{\(key)}", "value": value, "n": passes.map(JSONValue.jsNumber) ?? "?"])
             }
             return L("agentEditor.summary.loop", ["n": passes.map(JSONValue.jsNumber) ?? "1"])
         default:

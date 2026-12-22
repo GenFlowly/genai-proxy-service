@@ -50,9 +50,20 @@ struct LlmResponsePane: View {
         }
     }
 
+    /// "Answers the person", on a top-level step: it's on and fixed on the step that answers.
     @ViewBuilder
     private var answersSwitch: some View {
-        EmptyView()
+        if AnsweringStep.canAnswer(model.graph, id) {
+            let answering = StepTools.isAnsweringStep(model.graph, id)
+            EditorSwitchRow(label: L("agentEditor.llm.answers"), info: L("agentEditor.llm.answersHint"), isOn: answering, disabled: answering, id: "agent-steps-llm-\(id)-answers") { on in
+                guard on else { return }
+                let made = AnsweringStep.make(model.graph, id)
+                model.change(made.graph)
+                for rename in made.renames {
+                    model.renamed(from: rename.from, to: rename.to, label: StepVariables.variableLabel(rename.to, []))
+                }
+            }
+        }
     }
 
     private func setOutputFields(_ fields: [OutputField], _ rename: OutputFieldsEditorView.Rename?) {

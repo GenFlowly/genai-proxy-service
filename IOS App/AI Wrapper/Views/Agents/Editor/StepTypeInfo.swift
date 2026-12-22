@@ -96,6 +96,8 @@ nonisolated enum StepTypeInfo {
                 StepConfigField(key: "max_memories", labelKey: "agentEditor.field.maxMemories", hintKey: "agentEditor.field.maxMemoriesHint", placeholder: "20", min: 1, max: 100),
                 StepConfigField(key: "recall_top_k", labelKey: "agentEditor.field.recallTopK", hintKey: "agentEditor.field.recallTopKHint", placeholder: "4", min: 0, max: 20),
                 StepConfigField(key: "recall_min_score", labelKey: "agentEditor.field.recallMinScore", hintKey: "agentEditor.field.recallMinScoreHint", placeholder: "0.5", min: 0, max: 1, integer: false),
+                StepConfigField(key: "recall_recency_weight", labelKey: "agentEditor.field.recencyWeight", hintKey: "agentEditor.field.recencyWeightHint", placeholder: "0.2", min: 0, max: 5, integer: false),
+                StepConfigField(key: "recall_half_life_days", labelKey: "agentEditor.field.halfLife", hintKey: "agentEditor.field.halfLifeHint", placeholder: "30", min: 0.1, max: 3650, integer: false),
             ]
         default:
             return []

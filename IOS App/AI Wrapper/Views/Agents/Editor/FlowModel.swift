@@ -296,8 +296,8 @@ nonisolated enum FlowModel {
     }
 
     /// Points every step that reads `from` at `to`: its placeholders and the config values
-    /// that name it.
-    static func renameKeyReferences(_ graph: AgentGraph, _ from: String, _ to: String) -> AgentGraph {
+    /// that name it. `only` limits it to some steps.
+    static func renameKeyReferences(_ graph: AgentGraph, _ from: String, _ to: String, only: (String) -> Bool = { _ in true }) -> AgentGraph {
         if from == to { return graph }
         guard let pattern = try? NSRegularExpression(pattern: "\\{" + NSRegularExpression.escapedPattern(for: from) + "(?=[.}])") else { return graph }
         let template = NSRegularExpression.escapedTemplate(for: "{\(to)")
@@ -313,6 +313,7 @@ nonisolated enum FlowModel {
         }
         var next = graph
         next.nodes = graph.nodes.map { node in
+            guard only(node.nodeId) else { return node }
             let config = AgentGraph.config(of: node)
             let rewritten = rewrite(config.json).jsStringify
             if rewritten == config.jsonText { return node }
