@@ -17,7 +17,7 @@ const LOCAL: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Ma
 const AVAILABLE: UpdateState = { kind: 'available', currentVersion: '0.1.0', version: '0.2.0', notes: 'Faster runs.', dismissed: false };
 const SYNC_STATUS: SyncStatus = {
   account: 'cus_1', phase: 'idle', online: true, lastSyncAt: '2026-12-22T10:00:00.000Z', pendingCount: 2, lastError: null, nextRetryAt: null,
-  local: { conversations: 1, agents: 0, jobs: 0, instructions: 0, parts: 0 }, offer: null, detached: false,
+  local: { conversations: 1, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 }, offer: null, detached: false,
 };
 
 const SEARCH_STATUS: SearchStatus = {

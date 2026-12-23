@@ -1,14 +1,21 @@
+import type { Device } from '../connectors/device';
+import { BUILT_IN_TOOL_TYPES } from '../connectors/held';
+import { isSealingKey, seal, type SealingKey } from '../connectors/sealing';
 import type { HostIdentity, HostUser } from '../facade/types';
-import { Unreachable, UpdateRequiredError } from '../runner/api';
+import { ApiReply, Unreachable, UpdateRequiredError } from '../runner/api';
 import type { LogFields } from '../runner/log';
+import type { ConnectorKeys } from '../runner/secrets';
 import { publishedInstructionOf, publishedPartOf } from '../facade/handlers/items';
 import { shownActivity } from '../facade/orchestrator/activity';
 import {
-  BuildStore, Conversation, ID_MAP_REPLY_KEYS, ID_MAPPED_KINDS, IdKind, IdMaps, Job, LOCAL_PARTITION, MAC_CLIENT, Message, Partition, PartitionCounts, PullBatch, PUSHED_TABLES,
-  PushedKey, StoredAgent, StoredItem, syncTableOf,
+  BuildStore, CodingPreference, Conversation, ID_MAP_REPLY_KEYS, ID_MAPPED_KINDS, IdKind, IdMaps, isBundledPreference, Job, LOCAL_PARTITION, LocalMcpServer, MAC_CLIENT, Message, Partition,
+  PartitionCounts, PullBatch, PulledSettings, PUSHED_TABLES, PushedKey, preferenceKey, SETTINGS_TABLES, StoredAgent, StoredConnector, StoredItem, syncKeyOf, syncTableOf,
 } from '../store/buildStore';
 import type { SyncedTable } from '../store/schema';
-import { Clamp, MAX_PULL_LIMIT, MAX_PUSH_BYTES, MAX_ROWS_PER_TABLE, PullPage, PushBody, PushJob, PushReply, PushTombstone, Rejection, SyncClient } from './syncClient';
+import {
+  Clamp, MAX_PULL_LIMIT, MAX_PUSH_BYTES, MAX_ROWS_PER_TABLE, PullPage, PushBody, PushConnector, PushJob, PushLocalServer, PushMacKeys, PushPreference, PushReply, PushTombstone, Rejection,
+  SyncClient,
+} from './syncClient';
 
 /** A local write starts a sync this long after the last one. */
 export const DEBOUNCE_MS = 10_000;
@@ -40,6 +47,8 @@ export interface AttachOffer {
   jobs: number;
   instructions: number;
   parts: number;
+  /** Remote connectors and Mac-run servers. */
+  connectors: number;
 }
 
 export interface SyncStatus {
@@ -54,7 +63,7 @@ export interface SyncStatus {
   lastError: string | null;
   nextRetryAt: string | null;
   /** What the `local` partition holds, not attached to any account. */
-  local: { conversations: number; agents: number; jobs: number; instructions: number; parts: number };
+  local: { conversations: number; agents: number; jobs: number; instructions: number; parts: number; connectors: number };
   offer: AttachOffer | null;
   /** The account is gone from the server; its data here stays until removed. */
   detached: boolean;
@@ -73,9 +82,22 @@ export interface Timers {
   clearTimeout(handle: unknown): void;
 }
 
+/**
+ * This Mac's own part of the settings sync (P-UA-41): which Mac it is, whether it holds a Mac-run
+ * server's secrets (and forgetting them once the server is removed), and its connectors' keys.
+ * Without it the engine syncs the settings rows alone, and no key leaves.
+ */
+export interface ThisMac {
+  device(): Device;
+  holdsSecrets(server: LocalMcpServer): Promise<boolean>;
+  forgetSecrets(serverId: string, names: string[]): Promise<void>;
+  keys: Pick<ConnectorKeys, 'get' | 'has' | 'delete'>;
+}
+
 export interface SyncEngineDeps {
   store: BuildStore;
-  client: Pick<SyncClient, 'push' | 'pull' | 'probe'>;
+  client: Pick<SyncClient, 'push' | 'pull' | 'probe' | 'sealingKey' | 'storeSealed'>;
+  mac?: ThisMac;
   identity: {
     state(): HostIdentity;
     onChange(listener: (identity: HostIdentity) => void): () => void;
@@ -111,6 +133,15 @@ const SERVER_ITEM_ID = /^(PRT|INS)-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0
 /** Per-row refusals that keep the row pending: it goes again after the next pull (a parent, or a part the server doesn't have yet). */
 const REQUEUE_CODES = new Set(['SYNC_UNKNOWN_PARENT', 'SYNC_UNKNOWN_PART']);
 
+/** A runner id as the server takes a Mac's (isRunnerId): lowercase 8-4-4-4-12 hex. */
+const DEVICE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** The longest Mac name the server keeps. */
+const MAX_DEVICE_NAME = 128;
+/** The auth type a connector's key goes up as, the one the pages save it with. */
+const KEY_AUTH_TYPE = 'api_key';
+/** The cloud's answer to a key sealed with a sealing key that isn't the current one: seal it again with the new one. */
+const KEY_SEALING_KEY_CHANGED = 'KEY_SEALING_KEY_CHANGED';
+
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const list = <T>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
 
@@ -129,6 +160,14 @@ interface Batch {
   pushed: PushedKey[];
   /** The kind the batch carries alone, its ids mapped by the reply before anything that names them goes; null for the rest. */
   mapped: IdKind | null;
+  /** The macKeys the batch carries, as the engine remembers what it told the server; null without. */
+  macKeys: string | null;
+}
+
+/** This Mac's macKeys row while it differs from the last one the server took. */
+interface MacKeysDue {
+  row: PushMacKeys;
+  said: string;
 }
 
 /**
@@ -200,6 +239,10 @@ export class SyncEngine {
   private retryTimer: unknown = null;
   private unsubscribe: (() => void)[] = [];
   private pushBytes: number;
+  /** Per partition, the macKeys the server last took from this Mac in this session. */
+  private readonly macKeysSaid = new Map<Partition, string>();
+  /** The keys the cloud refused (KEY_SEALED_INVALID, or any other 4xx): not sent again this session. */
+  private readonly refusedKeys = new Set<string>();
   private readonly statusListeners: ((status: SyncStatus) => void)[] = [];
   private readonly offerListeners: ((offer: AttachOffer) => void)[] = [];
   private readonly timers: Timers;
@@ -255,7 +298,7 @@ export class SyncEngine {
       pendingCount: account ? this.deps.store.pendingCount(account, PUSHED_TABLES) : 0,
       lastError: this.lastError,
       nextRetryAt: this.nextRetryAt,
-      local: { conversations: local.conversations, agents: local.localAgents, jobs: local.jobs, instructions: local.instructions, parts: local.parts },
+      local: { conversations: local.conversations, agents: local.localAgents, jobs: local.jobs, instructions: local.instructions, parts: local.parts, connectors: local.connectors },
       offer: this.offer,
       detached: this.deps.identity.detached(),
     };
@@ -367,10 +410,16 @@ export class SyncEngine {
 
   private raiseOffer(user: HostUser): void {
     const counts = this.deps.store.counts(LOCAL_PARTITION);
-    if (counts.conversations + counts.jobs + counts.localAgents + counts.instructions + counts.parts === 0) return;
-    this.offer = { account: user, conversations: counts.conversations, agents: counts.localAgents, jobs: counts.jobs, instructions: counts.instructions, parts: counts.parts };
-    this.deps.log('attach offered', { conversations: counts.conversations, agents: counts.localAgents, jobs: counts.jobs, instructions: counts.instructions, parts: counts.parts });
+    if (counts.conversations + counts.jobs + counts.localAgents + counts.instructions + counts.parts + counts.connectors === 0) return;
+    this.offer = { account: user, conversations: counts.conversations, agents: counts.localAgents, jobs: counts.jobs, instructions: counts.instructions, parts: counts.parts, connectors: counts.connectors };
+    this.deps.log('attach offered', { conversations: counts.conversations, agents: counts.localAgents, jobs: counts.jobs, instructions: counts.instructions, parts: counts.parts, connectors: counts.connectors });
     for (const listener of this.offerListeners) listener(this.offer);
+  }
+
+  /** A Mac-run server's secret was kept or removed here: which servers this Mac holds every secret of may have changed. */
+  secretsChanged(): void {
+    const partition = this.partition();
+    if (partition) this.storeChanged(partition);
   }
 
   private storeChanged(partition: Partition): void {
@@ -450,8 +499,12 @@ export class SyncEngine {
       const identity = this.deps.identity.state();
       if (identity.mode === 'signedIn') this.deps.store.upsertAccount({ id: partition, kind: 'customer', displayName: identity.user.name });
       const requeued = await this.push(partition);
+      await this.uploadKeys(partition);
       await this.pull(partition);
-      if (requeued) await this.push(partition);
+      if (requeued) {
+        await this.push(partition);
+        await this.uploadKeys(partition);
+      }
       this.attempt = 0;
       this.lastError = null;
       this.deps.store.setSyncState(partition, { lastError: null });
@@ -497,8 +550,10 @@ export class SyncEngine {
   /** Pushes everything pending, batch by batch; true when a row was kept back for the next pull. */
   private async push(partition: Partition): Promise<boolean> {
     const requeued = new Set<string>();
+    const macKeys = await this.macKeysDue(partition);
     for (let pushes = 0; pushes < MAX_PUSHES_PER_RUN; pushes++) {
-      const batch = this.buildBatch(partition, requeued);
+      const due = macKeys && this.macKeysSaid.get(partition) !== macKeys.said ? macKeys : null;
+      const batch = this.buildBatch(partition, requeued, due);
       if (!batch) break;
       const reply = await this.deps.client.push(batch.body);
       if (reply.status === 200) {
@@ -510,6 +565,7 @@ export class SyncEngine {
       if (reply.status === 413) {
         if (batch.pushed.length <= 1) {
           this.refuseRows(partition, batch.pushed, code ?? 'SYNC_TOO_LARGE');
+          if (batch.macKeys) this.macKeysSaid.set(partition, batch.macKeys);
           continue;
         }
         this.pushBytes = Math.max(64 * 1024, Math.floor(this.pushBytes / 2));
@@ -517,7 +573,8 @@ export class SyncEngine {
         continue;
       }
       if (reply.status === 400 && code === 'SYNC_BAD_ID') {
-        const bad = batch.pushed.filter(({ key }) => Object.values(key).some((value) => typeof value === 'string' && !UUID_V4.test(value) && !SERVER_ITEM_ID.test(value) && !String(value).startsWith('bundled:')));
+        const bad = batch.pushed.filter(({ table, key }) => !(SETTINGS_TABLES as readonly SyncedTable[]).includes(table)
+          && Object.values(key).some((value) => typeof value === 'string' && !UUID_V4.test(value) && !SERVER_ITEM_ID.test(value) && !String(value).startsWith('bundled:')));
         if (!bad.length) throw new SyncError(code);
         this.refuseRows(partition, bad, code);
         continue;
@@ -538,8 +595,14 @@ export class SyncEngine {
     this.deps.store.markPushed(partition, rows, {});
   }
 
-  /** The next push: the first kind with an id map that has rows pending, alone (MAPPED_KINDS); else everything else pending, in the server's order and under the caps. */
-  private buildBatch(partition: Partition, requeued: Set<string>): Batch | null {
+  /**
+   * The next push: the first kind with an id map that has rows pending, alone (MAPPED_KINDS); else
+   * everything else pending, in the server's order and under the caps, the settings last. The
+   * server applies a push's settings after the rest, so a preference goes once every chat, project,
+   * connector and Mac-run server it may name is in the same push or already up; this Mac's macKeys
+   * once every Mac-run server is. A bundled agent's preference is this Mac's alone and never goes.
+   */
+  private buildBatch(partition: Partition, requeued: Set<string>, macKeys: MacKeysDue | null): Batch | null {
     const store = this.deps.store;
     const pushed: PushedKey[] = [];
     const body: PushBody = {};
@@ -569,16 +632,29 @@ export class SyncEngine {
         pushed.push({ table: spec.table, key: { id: row.id } });
       }
       (body as Record<string, unknown[]>)[spec.body] = rows;
-      return { body, pushed, mapped: kind };
+      return { body, pushed, mapped: kind, macKeys: null };
     }
 
     const projects = store.pendingProjects(partition);
     const conversations = store.pendingConversations(partition);
+    const connectors = store.pendingConnectors(partition);
+    const servers = store.pendingLocalServers(partition);
+    const allPreferences = store.pendingPreferences(partition);
+    const ownPreferences = allPreferences.filter(isBundledPreference);
+    if (ownPreferences.length) store.clearPending(partition, 'build_coding_preferences', ownPreferences.map((p) => ({ scope: p.scope, id: p.id })));
+    const preferences = allPreferences.filter((p) => !isBundledPreference(p));
+    const gone = (table: PushTombstone['table'], storeTable: SyncedTable, id: string, key: Record<string, string>, deletedAt: string | null) =>
+      ({ row: { table, id, deletedAt: deletedAt! }, key: { table: storeTable, key } });
     const tombstones: { row: PushTombstone; key: PushedKey }[] = [
       ...itemTombstones,
-      ...projects.filter((p) => p.deletedAt).map((p) => ({ row: { table: 'projects' as const, id: p.id, deletedAt: p.deletedAt! }, key: { table: 'build_projects' as SyncedTable, key: { id: p.id } } })),
-      ...conversations.filter((c) => c.deletedAt).map((c) => ({ row: { table: 'conversations' as const, id: c.id, deletedAt: c.deletedAt! }, key: { table: 'build_conversations' as SyncedTable, key: { id: c.id } } })),
+      ...projects.filter((p) => p.deletedAt).map((p) => gone('projects', 'build_projects', p.id, { id: p.id }, p.deletedAt)),
+      ...conversations.filter((c) => c.deletedAt).map((c) => gone('conversations', 'build_conversations', c.id, { id: c.id }, c.deletedAt)),
+      ...connectors.filter((c) => c.deletedAt).map((c) => gone('connectors', 'build_connectors', c.id, { id: c.id }, c.deletedAt)),
+      ...servers.filter((x) => x.deletedAt).map((x) => gone('localMcpServers', 'build_local_mcp_servers', x.id, { id: x.id }, x.deletedAt)),
+      ...preferences.filter((p) => p.deletedAt).map((p) => gone('codingPreferences', 'build_coding_preferences', preferenceKey(p), { scope: p.scope, id: p.id }, p.deletedAt)),
     ];
+    // Whether everything a preference may name went in this push or is up already.
+    let named = ![...requeued].some((key) => key.startsWith('build_conversations:'));
     let rows = 0;
     for (const tombstone of tombstones) {
       if (!fits(tombstone.row, rows)) break;
@@ -587,18 +663,24 @@ export class SyncEngine {
       rows++;
     }
     rows = 0;
-    for (const project of projects.filter((p) => !p.deletedAt)) {
+    for (const project of projects.filter((p) => !p.deletedAt && !requeued.has(`build_projects:${p.id}`))) {
       const row = { id: project.id, name: project.name, createdAt: project.createdAt, updatedAt: project.updatedAt };
-      if (!fits(row, rows)) break;
+      if (!fits(row, rows)) {
+        named = false;
+        break;
+      }
       (body.projects ??= []).push(row);
       pushed.push({ table: 'build_projects', key: { id: project.id } });
       rows++;
     }
     rows = 0;
-    for (const conversation of conversations.filter((c) => !c.deletedAt)) {
+    for (const conversation of conversations.filter((c) => !c.deletedAt && !requeued.has(`build_conversations:${c.id}`))) {
       const row = conversationRow(conversation);
       const pin = { id: conversation.id, pinnedAt: conversation.pinnedAt, updatedAt: conversation.updatedAt };
-      if (!fits([row, pin], rows)) break;
+      if (!fits([row, pin], rows)) {
+        named = false;
+        break;
+      }
       (body.conversations ??= []).push(row);
       (body.pins ??= []).push(pin);
       pushed.push({ table: 'build_conversations', key: { id: conversation.id } });
@@ -645,7 +727,54 @@ export class SyncEngine {
       rows++;
       if (!allEvents) break;
     }
-    return pushed.length ? { body, pushed, mapped: null } : null;
+    rows = 0;
+    for (const connector of connectors.filter((c) => !c.deletedAt)) {
+      const row = connectorRow(connector);
+      if (!fits(row, rows)) {
+        named = false;
+        break;
+      }
+      (body.connectors ??= []).push(row);
+      pushed.push({ table: 'build_connectors', key: { id: connector.id } });
+      rows++;
+    }
+    rows = 0;
+    let serversIn = true;
+    for (const server of servers.filter((s) => !s.deletedAt)) {
+      const row = localServerRow(server);
+      if (!fits(row, rows)) {
+        named = serversIn = false;
+        break;
+      }
+      (body.localMcpServers ??= []).push(row);
+      pushed.push({ table: 'build_local_mcp_servers', key: { id: server.id } });
+      rows++;
+    }
+    const saidKeys = macKeys && serversIn && fits(macKeys.row, 0) ? macKeys : null;
+    if (saidKeys) body.macKeys = [saidKeys.row];
+    rows = 0;
+    for (const preference of named ? preferences.filter((p) => !p.deletedAt) : []) {
+      if (requeued.has(`build_coding_preferences:${preferenceKey(preference)}`)) continue;
+      const row = preferenceRow(preference);
+      if (!fits(row, rows)) break;
+      (body.codingPreferences ??= []).push(row);
+      pushed.push({ table: 'build_coding_preferences', key: { scope: preference.scope, id: preference.id } });
+      rows++;
+    }
+    return pushed.length || saidKeys ? { body, pushed, mapped: null, macKeys: saidKeys?.said ?? null } : null;
+  }
+
+  /** This Mac's macKeys row: the partition's Mac-run servers it holds every secret of; null without a Mac to name. */
+  private async macKeysDue(partition: Partition): Promise<MacKeysDue | null> {
+    const mac = this.deps.mac;
+    if (!mac) return null;
+    const device = mac.device();
+    const deviceName = device.name.trim().slice(0, MAX_DEVICE_NAME).trim();
+    if (!DEVICE_ID.test(device.id) || !deviceName) return null;
+    const held: string[] = [];
+    for (const server of this.deps.store.localServers(partition)) if (await mac.holdsSecrets(server)) held.push(server.id);
+    const row: PushMacKeys = { deviceId: device.id, deviceName, localMcpServers: held.sort() };
+    return { row, said: JSON.stringify(row) };
   }
 
   /** A 200: the refused rows are sorted out, then the rest is marked pushed in one transaction with the id map and the clamps. */
@@ -653,7 +782,13 @@ export class SyncEngine {
     let pushed = batch.pushed;
     const gaps: { jobId: string; expectedSeq: number }[] = [];
     const restored: { kind: 'part' | 'instruction'; id: string }[] = [];
+    const refused: (PushedKey & { code: string })[] = [];
+    if (batch.macKeys) this.macKeysSaid.set(partition, batch.macKeys);
     for (const rejection of list<Rejection>(reply.rejected)) {
+      if (rejection.table === 'macKeys') {
+        this.deps.log('mac keys refused', { code: rejection.code });
+        continue;
+      }
       if (rejection.table === 'tombstones') {
         // A part or instruction the server keeps (someone else's, or a part someone else's instruction places): the account's copy stands, here too.
         const entry = batch.pushed.find((e) => (e.table === 'build_parts' || e.table === 'build_instructions') && e.key.id === rejection.id);
@@ -662,10 +797,13 @@ export class SyncEngine {
         continue;
       }
       const table = syncTableOf(rejection.table);
-      if (!table) continue;
+      const key = table && syncKeyOf(table, rejection.id);
+      if (!table || !key) continue;
       const ofJob = (entry: PushedKey) => (entry.table === 'build_job_events' || entry.table === 'build_job_diffs') && entry.key.job_id === rejection.id;
-      const ofRow = (entry: PushedKey) => (entry.table === table && entry.key.id === rejection.id) || (table === 'build_jobs' && ofJob(entry));
-      if (REQUEUE_CODES.has(rejection.code)) {
+      const ofRow = (entry: PushedKey) => (entry.table === table && Object.entries(key).every(([column, value]) => entry.key[column] === value)) || (table === 'build_jobs' && ofJob(entry));
+      // A chat's preference refused because the chat waits for the next pull itself waits with it.
+      const waits = table === 'build_coding_preferences' && rejection.code === 'CONVERSATION_NOT_FOUND' && key.scope === 'chat' && requeued.has(`build_conversations:${key.id}`);
+      if (REQUEUE_CODES.has(rejection.code) || waits) {
         pushed = pushed.filter((entry) => !ofRow(entry));
         requeued.add(`${table}:${rejection.id}`);
         continue;
@@ -678,6 +816,11 @@ export class SyncEngine {
       }
       // SYNC_FORBIDDEN (a change to an instruction or part this account may not make, design rule 35) and every other refusal clear the mark.
       this.deps.log(rejection.code === 'SYNC_FORBIDDEN' ? 'row forbidden' : 'row refused', { table: rejection.table, code: rejection.code });
+      // A connector, Mac-run server or preference the server won't take stays on this Mac: a later snapshot without it doesn't remove it.
+      if ((SETTINGS_TABLES as readonly SyncedTable[]).includes(table)) {
+        pushed = pushed.filter((entry) => !ofRow(entry));
+        refused.push({ table, key, code: rejection.code });
+      }
     }
     const maps: IdMaps = {};
     for (const kind of ID_MAPPED_KINDS) {
@@ -685,7 +828,9 @@ export class SyncEngine {
       const given = (reply as Record<string, unknown>)[key];
       if (isRecord(given)) maps[key] = Object.fromEntries(Object.entries(given).filter(([, v]) => typeof v === 'string')) as Record<string, string>;
     }
-    this.deps.store.markPushed(partition, pushed, { ...maps, clamped: list<Clamp>(reply.clamped).filter((c) => isRecord(c) && typeof c.updatedAt === 'string') });
+    const connectorIds = isRecord(reply.connectorIds) ? Object.fromEntries(Object.entries(reply.connectorIds).filter(([, v]) => typeof v === 'string')) as Record<string, string> : {};
+    this.deps.store.markPushed(partition, pushed, { ...maps, connectorIds, refused, clamped: list<Clamp>(reply.clamped).filter((c) => isRecord(c) && typeof c.updatedAt === 'string') });
+    if (Object.keys(connectorIds).length) this.deps.log('connectors renamed', { connectors: Object.keys(connectorIds).length });
     for (const item of restored) this.deps.store.restoreDeleted(partition, item.kind, item.id);
     for (const gap of gaps) this.deps.store.markJobEventsPending(partition, gap.jobId, gap.expectedSeq);
     for (const kind of ID_MAPPED_KINDS) {
@@ -696,18 +841,19 @@ export class SyncEngine {
 
   // Pull
 
-  /** Pages the server's changes from the stored cursor (the whole history on the first pull), applying each page as it comes. */
+  /** Pages the server's changes from the stored cursor (the whole history on the first pull), applying each page as it comes, and its settings snapshot when it has one. */
   private async pull(partition: Partition): Promise<void> {
     let since = this.deps.store.syncState(partition)?.cursor ?? null;
     let restarted = false;
     for (;;) {
-      const reply = await this.deps.client.pull(since, MAX_PULL_LIMIT);
+      const reply = await this.deps.client.pull(since, MAX_PULL_LIMIT, this.deps.store.syncState(partition)?.settingsHash ?? null);
       if (reply.status === 200 && isRecord(reply.body)) {
         const page = reply.body as unknown as PullPage;
         const applied = this.deps.store.applyPull(partition, page as PullBatch);
+        const settings = isRecord(page.settings) && typeof page.settings.hash === 'string' ? await this.applySettings(partition, page.settings) : 0;
         since = typeof page.cursor === 'string' ? page.cursor : since;
         this.deps.store.setSyncState(partition, { cursor: since, lastPullAt: new Date(this.now()).toISOString() });
-        const written = Object.values(applied).reduce((a, b) => a + b, 0);
+        const written = Object.values(applied).reduce((a, b) => a + b, 0) + settings;
         if (written) this.emit();
         if (!page.hasMore) return;
         await this.yieldTurn();
@@ -728,6 +874,86 @@ export class SyncEngine {
       if (reply.status >= 500) throw new SyncError(SYNC_CODES.SERVER_ERROR);
       throw new SyncError(code ?? SYNC_CODES.REFUSED);
     }
+  }
+
+  /**
+   * The settings snapshot, then what its removals leave behind on this Mac: the key of a connector
+   * no connector here uses any more (never a built-in tool's), and a removed Mac-run server's
+   * secrets. The hash is kept, so the next pull carries the settings only when they change.
+   */
+  private async applySettings(partition: Partition, settings: PulledSettings): Promise<number> {
+    const applied = this.deps.store.applySettings(partition, settings);
+    this.deps.store.setSyncState(partition, { settingsHash: settings.hash });
+    const mac = this.deps.mac;
+    if (mac) {
+      for (const ref of new Set(applied.removedRefs)) {
+        if (!BUILT_IN_TOOL_TYPES.has(ref) && mac.keys.has(ref) && !this.deps.store.credentialRefInUse(ref)) await mac.keys.delete(ref);
+      }
+      for (const server of applied.removedServers) await mac.forgetSecrets(server.id, server.secretNames);
+    }
+    if (applied.written || applied.removed) this.deps.log('settings pulled', { written: applied.written, removed: applied.removed });
+    return applied.written + applied.removed;
+  }
+
+  // Keys
+
+  /**
+   * After a push, this Mac's keys of the connectors the cloud has without one go up, sealed here
+   * with the cloud's sealing key and bound to the account and the key's name; this Mac keeps its
+   * copy. Only the synced account's own connectors are looked at, so nothing of a partition kept
+   * apart ("Not now") leaves. A key sealed with a key that changed is sealed again once; one the
+   * cloud can't store isn't tried again this session; one the cloud can't take now waits for the
+   * next run.
+   */
+  private async uploadKeys(partition: Partition): Promise<void> {
+    const keys = this.deps.mac?.keys;
+    if (!keys) return;
+    const due = [...new Set(this.deps.store.connectorsWithoutCloudKey(partition).map((c: StoredConnector) => c.credentialRef))]
+      .filter((ref) => !BUILT_IN_TOOL_TYPES.has(ref) && keys.has(ref) && !this.refusedKeys.has(`${partition}\n${ref}`));
+    if (!due.length) return;
+    let sealing = await this.sealingKey();
+    if (!sealing) return;
+    let uploaded = 0;
+    for (const ref of due) {
+      const credentials = await keys.get(ref);
+      if (!credentials || !Object.keys(credentials).length) continue;
+      const send = (key: SealingKey) => this.deps.client.storeSealed({ toolType: ref, authType: KEY_AUTH_TYPE, sealed: seal(credentials, key, partition, ref) });
+      let reply = await send(sealing);
+      if (reply.status === 409 && codeOf(reply) === KEY_SEALING_KEY_CHANGED) {
+        const fresh = await this.sealingKey();
+        if (!fresh) return;
+        sealing = fresh;
+        reply = await send(sealing);
+      }
+      if (reply.status === 200) {
+        this.deps.store.markKeyInCloud(partition, ref);
+        uploaded++;
+        continue;
+      }
+      if (reply.status === 401) {
+        await this.deps.identity.tokenRejected();
+        throw new SyncError(SYNC_CODES.UNAUTHORIZED);
+      }
+      this.deps.log('connector key waits', { status: reply.status, code: codeOf(reply) ?? '' });
+      if (reply.status >= 400 && reply.status < 500) {
+        this.refusedKeys.add(`${partition}\n${ref}`);
+        continue;
+      }
+      break;
+    }
+    if (uploaded) this.deps.log('connector keys sealed to the cloud', { keys: uploaded });
+  }
+
+  /** The cloud's sealing key, or null (logged) when the cloud can't give one now. */
+  private async sealingKey(): Promise<SealingKey | null> {
+    const reply = await this.deps.client.sealingKey();
+    if (reply.status === 200 && isSealingKey(reply.body)) return reply.body;
+    if (reply.status === 401) {
+      await this.deps.identity.tokenRejected();
+      throw new SyncError(SYNC_CODES.UNAUTHORIZED);
+    }
+    this.deps.log('connector keys wait: no sealing key', { status: reply.status, code: codeOf(reply) ?? '' });
+    return null;
   }
 
   // Timers and state
@@ -788,6 +1014,53 @@ function messageRow(message: Message): NonNullable<PushBody['messages']>[number]
     ...(message.instructionId && { instructionId: message.instructionId, instructionVersion: message.instructionVersion }),
   };
 }
+
+/** A connector as a push carries it: an MCP server's headers and approved tools, or a spec's operations with their JSON fields as JSON. */
+function connectorRow(connector: StoredConnector): PushConnector {
+  const base = { id: connector.id, kind: connector.kind, label: connector.label, ref: connector.ref, credentialRef: connector.credentialRef, updatedAt: connector.updatedAt };
+  if (connector.kind === 'mcp') {
+    return { ...base, headers: connector.headers, tools: connector.tools.map((t) => ({ name: t.name, description: t.description ?? '', ...(t.inputSchema && { inputSchema: t.inputSchema }) })) };
+  }
+  return {
+    ...base,
+    operations: connector.operations.filter(isRecord).map((op) => ({
+      name: String(op.name ?? ''),
+      description: typeof op.description === 'string' ? op.description : '',
+      ...jsonField('parameters', op.parameters),
+      ...jsonField('request', op.request),
+      ...jsonField('responseTransform', op.responseTransform),
+    })),
+  };
+}
+
+/** An operation's field, kept as JSON text, as the JSON the server reads; nothing when it is empty. */
+function jsonField(name: string, text: unknown): Record<string, unknown> {
+  if (typeof text !== 'string' || !text.trim()) return {};
+  try {
+    return { [name]: JSON.parse(text) };
+  } catch {
+    return {};
+  }
+}
+
+function localServerRow(server: LocalMcpServer): PushLocalServer {
+  return {
+    id: server.id,
+    name: server.name,
+    command: server.command,
+    args: server.args,
+    secretNames: server.secretNames,
+    tools: server.tools.map((t) => ({ name: t.name, description: t.description ?? null })),
+    toolsReportedAt: server.toolsReportedAt,
+    updatedAt: server.updatedAt,
+  };
+}
+
+function preferenceRow(preference: CodingPreference): PushPreference {
+  return { scope: preference.scope, id: preference.id, level: preference.level, mcpServers: preference.mcpServers.map((s) => ({ kind: s.kind, id: s.id })), updatedAt: preference.updatedAt };
+}
+
+const codeOf = (reply: ApiReply): string | null => (isRecord(reply.body) && typeof reply.body.code === 'string' ? reply.body.code : null);
 
 function latest(a: string | null, b: string | null): string | null {
   if (!a) return b;

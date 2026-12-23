@@ -6,7 +6,7 @@ import { buildRoutes } from '../../src/facade/routes';
 import { HOST_TOKEN_MARKER } from '../../src/facade/types';
 import { knownIdsFrom, wireBuildHandlers } from '../../src/facade/wiring';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
-import { mcpSecrets, MemoryVault } from '../../src/runner/secrets';
+import { connectorKeys, mcpSecrets, MemoryVault } from '../../src/runner/secrets';
 import { SYNC_PATH, SyncClient } from '../../src/sync/syncClient';
 import { buildHandlers } from '../../src/facade/handlers';
 import { call } from '../facade/handlers/fakeRequest';
@@ -21,6 +21,7 @@ import { Harness, harness, synced, USER } from '../sync/harness';
 
 const P = USER.id;
 const SIGNED_IN = { mode: 'signedIn' as const, user: USER };
+const SERVER = `lms_${'d'.repeat(32)}`;
 
 /** The push body's schema (syncClient.ts PushBody): the keys each row may carry. */
 const PUSH_SCHEMA: Record<string, readonly string[]> = {
@@ -33,6 +34,17 @@ const PUSH_SCHEMA: Record<string, readonly string[]> = {
   messages: ['id', 'conversationId', 'role', 'text', 'previousMessageId', 'createdAt', 'aiConfig', 'activityJson', 'instructionId', 'instructionVersion'],
   tombstones: ['table', 'id', 'deletedAt'],
   jobs: ['record', 'events', 'diffChunks'],
+  connectors: ['id', 'kind', 'label', 'ref', 'credentialRef', 'headers', 'tools', 'operations', 'updatedAt'],
+  localMcpServers: ['id', 'name', 'command', 'args', 'secretNames', 'tools', 'toolsReportedAt', 'updatedAt'],
+  macKeys: ['deviceId', 'deviceName', 'localMcpServers'],
+  codingPreferences: ['scope', 'id', 'level', 'mcpServers', 'updatedAt'],
+};
+
+/** The keys of the lists inside a settings row: an MCP connector's tools, a spec's operations, a server's tools, a preference's servers. */
+const NESTED_SCHEMA: Record<string, Record<string, readonly string[]>> = {
+  connectors: { tools: ['name', 'description', 'inputSchema'], operations: ['name', 'description', 'parameters', 'request', 'responseTransform'] },
+  localMcpServers: { tools: ['name', 'description'] },
+  codingPreferences: { mcpServers: ['kind', 'id'] },
 };
 
 /** The keys of a pushed snapshot: an instruction's (InstructionSnapshot) and a part's (PartSnapshot). */
@@ -60,6 +72,14 @@ function outsideSchema(pushes: unknown[]): string[] {
         for (const key of Object.keys(row as object)) if (!allowed.includes(key)) out.push(`push ${i + 1}: ${table}.${key}`);
         if (SNAPSHOT_SCHEMA[table]) {
           for (const key of Object.keys((row as { snapshot: object }).snapshot)) if (!SNAPSHOT_SCHEMA[table].includes(key)) out.push(`push ${i + 1}: ${table}.snapshot.${key}`);
+        }
+        for (const [field, keys] of Object.entries(NESTED_SCHEMA[table] ?? {})) {
+          for (const item of ((row as Record<string, unknown>)[field] as object[] | undefined) ?? []) {
+            for (const key of Object.keys(item)) if (!keys.includes(key)) out.push(`push ${i + 1}: ${table}.${field}.${key}`);
+          }
+        }
+        if (table === 'connectors' && (row as { headers?: Record<string, string> }).headers) {
+          for (const value of Object.values((row as { headers: Record<string, string> }).headers)) if (!value.includes('{{credential.')) out.push(`push ${i + 1}: a connector header with no placeholder`);
         }
         if (table === 'jobs') {
           const job = row as { record: Record<string, unknown>; events: Record<string, unknown>[] };
@@ -102,7 +122,7 @@ describe('what the sync pushes and logs (probe 6)', () => {
   });
 
   it('a push holds no field outside the schema, in any table, with every kind of row pending', async () => {
-    h = await harness({ identity: SIGNED_IN });
+    h = await harness({ identity: SIGNED_IN, mac: true });
     h.store.putAgent(P, { spec: { graphId: 'g', name: 'Fixer', nodes: [], edges: '', entryPoint: 'n', maxIterations: 1, isDefault: false }, origin: 'local' });
     const project = h.store.createProject(P, 'Site');
     const conversation = h.store.createConversation(P, { title: 'Chat', projectId: project.id, agentId: 'bundled:codex' });
@@ -125,6 +145,18 @@ describe('what the sync pushes and logs (probe 6)', () => {
     const ins = (await call(handlers['instructions.draft'], { ...as, method: 'POST', body: { name: 'Analyst', blocks: [{ type: 'text', text: 'Intro.' }, { type: 'part', partId: part.id, version: null }] } })).body as { id: string };
     await call(handlers['versioning.commit'], { ...as, method: 'POST', body: { rev: 1 } }, { type: 'instructions', entityId: ins.id });
     h.store.appendMessage(P, { conversationId: conversation.id, role: 'user', content: 'with it', instructionId: ins.id, instructionVersion: '1' });
+    h.store.putConnector(P, { id: 'github', kind: 'mcp', label: 'GitHub', ref: 'https://api.githubcopilot.com/mcp/', credentialRef: 'GITHUB', headers: { Authorization: 'Bearer {{credential.token}}' }, tools: [{ name: 'search', description: 'Searches.', inputSchema: { type: 'object' } }] });
+    h.store.putConnector(P, { id: 'gone', kind: 'mcp', label: 'Gone', ref: 'https://gone.example/mcp', credentialRef: '', tools: [{ name: 'x', description: '' }] });
+    h.store.deleteConnector(P, 'gone');
+    h.store.putConnector(P, {
+      id: 'api-example-com-openapi-json-1a2b3c4d', kind: 'openapi', label: 'api.example.com', ref: 'https://api.example.com/openapi.json', credentialRef: 'API',
+      operations: [{ name: 'list_issues', description: 'Lists the issues.', parameters: '{"type":"object","properties":{}}', provider: 'http', request: '{"method":"GET","url":"https://api.example.com/v1/issues"}', credentialRef: 'API', responseTransform: '{"mode":"json"}', discoveredTools: '', status: 'active', origin: 'openapi', originRef: 'https://api.example.com/openapi.json', lastDryRunAt: '' }],
+    });
+    h.store.createLocalServer(P, { id: SERVER, name: 'Playwright', command: 'npx', args: ['@playwright/mcp'], secretNames: ['TOKEN'] });
+    h.store.setLocalServerTools(P, SERVER, [{ name: 'click', description: 'Clicks.' }]);
+    h.store.savePreference(P, { scope: 'chat', id: conversation.id, level: 'edit', mcpServers: [{ kind: 'connector', id: 'github' }, { kind: 'local', id: SERVER }] });
+    h.store.savePreference(P, { scope: 'project', id: project.id, level: 'read' });
+    h.store.clearPreference(P, 'project', project.id);
 
     h.engine.start();
     await synced(h);
@@ -134,8 +166,8 @@ describe('what the sync pushes and logs (probe 6)', () => {
     expect(h.server.pushes.length).toBeGreaterThanOrEqual(4);
     expect(outsideSchema(h.server.pushes)).toEqual([]);
     const tables = new Set(h.server.pushes.flatMap((push) => Object.keys(push as object)));
-    expect([...tables].sort()).toEqual(['agents', 'conversations', 'instructions', 'jobs', 'messages', 'parts', 'pins', 'projects', 'tombstones']);
-    expect(h.server.pushes.flatMap((push) => (push as { tombstones?: { table: string }[] }).tombstones ?? []).map((t) => t.table).sort()).toEqual(['conversations', 'parts']);
+    expect([...tables].sort()).toEqual(['agents', 'codingPreferences', 'connectors', 'conversations', 'instructions', 'jobs', 'localMcpServers', 'macKeys', 'messages', 'parts', 'pins', 'projects', 'tombstones']);
+    expect(h.server.pushes.flatMap((push) => (push as { tombstones?: { table: string }[] }).tombstones ?? []).map((t) => t.table).sort()).toEqual(['codingPreferences', 'connectors', 'conversations', 'parts']);
     expect(JSON.stringify(h.server.pushes)).not.toContain('accountId');
     const records = h.server.pushes.flatMap((push) => ((push as { jobs?: { record: Record<string, unknown> }[] }).jobs ?? []).map((entry) => entry.record));
     expect(records[0]).toMatchObject({ jobId: job.id, instructionId: '33333333-3333-4333-8333-333333333333', instructionVersion: '2' });
@@ -155,6 +187,38 @@ describe('what the sync pushes and logs (probe 6)', () => {
     await synced(h);
     expect(h.server.pushes.length).toBeGreaterThan(0);
     expect(scan(dialog, { captures: Object.fromEntries(h.server.pushes.map((push, i) => [`sync push ${i + 1}`, JSON.stringify(push)])) })).toEqual([]);
+  });
+});
+
+describe("a connector's key and a Mac-run server's secrets in the sync (UA-573)", () => {
+  let h: Harness;
+  afterEach(() => h?.cleanup());
+
+  it('no push ever holds a key: the connector keys go up sealed alone, the secrets never, and neither shows in a log', async () => {
+    h = await harness({ identity: SIGNED_IN, mac: true });
+    const keys = plant('connector keys');
+    const secrets = plant('server secrets');
+    await connectorKeys(h.vault).set('GITHUB', { token: keys.token, password: keys.password });
+    await connectorKeys(h.vault).set('API', { api_key: keys.key });
+    await mcpSecrets(h.vault).set(SERVER, 'TOKEN', secrets.token);
+    await h.vault.set('app', 'auth0.refreshToken', secrets.key);
+    h.store.putConnector(P, { id: 'github', kind: 'mcp', label: 'GitHub', ref: 'https://api.githubcopilot.com/mcp/', credentialRef: 'GITHUB', headers: { Authorization: 'Bearer {{credential.token}}' }, tools: [{ name: 'search', description: 'Searches.' }] });
+    h.store.putConnector(P, { id: 'api', kind: 'openapi', label: 'api.example.com', ref: 'https://api.example.com/openapi.json', credentialRef: 'API', operations: [] });
+    h.store.createLocalServer(P, { id: SERVER, name: 'Playwright', command: 'npx', args: [], secretNames: ['TOKEN'] });
+
+    h.engine.start();
+    await synced(h);
+    await h.engine.syncNow();
+
+    expect(h.server.openKey(P, 'GITHUB')).toEqual({ token: keys.token, password: keys.password });
+    expect(h.server.plainKeys).toEqual([]);
+    const captures = {
+      ...Object.fromEntries(h.server.pushes.map((push, i) => [`sync push ${i + 1}`, JSON.stringify(push)])),
+      'stored in the cloud': JSON.stringify([...h.server.toolCredentials.values()]),
+      'engine log': JSON.stringify(h.log.mock.calls),
+      'Build store': JSON.stringify(h.store.raw('select * from build_connectors')) + JSON.stringify(h.store.raw('select * from build_local_mcp_servers')) + JSON.stringify(h.store.raw('select * from build_sync_state')),
+    };
+    expect(scan([keys, secrets], { captures })).toEqual([]);
   });
 });
 

@@ -1,7 +1,13 @@
 import { ApiReply, Unreachable, updateRequired } from '../runner/api';
+import type { PulledSettings } from '../store/buildStore';
+import type { Sealed } from '../connectors/sealing';
 
 /** The server's Build sync routes, under the same sign-in as the runner's. */
 export const SYNC_PATH = '/api/v1/sync/build';
+
+/** Where a connector's key goes up, sealed, and the cloud's key that seals it (P-UA-41). */
+export const TOOL_CREDENTIALS_PATH = '/api/v1/tool-credentials';
+export const SEALING_KEY_PATH = '/api/v1/tool-credentials/sealing-key';
 
 /** The server's route that answers without a token, for the reachability probe. */
 export const PROBE_PATH = '/health';
@@ -36,8 +42,35 @@ export interface PushMessage {
  * frozen}; a part's is {name, text}.
  */
 export interface PushItem { id: string; updatedAt: string; name: string; snapshot: unknown }
-export interface PushTombstone { table: 'conversations' | 'projects' | 'parts' | 'instructions'; id: string; deletedAt: string }
+export interface PushTombstone { table: 'conversations' | 'projects' | 'parts' | 'instructions' | 'connectors' | 'localMcpServers' | 'codingPreferences'; id: string; deletedAt: string }
 export interface PushJob { record: Record<string, unknown> & { jobId: string; status: string }; events: { seq: number; [key: string]: unknown }[]; diffChunks?: string[] }
+
+/** A remote connector (contract v1 "Sync additions"): an MCP server's headers and approved tools, or a spec's operations. Never a key. */
+export interface PushConnector {
+  id: string;
+  kind: 'mcp' | 'openapi';
+  label: string;
+  ref: string;
+  credentialRef: string;
+  headers?: Record<string, string>;
+  tools?: { name: string; description: string; inputSchema?: Record<string, unknown> }[];
+  operations?: { name: string; description: string; parameters?: unknown; request?: unknown; responseTransform?: unknown }[];
+  updatedAt: string;
+}
+/** A Mac-run server: how to start it and its secrets' names, never a value. */
+export interface PushLocalServer {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  secretNames: string[];
+  tools: { name: string; description: string | null }[];
+  toolsReportedAt: string | null;
+  updatedAt: string;
+}
+/** The Mac-run servers this Mac holds every secret of; it replaces what this Mac said before. */
+export interface PushMacKeys { deviceId: string; deviceName: string; localMcpServers: string[] }
+export interface PushPreference { scope: string; id: string; level: string; mcpServers: { kind: string; id: string }[]; updatedAt: string }
 
 /** One push: every table optional, each under the server's caps. */
 export interface PushBody {
@@ -50,6 +83,10 @@ export interface PushBody {
   messages?: PushMessage[];
   tombstones?: PushTombstone[];
   jobs?: PushJob[];
+  connectors?: PushConnector[];
+  localMcpServers?: PushLocalServer[];
+  macKeys?: PushMacKeys[];
+  codingPreferences?: PushPreference[];
 }
 
 export interface Rejection { table: string; id: string; code: string; params?: Record<string, unknown> }
@@ -61,6 +98,8 @@ export interface PushReply {
   partIds?: Record<string, string>;
   instructionIds?: Record<string, string>;
   agentIds?: Record<string, string>;
+  /** A pushed connector's id, to the one the server keeps it under where they differ. */
+  connectorIds?: Record<string, string>;
   rejected?: Rejection[];
   clamped?: Clamp[];
 }
@@ -78,7 +117,12 @@ export interface PullPage {
   /** The account's parts and instructions, latest version each, with the account's role (and a part's creator), and every part an instruction of it places. */
   parts?: unknown[];
   instructions?: unknown[];
+  /** The account's connectors, Mac-run servers and coding preferences whole, when their hash isn't the one this Mac sent. */
+  settings?: PulledSettings;
 }
+
+/** A connector's key going up (POST /tool-credentials): sealed on this Mac, never the key itself. */
+export interface SealedCredentialBody { toolType: string; authType: string; sealed: Sealed }
 
 type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal; redirect?: 'manual' }) =>
   Promise<{ status: number; text(): Promise<string> }>;
@@ -102,7 +146,8 @@ function parseJson(text: string): unknown {
 }
 
 /**
- * The sync engine's calls to our API: a push, a pull page, and a probe of the origin. No token
+ * The sync engine's calls to our API: a push, a pull page, a probe of the origin, and a connector
+ * key's sealed upload with the key that seals it. No token
  * answers 401 without a call; a server that can't be reached throws Unreachable; a 426 for this
  * version throws UpdateRequiredError (the same as the runner's).
  */
@@ -119,10 +164,22 @@ export class SyncClient {
     return this.call('POST', SYNC_PATH, JSON.stringify(body));
   }
 
-  pull(since: string | null, limit = MAX_PULL_LIMIT): Promise<ApiReply> {
+  /** A page from the cursor; `settingsHash` is the snapshot this Mac has, so the page carries the settings only when they changed. */
+  pull(since: string | null, limit = MAX_PULL_LIMIT, settingsHash: string | null = null): Promise<ApiReply> {
     const query = new URLSearchParams({ limit: String(Math.min(limit, MAX_PULL_LIMIT)) });
     if (since) query.set('since', since);
+    if (settingsHash) query.set('settingsHash', settingsHash);
     return this.call('GET', `${SYNC_PATH}?${query}`);
+  }
+
+  /** The cloud's key for sealing a connector's key (never the facade's `{local: true}`). */
+  sealingKey(): Promise<ApiReply> {
+    return this.call('GET', SEALING_KEY_PATH);
+  }
+
+  /** Stores a connector's key in the cloud, sealed. */
+  storeSealed(body: SealedCredentialBody): Promise<ApiReply> {
+    return this.call('POST', TOOL_CREDENTIALS_PATH, JSON.stringify(body));
   }
 
   /** Whether our API origin answers at all: any reply short of a server error. */

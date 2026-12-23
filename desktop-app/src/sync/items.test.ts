@@ -328,10 +328,10 @@ describe('SyncEngine: parts and instructions (UA-549)', () => {
     const offers: unknown[] = [];
     h.engine.onAttachOffer((offer) => offers.push(offer));
     h.engine.start();
-    expect(h.engine.status().local).toEqual({ conversations: 0, agents: 0, jobs: 0, instructions: 1, parts: 1 });
+    expect(h.engine.status().local).toEqual({ conversations: 0, agents: 0, jobs: 0, instructions: 1, parts: 1, connectors: 0 });
     h.identity.set(SIGNED_IN);
     await synced(h);
-    expect(offers).toEqual([{ account: USER, conversations: 0, agents: 0, jobs: 0, instructions: 1, parts: 1 }]);
+    expect(offers).toEqual([{ account: USER, conversations: 0, agents: 0, jobs: 0, instructions: 1, parts: 1, connectors: 0 }]);
     await h.engine.attachLocalData();
     await synced(h);
     expect(h.server.parts.size).toBe(1);

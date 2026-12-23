@@ -568,6 +568,121 @@ describe('the Build store', () => {
     });
   });
 
+  describe('settings sync (UA-573)', () => {
+    const DEEPWIKI = { id: 'deepwiki', kind: 'mcp' as const, label: 'DeepWiki', ref: 'https://mcp.deepwiki.com/mcp', credentialRef: '', tools: [{ name: 'ask_question', description: 'Asks.' }] };
+    const SERVER = `lms_${'c'.repeat(32)}`;
+    const pulled = (id: string, ref: string, updatedAt: string, extra: Record<string, unknown> = {}) => ({ id, kind: 'mcp' as const, label: id, ref, credentialRef: '', tools: [{ name: 't' }], updatedAt, ...extra });
+    const refs = (partition: string) => store.connectors(partition).map((c) => [c.id, c.ref]);
+
+    it('takes a snapshot: rows it names written unless changed here later and not pushed, a removal here kept, rows it lacks removed unless pending or refused', () => {
+      store.putConnector(other, DEEPWIKI);
+      store.putConnector(other, { ...DEEPWIKI, id: 'pending', ref: 'https://pending.example/mcp' });
+      store.putConnector(other, { ...DEEPWIKI, id: 'gone', ref: 'https://gone.example/mcp', credentialRef: 'GONE' });
+      store.putConnector(other, { ...DEEPWIKI, id: 'refused', ref: 'https://refused.example/mcp' });
+      store.putConnector(other, { ...DEEPWIKI, id: 'removed', ref: 'https://removed.example/mcp' });
+      store.markPushed(other, ['deepwiki', 'gone', 'refused', 'removed'].map((id) => ({ table: 'build_connectors', key: { id } })), {
+        refused: [{ table: 'build_connectors', key: { id: 'refused' }, code: 'SYNC_TOOL_NAME_TAKEN' }],
+      });
+      store.deleteConnector(other, 'removed');
+      store.createLocalServer(other, { id: SERVER, name: 'Playwright', command: 'npx', args: [], secretNames: ['TOKEN'] });
+      store.clearPending(other, 'build_local_mcp_servers', [{ id: SERVER }]);
+      store.savePreference(other, { scope: 'agent', id: 'bundled:codex', level: 'edit' });
+      store.clearPending(other, 'build_coding_preferences', [{ scope: 'agent', id: 'bundled:codex' }]);
+      const later = '2027-01-01T00:00:00Z';
+
+      const applied = store.applySettings(other, {
+        hash: 'h1',
+        connectors: [
+          pulled('deepwiki', DEEPWIKI.ref, '2026-01-01T00:00:00Z', { label: 'Older but pushed', cloud: true }),
+          pulled('pending', 'https://pending.example/mcp', '2026-01-01T00:00:00Z', { label: 'Older' }),
+          pulled('removed', 'https://removed.example/mcp', later),
+          pulled('website', 'https://website.example/mcp', later, { credentialRef: 'WEB', cloud: true, headers: { Authorization: 'Bearer {{credential.token}}', n: 1 } }),
+          { id: 'spec-1a2b3c4d', kind: 'openapi', label: 'api.example.com', ref: 'https://api.example.com/openapi.json', credentialRef: 'API', updatedAt: later, cloud: false,
+            operations: [{ name: 'list', description: 'Lists.', parameters: { type: 'object' }, request: { method: 'GET', url: 'https://api.example.com/x' }, responseTransform: null }] },
+        ],
+        localMcpServers: [],
+        codingPreferences: [{ scope: 'chat', id: 'c1', level: 'read', mcpServers: [{ kind: 'connector', id: 'website' }, { kind: 'odd', id: 'x' }], updatedAt: later }],
+      });
+
+      expect(applied).toEqual({ written: 4, removed: 2, removedRefs: ['GONE'], removedServers: [{ id: SERVER, secretNames: ['TOKEN'] }] });
+      expect(store.connector(other, 'deepwiki')).toMatchObject({ label: 'Older but pushed', inCloud: true });
+      expect(store.connector(other, 'pending')).toMatchObject({ label: 'DeepWiki' });
+      expect(store.connector(other, 'removed')).toBeNull();
+      expect(store.connector(other, 'gone')).toBeNull();
+      expect(store.connector(other, 'refused')).not.toBeNull();
+      expect(store.connector(other, 'website')).toMatchObject({ credentialRef: 'WEB', headers: { Authorization: 'Bearer {{credential.token}}' }, inCloud: true, tools: [{ name: 't', description: '' }] });
+      expect(store.connector(other, 'spec-1a2b3c4d')!.operations).toEqual([expect.objectContaining({
+        name: 'list', parameters: '{"type":"object"}', request: '{"method":"GET","url":"https://api.example.com/x"}', responseTransform: '', credentialRef: 'API', originRef: 'https://api.example.com/openapi.json', status: 'active',
+      })]);
+      expect(store.localServer(other, SERVER)).toBeNull();
+      expect(store.preference(other, 'chat', 'c1')).toMatchObject({ level: 'read', mcpServers: [{ kind: 'connector', id: 'website' }], updatedAt: later });
+      expect(store.preference(other, 'agent', 'bundled:codex')).not.toBeNull();
+      expect(store.pendingChanges(other).build_connectors).toEqual([{ id: 'pending' }, { id: 'removed' }]);
+      expect(store.connectorsWithoutCloudKey(other).map((c) => c.id)).toEqual(['spec-1a2b3c4d']);
+      store.markKeyInCloud(other, 'API');
+      expect(store.connectorsWithoutCloudKey(other)).toEqual([]);
+      expect(store.credentialRefInUse('API')).toBe(true);
+      expect(store.credentialRefInUse('GONE')).toBe(false);
+    });
+
+    it('renames connectors all at once as the server named them, a pending one in the way stepping aside, and the preferences follow', () => {
+      store.putConnector(other, { ...DEEPWIKI, id: 'notion', ref: 'https://a.example/mcp' });
+      store.putConnector(other, { ...DEEPWIKI, id: 'notion_2', ref: 'https://b.example/mcp' });
+      store.putConnector(other, { ...DEEPWIKI, id: 'wiki', ref: DEEPWIKI.ref });
+      store.putConnector(other, { ...DEEPWIKI, id: 'deepwiki', ref: DEEPWIKI.ref });
+      store.putConnector(other, { ...DEEPWIKI, id: 'linear', ref: 'https://linear.example/mcp' });
+      store.putConnector(other, { ...DEEPWIKI, id: 'linear_2', ref: 'https://not-yet-pushed.example/mcp' });
+      store.markPushed(other, ['notion', 'notion_2', 'wiki', 'deepwiki', 'linear'].map((id) => ({ table: 'build_connectors', key: { id } })), {});
+      store.savePreference(other, { scope: 'chat', id: 'c1', level: 'read', mcpServers: [{ kind: 'connector', id: 'notion' }, { kind: 'connector', id: 'notion_2' }, { kind: 'connector', id: 'wiki' }, { kind: 'connector', id: 'linear_2' }] });
+
+      store.renameConnectors(other, { notion: 'notion_2', notion_2: 'notion_2_2', wiki: 'deepwiki', linear: 'linear_2', missing: 'x' });
+
+      expect(refs(other).sort()).toEqual([
+        ['deepwiki', DEEPWIKI.ref], ['linear_2', 'https://linear.example/mcp'], ['linear_2_2', 'https://not-yet-pushed.example/mcp'], ['notion_2', 'https://a.example/mcp'], ['notion_2_2', 'https://b.example/mcp'],
+      ]);
+      expect(store.pendingChanges(other).build_connectors).toEqual([{ id: 'linear_2_2' }]);
+      expect(store.preference(other, 'chat', 'c1')!.mcpServers).toEqual([
+        { kind: 'connector', id: 'notion_2' }, { kind: 'connector', id: 'notion_2_2' }, { kind: 'connector', id: 'deepwiki' }, { kind: 'connector', id: 'linear_2_2' },
+      ]);
+    });
+
+    it("settles the connectors an attach brings: the same address is one connector, the later change kept; another takes a free id; removed ones never move", () => {
+      store.putConnector('cust_1', { ...DEEPWIKI, label: 'Account copy', credentialRef: 'WIKI' });
+      store.putConnector('cust_1', { ...DEEPWIKI, id: 'notion', ref: 'https://mcp.notion.com/mcp' });
+      store.putConnector('cust_1', { ...DEEPWIKI, id: 'gone', ref: 'https://gone.example/mcp' });
+      store.deleteConnector('cust_1', 'gone');
+      store.markPushed('cust_1', ['deepwiki', 'notion', 'gone'].map((id) => ({ table: 'build_connectors', key: { id } })), {});
+      store.markKeyInCloud('cust_1', 'WIKI');
+      store.putConnector(local, { ...DEEPWIKI, label: 'Mac copy', credentialRef: 'WIKI' });
+      store.putConnector(local, { ...DEEPWIKI, id: 'notion', ref: 'https://notes.example/mcp' });
+      store.putConnector(local, { ...DEEPWIKI, id: 'gone', ref: 'https://other.example/mcp' });
+      store.putConnector(local, { ...DEEPWIKI, id: 'dropped', ref: 'https://dropped.example/mcp' });
+      store.deleteConnector(local, 'dropped');
+      store.createLocalServer(local, { id: SERVER, name: 'Gone', command: 'x', args: [], secretNames: [] });
+      store.deleteLocalServer(local, SERVER);
+      store.savePreference(local, { scope: 'chat', id: 'c1', level: 'read', mcpServers: [{ kind: 'connector', id: 'notion' }] });
+
+      store.attachPartition(local, 'cust_1');
+
+      expect(refs('cust_1').sort()).toEqual([['deepwiki', DEEPWIKI.ref], ['gone', 'https://other.example/mcp'], ['notion', 'https://mcp.notion.com/mcp'], ['notion_2', 'https://notes.example/mcp']]);
+      expect(store.connector('cust_1', 'deepwiki')).toMatchObject({ label: 'Mac copy', inCloud: true });
+      expect(store.preference('cust_1', 'chat', 'c1')!.mcpServers).toEqual([{ kind: 'connector', id: 'notion_2' }]);
+      expect(store.raw('select id from build_connectors where account_id = ? and id = ?', 'cust_1', 'dropped')).toEqual([]);
+      expect(store.raw('select id from build_local_mcp_servers')).toEqual([]);
+      expect(store.connectors(local)).toEqual([]);
+      expect(store.pendingChanges('cust_1').build_connectors).toEqual([{ id: 'deepwiki' }, { id: 'gone' }, { id: 'notion_2' }]);
+    });
+
+    it('keeps the settings hash with the sync state, and counts connectors and Mac-run servers', () => {
+      store.setSyncState(other, { cursor: 'c1' });
+      store.setSyncState(other, { settingsHash: 'abc' });
+      expect(store.syncState(other)).toMatchObject({ cursor: 'c1', settingsHash: 'abc' });
+      store.putConnector(other, DEEPWIKI);
+      store.createLocalServer(other, { id: SERVER, name: 'Playwright', command: 'npx', args: [], secretNames: [] });
+      expect(store.counts(other).connectors).toBe(2);
+    });
+  });
+
   describe('agents', () => {
     it('keeps local and cached agents, local first, with drafts and versions, and tombstones a deleted one', () => {
       store.putAgent(local, { id: 'cached-1', spec: { name: 'Cached' }, origin: 'account', updatedAt: '2026-12-01T00:00:00.000Z' });
@@ -668,12 +783,12 @@ describe('the Build store', () => {
         expect(migrated.agent(local, 'a1')!.spec).toEqual({ graphId: 'a1', name: 'Fixer' });
         expect(migrated.versions(local, 'a1')).toHaveLength(1);
         expect(migrated.syncState(local)!.cursor).toBe('c-9');
-        expect(migrated.counts(local)).toEqual({ conversations: 1, messages: 1, agents: 1, localAgents: 1, jobs: 1, instructions: 0, parts: 0 });
+        expect(migrated.counts(local)).toEqual({ conversations: 1, messages: 1, agents: 1, localAgents: 1, jobs: 1, instructions: 0, parts: 0, connectors: 1 });
         expect(() => migrated.raw(`update build_messages set content = 'changed' where id = 'm1'`)).toThrow(/append-only/);
         migrated.putInstruction(local, { id: INS, snapshot: instructionSnapshot(INS, 'New', [textBlock('x')]), origin: 'local' });
         expect(migrated.instructions(local).map((i) => i.id)).toEqual([INS]);
         migrated.removePartition(local);
-        expect(migrated.counts(local)).toEqual({ conversations: 0, messages: 0, agents: 0, localAgents: 0, jobs: 0, instructions: 0, parts: 0 });
+        expect(migrated.counts(local)).toEqual({ conversations: 0, messages: 0, agents: 0, localAgents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 });
         migrated.close();
       }
       store = new BuildStore(file, { now: ticking() });
@@ -848,7 +963,7 @@ describe('the Build store', () => {
       expect(store.counts(local)).toMatchObject({ instructions: 2, parts: 2 });
       store.deleteInstruction(local, INS);
       store.deletePart(local, PART_2);
-      expect(store.counts(local)).toEqual({ conversations: 0, messages: 0, agents: 0, localAgents: 0, jobs: 0, instructions: 1, parts: 1 });
+      expect(store.counts(local)).toEqual({ conversations: 0, messages: 0, agents: 0, localAgents: 0, jobs: 0, instructions: 1, parts: 1, connectors: 0 });
     });
 
     it('never marks an item with version 0 for sync, and marks it once its first commit gives it v1', () => {

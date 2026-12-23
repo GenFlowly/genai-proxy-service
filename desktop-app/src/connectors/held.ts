@@ -1,6 +1,9 @@
 import type { BuildStore, Partition, StoredConnector } from '../store/buildStore';
 import type { ConnectorKeys, CredentialMap } from '../runner/secrets';
 
+/** The keys the platform's own tools keep under their toolType (DynamoDBConstants.BUILT_IN_TOOL_TYPES): removing a connector never removes one. */
+export const BUILT_IN_TOOL_TYPES: ReadonlySet<string> = new Set(['WEB_SEARCH']);
+
 /**
  * The remote connectors this Mac can call itself (P-UA-41): the Build store has the connector, and the
  * vault has its key or it needs none. A run calls such a connector from the app, never through our

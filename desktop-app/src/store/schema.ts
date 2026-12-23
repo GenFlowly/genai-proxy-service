@@ -372,6 +372,17 @@ export const MIGRATIONS: Migration[] = [
       )`,
     ],
   },
+  {
+    // Connectors, Mac-run servers and coding preferences sync (UA-573): the snapshot the last pull
+    // applied, the Macs holding a server's secrets as the account knows them, and the refusal of a
+    // row the server won't take, which keeps it on this Mac when a snapshot doesn't name it.
+    version: 5,
+    statements: [
+      `alter table build_sync_state add column settings_hash text`,
+      `alter table build_local_mcp_servers add column macs_json text not null default '[]'`,
+      ...['build_connectors', 'build_local_mcp_servers', 'build_coding_preferences'].map((table) => `alter table ${table} add column sync_refused text`),
+    ],
+  },
 ];
 
 export const BUILD_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
