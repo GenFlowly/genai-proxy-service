@@ -2,6 +2,7 @@ import { AIVendorAPIKeyStatus } from '../models/storeCustomerVendorAPIKeys.model
 import { CacheVersions, OnboardCustomerResponse } from '../models/onboardUser.models'
 import { StoreCustomerVectorDBConfigResponse, VectorDBConfigStatusValue } from '../models/storeCustomerVectorDBConfig.models'
 import { InstructionResponse } from '../models/instruction.models'
+import { HostIdentity } from '../utils/macBridge'
 
 export interface User {
     sub: string;
@@ -68,4 +69,8 @@ export interface AuthContextType {
     // Server-side mutation counters from the last /onboard sync; null until it
     // resolves (or when the server couldn't read them — no gating that session)
     cacheVersions: CacheVersions | null;
+    // The identity the host announced (local, cached or signedIn), under which
+    // the page is signed in without Auth0; null on the website and when the
+    // host leaves the sign-in to the page
+    hostIdentity: HostIdentity | null;
 }

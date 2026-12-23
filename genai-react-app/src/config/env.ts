@@ -17,6 +17,11 @@ export const config = {
         // inside its window, where passkeys and Touch ID can't work.
         signInCallback: process.env.REACT_APP_DESKTOP_SIGNIN_CALLBACK ?? '',
     },
+    host: {
+        // A fake host identity for Playwright and the local stack: local, cached or signedIn.
+        // Empty: the page takes the identity its host announces, if any.
+        identity: process.env.REACT_APP_HOST_IDENTITY ?? '',
+    },
     landing: {
         // Where the front page's GitHub links go; empty hides them.
         githubUrl: process.env.REACT_APP_GITHUB_URL ?? '',

@@ -215,7 +215,7 @@ export interface MacTerminalSwitchState {
 /**
  * What the Mac app gives our site's pages, as `window.unbiaseCode` (desktop-app/src/main/preload.ts).
  * It is there only in the Mac app's window, on our own site. Version 1 has the local servers' secrets
- * and the folders; version 2 adds the agent data folder.
+ * and the folders; version 2 adds the agent data folder; version 3 adds who the app is (HostIdentity).
  */
 export interface MacBridge {
     version: number
@@ -291,16 +291,80 @@ export interface MacAgentDataBridge extends MacBridge {
 /** The address parameter a handoff token travels in, from the Mac app to the Build page. */
 export const HANDOFF_PARAM = 'handoff'
 
-/** The Mac app's bridge, or null outside the Mac app. */
+/** The Mac app's bridge, or null outside the Mac app (a host that announces an identity alone is not the Mac app). */
 export function macBridge(): MacBridge | null {
     const bridge = (window as { unbiaseCode?: MacBridge }).unbiaseCode
-    return typeof bridge?.version === 'number' && bridge.version >= 1 ? bridge : null
+    return typeof bridge?.version === 'number' && bridge.version >= 1 && typeof bridge.folders === 'function' ? bridge : null
 }
 
 /** The bridge with the agent data calls, or null outside the Mac app or in an older Mac app. */
 export function agentDataBridge(): MacAgentDataBridge | null {
     const bridge = macBridge()
     return bridge && bridge.version >= 2 && typeof (bridge as MacAgentDataBridge).agentDataSources === 'function' ? (bridge as MacAgentDataBridge) : null
+}
+
+/** The account a host has, as the page sees it: the customer id, and what the pages show for it. */
+export interface HostUser {
+    id: string
+    name: string
+    email?: string
+    picture?: string
+}
+
+/**
+ * Who the app is, as the host announces it (desktop-app/src/facade/types.ts has the same shape).
+ * `none`: the host has no say, and the page signs in as it always has. `local`: this Mac, before
+ * any sign-in. `cached`: an account the host remembers while the server can't be reached.
+ * `signedIn`: the account, with the host holding its token.
+ */
+export type HostIdentity =
+    | { mode: 'none' }
+    | { mode: 'local'; user: { id: 'local'; name: 'This Mac' } }
+    | { mode: 'cached'; user: HostUser }
+    | { mode: 'signedIn'; user: HostUser }
+
+export type HostIdentityMode = HostIdentity['mode']
+
+/** The identity of this Mac before any sign-in. */
+export const LOCAL_IDENTITY: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } }
+
+/** What the page's token getter yields under a host identity; the host swaps it for the real token, or answers locally. */
+export const HOST_TOKEN_MARKER = 'host-identity'
+
+/**
+ * Version 3 of the bridge: who the app is. Any host can announce one, the Mac app beside the rest of
+ * its bridge, a test or the local stack with these calls alone; the page asks nothing else of it.
+ */
+export interface HostIdentityBridge {
+    version: number
+    identity(): Promise<HostIdentity>
+    /** Calls the handler with each new identity; returns the unsubscribe. */
+    onIdentityChange(handler: (identity: HostIdentity) => void): () => void
+    /** Starts the host's sign-in; the identity change says when it finished. */
+    signIn(): Promise<void>
+    signOut(): Promise<void>
+}
+
+/** The Mac app's bridge with the identity calls (version 3). */
+export interface MacIdentityBridge extends MacAgentDataBridge, HostIdentityBridge {}
+
+/** The host's identity bridge, or null on the website and in a Mac app older than host identities. */
+export function hostIdentityBridge(): HostIdentityBridge | null {
+    const bridge = (window as { unbiaseCode?: Partial<HostIdentityBridge> }).unbiaseCode
+    const announces = typeof bridge?.version === 'number' && bridge.version >= 3
+        && typeof bridge.identity === 'function' && typeof bridge.onIdentityChange === 'function'
+        && typeof bridge.signIn === 'function' && typeof bridge.signOut === 'function'
+    return announces ? (bridge as HostIdentityBridge) : null
+}
+
+/** Whether the identity is one the host announced: the page is then that identity, and never asks Auth0. */
+export function isHostIdentity(identity: HostIdentity | null | undefined): identity is Exclude<HostIdentity, { mode: 'none' }> {
+    return !!identity && identity.mode !== 'none'
+}
+
+/** Whether the identity has no account the server can be asked for: this Mac alone, or an account the server can't reach. */
+export function lacksAccount(identity: HostIdentity | null | undefined): boolean {
+    return identity?.mode === 'local' || identity?.mode === 'cached'
 }
 
 export type MacUpdates = Required<Pick<MacBridge, 'updateState' | 'onUpdate' | 'updateAction'>>

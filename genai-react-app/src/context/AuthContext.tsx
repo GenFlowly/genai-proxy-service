@@ -3,12 +3,14 @@ import React, {
     useCallback,
     useContext,
     useEffect,
+    useMemo,
     useRef,
     useState,
     useSyncExternalStore,
 } from 'react'
 import { useAuth0 } from '@auth0/auth0-react'
 import { AuthContextType, User } from '../types/auth.types'
+import { HOST_TOKEN_MARKER, HostIdentity, HostUser, hostIdentityBridge, isHostIdentity } from '../utils/macBridge'
 import { onboardCustomer } from '../services/onboardUserService'
 import { acceptAiDataConsent as acceptAiDataConsentRequest, completeOnboarding as completeOnboardingRequest } from '../services/userService'
 import { CacheVersions, OnboardCustomerResponse } from '../models/onboardUser.models'
@@ -49,15 +51,48 @@ const AuthContext = createContext<AuthContextType | null>(null)
 // sooner if the tab regains visibility)
 const ONBOARD_RETRY_DELAY_MS = 45_000
 
+/**
+ * The identity the host announces through its bridge: undefined while the bridge is still
+ * answering, null without a bridge or when the host leaves the sign-in to the page (`none`).
+ * A change the host announces later lands here the same way, without a reload.
+ */
+function useHostIdentity(): HostIdentity | null | undefined {
+    const [identity, setIdentity] = useState<HostIdentity | null | undefined>(() => (hostIdentityBridge() ? undefined : null))
+    useEffect(() => {
+        const bridge = hostIdentityBridge()
+        if (!bridge) return
+        let listening = true
+        const apply = (next: HostIdentity) => {
+            if (listening) setIdentity(isHostIdentity(next) ? next : null)
+        }
+        const unsubscribe = bridge.onIdentityChange(apply)
+        bridge.identity().then(apply, (error) => {
+            console.error('The host did not say who the app is', error)
+            apply({ mode: 'none' })
+        })
+        return () => {
+            listening = false
+            unsubscribe()
+        }
+    }, [])
+    return identity
+}
+
 export const AuthProvider = ({ children }: { children: React.ReactNode }): React.ReactElement => {
-    const {
-        user: auth0User,
-        isAuthenticated,
-        isLoading: auth0Loading,
-        loginWithRedirect,
-        logout: auth0Logout,
-        getAccessTokenSilently: originalGetAccessTokenSilently,
-    } = useAuth0()
+    const auth0 = useAuth0()
+    const hostIdentityState = useHostIdentity()
+    const hostIdentity = isHostIdentity(hostIdentityState) ? hostIdentityState : null
+    const hostUser: HostUser | null = hostIdentity?.user ?? null
+    // Under a host identity the page is that identity: Auth0 is never asked anything, and the
+    // host's bridge answers for the session instead.
+    const hostBridge = hostIdentity ? hostIdentityBridge() : null
+    const hostSessionUser = useMemo(() => hostUser
+        ? { sub: hostUser.id, email: hostUser.email ?? '', name: hostUser.name, picture: hostUser.picture }
+        : null, [hostUser])
+    const auth0User = hostIdentity ? hostSessionUser : auth0.user
+    const isAuthenticated = hostIdentity ? true : auth0.isAuthenticated
+    const auth0Loading = hostIdentity ? false : hostIdentityState === undefined || auth0.isLoading
+    const { logout: auth0Logout, getAccessTokenSilently: originalGetAccessTokenSilently } = auth0
 
     const [customerId, setCustomerId] = useState<string | null>(() =>
         localStorage.getItem('customerId')
@@ -112,7 +147,38 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         }
     }, [customerId])
 
+    // The host announced another identity: nothing of the one before stays on the page.
+    // The /onboard sync that follows fills the account in again. The first identity at boot
+    // changes nothing, so the lists cached for it paint at once as they do on the website.
+    const hostUserId = hostUser?.id ?? null
+    const previousHostUserId = useRef(hostUserId)
+    useEffect(() => {
+        const previous = previousHostUserId.current
+        previousHostUserId.current = hostUserId
+        if (previous === null || previous === hostUserId) return
+        clearHistoryCache()
+        memoriesCache.clear()
+        clearRecentInstructionsCache()
+        forgetAllConversationPaths()
+        queryClient.clear()
+        setCustomerId(null)
+        setAiVendorAPIKeyStatusList([])
+        setVectorDBConfigStatusList([])
+        setCacheVersions(null)
+        setOnboardingCompleted(null)
+        setAiDataConsentRequired(false)
+        setAiDataConsentAt(null)
+        setCustomerName(undefined)
+        setCustomerPicture(undefined)
+    }, [hostUserId])
+
     const logout = useCallback(({ returnTo, localOnly }: { returnTo: string; localOnly?: boolean }): void => {
+        // Under a host identity the page holds no session of its own: a refusal from the host is
+        // not an expired session, and only the person's own Log out reaches the host's sign-out.
+        if (hostBridge) {
+            if (!localOnly) hostBridge.signOut().catch(error => console.error('The host could not sign out', error))
+            return
+        }
         // Wipe ALL of localStorage so no user data survives the session on
         // this machine — a `${customerId}_` prefix sweep proved leaky
         // (unprefixed cache keys survived it). The Auth0 SDK's localstorage
@@ -149,9 +215,18 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
             logoutParams: { returnTo },
             ...(localOnly ? { openUrl: false } : {})
         })
-    }, [auth0Logout])
+    }, [auth0Logout, hostBridge])
+
+    const loginWithRedirect = useCallback(async (options?: any): Promise<void> => {
+        if (hostBridge) {
+            await hostBridge.signIn()
+            return
+        }
+        await auth0.loginWithRedirect(options)
+    }, [hostBridge, auth0])
 
     const getAccessTokenSilently = useCallback(async (): Promise<string> => {
+        if (hostBridge) return HOST_TOKEN_MARKER
         try {
             return await originalGetAccessTokenSilently()
         } catch (error: any) {
@@ -164,7 +239,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
             }
             throw error
         }
-    }, [originalGetAccessTokenSilently, logout])
+    }, [hostBridge, originalGetAccessTokenSilently, logout])
 
     // Onboard/Sync user when authenticated
     useEffect(() => {
@@ -294,11 +369,12 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
 
     // Map Auth0 User to our User type
     // Strict Display: Do not fall back to Auth0 profile for name/picture if backend failed.
+    // Under a host identity the host's own name and picture stand in where the account has none.
     const user: User | null = auth0User ? {
         sub: auth0User.sub || '',
         email: auth0User.email || '',
-        name: customerName || '', // Strictly prefer backend name; empty if missing
-        picture: customerPicture, // Strictly prefer backend picture; undefined if missing
+        name: customerName || (hostUser?.name ?? ''), // Strictly prefer backend name; empty if missing
+        picture: customerPicture ?? hostUser?.picture, // Strictly prefer backend picture; undefined if missing
     } : null
 
     const resyncAccount = useCallback(() => {
@@ -427,6 +503,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         customerName,
         customerPicture,
         cacheVersions,
+        hostIdentity,
     }
 
     return (

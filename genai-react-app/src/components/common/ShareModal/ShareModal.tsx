@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
-import { useAuth0 } from '@auth0/auth0-react';
+import { useAuth } from '../../../context/AuthContext';
 import { Modal } from '@genflowly/component-library';
 import { PillButton } from '@genflowly/component-library';
 import { searchUserByUsername } from '../../../services/userService';
@@ -21,7 +21,7 @@ interface ShareModalProps {
 
 const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, onSave, entityId, fetchSharedUsers }) => {
     const { t } = useTranslation();
-    const { getAccessTokenSilently } = useAuth0();
+    const { getAccessTokenSilently } = useAuth();
     const [mode, setMode] = useState<VisibilityMode>('PRIVATE');
     const [searchTerm, setSearchTerm] = useState('');
     const [searchResults, setSearchResults] = useState<SearchUserResponse[]>([]);

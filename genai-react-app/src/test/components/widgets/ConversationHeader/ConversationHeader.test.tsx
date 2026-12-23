@@ -6,7 +6,6 @@ import ConversationHeader from '../../../../components/widgets/ConversationHeade
 import { LayoutProvider } from '../../../../context/LayoutContext'
 import { useConversation } from '../../../../context/ConversationContext'
 import { useAuth } from '../../../../context/AuthContext'
-import { useAuth0 } from '@auth0/auth0-react'
 import { useToast } from '../../../../context/ToastContext'
 import * as conversationService from '../../../../services/conversationService'
 import { ModerationError } from '../../../../services/moderationService'
@@ -15,9 +14,6 @@ import { clearHistoryCache, saveHistoryCache } from '../../../../components/widg
 jest.mock('../../../../context/ConversationContext')
 jest.mock('../../../../context/AuthContext', () => ({
     useAuth: jest.fn(),
-}))
-jest.mock('@auth0/auth0-react', () => ({
-    useAuth0: jest.fn()
 }))
 jest.mock('../../../../context/ToastContext')
 jest.mock('../../../../services/conversationService')
@@ -64,7 +60,6 @@ const render = (ui: React.ReactElement) =>
 
 const mockUseConversation = useConversation as jest.Mock
 const mockUseAuth = useAuth as jest.Mock
-const mockUseAuth0 = useAuth0 as unknown as jest.Mock
 const mockUseToast = useToast as jest.Mock
 const mockUseAI = useAI as jest.Mock
 const mockUseWindowSize = useWindowSize as jest.Mock
@@ -83,12 +78,8 @@ describe('ConversationHeader', () => {
             showToast: showToastMock,
         })
 
-        mockUseAuth0.mockReturnValue({
-            getAccessTokenSilently: getAccessTokenSilentlyMock,
-        })
-
         // Logged-in customer by default; individual tests override for logged-out cases
-        mockUseAuth.mockReturnValue({
+        mockUseAuth.mockReturnValue({ getAccessTokenSilently: getAccessTokenSilentlyMock,
             entitlements: { canShare: true },
         })
 
@@ -136,7 +127,7 @@ describe('ConversationHeader', () => {
     })
 
     test('hides share button on new chat when customer is not logged in', () => {
-        mockUseAuth.mockReturnValue({
+        mockUseAuth.mockReturnValue({ getAccessTokenSilently: getAccessTokenSilentlyMock,
             entitlements: { canShare: false },
         })
         mockUseConversation.mockReturnValue({
@@ -152,7 +143,7 @@ describe('ConversationHeader', () => {
     })
 
     test('hides share button on owned conversation when customer is not logged in', () => {
-        mockUseAuth.mockReturnValue({
+        mockUseAuth.mockReturnValue({ getAccessTokenSilently: getAccessTokenSilentlyMock,
             entitlements: { canShare: false },
         })
         mockUseConversation.mockReturnValue({
@@ -558,7 +549,7 @@ describe('ConversationHeader', () => {
             conversationRole: 'OWNER',
             resetConversation: jest.fn(),
         })
-        mockUseAuth.mockReturnValue({
+        mockUseAuth.mockReturnValue({ getAccessTokenSilently: getAccessTokenSilentlyMock,
             entitlements: { canShare: false },
             customerInstructions: [
                 { id: 'INS-1', version: 1, name: 'Smart Helper', icon: '🤖', instruction: 'x' },
@@ -590,7 +581,7 @@ describe('ConversationHeader', () => {
             clearHistoryCache()
             seedProjects()
             mockUseWindowSize.mockReturnValue({ width: 500, height: 800 })
-            mockUseAuth.mockReturnValue({ entitlements: { canShare: true }, customerId: 'cust-1' })
+            mockUseAuth.mockReturnValue({ getAccessTokenSilently: getAccessTokenSilentlyMock, entitlements: { canShare: true }, customerId: 'cust-1' })
         })
 
         afterEach(() => clearHistoryCache())

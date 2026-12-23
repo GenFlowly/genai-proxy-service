@@ -9,8 +9,11 @@ import App from './App';
 import { startSentry } from './observability/sentry';
 import { LayoutProvider } from "./context/LayoutContext";
 import * as serviceWorkerRegistration from './serviceWorkerRegistration';
+import { config } from './config/env';
+import { installFakeIdentityBridge } from './utils/hostIdentityDev';
 
 startSentry();
+installFakeIdentityBridge(config.host.identity);
 
 const root = ReactDOM.createRoot(
     document.getElementById('root') as HTMLElement

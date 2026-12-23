@@ -2,17 +2,17 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import ShareModal from '../../../../components/common/ShareModal/ShareModal';
-import { useAuth0 } from '@auth0/auth0-react';
+import { useAuth } from '../../../../context/AuthContext';
 import { searchUserByUsername } from '../../../../services/userService';
 import { blockUser } from '../../../../services/moderationService';
 
-jest.mock('@auth0/auth0-react', () => ({
-    useAuth0: jest.fn()
+jest.mock('../../../../context/AuthContext', () => ({
+    useAuth: jest.fn()
 }));
 jest.mock('../../../../services/userService');
 jest.mock('../../../../services/moderationService', () => ({ blockUser: jest.fn() }));
 
-const mockUseAuth0 = useAuth0 as jest.MockedFunction<typeof useAuth0>;
+const mockUseAuth0 = useAuth as jest.MockedFunction<typeof useAuth>;
 const mockSearchUserByUsername = searchUserByUsername as jest.MockedFunction<typeof searchUserByUsername>;
 const mockBlockUser = blockUser as jest.Mock;
 
