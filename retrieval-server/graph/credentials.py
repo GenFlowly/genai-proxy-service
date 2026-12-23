@@ -271,6 +271,35 @@ def credentials_for(state) -> dict:
     return resolved
 
 
+STAGED_SUFFIX = "#PENDING"
+
+
+def stored_customer_key(customer_id: str, stored_vendor: str, staged: bool = False) -> Optional[str]:
+    """The plaintext of the customer's key under the exact sort key the proxy
+    wrote (`stored_vendor`, e.g. OPENAI, CLAUDE, VOYAGE), or of the staging
+    item the proxy writes before a key is validated (`stored_vendor#PENDING`,
+    UA-507). None when there is no such item."""
+    ddb, kms = _shared_clients()
+    sort_key = f"{stored_vendor}{STAGED_SUFFIX}" if staged else stored_vendor
+    item = ddb.Table(CREDS_TABLE_NAME).get_item(
+        Key={"customerId": customer_id, "aiVendor": sort_key}, ConsistentRead=True,
+    ).get("Item")
+    encrypted = item.get("apiKey") if item else None
+    return kms_decrypt(encrypted, kms) if encrypted else None
+
+
+def platform_key_plaintext(key_id: str, provider: str) -> Optional[str]:
+    """The plaintext of the platform key `key_id` of `provider` whatever its
+    status: the admin's check of a key just stored as STANDBY (UA-507) or a
+    re-check of an INVALID one. LLM and EMBEDDING kinds only. None when there
+    is no such row or it serves another vendor."""
+    row = _platform_key_row(key_id)
+    if not row or row.get("kind") not in ("LLM", "EMBEDDING") or row.get("aiVendor") != provider:
+        return None
+    _, kms = _shared_clients()
+    return kms_decrypt(row["encryptedKey"], kms) if row.get("encryptedKey") else None
+
+
 def resolve_api_key(
     provider: str, customer_id: Optional[str], platform_key_id: Optional[str],
     body_api_key: Optional[str] = None, *, source: str, kind: str = "LLM",

@@ -38,6 +38,20 @@ class FakeSystemKeyTable {
                 applyTransition(oldKeyId, change)
             }
         }
+        coEvery { repository.activateAndRetire(any(), any(), any(), any(), any(), any()) } answers {
+            val newKeyId = arg<String>(0)
+            val activation = arg<SystemKeyTransition>(2)
+            val oldKeyId = arg<String>(3)
+            val oldChange = arg<SystemKeyTransition>(5)
+            val fresh = rows[newKeyId]
+            val old = rows[oldKeyId]
+            if (fresh == null || fresh.status !in activation.from || old == null || old.status !in oldChange.from) false
+            else true.also {
+                applyTransition(newKeyId, activation)
+                applyTransition(oldKeyId, oldChange)
+            }
+        }
+        coEvery { repository.delete(any()) } answers { rows.remove(firstArg<String>()); Unit }
         coEvery { repository.touchLastUsed(any(), any()) } answers {
             rows[firstArg()]?.let { rows[it.keyId] = it.copy(lastUsedAt = secondArg()) }
         }

@@ -64,20 +64,17 @@ class CustomerCredentialsService(
         vendor: AIVendor,
         apiKey: String
     ): com.genflowly.models.AIVendorAPIKeyStatus {
-        val result = retrievalServerClient.validateProviderKeyDetailed(vendor.toProviderString(), apiKey)
+        val result = stageAndValidate(customerId, vendor.name, vendor.toProviderString(), apiKey)
 
         return if (result.valid) {
-            val stored = storeApiKey(customerId = customerId, aiVendor = vendor.name, apiKey = apiKey)
-            logger.info { "API Key validated and stored for vendor $vendor: $stored" }
+            logger.info { "API Key validated and stored for vendor $vendor" }
             customerEntitlementService.refresh(customerId)
             // An OPENAI chat key doubles as the embedding key, and chat
             // validation (models.list) can pass for a key that cannot embed.
             // Refresh the embedding catalog now so capability — or the lack
             // of it — is known before any embedding picker opens.
             if (vendor.name == com.genflowly.models.EmbeddingVendor.OPENAI.name) {
-                embeddingModelCatalogService.probeOnKeyChangeAsync(
-                    customerId, com.genflowly.models.EmbeddingVendor.OPENAI, apiKey
-                )
+                embeddingModelCatalogService.probeOnKeyChangeAsync(customerId, com.genflowly.models.EmbeddingVendor.OPENAI)
             }
             com.genflowly.models.AIVendorAPIKeyStatus(
                 aiVendor = vendor,
@@ -95,6 +92,31 @@ class CustomerCredentialsService(
                 code = refusalOf(result).name
             )
         }
+    }
+
+    /**
+     * The key goes in encrypted first, under the vendor's staging item, and
+     * the retrieval server checks it with the vendor by id (UA-507): the
+     * proxy encrypts and never decrypts. A valid key is promoted to the
+     * vendor's row; a refused one, or one whose check could not run, is
+     * removed again, so nothing ever serves a key the vendor has not taken.
+     */
+    private suspend fun stageAndValidate(
+        customerId: String, storedVendor: String, provider: String, apiKey: String,
+    ): KeyValidationResult {
+        customerCredentialsRepository.saveStagedApiKey(customerId, storedVendor, kmsProvider.encrypt(apiKey))
+        val result = try {
+            retrievalServerClient.validateStoredKey(provider, customerId = customerId, storedVendor = storedVendor, staged = true)
+        } catch (e: Exception) {
+            customerCredentialsRepository.deleteStagedApiKey(customerId, storedVendor)
+            throw e
+        }
+        if (result.valid) {
+            customerCredentialsRepository.promoteStagedApiKey(customerId, storedVendor)
+        } else {
+            customerCredentialsRepository.deleteStagedApiKey(customerId, storedVendor)
+        }
+        return result
     }
 
     /**
@@ -271,15 +293,14 @@ class CustomerCredentialsService(
                 updateSuccessful = true
             )
         }
-        val result = retrievalServerClient.validateProviderKeyDetailed(vendor.toProviderString(), apiKey)
+        val result = stageAndValidate(customerId, vendor.name, vendor.toProviderString(), apiKey)
 
         return if (result.valid) {
-            storeApiKey(customerId = customerId, aiVendor = vendor.name, apiKey = apiKey)
             logger.info { "Embedding API key validated and stored for vendor $vendor" }
             customerEntitlementService.refresh(customerId)
             // Discover which models THIS key can actually embed, so the model
             // picker is accurate by the time the customer opens it.
-            embeddingModelCatalogService.probeOnKeyChangeAsync(customerId, vendor, apiKey)
+            embeddingModelCatalogService.probeOnKeyChangeAsync(customerId, vendor)
             com.genflowly.models.EmbeddingKeyStatus(
                 vendor = vendor,
                 isAPIKeyValid = true,

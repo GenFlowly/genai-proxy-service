@@ -84,12 +84,4 @@ class AIModelsService(
         withPricingUrls = raw to decorated
         return decorated
     }
-
-    /**
-     * Check a vendor API key with one cheap authenticated vendor call.
-     * Model listing is catalog-based and does not touch the vendor, so it
-     * can no longer serve as implicit key validation.
-     */
-    suspend fun validateApiKey(vendor: AIVendor, apiKey: String): Boolean =
-        retrievalServerClient.validateApiKey(vendor, apiKey)
 }

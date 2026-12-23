@@ -55,8 +55,9 @@ class CustomerCredentialsEntitlementsTest {
 
     @Test
     fun `a valid embedding key refreshes the entitlements and a rejected one doesn't`() = runTest {
-        coEvery { retrieval.validateProviderKeyDetailed("voyage", "bad") } returns KeyValidationResult(valid = false, error = "401")
-        coEvery { retrieval.validateProviderKeyDetailed("voyage", "good") } returns KeyValidationResult(valid = true)
+        coEvery { retrieval.validateStoredKey("voyage", "CU1", "VOYAGE", true, null) } returnsMany listOf(
+            KeyValidationResult(valid = false, error = "401"), KeyValidationResult(valid = true),
+        )
 
         service.validateAndStoreEmbeddingKey("CU1", EmbeddingVendor.VOYAGE, "bad")
         coVerify(exactly = 0) { entitlements.refresh(any()) }

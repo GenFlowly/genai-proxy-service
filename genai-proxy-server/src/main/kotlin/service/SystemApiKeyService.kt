@@ -240,10 +240,11 @@ class SystemApiKeyService(
         val label = request.label?.let(::cleanLabel)
         val lock = request.lockedModel?.trim()?.takeIf { it.isNotEmpty() }
         lock?.let { requireListedModel(kind, vendor, it) }
-        checkWithVendor(vendor, apiKey)
 
         val now = clock.instant().toString()
-        val row = SystemApiKey(
+        // Stored STANDBY first (nothing serves it), checked with the vendor
+        // by id, then activated (UA-507): the proxy encrypts, never decrypts.
+        val staged = SystemApiKey(
             keyId = newKeyId(),
             kind = kind,
             aiVendor = vendor,
@@ -251,15 +252,18 @@ class SystemApiKeyService(
             keyLast4 = apiKey.takeLast(4),
             encryptedKey = kmsProvider.encrypt(apiKey),
             tier = tier,
-            status = SystemKeyStatus.ACTIVE,
+            status = SystemKeyStatus.STANDBY,
             lockedModel = lock,
-            validatedAt = now,
+            validatedAt = null,
             createdAt = now,
             createdBy = adminId,
             updatedAt = now,
             updatedBy = adminId,
         )
-        check(repository.putIfAbsent(row)) { "SystemApiKeys already holds ${row.keyId}" }
+        check(repository.putIfAbsent(staged)) { "SystemApiKeys already holds ${staged.keyId}" }
+        checkStoredKeyWithVendor(vendor, staged.keyId)
+        val row = repository.transition(staged.keyId, vendor, activation(now, adminId))
+            ?: conflict(AdminMessage.ADMIN_KEY_CHANGED)
         pool.upsert(row, apiKey)
         bump()
         logger.info { "Admin $adminId stored platform key ${row.keyId} (${row.kind} ${row.aiVendor}, ${row.tier})" }
@@ -323,10 +327,10 @@ class SystemApiKeyService(
         if (row.status == SystemKeyStatus.RETIRED) conflict(AdminMessage.ADMIN_KEY_RETIRED, "keyId" to keyId)
         requireStorable(row.kind)
         if (row.kind == SystemKeyKind.VECTOR_DB) return validateCluster(row, adminId)
-        val apiKey = pool.secretOf(row)
-        val result = retrievalServerClient.validateProviderKeyDetailed(row.aiVendor, apiKey)
+        // The retrieval server reads the row by id, whatever its status (UA-507).
+        val result = retrievalServerClient.validateStoredKey(row.aiVendor, platformKeyId = keyId)
         if (result.unavailable) throw KeyValidationUnavailableException()
-        val detail = SecretRedaction.redact(result.error, apiKey)
+        val detail = SecretRedaction.redact(result.error)
         val now = clock.instant().toString()
         val change = if (result.valid) {
             SystemKeyTransition(
@@ -349,7 +353,7 @@ class SystemApiKeyService(
             )
         }
         val updated = repository.transition(keyId, row.aiVendor, change) ?: conflict(AdminMessage.ADMIN_KEY_CHANGED)
-        pool.upsert(updated, apiKey.takeIf { result.valid })
+        pool.upsert(updated)
         bump()
         return ValidateSystemApiKeyResponse(updated.toView(), result.valid, if (result.valid) null else detail)
     }
@@ -372,10 +376,11 @@ class SystemApiKeyService(
         requireStorable(old.kind)
         if (old.status !in ROTATABLE) conflict(AdminMessage.ADMIN_KEY_NOT_ROTATABLE, "status" to old.status.name)
         if (old.kind == SystemKeyKind.VECTOR_DB) return rotateClusterToken(old, apiKey, adminId)
-        checkWithVendor(old.aiVendor, apiKey)
 
         val now = clock.instant()
-        val newRow = SystemApiKey(
+        // Stored STANDBY first, checked with the vendor by id, then activated
+        // and the old key retired in one transaction (UA-507).
+        val staged = SystemApiKey(
             keyId = newKeyId(),
             kind = old.kind,
             aiVendor = old.aiVendor,
@@ -383,16 +388,25 @@ class SystemApiKeyService(
             keyLast4 = apiKey.takeLast(4),
             encryptedKey = kmsProvider.encrypt(apiKey),
             tier = old.tier,
-            status = SystemKeyStatus.ACTIVE,
+            status = SystemKeyStatus.STANDBY,
             lockedModel = old.lockedModel,
-            validatedAt = now.toString(),
+            validatedAt = null,
             createdAt = now.toString(),
             createdBy = adminId,
             updatedAt = now.toString(),
             updatedBy = adminId,
         )
+        check(repository.putIfAbsent(staged)) { "SystemApiKeys already holds ${staged.keyId}" }
+        checkStoredKeyWithVendor(old.aiVendor, staged.keyId)
+        val newRow = staged.copy(status = SystemKeyStatus.ACTIVE, validatedAt = now.toString())
         val retirement = retirement(old, graceDays, immediately = false, now, adminId)
-        if (!repository.rotate(newRow, old.keyId, old.aiVendor, retirement)) conflict(AdminMessage.ADMIN_KEY_CHANGED)
+        if (!repository.activateAndRetire(
+                newRow.keyId, newRow.aiVendor, activation(now.toString(), adminId), old.keyId, old.aiVendor, retirement,
+            )
+        ) {
+            repository.delete(newRow.keyId)
+            conflict(AdminMessage.ADMIN_KEY_CHANGED)
+        }
         val previous = old.copy(
             status = retirement.to,
             retireAt = retirement.set[RETIRE_AT],
@@ -714,12 +728,34 @@ class SystemApiKeyService(
         return repository.get(keyId) ?: notFound(AdminMessage.ADMIN_KEY_NOT_FOUND, "keyId" to keyId)
     }
 
-    /** One vendor call through the retrieval server's /validate-key, the check customer keys get too. */
-    private suspend fun checkWithVendor(vendor: String, apiKey: String) {
-        val result = retrievalServerClient.validateProviderKeyDetailed(vendor, apiKey)
-        if (result.unavailable) throw KeyValidationUnavailableException()
-        if (!result.valid) throw SystemKeyRejectedException(vendor, SecretRedaction.redact(result.error, apiKey))
+    /**
+     * One vendor call through the retrieval server's /validate-key against
+     * the stored row [keyId], the check customer keys get too (UA-507). The
+     * row is STANDBY until it passes, so nothing serves it meanwhile; a key
+     * the vendor refuses, or that could not be checked, is deleted again.
+     */
+    private suspend fun checkStoredKeyWithVendor(vendor: String, keyId: String) {
+        val result = try {
+            retrievalServerClient.validateStoredKey(vendor, platformKeyId = keyId)
+        } catch (e: Exception) {
+            repository.delete(keyId)
+            throw e
+        }
+        if (result.unavailable) {
+            repository.delete(keyId)
+            throw KeyValidationUnavailableException()
+        }
+        if (!result.valid) {
+            repository.delete(keyId)
+            throw SystemKeyRejectedException(vendor, SecretRedaction.redact(result.error))
+        }
     }
+
+    private fun activation(now: String, adminId: String) = SystemKeyTransition(
+        from = setOf(SystemKeyStatus.STANDBY),
+        to = SystemKeyStatus.ACTIVE,
+        set = mapOf(VALIDATED_AT to now, UPDATED_AT to now, UPDATED_BY to adminId),
+    )
 
     private fun parseKind(value: String): SystemKeyKind =
         SystemKeyKind.parse(value)

@@ -73,8 +73,9 @@ class SystemApiKeysRoutesTest {
 
     init {
         coEvery { versions.systemVersion(Resource.SYSTEM_KEYS) } returns 3
-        coEvery { retrieval.validateProviderKeyDetailed(any(), any()) } answers {
-            val key = secondArg<String>()
+        // The retrieval server reads the row by id (UA-507); the fake decides from the stored ciphertext.
+        coEvery { retrieval.validateStoredKey(any(), any(), any(), any(), any()) } answers {
+            val key = table.rows.getValue(arg<String?>(4)!!).encryptedKey.removePrefix("cipher:")
             when {
                 key.startsWith("sk-good") -> KeyValidationResult(valid = true)
                 key.startsWith("sk-down") -> KeyValidationResult(valid = false, error = "down", unavailable = true)
@@ -163,7 +164,7 @@ class SystemApiKeysRoutesTest {
             assertEquals("ADMIN_ACCESS_REQUIRED", response.code())
         }
         assertTrue(table.rows.isEmpty())
-        coVerify(exactly = 0) { retrieval.validateProviderKeyDetailed(any(), any()) }
+        coVerify(exactly = 0) { retrieval.validateStoredKey(any(), any(), any(), any(), any()) }
     }
 
     @Test

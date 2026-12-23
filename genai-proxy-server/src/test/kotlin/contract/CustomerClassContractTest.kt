@@ -201,6 +201,31 @@ class CustomerClassContractTest {
     }
 
     @Test
+    fun `a staged key is no key until it is promoted, and the staging item then goes`() = runTest {
+        // UA-507: the key sits in `<vendor>#PENDING` while the vendor checks it.
+        credentials.saveStagedApiKey("CU-staging", "OPENAI", "ciphertext-new")
+
+        assertFalse(credentials.hasStoredVendorKey("CU-staging"))
+        assertTrue(credentials.getCustomerVendorItems("CU-staging").none { it["aiVendor"]?.s()?.endsWith("#PENDING") == true })
+        assertNull(credentials.getCustomerApiKey("OPENAI", "CU-staging"))
+
+        assertTrue(credentials.promoteStagedApiKey("CU-staging", "OPENAI"))
+
+        assertTrue(credentials.hasStoredVendorKey("CU-staging"))
+        assertEquals("ciphertext-new", credentials.getCustomerApiKey("OPENAI", "CU-staging"))
+        val staged = ddb.getItem {
+            it.tableName(CUSTOMER_API_KEY_TABLE).key(mapOf("customerId" to s("CU-staging"), "aiVendor" to s("OPENAI#PENDING")))
+        }.item()
+        assertTrue(staged.isNullOrEmpty())
+        assertFalse(credentials.promoteStagedApiKey("CU-staging", "OPENAI"))
+
+        // A refused key's staging item is removed and leaves no key behind.
+        credentials.saveStagedApiKey("CU-refused", "VOYAGE", "ciphertext-bad")
+        credentials.deleteStagedApiKey("CU-refused", "VOYAGE")
+        assertFalse(credentials.hasStoredVendorKey("CU-refused"))
+    }
+
+    @Test
     fun `the migration makes keyed customers BYOK, the rest PAYGO, and leaves classed rows alone`() = runTest {
         // Keyless: only the placeholders onboarding writes.
         putProfile("auth0|free", "CU-free")

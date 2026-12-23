@@ -13,6 +13,7 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.CancellationReason
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
+import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.Put
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
@@ -176,6 +177,58 @@ class SystemApiKeysRepository(private val dynamoDbClient: DynamoDbClient) {
                 false
             }
         }
+
+    /**
+     * A new key's activation and the old key's retirement in one
+     * TransactWriteItems (UA-507): the new row, stored as STANDBY while the
+     * retrieval server checked it with the vendor, moves by [activation],
+     * and [oldKeyId] moves by [oldChange]. Both happen or neither does. False
+     * when a condition failed.
+     */
+    suspend fun activateAndRetire(
+        newKeyId: String, newVendor: String, activation: SystemKeyTransition,
+        oldKeyId: String, oldVendor: String, oldChange: SystemKeyTransition,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val activate = updateParts(newKeyId, newVendor, activation)
+        val retire = updateParts(oldKeyId, oldVendor, oldChange)
+        try {
+            dynamoDbClient.transactWriteItems(
+                TransactWriteItemsRequest.builder().transactItems(
+                    TransactWriteItem.builder().update(
+                        Update.builder()
+                            .tableName(SYSTEM_API_KEYS_TABLE)
+                            .key(key(newKeyId))
+                            .updateExpression(activate.expression)
+                            .conditionExpression(activate.condition)
+                            .expressionAttributeNames(activate.names)
+                            .expressionAttributeValues(activate.values)
+                            .build()
+                    ).build(),
+                    TransactWriteItem.builder().update(
+                        Update.builder()
+                            .tableName(SYSTEM_API_KEYS_TABLE)
+                            .key(key(oldKeyId))
+                            .updateExpression(retire.expression)
+                            .conditionExpression(retire.condition)
+                            .expressionAttributeNames(retire.names)
+                            .expressionAttributeValues(retire.values)
+                            .build()
+                    ).build(),
+                ).build()
+            )
+            true
+        } catch (e: TransactionCanceledException) {
+            if (e.cancellationReasons().orEmpty().none { it.isConditionalFailure() }) throw e
+            false
+        }
+    }
+
+    /** DeleteItem on the table key: a key the vendor refused before it ever served (UA-507). */
+    suspend fun delete(keyId: String): Unit = withContext(Dispatchers.IO) {
+        dynamoDbClient.deleteItem(
+            DeleteItemRequest.builder().tableName(SYSTEM_API_KEYS_TABLE).key(key(keyId)).build()
+        )
+    }
 
     /**
      * UpdateItem on the table key (keyId) setting lastUsedAt, conditional on
