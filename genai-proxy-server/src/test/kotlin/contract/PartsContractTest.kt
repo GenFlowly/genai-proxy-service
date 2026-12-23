@@ -9,6 +9,7 @@ import com.genflowly.DynamoDBConstants.PART_ID_KEY
 import com.genflowly.DynamoDBConstants.PART_TABLE
 import com.genflowly.DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE
 import com.genflowly.models.Part
+import com.genflowly.models.PartBlock
 import com.genflowly.models.VersionedType
 import com.genflowly.repository.EntityVersionRepository
 import com.genflowly.repository.EntityVersionRepository.VersionRow
@@ -26,6 +27,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * Parts on DynamoDB Local: versions read back latest first and by creator, a
@@ -126,5 +128,31 @@ class PartsContractTest {
         assertEquals(emptyList(), followers.followersOf("PRT-1"))
         assertEquals(emptyList(), followers.followersOf("PRT-2"))
         assertEquals(1, parts.getLatestVersion("PRT-2", consistent = true))
+    }
+
+    @Test
+    fun `the index writes of a commit place, pin and drop parts, and the marks keep to their versions`() = runTest {
+        val follow = PartBlock("PRT-1", null)
+        assertTrue(versions.transact(followers.changes("INS-1", emptyList(), listOf(follow, PartBlock("PRT-2", 3)), "2026-12-20T00:00:00Z"), "place"))
+        val placed = followers.followersOf("PRT-1").single()
+        assertEquals(Triple("latest", null, "2026-12-20T00:00:00Z"), Triple(placed.mode, placed.pinnedVersion, placed.createdAt))
+        assertEquals(setOf("PRT-1", "PRT-2"), followers.partsOf("INS-1").map { it.partId }.toSet())
+
+        assertTrue(versions.transact(followers.changes("INS-1", listOf(follow, PartBlock("PRT-2", 3)), listOf(PartBlock("PRT-1", 2)), "2026-12-21T00:00:00Z"), "pin"))
+        val pinned = followers.followersOf("PRT-1").single()
+        assertEquals(Triple("pinned", 2, "2026-12-20T00:00:00Z"), Triple(pinned.mode, pinned.pinnedVersion, pinned.createdAt))
+        assertEquals(emptyList(), followers.followersOf("PRT-2"))
+
+        assertTrue(followers.markPending("PRT-1", "INS-1", 5, "CU1"))
+        assertFalse(followers.markPending("PRT-1", "INS-1", 4, "CU1"))
+        assertFalse(followers.markPending("PRT-9", "INS-1", 1, "CU1"))
+        assertTrue(followers.markFailed("PRT-1", "INS-1", "CONTENT_BLOCKED"))
+        assertEquals(Triple(5, "CU1", "CONTENT_BLOCKED"), followers.followersOf("PRT-1").single().let { Triple(it.pendingRender, it.pendingBy, it.failedCode) })
+        assertFalse(followers.clearPending("PRT-1", "INS-1", 4))
+        assertTrue(followers.clearPending("PRT-1", "INS-1", 5))
+        assertEquals(Triple(null, null, null), followers.followersOf("PRT-1").single().let { Triple(it.pendingRender, it.pendingBy, it.failedCode) })
+
+        assertTrue(versions.transact(followers.changes("INS-1", listOf(PartBlock("PRT-1", 2)), emptyList(), "2026-12-22T00:00:00Z"), "drop"))
+        assertEquals(emptyList(), followers.partsOf("INS-1"))
     }
 }

@@ -106,6 +106,10 @@ object DynamoDBConstants {
     const val PART_FOLLOWER_MODE_KEY = "mode"
     const val PART_FOLLOWER_PINNED_VERSION_KEY = "pinnedVersion"
     const val PART_FOLLOWER_PENDING_RENDER_KEY = "pendingRender"
+    // Who committed the part version a re-render waits for, and the code a
+    // re-render was refused with (the content filter's), kept until one lands.
+    const val PART_FOLLOWER_PENDING_BY_KEY = "pendingBy"
+    const val PART_FOLLOWER_FAILED_CODE_KEY = "failedCode"
     const val PART_FOLLOWERS_INSTRUCTION_GSI = "instructionIdIndex"
 
     const val CUSTOMER_GRAPH_NODES_TABLE = "CustomerGraphNodes"

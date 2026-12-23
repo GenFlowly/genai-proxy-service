@@ -1,0 +1,135 @@
+package com.genflowly.service
+
+import com.genflowly.messages.ConflictException
+import com.genflowly.messages.HasServerMessage
+import com.genflowly.models.Instruction
+import com.genflowly.models.PartBlock
+import com.genflowly.models.TextBlock
+import com.genflowly.models.VersionReason
+import com.genflowly.models.VersionedType
+import com.genflowly.repository.PartFollowerRepository
+import kotlinx.coroutines.CancellationException
+import mu.KotlinLogging
+
+private val logger = KotlinLogging.logger {}
+
+/** Finishes the re-renders [latest], an instruction's latest version, still waits for; true when it committed one. */
+fun interface RenderHealer {
+    suspend fun heal(latest: Instruction): Boolean
+}
+
+/**
+ * A part's new version re-rendered into every instruction that follows it:
+ * each follower, oldest placement first, gets a version of its own through
+ * the system path (reason PART_UPDATED, author the part's committer), one
+ * transaction each. A follower is marked before its re-render and cleared
+ * after; one that fails keeps its mark, with the code when it was refused,
+ * and the next read of its latest finishes it ([heal]).
+ */
+class PartRenderCascade(
+    private val followers: PartFollowerRepository,
+    private val instructions: InstructionService,
+    private val versioning: VersioningService,
+) : RenderHealer {
+
+    /** Re-renders [partId] v[version], committed by [authorId], into its followers. */
+    suspend fun run(partId: String, version: Int, authorId: String) {
+        val following = try {
+            followers.followersOf(partId).filter { it.followsLatest }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.error(e) { "Couldn't read the followers of part $partId; none re-rendered to v$version" }
+            return
+        }
+        val done = following.count { follower ->
+            try {
+                followers.markPending(partId, follower.instructionId, version, authorId)
+                rerender(follower.instructionId, partId, version, authorId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warn(e) { "Couldn't mark ${follower.instructionId} for part $partId v$version" }
+                false
+            }
+        }
+        if (following.isNotEmpty()) logger.info { "Re-rendered part $partId v$version into $done of ${following.size} instruction(s)" }
+    }
+
+    override suspend fun heal(latest: Instruction): Boolean {
+        val waiting = try {
+            followers.partsOf(latest.id).filter { it.followsLatest && it.pendingRender != null && it.failedCode == null }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn(e) { "Couldn't read the re-renders ${latest.id} waits for" }
+            return false
+        }
+        var committed = false
+        waiting.forEach { follower ->
+            val to = follower.pendingRender!!
+            if (renderedVersion(latest, follower.partId) >= to) {
+                followers.clearPending(follower.partId, latest.id, renderedVersion(latest, follower.partId))
+            } else {
+                committed = rerender(latest.id, follower.partId, to, follower.pendingBy ?: latest.creator) || committed
+            }
+        }
+        return committed
+    }
+
+    /**
+     * Commits [instructionId]'s blocks rendered afresh, waiting for [partId]
+     * v[to] by [authorId]; true when it committed a version. A conflict (the
+     * instruction committed meanwhile) is tried once more.
+     */
+    private suspend fun rerender(instructionId: String, partId: String, to: Int, authorId: String): Boolean {
+        repeat(ATTEMPTS) { attempt ->
+            try {
+                val latest = instructions.latestRow(instructionId)
+                if (latest == null) {
+                    followers.remove(partId, instructionId)
+                    return false
+                }
+                val from = latest.frozen[partId]?.version
+                if (from != null && from >= to) {
+                    followers.clearPending(partId, instructionId, from)
+                    return false
+                }
+                val stale = InstructionSnapshot.of(latest).let { it.copy(frozen = it.frozen - partId) }
+                val details = mapOf("partId" to partId, "from" to (from?.toString() ?: ""), "to" to to.toString(), "by" to authorId)
+                val version = versioning.commitSystem(authorId, VersionedType.INSTRUCTION, instructionId, stale.toJson(), VersionReason.PART_UPDATED, details)
+                followers.clearPending(partId, instructionId, instructions.versionOf(instructionId, version)?.let { renderedVersion(it, partId) } ?: to)
+                return true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ConflictException) {
+                if (attempt == ATTEMPTS - 1) logger.warn { "Re-render of $instructionId for part $partId v$to kept conflicting; it stays marked" }
+            } catch (e: Exception) {
+                val code = (e as? HasServerMessage)?.serverMessage?.name
+                logger.warn(e) { "Re-render of $instructionId for part $partId v$to failed (${code ?: "no code"}); it stays marked" }
+                if (code != null) followers.markFailed(partId, instructionId, code)
+                return false
+            }
+        }
+        return false
+    }
+
+    /**
+     * Commits [instructionId] with [partId]'s box turned into the text it last
+     * rendered with, by [customerId] (reason PART_REMOVED): the part is being
+     * deleted.
+     */
+    suspend fun freeze(customerId: String, instructionId: String, partId: String) {
+        val latest = instructions.latestRow(instructionId) ?: return
+        val text = latest.frozen[partId]?.text.orEmpty()
+        val blocks = latest.content.map { if (it is PartBlock && it.partId == partId) TextBlock(text) else it }
+        val snapshot = InstructionSnapshot(latest.name, latest.instructions, blocks, latest.frozen - partId)
+        versioning.commitSystem(customerId, VersionedType.INSTRUCTION, instructionId, snapshot.toJson(), VersionReason.PART_REMOVED, mapOf("partId" to partId))
+    }
+
+    private fun renderedVersion(instruction: Instruction, partId: String): Int = instruction.frozen[partId]?.version ?: 0
+
+    private companion object {
+        const val ATTEMPTS = 2
+    }
+}

@@ -35,4 +35,8 @@ enum class VersionReason {
     COPIED,
     /** A memory was taken out of one of its projects. */
     REMOVED_FROM_PROJECT,
+    /** A part the instruction follows committed a new version, re-rendered into it. */
+    PART_UPDATED,
+    /** A part the instruction placed was deleted: its box became the text it had. */
+    PART_REMOVED,
 }

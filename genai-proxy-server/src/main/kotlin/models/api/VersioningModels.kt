@@ -70,6 +70,8 @@ data class DraftResponse(
     /** Null when the caller has no draft: they edit the published version. */
     val draft: DraftSummary? = null,
     val snapshot: JsonElement? = null,
+    /** The draft started before [publishedVersion], but only parts re-rendered since: it commits onto it. */
+    val rebaseable: Boolean = false,
 )
 
 /** PUT .../draft. [rev] is the draft it replaces (null when there was none). */

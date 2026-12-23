@@ -30,7 +30,11 @@ import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 /**
  * Data access for the Instructions, InstructionUsage and InstructionUsageSeen
  * tables. Instruction (id, version) rows are immutable, which is what makes
- * the read-through item cache here safe (no invalidation needed).
+ * the read-through item cache here safe (no invalidation needed). The one
+ * exception is the persona (icon, colour, category, tags), which
+ * [updatePersona] stores after the version was saved: another instance's
+ * cached copy may go without it until it restarts. The persona is display
+ * only; the text, name, blocks and frozen parts of a version never change.
  */
 class InstructionRepository(
     private val dynamoDbClient: DynamoDbClient,

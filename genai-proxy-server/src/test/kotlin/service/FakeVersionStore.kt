@@ -31,7 +31,11 @@ class FakeVersionStore(
     private val onCommit: () -> Unit = {},
     private val onPut: (table: String, item: Map<String, AttributeValue>) -> Unit = { _, _ -> },
     private val onUpdate: (update: software.amazon.awssdk.services.dynamodb.model.Update) -> Unit = {},
+    private val onDelete: (delete: software.amazon.awssdk.services.dynamodb.model.Delete) -> Unit = {},
 ) {
+    /** Commits of the items this says yes to ("INSTRUCTION#<id>") are refused, as a failed condition would be. */
+    var refuseCommits: (String) -> Boolean = { false }
+
     /** Every version committed, with its item's key ("AGENT#<graphId>"). */
     val versions = mutableListOf<Pair<String, VersionRow>>()
 
@@ -93,9 +97,13 @@ class FakeVersionStore(
             TransactWriteItem.builder().build()
         }
         coEvery { repo.commitVersion(any(), any(), any(), any(), any(), anyNullable()) } answers {
+            val key = "${firstArg<VersionedType>().name}#${secondArg<String>()}"
+            if (refuseCommits(key)) {
+                pendingDraftDeletes.clear()
+                return@answers false
+            }
             pendingDraftDeletes.forEach { drafts.remove(it) }
             pendingDraftDeletes.clear()
-            val key = "${firstArg<VersionedType>().name}#${secondArg<String>()}"
             (arg<List<TransactWriteItem>>(3) + arg<List<TransactWriteItem>>(4)).forEach(::apply)
             arg<VersionRow?>(5)?.let { baseline ->
                 if (versions.none { it.first == key && it.second.version == baseline.version }) versions += key to baseline
@@ -135,6 +143,7 @@ class FakeVersionStore(
                 else -> onPut(put.tableName(), row)
             }
         }
+        item.delete()?.let(onDelete)
         // An agent's commit updates only to soft-delete a step it no longer has.
         item.update()?.let { update ->
             if (update.tableName() != CUSTOMER_GRAPH_NODES_TABLE) return@let onUpdate(update)

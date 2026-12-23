@@ -37,8 +37,13 @@ data class PartSnapshot(val name: String = "", val text: String = "") {
  * Parts (instructions pin those numbers); a commit adds the next row. The
  * creator and people it's shared with to edit each keep a draft. A new part
  * is its author's draft alone (version 0) until the first commit makes v1.
+ * Each commit re-renders the instructions that follow the part before it
+ * answers ([PartRenderCascade]).
  */
-class PartVersionAdapter(private val parts: PartService) : VersionedAdapter {
+class PartVersionAdapter(
+    private val parts: PartService,
+    private val cascade: () -> PartRenderCascade? = { null },
+) : VersionedAdapter {
     override val type = VersionedType.PART
 
     override suspend fun published(customerId: String, id: String): Published? {
@@ -77,7 +82,11 @@ class PartVersionAdapter(private val parts: PartService) : VersionedAdapter {
             else -> parts.versionOf(id, published.version)?.let { parts.nextVersion(it, draft.name, draft.text, version) }
                 ?: invalidInput(VersionMessage.VERSION_ITEM_NOT_FOUND)
         }
-        return Publication(items = listOf(parts.versionPut(next)), snapshot = PartSnapshot.of(next).toJson())
+        return Publication(
+            items = listOf(parts.versionPut(next)),
+            snapshot = PartSnapshot.of(next).toJson(),
+            afterCommit = { cascade()?.run(id, version, authorId) },
+        )
     }
 
     override suspend fun render(customerId: String, snapshot: JsonElement): String {

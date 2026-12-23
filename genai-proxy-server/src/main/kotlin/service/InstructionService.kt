@@ -7,7 +7,9 @@ import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.params
 import com.genflowly.messages.requireInput
 import com.genflowly.models.InstructionBlock
+import com.genflowly.models.PartBlock
 import com.genflowly.models.TextBlock
+import com.genflowly.repository.PartFollowerRepository
 import com.genflowly.di.AppScope
 import com.genflowly.models.api.GetCustomerInstructionListResponse
 import com.genflowly.models.ShareRole
@@ -69,6 +71,8 @@ class InstructionService(
     private val contentFilter: ContentFilter,
     private val versions: EntityVersionRepository? = null,
     private val parts: PartService? = null,
+    private val followers: PartFollowerRepository? = null,
+    private val healer: RenderHealer? = null,
 ) {
     private val composer = InstructionComposer(parts)
 
@@ -114,8 +118,8 @@ class InstructionService(
     )
 
     /** [blocks] as [authorId] publishes them on [instructionId] over [base] (see [InstructionComposer.compose]). */
-    suspend fun compose(authorId: String, instructionId: String, blocks: List<InstructionBlock>, base: InstructionSnapshot?) =
-        composer.compose(authorId, instructionId, blocks, base)
+    suspend fun compose(authorId: String, instructionId: String, blocks: List<InstructionBlock>, base: InstructionSnapshot?, system: Boolean = false) =
+        composer.compose(authorId, instructionId, blocks, base, system)
 
     /**
      * Creates an instruction. [existingInstructionId] is one the caller may
@@ -158,23 +162,26 @@ class InstructionService(
             frozen = composed?.frozen.orEmpty(),
         )
 
-        composed?.writes?.takeIf { it.isNotEmpty() }?.let { writes ->
-            check(versions?.transact(writes, "create the parts of $instructionId") == true) { "The new parts of $instructionId weren't saved" }
-        }
-        instructionRepository.saveInstruction(newInstruction)
         val copied = existingInstructionId != null && latestOfExisting != null
-        versions?.putVersionIfAbsent(
-            VersionedType.INSTRUCTION, instructionId,
-            VersionRow(
-                version = version,
-                ownerId = creator,
-                authorId = customerId,
-                createdAt = java.time.Instant.now().toString(),
-                reason = (if (copied) VersionReason.FORKED else reason).name,
-                details = if (copied) mapOf("forkedFrom" to existingInstructionId!!, "forkedFromVersion" to latestOfExisting.toString()) else emptyMap(),
-                snapshot = InstructionSnapshot.of(newInstruction).toJson().toString(),
-            ),
+        val firstRow = VersionRow(
+            version = version,
+            ownerId = creator,
+            authorId = customerId,
+            createdAt = java.time.Instant.now().toString(),
+            reason = (if (copied) VersionReason.FORKED else reason).name,
+            details = if (copied) mapOf("forkedFrom" to existingInstructionId!!, "forkedFromVersion" to latestOfExisting.toString()) else emptyMap(),
+            snapshot = InstructionSnapshot.of(newInstruction).toJson().toString(),
         )
+        if (composed != null && versions != null) {
+            val writes = composed.writes + instructionRepository.instructionPut(newInstruction) +
+                versions.versionPut(VersionedType.INSTRUCTION, instructionId, firstRow) +
+                followerChanges(instructionId, emptyList(), composed.blocks)
+            check(versions.transact(writes, "create $instructionId")) { "Instruction $instructionId exists already" }
+        } else {
+            instructionRepository.saveInstruction(newInstruction)
+            versions?.putVersionIfAbsent(VersionedType.INSTRUCTION, instructionId, firstRow)
+        }
+        changed(instructionId)
 
         // Push the new version into the embedding pipeline (semantic search
         // index). Only when the caller is the creator: index rows are stamped
@@ -321,10 +328,31 @@ class InstructionService(
 
     /** [instructionId]'s latest version and [customerId]'s role on it, read consistently; null when they can't see it. */
     suspend fun latestFor(customerId: String, instructionId: String): Pair<com.genflowly.models.Instruction, ShareRole>? {
-        val latest = instructionRepository.getLatestInstructionVersion(instructionId, consistent = true) ?: return null
-        val instruction = instructionRepository.getInstruction(instructionId, latest, consistent = true) ?: return null
-        return roleOf(customerId, instruction)?.let { instruction to it }
+        val instruction = latestRow(instructionId) ?: return null
+        val role = roleOf(customerId, instruction) ?: return null
+        return healed(instruction) to role
     }
+
+    /** [instructionId]'s latest version, whoever asks, read consistently; null when it doesn't exist. */
+    suspend fun latestRow(instructionId: String): com.genflowly.models.Instruction? {
+        val latest = instructionRepository.getLatestInstructionVersion(instructionId, consistent = true) ?: return null
+        return instructionRepository.getInstruction(instructionId, latest, consistent = true)
+    }
+
+    /** [latest], or the version that finishing the re-renders it still waits for commits. */
+    private suspend fun healed(latest: com.genflowly.models.Instruction): com.genflowly.models.Instruction {
+        if (healer == null || latest.content.none { it is PartBlock && it.version == null }) return latest
+        return if (healer.heal(latest)) latestRow(latest.id) ?: latest else latest
+    }
+
+    /** The followers index writes for [instructionId]'s blocks becoming [after] from [before]. */
+    fun followerChanges(instructionId: String, before: List<InstructionBlock>, after: List<InstructionBlock>): List<TransactWriteItem> =
+        followers?.changes(
+            instructionId, before.filterIsInstance<PartBlock>(), after.filterIsInstance<PartBlock>(), java.time.Instant.now().toString(),
+        ).orEmpty()
+
+    /** [instructionId] has a new version or is gone: whoever reads it should read it again. */
+    suspend fun changed(instructionId: String) = Unit
 
     suspend fun versionOf(instructionId: String, version: Int): com.genflowly.models.Instruction? =
         instructionRepository.getInstruction(instructionId, version, consistent = true)
@@ -620,7 +648,8 @@ class InstructionService(
             if (instruction != null && instruction.creator == customerId) {
                 instructionRepository.deleteInstruction(instructionId)
                 versions?.deleteItem(VersionedType.INSTRUCTION, instructionId)
-                parts?.forgetInstruction(instructionId)
+                followers?.deleteForInstruction(instructionId)
+                changed(instructionId)
                 // Hard-delete its embeddings asynchronously (same fire-and-forget
                 // convention as notes); a failure leaves orphaned vectors but
                 // never blocks or fails the delete itself.

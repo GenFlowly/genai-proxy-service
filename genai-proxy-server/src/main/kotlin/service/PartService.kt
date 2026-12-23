@@ -32,9 +32,13 @@ import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
 
 private val logger = KotlinLogging.logger {}
 
-/** How deleting a part sees an instruction that uses it: its name and whether [customerId] may edit it; null when they can't see it. */
-fun interface InstructionAccess {
+/** What deleting a part needs from the instructions that place it. */
+interface PartUsers {
+    /** [instructionId]'s name and whether [customerId] may edit it; null when they can't see it. */
     suspend fun of(customerId: String, instructionId: String): Pair<String, Boolean>?
+
+    /** Commits [instructionId] with [partId]'s box turned into the text it rendered with, by [customerId]. */
+    suspend fun freeze(customerId: String, instructionId: String, partId: String)
 }
 
 /**
@@ -50,7 +54,7 @@ class PartService(
     private val profiles: CustomerProfileRepository?,
     private val versions: EntityVersionRepository,
     private val followers: PartFollowerRepository? = null,
-    private val instructionAccess: InstructionAccess = InstructionAccess { _, _ -> null },
+    private val users: PartUsers? = null,
 ) {
 
     /** A part [customerId] can see, with their role on it and who else can. */
@@ -208,8 +212,10 @@ class PartService(
 
     /**
      * Deletes every version of [partId], its drafts and its shares; only its
-     * creator may. Refused with PART_IN_USE while instructions place it,
-     * unless [freezeOwn] and the creator may edit every one of them.
+     * creator may. While instructions place it, refused with PART_IN_USE
+     * (params: the names the creator can see, the count, and how many they
+     * can't edit), unless [freezeOwn] and they may edit every one: each then
+     * gets a version with the part's box turned into the text it had.
      */
     suspend fun deletePart(customerId: String, partId: String, freezeOwn: Boolean = false) {
         val latest = parts.getLatest(partId, consistent = true)
@@ -218,28 +224,25 @@ class PartService(
             accessOf(customerId, latest) ?: notFound(PartMessage.PART_NOT_FOUND, "name" to partId)
             forbidden(PartMessage.PART_DELETE_FORBIDDEN)
         }
-        val users = followers?.followersOf(partId).orEmpty()
-        if (users.isNotEmpty()) {
-            val seen = users.map { it.instructionId to instructionAccess.of(customerId, it.instructionId) }
-            val blocked = seen.any { (_, access) -> access?.second != true }
-            if (blocked || !freezeOwn) {
+        val placed = followers?.followersOf(partId).orEmpty()
+        if (placed.isNotEmpty()) {
+            val seen = placed.map { it.instructionId to users?.of(customerId, it.instructionId) }
+            val blocking = seen.filter { (_, access) -> access?.second != true }
+            if (blocking.isNotEmpty() || !freezeOwn) {
                 conflict(
                     PartMessage.PART_IN_USE,
-                    "names" to seen.mapNotNull { it.second?.first }.joinToString(", "),
-                    "count" to users.size,
+                    "names" to blocking.ifEmpty { seen }.mapNotNull { it.second?.first }.joinToString(", "),
+                    "count" to placed.size,
+                    "blocking" to blocking.size,
                 )
             }
+            placed.forEach { users?.freeze(customerId, it.instructionId, partId) }
         }
         parts.delete(partId)
         versions.deleteItem(VersionedType.PART, partId)
         followers?.deleteForPart(partId)
         shares.getSharesForEntity(partId).forEach { (sharedWith, _) -> shares.unshareEntityWithCustomer(partId, sharedWith) }
         logger.info { "Deleted part $partId for $customerId" }
-    }
-
-    /** Takes [instructionId], which is gone, out of the followers index of every part it placed. */
-    suspend fun forgetInstruction(instructionId: String) {
-        followers?.deleteForInstruction(instructionId)
     }
 
     /** [customerId]'s access to [part]; null when it isn't shared with them, or a block stands between them. */

@@ -55,9 +55,16 @@ class PartVersionsTest {
         coEvery { it.deleteForPart(any()) } returns 0
     }
     private val instructionNames = mapOf("INS-mine" to ("Mine" to true), "INS-theirs" to ("Theirs" to false))
+    private val frozen = mutableListOf<Pair<String, String>>()
+    private val users = object : PartUsers {
+        override suspend fun of(customerId: String, instructionId: String) = instructionNames[instructionId]
+        override suspend fun freeze(customerId: String, instructionId: String, partId: String) {
+            frozen += instructionId to partId
+        }
+    }
     private val service = PartService(
         parts.repo, parts.shareRepo, blocks, ContentFilter(listOf("badword")), profiles, store.repo,
-        followers = followers, instructionAccess = InstructionAccess { _, id -> instructionNames[id] },
+        followers = followers, users = users,
     )
     private val versioning = VersioningService(store.repo, null, listOf(PartVersionAdapter(service)))
 
@@ -223,7 +230,7 @@ class PartVersionsTest {
     }
 
     @Test
-    fun `a part instructions use is refused with PART_IN_USE naming the ones its creator can see`() = runTest {
+    fun `a part instructions its creator can't edit use is refused with PART_IN_USE naming the ones they can see`() = runTest {
         parts.seed(prt, owner, "Citations", "one")
         coEvery { followers.followersOf(prt) } returns listOf(
             PartFollower(prt, "INS-mine", "latest"),
@@ -234,8 +241,23 @@ class PartVersionsTest {
         val e = assertFailsWith<ConflictException> { service.deletePart(owner, prt, freezeOwn = true) }
 
         assertEquals(PartMessage.PART_IN_USE, e.serverMessage)
-        assertEquals(mapOf("names" to "Mine, Theirs", "count" to "3"), e.params)
+        assertEquals(mapOf("names" to "Theirs", "count" to "3", "blocking" to "2"), e.params)
         assertEquals(1, parts.rows.size)
+        assertTrue(frozen.isEmpty())
+    }
+
+    @Test
+    fun `a part only its creator's instructions use asks first, then freezes their boxes and goes`() = runTest {
+        parts.seed(prt, owner, "Citations", "one")
+        coEvery { followers.followersOf(prt) } returns listOf(PartFollower(prt, "INS-mine", "latest"))
+
+        val ask = assertFailsWith<ConflictException> { service.deletePart(owner, prt) }
+        assertEquals(mapOf("names" to "Mine", "count" to "1", "blocking" to "0"), ask.params)
+
+        service.deletePart(owner, prt, freezeOwn = true)
+
+        assertEquals(listOf("INS-mine" to prt), frozen)
+        assertTrue(parts.rows.isEmpty())
     }
 
     @Test

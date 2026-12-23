@@ -1,0 +1,261 @@
+package com.genflowly.service
+
+import com.genflowly.DynamoDBConstants.INSTRUCTION_TABLE
+import com.genflowly.di.AppScope
+import com.genflowly.messages.ConflictException
+import com.genflowly.messages.PartMessage
+import com.genflowly.messages.VersionMessage
+import com.genflowly.models.CustomerProfile
+import com.genflowly.models.Instruction
+import com.genflowly.models.InstructionBlock
+import com.genflowly.models.PartBlock
+import com.genflowly.models.ShareRole
+import com.genflowly.models.TextBlock
+import com.genflowly.models.VersionedType
+import com.genflowly.models.api.CommitRequest
+import com.genflowly.models.api.SaveDraftRequest
+import com.genflowly.providers.EncodingServerClient
+import com.genflowly.repository.CustomerProfileRepository
+import com.genflowly.repository.InstructionRepository
+import com.genflowly.repository.ShareRepository
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.mockk
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * A part's commit re-rendered into the instructions that follow it: the
+ * followers index each instruction version keeps, the system commits
+ * (PART_UPDATED, the part's committer as author), pinned instructions left
+ * alone, marks that heal on the next read, the draft rebase rule, and
+ * PART_REMOVED when the part is deleted.
+ */
+class PartRenderCascadeTest {
+
+    private val author = "CU1"
+    private val other = "CU2"
+    private val prt = "PRT-cite"
+
+    /** Instructions rows by (id, version). */
+    private val rows = sortedMapOf<Pair<String, Int>, Instruction>(compareBy<Pair<String, Int>> { it.first }.thenBy { it.second })
+    private val parts = FakePartStore()
+    private val followers = FakeFollowers()
+    private val builder = InstructionRepository(mockk(relaxed = true), mockk(relaxed = true))
+    private val store = FakeVersionStore(
+        onPut = { table, item ->
+            if (!parts.onPut(table, item) && table == INSTRUCTION_TABLE) builder.itemToInstruction(item)!!.let { rows[it.id to it.version!!] = it }
+        },
+        onUpdate = followers::onUpdate,
+        onDelete = followers::onDelete,
+    )
+    private val instructionRepo = mockk<InstructionRepository>(relaxed = true).also { repo ->
+        coEvery { repo.getLatestInstructionVersion(any(), any()) } answers {
+            rows.keys.filter { it.first == firstArg<String>() }.maxOfOrNull { it.second }
+        }
+        coEvery { repo.getInstruction(any(), any(), any()) } answers { rows[firstArg<String>() to secondArg<Int>()] }
+        coEvery { repo.listInstructionVersions(any()) } answers { rows.filterKeys { it.first == firstArg<String>() }.values.toList() }
+        coEvery { repo.instructionPut(any()) } answers { builder.instructionPut(firstArg()) }
+        coEvery { repo.deleteInstruction(any()) } answers { rows.keys.removeAll { it.first == firstArg<String>() } }
+    }
+
+    /** Instruction shares: who each instruction is shared with, and how. */
+    private val instructionShares = mutableMapOf<String, List<Pair<String, ShareRole>>>()
+    private val resolver = mockk<SharedUsersResolver>().also {
+        coEvery { it.getUsersWithSharedEntity(any()) } answers {
+            instructionShares[firstArg()].orEmpty().map { (id, role) -> CustomerProfile(customerId = id, sub = "", client = "", role = role) }
+        }
+    }
+    private val instructionShareRepo = mockk<ShareRepository>(relaxed = true).also {
+        coEvery { it.getSharesForEntity(any()) } answers { instructionShares[firstArg()].orEmpty() }
+    }
+    private val blocks = mockk<BlockService>(relaxed = true).also {
+        coEvery { it.isBlockedEitherWay(any(), any()) } returns false
+        coEvery { it.relatedCustomerIds(any()) } returns emptySet()
+    }
+    private val executor = mockk<GenerationAgentExecutor>(relaxed = true)
+    private val encoding = mockk<EncodingServerClient>(relaxed = true)
+    private val scope = AppScope()
+    private lateinit var cascade: PartRenderCascade
+    private val filter = ContentFilter(listOf("badword"))
+    private val partService = PartService(
+        parts.repo, parts.shareRepo, blocks, filter, mockk<CustomerProfileRepository>(relaxed = true), store.repo,
+        followers = followers.repo,
+        users = object : PartUsers {
+            override suspend fun of(customerId: String, instructionId: String) =
+                service.latestFor(customerId, instructionId)?.let { (row, role) -> row.name to role.canEdit }
+
+            override suspend fun freeze(customerId: String, instructionId: String, partId: String) =
+                cascade.freeze(customerId, instructionId, partId)
+        },
+    )
+    private val service: InstructionService = InstructionService(
+        instructionRepo, instructionShareRepo, mockk(relaxed = true), resolver, mockk(relaxed = true),
+        executor, encoding, mockk(relaxed = true), scope,
+        entitlementServiceWith(), blocks, filter, store.repo, parts = partService, followers = followers.repo,
+        healer = RenderHealer { cascade.heal(it) },
+    )
+    private val versioning = VersioningService(
+        store.repo, null, listOf(InstructionVersionAdapter(service), PartVersionAdapter(partService, cascade = { cascade })),
+    )
+
+    init {
+        cascade = PartRenderCascade(followers.repo, service, versioning)
+        parts.seed(prt, author, "Citations", "Cite sources.")
+        parts.share(prt, other, ShareRole.VIEW)
+    }
+
+    private suspend fun create(owner: String, name: String, vararg content: InstructionBlock): String =
+        service.createInstruction(owner, name, "", null, blocks = content.toList()).id
+
+    private suspend fun commitPart(text: String): Int {
+        val rev = versioning.draft(author, VersionedType.PART, prt).draft?.rev
+        val base = versioning.draft(author, VersionedType.PART, prt).publishedVersion
+        val saved = versioning.saveDraft(author, VersionedType.PART, prt, SaveDraftRequest(base, rev, PartSnapshot("Citations", text).toJson()))
+        return versioning.commit(author, VersionedType.PART, prt, CommitRequest(saved.draft!!.rev)).version
+    }
+
+    private fun latest(id: String) = rows.filterKeys { it.first == id }.values.maxBy { it.version!! }
+
+    private suspend fun backgroundWorkDone() = scope.coroutineContext[Job]!!.children.toList().joinAll()
+
+    @Test
+    fun `a part's commit re-renders the instructions that follow it, and leaves pinned ones alone`() = runTest {
+        val mine = create(author, "Mine", TextBlock("Be brief."), PartBlock(prt))
+        val theirs = create(other, "Theirs", PartBlock(prt), TextBlock("Then answer."))
+        val pinned = create(author, "Pinned", TextBlock("Old."), PartBlock(prt, 1))
+
+        assertEquals(2, commitPart("Cite every source."))
+
+        assertEquals("Be brief.\n\nCite every source.", latest(mine).instructions)
+        assertEquals(2, latest(mine).version)
+        assertEquals(other to "Cite every source.\n\nThen answer.", latest(theirs).let { it.creator to it.instructions })
+        assertEquals(1, latest(pinned).version)
+        val automatic = store.versionsOf(VersionedType.INSTRUCTION, theirs).last()
+        assertEquals("PART_UPDATED" to author, automatic.reason to automatic.authorId)
+        assertEquals(mapOf("partId" to prt, "from" to "1", "to" to "2", "by" to author), automatic.details)
+        assertEquals(other, automatic.ownerId)
+        assertTrue(followers.rows.values.all { it.pendingRender == null })
+    }
+
+    @Test
+    fun `a re-render neither indexes for search nor generates a persona`() = runTest {
+        create(author, "Mine", PartBlock(prt))
+
+        commitPart("Cite every source.")
+        backgroundWorkDone()
+
+        coVerify(exactly = 0) { executor.executeWithCustomerFailover<Any>(any(), any(), any(), any(), any(), any(), any()) }
+        coVerify(exactly = 0) { encoding.encodeInstruction(any(), any()) }
+        coVerify(exactly = 0) { instructionRepo.updatePersona(any(), any(), any()) }
+    }
+
+    @Test
+    fun `the index follows each version, keeping when a placement was made, dropping a removed part, recording a pin`() = runTest {
+        val id = create(author, "Mine", TextBlock("Be brief."), PartBlock(prt))
+        val made = followers.of(prt, id)!!
+        assertEquals("latest", made.mode)
+
+        versioning.commitSnapshot(author, VersionedType.INSTRUCTION, id,
+            InstructionSnapshot("Mine", blocks = listOf(TextBlock("Be brief."), PartBlock(prt, 1))).toJson(), com.genflowly.models.VersionReason.COMMITTED)
+        assertEquals(Triple("pinned", 1, made.createdAt), followers.of(prt, id)!!.let { Triple(it.mode, it.pinnedVersion, it.createdAt) })
+
+        versioning.commitSnapshot(author, VersionedType.INSTRUCTION, id,
+            InstructionSnapshot("Mine", blocks = listOf(TextBlock("Be brief."))).toJson(), com.genflowly.models.VersionReason.COMMITTED)
+        assertNull(followers.of(prt, id))
+
+        versioning.commitSnapshot(author, VersionedType.INSTRUCTION, id,
+            InstructionSnapshot("Mine", blocks = listOf(PartBlock(prt))).toJson(), com.genflowly.models.VersionReason.COMMITTED)
+        service.deleteInstruction(author, id)
+        assertTrue(followers.rows.isEmpty())
+    }
+
+    @Test
+    fun `a follower whose re-render fails keeps its mark, and its next latest read finishes it`() = runTest {
+        val id = create(author, "Mine", TextBlock("Be brief."), PartBlock(prt))
+        store.refuseCommits = { it == "INSTRUCTION#$id" }
+
+        commitPart("Cite every source.")
+
+        assertEquals(1, latest(id).version)
+        assertEquals(2 to author, followers.of(prt, id)!!.let { it.pendingRender to it.pendingBy })
+        store.refuseCommits = { false }
+
+        val (read, _) = service.latestFor(author, id)!!
+
+        assertEquals(2 to "Be brief.\n\nCite every source.", read.version to read.instructions)
+        assertEquals("PART_UPDATED", store.versionsOf(VersionedType.INSTRUCTION, id).last().reason)
+        assertNull(followers.of(prt, id)!!.pendingRender)
+    }
+
+    @Test
+    fun `a re-render the content filter refuses keeps its mark with the code, and the next clean commit clears it`() = runTest {
+        val shared = create(author, "Shared", PartBlock(prt))
+        val private = create(author, "Private", PartBlock(prt))
+        instructionShares[shared] = listOf("CU9" to ShareRole.VIEW)
+        parts.shares.remove(prt)
+
+        commitPart("A badword here.")
+
+        assertEquals(1, latest(shared).version)
+        assertEquals(2 to "CONTENT_BLOCKED", followers.of(prt, shared)!!.let { it.pendingRender to it.failedCode })
+        assertEquals("A badword here.", latest(private).instructions)
+        assertEquals(1, service.latestFor(author, shared)!!.first.version)
+
+        commitPart("All clean.")
+
+        assertEquals("All clean.", latest(shared).instructions)
+        assertEquals(null to null, followers.of(prt, shared)!!.let { it.pendingRender to it.failedCode })
+    }
+
+    @Test
+    fun `a draft from before automatic versions only commits onto the latest, and one from before a person's commit is refused`() = runTest {
+        val id = create(author, "Mine", TextBlock("Be brief."), PartBlock(prt))
+        val draft = versioning.saveDraft(author, VersionedType.INSTRUCTION, id,
+            SaveDraftRequest(1, null, InstructionSnapshot("Mine", blocks = listOf(TextBlock("Be very brief."), PartBlock(prt))).toJson()))
+        commitPart("Cite every source.")
+        commitPart("Cite every claim.")
+        commitPart("Cite everything.")
+
+        assertTrue(versioning.draft(author, VersionedType.INSTRUCTION, id).rebaseable)
+        val committed = versioning.commit(author, VersionedType.INSTRUCTION, id, CommitRequest(draft.draft!!.rev))
+
+        assertEquals(5, committed.version)
+        assertEquals("Be very brief.\n\nCite everything.", latest(id).instructions)
+
+        val behindAPerson = versioning.saveDraft(author, VersionedType.INSTRUCTION, id, SaveDraftRequest(4, null,
+            InstructionSnapshot("Mine", blocks = listOf(TextBlock("Again."), PartBlock(prt))).toJson()))
+        assertFalse(behindAPerson.rebaseable)
+        val e = assertFailsWith<ConflictException> { versioning.commit(author, VersionedType.INSTRUCTION, id, CommitRequest(behindAPerson.draft!!.rev)) }
+        assertEquals(VersionMessage.VERSION_CHANGED_SINCE_DRAFT, e.serverMessage)
+    }
+
+    @Test
+    fun `deleting a part its creator's instructions use turns each box into its text, and anyone else's refuses`() = runTest {
+        val mine = create(author, "Mine", TextBlock("Be brief."), PartBlock(prt))
+        val pinned = create(author, "Pinned", PartBlock(prt, 1))
+        val theirs = create(other, "Theirs", PartBlock(prt))
+        instructionShares[theirs] = listOf(author to ShareRole.VIEW)
+
+        val refused = assertFailsWith<ConflictException> { partService.deletePart(author, prt, freezeOwn = true) }
+        assertEquals(PartMessage.PART_IN_USE to mapOf("names" to "Theirs", "count" to "3", "blocking" to "1"), refused.serverMessage to refused.params)
+
+        service.deleteInstruction(other, theirs)
+        partService.deletePart(author, prt, freezeOwn = true)
+
+        assertEquals(listOf<InstructionBlock>(TextBlock("Be brief."), TextBlock("Cite sources.")), latest(mine).content)
+        assertEquals("Be brief.\n\nCite sources.", latest(mine).instructions)
+        assertEquals("Cite sources.", latest(pinned).instructions)
+        val removed = store.versionsOf(VersionedType.INSTRUCTION, mine).last()
+        assertEquals("PART_REMOVED" to mapOf("partId" to prt), removed.reason to removed.details)
+        assertTrue(parts.rows.isEmpty())
+        assertTrue(followers.rows.isEmpty())
+    }
+}
