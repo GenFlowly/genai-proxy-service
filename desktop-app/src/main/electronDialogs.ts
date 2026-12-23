@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, OpenDialogOptions } from 'electron';
 import { JobDialogs } from '../runner/jobLoop';
 import { APPROVE_URL, approvalPage, parseApproval, SECRET_URL, secretPage } from './jobDialogs';
 import { WEB_PREFERENCES } from './security';
-import { parseUpdateAnswer, UPDATE_REQUIRED_TITLE, UpdateRequiredAnswer, updateRequiredPage, UpdateRequiredView } from './updateDialog';
+import { parseUpdateAnswer, progressScript, sameDownload, UPDATE_REQUIRED_TITLE, UpdateRequiredAnswer, updateRequiredPage, UpdateRequiredView } from './updateDialog';
 import type { UpdateState } from './updater';
 
 /** A small window of our own: sandboxed like the main one, no new windows, its answers caught as navigations. */
@@ -124,6 +124,8 @@ export class ElectronJobDialogs implements JobDialogs {
 export class UpdateRequiredDialog {
   private window: BrowserWindow | null = null;
   private minimumVersion = '';
+  /** The state the open dialog's page was drawn for. */
+  private shown: UpdateRequiredView | null = null;
 
   constructor(private readonly answer: (answer: Exclude<UpdateRequiredAnswer, 'not-now'>) => void) {}
 
@@ -135,7 +137,7 @@ export class UpdateRequiredDialog {
       this.window.show();
       return;
     }
-    const window = localWindow({ title: UPDATE_REQUIRED_TITLE, width: 460, height: 190 });
+    const window = localWindow({ title: UPDATE_REQUIRED_TITLE, width: 460, height: 206 });
     window.webContents.on('will-navigate', (event, url) => {
       event.preventDefault();
       const answer = parseUpdateAnswer(url);
@@ -143,19 +145,33 @@ export class UpdateRequiredDialog {
       else if (answer) this.answer(answer);
     });
     window.on('closed', () => {
-      if (this.window === window) this.window = null;
+      if (this.window === window) {
+        this.window = null;
+        this.shown = null;
+      }
     });
     this.window = window;
+    this.shown = state;
     void window.loadURL(updateRequiredPage(state, this.minimumVersion));
   }
 
-  /** Shows the updater's new state in an open dialog; closes it once no update is required. */
+  /**
+   * Shows the updater's new state in an open dialog; closes it once no update is required. A
+   * download moving on redraws the status and the bar in place.
+   */
   update(state: UpdateState): void {
     if (state.kind === 'update-required') this.minimumVersion = state.minimumVersion;
     const window = this.window;
     if (!window || window.isDestroyed() || state.kind === 'up-to-date') return;
     if (state.kind !== 'update-required' && state.kind !== 'ready') {
+      this.shown = null;
       window.close();
+      return;
+    }
+    const before = this.shown;
+    this.shown = state;
+    if (before && sameDownload(before, state)) {
+      window.webContents.executeJavaScript(progressScript(state, this.minimumVersion)).catch(() => undefined);
       return;
     }
     void window.loadURL(updateRequiredPage(state, this.minimumVersion));

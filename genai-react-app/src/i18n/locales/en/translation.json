@@ -3994,6 +3994,8 @@
             "update": "Update",
             "notNow": "Not now",
             "downloading": "Downloading Unbiase Code {{version}}…",
+            "downloadingPercent": "Downloading Unbiase Code {{version}}… {{percent}}%",
+            "preparing": "Preparing Unbiase Code {{version}}…",
             "ready": "Unbiase Code {{version}} is ready.",
             "restartNow": "Restart now",
             "whenIQuit": "When I quit",

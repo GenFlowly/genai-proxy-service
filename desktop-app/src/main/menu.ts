@@ -2,7 +2,7 @@ import type { MenuItemConstructorOptions } from 'electron';
 import type { HostIdentity } from '../facade/types';
 import { identityLabel } from './identity';
 import { ExternalOpener, openOutside } from './security';
-import type { UpdateAction, UpdateState } from './updater';
+import { DownloadProgress, percentDownloaded, UpdateAction, UpdateState } from './updater';
 
 export const SUPPORT_URL = 'https://genflowly.com/support';
 
@@ -62,6 +62,20 @@ export function syncLine(sync: SyncMenu | undefined): string | null {
   return sync?.offline ? offlineLine(sync.pending) : null;
 }
 
+/** The update item's label while downloading: the percentage once the whole is known, Preparing once the bytes are in. */
+export function downloadingLabel(version: string, progress: DownloadProgress | undefined): string {
+  if (progress?.verifying) return `Preparing ${version}…`;
+  const percent = percentDownloaded(progress);
+  return percent === null ? `Downloading ${version}…` : `Downloading ${version}… ${percent}%`;
+}
+
+/** The update line while downloading, in the same words as the label. */
+export function downloadingLine(version: string, progress: DownloadProgress | undefined): string {
+  if (progress?.verifying) return `Preparing the update to ${version}…`;
+  const percent = percentDownloaded(progress);
+  return percent === null ? `Downloading the update to ${version}…` : `Downloading the update to ${version}… ${percent}%`;
+}
+
 /** The one update item both menus carry, by the updater's state; none when there's nothing to do. */
 export function updateMenuItem(update: UpdateMenu): MenuItemConstructorOptions | null {
   const { state } = update;
@@ -69,7 +83,7 @@ export function updateMenuItem(update: UpdateMenu): MenuItemConstructorOptions |
     case 'available':
       return { id: 'update', label: `Update to ${state.version}…`, click: () => update.act('update') };
     case 'downloading':
-      return { id: 'update', label: `Downloading ${state.version}…`, enabled: false };
+      return { id: 'update', label: downloadingLabel(state.version, state.progress), enabled: false };
     case 'ready':
       return { id: 'update', label: 'Restart to Update', click: () => update.act('restart') };
     case 'failed':
@@ -87,7 +101,7 @@ export function updateLine(state: UpdateState): string | null {
     case 'available':
       return `Update available: ${state.version}`;
     case 'downloading':
-      return `Downloading the update to ${state.version}…`;
+      return downloadingLine(state.version, state.progress);
     case 'ready':
       if (state.afterJob && state.afterImport) return `Update ${state.version} ready: restarts when the coding job and the import end`;
       if (state.afterJob) return `Update ${state.version} ready: restarts when the coding job ends`;
@@ -97,7 +111,7 @@ export function updateLine(state: UpdateState): string | null {
     case 'failed':
       return `The update to ${state.version} didn't download`;
     case 'update-required':
-      if (state.downloading) return `Downloading the update to ${state.version ?? state.minimumVersion}…`;
+      if (state.downloading) return downloadingLine(state.version ?? state.minimumVersion, state.progress);
       if (state.failed) return `The update to ${state.version ?? state.minimumVersion} didn't download`;
       return `Version ${state.minimumVersion} or later is needed to run coding agents`;
     default:

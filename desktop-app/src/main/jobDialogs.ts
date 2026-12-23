@@ -26,6 +26,7 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0}dt{color:va
 blockquote{margin:0;padding:8px 10px;background:var(--well);border:1px solid var(--line);border-radius:6px;white-space:pre-wrap;max-height:120px;overflow:auto;font-size:13px}
 fieldset{border:0;margin:0;padding:0}label{display:flex;gap:8px;align-items:flex-start;padding:4px 0}label small{display:block;color:var(--muted)}
 footer{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}p.note{color:var(--muted);font-size:12px;margin:6px 0 0}
+progress.download{display:block;width:100%;height:6px;margin:8px 0 0;accent-color:var(--accent)}
 a.button,button{font:inherit;padding:5px 14px;border-radius:6px;border:1px solid var(--line);background:var(--well);color:var(--fg);text-decoration:none;cursor:default}
 button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
 table{width:100%;border-collapse:collapse}td{padding:8px 4px;border-top:1px solid var(--line);vertical-align:top}td.actions{white-space:nowrap;text-align:right}

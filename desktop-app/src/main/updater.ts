@@ -1,5 +1,24 @@
 import type { LogFields } from '../runner/log';
 import type { Timers } from '../runner/runner';
+import type { UpdateFiles } from './updateFiles';
+
+/**
+ * How far a download is: the bytes so far, the whole when the server said, and whether Squirrel
+ * is now checking the downloaded file (the bytes are all in).
+ */
+export interface DownloadProgress {
+  received: number;
+  total: number | null;
+  verifying: boolean;
+}
+
+/** The whole number of percent downloaded, or null while the whole isn't known. */
+export function percentDownloaded(progress: DownloadProgress | undefined): number | null {
+  if (!progress) return null;
+  if (progress.verifying) return 100;
+  if (progress.total === null) return null;
+  return Math.min(100, Math.floor((progress.received / progress.total) * 100));
+}
 
 /**
  * What the menus, the menu bar and the page show of the updater. It never holds an error, a URL or
@@ -10,12 +29,12 @@ export type UpdateState =
   /** Sent once after Check for Updates… found nothing; the state then reads idle. */
   | { kind: 'up-to-date'; currentVersion: string }
   | { kind: 'available'; currentVersion: string; version: string; notes: string; dismissed: boolean }
-  | { kind: 'downloading'; currentVersion: string; version: string }
+  | { kind: 'downloading'; currentVersion: string; version: string; progress: DownloadProgress }
   /** `afterJob` and `afterImport`: a restart is waiting for the running coding job, or import, to end. */
   | { kind: 'ready'; currentVersion: string; version: string; afterJob: boolean; afterImport: boolean; onQuit: boolean }
   | { kind: 'failed'; currentVersion: string; version: string; dismissed: boolean }
   /** This version may no longer run coding jobs. `version` is the release to update to, when known. */
-  | { kind: 'update-required'; currentVersion: string; minimumVersion: string; version?: string; downloading: boolean; failed: boolean };
+  | { kind: 'update-required'; currentVersion: string; minimumVersion: string; version?: string; downloading: boolean; progress?: DownloadProgress; failed: boolean };
 
 /**
  * What the person can choose. `update` is the consent to download; `later` hides the toast until
@@ -57,10 +76,14 @@ export interface Release {
   notes: string;
 }
 
-/** Our feed, `GET /api/v1/desktop/releases`: the release to offer and the oldest version that may still run jobs. */
+/**
+ * Our feed, `GET /api/v1/desktop/releases`: the release to offer, the oldest version that may
+ * still run jobs, and the link to the release's zip (signed, so it never reaches the state or the log).
+ */
 export interface Feed {
   currentRelease: Release;
   minimumVersion: string | null;
+  url: string | null;
 }
 
 /**
@@ -74,11 +97,12 @@ export function parseFeed(body: unknown): Feed | null {
   if (typeof currentRelease !== 'string' || !parseVersion(currentRelease)) return null;
   if (minimumVersion !== undefined && minimumVersion !== null && !parseVersion(minimumVersion)) return null;
   const listed = Array.isArray(releases)
-    ? (releases as unknown[]).find((release) => (release as { version?: unknown } | null)?.version === currentRelease) as { updateTo?: { notes?: unknown } } | undefined
+    ? (releases as unknown[]).find((release) => (release as { version?: unknown } | null)?.version === currentRelease) as { updateTo?: { notes?: unknown; url?: unknown } } | undefined
     : undefined;
   if (!listed) return null;
   const notes = typeof listed.updateTo?.notes === 'string' ? listed.updateTo.notes.slice(0, MAX_NOTES) : '';
-  return { currentRelease: { version: currentRelease, notes }, minimumVersion: (minimumVersion as string | undefined) ?? null };
+  const url = typeof listed.updateTo?.url === 'string' && /^https?:\/\//.test(listed.updateTo.url) ? listed.updateTo.url : null;
+  return { currentRelease: { version: currentRelease, notes }, minimumVersion: (minimumVersion as string | undefined) ?? null, url };
 }
 
 /** An error's message for the log, with any URL taken out: a download's address is signed. */
@@ -88,8 +112,10 @@ export function logMessage(error: unknown): string {
 }
 
 /**
- * The parts of Electron's autoUpdater (Squirrel.Mac) the updater uses. Once Squirrel has downloaded
- * an update it installs it at the next quit, whatever happens after, so the updater calls none of
+ * The parts of Electron's autoUpdater (Squirrel.Mac) the updater uses. Squirrel reports no progress,
+ * so the updater downloads the zip itself and hands Squirrel a feed on this Mac that points at the
+ * file: Squirrel's own download is then a local copy, before its signature check. Once Squirrel has
+ * the update it installs it at the next quit, whatever happens after, so the updater calls none of
  * this before the person has said yes.
  */
 export interface AutoUpdaterLike {
@@ -123,6 +149,7 @@ export interface UpdaterOptions {
   currentVersion: string;
   autoUpdater: AutoUpdaterLike;
   host: UpdaterHost;
+  files: UpdateFiles;
   log: (event: string, fields?: LogFields) => void;
   fetch?: FeedFetch;
   timers?: Timers;
@@ -144,8 +171,8 @@ function parseJson(text: string): unknown {
 /**
  * Finds a new version of the app on its own and installs it only with the person's consent. It
  * reads our feed itself, 30 s after launch, every 6 hours and on Check for Updates…; a newer
- * release is `available`. Only Update hands the feed to Squirrel, which downloads it (`downloading`,
- * then `ready`, or `failed`). Restart installs it now, or once the running coding job and agent
+ * release is `available`. Only Update downloads it, with progress, and then hands it to Squirrel
+ * from this Mac (`downloading`, then `ready`, or `failed`). Restart installs it now, or once the running coding job and agent
  * data import have ended; a quit installs it anyway. A feed or a server that needs a later version
  * makes it `update-required`, whose restart ends a running job and cancels an import rather than
  * wait: the server refuses the job's events anyway. Every change is a line in the runner's log.
@@ -167,7 +194,11 @@ export class Updater {
   private restartWhenReady = false;
   private restarting = false;
   private listening = false;
-  private feedSet = false;
+  /** The local feed URL Squirrel was last given. */
+  private feedUrl: string | null = null;
+  private progress: DownloadProgress = { received: 0, total: null, verifying: false };
+  /** Counts the downloads, so a download that was given up on changes nothing when it ends. */
+  private attempt = 0;
   private timer: unknown = null;
   private current: UpdateState;
   private readonly listeners: ((state: UpdateState) => void)[] = [];
@@ -213,15 +244,15 @@ export class Updater {
       case 'check':
         return this.check(true);
       case 'update':
-        if (this.canDownload()) this.download();
+        if (this.canDownload()) await this.download();
         return;
       case 'update-and-restart':
         this.restartWhenReady = true;
         if (this.phase === 'ready') this.restart();
-        else if (this.canDownload()) this.download();
+        else if (this.canDownload()) await this.download();
         return;
       case 'retry':
-        if (this.phase === 'failed') this.download();
+        if (this.phase === 'failed') await this.download();
         return;
       case 'later': {
         const state = this.current;
@@ -333,33 +364,71 @@ export class Updater {
     return !!this.release || this.phase === 'failed' || !!this.minimum();
   }
 
-  /** The person said yes: Squirrel gets the feed and downloads, one download at a time. */
-  private download(): void {
+  /**
+   * The person said yes: the feed is read again for a fresh link, the zip downloads with progress,
+   * and Squirrel gets it from this Mac. One download at a time.
+   */
+  private async download(): Promise<void> {
     if (this.phase === 'downloading' || this.phase === 'ready') return;
     const version = this.release?.version ?? this.target ?? this.minimum();
     if (!version) return;
+    const attempt = ++this.attempt;
     this.target = version;
     this.phase = 'downloading';
     this.dismissed = null;
+    this.progress = { received: 0, total: null, verifying: false };
+    this.options.log('update download started', { version });
     this.emit();
-    const updater = this.options.autoUpdater;
     try {
+      const feed = await this.readFeed();
+      if (feed === undefined) throw new Error('The feed could not be read');
+      if (feed === null) throw new Error('The feed offers no release');
+      if (!feed.url) throw new Error('The feed has no download link');
+      const release = feed.currentRelease;
+      if (!isNewer(release.version, this.options.currentVersion)) throw new Error(`The feed offers ${release.version}, which is not later than this version`);
+      if (attempt !== this.attempt) return;
+      if (release.version !== this.target) {
+        this.target = release.version;
+        this.emit();
+      }
+      const file = await this.options.files.download(feed.url, release.version, (received, total) => {
+        if (attempt === this.attempt) this.progressed(received, total);
+      });
+      if (attempt !== this.attempt) return;
+      this.progress = { received: this.progress.total ?? this.progress.received, total: this.progress.total, verifying: true };
+      this.options.log('update downloaded', { version: release.version });
+      this.emit(true);
+      const feedUrl = await this.options.files.offer({ version: release.version, notes: release.notes, file });
+      if (attempt !== this.attempt) return;
+      const updater = this.options.autoUpdater;
       this.listen();
-      if (!this.feedSet) {
-        updater.setFeedURL({ url: this.options.feedUrl, serverType: 'json' });
-        this.feedSet = true;
+      if (this.feedUrl !== feedUrl) {
+        updater.setFeedURL({ url: feedUrl, serverType: 'json' });
+        this.feedUrl = feedUrl;
       }
       updater.checkForUpdates();
     } catch (error) {
-      this.failed(error);
+      if (attempt === this.attempt) this.failed(error);
     }
+  }
+
+  /** A piece of the download landed: the state moves at each percent, or each MiB while the whole isn't known. */
+  private progressed(received: number, total: number | null): void {
+    const before = this.progress;
+    const next = { received, total, verifying: false };
+    const moved = total === null
+      ? before.total !== null || Math.floor(received / 1_048_576) !== Math.floor(before.received / 1_048_576)
+      : percentDownloaded(next) !== percentDownloaded(before);
+    if (!moved) return;
+    this.progress = next;
+    this.emit(true);
   }
 
   private listen(): void {
     if (this.listening) return;
     this.listening = true;
     const updater = this.options.autoUpdater;
-    updater.on('update-available', () => this.options.log('update download started', { version: this.target }));
+    updater.on('update-available', () => this.options.log('update handed to Squirrel', { version: this.target }));
     updater.on('update-not-available', () => {
       if (this.phase === 'downloading') this.failed(new Error('Squirrel found no update in the feed'));
     });
@@ -368,6 +437,7 @@ export class Updater {
       this.phase = 'ready';
       this.waiting = false;
       this.onQuit = false;
+      void this.options.files.discard();
       this.emit();
       if (this.restartWhenReady) this.restart();
     });
@@ -380,6 +450,8 @@ export class Updater {
 
   private failed(error: unknown): void {
     this.phase = 'failed';
+    this.attempt++;
+    void this.options.files.discard();
     this.options.log('update failed', { version: this.target, message: logMessage(error) });
     this.emit();
   }
@@ -452,7 +524,7 @@ export class Updater {
       const version = this.phase === 'none' ? this.release?.version : target;
       return {
         kind: 'update-required', currentVersion, minimumVersion, ...(version && { version }),
-        downloading: this.phase === 'downloading', failed: this.phase === 'failed',
+        downloading: this.phase === 'downloading', ...(this.phase === 'downloading' && { progress: this.progress }), failed: this.phase === 'failed',
       };
     }
     switch (this.phase) {
@@ -462,7 +534,7 @@ export class Updater {
           afterJob: this.waiting && this.options.host.jobRunning(), afterImport: this.waiting && this.options.host.importRunning(), onQuit: this.onQuit,
         };
       case 'downloading':
-        return { kind: 'downloading', currentVersion, version: target };
+        return { kind: 'downloading', currentVersion, version: target, progress: this.progress };
       case 'failed':
         return { kind: 'failed', currentVersion, version: target, dismissed: this.dismissed === target };
       case 'none':
@@ -472,12 +544,12 @@ export class Updater {
     }
   }
 
-  /** Tells the listeners of a change of state; whether there was one. */
-  private emit(): boolean {
+  /** Tells the listeners of a change of state; whether there was one. A quiet change (progress) isn't logged. */
+  private emit(quiet = false): boolean {
     const next = this.derive();
     if (JSON.stringify(next) === JSON.stringify(this.current)) return false;
     this.current = next;
-    this.notify(next);
+    this.notify(next, quiet);
     return true;
   }
 
@@ -485,11 +557,13 @@ export class Updater {
     this.notify({ kind: 'up-to-date', currentVersion: this.options.currentVersion });
   }
 
-  private notify(state: UpdateState): void {
-    const { kind, ...rest } = state;
-    const fields: LogFields = { state: kind };
-    for (const [key, value] of Object.entries(rest)) if (key !== 'notes' && key !== 'currentVersion') fields[key] = value as LogFields[string];
-    this.options.log('update', fields);
+  private notify(state: UpdateState, quiet = false): void {
+    if (!quiet) {
+      const { kind, ...rest } = state;
+      const fields: LogFields = { state: kind };
+      for (const [key, value] of Object.entries(rest)) if (key !== 'notes' && key !== 'currentVersion' && key !== 'progress') fields[key] = value as LogFields[string];
+      this.options.log('update', fields);
+    }
     for (const listener of this.listeners) listener(state);
   }
 }
