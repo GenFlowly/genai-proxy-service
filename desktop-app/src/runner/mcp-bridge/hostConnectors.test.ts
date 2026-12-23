@@ -1,0 +1,155 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import type { McpStdioServer } from '../../adapters/types';
+import { HeldConnectors } from '../../connectors/held';
+import { BuildStore } from '../../store/buildStore';
+import { plant, scan } from '../../../test/helpers/secretScan';
+import type { ApiReply } from '../api';
+import { connectorKeys, MemorySecrets, MemoryVault } from '../secrets';
+import { McpHost, McpHostOptions } from './host';
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { startFakeMcpHttp } = require('../../../test/fake-mcp/http-server.js') as { startFakeMcpHttp(options?: { token?: string }): Promise<{ url: string; calls: { tool: string; arguments: unknown }[]; headers: Record<string, string>[]; close(): Promise<void> }> };
+
+const RUNNER = '7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
+
+jest.setTimeout(30_000);
+
+async function connect(server: McpStdioServer): Promise<Client> {
+  const client = new Client({ name: 'test-cli', version: '1.0.0' });
+  await client.connect(new StdioClientTransport({ command: server.command, args: server.args, env: { ...server.env, PATH: process.env.PATH ?? '' }, stderr: 'ignore' }));
+  return client;
+}
+
+const textOf = (result: unknown) => ((result as { content: { text: string }[] }).content ?? []).map((c) => c.text).join('');
+
+function setup(overrides: Partial<McpHostOptions> = {}) {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-'));
+  const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-store-'));
+  const store = new BuildStore(path.join(storeDir, 'index.sqlite'));
+  const vault = new MemoryVault();
+  const keys = connectorKeys(vault);
+  const secrets = new MemorySecrets();
+  const api = {
+    mcpTools: jest.fn(async (): Promise<ApiReply> => ({ status: 401, body: null })),
+    mcpCall: jest.fn(async (): Promise<ApiReply> => ({ status: 401, body: null })),
+    reportLocalTools: jest.fn(async (): Promise<ApiReply> => ({ status: 200, body: {} })),
+  };
+  const recorded: Record<string, unknown>[] = [];
+  const log = jest.fn();
+  const options: McpHostOptions = {
+    runnerId: RUNNER, jobId: 'job_1', servers: [], api, secrets,
+    askSecret: jest.fn(async () => null),
+    reported: { has: () => true, add: () => undefined },
+    env: { PATH: process.env.PATH ?? '' }, log, tempDir,
+    connectors: { held: new HeldConnectors(store, keys), partition: 'local', remote: { allowLoopbackHttp: true, timeoutMs: 5_000 } },
+    recordCall: (record) => recorded.push(record),
+    ...overrides,
+  };
+  return {
+    options, store, keys, secrets, api, recorded, log, tempDir,
+    cleanup: () => {
+      store.close();
+      fs.rmSync(storeDir, { recursive: true, force: true });
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    },
+  };
+}
+
+describe("McpHost and this Mac's connectors (UA-570)", () => {
+  const decoys = plant('connector key');
+  let remote: Awaited<ReturnType<typeof startFakeMcpHttp>>;
+  let host: McpHost | undefined;
+  const clients: Client[] = [];
+  let t: ReturnType<typeof setup>;
+  beforeEach(async () => {
+    remote = await startFakeMcpHttp({ token: decoys.token });
+  });
+  afterEach(async () => {
+    await Promise.all(clients.splice(0).map((c) => c.close().catch(() => undefined)));
+    await host?.close();
+    host = undefined;
+    await remote.close();
+    t?.cleanup();
+  });
+
+  const connectFake = (credentialRef = 'FAKE') => t.store.putConnector('local', {
+    id: 'fake_remote', kind: 'mcp', label: 'Fake remote', ref: remote.url, credentialRef, headers: credentialRef ? { Authorization: 'Bearer {{credential.token}}' } : {},
+    tools: [{ name: 'echo', description: 'Returns its text.', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }, { name: 'fail', description: 'Always fails.' }],
+  });
+
+  it('serves a connector this Mac holds from the app: its approved tools, each call made here with the key, recorded, never through our server', async () => {
+    t = setup({ servers: [{ kind: 'connector', id: 'fake_remote', name: 'Fake remote' }] });
+    connectFake();
+    await t.keys.set('FAKE', { token: decoys.token });
+    host = await McpHost.start(t.options);
+    // The adapter reports its calls, as it does a local server's: our server never hears of them.
+    expect(host.servers).toEqual([expect.objectContaining({ name: 'fake-remote', kind: 'local', command: '/usr/bin/nc' })]);
+    const cli = await connect(host.servers[0]);
+    clients.push(cli);
+    expect((await cli.listTools()).tools.map((tool) => tool.name)).toEqual(['echo', 'fail']);
+    expect(textOf(await cli.callTool({ name: 'echo', arguments: { text: 'hello' } }))).toBe('hello');
+    const failed = await cli.callTool({ name: 'fail', arguments: {} });
+    expect([failed.isError, textOf(failed)]).toEqual([true, 'it failed']);
+    // A tool the person didn't approve isn't called, though the server has it.
+    const unapproved = await cli.callTool({ name: 'slow', arguments: {} });
+    expect([unapproved.isError, textOf(unapproved)]).toEqual([true, 'No tool named slow.']);
+    expect(remote.calls.map((c) => c.tool)).toEqual(['echo', 'fail']);
+    expect(remote.headers.every((h) => h.authorization === `Bearer ${decoys.token}`)).toBe(true);
+    expect(t.api.mcpTools).not.toHaveBeenCalled();
+    expect(t.api.mcpCall).not.toHaveBeenCalled();
+    expect(t.recorded).toEqual([
+      expect.objectContaining({ connector: 'fake_remote', server: 'fake-remote', tool: 'echo', arguments: '{"text":"hello"}', status: 'used', excerpt: 'hello', resultChars: 5, isError: false }),
+      expect.objectContaining({ tool: 'fail', status: 'used', isError: true }),
+      expect.objectContaining({ tool: 'slow', status: 'refused', code: 'CODING_MCP_TOOL_NOT_FOUND' }),
+    ]);
+    // The key is in the app's process only: not in the CLI's setup, its folder, the record or a log line.
+    const folder = fs.readdirSync(host.dir).map((name) => fs.statSync(path.join(host!.dir, name)).isFile() ? fs.readFileSync(path.join(host!.dir, name), 'utf8') : '').join('\n');
+    expect(scan(decoys, { captures: { servers: JSON.stringify(host.servers), folder, recorded: JSON.stringify(t.recorded), log: JSON.stringify(t.log.mock.calls) } })).toEqual([]);
+  });
+
+  it("says why a call didn't go through when the key is gone or the server is down, and tries again on the next call", async () => {
+    t = setup({ servers: [{ kind: 'connector', id: 'fake_remote', name: 'Fake remote' }] });
+    connectFake();
+    await t.keys.set('FAKE', { token: 'wrong-key' });
+    host = await McpHost.start(t.options);
+    const cli = await connect(host.servers[0]);
+    clients.push(cli);
+    const refused = await cli.callTool({ name: 'echo', arguments: { text: 'x' } });
+    expect([refused.isError, textOf(refused)]).toEqual([true, "The call to echo didn't go through (MCP_UNREACHABLE)."]);
+    await t.keys.set('FAKE', { token: decoys.token });
+    expect(textOf(await cli.callTool({ name: 'echo', arguments: { text: 'again' } }))).toBe('again');
+    await t.keys.delete('FAKE');
+    expect(t.recorded.map((r) => [r.status, r.code ?? null])).toEqual([['failed', 'MCP_UNREACHABLE'], ['used', null]]);
+  });
+
+  it("goes through our server for a connector this Mac doesn't hold, and serves a keyless one itself", async () => {
+    t = setup({ servers: [{ kind: 'connector', id: 'fake_remote', name: 'Fake remote' }] });
+    connectFake();
+    host = await McpHost.start(t.options);
+    expect(host.servers[0]).toMatchObject({ kind: 'connector' });
+    await host.close();
+    t.store.putConnector('local', { id: 'fake_remote', kind: 'mcp', label: 'Fake remote', ref: remote.url, credentialRef: '', tools: [{ name: 'echo', description: '' }] });
+    host = await McpHost.start(t.options);
+    expect(host.servers[0]).toMatchObject({ kind: 'local' });
+  });
+
+  it("leaves an OpenAPI connector out until the operation runner is wired, then sends each operation through it", async () => {
+    t = setup({ servers: [{ kind: 'connector', id: 'items', name: 'Items' }] });
+    t.store.putConnector('local', { id: 'items', kind: 'openapi', label: 'Items', ref: 'https://api.example.com/openapi.json', credentialRef: '', operations: [{ name: 'list_items', description: 'Lists.', parameters: '{"type":"object","properties":{"q":{"type":"string"}}}' }] });
+    host = await McpHost.start(t.options);
+    expect(host.servers).toEqual([]);
+    expect(host.skipped).toEqual([{ name: 'Items', reason: "this Mac app can't call it yet" }]);
+    await host.close();
+    const run = jest.fn(async () => ({ content: '2 items', isError: false }));
+    host = await McpHost.start({ ...t.options, connectors: { ...t.options.connectors!, operations: { run } } });
+    const cli = await connect(host.servers[0]);
+    clients.push(cli);
+    expect((await cli.listTools()).tools).toEqual([{ name: 'list_items', description: 'Lists.', inputSchema: { type: 'object', properties: { q: { type: 'string' } } } }]);
+    expect(textOf(await cli.callTool({ name: 'list_items', arguments: { q: 'a' } }))).toBe('2 items');
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({ name: 'list_items' }), { q: 'a' }, {});
+  });
+});

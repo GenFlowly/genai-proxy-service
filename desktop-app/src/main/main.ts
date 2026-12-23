@@ -10,8 +10,9 @@ import { titleFrom } from '../agent-data/importers/types';
 import { ImportJob, WorkerHandle } from '../agent-data/importJob';
 import { importers } from '../agent-data/importers/registry';
 import type { Vendor } from '../agent-data/model';
-import { HOST_TOKEN_MARKER, type HostUser } from '../facade/types';
+import { HOST_TOKEN_MARKER, LOCAL_PARTITION, partitionOf, type HostUser } from '../facade/types';
 import { thisDevice } from '../connectors/device';
+import { HeldConnectors } from '../connectors/held';
 import type { RemoteOptions } from '../connectors/mcpRemote';
 import { AgentDataPaths, vendorHomes } from '../agent-data/paths';
 import { AgentDataService, ExistingServer } from '../agent-data/service';
@@ -486,13 +487,14 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     return null;
   }
   const sync = startSync(config, identityService, runnerId, log, store);
-  // Remote connectors' keys (P-UA-41): the vault's `connector` namespace.
+  // Remote connectors this Mac holds (P-UA-41): the store's, their keys in the vault's `connector` namespace; runs call them from the app.
   const keys = connectorKeys(vault);
+  const heldConnectors = new HeldConnectors(store, keys);
   const device = thisDevice(runnerId, os.hostname());
   // An unpackaged app under test may reach a fake MCP server over http on this Mac's loopback; anything else is https only.
   const remote: RemoteOptions = { allowLoopbackHttp: !app.isPackaged && process.env.GENFLOWLY_TEST_MCP_HTTP === '1' };
   // The Mac's own jobs (UA-452): the orchestrator queues them here, the loop takes them from here; a job a crash cut off is closed first.
-  const localJobs = new LocalJobApi(store, { log: (event, fields) => log.write(event, fields ?? {}) });
+  const localJobs = new LocalJobApi(store, { log: (event, fields) => log.write(event, fields ?? {}), connectors: heldConnectors });
   localJobs.recover();
   const heartbeatMs = !app.isPackaged && process.env.GENFLOWLY_TEST_HEARTBEAT_MS ? Number(process.env.GENFLOWLY_TEST_HEARTBEAT_MS) : undefined;
   const updateRecheckMs = !app.isPackaged && process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS ? Number(process.env.GENFLOWLY_TEST_UPDATE_RECHECK_MS) : undefined;
@@ -573,6 +575,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
         mcpCall: (jobId, call) => api.mcpCall(runnerId, jobId, call),
         reportLocalTools: (serverId, tools) => lists.reportLocalTools(serverId, tools),
       },
+      connectors: { held: heldConnectors, partition: localJobs.partitionFor(job.jobId) ?? partitionOf(identityService.state) ?? LOCAL_PARTITION, remote },
+      recordCall: (record) => void localJobs.recordMcpCall(job.jobId, record),
       secrets,
       askSecret: (request) => dialogs.askSecret(request, undefined, ended),
       reported: { has: (key) => reported.read().includes(key), add: (key) => reported.write([...reported.read(), key]) },
@@ -602,6 +606,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     stopJob: (jobId) => jobs.stopJobs([jobId]),
     pullBeforeTurn: (conversationId) => sync.pullBeforeTurn(conversationId),
     server: serverGet({ apiOrigin: config.apiOrigin, fetch: (url, init) => net.fetch(url, init), userAgent: desktopMarker(app.getVersion(), runnerId), token: () => identityService.accessToken() }),
+    connectors: heldConnectors,
     log: (event, fields) => log.write(event, fields ?? {}),
   });
   const backend = updateBackend();

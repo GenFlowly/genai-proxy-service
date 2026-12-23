@@ -1,6 +1,8 @@
 import type { ServerEvent } from '../../src/runner/events';
 import type { Job } from '../../src/runner/job';
 import { DIFF_CHUNK_CHARS, DISCONNECTED_CODE, LocalJobApi, STOPPED_CODE, type JobSignal } from '../../src/runner/localJobApi';
+import { HeldConnectors } from '../../src/connectors/held';
+import { connectorKeys, MemoryVault } from '../../src/runner/secrets';
 import { LOCAL_PARTITION } from '../../src/store/buildStore';
 import { tempStore } from '../facade/handlers/fakeRequest';
 
@@ -110,6 +112,34 @@ describe('the local job API (UA-452)', () => {
       expect(saved.status).toBe(409);
     } finally {
       t.cleanup();
+    }
+  });
+
+  it("keeps a connector ticked in the run dialog that this Mac holds, and the calls the app makes to it in the job's record (UA-570)", async () => {
+    const temp = tempStore();
+    const vault = new MemoryVault();
+    const api = new LocalJobApi(temp.store, { connectors: new HeldConnectors(temp.store, connectorKeys(vault)) });
+    try {
+      temp.store.putConnector(LOCAL_PARTITION, { id: 'wiki', kind: 'mcp', label: 'Wiki', ref: 'https://wiki.example/mcp', credentialRef: 'WIKI', tools: [] });
+      temp.store.putConnector(LOCAL_PARTITION, { id: 'open', kind: 'mcp', label: 'Open', ref: 'https://open.example/mcp', credentialRef: '', tools: [] });
+      await connectorKeys(vault).set('WIKI', { token: 'x' });
+      temp.store.putConnector(LOCAL_PARTITION, { id: 'nokey', kind: 'mcp', label: 'No key', ref: 'https://n.example/mcp', credentialRef: 'NOKEY', tools: [] });
+      api.enqueue(LOCAL_PARTITION, job({ preferences: { level: null, source: 'none', conversationId: 'C1', projectId: null, agentId: null } }));
+      await api.nextJob('r', 0);
+      const reply = await api.startJob('r', 'job_1', { folder: '/x', level: 'edit', mcpServers: [{ kind: 'connector', id: 'wiki' }, { kind: 'connector', id: 'open' }, { kind: 'connector', id: 'nokey' }, { kind: 'connector', id: 'github' }] });
+      expect(reply.body).toEqual({ mcpServers: [{ kind: 'connector', id: 'wiki', name: 'Wiki' }, { kind: 'connector', id: 'open', name: 'Open' }] });
+      expect(api.partitionFor('job_1')).toBe(LOCAL_PARTITION);
+      expect(api.partitionFor('job_x')).toBeNull();
+      await api.sendEvents('r', 'job_1', [event(1), event(2)]);
+      expect(api.recordMcpCall('job_1', { connector: 'wiki', tool: 'ask', status: 'used' })).toBe(true);
+      expect(api.recordMcpCall('job_1', { connector: 'wiki', tool: 'ask', status: 'failed', code: 'MCP_TIMEOUT' })).toBe(true);
+      expect(api.recordMcpCall('job_x', { tool: 'ask' })).toBe(false);
+      expect(temp.store.jobMcpCalls(LOCAL_PARTITION, 'job_1')).toEqual([
+        { connector: 'wiki', tool: 'ask', status: 'used', seq: 2.001, call: 1 },
+        { connector: 'wiki', tool: 'ask', status: 'failed', code: 'MCP_TIMEOUT', seq: 2.002, call: 2 },
+      ]);
+    } finally {
+      temp.cleanup();
     }
   });
 

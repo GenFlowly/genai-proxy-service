@@ -43,8 +43,9 @@
  * adapter built. With FAKE_CLI_SAY_ON_STOP set, an onStop step prints {"onStop": true} on stderr once
  * SIGTERM does what it says, so a test can stop it then, not after a guessed time. With
  * FAKE_CLI_RECORD_INPUT set to a file, every start appends a line to it: {"argv": [...],
- * "appendSystemPrompt": <the --append-system-prompt-file's text, or null>}, so an end-to-end test can
- * see what the CLI was given after its run's folder is gone.
+ * "appendSystemPrompt": <the --append-system-prompt-file's text, or null>, "mcpConfig": <the
+ * --mcp-config file's text, or null>, "env": {...}}, so an end-to-end test can see what the CLI was
+ * given after its run's folder is gone.
  */
 const { Buffer } = require('buffer');
 const fs = require('fs');
@@ -169,7 +170,9 @@ function onServer(step) {
 function recordInput() {
   const file = flag('--append-system-prompt-file');
   const appendSystemPrompt = file && fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
-  fs.appendFileSync(process.env.FAKE_CLI_RECORD_INPUT, JSON.stringify({ argv, appendSystemPrompt }) + '\n');
+  const config = flag('--mcp-config');
+  const mcpConfig = config && fs.existsSync(config) ? fs.readFileSync(config, 'utf8') : null;
+  fs.appendFileSync(process.env.FAKE_CLI_RECORD_INPUT, JSON.stringify({ argv, appendSystemPrompt, mcpConfig, env: process.env }) + '\n');
 }
 
 async function main() {

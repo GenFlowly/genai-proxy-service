@@ -7,6 +7,10 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, CallToolResult, ListToolsRequestSchema, Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { McpStdioServer } from '../../adapters/types';
+import type { HeldConnectors } from '../../connectors/held';
+import { callRemoteTool, checkServerUrl, connectRemote, ConnectorCallError, MCP_TIMEOUT_MS, renderHeaders, type RemoteOptions } from '../../connectors/mcpRemote';
+import type { OperationRunner } from '../../connectors/openapiPorts';
+import type { Partition, StoredConnector } from '../../store/buildStore';
 import type { ApiReply } from '../api';
 import type { JobMcpServer } from '../job';
 import type { LogFields } from '../log';
@@ -45,6 +49,13 @@ export const ASK_USER_TOOL = 'ask_user';
 export const ASK_USER_DESCRIPTION = 'Asks the person running this task a question and waits for the answer: which option they want, or a detail only they know. Use it instead of guessing or ending with a question. Each question can offer options; the person may also type an answer.';
 const UNANSWERED: AskReply = { behavior: 'deny', message: "The person didn't answer: the run ended." };
 
+/** The MCP bridge's limits for a job's connector calls (McpBridgeActivity.kt), kept when this Mac makes them itself. */
+export const MAX_CONNECTOR_CALLS = 200;
+export const MAX_CONNECTOR_ARGUMENT_CHARS = 100_000;
+export const MAX_CONNECTOR_RESULT_CHARS = 100_000;
+const RECORD_ARGUMENT_CHARS = 20_000;
+const RECORD_EXCERPT_CHARS = 2_000;
+
 export interface McpHostOptions {
   runnerId: string;
   jobId: string;
@@ -66,6 +77,21 @@ export interface McpHostOptions {
   tempDir?: string;
   /** What the CLI starts to reach a server's socket, before the socket's path; RELAY by default. */
   relayCommand?: { command: string; args: string[] };
+  /**
+   * The connectors this Mac holds, in the job's partition (P-UA-41, UA-570): one it holds is served by
+   * the host itself, its key read from the vault as each call is made; any other goes through our server.
+   */
+  connectors?: HostConnectors;
+  /** Keeps a call the host made to a connector itself, in the job's record (mcpCalls). */
+  recordCall?: (record: Record<string, unknown>) => void;
+}
+
+export interface HostConnectors {
+  held: HeldConnectors;
+  partition: Partition;
+  remote?: RemoteOptions;
+  /** Sends an OpenAPI connector's operation (connectors/httpTool.ts); without it, such a connector is left out. */
+  operations?: OperationRunner;
 }
 
 /** What the recall tools search for a job: the app's searcher, scoped to the job's workspace record and the global notes. */
@@ -127,6 +153,22 @@ function errorText(reply: ApiReply, fallback: string): string {
   return typeof error === 'string' && error ? error : fallback;
 }
 
+/** An OpenAPI operation as a tool the CLI is offered: its name, description and parameters' schema. */
+function operationTool(operation: unknown): Tool | null {
+  const op = operation as { name?: unknown; description?: unknown; parameters?: unknown } | null;
+  if (!op || typeof op.name !== 'string' || !op.name) return null;
+  let schema: unknown = op.parameters;
+  if (typeof schema === 'string') {
+    try {
+      schema = schema ? JSON.parse(schema) : null;
+    } catch {
+      schema = null;
+    }
+  }
+  const inputSchema = schema && typeof schema === 'object' && !Array.isArray(schema) ? (schema as Tool['inputSchema']) : { type: 'object' as const };
+  return { name: op.name, description: typeof op.description === 'string' ? op.description : '', inputSchema };
+}
+
 interface Served {
   server: McpStdioServer;
   listen: net.Server;
@@ -137,17 +179,22 @@ interface Served {
  * The MCP servers a coding job may use, offered to its CLI. Each one gets a socket in the job's
  * folder and a line in the CLI's MCP setup that starts RELAY to it.
  *
- * - A connector's tools are listed and called through our server (the MCP bridge), so its key and
- *   address never reach this Mac.
+ * - A connector this Mac holds (the store has it, the vault its key or it needs none) is called by
+ *   the host itself: its approved tools are listed, and each call is made from the app with the key,
+ *   which never goes into the CLI's setup, command line or environment (UA-570).
+ * - Any other connector's tools are listed and called through our server (the MCP bridge), so its
+ *   key and address never reach this Mac.
  * - A local server is started here, with the secrets kept for it (secrets.ts) in its own
  *   environment only, and the CLI's calls go to it.
  */
 export class McpHost {
   readonly servers: McpStdioServer[] = [];
-  /** Local servers left out of the run: their secret wasn't given, or they didn't start. */
+  /** Servers left out of the run: a local one's secret wasn't given or it didn't start; a connector this Mac can't call. */
   readonly skipped: { name: string; reason: string }[] = [];
   private readonly served: Served[] = [];
   private readonly clients: Client[] = [];
+  /** The calls this run made to the connectors it holds, for the bridge's limit. */
+  private connectorCalls = 0;
   /** Questions waiting on the person; closing answers them with a refusal. */
   private readonly pendingAsks = new Set<(reply: AskReply) => void>();
   private connectorTools?: Promise<{ connector: string; name: string; description?: string; inputSchema?: Tool['inputSchema'] }[]>;
@@ -162,6 +209,13 @@ export class McpHost {
       if (options.ask || options.recall) await host.serve(APP_SERVER, { kind: 'app', id: APP_SERVER }, 0, host.appServer(options.ask, options.recall));
       const names = serverNames(options.servers);
       for (const [i, server] of options.servers.entries()) {
+        const held = server.kind === 'connector' ? options.connectors?.held.held(options.connectors.partition, server.id) ?? null : null;
+        if (held) {
+          const handlers = host.heldConnector(names[i], held);
+          // Its calls aren't our server's to record: the CLI's adapter reports them, as it does a local server's.
+          if (handlers) await host.serve(names[i], { kind: 'local', id: server.id }, i + 1, handlers);
+          continue;
+        }
         const handlers = server.kind === 'connector' ? host.connector(server) : await host.local(server);
         if (handlers) await host.serve(names[i], server, i + 1, handlers);
       }
@@ -275,6 +329,89 @@ export class McpHost {
         if (reply.status !== 200) return text(errorText(reply, `The call to ${tool} failed (${reply.status}).`), true);
         const body = reply.body as { content?: string; isError?: boolean };
         return text(body.content ?? '', body.isError === true);
+      },
+    };
+  }
+
+  /**
+   * A connector this Mac holds, served from the app: its approved tools listed as they were approved,
+   * each call made here with the key read from the vault just then, and kept in the job's record. An
+   * MCP connector keeps one connection for the run, opened at the first call.
+   */
+  private heldConnector(name: string, connector: StoredConnector) {
+    const { held, remote, operations } = this.options.connectors!;
+    const { log } = this.options;
+    if (connector.kind === 'openapi' && !operations) {
+      this.skipped.push({ name: connector.label, reason: "this Mac app can't call it yet" });
+      log('mcp server skipped', { server: connector.id, reason: 'no operation runner' });
+      return null;
+    }
+    const timeoutMs = remote?.timeoutMs ?? MCP_TIMEOUT_MS;
+    let opening: Promise<Client> | null = null;
+    const open = (): Promise<Client> => {
+      opening ??= (async () => {
+        const credentials = await held.credentials(connector);
+        if (credentials === null) throw new ConnectorCallError('MCP_NOT_CONNECTED');
+        const client = await connectRemote(checkServerUrl(connector.ref, remote?.allowLoopbackHttp), renderHeaders(connector.headers, credentials), remote);
+        this.clients.push(client);
+        return client;
+      })().catch((error: unknown) => {
+        opening = null;
+        throw error;
+      });
+      return opening;
+    };
+    const send = async (tool: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }> => {
+      if (connector.kind === 'mcp') {
+        try {
+          return await callRemoteTool(await open(), tool, args, timeoutMs);
+        } catch (error) {
+          // A connection that failed once is opened again for the next call.
+          const client = await opening?.catch(() => null);
+          if (client) void client.close().catch(() => undefined);
+          opening = null;
+          throw error;
+        }
+      }
+      const operation = connector.operations.find((op) => (op as { name?: unknown })?.name === tool);
+      const credentials = await held.credentials(connector);
+      if (credentials === null) throw new ConnectorCallError('MCP_NOT_CONNECTED');
+      const answer = await operations!.run(operation, args, credentials);
+      return { text: answer.content, isError: answer.isError };
+    };
+    const offered = (): Tool[] => connector.kind === 'mcp'
+      ? connector.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: (t.inputSchema ?? { type: 'object' }) as Tool['inputSchema'] }))
+      : connector.operations.map((op) => operationTool(op)).filter((t): t is Tool => t !== null);
+    return {
+      list: async (): Promise<Tool[]> => offered(),
+      call: async (tool: string, args: Record<string, unknown>): Promise<CallToolResult> => {
+        const argumentsText = JSON.stringify(args);
+        const record: Record<string, unknown> = {
+          at: new Date().toISOString(), connector: connector.id, server: name, tool,
+          arguments: argumentsText.slice(0, RECORD_ARGUMENT_CHARS), ...(argumentsText.length > RECORD_ARGUMENT_CHARS && { argumentsChars: argumentsText.length }),
+        };
+        const refuse = (code: string, said: string): CallToolResult => {
+          this.options.recordCall?.({ ...record, status: 'refused', durationMs: 0, code });
+          return text(said, true);
+        };
+        if (!offered().some((t) => t.name === tool)) return refuse('CODING_MCP_TOOL_NOT_FOUND', `No tool named ${tool}.`);
+        if (argumentsText.length > MAX_CONNECTOR_ARGUMENT_CHARS) return refuse('CODING_MCP_ARGUMENTS_TOO_LARGE', `The arguments to ${tool} are over ${MAX_CONNECTOR_ARGUMENT_CHARS} characters.`);
+        if (this.connectorCalls >= MAX_CONNECTOR_CALLS) return refuse('CODING_MCP_CALL_LIMIT', `This run has made its ${MAX_CONNECTOR_CALLS} connector calls.`);
+        this.connectorCalls++;
+        const started = Date.now();
+        try {
+          const answer = await send(tool, args);
+          const chars = answer.text.length;
+          this.options.recordCall?.({ ...record, status: 'used', durationMs: Date.now() - started, excerpt: answer.text.slice(0, RECORD_EXCERPT_CHARS), resultChars: chars, isError: answer.isError });
+          log('connector called', { server: connector.id, ok: !answer.isError, ms: Date.now() - started });
+          const shown = chars > MAX_CONNECTOR_RESULT_CHARS ? `${answer.text.slice(0, MAX_CONNECTOR_RESULT_CHARS)}\n\n[Cut at ${MAX_CONNECTOR_RESULT_CHARS} of ${chars} characters.]` : answer.text;
+          return text(shown || 'The call succeeded but returned no content.', answer.isError);
+        } catch (error) {
+          const code = error instanceof ConnectorCallError ? error.code : /timeout|timed out/i.test(String((error as Error).message)) ? 'MCP_TIMEOUT' : 'MCP_UNREACHABLE';
+          this.options.recordCall?.({ ...record, status: 'failed', durationMs: Date.now() - started, code });
+          log('connector call failed', { server: connector.id, code });
+          return text(code === 'MCP_NOT_CONNECTED' ? `${connector.label}'s key isn't on this Mac.` : `The call to ${tool} didn't go through (${code}).`, true);
+        }
       },
     };
   }

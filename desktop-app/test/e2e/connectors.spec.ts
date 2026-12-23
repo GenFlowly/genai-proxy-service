@@ -1,0 +1,167 @@
+import { expect, Page, test } from '@playwright/test';
+import { execFileSync } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { HOST_TOKEN_MARKER } from '../../src/facade/types';
+import { plant, scan } from '../helpers/secretScan';
+import { closeApp, launchApp, LaunchedApp, LIVE, screenshot, screenshotOnFailure, screenshotsDir, windowTitled } from './app';
+import { bundledAgent, conversationIdOf, fakeCliEnv, hasWebBuild, logLines, pageReady, recordFrames, rows, runDialogTitle, splashGone, startTurn, turnFrames, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { startFakeMcpHttp } = require('../fake-mcp/http-server.js') as { startFakeMcpHttp(options?: { token?: string }): Promise<{ url: string; calls: { tool: string; arguments: unknown }[]; headers: Record<string, string>[]; close(): Promise<void> }> };
+
+/*
+ * Connectors without an account (P-UA-41: UA-568, UA-570), CI mode: the real Mac web build as This
+ * Mac, our API unreachable, a fake MCP server over Streamable HTTP on the loopback standing in for a
+ * remote connector, the coding CLI the fake one. Hidden throughout.
+ */
+
+const TURN_MS = 90_000;
+const AUTH = { Authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'Content-Type': 'application/json' };
+const MCP_AUTH = { Authorization: 'Bearer {{credential.token}}' };
+
+/** One of the page's API calls, made from the page as the web app makes it. */
+async function api(page: Page, method: string, apiPath: string, body?: unknown): Promise<{ status: number; body: unknown }> {
+  return page.evaluate(async ([m, p, b, headers]) => {
+    const response = await fetch(`/api${p}`, { method: m, headers, ...(b !== undefined && { body: JSON.stringify(b) }) });
+    const text = await response.text();
+    return { status: response.status, body: text ? JSON.parse(text) : null };
+  }, [method, apiPath, body, AUTH] as const);
+}
+
+function bridge(page: Page, call: string, ...args: unknown[]): Promise<unknown> {
+  return page.evaluate(([name, values]) => (window as unknown as { unbiaseCode: Record<string, (...a: unknown[]) => Promise<unknown>> })
+    .unbiaseCode[name as string](...(values as unknown[])), [call, args] as const);
+}
+
+function gitRepo(): string {
+  const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-ws-')));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: folder });
+  git('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(folder, 'README.md'), '# Demo\n');
+  git('add', '.');
+  git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'init');
+  return folder;
+}
+
+const connectorsOf = (reply: { body: unknown }) => (reply.body as { connectors: { id: string; kind: string; label: string; toolCount: number; cloud: boolean; macs: { id: string; name: string }[] }[] }).connectors;
+
+test.describe('Connectors without an account (P-UA-41), CI mode', () => {
+  test.skip(LIVE, 'CI mode only');
+  test.skip(!hasWebBuild(), WEB_BUILD_HELP);
+
+  const decoys = plant('connector key');
+  let remote: Awaited<ReturnType<typeof startFakeMcpHttp>>;
+  let repo: string;
+  let record: string;
+  let launched: LaunchedApp | undefined;
+
+  test.beforeEach(async () => {
+    remote = await startFakeMcpHttp({ token: decoys.token });
+    repo = gitRepo();
+    record = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-record-')), 'input.jsonl');
+  });
+
+  test.afterEach(async ({}, testInfo) => {
+    await screenshotOnFailure(launched?.window, testInfo);
+    await closeApp(launched?.app);
+    launched = undefined;
+    await remote.close();
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(path.dirname(record), { recursive: true, force: true });
+  });
+
+  async function launch(): Promise<LaunchedApp> {
+    launched = await launchApp({ env: {
+      GENFLOWLY_WEB_BUILD_DIR: WEB_BUILD, GENFLOWLY_API_ORIGIN: UNREACHABLE_API, GENFLOWLY_TEST_FOLDER: repo, GENFLOWLY_TEST_MCP_HTTP: '1',
+      ...fakeCliEnv('claude-code', 'connector'), FAKE_CLI_RECORD_INPUT: record,
+    } });
+    await pageReady(launched.window);
+    return launched;
+  }
+
+  test('a Mac-run server shows in the list as This Mac, its secret is set and tested, and Remove takes it away', async () => {
+    test.setTimeout(90_000);
+    const { app, window, userDataDir } = await launch();
+    const created = await api(window, 'POST', '/v1/local-mcp-servers', { name: 'Fake local', command: process.execPath, args: [path.join(__dirname, '../fake-mcp/server.js')], secretNames: ['FAKE_TOKEN'] });
+    expect(created.status).toBe(201);
+    const id = (created.body as { id: string }).id;
+    const device = await bridge(window, 'device') as { id: string; name: string };
+    expect(device).toEqual({ id: expect.any(String), name: os.hostname().replace(/\.local$/, '') });
+    let listed = await api(window, 'GET', '/v1/connectors');
+    expect(listed.status).toBe(200);
+    expect(connectorsOf(listed)).toEqual([expect.objectContaining({ id, kind: 'local', label: 'Fake local', cloud: false, macs: [] })]);
+
+    const setting = bridge(window, 'setLocalSecret', id, 'FAKE_TOKEN');
+    const dialog = await windowTitled(app, 'FAKE_TOKEN for Fake local');
+    await dialog.locator('#secret').fill(decoys.password);
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    expect(await setting).toBe(true);
+    expect(await bridge(window, 'testLocalServer', id)).toEqual({ tools: ['secret_present', 'echo', 'fail'], reported: true });
+    listed = await api(window, 'GET', '/v1/connectors');
+    expect(connectorsOf(listed)).toEqual([expect.objectContaining({ id, toolCount: 3, macs: [device] })]);
+
+    await window.goto(new URL('/settings/connectors/connectors', window.url()).href);
+    await pageReady(window);
+    await splashGone(window);
+    await expect(window.getByText('Fake local').first()).toBeVisible({ timeout: 20_000 });
+    await screenshot(app, path.join(screenshotsDir(test.info()), 'mac-e2e-local-server-listed.png'));
+
+    expect(await api(window, 'DELETE', `/v1/connectors/${id}`)).toEqual({ status: 200, body: { id, removed: 3, rowsDeleted: 1 } });
+    expect(connectorsOf(await api(window, 'GET', '/v1/connectors'))).toEqual([]);
+    expect(await bridge(window, 'localSecrets')).toEqual({});
+    const logs = (await logLines(app)).map((line) => JSON.stringify(line)).join('\n');
+    expect(scan(decoys, { files: [path.join(userDataDir, 'agent-data', 'index.sqlite')], captures: { logs } })).toEqual([]);
+  });
+
+  test("an MCP server by its address is connected with its key in the vault, and a Claude Code run calls it from the app, never through the CLI's config (UA-570)", async () => {
+    test.setTimeout(TURN_MS + 60_000);
+    const { app, window, userDataDir } = await launch();
+    expect((await api(window, 'GET', '/v1/tool-credentials/sealing-key')).body).toEqual({ local: true });
+    expect((await api(window, 'POST', '/v1/tool-credentials', { toolType: 'FAKE', authType: 'api_key', credentials: { token: decoys.token } })).status).toBe(200);
+    const discovered = await api(window, 'POST', '/v1/connectors/mcp/discover', { serverUrl: remote.url, credentialRef: 'FAKE', headers: MCP_AUTH });
+    expect(discovered).toMatchObject({ status: 200, body: { ok: true, server_name: 'fake-remote', tool_count: 4 } });
+    const tools = (discovered.body as { tools: { name: string }[] }).tools.filter((t) => t.name === 'echo' || t.name === 'authorized');
+    const connected = await api(window, 'POST', '/v1/connectors/mcp/connect', { serverUrl: remote.url, label: 'Fake remote', credentialRef: 'FAKE', headers: MCP_AUTH, tools });
+    expect(connected).toMatchObject({ status: 200, body: { connector: { id: 'fake_remote', kind: 'mcp', toolCount: 2, cloud: false } } });
+    const device = await bridge(window, 'device');
+    expect(connectorsOf(await api(window, 'GET', '/v1/connectors'))).toEqual([expect.objectContaining({ id: 'fake_remote', label: 'Fake remote', macs: [device] })]);
+
+    await recordFrames(window);
+    await startTurn(window, bundledAgent('claude-code'), 'Echo through the connector.');
+    const run = await windowTitled(app, runDialogTitle('claude-code'), 30_000);
+    await run.locator('input[name=server][value="connector:fake_remote"]').check();
+    await run.locator('input[name=level][value=edit]').check();
+    await run.getByRole('button', { name: 'Run' }).click();
+    const all = await turnFrames(window, TURN_MS);
+    expect(all.at(-1)).toMatchObject({ t: 'done', status: 'ok' });
+    const events = all.flatMap((frame) => {
+      const v = frame.v as { type?: string; events?: Record<string, unknown>[] } | undefined;
+      return frame.t === 'ac' && v?.type === 'step.coding' ? v.events ?? [] : [];
+    });
+    expect(events.filter((e) => e.type === 'tool').map((e) => [e.tool, e.status])).toEqual([['mcp__fake-remote__echo', 'used']]);
+    expect(events.some((e) => String(e.text ?? '').includes('left out'))).toBe(false);
+    expect(remote.calls).toEqual([{ tool: 'echo', arguments: { text: 'from the run' } }]);
+    await conversationIdOf(window);
+
+    const [job] = await rows<{ id: string }>(app, 'select id from build_jobs');
+    const recordReply = await api(window, 'GET', `/v1/coding-jobs/${job.id}`);
+    expect((recordReply.body as { mcpCalls: unknown[] }).mcpCalls).toEqual([expect.objectContaining({ call: 1, connector: 'fake_remote', server: 'fake-remote', tool: 'echo', status: 'used', excerpt: 'from the run', isError: false })]);
+    await window.getByRole('button', { name: /agent activity/i }).click();
+    await window.getByTestId('thinking-step').first().click();
+    await expect(window.getByTestId('activity-panel')).toContainText('echo');
+    await window.getByTestId('activity-panel').getByText(/echo/).last().scrollIntoViewIfNeeded();
+    await screenshot(app, path.join(screenshotsDir(test.info()), 'mac-e2e-connector-run.png'));
+
+    // The key went to the server in its header and nowhere else: not the store, the logs, the CLI's setup, argv or environment.
+    const input = fs.readFileSync(record, 'utf8');
+    expect(input).toContain('"--mcp-config"');
+    const logs = (await logLines(app)).map((line) => JSON.stringify(line)).join('\n');
+    expect(scan(decoys, { files: [path.join(userDataDir, 'agent-data', 'index.sqlite'), path.join(userDataDir, 'logs', 'runner.log')], captures: { cli: input, logs, frames: JSON.stringify(all) } })).toEqual([]);
+    expect(remote.headers.every((h) => h.authorization === `Bearer ${decoys.token}`)).toBe(true);
+
+    expect(await api(window, 'DELETE', '/v1/connectors/fake_remote')).toEqual({ status: 200, body: { id: 'fake_remote', removed: 2, rowsDeleted: 1 } });
+    expect((await api(window, 'GET', '/v1/tool-credentials')).body).toEqual({ toolCredentialStatuses: [] });
+  });
+});

@@ -38,7 +38,11 @@ export interface CheckResult {
 export interface McpStdioServer {
   /** The server's name as the CLI shows its tools: mcp__<name>__<tool>. */
   name: string;
-  /** A connector's calls are recorded by our server, so the adapter doesn't report them again; `app` is our own server (the ask tool). */
+  /**
+   * A connector called through our server has its calls recorded there, so the adapter doesn't report
+   * them again; a connector this Mac calls itself is given as `local`, like a server started here, so
+   * they are. `app` is our own server (the ask tool).
+   */
   kind: 'connector' | 'local' | 'app';
   command: string;
   args: string[];

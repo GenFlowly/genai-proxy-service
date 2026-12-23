@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { PERMISSION_LEVELS, type PermissionLevel } from '../../adapters/types';
+import type { HeldConnectors } from '../../connectors/held';
 import type { Job, JobMcpServer } from '../../runner/job';
 import { LocalJobApi, STOPPED_CODE, type FinishResult, type JobSignal } from '../../runner/localJobApi';
 import type { BuildStore, JobQuestion, McpServerRef, Partition } from '../../store/buildStore';
@@ -37,6 +38,8 @@ export interface OrchestratorOptions {
   pullBeforeTurn?: (conversationId: string) => Promise<void>;
   /** Our API, with the account's token, for what a signed-in turn needs and the store lacks: a picked instruction's version. */
   server?: ServerGet;
+  /** The connectors this Mac holds (P-UA-41): a run calls them from the app, so they need no account. */
+  connectors?: HeldConnectors;
   now?: () => Date;
   newId?: () => string;
   timers?: StreamTimers;
@@ -249,7 +252,7 @@ export class LocalOrchestrator {
     const conversationId = isString(body.conversationId) && body.conversationId ? body.conversationId : null;
     const projectId = isString(body.projectId) && body.projectId && this.options.store.project(partition, body.projectId) ? body.projectId : null;
     const preference = this.preferenceFor(partition, { conversationId, projectId, agentId: agent.graphId, testRun });
-    const need = needsServer(agent, { mcpServers: preference.mcpServers, attachments: body.prompt.attachments ?? [] });
+    const need = needsServer(agent, { mcpServers: preference.mcpServers, attachments: body.prompt.attachments ?? [] }, (id) => !!this.options.connectors?.held(partition, id));
     if (need) {
       if (identity.mode === 'signedIn') return forward();
       if (need !== 'connectors') return refuseServerNeed(identity, need);
@@ -562,14 +565,20 @@ export class LocalOrchestrator {
     return { ...request, request_id: question.requestId, run_id: turn.runId, node: job.nodeId, job: job.jobId };
   }
 
-  /** The job's MCP servers: the preference's local servers in full; a connector needs the account, so it is left out and said so. */
+  /**
+   * The job's MCP servers: the preference's local servers in full, and the connectors this Mac holds,
+   * which the run calls from the app (UA-570); any other connector needs the account, so it is left out and said so.
+   */
   private serversFor(turn: Turn, refs: McpServerRef[]): { servers: JobMcpServer[]; skipped: { name: string; reason: string }[] } {
     const servers: JobMcpServer[] = [];
     const skipped: { name: string; reason: string }[] = [];
     const reason = turn.identity.mode === 'cached' ? "you're offline" : 'it needs the account';
     for (const ref of refs) {
       if (ref.kind === 'connector') {
-        skipped.push({ name: ref.id, reason });
+        const held = this.options.connectors?.held(turn.partition, ref.id);
+        const kept = held ?? this.options.store.connector(turn.partition, ref.id);
+        if (held) servers.push({ kind: 'connector', id: held.id, name: held.label });
+        else skipped.push({ name: kept?.label ?? ref.id, reason: kept ? "its key isn't on this Mac" : reason });
         continue;
       }
       const server = this.options.store.localServer(turn.partition, ref.id);
