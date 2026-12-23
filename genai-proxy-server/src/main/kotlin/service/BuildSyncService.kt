@@ -162,7 +162,7 @@ class BuildSyncService(
     }
 
     /** One push's bookkeeping. */
-    private inner class PushContext(val customerId: String, graphRows: List<Map<String, AttributeValue>>) {
+    private inner class PushContext(val customerId: String, val bearerToken: String?, graphRows: List<Map<String, AttributeValue>>) {
         val now: Instant = clock()
         val rejected = mutableListOf<Rejected>()
         val clamped = mutableListOf<Clamped>()
@@ -188,15 +188,17 @@ class BuildSyncService(
     // ─── Push ─────────────────────────────────────────────────────────────────
 
     /**
-     * Applies [body]'s rows for [customerId] and answers the cursor to pull from, the agent id
-     * map, the rows refused and the clocks clamped.
+     * Applies [body]'s rows for [customerId] and answers the cursor to pull from, the id maps,
+     * the rows refused and the clocks clamped. A part or an instruction a push creates is indexed
+     * for search on [bearerToken], the caller's, as any create is; a win over a known one isn't,
+     * as a re-render isn't.
      * @throws com.genflowly.messages.InvalidInputException SYNC_BAD_ID when a row's id isn't one the Mac makes; nothing is applied then.
      */
-    suspend fun push(customerId: String, body: JsonObject): PushResult {
+    suspend fun push(customerId: String, body: JsonObject, bearerToken: String? = null): PushResult {
         val push = Push(body)
         validateIds(push)
         val graphRows = graphRepository.listCustomerGraphRows(customerId).filterNot { it.containsKey(DELETED_AT_KEY) }
-        val context = PushContext(customerId, graphRows)
+        val context = PushContext(customerId, bearerToken, graphRows)
 
         val deletedParts = push.tombstones.filter { it.string("table") == PARTS }.mapNotNull { it.string("id") }.toSet()
         val deletedInstructions = push.tombstones.filter { it.string("table") == INSTRUCTIONS }.mapNotNull { it.string("id") }.toSet()
@@ -333,7 +335,7 @@ class BuildSyncService(
                 context.parts.apply(
                     id,
                     create = {
-                        parts.createPart(context.customerId, name, draft.text, syncClientId = id).id
+                        parts.createPart(context.customerId, name, draft.text, bearerToken = context.bearerToken, syncClientId = id).id
                             .also { logger.info { "Build sync: created part $it from the Mac's $id for ${context.customerId}" } }
                     },
                     update = update@{ partId ->
@@ -386,7 +388,7 @@ class BuildSyncService(
                     id,
                     create = {
                         instructions.createInstructionWithGeneratedPersona(
-                            context.customerId, name, "", null, blocks = blocks, syncClientId = id,
+                            context.customerId, name, "", null, bearerToken = context.bearerToken, blocks = blocks, syncClientId = id,
                         ).id.also { logger.info { "Build sync: created instruction $it from the Mac's $id for ${context.customerId}" } }
                     },
                     update = update@{ instructionId ->

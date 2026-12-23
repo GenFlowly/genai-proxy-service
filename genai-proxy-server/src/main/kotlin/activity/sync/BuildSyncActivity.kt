@@ -11,6 +11,7 @@ import com.genflowly.service.BuildSyncService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.DesktopReleaseService
 import com.genflowly.utils.PageCursor
+import com.genflowly.utils.bearerToken
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.get
 import io.github.smiley4.ktoropenapi.post
@@ -62,7 +63,7 @@ fun Route.registerBuildSyncRoutes(
                 ?: return@post call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_BODY)
             if (BuildSyncService.TABLES.any { ((body[it] as? JsonArray)?.size ?: 0) > MAX_SYNC_ROWS_PER_TABLE }) return@post call.respondTooLarge()
             val result = try {
-                sync.push(customerId, body)
+                sync.push(customerId, body, call.bearerToken())
             } catch (e: InvalidInputException) {
                 return@post call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             }

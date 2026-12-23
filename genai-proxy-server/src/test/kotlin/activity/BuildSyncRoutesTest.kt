@@ -98,7 +98,7 @@ class BuildSyncRoutesTest {
     fun `a push passes the body to the account and answers the cursor, the id map, the refusals and the clamps`() = testApplication {
         setUp()
         val body = slot<JsonObject>()
-        coEvery { sync.push("CU-A", capture(body)) } returns BuildSyncService.PushResult(
+        coEvery { sync.push("CU-A", capture(body), "CU-A") } returns BuildSyncService.PushResult(
             cursor = "c1",
             agentIds = mapOf("1f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5a6b" to "GRP0123456789AB"),
             rejected = listOf(BuildSyncService.Rejected("messages", "m1", SyncMessage.SYNC_UNKNOWN_PARENT)),
@@ -119,7 +119,7 @@ class BuildSyncRoutesTest {
     @Test
     fun `a push answers the part and instruction id maps beside the agents', and a refused instruction with its code`() = testApplication {
         setUp()
-        coEvery { sync.push("CU-A", any()) } returns BuildSyncService.PushResult(
+        coEvery { sync.push("CU-A", any(), any()) } returns BuildSyncService.PushResult(
             cursor = "c1",
             agentIds = emptyMap(),
             rejected = listOf(BuildSyncService.Rejected("instructions", "7b0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5b01", SyncMessage.SYNC_UNKNOWN_PART, mapOf("partId" to "p"))),
@@ -148,7 +148,7 @@ class BuildSyncRoutesTest {
     @Test
     fun `an id that isn't a UUID refuses the whole push`() = testApplication {
         setUp()
-        coEvery { sync.push("CU-A", any()) } throws InvalidInputException(SyncMessage.SYNC_BAD_ID, mapOf("id" to "../etc", "table" to "conversations"))
+        coEvery { sync.push("CU-A", any(), any()) } throws InvalidInputException(SyncMessage.SYNC_BAD_ID, mapOf("id" to "../etc", "table" to "conversations"))
         val response = push("""{"conversations":[{"id":"../etc"}]}""")
         assertEquals(HttpStatusCode.BadRequest, response.status)
         assertEquals("SYNC_BAD_ID", response.code())
@@ -202,7 +202,7 @@ class BuildSyncRoutesTest {
     @Test
     fun `a Mac app below the minimum version hears 426 on both routes before anything else, a current one syncs`() = testApplication {
         setUp(DesktopReleaseService(store, scope))
-        coEvery { sync.push("CU-A", any()) } returns BuildSyncService.PushResult("c1", emptyMap(), emptyList(), emptyList())
+        coEvery { sync.push("CU-A", any(), any()) } returns BuildSyncService.PushResult("c1", emptyMap(), emptyList(), emptyList())
         coEvery { sync.pull("CU-A", null, 50) } returns buildJsonObject { put("cursor", "c1"); put("hasMore", false) }
 
         val outdatedPush = push("{}", userAgent = mac("0.1.9"))
@@ -214,7 +214,7 @@ class BuildSyncRoutesTest {
         assertEquals("DESKTOP_UPDATE_REQUIRED", outdatedPull.code())
         val signedOut = push("{}", userAgent = mac("0.1.9"), signedIn = false)
         assertEquals(HttpStatusCode.UpgradeRequired, signedOut.status)
-        coVerify(exactly = 0) { sync.push(any(), any()) }
+        coVerify(exactly = 0) { sync.push(any(), any(), any()) }
         coVerify(exactly = 0) { sync.pull(any(), any(), any()) }
 
         assertEquals(HttpStatusCode.OK, push("{}", userAgent = mac("0.2.1")).status)
