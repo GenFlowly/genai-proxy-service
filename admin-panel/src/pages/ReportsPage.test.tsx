@@ -18,6 +18,16 @@ const spamReport = {
     createdAt: '2026-12-12T09:00:00Z',
 }
 
+const partReport = {
+    ...openReport,
+    entityId: 'PRT-0b5e3f2a-6c1d-4e8f-9a7b-1c2d3e4f5a6b',
+    entityType: 'PART',
+    title: 'Citations',
+    contentSnapshot: 'Cite every source.',
+    reporterCustomerId: 'CUSAM',
+    createdAt: '2026-12-13T09:00:00Z',
+}
+
 const resolvedReport = {
     ...openReport,
     status: 'RESOLVED',
@@ -57,6 +67,22 @@ describe('the Reports page', () => {
         await user.click(screen.getByTestId('report-row-INSGROWTH'))
         expect(screen.getByTestId('report-detail')).toHaveTextContent('Growth hacks that 10x anything')
         expect(screen.getByTestId('report-note')).toHaveTextContent('Ads in every reply.')
+    })
+
+    it('shows a reported part by its name, labelled Part, and asks before making it private', async () => {
+        mockApi(routes({ 'GET /api/v1/admin/reports': { body: { reports: [partReport], openCount: 1 } } }))
+        const { user } = renderApp('/reports')
+
+        const row = await screen.findByTestId(`report-row-${partReport.entityId}`)
+        expect(row).toHaveTextContent('Part')
+        expect(row).toHaveTextContent('Citations')
+        expect(within(row).queryByRole('link')).not.toBeInTheDocument()
+        const detail = screen.getByTestId('report-detail')
+        expect(detail).toHaveTextContent('Citations')
+        expect(within(detail).getByTestId('report-snapshot')).toHaveTextContent('Cite every source.')
+
+        await user.click(screen.getByTestId('report-make-private'))
+        expect(await screen.findByText(/Every share of the part is removed/)).toBeInTheDocument()
     })
 
     it('resolves a report only after RESOLVE is typed, then says so', async () => {

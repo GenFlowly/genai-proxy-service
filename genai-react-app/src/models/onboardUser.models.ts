@@ -97,4 +97,8 @@ export interface CacheVersions {
     agents: number
     requestAgents: number
     projects: number
+    /** The instructions list and every instruction in it; absent from a server (or the Mac app) that predates it. */
+    instructions?: number
+    /** The parts lists and every part in them; absent from a server (or the Mac app) that predates it. */
+    parts?: number
 }
