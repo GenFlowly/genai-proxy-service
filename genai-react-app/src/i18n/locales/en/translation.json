@@ -2097,6 +2097,7 @@
             "macFolders": "Folders on this Mac",
             "macAgentData": "Agent data",
             "macConversations": "Imported conversations",
+            "macSearch": "Search",
             "macAccount": "Account",
             "support": "Support",
             "privacyPolicy": "Privacy policy",
@@ -2409,6 +2410,71 @@
             "retry": "Try again",
             "empty": "No folders yet. The Mac app asks for one the first time a step runs in a workspace."
         },
+        "macSearch": {
+            "whatTitle": "What is indexed",
+            "whatText": "Imported conversations, Build conversations and notes on this Mac are cut into chunks and indexed by words and by meaning, so search finds a past run from a paraphrase of its prompt. Everything stays on this Mac.",
+            "whenTitle": "When it runs",
+            "whenText": "The index catches up in the background after an import and as Build conversations are written. It waits while a coding job runs and while the Mac is on battery.",
+            "update": "Update Unbiase Code to search what is on this Mac.",
+            "loading": "Loading…",
+            "loadError": "Couldn't read the search index on this Mac.",
+            "retry": "Try again",
+            "errorToast": "The Mac app couldn't do that. Please try again.",
+            "indexCard": "Search index",
+            "phase": {
+                "upToDate": "Up to date",
+                "idle": "Waiting",
+                "indexing": "Indexing…",
+                "embedding": "Embedding…",
+                "paused": "Paused"
+            },
+            "pausedBy": {
+                "user": "Paused by you",
+                "job": "Paused while a coding job runs",
+                "battery": "Paused on battery"
+            },
+            "indexed": "Indexed",
+            "indexedOf": "{{indexed}} of {{total}} chunks",
+            "kinds": {
+                "turn": "Imported conversations",
+                "message": "Build conversations",
+                "note": "Notes"
+            },
+            "kindOf": "{{indexed}} of {{total}}",
+            "lastIndexed": "Last indexed",
+            "never": "Never",
+            "progress": "Progress",
+            "progressOf": "{{done}} of {{total}} chunks",
+            "progressEta": "about {{minutes}} min left",
+            "progressSoon": "almost done",
+            "progressRate": "{{rate}} a minute",
+            "lastError": "Last error",
+            "noError": "None",
+            "errors": {
+                "SEARCH_MODEL_LOAD_FAILED": "The embedding model couldn't be loaded. Search is by words until it can.",
+                "SEARCH_INDEX_FAILED": "The index couldn't be brought up to date. It will try again.",
+                "SEARCH_EMBED_FAILED": "The embedding model failed while indexing. It will try again."
+            },
+            "indexNow": "Index now",
+            "indexing": "Indexing…",
+            "indexNowHint": "Brings the index up to date with everything on this Mac now.",
+            "pause": "Pause",
+            "resume": "Resume",
+            "pauseHint": "Stops the background indexing until you resume it.",
+            "resumeHint": "Indexing is paused until you resume it.",
+            "indexNowToast": "Indexing started.",
+            "modelCard": "Embedding model",
+            "modelActive": "Active",
+            "modelLoaded": "Loaded",
+            "modelUse": "Use",
+            "modelOrigin": {
+                "bundled": "Comes with the app",
+                "downloaded": "Downloaded",
+                "builtin": "Built in"
+            },
+            "modelSwitchedToast": "Now using {{model}}.",
+            "noModel": "No embedding model is installed. Search is by words only."
+        },
         "macAccount": {
             "whoTitle": "Who you are on this Mac",
             "whoText": "This Mac, before any sign-in, or the account you signed in to. Build conversations, agents and runs are kept on this Mac either way.",
@@ -2654,6 +2720,10 @@
             "empty": "No conversations imported yet.",
             "emptyLink": "Import them on the Agent data page.",
             "noMatch": "Nothing matches",
+            "mode": {
+                "semantic": "By meaning",
+                "keyword": "By words"
+            },
             "back": "Back",
             "started": "Started {{date}}",
             "ended": "Ended {{date}}",

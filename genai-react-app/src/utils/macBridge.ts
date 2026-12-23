@@ -371,6 +371,60 @@ export interface HostIdentityBridge {
 /** The Mac app's bridge with the identity calls (version 3). */
 export interface MacIdentityBridge extends MacAgentDataBridge, HostIdentityBridge {}
 
+export type MacSearchPhase = 'idle' | 'indexing' | 'embedding' | 'paused'
+
+/** Why the indexer stands still: the person asked, a coding job runs, or the Mac is on battery. */
+export type MacSearchPauseReason = 'user' | 'job' | 'battery'
+
+export type MacSearchChunkKind = 'turn' | 'message' | 'note'
+
+export interface MacSearchModel {
+    id: string
+    dims: number
+    sizeBytes: number
+    origin: 'bundled' | 'downloaded' | 'builtin'
+    active: boolean
+}
+
+/** Where the local search index stands (UA-472), as the Mac app reports it. */
+export interface MacSearchStatus {
+    phase: MacSearchPhase
+    pausedBy: MacSearchPauseReason[]
+    chunks: {
+        indexed: number
+        total: number
+        byKind: Record<MacSearchChunkKind, { indexed: number; total: number }>
+    }
+    /** The active model, and whether its worker is up; null when none is installed. */
+    model: (MacSearchModel & { ready: boolean }) | null
+    models: MacSearchModel[]
+    progress: { done: number; total: number; ratePerMinute: number | null; etaSeconds: number | null } | null
+    lastIndexedAt: string | null
+    /** A code the page translates, such as SEARCH_MODEL_LOAD_FAILED. */
+    lastError: string | null
+}
+
+/** The Mac app's bridge with the local search calls (UA-472), within version 3; feature-detected. */
+export interface MacSearchBridge extends MacBridge {
+    searchStatus(): Promise<MacSearchStatus>
+    /** Starts a pass over everything; it runs on, and the status events say where it stands. */
+    indexNow(): Promise<void>
+    pauseIndexing(): Promise<MacSearchStatus>
+    resumeIndexing(): Promise<MacSearchStatus>
+    /** Makes an installed model the active one; its vectors are made on the next pass. */
+    setActiveModel(id: string): Promise<MacSearchStatus>
+    onSearchStatus(handler: (status: MacSearchStatus) => void): () => void
+}
+
+/** The Mac app's search bridge, or null on the website and in a Mac app older than the local search. */
+export function searchBridge(): MacSearchBridge | null {
+    const bridge = macBridge()
+    const calls = bridge as Partial<MacSearchBridge> | null
+    const has = bridge && calls && bridge.version >= 3 && ['searchStatus', 'indexNow', 'pauseIndexing', 'resumeIndexing', 'setActiveModel', 'onSearchStatus']
+        .every(name => typeof calls[name as keyof MacSearchBridge] === 'function')
+    return has ? (bridge as MacSearchBridge) : null
+}
+
 /** The host's identity bridge, or null on the website and in a Mac app older than host identities. */
 export function hostIdentityBridge(): HostIdentityBridge | null {
     const bridge = (window as { unbiaseCode?: Partial<HostIdentityBridge> }).unbiaseCode
