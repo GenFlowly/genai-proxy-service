@@ -1,0 +1,99 @@
+{
+  "$about": "The proxy's rule cases for a Coding agent step, copied from genai-proxy-server/src/test/kotlin/service/GraphValidationServiceTest.kt (the Coding agent steps section) and AgentSpecServiceTest.kt (coder). Each case gives the agent and what the proxy says about its coding steps: the local rules say the same.",
+  "harness": {
+    "$source": "GraphValidationServiceTest.validateCoding: PLAN (GENERATION) → CODE (CODING_AGENT) → Z (RESPONSE_GENERATOR) → __end__",
+    "nodeIds": ["PLAN", "CODE", "Z"],
+    "nodeTypes": { "PLAN": "GENERATION", "CODE": "CODING_AGENT", "Z": "RESPONSE_GENERATOR" },
+    "entryPoint": "PLAN",
+    "edges": "{\"edges\":[{\"from\":\"PLAN\",\"to\":\"CODE\"},{\"from\":\"CODE\",\"to\":\"Z\"},{\"from\":\"Z\",\"to\":\"__end__\"}]}",
+    "maxIterations": 10,
+    "configs": {
+      "PLAN": "{\"output_key\":\"plan\",\"input_template\":\"{original_query}\"}",
+      "Z": "{\"output_key\":\"generated_response\",\"input_template\":\"{coding_result}\"}"
+    }
+  },
+  "goodCoding": "{\"agent\":\"claude-code\",\"model\":\"opus\",\"workspace\":\"repo\",\"input_template\":\"Fix {plan}\",\"max_level\":\"edit\",\"time_limit_minutes\":30,\"output_key\":\"coding_result\"}",
+  "accepted": {
+    "$source": "`a Coding agent step on the main path is accepted, with or without its optional settings`",
+    "configs": [
+      "{\"agent\":\"claude-code\",\"model\":\"opus\",\"workspace\":\"repo\",\"input_template\":\"Fix {plan}\",\"max_level\":\"edit\",\"time_limit_minutes\":30,\"output_key\":\"coding_result\"}",
+      "{\"agent\":\"codex\",\"workspace\":\"repo\",\"input_template\":\"Fix {plan}\"}",
+      "{\"agent\":\"codex\",\"model\":\"opus\",\"workspace\":\"repo\",\"input_template\":\"Fix {plan}\",\"max_level\":\"edit\",\"time_limit_minutes\":30,\"output_key\":\"coding_result\"}",
+      "{\"agent\":\"opencode\",\"model\":\"opus\",\"workspace\":\"repo\",\"input_template\":\"Fix {plan}\",\"max_level\":\"edit\",\"time_limit_minutes\":30,\"output_key\":\"coding_result\"}",
+      "{\"agent\":\"claude-code\",\"model\":\"opus\",\"workspace\":\"repo\",\"input_template\":\"Fix {plan}\",\"max_level\":\"read\",\"time_limit_minutes\":30,\"output_key\":\"coding_result\"}",
+      "{\"agent\":\"claude-code\",\"model\":\"opus\",\"workspace\":\"repo\",\"input_template\":\"Fix {plan}\",\"max_level\":\"edit_and_run\",\"time_limit_minutes\":30,\"output_key\":\"coding_result\"}",
+      "{\"agent\":\"claude-code\",\"model\":\"opus\",\"workspace\":\"repo\",\"input_template\":\"Fix {plan}\",\"max_level\":\"edit\",\"time_limit_minutes\":1,\"output_key\":\"coding_result\"}",
+      "{\"agent\":\"claude-code\",\"model\":\"opus\",\"workspace\":\"repo\",\"input_template\":\"Fix {plan}\",\"max_level\":\"edit\",\"time_limit_minutes\":60,\"output_key\":\"coding_result\"}"
+    ]
+  },
+  "settings": {
+    "$source": "`a Coding agent step's settings are checked, each on its field with its code`",
+    "config": "{\"agent\":\"aider\",\"workspace\":\"  \",\"max_level\":\"admin\",\"time_limit_minutes\":61}",
+    "issues": [
+      { "field": "agent", "code": "CODING_AGENT_UNKNOWN_AGENT", "params": { "nodeId": "CODE", "agent": "aider" } },
+      { "field": "workspace", "code": "CODING_AGENT_NO_WORKSPACE", "params": { "nodeId": "CODE" } },
+      { "field": "max_level", "code": "CODING_AGENT_MAX_LEVEL_INVALID", "params": { "nodeId": "CODE", "level": "admin" } },
+      { "field": "time_limit_minutes", "code": "AGENT_FLOW_SETTING_OUT_OF_RANGE", "params": { "nodeId": "CODE", "setting": "time_limit_minutes", "min": "1", "max": "60" } }
+    ],
+    "firstMessage": "Node 'CODE': agent is claude-code, codex or opencode, not 'aider'.",
+    "badTimeLimits": ["0", "-5", "\"30\"", "12.5"],
+    "emptyConfigCodes": ["CODING_AGENT_UNKNOWN_AGENT", "CODING_AGENT_NO_WORKSPACE"]
+  },
+  "inFlowStep": {
+    "$source": "`a Coding agent step is refused inside a For each, a Loop and a Parallel step`",
+    "codingConfig": "{\"agent\":\"claude-code\",\"workspace\":\"repo\",\"output_key\":\"fix\"}",
+    "cases": [
+      { "flowId": "F", "flowType": "FOR_EACH", "flowConfig": "{\"items\":[1,2],\"steps\":[\"A\",\"CODE\"],\"saves\":\"answers\"}", "params": { "nodeId": "F", "stepId": "CODE" },
+        "message": "Node 'F': 'CODE' runs a coding agent; only steps outside a For each, Parallel or Loop step can." },
+      { "flowId": "L", "flowType": "LOOP", "flowConfig": "{\"steps\":[\"A\",\"CODE\"],\"exit\":{\"key\":\"done\",\"type\":\"bool\"},\"maxPasses\":3}", "params": { "nodeId": "L", "stepId": "CODE" } },
+      { "flowId": "P", "flowType": "PARALLEL", "flowConfig": "{\"branches\":[[\"A\"],[\"CODE\"]],\"join\":[\"facts\",\"fix\"]}", "params": { "nodeId": "P", "stepId": "CODE", "branch": "2" } }
+    ]
+  },
+  "coderSpec": {
+    "$source": "AgentSpecServiceTest.coder, and `a Coding agent step's bad settings are reported on its line`",
+    "yaml": "specVersion: 1\nname: Fix it\ncategory: conversation\nsteps:\n  - id: plan\n    type: QUERY_ANALYZER\n    name: Plan\n    config:\n      output_key: plan\n      input_template: \"{original_query}\"\n  - id: code\n    type: CODING_AGENT\n    name: Code\n    config:\n      agent: claude-code\n      model: opus\n      workspace: genai-proxy-service\n      input_template: \"Do this: {plan}\"\n      max_level: edit\n      time_limit_minutes: 45\n      output_key: fix_summary\n  - id: answer\n    type: RESPONSE_GENERATOR\n    name: Answer\n    config:\n      output_key: generated_response\n      input_template: \"{fix_summary}\"\nroutes:\n  - { from: START, to: plan }\n  - { from: plan, to: code }\n  - { from: code, to: answer }\n  - { from: answer, to: END }\n",
+    "codeConfig": { "agent": "claude-code", "model": "opus", "workspace": "genai-proxy-service", "input_template": "Do this: {plan}", "max_level": "edit", "time_limit_minutes": 45, "output_key": "fix_summary" },
+    "badSettings": { "replace": [["agent: claude-code", "agent: aider"], ["time_limit_minutes: 45", "time_limit_minutes: 90"]], "codes": ["CODING_AGENT_UNKNOWN_AGENT", "AGENT_FLOW_SETTING_OUT_OF_RANGE"], "stepId": "code" }
+  },
+  "local": {
+    "$about": "Coding-only agents, as this Mac makes them: the design's rule 17 (a Code agent needs no account) and rule 20 (its steps read what earlier steps wrote).",
+    "accepted": [
+      { "name": "one step, the bundled form", "entryPoint": "code", "edges": "{\"edges\":[{\"from\":\"code\",\"to\":\"__end__\"}]}",
+        "nodes": [{ "nodeId": "code", "nodeType": "CODING_AGENT", "name": "Claude Code", "config": "{\"agent\":\"claude-code\",\"workspace\":\"{workspace}\",\"input_template\":\"{original_query}\",\"output_key\":\"coding_result\"}" }] },
+      { "name": "two steps, the second reads the first", "entryPoint": "plan", "edges": "{\"edges\":[{\"from\":\"plan\",\"to\":\"fix\"},{\"from\":\"fix\",\"to\":\"__end__\"}]}",
+        "nodes": [
+          { "nodeId": "plan", "nodeType": "CODING_AGENT", "name": "Plan", "config": "{\"agent\":\"codex\",\"workspace\":\"repo\",\"input_template\":\"Plan: {original_query}\",\"output_key\":\"plan\"}" },
+          { "nodeId": "fix", "nodeType": "CODING_AGENT", "name": "Fix", "config": "{\"agent\":\"claude-code\",\"workspace\":\"repo\",\"input_template\":\"Do {plan} {?plan}({plan}){/plan} on {current_date}\"}" }
+        ] }
+    ],
+    "refused": [
+      { "name": "an LLM step needs the account", "entryPoint": "llm", "edges": "{\"edges\":[{\"from\":\"llm\",\"to\":\"__end__\"}]}",
+        "nodes": [{ "nodeId": "llm", "nodeType": "GENERATION", "name": "Answer", "config": "{}" }], "codes": ["LOGIN_REQUIRED"], "params": { "feature": "steps" } },
+      { "name": "a step reads what no step writes", "entryPoint": "code", "edges": "{\"edges\":[{\"from\":\"code\",\"to\":\"__end__\"}]}",
+        "nodes": [{ "nodeId": "code", "nodeType": "CODING_AGENT", "name": "Code", "config": "{\"agent\":\"codex\",\"workspace\":\"repo\",\"input_template\":\"Do {plan}\"}" }], "codes": ["AGENT_STEP_READS_UNWRITTEN"], "params": { "stepId": "code", "key": "plan" } },
+      { "name": "a step reads what a later step writes", "entryPoint": "a", "edges": "{\"edges\":[{\"from\":\"a\",\"to\":\"b\"},{\"from\":\"b\",\"to\":\"__end__\"}]}",
+        "nodes": [
+          { "nodeId": "a", "nodeType": "CODING_AGENT", "name": "A", "config": "{\"agent\":\"codex\",\"workspace\":\"repo\",\"input_template\":\"{fix}\",\"output_key\":\"plan\"}" },
+          { "nodeId": "b", "nodeType": "CODING_AGENT", "name": "B", "config": "{\"agent\":\"codex\",\"workspace\":\"repo\",\"input_template\":\"{plan}\",\"output_key\":\"fix\"}" }
+        ], "codes": ["AGENT_STEP_READS_BEFORE_WRITTEN"], "params": { "stepId": "a", "key": "fix" } },
+      { "name": "{item} outside a For each step", "entryPoint": "code", "edges": "{\"edges\":[{\"from\":\"code\",\"to\":\"__end__\"}]}",
+        "nodes": [{ "nodeId": "code", "nodeType": "CODING_AGENT", "name": "Code", "config": "{\"agent\":\"codex\",\"workspace\":\"repo\",\"input_template\":\"Do {item.name}\"}" }], "codes": ["AGENT_STEP_READS_ITEM_OUTSIDE_FOR_EACH"], "params": { "stepId": "code", "placeholder": "{item.name}" } },
+      { "name": "an unknown entry point and a dangling edge", "entryPoint": "nope", "edges": "{\"edges\":[{\"from\":\"code\",\"to\":\"gone\"}]}",
+        "nodes": [{ "nodeId": "code", "nodeType": "CODING_AGENT", "name": "Code", "config": "{\"agent\":\"codex\",\"workspace\":\"repo\"}" }], "codes": ["AGENT_ENTRY_POINT_UNKNOWN", "AGENT_EDGE_TARGET_UNKNOWN"] },
+      { "name": "a cycle", "entryPoint": "a", "edges": "{\"edges\":[{\"from\":\"a\",\"to\":\"b\"},{\"from\":\"b\",\"to\":\"a\"}]}",
+        "nodes": [
+          { "nodeId": "a", "nodeType": "CODING_AGENT", "name": "A", "config": "{\"agent\":\"codex\",\"workspace\":\"repo\"}" },
+          { "nodeId": "b", "nodeType": "CODING_AGENT", "name": "B", "config": "{\"agent\":\"codex\",\"workspace\":\"repo\"}" }
+        ], "codes": ["AGENT_GRAPH_HAS_CYCLE"] },
+      { "name": "an unreachable step", "entryPoint": "a", "edges": "{\"edges\":[{\"from\":\"a\",\"to\":\"__end__\"},{\"from\":\"b\",\"to\":\"__end__\"}]}",
+        "nodes": [
+          { "nodeId": "a", "nodeType": "CODING_AGENT", "name": "A", "config": "{\"agent\":\"codex\",\"workspace\":\"repo\"}" },
+          { "nodeId": "b", "nodeType": "CODING_AGENT", "name": "B", "config": "{\"agent\":\"codex\",\"workspace\":\"repo\"}" }
+        ], "codes": ["AGENT_NODES_UNREACHABLE"], "params": { "entryPoint": "a", "nodeIds": "b" } },
+      { "name": "a bad config and a blank name", "maxIterations": 0, "entryPoint": "code", "edges": "{\"edges\":[{\"from\":\"code\",\"to\":\"__end__\"}]}",
+        "nodes": [{ "nodeId": "code", "nodeType": "CODING_AGENT", "name": " ", "config": "{nope" }], "codes": ["AGENT_MAX_ITERATIONS_OUT_OF_RANGE", "AGENT_NODE_NAME_MISSING", "AGENT_NODE_CONFIG_INVALID_JSON", "CODING_AGENT_UNKNOWN_AGENT", "CODING_AGENT_NO_WORKSPACE"] },
+      { "name": "edges that aren't JSON", "entryPoint": "code", "edges": "nope",
+        "nodes": [{ "nodeId": "code", "nodeType": "CODING_AGENT", "name": "Code", "config": "{\"agent\":\"codex\",\"workspace\":\"repo\"}" }], "codes": ["AGENT_EDGES_INVALID_JSON"] }
+    ]
+  }
+}
