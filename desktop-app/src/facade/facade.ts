@@ -4,7 +4,7 @@ import { isForward } from './handlers/agentNeeds';
 import type { HandlerRegistry } from './registry';
 import { loginRequired, message, notImplementedLocally, offline } from './respond';
 import { featureOf, matchRoute } from './routes';
-import { FacadeRequest, HostIdentity, LOCAL_PARTITION, partitionOf, Route, RouteClass } from './types';
+import { FacadeRequest, HostIdentity, LOCAL_PARTITION, OnboardClaims, partitionOf, Route, RouteClass } from './types';
 
 export interface FacadeOptions {
   routes: readonly Route[];
@@ -12,6 +12,8 @@ export interface FacadeOptions {
   identity: () => HostIdentity;
   /** The account's access token for a forward, refreshed when needed; null when there is none now. */
   token: () => Promise<string | null>;
+  /** The signed-in account's ID-token claims, for the page's onboard (see onboardBody); null without an ID token. main.ts fills it from the identity service. */
+  onboardClaims?: () => OnboardClaims | null;
   apiOrigin: string;
   fetch: FetchLike;
   userAgent?: string;
@@ -64,6 +66,27 @@ export function toFacadeRequest(raw: Request, identity: HostIdentity): FacadeReq
  * cached account 503 OFFLINE. `public` always goes to our API, with no token. A route not in the
  * table is forwarded.
  */
+/** The page's onboard body keys that name who the page thinks it is: replaced by the account's own claims. */
+const IDENTITY_KEYS = ['sub', 'id', 'customerId', 'name', 'email', 'picture', 'client'];
+
+/**
+ * The body of a signed-in page's POST /v1/onboard, as the server wants it (UA-446): the page sends
+ * its host user, whose id is the customer id, as `sub`, and the server refuses a `sub` that isn't
+ * the token's subject (TOKEN_SUBJECT_MISMATCH). So the body is made again from the account's
+ * ID-token claims, as the app's own onboard sends them, with the page's other fields kept.
+ */
+export function onboardBody(pageBody: string | null, claims: OnboardClaims | null): string {
+  let page: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = pageBody ? JSON.parse(pageBody) : null;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) page = parsed as Record<string, unknown>;
+  } catch {
+    page = {};
+  }
+  const extras = Object.fromEntries(Object.entries(page).filter(([key]) => !IDENTITY_KEYS.includes(key)));
+  return JSON.stringify({ ...extras, ...(claims ?? {}), client: 'REACT_APP' });
+}
+
 export function createFacade(options: FacadeOptions): (raw: Request) => Promise<Response> {
   const forwardOptions = { apiOrigin: options.apiOrigin, fetch: options.fetch, userAgent: options.userAgent };
   const answer = async (raw: Request, request: ReturnType<typeof toFacadeRequest>): Promise<{ response: Response; routeClass: RouteClass | 'none' }> => {
@@ -88,9 +111,11 @@ export function createFacade(options: FacadeOptions): (raw: Request) => Promise<
       // A page under a host identity never holds a token; one that sends something else is not our page.
       return { response: message(400, 'INVALID_AUTHORIZATION', {}, 'The page sent an Authorization header that is not the host marker.'), routeClass };
     }
+    const body = await request.body();
+    const sent = routeClass === 'forward' && request.method === 'POST' && request.path === '/v1/onboard' ? onboardBody(body, options.onboardClaims?.() ?? null) : body;
     let response: Response;
     try {
-      response = await forward(request, await request.body(), token, forwardOptions);
+      response = await forward(request, sent, token, forwardOptions);
     } catch {
       return { response: offline(feature), routeClass };
     }

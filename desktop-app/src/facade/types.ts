@@ -11,6 +11,14 @@ export type HostIdentity =
   | { mode: 'cached'; user: HostUser }
   | { mode: 'signedIn'; user: HostUser };
 
+/** The signed-in account's ID-token claims, as the server's onboard wants them (the facade's onboardClaims dependency). */
+export interface OnboardClaims {
+  sub: string;
+  name?: string;
+  email?: string;
+  picture?: string;
+}
+
 export interface HostUser {
   /** The customer id, the Build store's partition for this account. */
   id: string;

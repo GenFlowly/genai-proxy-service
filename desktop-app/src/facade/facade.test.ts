@@ -1,7 +1,7 @@
 import http from 'http';
 import type { AddressInfo } from 'net';
 import { emptyHandlers } from './empties';
-import { createFacade, FacadeOptions, toFacadeRequest } from './facade';
+import { createFacade, FacadeOptions, onboardBody, toFacadeRequest } from './facade';
 import { HandlerRegistry } from './registry';
 import { json, ndjson } from './respond';
 import { buildRoutes } from './routes';
@@ -53,6 +53,7 @@ class FakeApi {
 
 describe('the facade', () => {
   const api = new FakeApi();
+  const defaultReply = api.reply;
   let identity: HostIdentity = LOCAL;
   let token: string | null = TOKEN;
   const log = jest.fn();
@@ -97,6 +98,41 @@ describe('the facade', () => {
     token = TOKEN;
     log.mockClear();
     accountGone.mockClear();
+  });
+
+  describe("a signed-in page's onboard (UA-446)", () => {
+    const CLAIMS = { sub: 'auth0|u1', name: 'Neel Example', email: 'n@example.com', picture: 'https://img.example/n.png' };
+
+    it("is forwarded with the account's own claims and client, never the customer id, the page's other fields kept, the reply as it came", async () => {
+      identity = SIGNED_IN;
+      api.reply = (_seen, res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ customerId: 'cus_1', onboardingCompleted: true }));
+      };
+      try {
+        const response = await createFacade({ ...options(), onboardClaims: () => CLAIMS })(new Request(`${ORIGIN}/api/v1/onboard`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ sub: 'cus_1', id: 'cus_1', customerId: 'cus_1', name: 'Neel', email: 'n@example.com', client: 'REACT_APP', locale: 'en' }),
+        }));
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ customerId: 'cus_1', onboardingCompleted: true });
+        const [seen] = api.seen;
+        expect(seen.url).toBe('/api/v1/onboard');
+        expect(seen.headers.authorization).toBe(`Bearer ${TOKEN}`);
+        const body = JSON.parse(seen.body) as Record<string, unknown>;
+        expect(body).toEqual({ ...CLAIMS, client: 'REACT_APP', locale: 'en' });
+        expect(body.sub).not.toBe(SIGNED_IN.user.id);
+      } finally {
+        api.reply = defaultReply;
+      }
+    });
+
+    it('sends only the client when the account has no ID token, as the app does', () => {
+      expect(JSON.parse(onboardBody(JSON.stringify({ sub: 'cus_1', name: 'Neel' }), null))).toEqual({ client: 'REACT_APP' });
+      expect(JSON.parse(onboardBody('not json', CLAIMS))).toEqual({ ...CLAIMS, client: 'REACT_APP' });
+      expect(JSON.parse(onboardBody(null, CLAIMS))).toEqual({ ...CLAIMS, client: 'REACT_APP' });
+    });
   });
 
   describe('by class and identity', () => {

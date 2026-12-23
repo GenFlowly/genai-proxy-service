@@ -102,6 +102,11 @@ export class IdentityService {
     };
   }
 
+  /** The signed-in account's ID-token claims (sub, name, email, picture), for the facade's onboard; null without an ID token. */
+  claims(): IdClaims | null {
+    return this.current.mode === 'signedIn' ? decodeIdToken(this.tokens?.idToken ?? null) : null;
+  }
+
   /** Hears every new access token, for the runner to connect with it. */
   onToken(listener: () => void): void {
     this.tokenListeners.push(listener);

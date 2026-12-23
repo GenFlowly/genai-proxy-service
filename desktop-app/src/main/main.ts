@@ -875,6 +875,7 @@ async function start(): Promise<void> {
       registry,
       identity: () => who.state,
       token: () => who.accessToken(),
+      onboardClaims: () => who.claims(),
       apiOrigin: config.apiOrigin,
       fetch: (url, init) => net.fetch(url, init),
       userAgent: desktopMarker(app.getVersion(), runnerId),
