@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import { DatabaseSync } from 'node:sqlite';
 import { HistoryIndex } from '../../src/agent-data/historyIndex';
-import { BuildStore, CURSOR_KEYS, decodeCursor, encodeCursor, ID_MAPPED_KINDS, LOCAL_PARTITION, PUSHED_TABLES, SYNC_TABLE_NAMES } from '../../src/store/buildStore';
+import { BuildStore, CURSOR_KEYS, decodeCursor, encodeCursor, ID_MAPPED_KINDS, LOCAL_PARTITION, PUSHED_TABLES, SYNC_TABLE_NAMES, syncTableOf } from '../../src/store/buildStore';
 import { BUILD_STORE_TOO_NEW, BuildStoreTooNewError, buildSchemaVersion } from '../../src/store/migrations';
 import { BUILD_SCHEMA_VERSION, MIGRATIONS, PARTITIONED_TABLES, SYNCED_TABLES } from '../../src/store/schema';
 
@@ -1030,6 +1030,28 @@ describe('the Build store', () => {
         expect(store.raw('select count(*) as n from build_guard_release')[0].n).toBe(0);
         expect(() => store.raw('delete from build_instruction_versions')).toThrow(/append-only/);
       });
+    });
+  });
+
+  describe('the server\'s table names', () => {
+    it('resolves a server\'s table name by the map\'s own names only, never an object\'s built-in key', () => {
+      expect(syncTableOf('instructions')).toBe('build_instructions');
+      expect(syncTableOf('pins')).toBe('build_conversations');
+      for (const name of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf', '', 'build_jobs']) expect([name, syncTableOf(name)]).toEqual([name, null]);
+      expect(syncTableOf(42)).toBeNull();
+      expect(syncTableOf(null)).toBeNull();
+      expect(Object.keys(SYNC_TABLE_NAMES)).not.toContain('constructor');
+
+      const c = store.createConversation(local, { title: 't' });
+      const before = store.conversation(local, c.id)!.updatedAt;
+      expect(() => store.markPushed(local, [], { clamped: [
+        { table: 'constructor', id: c.id, updatedAt: '2026-01-01T00:00:00.000Z' },
+        { table: '__proto__', id: c.id, updatedAt: '2026-01-01T00:00:00.000Z' },
+        { table: 'toString', id: c.id, updatedAt: '2026-01-01T00:00:00.000Z' },
+      ] })).not.toThrow();
+      expect(store.conversation(local, c.id)!.updatedAt).toBe(before);
+      store.applyPull(local, { tombstones: [{ table: 'constructor' as 'conversations', id: c.id, deletedAt: '2027-01-01T00:00:00.000Z' }] });
+      expect(store.conversation(local, c.id)).not.toBeNull();
     });
   });
 });

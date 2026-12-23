@@ -308,8 +308,8 @@ export const PUSHED_TABLES: readonly SyncedTable[] = [
   'build_parts', 'build_instructions', 'build_agents', 'build_projects', 'build_conversations', 'build_messages', 'build_jobs', 'build_job_events', 'build_job_diffs',
 ];
 
-/** The server's table names in a push reply, mapped to the store's. */
-export const SYNC_TABLE_NAMES: Record<string, SyncedTable> = {
+/** The server's table names in a push reply, mapped to the store's. Read it through `syncTableOf`: the names come from the server. */
+export const SYNC_TABLE_NAMES: Readonly<Record<string, SyncedTable>> = {
   parts: 'build_parts',
   instructions: 'build_instructions',
   agents: 'build_agents',
@@ -319,6 +319,11 @@ export const SYNC_TABLE_NAMES: Record<string, SyncedTable> = {
   messages: 'build_messages',
   jobs: 'build_jobs',
 };
+
+/** The store's table for a table name the server sent, or null: only the map's own names count, never one of an object's built-in keys. */
+export function syncTableOf(name: unknown): SyncedTable | null {
+  return typeof name === 'string' && Object.prototype.hasOwnProperty.call(SYNC_TABLE_NAMES, name) ? SYNC_TABLE_NAMES[name] : null;
+}
 
 /** The conversation `client` this Mac writes; a pulled conversation from any other client was run on the server. */
 export const MAC_CLIENT = 'MAC_APP';
@@ -1909,7 +1914,7 @@ export class BuildStore {
 
   /** The server clamped a row's `updatedAt` (a clock too far ahead): the row takes the server's. */
   applyClamped(partition: Partition, table: string, id: string, updatedAt: string): void {
-    const target = SYNC_TABLE_NAMES[table];
+    const target = syncTableOf(table);
     if (!target || target === 'build_messages') return;
     this.db.prepare(`update ${target} set updated_at = ? where account_id = ? and id = ?`).run(updatedAt, partition, id);
   }

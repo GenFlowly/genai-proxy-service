@@ -2,7 +2,7 @@ import type { HostIdentity, HostUser } from '../facade/types';
 import { Unreachable, UpdateRequiredError } from '../runner/api';
 import type { LogFields } from '../runner/log';
 import {
-  BuildStore, Conversation, Job, LOCAL_PARTITION, MAC_CLIENT, Message, Partition, PartitionCounts, PullBatch, PUSHED_TABLES, PushedKey, SYNC_TABLE_NAMES,
+  BuildStore, Conversation, Job, LOCAL_PARTITION, MAC_CLIENT, Message, Partition, PartitionCounts, PullBatch, PUSHED_TABLES, PushedKey, syncTableOf,
 } from '../store/buildStore';
 import type { SyncedTable } from '../store/schema';
 import { Clamp, MAX_PULL_LIMIT, MAX_PUSH_BYTES, MAX_ROWS_PER_TABLE, PullPage, PushBody, PushJob, PushReply, Rejection, SyncClient } from './syncClient';
@@ -594,7 +594,7 @@ export class SyncEngine {
     let pushed = batch.pushed;
     const gaps: { jobId: string; expectedSeq: number }[] = [];
     for (const rejection of list<Rejection>(reply.rejected)) {
-      const table = SYNC_TABLE_NAMES[rejection.table];
+      const table = syncTableOf(rejection.table);
       if (!table) continue;
       const ofJob = (entry: PushedKey) => (entry.table === 'build_job_events' || entry.table === 'build_job_diffs') && entry.key.job_id === rejection.id;
       const ofRow = (entry: PushedKey) => (entry.table === table && entry.key.id === rejection.id) || (table === 'build_jobs' && ofJob(entry));
