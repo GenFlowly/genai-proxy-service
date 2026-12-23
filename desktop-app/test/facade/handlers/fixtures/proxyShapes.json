@@ -1,0 +1,224 @@
+{
+  "$about": "The proxy's response shapes, written from its Kotlin models and the web services that parse them. A leaf is a type (or a | union), a one-element array is every element's shape, an empty array is any array. Keys starting with $ are notes.",
+  "conversationSummary": {
+    "$source": "genai-proxy-server models/api/GetCustomerConversationsResponse.kt ConversationSummary; genai-react-app models/conversationHistory.models.ts ConversationSummary",
+    "conversationId": "string",
+    "title": "string|null",
+    "createdAt": "string|null",
+    "updatedAt": "string|null",
+    "role": "string",
+    "archivedAt": "string|null",
+    "pinnedAt": "string|null",
+    "vendors": "array|null",
+    "projectId": "string|null",
+    "projectName": "string|null",
+    "parentConversationId": "string|null",
+    "unread": "boolean",
+    "space": "string"
+  },
+  "conversationsPage": {
+    "$source": "GetCustomerConversationsResponse.kt / GetPinnedConversationsResponse; conversationHistoryService.ts getCustomerConversations, getPinnedConversations, getProjectConversations",
+    "conversations": [
+      {
+        "conversationId": "string",
+        "title": "string|null",
+        "createdAt": "string|null",
+        "updatedAt": "string|null",
+        "role": "string",
+        "archivedAt": "string|null",
+        "pinnedAt": "string|null",
+        "vendors": "array|null",
+        "projectId": "string|null",
+        "projectName": "string|null",
+        "parentConversationId": "string|null",
+        "unread": "boolean",
+        "space": "string"
+      }
+    ],
+    "lastEvaluatedKey": "string|null"
+  },
+  "conversation": {
+    "$source": "models/api/GetConversationResponse.kt (GetConversationResponse, PromptAndResponse, MessageSender), models/api/GenerateTextResponse.kt, models/GenerateTextRequest.kt Prompt; conversationService.ts BackendGetConversationResponse",
+    "promptAndResponseList": [
+      {
+        "prompt": { "instructionId": "string", "instructionVersion": "string", "prompt": "string", "attachments": [] },
+        "responses": [
+          {
+            "text": "string|null",
+            "aiVendor": "string|null",
+            "model": "string|null",
+            "conversationId": "string|null",
+            "messageId": "string|null",
+            "inFlight": "boolean",
+            "runId": "string|null",
+            "inputTokens": "number|null",
+            "outputTokens": "number|null",
+            "totalTokens": "number|null",
+            "tokensReadFromCache": "number|null",
+            "reasoningTokens": "number|null",
+            "costUsd": "number|null",
+            "reasoningCostUsd": "number|null",
+            "usageByModel": "array|null",
+            "stopReason": "string|null",
+            "error": "object|null",
+            "activity": "array|object|null",
+            "toolCalls": "array|null",
+            "webSources": "array|null",
+            "learnedFacts": "array|null",
+            "generatedAttachments": []
+          }
+        ],
+        "promptCreatedAt": "string|null",
+        "sender": { "customerId": "string", "name": "string|null", "picture": "string|null" },
+        "promptMessageId": "string|null"
+      }
+    ],
+    "title": "string|null",
+    "role": "string",
+    "vendorTotals": [],
+    "pendingRunId": "string|null",
+    "space": "string",
+    "contentWithheld": "boolean"
+  },
+  "fork": {
+    "$source": "models/api/ForkConversationResponse.kt; conversationHistory.models.ts ForkConversationResponse",
+    "conversationId": "string",
+    "title": "string",
+    "parentConversationId": "string",
+    "projectId": "string|null",
+    "pinnedAt": "string|null",
+    "createdAt": "string|null",
+    "updatedAt": "string|null",
+    "space": "string"
+  },
+  "title": {
+    "$source": "models/api/CreateConversationTitleResponse.kt; createConversationTitle.models.ts",
+    "title": "string|null"
+  },
+  "status": {
+    "$source": "models/api/CommonResponses.kt StatusResponse, mapOf(\"status\" to \"success\") in the mutation activities",
+    "status": "string"
+  },
+  "error": {
+    "$source": "models/api/CommonResponses.kt ErrorResponse as messages/ServerMessage.kt errorResponse fills it (requestId only on a 5xx, detail only when given); utils/serverMessage.ts reads code and params",
+    "error": "string",
+    "code": "string",
+    "params": "object|null"
+  },
+  "project": {
+    "$source": "models/api/ProjectModels.kt Project; conversationHistory.models.ts Project",
+    "projectId": "string",
+    "name": "string",
+    "createdAt": "string",
+    "updatedAt": "string",
+    "space": "string"
+  },
+  "projects": {
+    "$source": "models/api/ProjectModels.kt GetProjectsResponse (lastEvaluatedKey only on a paged read); conversationHistory.models.ts GetProjectsResponse",
+    "projects": [ { "projectId": "string", "name": "string", "createdAt": "string", "updatedAt": "string", "space": "string" } ]
+  },
+  "preference": {
+    "$source": "models/api/CodingPreferenceModels.kt CodingPreference, McpServerRef; codingPreferencesService.ts CodingPreference",
+    "scope": "string",
+    "id": "string",
+    "level": "string",
+    "setBy": "string",
+    "setAt": "string",
+    "name": "string|null",
+    "mcpServers": [ { "kind": "string", "id": "string" } ]
+  },
+  "preferences": {
+    "$source": "models/api/CodingPreferenceModels.kt GetCodingPreferencesResponse; codingPreferencesService.ts ListCodingPreferencesResponse",
+    "preferences": [ { "scope": "string", "id": "string", "level": "string", "setBy": "string", "setAt": "string", "name": "string|null", "mcpServers": [ { "kind": "string", "id": "string" } ] } ]
+  },
+  "mcpServer": {
+    "$source": "models/api/LocalMcpServerModels.kt LocalMcpServer, LocalMcpTool; connectorsService.ts LocalMcpServer",
+    "id": "string",
+    "name": "string",
+    "command": "string",
+    "args": [ "string" ],
+    "secretNames": [ "string" ],
+    "tools": [ { "name": "string", "description": "string|null" } ],
+    "toolsReportedAt": "string|null",
+    "createdAt": "string",
+    "updatedAt": "string"
+  },
+  "mcpServers": {
+    "$source": "models/api/LocalMcpServerModels.kt GetLocalMcpServersResponse; runner/api.ts listLocalServers",
+    "servers": [ { "id": "string", "name": "string", "command": "string", "args": [ "string" ], "secretNames": [ "string" ], "tools": [ { "name": "string", "description": "string|null" } ], "toolsReportedAt": "string|null", "createdAt": "string", "updatedAt": "string" } ]
+  },
+  "agent": {
+    "$source": "models/api/GetCustomerAgentsResponse.kt AgentResponse, AgentNodeResponse; agents.models.ts Agent, AgentNode",
+    "graphId": "string",
+    "name": "string",
+    "isDefault": "boolean",
+    "entryPoint": "string",
+    "maxIterations": "number",
+    "edges": "string",
+    "nodes": [ { "nodeId": "string", "nodeType": "string", "name": "string", "config": "string", "instructionName": "string|null" } ],
+    "layout": "string|null",
+    "inputName": "string|null",
+    "isSystem": "boolean",
+    "requestType": "string|null",
+    "category": "string",
+    "createdAt": "string|null",
+    "updatedAt": "string|null",
+    "version": "number",
+    "usageCount": "number",
+    "lastUsedAt": "string|null",
+    "isTemplate": "boolean"
+  },
+  "agents": {
+    "$source": "models/api/GetCustomerAgentsResponse.kt GetCustomerAgentsResponse; agents.models.ts GetCustomerAgentsResponse",
+    "agents": [ { "graphId": "string", "name": "string", "isDefault": "boolean", "entryPoint": "string", "maxIterations": "number", "edges": "string", "nodes": [ { "nodeId": "string", "nodeType": "string", "name": "string", "config": "string", "instructionName": "string|null" } ], "layout": "string|null", "inputName": "string|null", "isSystem": "boolean", "requestType": "string|null", "category": "string", "createdAt": "string|null", "updatedAt": "string|null", "version": "number", "usageCount": "number", "lastUsedAt": "string|null", "isTemplate": "boolean" } ]
+  },
+  "learnedFacts": {
+    "$source": "learnedFactsService.ts getLearnedFacts (status, facts)",
+    "status": "string",
+    "facts": []
+  },
+  "usageSummary": {
+    "$source": "models/api/UsageModels.kt LlmUsageSummary / EmbeddingUsageSummary; getUsageService.ts",
+    "totalCostUsd": "number",
+    "byVendor": [],
+    "byModel": [],
+    "byDay": []
+  },
+  "usageVectorDb": {
+    "$source": "models/api/UsageModels.kt VectorDbUsageSummary; getUsageService.ts VectorDbUsageSummary",
+    "breakdown": []
+  },
+  "usageEstimate": {
+    "$source": "models/api/UsageModels.kt EstimatedUsageSummary; getUsageService.ts EstimatedUsageSummary",
+    "totalCostUsd": "number",
+    "isEstimate": "boolean",
+    "breakdown": []
+  },
+  "aiUsage": {
+    "$source": "models/api/MessageUsageResponse.kt; getAIUsageService.ts AIUsageMetrics",
+    "inputTokens": "number|null",
+    "outputTokens": "number|null",
+    "totalTokens": "number|null",
+    "tokensReadFromCache": "number|null",
+    "reasoningTokens": "number|null",
+    "costUsd": "number|null",
+    "reasoningCostUsd": "number|null",
+    "usageByModel": "array|null"
+  },
+  "models": {
+    "$source": "models/api/GetTextGenerationModelsResponse.kt; getTextGenerationModels.models.ts",
+    "aiVendorModelList": [ { "aiVendor": "string", "modelsList": [ "string" ] } ]
+  },
+  "providers": {
+    "$source": "models/api/ProviderCatalog.kt ProviderCatalogResponse; providerCatalogService.ts",
+    "providers": []
+  },
+  "requestAgents": {
+    "$source": "models/api/RequestAgentMapModels.kt customer DTOs; requestAgentsService.ts GetCustomerRequestAgentsResponse",
+    "entries": []
+  },
+  "helpers": {
+    "$source": "models/api/HelperModels.kt; helpersService.ts listHelpers reads body.helpers",
+    "helpers": []
+  }
+}
