@@ -1,3 +1,4 @@
+import type { NativeImage } from 'electron';
 import type { BrowserWindowConstructorOptions } from 'electron';
 
 /**
@@ -81,7 +82,7 @@ export class Presence {
   }
 
   /** The Dock: the app's own icon in an unpackaged run, or no icon at all in hidden mode. */
-  dock(icon: string | null): void {
+  dock(icon: string | NativeImage | null): void {
     if (this.hidden) this.app.dock?.hide();
     else if (icon) this.app.dock?.setIcon(icon);
   }
